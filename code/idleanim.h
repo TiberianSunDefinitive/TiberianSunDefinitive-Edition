@@ -168,7 +168,9 @@ namespace IdleAnim
 	constexpr float MAX_LIFT = 6.0f;		// Pixels.
 	constexpr float MAX_TILT = 16.0f * PI / 180.0f;
 	constexpr float MAX_GUN = 12.0f * PI / 180.0f;
-	constexpr double CANCEL_SECONDS = 2.0 / 15.0;	// Two game frames: 133 ms at the nominal rate.
+	constexpr double CANCEL_MS = 200.0;		// Real time, the same at every game speed: two game frames were one or two pictures at a fast one.
+	constexpr float GROUND_NEAR = 8.0f;		// Leptons over the ground: a floating craft's body keeps still up to here,
+	constexpr float GROUND_CLEAR = 60.0f;	// and moves as it does in the air from here on.
 
 
 	constexpr float Deg(float degrees)
@@ -466,15 +468,44 @@ namespace IdleAnim
 
 
 	/*
-	 * The weight left on a pose cancelled since seconds ago: 1 at the cancel, 0 from
-	 * CANCEL_SECONDS on. A cancelled pose eases back by the shortest turn and stops walking.
+	 * How far the body of a hovering craft may play an animation at this height over the ground (leptons): not at all while it
+	 * lies there, all of it on its cushion.
+	 */
+	inline float Float_Share(float height)
+	{
+		return(Ease((height - GROUND_NEAR) / (GROUND_CLEAR - GROUND_NEAR)));
+	}
+
+
+	// The pose of a craft that far off the ground: its body turns, slides and tilts only by that share, its launcher as ever.
+	inline Pose Grounded(Pose p, float share)
+	{
+		p.BodyYaw = Wrap_Angle(p.BodyYaw) * share;
+		p.Pitch *= share;
+		p.Roll *= share;
+		p.Forward *= share;
+		p.Side *= share;
+		return(p);
+	}
+
+
+	// Is there anything in this animation for a craft that lies on the ground?
+	inline bool Plays_On_Ground(int anim)
+	{
+		return(anim == IDLE_SCAN || anim == IDLE_SWEEP || anim == IDLE_LIFT || anim == IDLE_TURRETSPIN || anim == IDLE_WAVE || anim == IDLE_TREMBLE);
+	}
+
+
+	/*
+	 * The weight left on a pose cancelled since milliseconds ago: 1 at the cancel, 0 from CANCEL_MS on. A cancelled
+	 * pose eases back by the shortest turn and stops walking: the drawer has the legs, which go on from where they are.
 	 */
 	inline float Cancel_Weight(double since)
 	{
-		if (since >= CANCEL_SECONDS) {
+		if (since >= CANCEL_MS) {
 			return(0.0f);
 		}
-		return(1.0f - Ease(static_cast<float>(since / CANCEL_SECONDS)));
+		return(1.0f - Ease(static_cast<float>(since / CANCEL_MS)));
 	}
 
 
@@ -688,6 +719,9 @@ namespace IdleAnim
 	 * presentation side table, never the unit.
 	 */
 	DrawPose Pose_For(UnitClass const & unit);
+
+	// Bench only (previewfilm.cpp): starts an animation now. False when the option is off, the unit is busy or it cannot play it.
+	bool Bench_Begin(UnitClass const & unit, int anim);
 
 	/*
 	 * Forgets every unit's idle state. Called with RenderInterp::Clear (scenario start, load).

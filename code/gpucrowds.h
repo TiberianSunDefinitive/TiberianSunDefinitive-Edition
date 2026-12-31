@@ -35,6 +35,9 @@ namespace GpuCrowds {
 	/// pedestrians inside its lethal radius and panicking those in its outer radius.
 	void Blast(Coord const & at, int damage, WarheadTypeClass const * warhead);
 
+	/// Asks for the 3D models of the people that this map's crowds are made of. For the end of a map's loading.
+	void Preload_Models(void);
+
 	/// Advances urban crowds and submits their sprite bodies and boot shadows into
 	/// the GPU sprite pass during LAYER_GROUND.
 	void Draw_Sprites(Rect const & cliprect);

@@ -36,13 +36,6 @@ namespace TurnSmooth
 	// The drawn position never leaves the tick-to-tick straight line by more than this: 24 leptons, 0.09 cell.
 	int const MAX_OFFSET_LEPTONS = 24;
 
-	// The drawn heading never differs from the simulation's facing by more than this: 728 units, 4 degrees.
-	int const MAX_HEADING_UNITS = 728;
-
-	// The tangent heading needs a tick step of at least MIN and has full weight from FULL (leptons).
-	int const MIN_STEP_LEPTONS = 6;
-	int const FULL_STEP_LEPTONS = 14;
-
 	double const PI = 3.14159265358979323846;
 	double const UNITS_PER_TURN = 65536.0;
 
@@ -231,22 +224,69 @@ namespace TurnSmooth
 	}
 
 	/*
-	 * The drawn heading of a moving vehicle: the simulation's facing nudged toward the curve's
-	 * tangent by at most MAX_HEADING_UNITS. A tangent pointing backward (reverse driving) is
-	 * turned half a turn first. A tick step shorter than MIN_STEP_LEPTONS leaves the facing alone,
-	 * and the nudge grows to its full size at FULL_STEP_LEPTONS.
+	 * The heading a walking machine is drawn at (mech.h). Its locomotor aims anew at the next cell's middle every tick from a place cut to
+	 * whole leptons, so on four of the eight ways its facing runs up to 20 degrees off just before each cell and springs back. The way from
+	 * where a leg of the march began to the cell it goes to is the way it really walks: that is taken once for each cell, and the machine
+	 * turns to it at its own rate of turn. Standing, it keeps that heading until the simulation turns it to something, and follows then.
+	 * It goes the way round the simulation goes: turning about, those few degrees would have it go round the other side.
 	 */
-	inline unsigned short Tangent_Heading(unsigned short facing, Vec tangent, double step_leptons)
+	struct SteadyHeading
 	{
-		double const weight = std::clamp((step_leptons - MIN_STEP_LEPTONS) / double(FULL_STEP_LEPTONS - MIN_STEP_LEPTONS), 0.0, 1.0);
-		if (weight <= 0.0 || (tangent.X == 0.0 && tangent.Y == 0.0)) {
-			return(facing);
+		unsigned short Drawn = 0;
+		unsigned short Aim = 0;			// The way of the leg it walks,
+		unsigned short Kept = 0;		// and what the simulation wanted when it had stopped.
+		int HeadX = 0, HeadY = 0;
+		bool Marches = false;
+		bool Rests = false;				// It has stopped and nothing has turned it since.
+		bool Begun = false;
+
+		void Reset(unsigned short facing)
+		{
+			*this = SteadyHeading();
+			Drawn = facing;
+			Begun = true;
 		}
-		unsigned short heading = Heading_Of(tangent.X, tangent.Y);
-		if (std::abs(Angle_Delta(facing, heading)) > 16384) {
-			heading = static_cast<unsigned short>(heading + 32768);
+
+		/*
+		 * One tick. moving and head are the locomotor's (head is the place itself while it has none), facing and desired the body's, rate how
+		 * far it turns in a tick, 0 for at once.
+		 */
+		void Tick(int x, int y, bool moving, int head_x, int head_y, bool reverse, unsigned short facing, unsigned short desired, int rate)
+		{
+			if (!Begun) {
+				Reset(facing);
+			}
+			bool const headed = moving && (head_x != x || head_y != y);
+			if (headed && (!Marches || head_x != HeadX || head_y != HeadY)) {
+				double const dx = double(head_x - x);
+				double const dy = double(head_y - y);
+				// Closer than this the way is no way: the machine is all but there.
+				if (dx * dx + dy * dy >= 32.0 * 32.0 || !Marches) {
+					Aim = static_cast<unsigned short>(Heading_Of(dx, dy) + (reverse ? 32768 : 0));
+				}
+				HeadX = head_x;
+				HeadY = head_y;
+				Marches = true;
+				Rests = false;
+			} else if (!moving && Marches) {
+				Marches = false;
+				Rests = true;
+				Kept = desired;
+			}
+			if (Rests && desired != Kept) {
+				Rests = false;
+			}
+			if (Rests) {
+				return;
+			}
+			int left = Angle_Delta(Drawn, Marches ? Aim : facing);
+			int const real = Angle_Delta(facing, desired);
+			if (std::abs(left) > 24576 && std::abs(real) > 16384 && (left < 0) != (real < 0)) {
+				left += (left < 0) ? 65536 : -65536;
+			}
+			// Behind the simulation it catches up; with it, it turns as fast as the machine does.
+			int const most = (rate <= 0) ? 65536 : (Marches ? rate : rate + rate / 2);
+			Drawn = static_cast<unsigned short>(Drawn + std::clamp(left, -most, most));
 		}
-		int const delta = std::clamp(Angle_Delta(facing, heading), -MAX_HEADING_UNITS, MAX_HEADING_UNITS);
-		return(static_cast<unsigned short>(static_cast<int>(facing) + static_cast<int>(std::lround(delta * weight))));
-	}
+	};
 }

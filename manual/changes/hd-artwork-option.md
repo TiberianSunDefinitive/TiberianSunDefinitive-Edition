@@ -11,7 +11,7 @@ targets:
   effect: changed
 ---
 
-The options row "HD artwork", kept in `[Video] HdArtwork=` (default `no`), decides whether terrain, structures, vehicles, animals and soldiers are drawn from their HD artwork where they have any, or from the original art. "Fortified buildings" and "Full detail when zoomed" stand below it and only count while it is on. It can be changed in a running game.
+The options row "HD artwork", kept in `[Video] HdArtwork=` (default `yes`), decides whether terrain, structures, vehicles, animals and soldiers are drawn from their HD artwork where they have any, or from the original art. "Fortified buildings" and "Full detail when zoomed" stand below it and only count while it is on. It can be changed in a running game.
 
 A civilian structure whose garrison drawing holds an intact and a damaged picture without fortifications (frames 11 and 12) is drawn from them while nobody holds it.
 

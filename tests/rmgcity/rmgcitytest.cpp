@@ -653,6 +653,7 @@ static void Verify_Rail_Harbor_And_Airport_Reserves(RMGSymmetry::Mode mode, char
 	in.MaxPaletteKinds = 24;
 	in.AlikeRoom = 5;
 	in.ReserveAirport = true;
+	in.ReserveFarm = true;
 
 	size_t const N = size_t(in.Width) * size_t(in.Height);
 	in.WaterMask.assign(N, 0);
@@ -694,6 +695,14 @@ static void Verify_Rail_Harbor_And_Airport_Reserves(RMGSymmetry::Mode mode, char
 	Verify_Road_Tiles(in, p, label);
 	Check(p.Stats.RailReserveCells > 0, (std::string(label) + ": 5-cell railway right-of-way reserved").c_str());
 	Check(p.Stats.HarborReserveCells > 0, (std::string(label) + ": 6-cell substantial-water harbor apron reserved").c_str());
+	int farm_cells = 0;
+	bool kept_open = true;
+	for (size_t k = 0; k < N; ++k) {
+		if (!p.FarmMask[k]) continue;
+		++farm_cells;
+		kept_open = kept_open && !p.AirportMask[k] && !p.AvenueMask[k] && !p.PaveMask[k] && !p.ParkMask[k] && !p.RailReserveMask[k];
+	}
+	Check(kept_open && farm_cells == copies * 19 * 17, "each side has a clear farm plot outside the parks");
 	Check(p.Stats.AirportReserveCells == copies * 36 * 28, (std::string(label) + ": symmetric 36x28 Haneda airport pad reserved").c_str());
 
 	std::vector<uint8_t> occ(N, 0);

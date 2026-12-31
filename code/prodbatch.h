@@ -14,7 +14,7 @@
 namespace ProdBatch {
 
 inline constexpr int BATCH_SIZE = 5;
-inline constexpr int MAX_OUTLIST_BATCH = 64;
+inline constexpr int MAX_OUTLIST_BATCH = 128;
 
 inline constexpr int Produce_Count(bool is_building_type, bool shift_down) noexcept
 {

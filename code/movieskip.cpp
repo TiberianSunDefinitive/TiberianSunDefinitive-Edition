@@ -212,7 +212,16 @@ namespace MovieSkip
 	/// </summary>
 	bool Idle(void)
 	{
-		bool const escape = Keyboard->Check() && Keyboard->Get() == (KN_ESC|WWKEY_RLS_BIT);
+		bool escape = false;
+		while (Keyboard != NULL && Keyboard->Check() != KN_NONE) {
+			KeyNumType const key = Keyboard->Get();
+			if (key == (KN_ESC | WWKEY_RLS_BIT)) {
+				escape = true;
+			} else if ((key & WWKEY_RLS_BIT) == 0) {
+				ScreenCapture_Try_Hotkey(key);
+			}
+		}
+		ScreenCapture_Service();
 		if (!State.IsActive) {
 			return(escape);
 		}
@@ -260,6 +269,19 @@ namespace MovieSkip
 		}
 		State.Votes[player] = true;
 		DebugString("Movie skip: player %d votes to skip movie %08x/%u.\n", player, movie, instance);
+	}
+
+
+	bool Has_Overlay(void)
+	{
+		if (!State.IsActive) {
+			return(false);
+		}
+		int players;
+		int votes;
+		int remote_voter;
+		Tally(players, votes, remote_voter);
+		return(votes > 0);
 	}
 
 

@@ -567,7 +567,7 @@ class BuildingTypeClass : public TechnoTypeClass
 
 		/*
 		 * Scales build time for units (RTTI_UNITTYPE) while this building is active and
-		 * powered (UnitBuildSpeedMultiplier=, clamped to [0.25, 4.0]). INI-only, not serialized.
+		 * powered (UnitBuildSpeedMultiplier=, clamped to [0.25, 4.0]). INI-only, reloaded with Read_Multi_Dock on load.
 		 */
 		double UnitBuildSpeedMultiplier = 1.0;
 
@@ -755,6 +755,13 @@ class BuildingTypeClass : public TechnoTypeClass
 		 * that offer a choice of two. Otherwise it is SUPER_NONE.
 		 */
 		SuperWeaponType SuperWeapon2;
+
+		/*
+		 * This is the third super weapon this building grants its owner, for structures or
+		 * upgrades that offer three. Rules-only (not serialized in save streams; refreshed
+		 * from rules on load). Otherwise it is SUPER_NONE.
+		 */
+		SuperWeaponType SuperWeapon3;
 
 		/*
 		 * This is the number of frames in this gate's opening animation, across which the
@@ -1134,7 +1141,7 @@ class BuildingTypeClass : public TechnoTypeClass
 		 * BSizeType. A building type adopts the list that matches its Size, so the
 		 * ordinary rectangular structures never spell their occupied cells out.
 		 */
-		static Cell const OccupyLists[BSIZE_COUNT][24];
+		static Cell const OccupyLists[BSIZE_COUNT][51];
 
 	private:
 
@@ -1143,7 +1150,7 @@ class BuildingTypeClass : public TechnoTypeClass
 		 * Each one rings its footprint in the order the exit cells should be tried, so a
 		 * newly produced unit leaves by the nearest clear square.
 		 */
-		static Cell const ExitLists[BSIZE_COUNT][30];
+		static Cell const ExitLists[BSIZE_COUNT][35];
 
 		void Init_Anim(BStateType state, int start, int count, int rate) const;
 };

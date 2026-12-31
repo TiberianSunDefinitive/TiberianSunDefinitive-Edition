@@ -60,12 +60,45 @@ enum NodeRole : uint8_t
 	ROLE_GREEN_B,
 	ROLE_BLUE_A,
 	ROLE_BLUE_B,
-	ROLE_FLASH
+	ROLE_FLASH,
+	ROLE_PICKUP,		// The Orca harvester's collector,
+	ROLE_VANES,			// the vanes under its lift fans
+	ROLE_CARRIAGE		// and the axles its wheels hang on.
 };
 
 inline bool Name_Starts(char const * name, char const * with)
 {
 	return std::strncmp(name, with, std::strlen(with)) == 0;
+}
+
+inline bool Name_Equals_CI(char const * a, char const * b)
+{
+	if (a == nullptr || b == nullptr) {
+		return false;
+	}
+	while (*a != '\0' && *b != '\0') {
+		char ca = *a++;
+		char cb = *b++;
+		if (ca >= 'A' && ca <= 'Z') ca = char(ca - 'A' + 'a');
+		if (cb >= 'A' && cb <= 'Z') cb = char(cb - 'A' + 'a');
+		if (ca != cb) {
+			return false;
+		}
+	}
+	return *a == *b;
+}
+
+inline bool Is_Transport_Door_Node(char const * name)
+{
+	return Name_Equals_CI(name, "ramp")
+		|| Name_Equals_CI(name, "rear_door")
+		|| Name_Equals_CI(name, "door")
+		|| Name_Equals_CI(name, "hatch")
+		|| Name_Equals_CI(name, "rear_ramp")
+		|| Name_Equals_CI(name, "rear_hatch")
+		|| Name_Equals_CI(name, "front_ramp")
+		|| Name_Equals_CI(name, "front_door")
+		|| Name_Equals_CI(name, "bow_ramp");
 }
 
 inline NodeRole Node_Role(char const * name)
@@ -121,6 +154,15 @@ inline NodeRole Node_Role(char const * name)
 	if (std::strcmp(name, "ore_blue_b") == 0) {
 		return ROLE_BLUE_B;
 	}
+	if (std::strcmp(name, "pickup") == 0) {
+		return ROLE_PICKUP;
+	}
+	if (std::strcmp(name, "vanes_f") == 0 || std::strcmp(name, "vanes_a") == 0) {
+		return ROLE_VANES;
+	}
+	if (std::strcmp(name, "carriage") == 0) {
+		return ROLE_CARRIAGE;
+	}
 	return Name_Starts(name, "flash") ? ROLE_FLASH : ROLE_RIDE;
 }
 
@@ -141,12 +183,18 @@ struct VehicleParts
 	NodeRole Role[RIG_NODES_MAX] = {};
 	float Radius[RIG_NODES_MAX] = {};		// A wheel's, mesh units.
 	float Side[RIG_NODES_MAX] = {};			// How far left of the hull's middle a wheel or a fan stands; an axle pair in one node: 0.
+	bool ReverseRotor[RIG_NODES_MAX] = {};
 	float Wheelbase = 0.0f;					// From the steered wheels to the others.
+	bool WheelsSteer = false;				// No steering nodes: its wheels are turned each by itself (Wheel_Angle).
+	float Ahead[RIG_NODES_MAX] = {};		// How far ahead of the hull's middle a wheel stands,
+	bool Whole[RIG_NODES_MAX] = {};			// and whether the node is an axle with both its wheels.
+	float RearAxle = 0.0f;					// Where the wheels behind the middle stand, on the mean.
 	float BeltY[2] = {};					// Middle of the left and the right belt, left positive.
 	float BeltSign[2] = { 1.0f, 1.0f };		// 1 = the links' way runs back along the ground, -1 = forward.
 	float BeltPitch = 0.0f;					// 0 = no belts.
 	bool HasTurret = false;
 	bool HasCradle = false;
+	int EmpNode = -1;
 	int CradleNode = -1;
 	int ElevSleeveNode = -1;
 	int ElevRodNode = -1;
@@ -155,8 +203,12 @@ struct VehicleParts
 	bool HasDrums = false;
 	bool HasConveyor = false;
 	bool HasRotor = false;					// A fan that lies flat with no ring round it. It stands still while its machine stands.
+	bool HasTransportDoor = false;			// Optional rear ramp / door hinge node(s) mounted on the hull.
+	unsigned TransportDoorNodes = 0u;		// Bitmask of hull-mounted rear door/ramp nodes rotated by TransportDoor.
 	int Blades = FAN_BLADES;
 	float Low = 0.0f;						// Its lowest point as it stands, from the draw point.
+	float MidX = 0.0f;						// The middle of its outline from above, without its rotors, from the draw point.
+	float MidY = 0.0f;
 	// Ground-contact footprint (belts or wheels), mesh units; left positive.
 	float ContactRearX = 0.0f;
 	float ContactFrontX = 0.0f;
@@ -169,6 +221,13 @@ struct VehicleParts
 	int DuctCount = 0;
 };
 
+// The bounds of a centred rotor with odd blade count can lie either side of the mast.
+inline bool Is_Open_Rotor(char const * node)
+{
+	return std::strcmp(node, "fan_main4") == 0 || std::strcmp(node, "fan_main5") == 0
+		|| std::strcmp(node, "fan_fore3") == 0 || std::strcmp(node, "fan_aft3") == 0;
+}
+
 /*
  * The lift ducts of a model: its fans that lie flat (fan_*, not the one in the tail) and how far under each the ring round it ends.
  * The ring is what the machine has round the fan's rim; its lower edge is taken over eight parts of the round and is the third
@@ -180,6 +239,13 @@ inline void Measure_Ducts(int count, float const (*base)[3], NameAt name, Vertex
 {
 	for (int n = 0; n < count && out.DuctCount < VehicleParts::DUCTS_MAX; ++n) {
 		if (out.Role[n] != ROLE_FAN || std::strcmp(name(n), "fan_tail") == 0) {
+			continue;
+		}
+		// Named open rotors can overlap the fuselage or each other without becoming lift ducts.
+		if (Is_Open_Rotor(name(n))) {
+			out.HasRotor = true;
+			out.Blades = name(n)[std::strlen(name(n)) - 1] - '0';
+			out.ReverseRotor[n] = std::strcmp(name(n), "fan_aft3") == 0;
 			continue;
 		}
 		Duct duct;
@@ -229,6 +295,11 @@ inline void Measure_Vehicle(int count, int const * parents, float const (*pivots
 	for (int n = 0; n < count; ++n) {
 		out.Role[n] = (n == 0) ? ROLE_RIDE : Node_Role(name(n));
 		out.HasTurret = out.HasTurret || out.Role[n] == ROLE_TURRET;
+		if (Name_Starts(name(n), "coil") || Name_Starts(name(n), "shield")) {
+			out.EmpNode = n;
+		} else if (out.EmpNode < 0 && (out.Role[n] == ROLE_TURRET || Name_Starts(name(n), "dish"))) {
+			out.EmpNode = n;
+		}
 		if (out.Role[n] == ROLE_CRADLE && out.CradleNode < 0) {
 			out.HasCradle = true;
 			out.CradleNode = n;
@@ -245,6 +316,24 @@ inline void Measure_Vehicle(int count, int const * parents, float const (*pivots
 			base[n][k] = pivots[n][k] + ((parents[n] >= 0) ? base[parents[n]][k] : 0.0f);
 		}
 	}
+	for (int n = 1; n < count; ++n) {
+		if (out.Role[n] != ROLE_RIDE || !Is_Transport_Door_Node(name(n))) {
+			continue;
+		}
+		bool hull_mounted = true;
+		int anc = parents[n];
+		for (int guard = 0; anc >= 0 && anc < count && guard < RIG_NODES_MAX; ++guard) {
+			if (out.Role[anc] != ROLE_RIDE) {
+				hull_mounted = false;
+				break;
+			}
+			anc = parents[anc];
+		}
+		if (hull_mounted) {
+			out.TransportDoorNodes |= (1u << unsigned(n));
+			out.HasTransportDoor = true;
+		}
+	}
 
 	float lo[RIG_NODES_MAX];
 	float hi[RIG_NODES_MAX];
@@ -254,6 +343,7 @@ inline void Measure_Vehicle(int count, int const * parents, float const (*pivots
 	double belt_y[2] = {};
 	int belt_n[2] = {};
 	float low = 1.0e9f;
+	float plan[4] = { 1.0e9f, 1.0e9f, -1.0e9f, -1.0e9f };
 	auto const Is_Link = [ways](size_t i) {
 		return ways != nullptr && (ways[i * 3] != 0.0f || ways[i * 3 + 1] != 0.0f || ways[i * 3 + 2] != 0.0f);
 	};
@@ -267,6 +357,13 @@ inline void Measure_Vehicle(int count, int const * parents, float const (*pivots
 		lo[n] = std::min(lo[n], y);
 		hi[n] = std::max(hi[n], y);
 		low = std::min(low, base[n][2] + verts[i].Pos[2]);
+		if (out.Role[n] != ROLE_FAN && out.Role[n] != ROLE_TAILFAN) {
+			float const x = base[n][0] + verts[i].Pos[0];
+			plan[0] = std::min(plan[0], x);
+			plan[1] = std::min(plan[1], y);
+			plan[2] = std::max(plan[2], x);
+			plan[3] = std::max(plan[3], y);
+		}
 		if (Is_Link(i)) {
 			int const belt = (y > 0.0f) ? 0 : 1;
 			ground[belt] = std::min(ground[belt], base[n][2] + verts[i].Pos[2]);
@@ -276,18 +373,33 @@ inline void Measure_Vehicle(int count, int const * parents, float const (*pivots
 	}
 
 	out.Low = (low < 1.0e9f) ? low : 0.0f;
+	if (plan[2] >= plan[0]) {
+		out.MidX = 0.5f * (plan[0] + plan[2]);
+		out.MidY = 0.5f * (plan[1] + plan[3]);
+	}
 	Measure_Ducts(count, base, name, verts, vert_count, out);
 
 	float steered = 0.0f;
 	float driven = 0.0f;
 	int steer_count = 0;
 	int driven_count = 0;
+	int paired_count = 0;
+	int rear_count = 0;
 	for (int n = 0; n < count; ++n) {
 		if (hi[n] >= lo[n]) {
 			out.Side[n] = 0.5f * (lo[n] + hi[n]);
 			// Both wheels of an axle in one node, or one in the middle.
-			if (std::fabs(out.Side[n]) < 0.5f) {
+			if (std::fabs(out.Side[n]) < 0.5f || Is_Open_Rotor(name(n))) {
 				out.Side[n] = 0.0f;
+			}
+		}
+		if (out.Role[n] == ROLE_WHEEL) {
+			out.Ahead[n] = base[n][0];
+			out.Whole[n] = lo[n] < -2.5f && hi[n] > 2.5f;
+			paired_count += (out.Whole[n] || std::fabs(out.Side[n]) > 2.5f) ? 1 : 0;
+			if (base[n][0] < 0.0f) {
+				out.RearAxle += base[n][0];
+				rear_count++;
 			}
 		}
 		if (out.Role[n] == ROLE_STEER) {
@@ -298,6 +410,7 @@ inline void Measure_Vehicle(int count, int const * parents, float const (*pivots
 			driven_count++;
 		}
 	}
+	out.RearAxle /= float(std::max(rear_count, 1));
 	if (steer_count > 0) {
 		float const apart = steered / float(steer_count) - ((driven_count > 0) ? driven / float(driven_count) : 0.0f);
 		out.Wheelbase = (std::fabs(apart) > 4.0f) ? apart : std::copysign(20.0f, apart);
@@ -335,6 +448,8 @@ inline void Measure_Vehicle(int count, int const * parents, float const (*pivots
 			out.BeltSign[belt] = (along[belt] > 0.0) ? -1.0f : 1.0f;
 		}
 	}
+	// Road wheels in a belt and those of a machine on a single track stay as they are.
+	out.WheelsSteer = steer_count == 0 && paired_count > 0 && (out.BeltPitch <= 0.0f || out.HasConveyor);
 	// A conveyor moves on the rake. Its links leave no tracks on the ground.
 	if (have_belt_patch && !out.HasConveyor) {
 		out.HasContact = true;
@@ -418,6 +533,7 @@ struct GroundCovered
 {
 	double Dist = 0.0;			// Along the machine's heading, forward positive, mesh units.
 	double Turned = 0.0;		// Turned to the left, radians, never wrapped.
+	double Held[2] = {};		// What the left and the right belt show less than they have run (DriveMotion::Hold_Belts), mesh units.
 
 	double At(float y) const
 	{
@@ -435,6 +551,15 @@ inline char const * Harvester_Look(char const * model, bool nod)
 		return nod ? "NHORV" : model;
 	}
 	return nullptr;
+}
+
+// The model of the tank that an emptied harvester lacks.
+inline char const * Harvester_Tank(char const * empty)
+{
+	if (std::strcmp(empty, "HORV") == 0) {
+		return "HARV_TANK";
+	}
+	return std::strcmp(empty, "NHORV") == 0 ? "NHARV_TANK" : nullptr;
 }
 
 // Two scoops per cycle. The chain stops at its current link when the rake lifts.
@@ -462,7 +587,7 @@ struct HarvestMotion
 	float Rake(bool stock) const
 	{
 		float const bite = std::sin(2.0f * Turn);
-		return stock ? Reach * (0.022f + 0.053f * bite) : -0.16f + Reach * (0.132f + 0.063f * bite);
+		return stock ? Reach * (-0.02f + 0.095f * bite) : -0.16f + Reach * (0.07f + 0.125f * bite);
 	}
 
 	// The crystal pivots mark the pickup point. Each batch travels twelve links up the tray.
@@ -493,6 +618,8 @@ struct HarvestMotion
 
 struct VehiclePoseInput
 {
+	float EmpCharge = -1.0f;			// 0 .. 1; under 0 it has none.
+	float EmpKick = 0.0f;
 	Mat34 Hull = Mat34::Identity();		// Of the hull's voxel, from the draw point (Unit_Draw_Voxel's main_matrix).
 	Mat34 Turret = Mat34::Identity();	// Of the turret's voxel, whose origin is on the turret's axis.
 	bool HasTurret = false;				// Without one the turret node stays as the model has it.
@@ -502,9 +629,45 @@ struct VehiclePoseInput
 	GroundCovered Ground;
 	HarvestMotion Harvest;
 	float SteerRad = 0.0f;				// Of the steered wheels, to the left positive.
+	float Bend = 0.0f;					// Of the curve it drives (DriveMotion::Bend), for wheels that have no steering nodes,
+	bool BothEnds = false;				// which turn at both ends of a machine that the game turns on the spot.
 	float FanRad = 0.0f;
 	float DrumRad = 0.0f;				// Of the crusher's drums, in the way they work.
+	float PickupRad = 0.0f;				// AirHarv::Flight_Parts.
+	float VaneRad = 0.0f;
+	float WheelLift = 0.0f;
+	float WheelRise[RIG_NODES_MAX] = {};	// Of each wheel by itself, over uneven ground (hullrest.h).
+	float TransportDoor = 0.0f;			// 0 closed .. 1 fully lowered ramp / door (visual-only).
+	float TransportDoorOpenRad = 0.0f;	// Hull-specific full-open RotY angle (radians; negative folds aft & down, positive folds forward & down; 0 = -TRANSPORT_DOOR_OPEN_RAD).
 };
+
+// The Mobile EMP's coil climbs out of its well as it charges and is thrown down by the pulse. The well hides its foot up to 2.4 mesh units.
+inline constexpr float EMP_COIL_DOWN = -3.5f;
+inline constexpr float EMP_COIL_UP = 1.5f;
+inline constexpr float EMP_COIL_FALL = 0.12f;		// Seconds.
+
+inline constexpr float TRANSPORT_DOOR_OPEN_RAD = 108.0f * (PI_F / 180.0f);
+inline constexpr float TRANSPORT_DOOR_MIN_OPEN_RAD = -125.0f * (PI_F / 180.0f);
+inline constexpr float TRANSPORT_DOOR_MAX_OPEN_RAD = -85.0f * (PI_F / 180.0f);
+inline constexpr float TRANSPORT_DOOR_FRONT_MIN_OPEN_RAD = 25.0f * (PI_F / 180.0f);
+inline constexpr float TRANSPORT_DOOR_FRONT_MAX_OPEN_RAD = 125.0f * (PI_F / 180.0f);
+
+// Ground-contact full-open RotY angle (negative, folding aft and down onto GroundZ + 0.25) matching shaderfx.cpp's rear ramp geometry.
+inline float Transport_Door_Full_Open_Rad(float hinge_z, float top_z, float ground_z)
+{
+	float const ramp_len = std::max(top_z - hinge_z, 4.5f);
+	float const drop_z = std::max(hinge_z - (ground_z + 0.25f), 0.20f);
+	float const max_drop_rad = 0.5f * PI_F + std::asin(std::clamp(drop_z / ramp_len, 0.02f, 0.78f));
+	return std::clamp(-max_drop_rad, TRANSPORT_DOOR_MIN_OPEN_RAD, TRANSPORT_DOOR_MAX_OPEN_RAD);
+}
+
+inline float Transport_Door_Rad(float open, float full_open_rad = -TRANSPORT_DOOR_OPEN_RAD)
+{
+	float const target = (full_open_rad > 0.0f)
+		? std::clamp(full_open_rad, TRANSPORT_DOOR_FRONT_MIN_OPEN_RAD, TRANSPORT_DOOR_FRONT_MAX_OPEN_RAD)
+		: std::clamp(full_open_rad, TRANSPORT_DOOR_MIN_OPEN_RAD, TRANSPORT_DOOR_MAX_OPEN_RAD);
+	return target * std::clamp(open, 0.0f, 1.0f);
+}
 
 // Where a rolling thing of that size stands, 0 .. 1 of a turn or of a link.
 inline float Share_Of(double covered, double length)
@@ -517,8 +680,45 @@ inline float Share_Of(double covered, double length)
 inline void Belt_Phases(VehicleParts const & parts, GroundCovered const & ground, float out[2])
 {
 	for (int belt = 0; belt < 2; ++belt) {
-		out[belt] = (parts.BeltPitch > 0.0f) ? Share_Of(double(parts.BeltSign[belt]) * ground.At(parts.BeltY[belt]), double(parts.BeltPitch)) : 0.0f;
+		double const shown = ground.At(parts.BeltY[belt]) - ground.Held[belt];
+		out[belt] = (parts.BeltPitch > 0.0f) ? Share_Of(double(parts.BeltSign[belt]) * shown, double(parts.BeltPitch)) : 0.0f;
 	}
+}
+
+/*
+ * The curve a machine rolls round in where the game turns it on the spot (driveturn.h), mesh units. On belts the inner one all but stands.
+ * On wheels they are hard over; the axle that cannot slide sideways is taken near the middle, for a machine that went round its real rear
+ * axle would come out of the turn far ahead of its place in the game. parts is null for one that has no model.
+ */
+inline constexpr float WHEEL_CIRCLE = 14.0f;
+inline constexpr float WHEEL_AXLE = 5.0f;
+
+inline void Turning_Circle(VehicleParts const * parts, bool on_wheels, float & radius, float & axle)
+{
+	bool const belts = (parts != nullptr && parts->HasContact) ? parts->BeltPitch > 0.0f && !parts->HasConveyor : !on_wheels;
+	float const gauge = (belts && parts != nullptr && parts->HasContact) ? std::fabs(parts->BeltY[0] - parts->BeltY[1]) : 18.0f;
+	radius = belts ? std::clamp(0.66f * gauge, 9.0f, 13.0f) : WHEEL_CIRCLE;
+	axle = belts ? 0.0f : WHEEL_AXLE;
+}
+
+/*
+ * How far a wheel without a steering node is turned to the left on a curve, bend being 1 / its radius, to the left positive: along its own
+ * circle about the point the machine goes round. A road vehicle goes round its rear axle and steers in front. One that can turn in its
+ * own length steers at both ends. An axle in one piece swings its wheels fore and aft, so it turns less.
+ */
+inline constexpr float WHEEL_LOCK = 0.66f;
+inline constexpr float WHEEL_LOCK_REAR = 0.38f;
+inline constexpr float WHEEL_LOCK_WHOLE = 0.26f;
+
+inline float Wheel_Angle(VehicleParts const & parts, int n, float bend, bool both_ends)
+{
+	if (!parts.WheelsSteer || bend == 0.0f || (!both_ends && parts.Ahead[n] <= 0.0f)) {
+		return 0.0f;
+	}
+	float const ahead = parts.Ahead[n] - (both_ends ? -WHEEL_AXLE : parts.RearAxle);
+	float const beside = std::max(1.0f - bend * parts.Side[n], 0.35f);
+	float const lock = parts.Whole[n] ? WHEEL_LOCK_WHOLE : (parts.Ahead[n] > 0.0f) ? WHEEL_LOCK : WHEEL_LOCK_REAR;
+	return std::clamp(std::atan(bend * ahead / beside), -lock, lock);
 }
 
 inline void Vehicle_Belt_Phases(VehicleParts const & parts, VehiclePoseInput const & in, float out[2])
@@ -538,8 +738,15 @@ inline void Evaluate_Vehicle_Nodes(VehicleParts const & parts, float const (*piv
 		switch (parts.Role[n]) {
 			case ROLE_TURRET:
 				if (in.HasTurret) {
-					// The game's own turret matrix, taken to this node's pivot: it turns about the axis the voxel turns about.
-					out_world[n] = Multiply(in.Turret, Mat34::Translation(pivots[n][0] - in.TurretX, pivots[n][1], pivots[n][2]));
+					// The game's own turret matrix, taken to this node's place on the hull: it turns about the axis the voxel turns about. The
+					// Tick Tank's turret hangs on its base, so its own pivot says only where it stands on that.
+					float at[3] = { -in.TurretX, 0.0f, 0.0f };
+					for (int k = n; k >= 0; k = parents[k]) {
+						for (int c = 0; c < 3; ++c) {
+							at[c] += pivots[k][c];
+						}
+					}
+					out_world[n] = Multiply(in.Turret, Mat34::Translation(at[0], at[1], at[2]));
 				} else {
 					out_world[n] = Multiply(parent, joint);
 				}
@@ -575,16 +782,30 @@ inline void Evaluate_Vehicle_Nodes(VehicleParts const & parts, float const (*piv
 					out_world[n] = Multiply(parent, joint);
 				}
 				break;
-			case ROLE_WHEEL:
-				out_world[n] = Multiply(Multiply(parent, joint),
-					Mat34::RotY(2.0f * PI_F * Share_Of(in.Ground.At(parts.Side[n]), 2.0 * double(PI_F) * double(std::max(parts.Radius[n], 0.1f)))));
+			case ROLE_PICKUP:
+				out_world[n] = Multiply(Multiply(parent, joint), Mat34::RotY(in.PickupRad));
 				break;
+			case ROLE_VANES:
+				out_world[n] = Multiply(Multiply(parent, joint), Mat34::RotY(in.VaneRad));
+				break;
+			case ROLE_CARRIAGE:
+				out_world[n] = Multiply(Multiply(parent, joint), Mat34::Translation(0.0f, 0.0f, in.WheelLift));
+				break;
+			case ROLE_WHEEL: {
+				Mat34 const rolled = Mat34::RotY(2.0f * PI_F * Share_Of(in.Ground.At(parts.Side[n]), 2.0 * double(PI_F) * double(std::max(parts.Radius[n], 0.1f))));
+				float const angle = Wheel_Angle(parts, n, in.Bend, in.BothEnds);
+				out_world[n] = Multiply(Multiply(parent, joint), (angle != 0.0f) ? Multiply(Mat34::RotZ(angle), rolled) : rolled);
+				for (int k = 0; k < 3; ++k) {
+					out_world[n].M[4 * k + 3] += parent.M[4 * k + 2] * (in.WheelLift + in.WheelRise[n]);
+				}
+				break;
+			}
 			case ROLE_STEER:
 				out_world[n] = Multiply(Multiply(parent, joint), Mat34::RotZ(in.SteerRad));
 				break;
 			case ROLE_FAN:
 				// Fans on opposite sides run against each other.
-				out_world[n] = Multiply(Multiply(parent, joint), Mat34::RotZ((parts.Side[n] < 0.0f) ? -in.FanRad : in.FanRad));
+				out_world[n] = Multiply(Multiply(parent, joint), Mat34::RotZ((parts.ReverseRotor[n] || parts.Side[n] < 0.0f) ? -in.FanRad : in.FanRad));
 				break;
 			case ROLE_TAILFAN:
 				out_world[n] = Multiply(Multiply(parent, joint), Mat34::RotY((parts.Side[n] < 0.0f) ? -in.FanRad : in.FanRad));
@@ -609,14 +830,27 @@ inline void Evaluate_Vehicle_Nodes(VehicleParts const & parts, float const (*piv
 				out_world[n] = Multiply(Multiply(parent, joint), Mat34::RotY(-in.DrumRad));
 				break;
 			default:
-				out_world[n] = Multiply(parent, joint);
+				if ((parts.TransportDoorNodes & (1u << unsigned(n))) != 0u && in.TransportDoor > 0.0f) {
+					float const full_rad = (in.TransportDoorOpenRad != 0.0f) ? in.TransportDoorOpenRad : -TRANSPORT_DOOR_OPEN_RAD;
+					out_world[n] = Multiply(Multiply(parent, joint), Mat34::RotY(Transport_Door_Rad(in.TransportDoor, full_rad)));
+				} else {
+					out_world[n] = Multiply(parent, joint);
+				}
 				break;
+		}
+		if (n == parts.EmpNode && in.EmpCharge >= 0.0f) {
+			out_world[n] = Multiply(out_world[n], Mat34::Translation(0, 0, EMP_COIL_DOWN + (EMP_COIL_UP - EMP_COIL_DOWN) * in.EmpCharge - in.EmpKick));
+		} else if (n == 0 && parts.EmpNode < 0 && (in.EmpKick != 0 || in.EmpCharge > 0.8f)) {
+			// The single-piece Mobile EMP rocks on its suspension.
+			out_world[n] = Multiply(out_world[n], Mat34::RotY(0.065f * in.EmpKick - 0.04f * std::max(0.0f, in.EmpCharge - 0.8f)));
 		}
 	}
 }
 
 inline constexpr float STEER_MOST = 0.52f;			// The steered wheels' full lock, radians.
-inline constexpr double STEER_EASE_MS = 140.0;
+inline constexpr double STEER_EASE_MS = 140.0;		// The wheels come round in this time,
+inline constexpr double STEER_EASE_WAY = 3.0;		// or on this way, whichever is sooner: a machine that sets off into a turn has them over at once.
+inline constexpr double BEND_MOST = 1.0 / 11.0;
 
 /*
  * Turns of the fans, radians a second. Blades are all alike, so the eye joins each with the nearest one of the next picture: a fan
@@ -632,7 +866,7 @@ inline constexpr float Fan_Flight(int blades)
 inline constexpr float FAN_FLIGHT = Fan_Flight(FAN_BLADES);
 inline constexpr float FAN_IDLE = 3.5f;				// Of a machine that stands with its engine running.
 inline constexpr double FAN_STEP_MOST = 0.42;
-inline constexpr double FAN_UP_MS = 900.0;			// Time constants of its run up and its run down.
+inline constexpr double BELT_STEP_MOST = 0.42;		// The same of a belt, whose links are all alike too.
 inline constexpr double FAN_DOWN_MS = 1800.0;
 
 // What moves on a machine, carried from picture to picture.
@@ -640,6 +874,7 @@ struct DriveMotion
 {
 	GroundCovered Ground;
 	float Steer = 0.0f;
+	float Bend = 0.0f;			// Of the curve it drives, 1 / mesh units, to the left positive.
 	double FanRad = 0.0;
 	double FanSpeed = 0.0;
 
@@ -659,23 +894,50 @@ struct DriveMotion
 			double const arc = double(wheelbase) * turned;
 			double const along = (std::fabs(forward) > 0.05 * std::fabs(arc)) ? forward : 0.05 * std::fabs(arc);
 			double const want = std::clamp(std::atan(arc / ((along != 0.0) ? along : 1.0)), -double(STEER_MOST), double(STEER_MOST));
-			Steer += float((want - double(Steer)) * (1.0 - std::exp(-ms / STEER_EASE_MS)));
+			Steer += float((want - double(Steer)) * Eased(forward, turned, ms));
 		}
-		double const tau = (fan_speed > FanSpeed) ? FAN_UP_MS : FAN_DOWN_MS;
+		if (std::fabs(forward) > 1.0e-4 || std::fabs(turned) > 1.0e-5) {
+			double const along = std::copysign(std::max(std::fabs(forward), std::fabs(turned)), forward);
+			Bend += float((std::clamp(turned / along, -BEND_MOST, BEND_MOST) - double(Bend)) * Eased(forward, turned, ms));
+		}
+		FanSpeed = std::max(FanSpeed, fan_speed);
+		double const tau = FAN_DOWN_MS;
 		double const off = FanSpeed - fan_speed;
 		double const left = std::exp(-ms / tau);
 		double const step = (fan_speed * ms + off * tau * (1.0 - left)) / 1000.0;
 		FanRad = std::remainder(FanRad + std::min(step, FAN_STEP_MOST * 2.0 * double(PI_F) / double(blades)), 2.0 * double(PI_F));
 		FanSpeed = fan_speed + off * left;
 	}
+
+	/*
+	 * After Advance, with the same two. A belt that runs on by half a link or more from picture to picture seems to stand or to run
+	 * backward: what is over BELT_STEP_MOST of a link is not shown.
+	 */
+	void Hold_Belts(VehicleParts const & parts, double forward, double turned)
+	{
+		if (parts.BeltPitch <= 0.0f || parts.HasConveyor) {
+			return;
+		}
+		double const most = BELT_STEP_MOST * double(parts.BeltPitch);
+		for (int belt = 0; belt < 2; ++belt) {
+			double const run = forward - turned * double(parts.BeltY[belt]);
+			Ground.Held[belt] += run - std::clamp(run, -most, most);
+		}
+	}
+
+private:
+	// The share of the way to where they are to stand that the wheels come round in a picture.
+	static double Eased(double forward, double turned, double ms)
+	{
+		double const way = std::max(std::fabs(forward), 8.0 * std::fabs(turned));
+		return 1.0 - std::exp(-std::max(ms / STEER_EASE_MS, way / STEER_EASE_WAY));
+	}
 };
 
 /*
  * The Mammoth Mk. II's walk. A foot is set down on one place of the ground and stays there, whatever the machine above it does,
- * until it is lifted to the next: walking, turning on the spot and stopping. The legs follow each other around as an elephant's
- * do (rear left, front left, rear right, front right), three feet on the ground nearly all the time. Westwood's walk of 17 frames
- * moves a foot 16 pixels in the time the machine covers 32; here the stride and the step rate meet between the two, so that
- * nothing slides. A longer stride would drive the hind foot into the front one, 26 pixels ahead of it, with feet 13 pixels long.
+ * until it is lifted to the next. The order of the steps is that of 1999 (HMEC.HVA): a front foot and the rear foot across from it
+ * come down almost together, the front one first, then the other two; between the pairs the machine stands on all four.
  */
 inline constexpr float MAMMOTH_LEG_PX = 16.86f;		// Thigh and shin of the 1999 model; the lengths below scale with the model's own.
 inline constexpr float MAMMOTH_STRIDE = 20.0f;		// Ground covered by one cycle of all four feet.
@@ -683,23 +945,29 @@ inline constexpr float MAMMOTH_SIDE_STRIDE = 6.0f;	// And its most sideways: tur
 inline constexpr float MAMMOTH_DUTY = 0.70f;		// Share of the cycle a foot is planted.
 inline constexpr float MAMMOTH_QUICK = 0.18f;		// The shortest swing, of a foot that is late.
 inline constexpr float MAMMOTH_FARTHEST = 0.42f;	// Left this much of a stride behind (a turn has become a walk), a foot is lifted before its time.
-inline constexpr float MAMMOTH_STRIKE[4] = { 0.15f, 0.65f, 0.0f, 0.50f };	// When each foot is set down: front left, front right, rear left, rear right.
-inline constexpr float MAMMOTH_FIRST = 0.175f;		// Where the cycle starts: all four feet are down.
-inline constexpr float MAMMOTH_LIFT = 2.6f;			// A foot's clearance in swing.
+inline constexpr float MAMMOTH_STRIKE[4] = { 0.45f, 0.95f, 0.0f, 0.50f };	// When each foot is set down: front left, front right, rear left, rear right.
+inline constexpr float MAMMOTH_FIRST = 0.575f;		// Reset phase, in the middle of a stand on all four feet.
+inline constexpr float MAMMOTH_LIFT = 2.2f;			// A foot's clearance in swing: 1.8 to 2.5 in 1999.
 inline constexpr float MAMMOTH_LIFT_PEAK = 0.42f;	// Share of the swing at which it is highest.
 inline constexpr float MAMMOTH_SPREAD = 0.4f;		// The middle of a foot's stand lies this much outside its hip, fore and aft.
-inline constexpr float MAMMOTH_TOE = 0.14f;			// The toe hangs as the foot leaves the ground, radians.
+inline constexpr float MAMMOTH_TOE = 0.04f;			// The toe hangs as the foot leaves the ground, radians.
 inline constexpr float MAMMOTH_SOLE = 6.3f;			// The sole's reach ahead of and behind the ankle.
-inline constexpr float MAMMOTH_SWAY = 0.30f;		// Share of the way to the middle of the standing feet the body leans over.
-inline constexpr float MAMMOTH_ROLL = 0.012f;		// Its lean for each pixel of that, radians.
+inline constexpr float MAMMOTH_SWAY = 0.16f;		// Share of the way to the middle of the standing feet the body leans over.
+inline constexpr float MAMMOTH_ROLL = 0.008f;		// Its lean for each pixel of that, radians.
 inline constexpr float MAMMOTH_CROUCH = 0.5f;		// The body is carried this much lower than the model stands, so that long steps hardly move it.
-inline constexpr float MAMMOTH_SETTLE = 7.5f;		// Speed the body sinks at when a foot comes down, mesh units a second.
+inline constexpr float MAMMOTH_SETTLE = 11.0f;		// Speed the body sinks at when a foot comes down, mesh units a second.
 inline constexpr float MAMMOTH_FOLLOW = 0.62f;		// Share of the ground's slope the body takes; the legs make up for the rest.
 inline constexpr float MAMMOTH_RECOIL = 1.285f;		// The railguns' run back: 1.5 units on the finished model, more would bare the pod's neck inside its gun.
 inline constexpr float MAMMOTH_KICK = 0.030f;		// Nose-up tip of the body at a shot, radians.
 inline constexpr float MAMMOTH_KICK_BACK = 1.1f;
 inline constexpr double MAMMOTH_HOLD_MS = 140.0;	// Movement stays movement for this long, over ticks that move nothing.
-inline constexpr double MAMMOTH_FINISH = 0.55;		// Cycles a second at which a machine that stops sets its feet down.
+inline constexpr double MAMMOTH_DOWN_MS = 110.0;		// A machine that stops sets a foot in the air down in this time at the most,
+inline constexpr double MAMMOTH_FIRST_MS = 110.0;		// and one that sets off swings its first foot this quickly, or at twice the pace of a slow walk.
+inline constexpr double MAMMOTH_WAIT_MS = 200.0;		// That foot goes on at this pace while the ground under it has hardly moved.
+inline constexpr double MAMMOTH_SWING_MS = 80.0;		// A turn does not hurry a swing beyond this, which a straight walk may.
+inline constexpr double MAMMOTH_CYCLE_MS = 260.0;		// Nor all four feet: its steps get longer instead,
+inline constexpr float MAMMOTH_SIDE_FARTHEST = 14.0f;	// up to this.
+inline constexpr double MAMMOTH_STILL_PACE = 3.0;		// The body comes to rest this much sooner than it follows the walk.
 inline constexpr double MAMMOTH_PART_MS = 17.0;
 inline constexpr double MAMMOTH_JUMP = 34.0;		// Moved farther than this between two pictures it was set down elsewhere.
 
@@ -774,7 +1042,7 @@ struct MuzzlePlace
 	int Across, Up;
 	float StepAcross[2], StepUp;
 	bool Singles = false;		// Fires one shot at a time: the sides take turns from shot to shot, not within a burst.
-	int Slot = -1;				// Only the primary (0) or the secondary (1) weapon's, where the two leave it at different places.
+	int Slot = -1;				// Only the primary (0), the secondary (1) or the tertiary (3) weapon's, where they leave it at different places.
 };
 
 /*
@@ -784,29 +1052,52 @@ struct MuzzlePlace
  */
 inline constexpr float TTNK_GUN[3] = { 11.9f, 4.62f, 0.0f };
 
+/*
+ * Where the twin guns of the Attack Buggy turn: on the head of their stand, and the bar between them they tip about. The voxel's guns
+ * are part of its hull, so art.ini has no TurretOffset for them.
+ */
+inline constexpr float BGGY_STAND = -7.83f;
+inline constexpr float BGGY_PIN = -7.674f;
+
+// The axis a model's turret turns about, mesh units ahead of the middle of its hull; by_rules is where art.ini has it for the voxel.
+inline float Turret_Axis(char const * model, float by_rules)
+{
+	return (model != nullptr && Name_Starts(model, "BGGY")) ? BGGY_STAND : by_rules;
+}
+
 inline constexpr MuzzlePlace MUZZLE_PLACES[] = {
+	// Both rails use the same tube row for a simultaneous pair.
 	{ "HMEC", true, { "rail_l", "rail_r" }, 13.4f, { 0.0f, 0.0f }, -1.7f, 1, 2, { 0.0f, 0.0f }, 3.4f },
+	{ "HMEC", false, { "head", "head" }, 14.52f, { -0.47f, -0.47f }, -10.82f, 1, 1, { 0.0f, 0.0f }, 0.0f, false, 3 },		// The small gun under its nose.
 	{ "HMEC", false, { "body", "body" }, -10.5f, { 12.2f, -12.2f }, 30.6f, 2, 1, { 2.3f, -2.3f }, 0.0f },
+	{ "MMCH", false, { "barrel", "barrel" }, 15.1f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f },
+	{ "SMECH", false, { "gun_l", "gun_r" }, 12.44f, { -0.62f, 0.62f }, -0.01f, 1, 1, { 0.0f, 0.0f }, 0.0f, true },		// Where its flames sit: their own nodes shrink to nothing between shots.
 	{ "SONIC", false, { "turret", "turret" }, 14.1f, { 0.0f, 0.0f }, 3.4f, 1, 1, { 0.0f, 0.0f }, 0.0f },
 	{ "HVR", false, { "barrel", "barrel" }, 3.3f, { 3.1f, -3.1f }, 5.25f, 4, 2, { 2.07f, -2.07f }, 2.3f },
 	{ "ORCA", false, { "hull", "hull" }, 6.8f, { 5.56f, -5.56f }, 3.66f, 2, 2, { 2.62f, -2.62f }, 2.42f },
+	{ "ORCAB", false, { "hull", "hull" }, 1.0f, { 2.2f, -2.2f }, 1.0f, 1, 1, { 0.0f, 0.0f }, 0.0f, true },		// Its bombs hang in the belly of either look: the hull hides them until they have
+	{ "ORCAB_2", false, { "hull", "hull" }, 3.0f, { 2.2f, -2.2f }, -0.2f, 1, 1, { 0.0f, 0.0f }, 0.0f, true },	// fallen clear of it, and the second look's open fan shows none.
 	{ "TTNK", false, { "barrel", "barrel" }, TTNK_GUN[0], { TTNK_GUN[1], TTNK_GUN[1] }, TTNK_GUN[2], 1, 1, { 0.0f, 0.0f }, 0.0f },
 	{ "BIKE", false, { "hull", "hull" }, -5.1f, { 6.79f, -6.79f }, 12.42f, 1, 1, { 0.0f, 0.0f }, 0.0f, true },
 	{ "STNK", false, { "hull", "hull" }, 4.45f, { 0.74f, -0.74f }, 11.35f, 2, 1, { 2.26f, -2.26f }, 0.0f },
 	{ "SUBTANK", false, { "flash_l", "flash_r" }, 0.0f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f },
 	{ "REPAIR", false, { "lamp", "lamp" }, 0.510f, { 0.0f, 0.0f }, -0.178f, 1, 1, { 0.0f, 0.0f }, 0.0f },		// Tip of the articulated welding lamp.
-	{ "BGGY", false, { "hull", "hull" }, -0.6f, { 1.9f, -1.9f }, 17.0f, 1, 1, { 0.0f, 0.0f }, 0.0f, true },
+	{ "BGGY", false, { "barrel", "barrel" }, -0.6f - BGGY_PIN, { 1.9f, -1.9f }, 0.4f, 1, 1, { 0.0f, 0.0f }, 0.0f, true },
+	{ "HELI", false, { "flash_l", "flash_r" }, 0.0f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f },
+	{ "TRUCK2", false, { "flash", "flash" }, 0.0f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f, true },
+	{ "HIND", false, { "flash", "flash" }, 0.0f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f, true },
 	{ "APACHE", false, { "hull", "hull" }, 3.55f, { 5.86f, -5.86f }, 4.64f, 1, 1, { 0.0f, 0.0f }, 0.0f, true },
 	{ "SCRIN", false, { "hull", "hull" }, 16.2f, { 6.38f, -6.38f }, 1.7f, 1, 1, { 0.0f, 0.0f }, 0.0f, true },
 	{ "REAPER", false, { "arm_l", "arm_r" }, 6.69f, { 7.48f, -7.48f }, -7.69f, 1, 1, { 0.0f, 0.0f }, 0.0f, false, 0 },	// Its rockets, out of the ring of hollows in the launcher's head,
 	{ "REAPER", false, { "arm_l", "arm_r" }, 9.19f, { 7.48f, -7.48f }, -7.8f, 1, 1, { 0.0f, 0.0f }, 0.0f, true, 1 },	// and its web, off the point of it.
 	{ "DEFENDER", false, { "fore_r", "fore_l" }, 33.2f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f },		// Right shot first (tick 8), then left (tick 3).
 	{ "TD1TNK", false, { "barrel", "barrel" }, 10.40f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f },
+	{ "3TNK", false, { "flash_l", "flash_r" }, 0.0f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f },
 	{ "TD2TNK", false, { "flash", "flash" }, 0.0f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f },
 	{ "TD4TNK", false, { "flash_l", "flash_r" }, 0.0f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f, false, 0 },
-	{ "TD4TNK", false, { "turret", "turret" }, -2.61f, { 10.14f, -10.14f }, 3.43f, 2, 3, { 1.37f, -1.37f }, 1.20f, false, 1 },
+	{ "TD4TNK", false, { "turret", "turret" }, -2.4f, { 9.46f, -9.46f }, 2.23f, 2, 3, { 1.37f, -1.37f }, 1.20f, false, 1 },
 	{ "4TNK", false, { "flash_l", "flash_r" }, 0.0f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f, false, 0 },
-	{ "4TNK", false, { "turret", "turret" }, -2.61f, { 10.14f, -10.14f }, 3.43f, 2, 3, { 1.37f, -1.37f }, 1.20f, false, 1 },
+	{ "4TNK", false, { "turret", "turret" }, -2.4f, { 9.46f, -9.46f }, 2.23f, 2, 3, { 1.37f, -1.37f }, 1.20f, false, 1 },
 	{ "TDJEEP", false, { "barrel", "barrel" }, 7.0f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f },
 	{ "TDM113", false, { "barrel", "barrel" }, 7.0f, { 0.0f, 0.0f }, 0.0f, 1, 1, { 0.0f, 0.0f }, 0.0f },
 	{ "TDMLRS", false, { "barrel", "barrel" }, 16.1f, { 1.87f, -1.87f }, 4.07f, 3, 2, { 1.6f, -1.6f }, 1.63f },
@@ -817,8 +1108,9 @@ inline constexpr MuzzlePlace MUZZLE_PLACES[] = {
 
 /*
  * The lamps of the models that lie more than two pixels beside those of their voxels (vehiclelights_data.h, vehiclelamps_data.h):
- * ahead, half the way between the two of a pair or how far left of the middle the one is, and up, from the draw point. All are on
- * the hull. A lamp that is not named here, one at height 0, stays where the voxel has it.
+ * ahead, half the way between the two of a pair or how far left of the middle the one is, and up, from the draw point of the model
+ * at rest. Each goes where the node it sits on goes (Lamp_Points). A lamp that is not named here, one at height 0, is where the
+ * voxel has it, and on the hull.
  */
 struct LampSpot
 {
@@ -826,7 +1118,8 @@ struct LampSpot
 	float Y = 0.0f;
 	float Z = 0.0f;
 	bool One = false;
-	bool OnTurret = false;		// Attached to the rotating turret/torso node instead of the hull.
+	bool OnTurret = false;		// On the node "turret", and turned as the game's turret while the model was not drawn.
+	char const * Node = nullptr;	// The node it is on, where that is neither the turret nor the hull.
 };
 
 struct LampPlace
@@ -840,17 +1133,18 @@ struct LampPlace
 inline constexpr LampPlace LAMP_PLACES[] = {
 	{ "APC", { 20.2f, 4.4f, 11.1f }, { -17.4f, 10.2f, 8.4f } },
 	{ "APCW", { 20.2f, 4.4f, 4.8f }, { -17.4f, 10.2f, 2.1f } },
-	{ "MCV", { 23.9f, 7.2f, 4.2f } },
-	{ "NMCV", { 23.9f, 7.2f, 4.2f } },		// This and NLPST: Nod's own, of the same shape.
+	{ "MCV", { 23.9f, 7.2f, 4.2f, true } },		// Two close together, in the cab on its left.
+	{ "NMCV", { 23.9f, 7.2f, 4.2f, true } },		// This and NLPST: Nod's own, of the same shape.
 	{ "HVR", { 17.8f, 6.0f, 2.6f }, { -18.0f, 10.5f, 4.6f } },
 	{ "LPST", { 19.2f, 4.4f, 6.7f }, { -19.45f, 3.47f, 4.34f, true } },
 	{ "NLPST", { 19.2f, 4.4f, 6.7f }, { -19.45f, 3.47f, 4.34f, true } },
 	{ "SONIC", { 25.2f, 5.1f, 7.3f }, { -22.5f, 6.8f, 5.5f } },
-	{ "HMEC", { 32.0f, 0.25f, 14.8f, true } },
+	{ "HMEC", { 32.0f, 0.25f, 14.8f, true, false, "head" } },
 	{ "MMCH", { 9.3f, 6.0f, 29.0f, false, true }, { -15.9f, 5.6f, 26.9f, false, true } },
-	{ "SMECH", { -1.5f, -5.6f, 25.55f, true } },
-	{ "DEFENDER", { 14.4f, 0.0f, 77.8f, true } },
-	{ "REAPER", { 0.5f, 0.0f, 15.3f, true } },
+	{ "SMECH", { -1.5f, -5.6f, 25.55f, true, false, "torso" } },
+	{ "JUGGER", { 1.4f, 0.0f, 28.4f, true, true } },		// Under the slit of the cab.
+	{ "DEFENDER", { 14.4f, 0.0f, 77.8f, true, false, "torso" } },
+	{ "REAPER", { 0.5f, 0.0f, 15.3f, true, false, "torso" } },
 	{ "BGGY", { 14.4f, 4.4f, 7.2f } },
 	{ "SGEN", {}, { -19.5f, 4.2f, 12.4f } },
 	{ "MWAR_NOD", { 22.9f, 3.3f, 9.1f } },
@@ -858,8 +1152,15 @@ inline constexpr LampPlace LAMP_PLACES[] = {
 	{ "TTNK", { 11.9f, 7.25f, 8.5f } },
 	{ "BIKE", { 11.5f, 0.0f, 11.3f, true }, { -15.2f, 0.0f, 11.7f, true } },
 	{ "WEED", { 13.4f, 2.0f, 6.1f, true } },		// Two work lamps close together, left of the middle.
-	{ "ART2", { 17.4f, 7.7f, 6.0f } },
-	{ "REPAIR", { 8.65f, 3.2f, 10.14f } },
+	{ "ART2", { 11.4f, 11.4f, 5.0f } },		// The white ones; those farther ahead are amber markers.
+	{ "HARV", { 19.7f, 5.5f, 13.0f }, { -21.1f, 7.5f, 6.5f } },		// From here to M_EMP, and the JUGGER above: no lamps modelled, so the corners of the cab and of the frame.
+	{ "HORV", { 19.7f, 5.5f, 13.0f }, { -21.1f, 7.5f, 6.5f } },
+	{ "NHARV", { 20.1f, 5.5f, 13.0f }, { -21.1f, 7.5f, 7.0f } },
+	{ "NHORV", { 20.1f, 5.5f, 13.0f }, { -21.1f, 7.5f, 7.0f } },
+	{ "STNK", { 16.8f, 11.0f, 5.5f }, { -18.6f, 11.0f, 5.0f } },
+	{ "SAPC", { 16.2f, 6.0f, 10.0f }, { -15.4f, 5.5f, 6.0f } },
+	{ "M_EMP", { 17.2f, 11.0f, 7.0f }, { -19.2f, 11.0f, 7.0f } },
+	{ "REPAIR", { 8.65f, 3.2f, 10.14f, true } },
 	{ "CAR", { 14.5f, 3.8f, 5.0f }, { -14.2f, 4.0f, 5.2f } },
 	{ "PICK", { 13.9f, 4.4f, 6.5f }, { -16.1f, 5.5f, 6.3f } },
 	{ "BUS", { 21.5f, 4.7f, 5.0f }, { -22.2f, 4.3f, 7.0f } },
@@ -869,15 +1170,52 @@ inline constexpr LampPlace LAMP_PLACES[] = {
 	{ "ICBM", { 38.4f, 4.2f, 6.2f }, { -29.4f, 4.4f, 5.1f } },
 	{ "MONOENG", { 24.3f, 4.9f, 5.9f }, { -25.1f, 5.1f, 4.8f } },
 	{ "MONOCAR", {}, { -24.9f, 5.1f, 4.8f } },
-	{ "CARGOCAR", {}, { -24.9f, 5.1f, 4.8f } },
+	{ "CARGOCAR", {}, { -24.9f, 5.1f, 4.8f, true } },		// The other is behind the ladder.
+	{ "TKSHNK", { 22.0f, 4.9f, 6.0f }, { -25.2f, 5.1f, 5.0f } },
+	{ "TKCOMM", { 25.4f, 5.5f, 5.2f }, { -25.1f, 5.4f, 4.9f } },
+	{ "TKPASS", {}, { -24.9f, 5.0f, 4.8f } },
+	{ "TKDOUB", {}, { -24.9f, 5.0f, 4.8f } },
+	{ "TKCONT", {}, { -25.6f, 5.4f, 4.6f } },
+	{ "TKTANK", {}, { -25.6f, 5.4f, 4.6f } },
+	{ "TKARMD", {}, { -24.8f, 5.4f, 4.8f } },
+	{ "TKMAINT", { 24.9f, 5.6f, 5.2f }, { -25.6f, 5.3f, 4.6f } },
+	{ "TKKBOX", { 12.2f, 3.0f, 5.7f }, { -12.0f, 5.0f, 9.2f } },
+	{ "TKKOBV", { 12.3f, 3.8f, 5.7f }, { -12.0f, 5.0f, 9.2f } },
+	{ "TKKTR", { 12.9f, 4.1f, 5.2f }, { -12.6f, 4.5f, 3.7f } },
+	{ "TKSHOB", { 16.1f, 4.6f, 5.2f }, { -15.5f, 5.5f, 5.2f } },
+	{ "TKKEI", { 10.9f, 0.0f, 4.7f, true }, { -10.5f, 0.0f, 5.8f, true } },
+	{ "TKTAXI", { 11.6f, 4.3f, 2.6f }, { -12.6f, 4.3f, 2.6f } },
+	{ "TKDELV", { 7.7f, 0.7f, 8.8f }, { -7.7f, 3.2f, 11.3f } },
+	{ "TKCLNR", { 16.4f, 3.9f, 3.1f }, { -15.0f, 3.5f, 5.6f } },
+	{ "TKMAIV", { 12.5f, 2.2f, 4.8f }, { -9.7f, 3.4f, 6.3f } },
+	{ "TKSHTL", { 19.7f, 1.9f, 5.1f }, { -19.7f, 1.9f, 5.1f } },
+	{ "TKSEDN", { 15.3f, 5.2f, 4.6f }, { -15.2f, 4.7f, 4.9f } },
+	{ "TKHATC", { 13.6f, 4.1f, 4.9f }, { -13.5f, 5.2f, 6.0f } },
+	{ "TKMPV", { 17.2f, 5.1f, 6.2f }, { -17.1f, 4.0f, 6.5f } },
+	{ "TKCPEX", { 15.7f, 4.8f, 4.0f }, { -15.8f, 4.2f, 4.5f } },
+	{ "TKCVAN", { 16.5f, 5.5f, 5.2f }, { -16.5f, 5.7f, 5.9f } },
+	{ "TKCROS", { 13.5f, 4.4f, 5.4f }, { -13.2f, 4.8f, 3.9f } },
+	{ "TKAMBU", { 16.7f, 5.6f, 5.1f }, { -16.9f, 5.8f, 5.8f } },
+	{ "JPEXP1", { 24.5f, 4.6f, 6.0f } },
+	{ "JPLOC1", { 25.5f, 5.2f, 4.9f } },
+	{ "JPFRTL", { 25.1f, 6.1f, 5.3f } },
+	{ "HELI", { 20.88f, -0.40f, 5.28f, true }, { -23.56f, 0.0f, 8.64f, true }, { 7.04f, 7.60f, 5.20f } },
+	{ "HIND", { 19.50f, -0.85f, 3.64f, true }, { -10.53f, 0.0f, 8.71f, true }, { 3.77f, 8.32f, 5.59f } },
+	{ "TRAN", { 19.47f, 1.12f, 3.17f }, { -19.47f, 1.72f, 8.32f } },
 	{ "ORCA", {}, {}, { 5.3f, 12.6f, 4.7f } },
+	{ "FHAWK", { 17.8f, 0.0f, 3.22f, true }, { -17.3f, 0.0f, 7.10f, true }, { -9.3f, 19.15f, 3.78f } },
 	{ "ORCAB", {}, { 6.6f, 0.0f, 11.1f, true }, { 6.5f, 13.6f, 6.3f } },
 	{ "ORCAB_2", { 14.9f, -0.4f, 2.35f, true }, {}, { 0.8f, 17.4f, 4.1f } },
 	{ "ORCATRAN", { 34.5f, 4.0f, 5.3f } },
-	{ "DSHP", {}, { -52.5f, 0.0f, 18.1f, true }, { 2.0f, 22.0f, 19.5f } },
+	{ "DSHP", {}, { -52.5f, 0.0f, 18.1f, true }, { 16.4f, 22.0f, 19.9f } },		// On the axis the fore engines tilt about.
 	{ "SCRIN", {}, { -10.6f, 5.4f, 1.9f } },
-	{ "MNTK", { 22.8f, 10.3f, 16.9f }, { -39.9f, 11.0f, 15.7f } },
+	{ "MNTK", { 22.8f, 10.3f, 16.9f, false, false, "hood" }, { -39.9f, 11.0f, 15.7f } },
 	{ "TD1TNK", { 13.06f, 5.15f, 7.00f }, { -17.01f, 4.94f, 9.05f } },
+	{ "3TNK", { 15.17f, 6.11f, 7.22f }, { -16.69f, 7.53f, 5.59f } },
+	{ "TRUCK2", { 16.32f, 4.14f, 6.58f }, { -13.67f, 4.53f, 8.09f } },
+	{ "TRUK", { 19.03f, 3.67f, 7.39f }, { -19.72f, 4.89f, 5.07f } },
+	{ "MNLY", { 16.38f, 6.16f, 9.96f }, { -15.69f, 6.64f, 7.94f } },
+	{ "MRJ", { 17.11f, 5.87f, 9.55f }, { -18.20f, 8.38f, 7.43f } },
 	{ "TD2TNK", { 13.2f, 4.1f, 7.1f }, { -20.0f, 6.9f, 7.7f } },
 	{ "TD4TNK", { 15.25f, 2.55f, 6.75f }, { -20.80f, 9.72f, 5.85f } },
 	{ "4TNK", { 15.25f, 2.55f, 6.75f }, { -20.80f, 9.72f, 5.85f } },
@@ -919,6 +1257,10 @@ inline constexpr ExhaustPlace EXHAUST_PLACES[] = {
 	{ "MWAR_NOD", EXHAUST_STACK, -9.95f, 0.0f, 18.7f, false, 1.25f },
 	{ "SGEN", EXHAUST_STACK, -6.5f, 6.2f, 9.7f, true, 0.95f },
 	{ "TD1TNK", EXHAUST_REAR, -17.5f, 4.5f, 9.5f, true, 0.85f },
+	{ "3TNK", EXHAUST_REAR, -16.6f, 0.0f, 5.81f, false, 1.14f },
+	{ "TRUK", EXHAUST_STACK, 3.80f, -5.31f, 16.01f, false, 0.74f },
+	{ "MNLY", EXHAUST_STACK, 2.52f, 5.32f, 14.50f, false, 0.70f },
+	{ "MRJ", EXHAUST_REAR, -18.18f, 0.0f, 8.37f, false, 0.67f },
 	{ "TD2TNK", EXHAUST_REAR, -19.5f, 5.5f, 8.2f, true, 1.0f },
 	{ "TD4TNK", EXHAUST_REAR, -20.5f, 7.5f, 9.0f, true, 1.25f },
 	{ "4TNK", EXHAUST_REAR, -20.5f, 7.5f, 9.0f, true, 1.25f },
@@ -964,11 +1306,206 @@ inline ExhaustPlace const * Find_Exhaust(char const * model)
 	return (model != nullptr) ? Find_Row(EXHAUST_PLACES, model, [](ExhaustPlace const &) { return true; }) : nullptr;
 }
 
+/*
+ * Measured doorway / ramp geometry of ground transports in TSM mesh units (+X forward, -X rear, +Y left, +Z up).
+ * Front == false: stern ramp folding aft (-X, negative RotY). SAPC and TDM113 lean slightly when shut; GroundZ tunes how far they open.
+ * Front == true: bow ramp folding forward (+X, positive RotY), measured on the sloping bow plate with LeanX = TopX - HingeX.
+ */
+struct TransportDoorPlace
+{
+	char const * Model;
+	float HingeX;
+	float HalfWidth;
+	float HingeZ;
+	float TopZ;
+	float GroundZ;
+	float LeanX = 0.0f;
+	bool Front = false;
+};
+
+inline constexpr TransportDoorPlace TRANSPORT_DOOR_PLACES[] = {
+	{ "APC",     14.26f, 3.70f, 4.35f,  9.18f,  0.00f, 4.70f, true  },
+	{ "APCW",    16.39f, 3.55f, 0.20f,  2.84f,  0.00f, 2.57f, true  },
+	{ "SAPC",   -15.42f, 4.42f, 5.10f,  9.56f,  2.29f, 0.00f, false },
+	{ "TDM113", -13.05f, 5.62f, 3.05f, 14.32f,  0.40f, 0.00f, false },
+	{ "MNTK",   -39.92f, 6.20f, 7.42f, 20.80f,  0.15f, 0.00f, false },
+};
+
+inline TransportDoorPlace const * Find_Transport_Door(char const * model)
+{
+	return (model != nullptr) ? Find_Row(TRANSPORT_DOOR_PLACES, model, [](TransportDoorPlace const &) { return true; }) : nullptr;
+}
+
+inline float Transport_Door_Full_Open_Rad(TransportDoorPlace const & place)
+{
+	if (!place.Front && place.LeanX == 0.0f) {
+		return Transport_Door_Full_Open_Rad(place.HingeZ, place.TopZ, place.GroundZ);
+	}
+	float const dir = place.Front ? 1.0f : -1.0f;
+	float const up = std::max(place.TopZ - place.HingeZ, 0.5f);
+	float const along = dir * place.LeanX;
+	float const ramp_len = std::max(std::hypot(along, up), 3.0f);
+	float const lean_rad = std::atan2(along, up);
+	float const drop_z = place.HingeZ - (place.GroundZ + 0.25f);
+	float const below_horiz = std::asin(std::clamp(drop_z / ramp_len, -0.25f, 0.78f));
+	float const swing = (0.5f * PI_F - lean_rad) + below_horiz;
+	if (place.Front) {
+		return std::clamp(swing, TRANSPORT_DOOR_FRONT_MIN_OPEN_RAD, TRANSPORT_DOOR_FRONT_MAX_OPEN_RAD);
+	}
+	return std::clamp(-swing, TRANSPORT_DOOR_MIN_OPEN_RAD, TRANSPORT_DOOR_MAX_OPEN_RAD);
+}
+
+// True when a straight visual step-out slide from the door to a passenger at local hull (rel_x, rel_y)
+// stays on the door's side of the hull without cutting across the body.
+inline bool Transport_Exit_Slide_Clear(TransportDoorPlace const & place, float rel_x, float rel_y)
+{
+	float const out_sign = place.Front ? 1.0f : -1.0f;
+	float const door_top_x = place.HingeX + place.LeanX;
+	float const ahead = out_sign * (rel_x - place.HingeX);
+	if (ahead < 0.0f) {
+		return false;
+	}
+	return ahead >= 0.35f * std::fabs(rel_y) && out_sign * rel_x >= out_sign * door_top_x - 2.0f;
+}
+
+inline float Transport_Door_Rad(float open, TransportDoorPlace const & place)
+{
+	return Transport_Door_Rad(open, Transport_Door_Full_Open_Rad(place));
+}
+
+inline float Transport_Door_Rad(float open, TransportDoorPlace const * place)
+{
+	return (place != nullptr) ? Transport_Door_Rad(open, *place) : Transport_Door_Rad(open);
+}
+
+inline constexpr float TRANSPORT_DOOR_OPEN_S = 0.14f;
+inline constexpr float TRANSPORT_DOOR_HOLD_S = 0.55f;
+inline constexpr float TRANSPORT_DOOR_CLOSE_IDLE_S = 0.26f;
+inline constexpr float TRANSPORT_DOOR_CLOSE_MOVE_S = 0.16f;
+
+/*
+ * Presentation-only rear transport door timing curve (never locks vehicle movement):
+ * opens in ~0.14s (smooth cubic ease-out), holds ~0.55s from last board/exit event,
+ * closes smoothly in ~0.26s when stationary or ~0.16s while moving, and reopens smoothly
+ * without snapping if re-triggered while closing.
+ */
+struct TransportDoorMotion
+{
+	enum Phase : uint8_t
+	{
+		PHASE_CLOSED = 0,
+		PHASE_OPENING = 1,
+		PHASE_HOLDING = 2,
+		PHASE_CLOSING = 3
+	};
+
+	Phase State = PHASE_CLOSED;
+	float Open = 0.0f;
+	float StartOpen = 0.0f;
+	float Elapsed = 0.0f;
+	float CloseProgress = 0.0f;
+
+	bool Active(void) const
+	{
+		return State != PHASE_CLOSED || Open > 1.0e-4f;
+	}
+
+	static float Ease_Out_Cubic(float u)
+	{
+		float const t = std::clamp(u, 0.0f, 1.0f);
+		float const inv = 1.0f - t;
+		return 1.0f - inv * inv * inv;
+	}
+
+	static float Ease_Close(float u)
+	{
+		float const t = std::clamp(u, 0.0f, 1.0f);
+		return t * t * (3.0f - 2.0f * t);
+	}
+
+	void Trigger(void)
+	{
+		if (State == PHASE_HOLDING || (State == PHASE_OPENING && Open >= 0.9999f)) {
+			State = PHASE_HOLDING;
+			Open = 1.0f;
+			Elapsed = 0.0f;
+			CloseProgress = 0.0f;
+			return;
+		}
+		if (State == PHASE_OPENING) {
+			return;
+		}
+		StartOpen = std::clamp(Open, 0.0f, 1.0f);
+		Elapsed = 0.0f;
+		CloseProgress = 0.0f;
+		if (StartOpen >= 0.9999f) {
+			State = PHASE_HOLDING;
+			Open = 1.0f;
+		} else {
+			State = PHASE_OPENING;
+		}
+	}
+
+	void Advance(float dt_s, bool moving)
+	{
+		if (dt_s <= 0.0f || State == PHASE_CLOSED) {
+			return;
+		}
+		constexpr float EPS = 1.0e-5f;
+		float rem = dt_s;
+		if (State == PHASE_OPENING) {
+			float const span = std::max(1.0f - StartOpen, 1.0e-4f);
+			float const open_dur = TRANSPORT_DOOR_OPEN_S * (0.35f + 0.65f * span);
+			float const need = std::max(open_dur - Elapsed, 0.0f);
+			if (rem + EPS < need) {
+				Elapsed += rem;
+				Open = StartOpen + (1.0f - StartOpen) * Ease_Out_Cubic(Elapsed / open_dur);
+				return;
+			}
+			rem = std::max(0.0f, rem - need);
+			Open = 1.0f;
+			State = PHASE_HOLDING;
+			Elapsed = 0.0f;
+		}
+		if (State == PHASE_HOLDING) {
+			float const need = std::max(TRANSPORT_DOOR_HOLD_S - Elapsed, 0.0f);
+			if (rem + EPS < need) {
+				Elapsed += rem;
+				Open = 1.0f;
+				return;
+			}
+			rem = std::max(0.0f, rem - need);
+			State = PHASE_CLOSING;
+			StartOpen = 1.0f;
+			CloseProgress = 0.0f;
+			Elapsed = 0.0f;
+		}
+		if (State == PHASE_CLOSING) {
+			if (rem <= 0.0f && CloseProgress <= 0.0f) {
+				Open = StartOpen;
+				return;
+			}
+			float const close_dur = std::max(moving ? TRANSPORT_DOOR_CLOSE_MOVE_S : TRANSPORT_DOOR_CLOSE_IDLE_S, 1.0e-4f);
+			float const need = std::max((1.0f - CloseProgress) * close_dur, 0.0f);
+			if (rem + EPS >= need) {
+				CloseProgress = 1.0f;
+				Open = 0.0f;
+				StartOpen = 0.0f;
+				Elapsed = 0.0f;
+				State = PHASE_CLOSED;
+				return;
+			}
+			CloseProgress = std::clamp(CloseProgress + rem / close_dur, 0.0f, 1.0f);
+			Open = StartOpen * (1.0f - Ease_Close(CloseProgress));
+		}
+	}
+};
+
 // How far a model's barrel node runs back at a shot (mesh units).
 inline float Barrel_Recoil_Scale(char const * model)
 {
 	if (model != nullptr) {
-		if (Name_Starts(model, "TDJEEP") || Name_Starts(model, "TDM113")) {
+		if (Name_Starts(model, "TDJEEP") || Name_Starts(model, "TDM113") || Name_Starts(model, "BGGY")) {
 			return 0.4f;
 		}
 		if (Name_Starts(model, "TDMLRS") || Name_Starts(model, "HVR")) {
@@ -977,7 +1514,7 @@ inline float Barrel_Recoil_Scale(char const * model)
 		if (Name_Starts(model, "TD1TNK") || Name_Starts(model, "TTNK")) {
 			return 2.0f;
 		}
-		if (Name_Starts(model, "TD2TNK") || Name_Starts(model, "TD4TNK") || Name_Starts(model, "4TNK")) {
+		if (Name_Starts(model, "3TNK") || Name_Starts(model, "TD2TNK") || Name_Starts(model, "TD4TNK") || Name_Starts(model, "4TNK")) {
 			return 2.5f;
 		}
 		if (Name_Starts(model, "TDARTY")) {
@@ -990,6 +1527,34 @@ inline float Barrel_Recoil_Scale(char const * model)
 inline LampPlace const * Find_Lamps(char const * model)
 {
 	return Find_Row(LAMP_PLACES, model, [](LampPlace const &) { return true; });
+}
+
+/*
+ * Where the lamps of this spot are on a model whose nodes were drawn like this, from its draw point: the left and the right one, or
+ * twice the one there is. node is the one they sit on; aim is where that points, radians from ahead to the left.
+ */
+inline void Lamp_Points(LampSpot const & spot, int node, int const * parents, float const (*pivots)[3], Mat34 const * nodes,
+	float (&left)[3], float (&right)[3], float & aim)
+{
+	float rest[3] = {};
+	for (int n = node; n >= 0; n = parents[n]) {
+		for (int c = 0; c < 3; ++c) {
+			rest[c] += pivots[n][c];
+		}
+	}
+	Mat34 const & at = nodes[node];
+	at.Transform_Point(spot.X - rest[0], spot.Y - rest[1], spot.Z - rest[2], left[0], left[1], left[2]);
+	at.Transform_Point(spot.X - rest[0], (spot.One ? spot.Y : -spot.Y) - rest[1], spot.Z - rest[2], right[0], right[1], right[2]);
+	aim = std::atan2(at.M[4], at.M[0]);
+}
+
+// Projects a mesh-space lamp point relative to the model's tactical draw point into fs_worldlight flare coordinates (at = floor(gl_FragCoord) - view).
+inline void Project_Lamp_Px(float draw_x, float draw_y, float const (&at)[3], float (&out_px)[2])
+{
+	float const rx = INV_SQRT2 * (at[0] + at[1]);
+	float const ry = INV_SQRT2 * (-at[0] + at[1]);
+	out_px[0] = draw_x + rx - 0.5f;
+	out_px[1] = draw_y - (0.5f * ry + SIN_60 * at[2]) - 0.5f;
 }
 
 /*
@@ -1010,6 +1575,7 @@ inline float Stand_Lift(float low, float height)
 inline int Muzzle_Side(MuzzlePlace const & place, int burst, unsigned fired, unsigned & out_shot)
 {
 	out_shot = fired / 2u;
+	// Paired rails are requested twice with opposite burst parity, independent of the shot counter.
 	return place.Singles ? int(fired & 1u) : (burst & 1);
 }
 
@@ -1188,6 +1754,8 @@ struct MammothWalk
 		bool Down = true;
 		double From = 0.0;						// Its share of the cycle when it was lifted,
 		double Length = 1.0, Done = 0.0;		// how much of the cycle its swing takes and how much of that is over.
+		double Gone = 0.0;						// How far the cycle itself has gone on since.
+		bool First = false;						// The step that sets the machine off.
 	};
 
 	Foot Feet[4];
@@ -1200,7 +1768,6 @@ struct MammothWalk
 	double SinceMoved = 1.0e6;
 	double Heave = 0.0, HeaveSpeed = 0.0;
 	double Sway[2] = {}, SwaySpeed[2] = {};
-	double HeadYaw = 0.0;
 	double Nod = 0.0;
 	double Scale = 1.0;
 	float Stand[4][3] = {};
@@ -1233,6 +1800,27 @@ struct MammothWalk
 		return double(Stand[leg][axis]) + (s - 0.5 * double(MAMMOTH_DUTY)) * Way[leg][axis];
 	}
 
+	// Where a foot is now, in the hull's frame, and how much of its swing is over.
+	void Place(int leg, double & bx, double & by, double & yaw, double & u) const
+	{
+		Foot const & foot = Feet[leg];
+		From_Ground(foot.X, foot.Y, bx, by);
+		yaw = std::remainder(foot.Yaw - Yaw, 2.0 * double(PI_F));
+		u = 0.0;
+		if (foot.Down) {
+			return;
+		}
+		u = std::clamp(foot.Done / foot.Length, 0.0, 1.0);
+		double at = foot.From + foot.Length;		// Its share of the cycle when it comes down.
+		at -= std::floor(at + 1.0e-9);
+		// It leaves its old place and meets the new one at the ground's own speed: the new one still comes nearer while the machine moves.
+		double const e = u * u * (3.0 - 2.0 * u);
+		double const ahead = std::max(foot.Length - foot.Gone, 0.0) * Run;
+		bx += (Due(leg, 0, at) - ahead * Way[leg][0] - bx) * e;
+		by += (Due(leg, 1, at) - ahead * Way[leg][1] - by) * e;
+		yaw += ((at - 0.5 * double(MAMMOTH_DUTY) - ahead) * WayYaw - yaw) * e;
+	}
+
 	// Stands it on all four feet here.
 	void Reset(float const (*pivots)[3], double x, double y, double yaw)
 	{
@@ -1252,9 +1840,10 @@ struct MammothWalk
 
 	/*
 	 * One picture on. ms is 0 while the game stands still; on_spot is how much of a cycle an idle animation steps in place; carried
-	 * holds the legs as they are while the machine is lifted through the air.
+	 * holds the legs as they are while the machine is lifted through the air. hold_ms: movement stays movement for this long, over ticks
+	 * that move nothing; 0 for a machine that is known to have stopped.
 	 */
-	void Advance(float const (*pivots)[3], double x, double y, double yaw, double ms, double on_spot, bool carried)
+	void Advance(float const (*pivots)[3], double x, double y, double yaw, double ms, double on_spot, bool carried, double hold_ms = MAMMOTH_HOLD_MS)
 	{
 		if (!Started || std::hypot(x - X, y - Y) > MAMMOTH_JUMP) {
 			Reset(pivots, x, y, yaw);
@@ -1266,12 +1855,26 @@ struct MammothWalk
 		double const turn = std::remainder(yaw - Yaw, 2.0 * double(PI_F));
 		for (int k = 1; k <= parts; ++k) {
 			double const share = double(k) / double(parts);
-			Advance_Part(from[0] + (x - from[0]) * share, from[1] + (y - from[1]) * share, from[2] + turn * share, ms / double(parts), on_spot / double(parts), carried);
+			Advance_Part(from[0] + (x - from[0]) * share, from[1] + (y - from[1]) * share, from[2] + turn * share, ms / double(parts), on_spot / double(parts), carried, hold_ms);
 		}
 	}
 
 private:
-	void Advance_Part(double x, double y, double yaw, double ms, double on_spot, bool carried)
+	// Lifts a foot. It comes down for the next stand, or into this one where there is time for it.
+	void Lift(int leg, bool due)
+	{
+		Foot & foot = Feet[leg];
+		double const s = Own_Phase(leg);
+		double const swing = 1.0 - double(MAMMOTH_DUTY);
+		foot.Down = false;
+		foot.First = false;
+		foot.From = s;
+		foot.Done = 0.0;
+		foot.Gone = 0.0;
+		foot.Length = due ? std::max(1.0 - s, double(MAMMOTH_QUICK)) : ((s + swing > double(MAMMOTH_DUTY)) ? 1.0 - s : swing);
+	}
+
+	void Advance_Part(double x, double y, double yaw, double ms, double on_spot, bool carried, double hold_ms)
 	{
 		double const turned = std::remainder(yaw - Yaw, 2.0 * double(PI_F));
 		double held[4][2];
@@ -1314,13 +1917,21 @@ private:
 			for (int leg = 0; leg < 4; ++leg) {
 				side = std::max(side, std::abs(went[leg][1]) / travel);
 			}
-			Reach = std::min(1.0, double(MAMMOTH_SIDE_STRIDE) / (double(MAMMOTH_STRIDE) * std::max(side, 1.0e-3)));
+			// To the side its steps are short, but not so short that the feet would whirl in a quick turn.
+			double const aside = std::clamp(travel / Scale * side * MAMMOTH_CYCLE_MS / std::max(ms, 1.0), double(MAMMOTH_SIDE_STRIDE), double(MAMMOTH_SIDE_FARTHEST));
+			Reach = std::min(1.0, aside / (double(MAMMOTH_STRIDE) * std::max(side, 1.0e-3)));
 		}
 		double const stride = double(MAMMOTH_STRIDE) * Scale * Reach;
+		bool airborne = false;
+		for (Foot const & foot : Feet) {
+			airborne = airborne || !foot.Down;
+		}
+		bool const sets_off = steps && Run <= 0.0 && !airborne;
 		if (steps) {
 			SinceMoved = 0.0;
 			step = travel / stride;
-			double const take = 1.0 - std::exp(-std::max(ms, 1.0) / 110.0);
+			// One that sets off takes the new way at once.
+			double const take = sets_off ? 1.0 : 1.0 - std::exp(-std::max(ms, 1.0) / 110.0);
 			for (int leg = 0; leg < 4; ++leg) {
 				for (int k = 0; k < 2; ++k) {
 					Way[leg][k] += (went[leg][k] / step - Way[leg][k]) * take;
@@ -1330,7 +1941,7 @@ private:
 		} else {
 			SinceMoved += ms;
 		}
-		bool const moving = SinceMoved < MAMMOTH_HOLD_MS;
+		bool const moving = steps || SinceMoved < hold_ms;
 		if (!moving && on_spot > 0.0) {
 			// Idle steps on the spot: the feet go up and come down where they belong.
 			step = on_spot;
@@ -1339,24 +1950,52 @@ private:
 				Way[leg][1] *= std::exp(-ms / 200.0);
 			}
 			WayYaw *= std::exp(-ms / 200.0);
-		} else if (!moving) {
-			// Stopped: a foot in the air is still set down.
-			bool lifted = false;
-			for (Foot const & foot : Feet) {
-				lifted = lifted || !foot.Down;
-			}
-			step = lifted ? MAMMOTH_FINISH * ms / 1000.0 : 0.0;
 		}
-		Run += std::clamp((moving ? 1.0 : 0.0) - Run, -ms / 220.0, ms / 60.0);
+		Run = sets_off ? 1.0 : Run + std::clamp((moving ? 1.0 : 0.0) - Run, -ms / MAMMOTH_DOWN_MS, ms / 60.0);
 		step = std::min(step, 0.25);
 
+		if (sets_off) {
+			// The foot that stands farthest back on the way goes in this very picture, and the others after it as ever.
+			int first = 0;
+			double farthest = -1.0e9;
+			for (int leg = 0; leg < 4; ++leg) {
+				double bx, by;
+				From_Ground(Feet[leg].X, Feet[leg].Y, bx, by);
+				double const way = std::max(std::hypot(Way[leg][0], Way[leg][1]), 1.0e-6);
+				double const back = ((bx - double(Stand[leg][0])) * Way[leg][0] + (by - double(Stand[leg][1])) * Way[leg][1]) / way;
+				if (back > farthest) {
+					farthest = back;
+					first = leg;
+				}
+			}
+			Phase = double(MAMMOTH_STRIKE[first]) + double(MAMMOTH_DUTY);
+			Phase -= std::floor(Phase);
+			Lift(first, true);
+			Feet[first].First = true;
+		}
+		// The cycle goes with the first step, not with the ground, until that foot is down: it is a short step, and the next foot follows it soon.
+		for (Foot const & foot : Feet) {
+			if (moving && !foot.Down && foot.First) {
+				step = std::max({ step, std::min(2.0 * step, foot.Length * ms / MAMMOTH_FIRST_MS), foot.Length * ms / MAMMOTH_WAIT_MS });
+				break;
+			}
+		}
 		Phase += step;
 		Phase -= std::floor(Phase);
 
 		int lifted = 0;
+		double const straight = travel / (double(MAMMOTH_STRIDE) * Scale);
 		for (Foot & foot : Feet) {
-			foot.Done += step;
-			lifted += foot.Down ? 0 : 1;
+			if (foot.Down) {
+				continue;
+			}
+			lifted++;
+			double swing = std::min(step, std::max(foot.Length * ms / MAMMOTH_SWING_MS, straight));
+			if (!moving && on_spot <= 0.0) {
+				swing = foot.Length * ms / MAMMOTH_DOWN_MS;		// Stopped: a foot in the air is still set down, at once.
+			}
+			foot.Done += swing;
+			foot.Gone += step;
 		}
 		double weight = 0.0;
 		double middle[2] = {};
@@ -1366,24 +2005,21 @@ private:
 			double const s = Own_Phase(leg);
 			if (!foot.Down && foot.Done >= foot.Length) {
 				// Set down where the swing led it, which is where the ground then carries it back from.
+				double tx, ty, tyaw, u;
+				Place(leg, tx, ty, tyaw, u);
 				foot.Down = true;
 				lifted--;
-				To_Ground(Due(leg, 0, s), Due(leg, 1, s), foot.X, foot.Y);
-				foot.Yaw = Yaw + (s - 0.5 * double(MAMMOTH_DUTY)) * WayYaw;
+				To_Ground(tx, ty, foot.X, foot.Y);
+				foot.Yaw = Yaw + tyaw;
 				HeaveSpeed -= double(MAMMOTH_SETTLE) * (0.4 + 0.6 * std::min(Run, 1.0)) * Reach;
 			}
 			double bx, by;
 			From_Ground(foot.X, foot.Y, bx, by);
 			if (foot.Down && lifted < 2 && (moving || on_spot > 0.0)) {
-				double const swing = 1.0 - double(MAMMOTH_DUTY);
 				bool const due = s >= double(MAMMOTH_DUTY);
 				bool const left = std::hypot(bx - double(Stand[leg][0]), by - double(Stand[leg][1])) > double(MAMMOTH_FARTHEST) * stride;
 				if (due || left) {
-					foot.Down = false;
-					foot.From = s;
-					foot.Done = 0.0;
-					// It comes down for the next stand, or into this one where there is time for it.
-					foot.Length = due ? std::max(1.0 - s, double(MAMMOTH_QUICK)) : ((s + swing > double(MAMMOTH_DUTY)) ? 1.0 - s : swing);
+					Lift(leg, due);
 					lifted++;
 				}
 			}
@@ -1397,8 +2033,9 @@ private:
 		// The body leans over the feet that stand and gives a little under each step: two damped springs.
 		if (ms > 0.0) {
 			double const want[2] = { (weight > 0.0) ? middle[0] / weight / Scale : 0.0, (weight > 0.0) ? (middle[1] / weight - home[1]) / Scale : 0.0 };
-			int const parts = std::clamp(int(std::ceil(ms / 8.0)), 1, 32);
-			double const dt = std::min(ms, 250.0) / 1000.0 / double(parts);
+			double const pace = moving ? 1.0 : MAMMOTH_STILL_PACE;
+			int const parts = std::clamp(int(std::ceil(ms * pace / 8.0)), 1, 32);
+			double const dt = std::min(ms, 250.0) * pace / 1000.0 / double(parts);
 			for (int k = 0; k < parts; ++k) {
 				for (int axis = 0; axis < 2; ++axis) {
 					double const pull = 36.0 * (double(MAMMOTH_SWAY) * want[axis] - Sway[axis]) - 11.0 * SwaySpeed[axis];
@@ -1408,9 +2045,7 @@ private:
 				HeaveSpeed += (-150.0 * Heave - 13.0 * HeaveSpeed) * dt;
 				Heave += HeaveSpeed * dt;
 			}
-			// The head looks where the machine turns and nods late with the body.
-			double const look = std::clamp(0.30 * turned / (ms / 1000.0), -0.10, 0.10);
-			HeadYaw += (look - HeadYaw) * (1.0 - std::exp(-ms / 260.0));
+			// The rigid head follows hull yaw and settles vertically with each impact.
 			Nod += (Heave - Nod) * (1.0 - std::exp(-ms / 90.0));
 		}
 	}
@@ -1419,28 +2054,17 @@ public:
 	void Pose(MammothPoseInput & in) const
 	{
 		for (int leg = 0; leg < 4; ++leg) {
-			Foot const & foot = Feet[leg];
-			double bx, by;
-			From_Ground(foot.X, foot.Y, bx, by);
-			double yaw = std::remainder(foot.Yaw - Yaw, 2.0 * double(PI_F));
+			double bx, by, yaw, u;
+			Place(leg, bx, by, yaw, u);
 			double lift = 0.0;
 			double toe = 0.0;
-			if (!foot.Down) {
-				double const u = std::clamp(foot.Done / foot.Length, 0.0, 1.0);
-				double at = foot.From + foot.Length;		// Its share of the cycle when it comes down.
-				at -= std::floor(at + 1.0e-9);
-				// It leaves its old place and meets the new one at the ground's own speed: the new one still comes nearer while the machine moves.
-				double const e = u * u * (3.0 - 2.0 * u);
-				double const ahead = std::max(foot.Length - foot.Done, 0.0) * Run;
-				bx += (Due(leg, 0, at) - ahead * Way[leg][0] - bx) * e;
-				by += (Due(leg, 1, at) - ahead * Way[leg][1] - by) * e;
-				yaw += ((at - 0.5 * double(MAMMOTH_DUTY) - ahead) * WayYaw - yaw) * e;
+			if (!Feet[leg].Down) {
 				double const peak = double(MAMMOTH_LIFT_PEAK);
 				if (u < peak) {
 					lift = double(Smooth_Step(float(u / peak)));
 				} else {
 					double const t = (u - peak) / (1.0 - peak);
-					lift = 1.0 - (0.55 * t * t + 0.45 * double(Smooth_Step(float(t))));
+					lift = 1.0 - t * t * t;
 				}
 				toe = double(Smooth_Bump(float(u), 0.0f, 0.26f, 0.80f));
 			}
@@ -1453,7 +2077,7 @@ public:
 		in.Sway[0] = float(Sway[0]);
 		in.Sway[1] = float(Sway[1]);
 		in.Heave = float(Heave);
-		in.HeadYaw = float(HeadYaw);
+		in.HeadYaw = 0.0f;
 		in.HeadPitch = float(0.035 * (Heave - Nod));
 	}
 };
@@ -1762,16 +2386,20 @@ inline constexpr double REAPER_STOOD = 0.25;		// It is not lifted again before t
 inline constexpr double REAPER_FARTHEST = 6.4;		// Left this far from the middle of its stand (a turn has become a walk), a foot is lifted before its time.
 inline constexpr double REAPER_HURRY = 1.6;			// Two feet in the air come down this much sooner for a third that is left behind.
 inline constexpr double REAPER_HOLD_MS = 90.0;		// Movement stays movement for this long, over ticks that move nothing.
-inline constexpr double REAPER_UP_MS = 220.0;		// The stand becomes a walk in this time,
-inline constexpr double REAPER_DOWN_MS = 260.0;		// and the walk a stand.
-inline constexpr double REAPER_FINISH = 1.2;		// Cycles a second at which a machine that stops sets its feet down.
-inline constexpr double REAPER_REST_MS = 120.0;		// It stands this long before it draws two feet back under it,
+inline constexpr double REAPER_UP_MS = 150.0;		// The stand becomes a walk in this time,
+inline constexpr double REAPER_DOWN_MS = 120.0;		// and the walk a stand.
+inline constexpr double REAPER_LAND_MS = 90.0;		// A machine that stops sets its feet in the air down in this time,
+inline constexpr double REAPER_HOME_MS = 115.0;		// and draws the others back under it in this.
+inline constexpr double REAPER_FIRST_MS = 120.0;	// The first two feet of one that sets off swing this quickly, or at twice the pace of a slow walk,
+inline constexpr double REAPER_WAIT_MS = 200.0;		// and go on at this pace while the ground under them has hardly moved.
+inline constexpr double REAPER_SWING_MS = 47.0;		// A turn makes no swing shorter than this.
+inline constexpr double REAPER_REST_MS = 0.0;		// It stands this long before it draws two feet back under it,
 inline constexpr double REAPER_ASTRAY = 1.0;		// if one of them is this far from where it stands at rest.
 inline constexpr double REAPER_PART_MS = 17.0;
 inline constexpr double REAPER_JUMP = 34.0;			// Moved farther than this between two pictures it was set down elsewhere.
 inline constexpr double REAPER_SHORTER = 1.5;		// On a slope its feet stand and step closer to the hip, by this for all that the ground's normal loses in height.
-inline constexpr double REAPER_TURN = 0.0052;		// Radians a millisecond it turns by at the most,
-inline constexpr double REAPER_TURN_MS = 60.0;		// slower as the rest of the turn takes less than this.
+inline constexpr double REAPER_TURN = 0.0070;		// Radians a millisecond it turns by at the most,
+inline constexpr double REAPER_TURN_MS = 45.0;		// slower as the rest of the turn takes less than this.
 
 // Where the walk starts: front left and rear right go at once, or the other two.
 inline constexpr double REAPER_FIRST[2] = { 0.62, 0.115 };
@@ -1809,6 +2437,8 @@ struct ReaperWalk
 		double Round[2] = {};					// How far round the hip it is carried, in the hull's frame,
 		bool Early = true;						// most of it in the first half of the swing or in the second,
 		double Height = 0.0;					// and how high.
+		double Gone = 0.0;						// How far the cycle has gone on since it was lifted.
+		bool First = false;						// The step that sets the machine off.
 	};
 
 	Foot Feet[4];
@@ -1885,7 +2515,7 @@ struct ReaperWalk
 		double const u = std::clamp(foot.Done / foot.Length, 0.0, 1.0);
 		// It leaves its old place and meets the new one at the ground's own speed: the new one still comes nearer while the machine moves.
 		double const e = u * u * (3.0 - 2.0 * u);
-		double const ahead = (foot.Length - foot.Done) * Run;
+		double const ahead = std::max(foot.Length - foot.Gone, 0.0) * Run;
 		double const at = Lands(foot);
 		double const wide = 0.5 - 0.5 * std::cos(2.0 * double(PI_F) * std::pow(foot.Early ? u : 1.0 - u, 0.8));
 		bx += (Due(leg, 0, at, Run) - ahead * Way[leg][0] - bx) * e + foot.Round[0] * wide;
@@ -1911,9 +2541,10 @@ struct ReaperWalk
 
 	/*
 	 * One picture on. ms is 0 while the game stands still; on_spot is how much of a cycle an idle animation steps in place;
-	 * level is the height of the ground's upward normal, 1 where it is flat.
+	 * level is the height of the ground's upward normal, 1 where it is flat. hold_ms: movement stays movement for this long, over ticks
+	 * that move nothing; 0 for a machine that is known to have stopped.
 	 */
-	void Advance(float const (*pivots)[3], double x, double y, double yaw, double ms, double on_spot, ReaperHold hold, double level = 1.0)
+	void Advance(float const (*pivots)[3], double x, double y, double yaw, double ms, double on_spot, ReaperHold hold, double level = 1.0, double hold_ms = REAPER_HOLD_MS)
 	{
 		if (!Started || std::hypot(x - X, y - Y) > REAPER_JUMP) {
 			Reset(pivots, x, y, yaw);
@@ -1930,7 +2561,7 @@ struct ReaperWalk
 		double const turn = std::remainder(yaw - Yaw, 2.0 * double(PI_F));
 		for (int k = 1; k <= parts; ++k) {
 			double const share = double(k) / double(parts);
-			Advance_Part(from[0] + (x - from[0]) * share, from[1] + (y - from[1]) * share, from[2] + turn * share, ms / double(parts), on_spot / double(parts), hold);
+			Advance_Part(from[0] + (x - from[0]) * share, from[1] + (y - from[1]) * share, from[2] + turn * share, ms / double(parts), on_spot / double(parts), hold, hold_ms);
 		}
 	}
 
@@ -1984,6 +2615,8 @@ private:
 		foot.From = Own_Phase(leg);
 		foot.Length = length;
 		foot.Done = 0.0;
+		foot.Gone = 0.0;
+		foot.First = false;
 		double const at = Lands(foot);
 		double const to[2] = { Due(leg, 0, at, run) - bx, Due(leg, 1, at, run) - by };
 		double const out[2] = { Middle(leg, 0, run), Middle(leg, 1, run) };
@@ -1999,7 +2632,7 @@ private:
 		foot.Height = double(REAPER_LIFT) * Scale * (0.5 + 0.5 * share);
 	}
 
-	void Advance_Part(double x, double y, double yaw, double ms, double on_spot, ReaperHold hold)
+	void Advance_Part(double x, double y, double yaw, double ms, double on_spot, ReaperHold hold, double hold_ms)
 	{
 		if (hold == REAPER_HANGS || hold == REAPER_LEAPS) {
 			Hold_Under(x, y, yaw, hold);
@@ -2009,6 +2642,7 @@ private:
 		// How far the ground went by under each foot's stand; the one it went farthest under sets the pace.
 		double went[4][2];
 		double travel = 0.0;
+		double const marched = std::hypot(x - X, y - Y);
 		{
 			double from[4][2];
 			for (int leg = 0; leg < 4; ++leg) {
@@ -2026,9 +2660,11 @@ private:
 		}
 
 		double step = 0.0;
-		if (travel > 1.0e-3) {
+		bool const steps = travel > 1.0e-3;
+		bool const sets_off = steps && SinceMoved >= hold_ms && Run <= 0.0;
+		if (steps) {
 			// One that starts takes the new way at once.
-			double const take = (SinceMoved < REAPER_HOLD_MS) ? 1.0 - std::exp(-std::max(ms, 1.0) / 110.0) : 1.0;
+			double const take = (Run > 0.0) ? 1.0 - std::exp(-std::max(ms, 1.0) / 110.0) : 1.0;
 			SinceMoved = 0.0;
 			step = travel / (double(REAPER_STRIDE) * Scale * Spread);
 			for (int leg = 0; leg < 4; ++leg) {
@@ -2043,27 +2679,39 @@ private:
 		for (Foot const & foot : Feet) {
 			lifted += foot.Down ? 0 : 1;
 		}
-		bool const moving = SinceMoved < REAPER_HOLD_MS;
+		bool const moving = steps || SinceMoved < hold_ms;
 		bool const marks = !moving && on_spot > 0.0 && hold == REAPER_STANDS;		// Idle steps on the spot: the feet go up and come down where they belong.
 		if (marks) {
 			step = on_spot;
-		} else if (!moving && lifted > 0) {
-			step = REAPER_FINISH * ms / 1000.0;		// Stopped: a foot in the air is still set down.
 		}
 		step = std::min(step, 0.25);
 		double const goal = moving ? 1.0 : 0.0;
 		Run += std::clamp(goal - Run, -ms / REAPER_DOWN_MS, ms / REAPER_UP_MS);
 
+		// The cycle goes with the first step, not with the ground, until those feet are down: it is a short step, and the next feet follow soon.
+		for (Foot const & foot : Feet) {
+			if (moving && !foot.Down && foot.First) {
+				step = std::max({ step, std::min(2.0 * step, foot.Length * ms / REAPER_FIRST_MS), foot.Length * ms / REAPER_WAIT_MS });
+				break;
+			}
+		}
 		Phase += step;
 		Phase -= std::floor(Phase);
 		bool behind = false;
 		for (int leg = 0; leg < 4; ++leg) {
 			behind = behind || (Feet[leg].Down && Astray(leg, goal) > REAPER_FARTHEST * Scale * Spread);
 		}
-		double const swings = step * ((moving && lifted > 1 && behind) ? REAPER_HURRY : 1.0);
+		double const hurry = step * ((moving && lifted > 1 && behind) ? REAPER_HURRY : 1.0);
+		double const straight = marched / (double(REAPER_STRIDE) * Scale * Spread);
 		for (int leg = 0; leg < 4; ++leg) {
 			Foot & foot = Feet[leg];
-			foot.Done += foot.Down ? step : swings;
+			// A quick turn does not hurry a swing beyond what the eye can follow; a quick march may.
+			double swings = foot.Down ? step : std::min(hurry, std::max(foot.Length * ms / REAPER_SWING_MS, straight));
+			if (!foot.Down && !moving && !marks) {
+				swings = foot.Length * ms / ((Run > 0.0) ? REAPER_LAND_MS : REAPER_HOME_MS);		// Stopped: a foot in the air is still set down, at once.
+			}
+			foot.Done += swings;
+			foot.Gone += step;
 			if (!foot.Down && foot.Done >= foot.Length) {
 				double bx, by, lift;
 				Place(leg, bx, by, lift);
@@ -2105,6 +2753,11 @@ private:
 				double const s = Own_Phase(next);
 				double const swing = 1.0 - double(REAPER_DUTY);
 				Lift(next, (s + swing > double(REAPER_DUTY)) ? std::max(1.0 - s, REAPER_QUICK) : swing, goal);
+				if (sets_off) {
+					// It goes in this very picture.
+					Feet[next].First = true;
+					Feet[next].Done = std::max(step, Feet[next].Length * ms / REAPER_WAIT_MS);
+				}
 				lifted++;
 			}
 			return;
@@ -2137,16 +2790,15 @@ private:
 };
 
 /*
- * A model shown as an upright picture. The voxel of a machine under its cloak, or on its way into the ground, is one picture whose
- * depth rises by a third of a row for every row above its lowest one, and the ground cuts it by that alone: a digging machine's
- * z adjust grows and the picture sinks, however the machine is pitched. A model by its own depth would leave its highest part afloat.
+ * A model shown as an upright picture. The voxel of a machine under its cloak is one picture whose depth rises by a third of a row for
+ * every row above its lowest one. One that digs is such a picture too, cut off at the ground beforehand (GpuMeshInstance::CardDug).
  */
-inline constexpr float CARD_NEARER = 2.0f;		// Keys. A picture that is not dug in keeps its lowest row, as the models' own depth does.
+inline constexpr float CARD_NEARER = 2.0f;		// Keys. The ground keeps nothing of its lowest row, as with the models' own depth.
 
 /*
- * The last row of a voxel's picture under its draw point, from how far the corners of its box reach in the view: a pitched machine itself
- * does not get there, and the picture has four rows more (VoxelDrawSystem::Render_Gpu). The ground cuts the model where it cuts the voxel
- * only if both count their depth from the same row.
+ * The last row of a voxel's picture under its draw point, from how far the corners of its box reach in the view: the machine itself does not
+ * get there, and the picture has four rows more (VoxelDrawSystem::Render_Gpu). The ground cuts the model where it cuts the voxel only if
+ * both count their depth from the same row.
  */
 inline int Picture_Last_Row(float top, float bottom)
 {
@@ -2158,6 +2810,96 @@ inline int Picture_Last_Row(float top, float bottom)
 inline float Card_Key(float base, float bottom, float y)
 {
 	return base - bottom - (bottom - y) / 3.0f;
+}
+
+// How far the corners of one node reach: along its own axes, and in the view (left, top, right, bottom) while it is not turned.
+struct NodeSpan
+{
+	float Lo[3] = { 1.0e9f, 1.0e9f, 1.0e9f };
+	float Hi[3] = { -1.0e9f, -1.0e9f, -1.0e9f };
+	float Seen[4] = { 1.0e9f, 1.0e9f, -1.0e9f, -1.0e9f };
+
+	static void Widen(float box[4], float x, float y, float z)
+	{
+		float const right = INV_SQRT2 * (x + y);
+		float const down = 0.5f * INV_SQRT2 * (x - y) - 0.8660254f * z;
+		box[0] = std::min(box[0], right);
+		box[1] = std::min(box[1], down);
+		box[2] = std::max(box[2], right);
+		box[3] = std::max(box[3], down);
+	}
+
+	void Take(float const at[3])
+	{
+		for (int k = 0; k < 3; ++k) {
+			Lo[k] = std::min(Lo[k], at[k]);
+			Hi[k] = std::max(Hi[k], at[k]);
+		}
+		Widen(Seen, at[0], at[1], at[2]);
+	}
+
+	// Widens a box in the view until it holds the node as it stands; a turned one by the corners of its own box. row: its matrix.
+	void Add_To(float box[4], float const (* row)[4]) const
+	{
+		if (Lo[0] > Hi[0]) {
+			return;
+		}
+		bool turned = false;
+		for (int k = 0; k < 9; ++k) {
+			turned = turned || std::fabs(row[k / 3][k % 3] - ((k % 4 == 0) ? 1.0f : 0.0f)) > 1.0e-5f;
+		}
+		if (!turned) {
+			float at[4] = { 1.0e9f, 1.0e9f, -1.0e9f, -1.0e9f };
+			Widen(at, row[0][3], row[1][3], row[2][3]);
+			box[0] = std::min(box[0], at[0] + Seen[0]);
+			box[1] = std::min(box[1], at[1] + Seen[1]);
+			box[2] = std::max(box[2], at[0] + Seen[2]);
+			box[3] = std::max(box[3], at[1] + Seen[3]);
+			return;
+		}
+		for (int corner = 0; corner < 8; ++corner) {
+			float const p[3] = { (corner & 1) ? Hi[0] : Lo[0], (corner & 2) ? Hi[1] : Lo[1], (corner & 4) ? Hi[2] : Lo[2] };
+			float at[3];
+			for (int k = 0; k < 3; ++k) {
+				at[k] = row[k][0] * p[0] + row[k][1] * p[1] + row[k][2] * p[2] + row[k][3];
+			}
+			Widen(box, at[0], at[1], at[2]);
+		}
+	}
+
+	// The same for what stands on the ground: only the part of the node between it and the height tall.
+	void Add_Foot(float box[4], float const (* row)[4], float tall) const
+	{
+		if (Lo[0] > Hi[0]) {
+			return;
+		}
+		float at[8][3];
+		float low = 1.0e9f;
+		for (int corner = 0; corner < 8; ++corner) {
+			float const p[3] = { (corner & 1) ? Hi[0] : Lo[0], (corner & 2) ? Hi[1] : Lo[1], (corner & 4) ? Hi[2] : Lo[2] };
+			for (int k = 0; k < 3; ++k) {
+				at[corner][k] = row[k][0] * p[0] + row[k][1] * p[1] + row[k][2] * p[2] + row[k][3];
+			}
+			low = std::min(low, at[corner][2]);
+		}
+		if (low >= tall) {
+			return;
+		}
+		for (float const (& corner)[3] : at) {
+			Widen(box, corner[0], corner[1], std::clamp(corner[2], 0.0f, tall));
+		}
+	}
+};
+
+/*
+ * How much nearer than its row says a plane of the ground is in the view so far right of and below one of its points, whose own key is
+ * right: as whichever of the ground and a thing that high is nearer. fs_gpumesh.sc has the same for a shadow. up: its upward normal.
+ */
+inline float Ground_Nearer(float const up[3], float right, float down)
+{
+	float const over = -(INV_SQRT2 * right * (up[0] + up[1]) + down * (up[0] - up[1]) / INV_SQRT2)
+		/ std::max(up[2] + (up[0] - up[1]) * SIN_60 / INV_SQRT2, 0.2f);
+	return std::max(SIN_60 * over, over / SIN_60);
 }
 
 // Places for pictures of different sizes in one square texture, filled in rows; the highest ones have to come first.

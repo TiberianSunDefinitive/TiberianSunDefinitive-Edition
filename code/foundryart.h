@@ -16,6 +16,8 @@ struct Pictures {
 	ShapeSet const * Fans;
 };
 
+// Reads the sheets; called while the map loads, so that the first refinery does not stop the match for them.
+void Preload(void);
 Pictures const * Select(BuildingTypeClass const * type, HouseClass const * house);
 bool Replaces(BuildingClass const * building, char const * name);
 bool Stock_Animation(char const * name);

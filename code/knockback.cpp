@@ -163,10 +163,9 @@ Coord STDMETHODCALLTYPE KnockbackLocomotionClass::Head_To_Coord(void)
 
 void STDMETHODCALLTYPE KnockbackLocomotionClass::Move_To(Coord to)
 {
-	if (State.Mode == InfantryPhysics::MODE_NUDGE) {
-		ResumeDest = to;
-	} else if (Piggybacker != NULL) {
-		Piggybacker->Move_To(to);
+	ResumeDest = to;
+	if (to == COORD_NONE && Piggybacker != NULL) {
+		Piggybacker->Stop_Moving();
 	}
 }
 
@@ -284,7 +283,14 @@ void KnockbackLocomotionClass::Handle_Ground_Touch(int ground_z, Cell const & cu
 			new AnimClass(Rule->SplashList.Pick(0), splash_at + Coord(0, 0, 3));
 		}
 		int drown_dmg = LinkedTo->Strength;
+		// Drawing only: his body, if this kills him. He is deleted later, and can still be read.
+		InfantryClass const * const soldier = (LinkedTo->RTTI == RTTI_INFANTRY) ? static_cast<InfantryClass const *>(LinkedTo) : NULL;
+		int const body_vx = State.VxQ8 / 2;
+		int const body_vy = State.VyQ8 / 2;
 		LinkedTo->Take_Damage(drown_dmg, 0, Rule->C4Warhead, Resolve_Source(), true);
+		if (soldier != NULL && soldier->Strength <= 0) {
+			InfantryPhysicsFX::Spawn_Corpse(*soldier, body_vx, body_vy, 0, false, false);
+		}
 	}
 }
 
@@ -336,12 +342,14 @@ boolean STDMETHODCALLTYPE KnockbackLocomotionClass::Process(void)
 					InfantryPhysics::InfantryResist const resist = InfantryPhysics::Infantry_Mass_And_Resist(LinkedTo->TClass->MaxStrength, is_cyborg, is_dog);
 					int slam_dmg = InfantryPhysics::Compute_Wall_Slam_Damage(step.HorizSpeedQ8, State.Mode, resist.DamagePermille);
 					if (slam_dmg > 0) {
-						bool const lethal = slam_dmg >= LinkedTo->Strength;
 						ShaderFX::HitInfo const fx_hit = ShaderFX::Hit_Prepare(*LinkedTo, next_coord);
-						if (lethal && LinkedTo->RTTI == RTTI_INFANTRY) {
-							InfantryPhysicsFX::Spawn_Corpse(*static_cast<InfantryClass const *>(LinkedTo), -State.VxQ8 / 3, -State.VyQ8 / 3, 2 * InfantryPhysics::Q8, false, !is_cyborg);
-						}
+						InfantryClass const * const soldier = (LinkedTo->RTTI == RTTI_INFANTRY) ? static_cast<InfantryClass const *>(LinkedTo) : NULL;
+						int const body_vx = -State.VxQ8 / 3;
+						int const body_vy = -State.VyQ8 / 3;
 						LinkedTo->Take_Damage(slam_dmg, 0, Rule->C4Warhead, Resolve_Source(), true);
+						if (soldier != NULL && soldier->Strength <= 0) {
+							InfantryPhysicsFX::Spawn_Corpse(*soldier, body_vx, body_vy, 2 * InfantryPhysics::Q8, false, !is_cyborg);
+						}
 						if (!Is_Still_Owned() || LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->Strength <= 0) {
 							ShaderFX::Object_Hit(fx_hit, slam_dmg, nullptr, true);
 							DamageFX::Object_Hit(fx_hit, nullptr, slam_dmg, nullptr, true);
@@ -534,10 +542,15 @@ void KnockbackLocomotionClass::Land(void)
 	LinkedTo->Path[0] = FACING_NONE;
 	LinkedTo->PathDelay = 0;
 
+	if (ResumeDest != COORD_NONE && Piggybacker != NULL) {
+		int const saved_stun = LinkedTo->StunDuration;
+		LinkedTo->StunDuration = 0;
+		Piggybacker->Move_To(ResumeDest);
+		LinkedTo->StunDuration = saved_stun;
+	}
+
 	if (State.Mode == InfantryPhysics::MODE_NUDGE) {
-		if (ResumeDest != COORD_NONE && Piggybacker != NULL) {
-			Piggybacker->Move_To(ResumeDest);
-		} else {
+		if (ResumeDest == COORD_NONE || Piggybacker == NULL) {
 			LinkedTo->Set_Speed(0.0);
 			if (LinkedTo->RTTI == RTTI_INFANTRY) {
 				InfantryClass * inf = static_cast<InfantryClass *>(LinkedTo);
@@ -545,10 +558,14 @@ void KnockbackLocomotionClass::Land(void)
 			}
 		}
 	} else {
+		if (ResumeDest == COORD_NONE) {
+			LinkedTo->Set_Speed(0.0);
+		}
 		LinkedTo->StunDuration = std::max(static_cast<int>(LinkedTo->StunDuration), State.StunFrames);
 		if (LinkedTo->RTTI == RTTI_INFANTRY) {
 			InfantryClass * inf = static_cast<InfantryClass *>(LinkedTo);
-			if (!inf->Class->IsDoggie && inf->Class->DoControls[DO_PRONE].Count > 0) {
+			if (!inf->Class->IsDoggie && !inf->Class->IsFearless && !inf->Has_Ability(ABILITY_FEARLESS)
+				&& inf->Class->DoControls[DO_PRONE].Count > 0) {
 				inf->IsProne = true;
 				inf->Fear = std::max(inf->Fear, FEAR_SCARED);
 				inf->Do_Action(DO_PRONE, true);

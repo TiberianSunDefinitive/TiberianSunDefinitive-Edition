@@ -21,7 +21,7 @@ namespace AirHarv
 {
 	constexpr int AIR_TRANSIT_CELLS = 10;
 	constexpr int AIR_TRANSIT_TENTHS = AIR_TRANSIT_CELLS * 10;
-	constexpr int PRE_TAKEOFF_TICKS = 15;
+	constexpr int PRE_TAKEOFF_TICKS = 4;
 	constexpr int HOLD_RADIUS_LEPTONS = 384;
 	constexpr int GEAR_TRANSITION_LEPTONS = 200;
 	constexpr int DOWNWASH_HEIGHT_LEPTONS = 260;
@@ -182,6 +182,40 @@ namespace AirHarv
 			return POSE_GROUND_HARVEST;
 		}
 		return POSE_STOWED_WHEELS;
+	}
+
+
+	// How the parts of its model stand in such a frame, which may lie between two of them.
+	struct FlightParts
+	{
+		float PickupRad = 0.0f;		// The collector's turn about its hinge, nose up negative.
+		float VaneRad = 0.0f;		// The outlet vanes', their lower edges aft.
+		float WheelLift = 0.0f;		// Mesh units, wheels and axles.
+	};
+
+	inline FlightParts Flight_Parts(float frame)
+	{
+		constexpr float DEG = 3.14159265358979f / 180.0f;
+		auto const ease = [](float t) {
+			t = std::clamp(t, 0.0f, 1.0f);
+			return t * t * (3.0f - 2.0f * t);
+		};
+		float const fold = ease(frame / float(POSE_STOWED_WHEELS));
+		float const gear = ease((frame - float(POSE_STOWED_WHEELS)) / float(POSE_CRUISE_FLIGHT - POSE_STOWED_WHEELS));
+		return FlightParts{ -19.0f * DEG * fold, 26.0f * DEG * gear, 1.65f * gear };
+	}
+
+
+	// The frame shown on its way to the one above, which steps with the game: no faster than the collector folds before a take-off.
+	inline float Flight_Pose_Step(float shown, float wanted, float seconds)
+	{
+		constexpr float FASTEST = 28.0f;	// Frames a second.
+		constexpr float SETTLES = 0.09f;
+		float const left = wanted - shown;
+		if (std::fabs(left) < 0.01f || !(seconds > 0.0f)) {
+			return (std::fabs(left) < 0.01f) ? wanted : shown;
+		}
+		return shown + std::clamp(left * (1.0f - std::exp(-seconds / SETTLES)), -FASTEST * seconds, FASTEST * seconds);
 	}
 
 

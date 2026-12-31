@@ -222,15 +222,21 @@ void Check_Trees()
 	Check(least >= -100 && least < -70 && most <= 100 && most > 70 && steepest <= 36, "the noise stays in its bounds and changes slowly");
 	Check(is_same && is_salted && Slow_Noise(-5, -9, 7) == Slow_Noise(0, 0, 7), "it comes from its number alone, and off the map it does no harm");
 
+	auto const no_jitter = [](int, int) { return 0; };
+	Check(Tree_Stage(149, 0, no_jitter) == 2 && Tree_Stage(150, 0, no_jitter) == 1, "changed trees stop at 1.5 cells");
+	auto const typical = [](int lo, int) { return lo < 0 ? 0 : 50; };
+	Check(Tree_Stage(319, 0, typical) == 1 && Tree_Stage(320, 0, typical) == 0, "most touched trees stop at 3.2 cells");
+	Check(Tree_Stage(479, 0, no_jitter) == 1 && Tree_Stage(480, 0, no_jitter) == 0, "the last touched trees stop at 4.8 cells");
+
 	int stages[16][STAGES] = {};
 	for (int cells = 0; cells < 16; cells++) {
 		for (int n = 0; n < 2000; n++) stages[cells][Tree_Stage(cells * 100, 0, roll)]++;
 	}
 	Check(stages[1][2] > 1300 && stages[1][1] > 200 && stages[1][0] > 200, "beside a field most trees are changed, some touched, a few healthy");
-	Check(stages[4][1] > 1600 && stages[4][2] == 0 && stages[4][0] > 200, "behind them most are touched");
-	Check(stages[7][1] > 250 && stages[7][1] < 500 && stages[10][1] == 0 && stages[10][2] == 0, "a few stand further off, and then all are healthy");
+	Check(stages[2][1] > 1600 && stages[2][2] == 0 && stages[2][0] > 200, "behind them most are touched");
+	Check(stages[4][1] > 250 && stages[4][1] < 500 && stages[4][2] == 0 && stages[6][0] == 2000, "a few stand further off, and then all are healthy");
 	int shifted = 0;
-	for (int n = 0; n < 2000; n++) shifted += Tree_Stage(400, -100, roll) == 2;
+	for (int n = 0; n < 2000; n++) shifted += Tree_Stage(200, -100, roll) == 2;
 	Check(shifted > 900, "the noise pushes the belt out and in");
 }
 

@@ -8,6 +8,7 @@
  ******************************************************************************/
 
 #include "always.h"
+#include "badlandsfloodruntime.h"
 #include "animcreate.h"
 
 #include "droppod.h"
@@ -122,6 +123,17 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 	}
 
 	if (height <= 0) {
+		// A wash that closed during descent must not turn a failed Unlimbo into a lethal impact.
+		if (BadlandsFlood::Blocks_Move(CELL_NONE, linked->PositionCell, linked->TClass->Speed, false, linked->IsOnBridge, false)) {
+			Cell const alt = Map.Nearby_Location(linked->PositionCell, linked->TClass->Speed, -1, linked->TClass->MZone, false, Point2D(1, 1), false, false, false, false);
+			if (alt == CELL_NONE || BadlandsFlood::Blocks_Move(CELL_NONE, alt, linked->TClass->Speed, false, false, false)) {
+				return true;
+			}
+			Coord diverted = alt.As_Coord();
+			diverted.Z = Map.Get_Height_GL(diverted);
+			linked->PositionCoord = diverted;
+			DestinationCoord = diverted;
+		}
 		linked->HeightAGL = 0;
 		coord = linked->PositionCoord;
 		linked->Limbo();

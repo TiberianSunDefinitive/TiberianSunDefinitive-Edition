@@ -20,6 +20,7 @@
 #include "ccini.h"
 #include "cell.h"
 #include "dbgprint.h"
+#include "gamedirs.h"
 #include "gamemode.h"
 #include "globals.h"
 #include "house.h"
@@ -38,9 +39,11 @@
 #include "session.h"
 #include "shellload.h"
 #include "shellscreen.h"
+#include "spawner.h"
 #include "terrain.h"
 #include "terrtype.h"
 #include "win.h"
+#include "worlddom.h"
 
 #include <algorithm>
 #include <cctype>
@@ -54,6 +57,52 @@
 
 
 namespace {
+
+HANDLE _StopEvent = nullptr;
+HANDLE _WorkerProcess = nullptr;
+HANDLE _Parent = nullptr;
+HANDLE _BatchMutex = nullptr;
+
+std::wstring Stop_Name(DWORD parent, DWORD token)
+{
+	return L"Local\\OpenTS.PreviewStop." + std::to_wstring(parent) + L"." + std::to_wstring(token);
+}
+
+
+// A worker stopped from outside in the middle of a map leaves that map's trial mark behind, and two marks bar a map
+// from previews for good (maptrial.h). The mark is meant for maps that stop the game by themselves, so a fresh one of
+// this worker is taken back here. One older than a minute stays: its map may be what the worker got stuck on.
+void Forget_Interrupted_Trial(void)
+{
+	unsigned long long const stuck_after = 60ull * 10000000ull;
+	auto const ticks = [](FILETIME const & time) {
+		return((static_cast<unsigned long long>(time.dwHighDateTime) << 32) | time.dwLowDateTime);
+	};
+	FILETIME started, ended, kernel, user;
+	DWORD result = 0;
+	if (!GetExitCodeProcess(_WorkerProcess, &result) || result != ERROR_CANCELLED
+		|| !GetProcessTimes(_WorkerProcess, &started, &ended, &kernel, &user)) return;
+	FILETIME now;
+	GetSystemTimeAsFileTime(&now);
+
+	WIN32_FIND_DATAW found;
+	HANDLE const search = FindFirstFileW(L"Cache\\Previews\\*.try", &found);
+	if (search == INVALID_HANDLE_VALUE) return;
+	do {
+		if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 || found.nFileSizeHigh || !found.nFileSizeLow) continue;
+		auto const changed = ticks(found.ftLastWriteTime);
+		if (changed < ticks(started) || changed > ticks(ended) || changed + stuck_after <= ticks(now)) continue;
+		std::wstring const path = std::wstring(L"Cache\\Previews\\") + found.cFileName;
+		HANDLE const file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+		if (file == INVALID_HANDLE_VALUE) continue;
+		LARGE_INTEGER pos;
+		pos.QuadPart = found.nFileSizeLow - 1;
+		if (SetFilePointerEx(file, pos, nullptr, FILE_BEGIN)) SetEndOfFile(file);
+		CloseHandle(file);
+	} while (FindNextFileW(search, &found));
+	FindClose(search);
+}
+
 
 /*
 **	The conversions modes can register. A mode converts when one of these applies to it, and the
@@ -262,6 +311,7 @@ struct EntryType
 struct IndexType
 {
 	bool Loaded = false;
+	FILETIME Modified = {};
 	std::map<std::string, EntryType> Entries;
 };
 
@@ -270,14 +320,18 @@ std::map<int, IndexType> _Indexes;
 IndexType & Index_For(int mode)
 {
 	IndexType & index = _Indexes[mode];
-	if (index.Loaded) return(index);
-	index.Loaded = true;
+	if (index.Loaded && ModeMaps::Is_Worker()) return(index);
 
 	std::string path = Mode_Folder(mode) + "\\index.ini";
+	WIN32_FILE_ATTRIBUTE_DATA info = {};
+	if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &info)) return(index);
+	if (index.Loaded && CompareFileTime(&info.ftLastWriteTime, &index.Modified) == 0) return(index);
 	RawFileClass file(path.c_str());
-	if (!file.Is_Available()) return(index);
 	CCINIClass ini;
 	if (!ini.Load(file, false)) return(index);
+	index.Loaded = true;
+	index.Modified = info.ftLastWriteTime;
+	index.Entries.clear();
 
 	int const count = ini.Entry_Count(MAPS);
 	for (int item = 0; item < count; item++) {
@@ -301,11 +355,19 @@ IndexType & Index_For(int mode)
 
 void Save_Index(int mode)
 {
-	IndexType & index = Index_For(mode);
+	IndexType & index = _Indexes[mode];
+	index.Loaded = true;
 	std::string folder = Mode_Folder(mode);
 	CreateDirectoryA("Cache", NULL);
 	CreateDirectoryA("Cache\\ModeMaps", NULL);
 	CreateDirectoryA(folder.c_str(), NULL);
+
+	std::string const path = folder + "\\index.ini";
+	if (index.Entries.empty()) {
+		DeleteFileA(path.c_str());
+		index.Modified = {};
+		return;
+	}
 
 	CCINIClass ini;
 	for (auto const & pair : index.Entries) {
@@ -314,9 +376,24 @@ void Save_Index(int mode)
 		snprintf(value, sizeof(value), "%ld,%016llx,%016llx,%016llx,%016llx,%d,%s", entry.Size, entry.Time, entry.Source, entry.Stamp, entry.Converted, entry.Status, entry.Base.c_str());
 		ini.Put_String(MAPS, pair.first.c_str(), value);
 	}
-	std::string path = folder + "\\index.ini";
-	RawFileClass file(path.c_str());
-	ini.Save(file, false);
+	std::string const tmp = path + "." + std::to_string(GetCurrentProcessId()) + ".tmp";
+	RawFileClass file(tmp.c_str());
+	bool const saved = ini.Save(file, false) > 0;
+	file.Close();
+	// A picker reading the previous index briefly holds a handle without delete sharing.
+	for (int attempt = 0; saved && attempt < 5; ++attempt) {
+		if (MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+			WIN32_FILE_ATTRIBUTE_DATA info = {};
+			if (GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &info)) {
+				index.Modified = info.ftLastWriteTime;
+			}
+			return;
+		}
+		DWORD const err = GetLastError();
+		if (!ModeMaps::Is_Worker() || (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED)) break;
+		Sleep(10);
+	}
+	DeleteFileA(tmp.c_str());
 }
 
 
@@ -495,6 +572,7 @@ bool _Running = false;
 
 bool Write_Converted_Map(JobType & job, int buildings_before)
 {
+	if (ModeMaps::Stop_Requested()) return false;
 	CCINIClass ini;
 	CCFileClass source(job.Source.c_str());
 	if (!source.Is_Available() || ini.Load(source, true) == 0) return(false);
@@ -532,7 +610,7 @@ bool Write_Converted_Map(JobType & job, int buildings_before)
 
 	MapPreviewClass original;
 	original.Create_Preview(1, false);
-	original.Write_INI(ini);
+	if (!original.Write_INI(ini)) return false;
 
 	char digest[24];
 	snprintf(digest, sizeof(digest), "%016llx", job.Converted);
@@ -540,10 +618,23 @@ bool Write_Converted_Map(JobType & job, int buildings_before)
 	ini.Put_String(MODEMAP, "Source", job.Source.c_str());
 	ini.Put_String(MODEMAP, "Converted", digest);
 
-	std::string path = job.Stem + ".map";
-	RawFileClass file(path.c_str());
-	if (ini.Save(file, true) <= 0) {
-		DeleteFileA(path.c_str());
+	std::string const path = job.Stem + ".map";
+	std::string const tmp = path + "." + std::to_string(GetCurrentProcessId()) + ".tmp";
+	RawFileClass file(tmp.c_str());
+	bool const saved = ini.Save(file, true) > 0;
+	file.Close();
+	bool moved = false;
+	for (int attempt = 0; saved && attempt < 5 && !ModeMaps::Stop_Requested(); ++attempt) {
+		if (MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+			moved = true;
+			break;
+		}
+		DWORD const err = GetLastError();
+		if (!ModeMaps::Is_Worker() || (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED)) break;
+		Sleep(10);
+	}
+	if (!moved) {
+		DeleteFileA(tmp.c_str());
 		return(false);
 	}
 
@@ -588,19 +679,139 @@ void Loaded_Map_Converted(int buildings_before, ConversionType const * conversio
 	}
 }
 
-
-bool Cancel_Requested(void)
-{
-	bool cancel = false;
-	if (Keyboard != nullptr) {
-		while (Keyboard->Check() != 0) {
-			if (Keyboard->Get() == KN_ESC) cancel = true;
-		}
-	}
-	if (GameInFocus && !Overlay_Is_Active() && (GetAsyncKeyState(VK_ESCAPE) & 0x8001) != 0) cancel = true;
-	return(cancel);
 }
 
+
+void ModeMaps::Start_Worker(void)
+{
+	if (Is_Worker() || _StopEvent != nullptr || _WorkerProcess != nullptr || Spawner_Is_Requested()) return;
+	wchar_t exe[MAX_PATH];
+	DWORD const length = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+	if (length == 0 || length >= MAX_PATH) return;
+	DWORD const parent = GetCurrentProcessId();
+	static DWORD _NextToken = 0;
+	DWORD const token = ++_NextToken;
+	_StopEvent = CreateEventW(nullptr, TRUE, FALSE, Stop_Name(parent, token).c_str());
+	if (!_StopEvent) return;
+
+	std::wstring args = L"\"" + std::wstring(exe) + L"\" -BUILD_PREVIEWS " + std::to_wstring(parent) + L" " + std::to_wstring(token);
+	auto directory = [&](wchar_t const * option, std::string const & path) -> bool {
+		if (path.empty()) return true;
+		int const needed = MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, nullptr, 0);
+		if (needed <= 1) return false;
+		std::wstring wide(static_cast<size_t>(needed), L'\0');
+		if (MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, wide.data(), needed) <= 0) return false;
+		wide.pop_back();
+		args += std::wstring(L" \"") + option + wide + L".\"";
+		return true;
+	};
+	if (!directory(L"-DATADIR=", Data_Directory_Name()) || !directory(L"-USERDIR=", User_Directory_Name())) {
+		Stop_Worker();
+		return;
+	}
+	STARTUPINFOW startup = {};
+	startup.cb = sizeof(startup);
+	startup.dwFlags = STARTF_USESHOWWINDOW;
+	startup.wShowWindow = SW_HIDE;
+	PROCESS_INFORMATION process = {};
+	if (CreateProcessW(exe, args.data(), nullptr, nullptr, FALSE, BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW,
+			nullptr, nullptr, &startup, &process)) {
+		CloseHandle(process.hThread);
+		_WorkerProcess = process.hProcess;
+	} else {
+		DebugString("Preview worker could not start (%lu)\n", GetLastError());
+		Stop_Worker();
+	}
+}
+
+
+void ModeMaps::Stop_Worker(void)
+{
+	if (_StopEvent && !Is_Worker()) {
+		SetEvent(_StopEvent);
+	}
+	if (_WorkerProcess) {
+		// A worker inside Init_Game or a map load may not reach its next cancellation point in time.
+		if (WaitForSingleObject(_WorkerProcess, 2000) == WAIT_TIMEOUT) {
+			if (!TerminateProcess(_WorkerProcess, ERROR_CANCELLED) && GetLastError() != ERROR_ACCESS_DENIED) {
+				DebugString("Preview worker termination failed (%lu)\n", GetLastError());
+			}
+			WaitForSingleObject(_WorkerProcess, INFINITE);
+			Forget_Interrupted_Trial();
+		}
+		CloseHandle(_WorkerProcess);
+		_WorkerProcess = nullptr;
+	}
+	if (_StopEvent) {
+		CloseHandle(_StopEvent);
+		_StopEvent = nullptr;
+	}
+	if (_Parent) {
+		CloseHandle(_Parent);
+		_Parent = nullptr;
+	}
+	if (_BatchMutex) {
+		ReleaseMutex(_BatchMutex);
+		CloseHandle(_BatchMutex);
+		_BatchMutex = nullptr;
+	}
+}
+
+
+bool ModeMaps::Open_Worker(DWORD parent, DWORD token)
+{
+	Detail::Worker = true;
+	SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+	if (parent) {
+		_StopEvent = OpenEventW(SYNCHRONIZE, FALSE, Stop_Name(parent, token).c_str());
+		_Parent = OpenProcess(SYNCHRONIZE, FALSE, parent);
+		if (!_StopEvent || !_Parent) return false;
+	}
+	// Serialize batches across simultaneous menus, including a worker finishing its last map.
+	HANDLE lock = CreateMutexW(nullptr, FALSE, L"Local\\OpenTS.PreviewBatch");
+	if (!lock) return false;
+	while (!Stop_Requested()) {
+		DWORD const result = WaitForSingleObject(lock, 100);
+		if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED) {
+			_BatchMutex = lock;
+			return true;
+		}
+		if (result != WAIT_TIMEOUT) break;
+	}
+	CloseHandle(lock);
+	return false;
+}
+
+
+bool ModeMaps::Stop_Requested(void)
+{
+	return Is_Worker() && ((_StopEvent && WaitForSingleObject(_StopEvent, 0) != WAIT_TIMEOUT)
+		|| (_Parent && WaitForSingleObject(_Parent, 0) != WAIT_TIMEOUT));
+}
+
+
+bool ModeMaps::Worker_Running(void)
+{
+	return(_WorkerProcess != nullptr && WaitForSingleObject(_WorkerProcess, 0) == WAIT_TIMEOUT);
+}
+
+
+bool ModeMaps::Run_Worker(void)
+{
+	if (Stop_Requested()) return false;
+	Prune_Previews();
+	GameActive = true;
+	Session.Type = GAME_SKIRMISH;
+	Session.Read_MultiPlayer_Settings();
+	Session.Options.GameMode = 0;
+	Prepare_Side_Roster();
+	// The expansion's list includes the base game's maps.
+	Enable_Addon(ADDON_ANY);
+	Set_Required_Addon(Addon_Enabled(ADDON_FIRESTORM) ? ADDON_FIRESTORM : ADDON_BASE_GAME);
+	Session.Read_Scenario_Descriptions();
+	bool const done = MapPreviewClass::Render_Missing_Previews() && !Stop_Requested() && Build_Missing();
+	// Last, because it is the longest: the World Domination Tour's battlefields.
+	return WDT_Tour_Render_Missing_Previews(Stop_Requested) && done;
 }
 
 
@@ -630,6 +841,10 @@ int ModeMaps::Convert_Loaded_Map(void)
 /// </summary>
 bool ModeMaps::Build_Missing(void)
 {
+	if (!Is_Worker()) {
+		Start_Worker();
+		return false;
+	}
 	if (_Running || (Session.Type != GAME_SKIRMISH && Session.Type != GAME_NORMAL)) {
 		return(true);
 	}
@@ -640,9 +855,11 @@ bool ModeMaps::Build_Missing(void)
 	};
 	std::vector<WorkType> work;
 	for (int mode = 1; mode < GameModes::Count(); mode++) {
+		if (Stop_Requested()) return false;
 		if (!Converts(mode)) continue;
 		if (Session.Scenarios.Count() > 0) Prune(mode);
 		for (int index = 0; index < Session.Scenarios.Count(); index++) {
+			if (Stop_Requested()) return false;
 			char const * filename = Session.Scenarios[index]->Get_Filename();
 			if (filename == nullptr || stricmp(filename, RANDOM_MAP_FILE_NAME) == 0 || !CCFileClass(filename).Is_Available()) {
 				continue;
@@ -666,6 +883,7 @@ bool ModeMaps::Build_Missing(void)
 	std::vector<int> theaters;
 	theaters.reserve(work.size());
 	for (WorkType const & item : work) {
+		if (Stop_Requested()) return false;
 		char const * filename = Session.Scenarios[item.Scenario]->Get_Filename();
 		theaters.push_back(static_cast<int>(Map_File_Theater(filename)));
 	}
@@ -694,7 +912,6 @@ bool ModeMaps::Build_Missing(void)
 
 	Session.Type = GAME_SKIRMISH;
 	Prepare_Side_Roster();
-	Enter_Play_Display_Mode();
 
 	NodeNameType * human = new NodeNameType;
 	strcpy(human->Name, "Player");
@@ -717,15 +934,13 @@ bool ModeMaps::Build_Missing(void)
 	bot->Player.AlliesMask = 0;
 	Session.Computers.Add(bot);
 
-	// A press of Esc from before the batch must not stop it.
-	GetAsyncKeyState(VK_ESCAPE);
 	if (Keyboard != nullptr) Keyboard->Clear();
 
 	int const total = (int)work.size();
 	int done = 0;
 	bool canceled = false;
 	for (WorkType const & item : work) {
-		if (Cancel_Requested()) {
+		if (Stop_Requested()) {
 			DebugString("Mode maps: stopped after %d of %d\n", done, total);
 			canceled = true;
 			break;
@@ -751,7 +966,7 @@ bool ModeMaps::Build_Missing(void)
 
 		IndexType & index = Index_For(mode);
 		auto old = index.Entries.find(key);
-		if (old != index.Entries.end()) {
+		if (old != index.Entries.end() && old->second.Stem(folder) != entry.Stem(folder)) {
 			Delete_Files(mode, old->second);
 		}
 
@@ -760,29 +975,22 @@ bool ModeMaps::Build_Missing(void)
 		job.Source = filename;
 		job.Stem = entry.Stem(folder);
 
-		std::string const title = "PREPARING " + Shell_Upper(GameModes::At(mode).Name) + " MAPS";
-		char count[48];
-		snprintf(count, sizeof(count), "MAP %d OF %d: ", done + 1, total);
-		std::string const line = count + Shell_From_Ansi(Session.Scenarios[item.Scenario]->Description()) + " " SHELL_DOT " ESC STOPS; THE REST ARE MADE NEXT TIME";
-
 		Session.Options = saved_options;
 		Session.Options.GameMode = mode;
 		Session.Options.AIPlayers = 1;
 
 		_Job = &job;
 		_Pass = PASS_CAPTURE;
-		Shell_Load_Screen_Batch(title.c_str(), line.c_str(), (double)done / total, (done + 0.5) / total);
 		DebugString("Mode maps: converting %s for %s\n", filename, GameModes::At(mode).ID);
 		// One mark covers both loads, so a map that stops the game on either of them is counted.
 		char marker[MAX_PATH] = "";
 		MapPreviewClass::Trial_Marker_Path(filename, marker, sizeof(marker));
 		CreateDirectoryA("Cache\\Previews", NULL);
 		MapTrial::Begin(marker);
-		bool loaded = Read_Scenario(filename) && job.Captured;
+		bool const loaded = Read_Scenario(filename);
 
-		if (loaded) {
+		if (loaded && job.Captured && !Stop_Requested()) {
 			_Pass = PASS_VERIFY;
-			Shell_Load_Screen_Batch(title.c_str(), line.c_str(), (done + 0.5) / total, (done + 1.0) / total);
 			std::string const copy = job.Stem + ".map";
 			if (!Read_Scenario(copy.c_str())) job.Verified = false;
 			if (!job.Verified) DeleteFileA(copy.c_str());
@@ -791,6 +999,18 @@ bool ModeMaps::Build_Missing(void)
 		_Pass = PASS_NONE;
 		_Job = nullptr;
 
+		if (Stop_Requested() && !job.Verified) {
+			Delete_Files(mode, entry);
+			canceled = true;
+			break;
+		}
+		if (loaded && !job.Captured) {
+			// A temporary write failure should not permanently blacklist a valid scenario.
+			Delete_Files(mode, entry);
+			DebugString("Mode maps: could not publish %s, will retry next time\n", filename);
+			done++;
+			continue;
+		}
 		entry.Converted = job.Converted;
 		entry.Status = !loaded ? STATUS_FAILED : (job.Verified ? STATUS_DONE : STATUS_PREVIEW);
 		if (!loaded) Delete_Files(mode, entry);
@@ -798,9 +1018,6 @@ bool ModeMaps::Build_Missing(void)
 		Save_Index(mode);
 		done++;
 	}
-
-	Shell_Load_Screen_Batch(nullptr, nullptr, 0.0, 1.0);
-	Shell_Load_Screen_End();
 
 	Clear_Vector(&Session.Players);
 	Clear_Vector(&Session.Computers);
@@ -811,7 +1028,6 @@ bool ModeMaps::Build_Missing(void)
 	PlayerPtr = nullptr;
 
 	if (Keyboard != nullptr) Keyboard->Clear();
-	Enter_Menu_Display_Mode();
 	_Running = false;
 	return(!canceled);
 }
@@ -828,4 +1044,20 @@ bool ModeMaps::Read_Preview(MapPreviewClass & preview, char const * filename, in
 		return(false);
 	}
 	return(preview.Read_Raw((found->second.Stem(Mode_Folder(mode)) + ".pvw").c_str()));
+}
+
+
+bool ModeMaps::Upgrade_Preview(MapPreviewClass & preview, char const * filename, int mode, PreviewSource & source)
+{
+	if (source == PreviewSource::Converted || !filename || stricmp(filename, RANDOM_MAP_FILE_NAME) == 0) return false;
+	if (source == PreviewSource::Cached && !Converts(mode)) return false;
+	if (Read_Preview(preview, filename, mode)) {
+		source = PreviewSource::Converted;
+		return true;
+	}
+	if (source == PreviewSource::Embedded && preview.Read_Cache(filename)) {
+		source = PreviewSource::Cached;
+		return true;
+	}
+	return false;
 }

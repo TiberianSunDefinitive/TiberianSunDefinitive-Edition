@@ -108,7 +108,7 @@ void GameControlsClass::Dialog(void)
 
 	// Over a running game the v2 settings screen covers this dialog and its sound and keyboard
 	// pages in one place.
-	if (GameActive && Session.Type != GAME_INTERNET && Shell_Game_Settings()) {
+	if (GameActive && Shell_Game_Settings()) {
 		return;
 	}
 
@@ -163,11 +163,18 @@ void GameControlsClass::Set(void)
 	handle = GetDlgItem(_Dialog, IDC_GAME_SPEED_SLIDER);
 	if (handle) {
 		int gamespeed = (OptionsClass::MAX_SPEED_SETTING-1) - Slider_GetPos(handle);
-		if (Options.GameSpeed != gamespeed) {
-			if (GameActive == true && Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
+		if (GameActive == true && Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
+			if (PlayerPtr != NULL && Options.GameSpeed != gamespeed) {
 				OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::GAMESPEED, gamespeed));
-			} else {
-				Options.GameSpeed = gamespeed;
+			}
+		} else if (GameActive == true && Session.Type == GAME_SKIRMISH && !Session.IsWDT) {
+			Options.GameSpeed = gamespeed;
+			Session.Options.GameSpeed = gamespeed;
+		} else {
+			Options_Set_Own_Game_Speed(gamespeed);
+			Options.GameSpeed = gamespeed;
+			if (GameActive == true && Session.IsWDT) {
+				Session.Options.GameSpeed = gamespeed;
 			}
 		}
 	}

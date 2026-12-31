@@ -159,7 +159,11 @@ namespace SkyClouds
 		out[5] = static_cast<float>(dv_dy);
 	}
 
-	// Integrated ground-plane UV offset so wind direction turns curve clouds smoothly with zero pivot snap.
+	inline float Wind_Scale(int speed)
+	{
+		return 0.35f + 1.3f * static_cast<float>(speed) / 1024.0f;
+	}
+
 	struct DriftState
 	{
 		double OffA = 0.0;
@@ -183,6 +187,26 @@ namespace SkyClouds
 		st.OffA += static_cast<double>(wind_east) * speed * dt;
 		st.OffB += static_cast<double>(-wind_north) * speed * dt;
 		st.LastSec = seconds;
+	}
+
+	struct BankDrift {
+		DriftState Drift;
+		double East = 1.0, North = 0.0;
+	};
+
+	// Rotate around the visible centre so wind changes never swing a distant map origin through the view.
+	inline void Step_Bank(BankDrift & bank, double seconds, float east, float north, double speed, double a, double b)
+	{
+		DriftState & drift = bank.Drift;
+		if (drift.Init && seconds >= drift.LastSec) {
+			double const de = east - bank.East;
+			double const dn = north - bank.North;
+			drift.OffA += a * de - b * dn;
+			drift.OffB += b * de + a * dn;
+		}
+		bank.East = east;
+		bank.North = north;
+		Step_Drift(drift, seconds, 1.0f, 0.0f, speed);
 	}
 
 	inline void Layer_Uv_Integrated(double tac_x, double tac_y, DriftState const & drift, float wind_east, float wind_north, float zoom,

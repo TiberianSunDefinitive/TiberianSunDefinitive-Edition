@@ -21,6 +21,7 @@
 #include "globals.h"
 #include "inline.h"
 #include "isotype.h"
+#include "overtype.h"
 #include "rmgedge.h"
 #include "rmgmountain.h"
 #include "rmgpeaks.h"
@@ -1002,7 +1003,7 @@ void Lay_Box(Box const & box, int level)
 			if (part.Subtile >= 0) {
 				Lay_Cell(cell, tile, part.Subtile, level + part.Level, part.Ramp);
 				MapRegionClass::CellData::Set_Inviolate(cell);
-			} else if (Map[cell].Is_Tile_Shore()) {
+			} else if (Usable[box.Block].What != Kind::STACK && Map[cell].Is_Tile_Shore()) {
 				// The rest of a shore piece that reaches in under the block.
 				Lay_Cell(cell, ISOTILE_CLEAR, 0, level, RAMP_NONE);
 			}
@@ -1237,9 +1238,20 @@ void Match_Copies(std::vector<Range> & ranges, int copies)
 
 
 // Can a ship go here?
+bool Is_Open_Water(Cell const & cell)
+{
+	CellClass const & water = Map[cell];
+	WaterBodyType const body = MapRegionClass::Get_Cell_Data(cell).WaterBody;
+	return((body == WATER_BODY_SEA || body == WATER_BODY_LAKE) && water.Is_Tile_Water()
+		&& water.Overlay == OVERLAY_NONE && !water.Is_Bridge_Here() && !water.WasUnderBridge
+		&& !water.IsUnderBridge && !water.IsBridgeDeck && water.Cell_Occupier() == nullptr
+		&& MapRegionClass::CellData::Is_Not_Inviolate(cell));
+}
+
+
 bool Is_Ship_Way(Cell const & cell)
 {
-	return(Map.In_Local_Radar(cell) && Map[cell].Is_Tile_Water() && Map[cell].Overlay == OVERLAY_NONE);
+	return(Map.In_Local_Radar(cell) && Is_Open_Water(cell));
 }
 
 
@@ -1251,6 +1263,7 @@ bool Lay_Stack(int line, Cell const & at)
 {
 	int const SHORE_REACH = 3;
 	int const MARGIN = 5;
+	if (!Is_Ship_Way(at)) return false;
 
 	Shape const & shape = Shapes[line];
 	Places const places = Find_Places(at, shape.Width, shape.Height);
@@ -1263,7 +1276,7 @@ bool Lay_Stack(int line, Cell const & at)
 			for (int x = -MARGIN; x < shape.Width + MARGIN; x++) {
 				Cell const cell = places.At[i] + Cell(x, y);
 				bool const is_near = x >= -SHORE_REACH && y >= -SHORE_REACH && x < shape.Width + SHORE_REACH && y < shape.Height + SHORE_REACH;
-				if (!Is_Ship_Way(cell)) {
+				if (!Is_Ship_Way(cell) || Map[cell].Height != Map[at].Height) {
 					if (is_near) {
 						return(false);
 					}
@@ -1763,7 +1776,7 @@ bool Set_Edge_Rock(int line, Cell const & at, bool is_wet)
 	for (int y = -1; y <= shape.Height; y++) {
 		for (int x = -1; x <= shape.Width; x++) {
 			Cell const cell = at + Cell(x, y);
-			if (My_In_Radar(cell) && (Map[cell].Height != level || !(is_wet ? Map[cell].Is_Tile_Water() && Map[cell].Overlay == OVERLAY_NONE : Is_Bare_Ground(cell)))) {
+			if (My_In_Radar(cell) && (Map[cell].Height != level || !(is_wet ? Is_Open_Water(cell) : Is_Bare_Ground(cell)))) {
 				return(false);
 			}
 		}
@@ -2164,7 +2177,7 @@ void RMG_Raise_Edge_Mountains(std::vector<Cell> const & fields)
 			}
 		}
 		Tallied.EdgeLost += (int)(planned - plan.Boxes.size());
-		if (has_crystals) {
+		if (has_crystals && RandomMapGen.SeedData.Biome != BIOME_PACIFICNW) {
 			Choose_Edge_Special(plan.Boxes);
 		}
 		if (plan.Boxes.empty() || !Choose_Blocks(Usable, plan.Boxes, DRY_RANGE, [](int lo, int hi) { return(EdgeStream(lo, hi)); })) {
@@ -2338,7 +2351,9 @@ void RMG_Raise_Mountains(std::vector<Cell> const & fields)
 			}
 		}
 	}
-	if (has_crystals) {
+	// Pacific Northwest fields do not exist yet, so defer their crystal sites to the vegetation pass.
+	bool const defer_crystals = settings.Biome == BIOME_PACIFICNW;
+	if (has_crystals && !defer_crystals) {
 		Choose_Special_Blocks(ranges, copies, site);
 	}
 	for (std::size_t r = 0; r < ranges.size(); r += copies) {
@@ -2353,6 +2368,10 @@ void RMG_Raise_Mountains(std::vector<Cell> const & fields)
 			}
 			for (Box const & box : ranges[r + copy]) {
 				Lay_Box(box, Level_Of(box));
+				if (has_crystals && defer_crystals && copy == 0 && Is_Straight(box.Joints) && box.Out == 0
+					&& Is_Clear_Of(box, site.Starts, CRYSTAL_REACH)) {
+					Overgrown.push_back(box);
+				}
 				Tallied.Spurs += Side_Count(box.Joints) == 3 ? 1 : 0;
 			}
 			if (!ranges[r + copy].empty()) {
@@ -2396,7 +2415,7 @@ void RMG_Raise_Mountains(std::vector<Cell> const & fields)
 			Lay_Foothills(box, Roll(1, 3), site);
 		}
 	}
-	if (has_crystals) {
+	if (has_crystals && !defer_crystals) {
 		Lay_Outcrop(site);
 	}
 	Lay_Stacks(copies);
@@ -2411,20 +2430,42 @@ void RMG_Raise_Mountains(std::vector<Cell> const & fields)
 }
 
 
+bool RMG_Near_Contamination(Cell const & cell)
+{
+	for (int y = -3; y <= 3; ++y) {
+		for (int x = -3; x <= 3; ++x) {
+			Cell const other = cell + Cell(x, y);
+			if (!My_In_Radar(other) || Map[other].Overlay == OVERLAY_NONE) continue;
+			auto const * type = OverlayTypes[Map[other].Overlay];
+			if (type->IsTiberium || type->IsVeins || type->IsVeinholeMonster) return(true);
+		}
+	}
+	return(false);
+}
+
+
 /*
- * Finds bare ground before the open side of the next overgrown block, where crystals are to grow. A block with nothing
- * but Tiberium before it needs none.
+ * Finds contaminated bare ground at the foot of a mountain after the fields and veins are laid.
  */
 bool RMG_Next_Mountain_Crystal(Cell & cell)
 {
 	while (!Overgrown.empty()) {
 		Box const box = Overgrown.back();
 		Overgrown.pop_back();
+		int const tile = IsometricTileTypeClass::MountainSet + Usable[box.Block].Place - 1;
+		Shape const & shape = Shapes[box.Block];
+		bool standing = false;
+		for (int i = 0; i < shape.Width * shape.Height && !standing; ++i) {
+			Cell const at(box.X + i % shape.Width, box.Y + i / shape.Width);
+			standing = shape.Parts[i].Subtile >= 0 && My_In_Radar(at) && Map[at].ITType == tile && Map[at].SubTile == shape.Parts[i].Subtile;
+		}
+		if (!standing) continue;
 		for (int out = 0; out < 3; out++) {
 			for (int along = 0; along < BOX; along++) {
 				int const at = box.Width / 2 + ((along & 1) != 0 ? -(along + 1) / 2 : along / 2);
 				cell = box.Joints == ALONG_Y ? Cell(box.X + box.Width + out, box.Y + at) : Cell(box.X + at, box.Y + box.Height + out);
-				if (My_In_Radar(cell) && Map[cell].Is_Tile_Clear() && Map[cell].Overlay == OVERLAY_NONE) {
+				if (My_In_Radar(cell) && Map[cell].Is_Tile_Clear() && Map[cell].Overlay == OVERLAY_NONE
+					&& RMG_Near_Contamination(cell)) {
 					return(true);
 				}
 			}

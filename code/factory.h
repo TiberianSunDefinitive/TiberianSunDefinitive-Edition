@@ -40,10 +40,12 @@
 template<class T> class DynamicVectorClass;
 class TechnoTypeClass;
 class TechnoClass;
+namespace LivePlay {class DetailSnapshot;}
 
 class FactoryClass : public AbstractClass, private StageClass
 {
 		friend class HouseClass;
+		friend class LivePlay::DetailSnapshot;
 
 		typedef AbstractClass BASECLASS;
 
@@ -90,6 +92,10 @@ class FactoryClass : public AbstractClass, private StageClass
 
 		// Structures held by one factory: the one in production or awaiting placement plus those queued.
 		int Pending_Count(void) const { return((Object != NULL ? 1 : 0) + QueuedObjects.Count()); }
+		TechnoTypeClass const * Waiting_Type(int index) const
+		{
+			return(index >= 0 && index < QueuedObjects.Count() ? QueuedObjects[index] : nullptr);
+		}
 		bool Is_Building_Queue_Full(void) const;
 
 		bool Has_Production_Target(void) const

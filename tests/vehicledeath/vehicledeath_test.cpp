@@ -53,7 +53,16 @@ void Test_Sapc_Bypass_And_Archetypes()
 		Check(Classify_Archetype(p) == UnitArchetype::HeavyArmor, "heavy armor/siege/harvester/MCV classified correctly");
 	}
 
-	for (char const * name : {"HVR", "LPST", "NLPST", "TKTAXI", "TKSHTL"}) {
+	for (char const * name : {"LPST", "NLPST"}) {
+		UnitProfile p;
+		p.IniName = name;
+		p.IsVoxel = true;
+		p.IsTracked = true;
+		p.IsMCV = true;
+		Check(Classify_Archetype(p) == UnitArchetype::HeavyArmor, "a Mobile Sensor Array drives on tracks and breaks as other vehicles do");
+	}
+
+	for (char const * name : {"HVR", "TKTAXI", "TKSHTL"}) {
 		UnitProfile p;
 		p.IniName = name;
 		p.IsHover = true;
@@ -114,8 +123,7 @@ void Test_Turret_Detachment_Eligibility()
 	{
 		UnitProfile p;
 		p.IniName = "LPST";
-		p.IsHover = true;
-		auto const spec = Evaluate_Turret_Detachment(p, UnitArchetype::Hovercraft);
+		auto const spec = Evaluate_Turret_Detachment(p, UnitArchetype::HeavyArmor);
 		Check(!spec.HasTurretPop, "LPST has no turret to pop");
 	}
 	for (char const * name : {"MMCH", "JUGG"}) {
@@ -225,9 +233,12 @@ void Test_Archetype_Kinematics()
 	Check(hc_post.PopTriggered && hc_post.BlowoutChunks && hc_post.PostPopTimeS > 0.0f,
 		"turretless heavy triggers multi-chunk hull blowout after cook-off");
 
-	auto const hv = Evaluate_Hover_Failure(0.40f, 0x99AABBu, true, 0.9f);
+	auto const hv = Evaluate_Hover_Failure(0.40f, 0x99AABBu, true, 0.9f, 90.0f);
 	Check(hv.DropZ < -10.0f && hv.PitchNoseDownRad > 0.15f && hv.SkidX > 20.0f && hv.RoostertailIntensity > 0.0f,
 		"hovercraft drops cushion, noses down, yaws, skids, and sprays roostertail");
+	auto const hv_rest = Evaluate_Hover_Failure(2.0f, 0x99AABBu, true, 0.9f, 90.0f);
+	Check(hv_rest.DropZ == -90.0f && hv_rest.PitchNoseDownRad < 0.06f && std::fabs(hv_rest.RollRad) < 0.06f,
+		"it falls the whole height it floated at and lies nearly flat");
 
 	auto const sub = Evaluate_Subtank_Stall(0.50f, 0xCCDDEEu);
 	Check(sub.BuryZ < -10.0f && sub.NoseDownPitchRad > 0.50f && sub.SoilEruptIntensity > 0.0f && sub.NapalmRuptureIntensity > 0.0f,

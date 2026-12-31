@@ -76,6 +76,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "badlandsfloodruntime.h"
 #include "ambience.h"
 #include "archbridge.h"
 #include "suspension.h"
@@ -99,6 +100,7 @@
 #include "astar.h"
 #include "bench.h"
 #include "buildgrid.h"
+#include "buildlevelplan.h"
 #include "buildplan.h"
 #include "paveplan.h"
 #include "rulegate.h"
@@ -118,6 +120,17 @@
 #include "globals.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
+#include "gpumesh.h"
+#include "groundrail.h"
+#include "tiberium3d.h"
+#include "meshbuilding.h"
+#include "bridge3d.h"
+#include "lowbridge3d.h"
+#include "narrowbridge3d.h"
+#include "suspension3d.h"
+#include "building3d.h"
+#include <unordered_set>
+#include <cstdio>
 #include "horde.h"
 #include "houstype.h"
 #include "incdec.h"
@@ -137,6 +150,7 @@
 #include "occupychain.h"
 #include "overlay.h"
 #include "overtype.h"
+#include "renderinterp.h"
 #include "rules.h"
 #include "rmgramps_tables.h"
 #include "veinslope.h"
@@ -150,6 +164,7 @@
 #include "elevrail.h"
 #include "cratetally.h"
 #include "cratefallback.h"
+#include "cratefloat.h"
 #include "smudtype.h"
 #include "sun.h"
 #include "super.h"
@@ -175,6 +190,7 @@
 #include "unittype.h"
 #include "vein.h"
 #include "veinramp.h"
+#include "veins3d.h"
 #include "vox.h"
 #include "warhead.h"
 
@@ -837,6 +853,7 @@ bool CellClass::Is_Clear_To_Build(SpeedType loco, BuildingTypeClass * what, Hous
 	*/
 	if (ScenarioInit) return(true);
 
+	if (BadlandsFlood::Is_Channel_Cell(CellID) && (loco == SPEED_NONE || what != NULL || BadlandsFlood::Is_Closed(CellID))) return(false);
 	if (what != NULL && Horde::Blocks_Build(CellID)) return(false);
 
 	if (what) {
@@ -1402,6 +1419,7 @@ void CellClass::Recalc_Attributes(int cell_height)
 	if (this == &BlubCell) {
 		return;
 	}
+	BadlandsFlood::Invalidate_Exits(CellID);
 
 	WallSight::Sync_Cell(CellID);
 
@@ -2208,12 +2226,15 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 				/*
 				 * Normal placement. The footprint must be clear to build, and a
 				 * tile-laying building may not be placed on top of a road. Pavement
-				 * that levels takes each cell's verdict from its plan (paveplan.h).
+				 * and ordinary structures that level take each cell's verdict from
+				 * their plans (paveplan.h, buildlevelplan.h).
 				 */
 				bool const paves = ptype->ToTile != NULL && ptype->IsPaveLevels && RuleGate::Pavement_Levels();
+				bool const levels = !paves && BuildLevelPlan::Cursor_Active(ptype);
 				if (Map.ProximityCheck && Map.PendingObject != NULL
 						&& Map.PendingObject->RTTI == RTTI_BUILDINGTYPE
 						&& (paves ? PavePlan::Cursor_Cell_Ok(*this)
+							: levels ? BuildLevelPlan::Cursor_Cell_Ok(*this)
 							: (Is_Clear_To_Build(loco, ptype, PlayerPtr) && !(ptype->ToTile != NULL && Land == LAND_ROAD)))) {
 					ok = true;
 				}
@@ -2234,9 +2255,14 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 		 * outline round the whole footprint. The old cursor shape is kept for the map editor
 		 * and for a surface the display cannot blend into.
 		 */
+		bool const blevel_active = Map.PendingObject->RTTI == RTTI_BUILDINGTYPE
+			&& BuildLevelPlan::Cursor_Active((BuildingTypeClass const *)Map.PendingObject);
 		bool const movable = !ok && Map.ProximityCheck && Map.PendingObject->RTTI == RTTI_BUILDINGTYPE
-			&& BuildPlan::Cell_Waits_For_Units(*this, (BuildingTypeClass const *)Map.PendingObject);
-		if (!BuildGrid_Footprint_Cell(*this, ok, zeroalpha, movable)) {
+			&& (blevel_active ? BuildLevelPlan::Cursor_Cell_Waits_For_Units(*this)
+				: BuildPlan::Cell_Waits_For_Units(*this, (BuildingTypeClass const *)Map.PendingObject));
+		int const level_dir = (ok && blevel_active) ? BuildLevelPlan::Cursor_Cell_Level_Dir(*this) : 0;
+		bool const affordable = !blevel_active || BuildLevelPlan::Cursor_Affordable();
+		if (!BuildGrid_Footprint_Cell(*this, ok, zeroalpha, movable, level_dir, affordable)) {
 			if (ok) {
 				Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet *)DisplayClass::PlacementShapes,
 					0, point + xpoint, cliprect, flags, 0, height_offset);
@@ -2620,6 +2646,174 @@ static void Draw_Wall_Along_Slope(CellClass const & cell, ConvertClass & convert
 }
 
 
+namespace {
+
+// Tactical draws the bodies before the paired shadow pass. Only successful
+// submissions own a shadow, even when a model finishes loading mid-picture.
+std::unordered_set<std::uint64_t> & Overlay_Mesh_Submissions()
+{
+	static unsigned picture = ~0u;
+	static std::unordered_set<std::uint64_t> submitted;
+	if (picture != GpuMesh_Picture()) {
+		picture = GpuMesh_Picture();
+		submitted.clear();
+	}
+	return submitted;
+}
+
+std::uint64_t Overlay_Mesh_Key(CellClass const & cell)
+{
+	return (std::uint64_t(unsigned(cell.Overlay)) << 32) | (std::uint64_t(std::uint16_t(cell.CellID.X)) << 16)
+		| std::uint16_t(cell.CellID.Y);
+}
+
+/*
+ * Stands the parts of a wall on the ramp under it, as wallslope.h does its pictures, and lowers them by the pixels it has still to rise; the
+ * floor cuts off what is in the ground then. Mesh +x runs with the cell's X and +y against its Y. False on a ramp that is no even slope.
+ */
+bool Settle_Wall(CellClass const & cell, int sink, int count, GpuMeshPose::Mat34 * world, float (&floor)[4])
+{
+	float east = 0.0f, north = 0.0f, middle = 0.0f;
+	if (Wall_Follows_Slope(cell)) {
+		if (cell.Ramp < RAMP_WEST || cell.Ramp > RAMP_SOUTH) return false;
+		auto const height = [&cell](int x, int y) {
+			return float(cell.Get_Height(Point2D(x, y)) - LEVEL_LEPTON_H * cell.Height) / float(LEVEL_LEPTON_H) * float(LEVEL_PIXEL_H_1) / GpuMeshBuilding::VZ;
+		};
+		int const mid = CELL_LEPTON_W / 2, end = CELL_LEPTON_W - 1;
+		float const span = float(ISO_TILE_PIXEL_W) * 0.70710678f * float(end) / float(CELL_LEPTON_W);
+		east = (height(end, mid) - height(0, mid)) / span;
+		north = (height(mid, 0) - height(mid, end)) / span;
+		middle = height(mid, mid);
+	}
+	for (int i = 0; i < count; ++i) {
+		float (&m)[12] = world[i].M;
+		for (int k = 0; k < 4; ++k) m[8 + k] += east * m[k] + north * m[4 + k];
+		m[11] += middle - float(sink) / GpuMeshBuilding::VZ;
+	}
+	if (sink > 0) {
+		floor[0] = -0.70710678f * (east + north);
+		floor[1] = -1.41421356f * (east - north);
+		floor[2] = 1.0f - 1.22474487f * (east - north);
+		floor[3] = 0.02f - middle;
+	}
+	return true;
+}
+
+// sink, shake: how many pixels a wall that comes out of the ground has still to go, and is off to the side (WallRise::State).
+bool Draw_Overlay_Mesh(CellClass const & cell, CrateModelLook const * crate, Point2D const & point, Rect const & clip,
+	int depth, int brightness, LightConvertClass const * drawer, int sink = 0, int shake = 0)
+{
+	if (!cell.IsMapped || !cell.IsVisible || cell.IsFogged || !Building3D::Enabled() || !GpuMesh_Has_Room()
+		|| GpuSprite_Ghost_Open()) return false;
+	bool const winter = Building3D::Is_Winter();
+	bool const prop = !crate && Overlay_Is_Loose(cell.Overlay);
+	GpuMeshInstance inst;
+	GpuMeshPose::Mat34 world[GpuMeshPose::RIG_NODES_MAX] = {};
+	bool const afloat = crate && (cell.Overlay == OVERLAY_WATER_CRATE || cell.Land_Type() == LAND_WATER || cell.Is_Tile_Water());
+	if (prop) {
+		if (!Overlay_Model_Name(cell.Overlay, winter, inst.Name, sizeof(inst.Name))) return false;
+		if (!GpuMesh_Has_Model(inst.Name) && GpuMesh_Is_Coming(inst.Name)) {
+			Overlay_Mesh_Submissions().insert(Overlay_Mesh_Key(cell));
+			return true;		// It is seen when it is there, and no picture of it before.
+		}
+		if (!Building3D::Single_Node_Model(inst.Name)) return false;
+		world[0] = GpuMeshPose::Mat34::Identity();
+	} else if (crate) {
+		// One on water has a model of its own, wet to the line it floats at.
+		char const * name = afloat ? "CRATE3D_F" : "CRATE3D";
+		char const * const snowy = afloat ? "CRATE3D_FW" : "CRATE3D_W";
+		if (winter && GpuMesh_Has_Model(snowy)) name = snowy;
+		else if (!GpuMesh_Has_Model(name)) return false;
+		if (!Building3D::Single_Node_Model(name)) return false;
+		std::strcpy(inst.Name, name);
+		world[0] = afloat ? CrateFloat::Pose(RenderInterp::Seen_Seconds(), cell.CellID.X, cell.CellID.Y) : GpuMeshPose::Mat34::Identity();
+		for (int i = 0; i < 12; ++i) {
+			if ((i & 3) != 3) world[0].M[i] *= crate->Size;
+		}
+		world[0].M[11] += crate->Rise / GpuMeshBuilding::VZ;
+	} else {
+		char const * stem = cell.Overlay == OVERLAY_GDI_WALL ? "GAWALL" : cell.Overlay == OVERLAY_NOD_WALL ? "NAWALL"
+			: cell.Overlay == OVERLAY_SANDBAG_WALL ? "GASAND" : nullptr;
+		if (!stem) return false;
+		int const damage = cell.OverlayData >> 4;
+		if (damage > (cell.Overlay == OVERLAY_SANDBAG_WALL ? 1 : 2)) return false;
+		inst.IsBuilding = true;
+		for (int i = 0; i < 4; ++i) inst.Ends[i] = (i < 2 ? -0.5f : 0.5f) * 33.9411255f;
+		auto ready = [&](int stage, char const * suffix) {
+			std::snprintf(inst.Name, sizeof(inst.Name), "B3D_%s_D%d%s", stem, stage, suffix);
+			std::snprintf(inst.Path, sizeof(inst.Path), "%s_D%d%s.TSM", stem, stage, suffix);
+			return GpuMesh_Has_Building(inst.Name, inst.Path, nullptr);
+		};
+		if (!(winter && ready(damage, "_W")) && !ready(damage, "")) {
+			// Just hit, and the model of that is being read: the section stands as it was for so long, and no picture comes between.
+			if (damage == 0 || GpuMesh_Settled_Key(inst.Name)
+				|| (!(winter && ready(damage - 1, "_W")) && !ready(damage - 1, ""))) return false;
+		}
+		int count = 0, parents[GpuMeshPose::RIG_NODES_MAX] = {};
+		float pivots[GpuMeshPose::RIG_NODES_MAX][3] = {};
+		char const * names[GpuMeshPose::RIG_NODES_MAX] = {};
+		if (!GpuMesh_Node_List(inst.Name, count, parents, pivots, names)
+			|| !GpuMeshBuilding::Wall_Mask(count, names, cell.OverlayData & 15, inst.PartsLeftOut)) return false;
+		for (int i = 0; i < count; ++i) {
+			auto local = GpuMeshPose::Mat34::Translation(pivots[i][0], pivots[i][1], pivots[i][2]);
+			int const p = parents[i];
+			world[i] = p >= 0 && p < i ? GpuMeshPose::Multiply(world[p], local) : local;
+		}
+		if (!Settle_Wall(cell, sink, count, world, inst.Floor)) return false;
+	}
+	inst.Parts = world;
+	// Undo the SHP's half-cell vertical registration for a ground-origin mesh. A loose prop has none (Overlay_Draw_Offset).
+	inst.DrawX = float(point.X + clip.X + shake);
+	inst.DrawY = float(point.Y + clip.Y - TacticalRect.Y + (prop ? 0 : ISO_TILE_PIXEL_H / 2));
+	inst.ClipX0 = clip.X - TacticalRect.X;
+	inst.ClipY0 = clip.Y - TacticalRect.Y;
+	inst.ClipX1 = inst.ClipX0 + clip.Width;
+	inst.ClipY1 = inst.ClipY0 + clip.Height;
+	inst.ZAdjust = depth;
+	inst.SteppedDepthKey = 0x8000 - inst.DrawY + depth;
+	if (crate && crate->Shown < 1.0f) {
+		inst.LodDither = crate->Shown;
+		inst.ShadowDark *= crate->Shown;
+	}
+	for (float & channel : inst.Light) channel = std::clamp(float(brightness) / 1000.0f * (crate ? crate->Light : 1.0f), 0.0f, 2.0f);
+	if (drawer) {
+		bool const ion = drawer->UseIonLighting;
+		inst.Light[0] *= float(ion ? drawer->IonRedTint : drawer->NormalRedTint) / 1000.0f;
+		inst.Light[1] *= float(ion ? drawer->IonGreenTint : drawer->NormalGreenTint) / 1000.0f;
+		inst.Light[2] *= float(ion ? drawer->IonBlueTint : drawer->NormalBlueTint) / 1000.0f;
+		for (int i = 0; i < 16; ++i)
+			for (int c = 0; c < 3; ++c) inst.HouseRamp[i][c] = float(drawer->TcLighting.ramp[i][c]) / 255.0f;
+	}
+	if (afloat) GpuSprite_Set_Waterline(CrateFloat::LINE_PX);
+	bool const added = GpuMesh_Add_Instance(inst);
+	if (afloat) GpuSprite_Set_Waterline(0.0f);
+	if (!added) return false;
+	Overlay_Mesh_Submissions().insert(Overlay_Mesh_Key(cell));
+	return true;
+}
+
+} // namespace
+
+
+bool Draw_Crate_Ghost_Mesh(CellClass const & cell, OverlayTypeClass const & type, CrateModelLook const & look, Point2D const & point, Rect const & clip, int depth)
+{
+	LightConvertClass * drawer = cell.Drawer;
+	int brightness = cell.Brightness;
+	int tile_brightness = Draw_Tile_Brightness(cell);
+	int alt_brightness = cell.AltBrightness;
+	int red = cell.RedTint;
+	int green = cell.GreenTint;
+	int blue = cell.BlueTint;
+	if (GpuSprite_Light_Frame()) {
+		cell.Pick_Gpu_Base_Drawer(drawer, brightness, tile_brightness, alt_brightness, red, green, blue);
+		if (drawer == NULL) {
+			drawer = cell.Drawer;
+		}
+	}
+	return(Draw_Overlay_Mesh(cell, &look, point, clip, depth, tile_brightness, type.Ground_Drawer(drawer)));
+}
+
+
 /// <summary>
 /// Draws the shadow cast by the overlay on this cell.
 /// This routine is the darkened companion pass to Draw_Overlay, drawing the shadow artwork
@@ -2638,6 +2832,16 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 		return;
 	}
 
+	// A deck that is a model casts its own.
+	if (Suspension3D::Is_Deck(CellID) || Bridge3D::Is_Deck(*this) || NarrowBridge3D::Is_Deck(*this) || LowBridge3D::Is_Drawn(*this)) {
+		return;
+	}
+
+	// GPU world view: while the sun shadow casts the span's own shadow from its deck (docs/gpu_lighting.md section 27), the deck's painted shadow is not drawn as well.
+	if (IsBridgeDeck && GpuTerrain_Sun_Shadow_Casts() && Overlay_Is_High_Deck(Overlay)) {
+		return;
+	}
+
 	int yoffset = LEVEL_PIXEL_H_1 * Height;
 
 	OverlayTypeClass const * overlay = OverlayTypes[Overlay];
@@ -2652,15 +2856,13 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 	}
 	if (overlay->IsTiberium) {
 		TiberiumType tibtype = Tiberium_Type_Here();
-		if (tibtype == TIBERIUM_NONE) return;
+		if (tibtype == TIBERIUM_NONE || Tiberium3D::Is_Field_Cell(*this, tibtype)) return;
 		ShapeSet const * tiberium_image = Tiberium_Overlay_Image(*this, *Tiberiums[tibtype]);
 		if (tiberium_image == NULL || OverlayData >= tiberium_image->Get_Count() / 2) return;
 		// The body is drawn from another picture of the run than the cell names; under HD crystals that shows.
 		if (Tc32_Sprite(tiberium_image) != NULL) shape = tiberium_image;
 	}
-
-	// GPU world view: while the sun shadow casts the span's own shadow from its deck (docs/gpu_lighting.md section 27), the deck's painted shadow is not drawn as well.
-	if (IsBridgeDeck && GpuTerrain_Sun_Shadow_Casts() && Overlay_Is_High_Deck(Overlay)) {
+	if (shape == NULL) {
 		return;
 	}
 
@@ -2674,6 +2876,8 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 			point += Point2D(-(ISO_TILE_PIXEL_W / 4), ISO_TILE_PIXEL_H / 4);
 		}
 	}
+	if ((overlay->IsWall || overlay->IsCrate || Overlay_Is_Loose(Overlay)) && Building3D::Enabled()
+		&& Overlay_Mesh_Submissions().count(Overlay_Mesh_Key(*this))) return;
 	if (overlay->IsWall && WallRise::Hides_Shadow(CellID)) {
 		return;
 	}
@@ -2844,6 +3048,9 @@ bool CellClass::Draw_Stock_Wreck(Point2D const & xpoint, Rect const & cliprect)
 	ShapeFlags_Type const flags = (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE);
 
 	if (falling != OVERLAY_NONE && age < float(NarrowHigh::FALL_FRAMES)) {
+		if (Bridge3D::Draw_Falling(*this, rail, age / float(NarrowHigh::FALL_FRAMES), xpoint, cliprect, *base_drawer, base_alt_brightness)) {
+			return(true);
+		}
 		ShapeSet const * const whole = (ShapeSet const *)OverlayTypes[falling]->Get_Image_Data();
 		if (whole != NULL) {
 			int const rise = LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT;
@@ -2857,6 +3064,9 @@ bool CellClass::Draw_Stock_Wreck(Point2D const & xpoint, Rect const & cliprect)
 		return(true);
 	}
 
+	if (Bridge3D::Draw_Heap(*this, rail, gone * float(sinks ? SINK_WATER : SINK), gone, xpoint, cliprect, *base_drawer, base_alt_brightness)) {
+		return(true);
+	}
 	ShapeSet const * const wreck = NarrowHigh::Wreck_Shapes(rail ? NarrowHigh::WRECK_RAIL : NarrowHigh::WRECK_ROAD);
 	if (wreck != NULL) {
 		int const along = IsBridgeEastWest ? CellID.X : CellID.Y;
@@ -2901,13 +3111,6 @@ void CellClass::Draw_Span_Wreck(Point2D const & xpoint, Rect const & cliprect)
 		return;
 	}
 	bool const hung = Suspension::Is_Hung_Span(span);
-	ShapeSet const * const wreck = hung ? Suspension::Wreck_Shapes() : NarrowHigh::Wreck_Shapes(span.Lanes);
-	if (wreck == NULL) {
-		if (hung && !IsBridgeDeck) {
-			Suspension::Draw_Deck_Extras(*this, xpoint, cliprect, true);
-		}
-		return;
-	}
 	if (Drawer == NULL) {
 		Init_Drawer();
 	}
@@ -2923,6 +3126,23 @@ void CellClass::Draw_Span_Wreck(Point2D const & xpoint, Rect const & cliprect)
 		if (base_drawer == NULL) {
 			base_drawer = Drawer;
 		}
+	}
+	if (hung && Suspension3D::Is_Deck(CellID)) {
+		// On repair the standing pass draws the returning deck and its clearing wreck together.
+		if (!IsBridgeDeck) {
+			Suspension::Draw_Deck_Extras(*this, xpoint, cliprect, true);
+		}
+		return;
+	}
+	if (!hung && base_drawer != NULL && NarrowBridge3D::Draw_Fallen(*this, span, index, clearing, xpoint, cliprect, *base_drawer, base_alt_brightness)) {
+		return;
+	}
+	ShapeSet const * const wreck = hung ? Suspension::Wreck_Shapes() : NarrowHigh::Wreck_Shapes(span.Lanes);
+	if (wreck == NULL) {
+		if (hung && !IsBridgeDeck) {
+			Suspension::Draw_Deck_Extras(*this, xpoint, cliprect, true);
+		}
+		return;
 	}
 
 	int const length = span.Length;
@@ -3092,13 +3312,19 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			WeatheringScope const bridge_weather(bridge_wx, bridge_wx.active);
 			GpuSprite_Set_Deck((Overlay_Is_Truss(Overlay) || is_hung) ? 2 : 1);
 			if (Overlay_Is_Truss(Overlay)) {
-				Draw_Truss(*base_drawer, shape, point, cliprect, -2 - yoffset, base_alt_brightness);
+				if (!NarrowBridge3D::Draw_Truss(*this, xpoint, cliprect, *base_drawer, base_alt_brightness)) {
+					Draw_Truss(*base_drawer, shape, point, cliprect, -2 - yoffset, base_alt_brightness);
+				}
 			} else {
 				// Elevated rail decks carry side glass barriers and acoustic hoods: bias -6 so adjacent buildings
 				// 1 cell behind the track never clip the viaduct, while buildings 1 cell in front and trains riding
 				// on the viaduct still cleanly win the depth test.
 				int const deck_bias = Overlay_Is_Elevated_Rail(Overlay) ? -6 : -2;
-				Draw_Shape(*LogicalSurface, *base_drawer, deck_shape, shapenum, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, deck_bias - yoffset, ZGRAD_GROUND, base_alt_brightness);
+				if (!(is_hung && Suspension3D::Is_Deck(CellID))
+					&& !Bridge3D::Draw_Deck(*this, shapenum, xpoint, cliprect, *base_drawer, base_alt_brightness)
+					&& (is_hung || !NarrowBridge3D::Draw_Deck(*this, shapenum, xpoint, cliprect, *base_drawer, base_alt_brightness))) {
+					Draw_Shape(*LogicalSurface, *base_drawer, deck_shape, shapenum, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, deck_bias - yoffset, ZGRAD_GROUND, base_alt_brightness);
+				}
 			}
 			GpuSprite_Set_Deck(0);
 			if (is_hung) {
@@ -3116,6 +3342,8 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		if (tibtype == TIBERIUM_NONE) {
 			return;
 		}
+
+		if (Tiberium3D::Draw_Cell(*this, tibtype, point, cliprect, -2 - yoffset)) return;
 
 		TiberiumClass * tiberium = Tiberiums[tibtype];
 		ColorScheme * scheme = ColorSchemes[tiberium->Color];
@@ -3138,12 +3366,19 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		}
 		SpriteFx_Clear(crystal_fx);
 	} else if (otype->IsWall) {
+		if (shape == NULL) {
+			return;
+		}
 		WeatheringState const wall_wx = Gpu_Weathering_For_Overlay(false);
 		WeatheringScope const wall_weather(wall_wx, wall_wx.active);
-		// A wall on sloped ground (RuleGate::Walls_On_Slopes) is drawn along the slope, column by column (wallslope.h).
 		int sink = 0;
 		int dx = 0;
-		if (WallRise::State(CellID, sink, dx)) {
+		bool const rises = WallRise::State(CellID, sink, dx);
+		if (Draw_Overlay_Mesh(*this, nullptr, point, cliprect, -2 - yoffset, base_brightness, base_drawer, sink, dx)) {
+			return;
+		}
+		// A picture of a wall on sloped ground (RuleGate::Walls_On_Slopes) is drawn along the slope, column by column (wallslope.h).
+		if (rises) {
 			WallRise::Draw(*this, shape, OverlayData, *ColorSchemes[PlayerPtr->Scheme]->Converter, point, cliprect, SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE, -2 - yoffset, base_brightness, sink, dx);
 		} else if (Wall_Follows_Slope(*this)) {
 			Draw_Wall_Along_Slope(*this, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, OverlayData, point, cliprect,
@@ -3177,6 +3412,11 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			bool const warp_wanted = !is_dummy && SpriteFx_Active() && !IsFogged && VeinRampLook::Warps(Ramp);
 			// GPU world view: a solid cell at the field's edge draws the edge piece of its veined sides, so the field thins out on slopes (veinramp.h).
 			int const edge_data = (!is_dummy && SpriteFx_Active() && !IsFogged) ? VeinRampLook::Edge_Frame(vein_data, Vein_Joined_Sides(*this), CellID.X, CellID.Y) : vein_data;
+			int const model_ramp = rim_lift ? int(RAMP_NONE) : int(Ramp);
+			int const vein_tint[3] = { base_red, base_green, base_blue };
+			if (Veins3D::Draw_Cell(*this, vein_point, cliprect, z_adj, tile_brightness, vein_tint, model_ramp, edge_data)) {
+				return;
+			}
 			int const fx_data = warp_wanted ? VeinRampLook::Draw_Frame(Ramp, edge_data, CellID.X, CellID.Y) : edge_data;
 			// GPU world view: pulse, sheen, growth, wither (spritefx.cpp). Nothing under fog.
 			bool const vein_fx = SpriteFx_Tag_Vein(*this, vein_point.X, vein_point.Y, z_adj, tile_brightness, rim_lift ? int(RAMP_NONE) : VeinRampLook::Effect_Ramp(Ramp, warp_wanted), fx_data);
@@ -3198,10 +3438,22 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		}
 	} else if (otype->IsCrate) {
 		int offsetY = (otype->IsDrawFlat || otype->IsARock) ? 0 : CELL_PIXEL_W / -2;
-		bool const crate_fx = SpriteFx_Tag_Crate(*this);
+		CrateModelLook look;
+		bool const crate_fx = SpriteFx_Tag_Crate(*this, &look);
+		if (look.IsActive && Draw_Overlay_Mesh(*this, &look, point, cliprect, -2 - yoffset, base_tile_brightness, base_drawer)) {
+			SpriteFx_Clear(crate_fx);
+			return;
+		}
 		Draw_Shape(*LogicalSurface, *base_drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
 		SpriteFx_Clear(crate_fx);
 	} else {
+		if (Overlay_Is_Loose(Overlay)) {
+			WeatheringState const prop_wx = Gpu_Weathering_For_Overlay(false);
+			WeatheringScope const prop_weather(prop_wx, prop_wx.active);
+			if (Draw_Overlay_Mesh(*this, nullptr, point, cliprect, -2 - yoffset, base_tile_brightness, base_drawer)) {
+				return;
+			}
+		}
 		bool const is_low_bridge = Overlay_Is_Any_Low_Bridge(Overlay) || Low_Bridge_End_Index(Overlay) > 0;
 		// Exempt low bridge decks and end ramps from synthetic sprite snow frosting (keeping wetness/rain sheen intact) so spans match shore heads cleanly.
 		WeatheringState const low_bridge_wx = is_low_bridge ? Gpu_Weathering_For_Overlay(true, 0, 0, true) : WeatheringState{};
@@ -3213,7 +3465,12 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		bool const is_low_bridge_end = Low_Bridge_End_Index(Overlay) > 0;
 		bool const ramp_blend = is_low_bridge_end ? SpriteFx_Tag_Frame_Blend(0.82f) : false;
 		GpuSprite_Set_Deck(is_low_bridge ? 1 : 0);
-		Draw_Shape(*LogicalSurface, *base_drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
+		bool const modelled = is_low_bridge && LowBridge3D::Draw(*this, xpoint, cliprect, *base_drawer, base_tile_brightness);
+		if (!modelled) {
+			int frame = OverlayData;
+			GroundRail::Look(*this, shape, frame);
+			Draw_Shape(*LogicalSurface, *base_drawer, shape, frame, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
+		}
 		GpuSprite_Set_Deck(0);
 		SpriteFx_Clear(ramp_blend);
 		if (is_low_bridge && NarrowHigh::Sinks_At(*this)) {
@@ -3221,7 +3478,10 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			float age = 0.0f;
 			OverlayType const before = NarrowHigh::Piece_Falling(CellID, age);
 			float const gone = age / float(NarrowHigh::SINK_FRAMES);
-			ShapeSet const * const piece = (before != OVERLAY_NONE && gone < 1.0f) ? (ShapeSet const *)OverlayTypes[before]->Get_Image_Data() : NULL;
+			if (modelled) {
+				LowBridge3D::Draw_Sinking(*this, before, gone, xpoint, cliprect, *base_drawer, base_tile_brightness);
+			}
+			ShapeSet const * const piece = (!modelled && before != OVERLAY_NONE && gone < 1.0f) ? (ShapeSet const *)OverlayTypes[before]->Get_Image_Data() : NULL;
 			if (piece != NULL) {
 				bool const fading = SpriteFx_Tag_Frame_Blend(1.0f - gone);
 				Draw_Shape(*LogicalSurface, *base_drawer, piece, OverlayData, Point2D(point.X, point.Y + int(gone * 12.0f)), cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
@@ -3254,6 +3514,10 @@ Rect CellClass::Overlay_Render_Rect(void) const
 			return(Rect(middle.X - WIDE / 2, middle.Y - UP, WIDE, UP + DOWN));
 		}
 		return(Rect(0, 0, 0, 0));
+	}
+
+	if (LowBridge3D::Is_Drawn(*this)) {
+		return(LowBridge3D::Render_Rect(*this));
 	}
 
 	ShapeSet const * image = NULL;
@@ -3658,6 +3922,17 @@ void CellClass::Draw_It(Point2D const & xdrawpoint, Rect const & cliprect, bool 
 		**	Fetch a pointer to the template type associated with this cell.
 		*/
 		Fetch_Icon(ittype, subtile, &icon, true);
+		int brightness = Draw_Tile_Brightness(*this);
+		int const level = BadlandsFlood::Water_Level();
+		if (level > 0) {
+			int const twin = BadlandsFlood::Draw_Twin(CellID);
+			if (twin >= 0) {
+				ittype = IsometricTileTypes[twin];
+				subtile = SubTile;
+				icon = 0;
+				brightness = brightness * (1434 - level / 2) / 1024;
+			}
+		}
 
 		CellCount++;
 
@@ -3668,7 +3943,7 @@ void CellClass::Draw_It(Point2D const & xdrawpoint, Rect const & cliprect, bool 
 		**	This is the underlying terrain icon.
 		*/
 		if (ittype->Get_Image_Data()) {
-			ittype->Draw_Tile(Drawer, subtile, *LogicalSurface, drawpoint.X, drawpoint.Y + TacticalRect.Y, cliprect, Height, Draw_Tile_Brightness(*this), true, icon, false, false, false, 0, true);
+			ittype->Draw_Tile(Drawer, subtile, *LogicalSurface, drawpoint.X, drawpoint.Y + TacticalRect.Y, cliprect, Height, brightness, true, icon, false, false, false, 0, true);
 		}
 
 		/*
@@ -4695,7 +4970,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 		**	Create the effect requested.
 		*/
 		double data = CrateData[powerup];
-		bool tospeak = false;
+		bool tospeak = object != NULL && object->IsOwnedByPlayer;
 		switch (powerup) {
 
 			/*
@@ -4728,6 +5003,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 					Coord scatter = Coord_Scatter(Center_Coord(), Random_Pick(0, 3 * CELL_LEPTON), true);
 					Map[scatter].Place_Tiberium(tibtype, 1);
 				}
+				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_MUTANT_SUPPLIES_FOUND);
 				break;
 			}
 
@@ -4740,7 +5016,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 					Map.Shroud_The_Map();
 				}
 				Explored::Note_Map_Shrouded(object->House);
-				if (object->IsOwnedByPlayer) Speak(VOX_CRATE_DARKNESS);
+				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_CRATE_DARKNESS);
 				break;
 
 			/*
@@ -4752,6 +5028,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 					Map.Reveal_The_Map();
 				}
 				Explored::Note_Map_Revealed(object->House);
+				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_NEW_TERRAIN);
 				break;
 
 			/*
@@ -4812,6 +5089,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 					UnitClass * goodie_unit = (UnitClass *)utp->Create_One_Of(object->House);
 					if (goodie_unit != NULL) {
 						if (goodie_unit->Unlimbo(Cell_Coord())) {
+							if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_REINFORCEMENTS);
 							return(false);
 						}
 
@@ -4821,6 +5099,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 						*/
 						Cell cell = Map.Nearby_Location(Fetch_CellID(), goodie_unit->Class->Speed);
 						if (cell != CELL_NONE && goodie_unit->Unlimbo(cell)) {
+							if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_REINFORCEMENTS);
 							return(false);
 						}
 						delete goodie_unit;
@@ -4871,6 +5150,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 					if (Squad_Crate_Fallback() == CRATE_MONEY) goto crate_money;
 					goto crate_heal;
 				}
+				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_REINFORCEMENTS);
 				if (on_crate_cell) return(false);
 			}
 				break;
@@ -4889,6 +5169,7 @@ crate_money:
 				} else {
 					PlayerPtr->Refund_Money(force_money);
 				}
+				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_MUTANT_SUPPLIES_FOUND);
 				break;
 
 			/*
@@ -4939,7 +5220,7 @@ crate_money:
 						((TechnoClass *)obj)->IsCloakable = true;
 					}
 				}
-				if (object->IsOwnedByPlayer) Speak(VOX_CRATE_CLOAK);
+				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_CRATE_CLOAK);
 				break;
 
 			/*
@@ -4952,6 +5233,7 @@ crate_money:
 
 					if (obj != NULL && obj->IsDown && obj->Is_Techno() &&
 						((TechnoClass *)obj)->TClass->IsTrainable && Distance(Cell_Coord(), obj->Center_Coord()) < Rule->CrateRadius) {
+						if (((TechnoClass *)obj)->IsOwnedByPlayer && !((TechnoClass *)obj)->Veterancy.Is_Elite()) tospeak = true;
 						for (int count = 0; count < data; count++) {
 							VeterancyClass * vet = &((TechnoClass *)obj)->Veterancy;
 							if (vet->Is_Veteran()) vet->Set_Elite(true);
@@ -4960,7 +5242,7 @@ crate_money:
 						}
 					}
 				}
-				if (object->IsOwnedByPlayer) Speak(VOX_CRATE_VETERAN);
+				if (tospeak) Speak(VOX_CRATE_VETERAN);
 				break;
 
 			/*
@@ -4969,8 +5251,9 @@ crate_money:
 			case CRATE_HEAL_BASE:
 crate_heal:
 				DebugString("Crate at %d,%d contains base healing\n", CellID.X, CellID.Y);
-				if (object->IsOwnedByPlayer) {
+				if (object != NULL && object->IsOwnedByPlayer) {
 					Sound_Effect(Rule->HealCrateSound, object->Center_Coord());
+					Speak(VOX_UNIT_REPAIRED);
 				}
 				for (index = 0; index < Logic.Count(); index++) {
 					ObjectClass * obj = Logic[index];
@@ -5001,9 +5284,10 @@ crate_heal:
 				}
 				// A campaign ignores the match's superweapon rule, as HouseClass::Can_Build does.
 				bool const allowed = Session.Type == GAME_NORMAL || Session.Options.AllowSuperweapons;
-				if (super != NULL && sindex != -1 && allowed && object->House->SuperWeapon[super->HeapID]->Enable(true, false, false) && object->IsOwnedByPlayer) {
+				if (super != NULL && sindex != -1 && allowed && object->House->SuperWeapon[super->HeapID]->Enable(true, false, false) && object != NULL && object->IsOwnedByPlayer) {
 					Map.Add(RTTI_SPECIAL, super->HeapID);
 					Map.Column[1].Flag_To_Redraw();
+					Speak((super->VoxRecharge != VOX_NONE) ? super->VoxRecharge : (pods ? VOX_DROP_PODS_READY : VOX_CLUSTER_MISSILE_READY));
 				}
 				break;
 			}
@@ -5210,6 +5494,7 @@ bool CellClass::Is_Clear_To_Move(SpeedType loco, bool ignoreinfantry, bool ignor
 	if (!ShipLocoRules::Evaluate_Cell_Surface(water_only, IsUnderBridge, Height, BRIDGE_CELL_HEIGHT, cell_height, checkbridge, bridge)) {
 		return(false);
 	}
+	if (BadlandsFlood::Blocks_Move(CELL_NONE, CellID, loco, false, bridge && IsBridgeTraversable, false)) return(false);
 	int composite = bridge ? BridgeFlag.Composite : Flag.Composite;
 
 	/*
@@ -5518,8 +5803,8 @@ void CellClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Tag);
 	stream.Serialize(Overlay);
 	stream.Serialize(Smudge);
-	// Passability -- no save has ever carried it either; derived from the terrain and whatever is
-	// standing here.
+	// Passability -- no save has ever carried it either; Post_Load takes it from the zone record,
+	// which every change of it writes along with it.
 	stream.Serialize(Owner);
 	stream.Serialize(InfType);
 	stream.Serialize(BridgeInfType);
@@ -5618,6 +5903,8 @@ void CellClass::Post_Load(void)
 		Map.Array[id] = NULL;
 	}
 	Map.Array[id] = this;
+
+	Passability = PassabilityType(Map.CellZones[Map.Get_Cell_Zone_Index(CellID)].Passability);
 }
 
 
@@ -5696,7 +5983,7 @@ void CellClass::Recalc_Passability(void)
 		occupier = occupier->Next;
 	}
 
-	Passability = PASSABLE_LAND;
+	Passability = BadlandsFlood::Is_Closed(CellID) ? PASSABLE_WATER : PASSABLE_LAND;
 }
 
 
@@ -6484,7 +6771,7 @@ int CellClass::Tiberium_Value(void) const
 
 
 /// Handy macro to shorten all the tileset checks
-#define IS_SET_VALID(setname) (IsometricTileTypeClass::setname != ISOTILE_INVALID)
+#define IS_SET_VALID(setname) (IsometricTileTypeClass::setname >= 0)
 #define IS_TILE_IN_SET(setname, setsize) (ITType >= IsometricTileTypeClass::setname && ITType < IsometricTileTypeClass::setname + setsize)
 #define IS_TILE_IN_VALID_SET(setname, setsize) (IS_SET_VALID(setname) && IS_TILE_IN_SET(setname, setsize))
 // The same for the tile this one stands for (IsometricTileTypeClass::Plain_Twin).
@@ -6497,7 +6784,7 @@ int CellClass::Tiberium_Value(void) const
 /// <returns>bool; Is this a water tile?</returns>
 bool CellClass::Is_Tile_Water(void) const
 {
-	return(IS_TILE_IN_SET(WaterSet, WATER_COUNT));
+	return(IS_TILE_IN_VALID_SET(WaterSet, WATER_COUNT));
 }
 
 
@@ -6792,12 +7079,22 @@ void CellClass::Redraw_Veins(void)
 	/*
 	 * Recompute the vein frame for this cell. If there is no connecting vein
 	 * frame, or the cell is a ramp, then the vein overlay is removed. With
-	 * VeinsGrowOnSlopes a slope keeps its edge piece as flat ground does.
+	 * VeinsGrowOnSlopes, or on a veinhole's own 3x3 pit ramps, a slope keeps
+	 * its edge piece as flat ground does.
 	 */
+	auto const in_veinhole_pit = [](Cell const & id) -> bool {
+		for (int i = 0; i < VeinholeMonsterClass::VeinholeMonsters.Count(); ++i) {
+			VeinholeMonsterClass const * const m = VeinholeMonsterClass::VeinholeMonsters[i];
+			if (m != NULL && std::abs(id.X - m->CellID.X) <= 1 && std::abs(id.Y - m->CellID.Y) <= 1) {
+				return true;
+			}
+		}
+		return false;
+	};
 	bool const slopes = Rule->VeinsGrowOnSlopes;
 	OverlayData = 0;
 	int frame = Get_Vein_Frame();
-	if (frame == 0 || !VeinSlope::Keeps_Edge(Ramp, slopes)) {
+	if (frame == 0 || !VeinSlope::Keeps_Edge(Ramp, slopes || in_veinhole_pit(CellID))) {
 		Overlay = OVERLAY_NONE;
 	} else {
 		OverlayData = 3 * frame + abs(Scen->RandomNumber() % 3);
@@ -6811,7 +7108,7 @@ void CellClass::Redraw_Veins(void)
 	for (FacingType dir = FACING_N; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 		CellClass & adjacent = Adjacent_Cell(dir);
 
-		if (VeinSlope::Keeps_Edge(adjacent.Ramp, slopes) && adjacent.Overlay == OVERLAY_VEINS && adjacent.OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN) {
+		if (VeinSlope::Keeps_Edge(adjacent.Ramp, slopes || in_veinhole_pit(adjacent.CellID)) && adjacent.Overlay == OVERLAY_VEINS && adjacent.OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN) {
 
 			int adjframe = adjacent.Get_Vein_Frame();
 
@@ -6967,8 +7264,8 @@ bool CellClass::Is_Tile_Clear(void) const
 /// <returns>bool; Is this a ramp tile?</returns>
 bool CellClass::Is_Tile_Ramp(void) const
 {
-	if (IS_TILE_IN_SET(RampStart, RAMP_BASE_COUNT) ||
-		IS_TILE_IN_SET(RampSmooth, RAMP_SMOOTH_COUNT)) {
+	if (IS_TILE_IN_VALID_SET(RampStart, RAMP_BASE_COUNT) ||
+		IS_TILE_IN_VALID_SET(RampSmooth, RAMP_SMOOTH_COUNT)) {
 		return(true);
 	}
 
@@ -7169,11 +7466,11 @@ bool CellClass::Is_Tile_With_Water(void) const
 		return(true);
 	}
 
-	if (IS_TILE_IN_SET(WaterSet, WATER_COUNT) ||
-		IS_TILE_IN_SET(WaterfallEast, WATERFALL_EAST_COUNT) ||
-		IS_TILE_IN_SET(WaterfallWest, WATERFALL_WEST_COUNT) ||
-		IS_TILE_IN_SET(WaterfallSouth, WATERFALL_SOUTH_COUNT) ||
-		IS_TILE_IN_SET(WaterfallNorth, WATERFALL_NORTH_COUNT)) {
+	if (IS_TILE_IN_VALID_SET(WaterSet, WATER_COUNT) ||
+		IS_TILE_IN_VALID_SET(WaterfallEast, WATERFALL_EAST_COUNT) ||
+		IS_TILE_IN_VALID_SET(WaterfallWest, WATERFALL_WEST_COUNT) ||
+		IS_TILE_IN_VALID_SET(WaterfallSouth, WATERFALL_SOUTH_COUNT) ||
+		IS_TILE_IN_VALID_SET(WaterfallNorth, WATERFALL_NORTH_COUNT)) {
 		return(true);
 	}
 
@@ -7191,7 +7488,7 @@ bool CellClass::Is_Tile_Swamp(void) const
 {
 	if (IS_SET_VALID(SwampTile)) {
 		if (IS_TILE_IN_SET(SwampTile, SWAMP_COUNT) ||
-			IS_TILE_IN_SET(WaterToSwampLat, 16)) {
+			IS_TILE_IN_VALID_SET(WaterToSwampLat, 16)) {
 			return(true);
 		}
 	}
@@ -7206,7 +7503,7 @@ bool CellClass::Is_Tile_Swamp(void) const
 /// <returns>bool; Is this a miscellaneous pavement tile?</returns>
 bool CellClass::Is_Tile_Misc_Pavement(void) const
 {
-	if (IS_TILE_IN_SET(MiscPaveTile, MISC_PAVE_TILE_COUNT)) {
+	if (IS_TILE_IN_VALID_SET(MiscPaveTile, MISC_PAVE_TILE_COUNT)) {
 		return(true);
 	}
 
@@ -7220,7 +7517,7 @@ bool CellClass::Is_Tile_Misc_Pavement(void) const
 /// <returns>bool; Is this a pavement tile?</returns>
 bool CellClass::Is_Tile_Pavement(void) const
 {
-	if (IS_TILE_IN_SET(PaveTile, PAVE_TILE_COUNT)) {
+	if (IS_TILE_IN_VALID_SET(PaveTile, PAVE_TILE_COUNT)) {
 		return(true);
 	}
 
@@ -7235,9 +7532,9 @@ bool CellClass::Is_Tile_Pavement(void) const
 /// <returns>bool; Is this a dirt road tile?</returns>
 bool CellClass::Is_Tile_Dirt_Road(void) const
 {
-	if (IS_TILE_IN_SET(DirtRoadJunction, DIRT_ROAD_JUNCTION_COUNT) ||
-		IS_TILE_IN_SET(DirtRoadCurve, DIRT_ROAD_CURVE_COUNT) ||
-		IS_TILE_IN_SET(DirtRoadStraight, DIRT_ROAD_STRAIGHT_COUNT)) {
+	if (IS_TILE_IN_VALID_SET(DirtRoadJunction, DIRT_ROAD_JUNCTION_COUNT) ||
+		IS_TILE_IN_VALID_SET(DirtRoadCurve, DIRT_ROAD_CURVE_COUNT) ||
+		IS_TILE_IN_VALID_SET(DirtRoadStraight, DIRT_ROAD_STRAIGHT_COUNT)) {
 		return(true);
 	}
 
@@ -7251,7 +7548,7 @@ bool CellClass::Is_Tile_Dirt_Road(void) const
 /// <returns>bool; Is this a paved road tile?</returns>
 bool CellClass::Is_Tile_Paved_Road(void) const
 {
-	if (IS_TILE_IN_SET(PavedRoads, PAVED_ROAD_COUNT)) {
+	if (IS_TILE_IN_VALID_SET(PavedRoads, PAVED_ROAD_COUNT)) {
 		return(true);
 	}
 
@@ -7265,7 +7562,7 @@ bool CellClass::Is_Tile_Paved_Road(void) const
 /// <returns>bool; Is this a paved road end tile?</returns>
 bool CellClass::Is_Tile_Paved_Road_End(void) const
 {
-	if (IS_TILE_IN_SET(PavedRoadEnds, PAVED_ROAD_ENDS_COUNT)) {
+	if (IS_TILE_IN_VALID_SET(PavedRoadEnds, PAVED_ROAD_ENDS_COUNT)) {
 		return(true);
 	}
 
@@ -7295,7 +7592,10 @@ bool CellClass::Is_Tile_Paved_Road_Slope(void) const
 /// <returns>bool; Is this a road median tile?</returns>
 bool CellClass::Is_Tile_Road_Median(void) const
 {
-	if (IS_TILE_IN_SET(Medians, 14)) {
+	if (IsometricTileTypeClass::Medians < 0) {
+		return(false);
+	}
+	if (IS_TILE_IN_VALID_SET(Medians, 14)) {
 		return(true);
 	}
 
@@ -7442,7 +7742,7 @@ bool CellClass::Is_Tile_Ice(void) const
 /// <returns>bool; Is this a bridge tile?</returns>
 bool CellClass::Is_Tile_Bridge(void) const
 {
-	if (IS_TILE_IN_SET(BridgeSet, BRIDGE_COUNT)) {
+	if (IS_TILE_IN_VALID_SET(BridgeSet, BRIDGE_COUNT)) {
 		return(true);
 	}
 
@@ -7548,7 +7848,7 @@ bool CellClass::Is_Narrow_Bridge_Target(void) const
 /// <returns>bool; Is this one of the clear to sand transition tiles?</returns>
 bool CellClass::Is_Tile_Clear_To_Sand_LAT(void) const
 {
-	if (IS_TILE_IN_SET(ClearToSandLat, 16)) {
+	if (IS_TILE_IN_VALID_SET(ClearToSandLat, 16)) {
 		return(true);
 	}
 
@@ -7564,7 +7864,7 @@ bool CellClass::Is_Tile_Clear_To_Sand_LAT(void) const
 /// <returns>bool; Is this one of the clear to green transition tiles?</returns>
 bool CellClass::Is_Tile_Clear_To_Green_LAT(void) const
 {
-	if (IS_TILE_IN_SET(ClearToGreenLat, 16)) {
+	if (IS_TILE_IN_VALID_SET(ClearToGreenLat, 16)) {
 		return(true);
 	}
 
@@ -7634,6 +7934,9 @@ Coord CellClass::As_Coord(void) const
 /// <returns>bool; Is this a cliff face that can be collapsed?</returns>
 bool CellClass::Is_Tile_Destroyable_Cliff(void) const
 {
+	if (IsometricTileTypeClass::DestroyableCliffs < ISOTILE_FIRST) {
+		return IsometricTileTypeClass::Breakable_Partner(ITType) != ISOTILE_INVALID;
+	}
 	if (ITType == IsometricTileTypeClass::DestroyableCliffs + DESTROYABLE_CLIFFS_COUNT-2) {
 		return(true);
 	}
@@ -7863,6 +8166,7 @@ void CellClass::Register_For_Redraw(void)
 /// <returns>bool; Can a unit burrow up through this cell?</returns>
 bool CellClass::Can_Burrow_Here(void) const
 {
+	if (BadlandsFlood::Is_Closed(CellID)) return false;
 	if (!Map.In_Local_Radar(this)) {
 		return(true);
 	}
@@ -7976,8 +8280,16 @@ bool CellClass::Place_Tiberium(TiberiumType tib, int data)
 			if (Tiberium_Type_Here() != tib) {
 				return(false);
 			}
-			tiberium->Queue_Growth(CellID);
-			OverlayData = data;
+			if (RuleGate::Placed_Tiberium_Spreads()) {
+				OverlayData = data;
+				tiberium->Queue_Growth(CellID);
+				if (Can_Tiberium_Spread()) {
+					tiberium->Queue_Spread(CellID);
+				}
+			} else {
+				tiberium->Queue_Growth(CellID);
+				OverlayData = data;
+			}
 			Register_For_Redraw();
 			return(true);
 		}

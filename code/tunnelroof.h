@@ -98,7 +98,7 @@ namespace TunnelRoof
 	constexpr int BACK_DEPTH = 4;
 	constexpr int MAX_SLOTS = 16;			// Roofs lit per pixel per frame; the rest draw unshaded through their anchor's light.
 	constexpr int GRID = 4;					// Sun grid samples per axis over a roof's footprint on the plateau.
-	constexpr int LEVEL_PX = 15;			// Screen pixels per height level.
+	constexpr int LEVEL_PX = 12;			// Screen pixels per height level.
 
 	inline int Back_Depth(char const * name)
 	{

@@ -187,7 +187,7 @@ ADAPTER_UNITS = [
      ["Read_Tiberium_Friendly_Heal", "Read_Tiberium_Heal_Only", "Read_Garrison_Damage",
       "Read_Visceroid_Chance", "Read_Seed_Tiberium"],
      {"file": "rules.ini", "group": "WarheadType"}),
-    ("terrtype.cpp", "TerrainTypeClass", ["Read_Gas_Vent", "Read_Living_Round"],
+    ("terrtype.cpp", "TerrainTypeClass", ["Read_Gas_Vent", "Read_Rail_Pillar", "Read_Living_Round"],
      {"file": "rules.ini", "group": "TerrainType"}),
     ("gasvents.cpp", "GasVents", [":Read"],
      {"file": "theater control file", "group": "ground vents",

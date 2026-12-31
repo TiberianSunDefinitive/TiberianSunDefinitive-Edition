@@ -39,6 +39,11 @@ float const SHELL_BODY_Y = 340.0f;
 float const SHELL_FOOT_Y = 1940.0f;
 float const SHELL_FOOT_H = 112.0f;
 float const SHELL_CYCLER_ARROW = 72.0f;
+// A page's row of tabs starts at SHELL_BODY_Y and has this height; the buttons in its foot are this wide.
+float const SHELL_TAB_H = 96.0f;
+float const SHELL_BACK_W = 440.0f;
+float const SHELL_MAIN_W = 560.0f;
+float const SHELL_SECOND_W = 400.0f;
 
 // The hit over the EVA or CABAL logo in the header, which every screen takes in charge itself:
 // a click makes the logo speak. Its arg is 1 for CABAL and 0 for EVA.
@@ -281,6 +286,12 @@ struct ShellTileType
 unsigned Shell_Colorref_To_RGB(COLORREF color);
 std::string Shell_Upper(char const * text);
 std::string Shell_From_Ansi(char const * text);
+// A mission's name without the side and number Firestorm's missions carry in front ("GDI 01:").
+std::string Shell_Mission_Name(std::string const & name);
+// A day in the short form of the player's Windows settings. Empty if it cannot be written.
+std::string Shell_Short_Date(SYSTEMTIME const & time);
+// The same for a stored "2026-12-29 18:05"; a text that is no date comes back as it is.
+std::string Shell_Short_Date(std::string const & stamp);
 std::vector<std::string> Shell_Wrap(ShellCanvasClass & canvas, char const * text, ShellFontType font, float size, float width);
 
 // The mark of a focused or selected row, tile, button or tab (queue/w2/holopages-2520.md, item 9): the one place
@@ -298,7 +309,9 @@ struct ShellFocusPaletteType {
 	bool Holo = false;
 	unsigned Ground = SHELL_BLACK;
 	int GroundAlpha = 255;
-	unsigned Accent = SHELL_GREEN;
+	unsigned Signal = SHELL_GREEN;
+	unsigned WashInk = SHELL_GREEN;
+	int WashAlpha = ShellSkin::FOCUS_TINT_ALPHA;
 	unsigned Soft = SHELL_SOFT;
 	unsigned Border = SHELL_RULE2;
 };
@@ -326,7 +339,9 @@ inline ShellFocusPaletteType Holo_Focus_Palette(HoloPaletteType const & pal)
 	out.Holo = true;
 	out.Ground = pal.RowBg;
 	out.GroundAlpha = pal.RowBgAlpha;
-	out.Accent = Holo_Hi(pal, pal.Green);
+	out.Signal = pal.Signal;
+	out.WashInk = pal.WashInk;
+	out.WashAlpha = pal.WashAlpha;
 	out.Soft = pal.Soft;
 	out.Border = pal.Rule2;
 	return(out);
@@ -335,6 +350,8 @@ inline ShellFocusPaletteType Holo_Focus_Palette(HoloPaletteType const & pal)
 // On the holotable a panel's own fill is see-through: a window over a page (a prompt, a list window) stands on the
 // lists' popup fill so the page under it does not show through. Draws nothing on a flat page.
 void Shell_Modal_Backing(ShellCanvasClass & canvas, float x, float y, float w, float h);
+// The window a full page stands in while a match is behind it. It holds the page's logo and its build number.
+void Shell_Match_Frame(ShellCanvasClass & canvas);
 
 // The pages' open look (queue/w2/wave-3600.md, unbox-3608): nothing is outlined; translucent grounds hold a group
 // together, and one faint line parts the rows of a list or group.
@@ -343,6 +360,7 @@ int const SHELL_QUIET_HOVER = ShellSkin::QUIET_HOVER;
 // The grounds: a group's or list's, and a control's on top of it.
 void Shell_Open_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h);
 void Shell_Quiet_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h, bool hover = false);
+unsigned Shell_Highlight(ShellCanvasClass const & canvas);
 // A text entry's ground: there at rest, with the accent bar while typed in.
 void Shell_Entry_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h, bool editing, bool hover);
 // The solid ground of a list or tip over the page, lighter than the page so that it stands off without an outline.
@@ -398,6 +416,8 @@ class ShellScreenClass
 		void Holo_Shot_Page(char const * folder, char const * page, char const * scheme, void (*second)(ShellScreenClass &, void *) = nullptr,
 			void * context = nullptr, char const * state = nullptr);
 		void Shot_Hover(int id, int arg) {HoverId = id; HoverArg = arg; Dirty = true;}
+		// Test only (HoloShotSet=logos): the logo of the control id/arg part way through its turn, then at rest again.
+		void Holo_Shot_Logo(char const * folder, char const * name, int id, int arg);
 		// Test only (HoloShot): a window opened over the holotable menu as its modal layer, drawn once; then shoot takes
 		// the menu's still (context, state) with it on top. Begin and End are the caller's.
 		void Shot_Modal_Frame(void) {Dirty = true; Redraw_Holo(false);}
@@ -406,6 +426,7 @@ class ShellScreenClass
 		// released. Each returns the result Step gave (-1 while the screen goes on), or -2 when no such hit is drawn.
 		int Shot_Click(int id, int arg, int button = VK_LBUTTON);
 		int Shot_Key(int vk);
+		int Shot_Text(char const * utf8);
 		// The first hit drawn with any of these flags (SHELL_HIT_*), or nullptr.
 		ShellHitType const * Shot_Find_Flags(int flags) const;
 		bool Shot_Dropdown_Open(void) const {return(DropdownState.Open);}
@@ -426,14 +447,25 @@ class ShellScreenClass
 		virtual void Render(ShellCanvasClass & canvas) = 0;
 		virtual int Click(int id, int arg, int direction) = 0;
 		virtual int Key(int code, int key) {return(-1);}
+		virtual void Char(wchar_t ch) {(void)ch;}
+		virtual bool Prepare_Click(int button, int & result) {(void)button; (void)result; return(true);}
+		virtual void Sync_After_Input(void) {}
 		virtual void Drag(int id, int arg, float fraction) {}
 		virtual void Release(int id, int arg) {}
 		virtual void Wheel(int id, int arg, int steps) {}
+		// True when the control's own sound must be heard without the interface's click.
+		virtual bool Quiet_Tick(int id, int arg) const {return(false);}
 		virtual void Select_Dropdown(int id, int arg, int value) {(void)id; (void)arg; (void)value;}
 		virtual bool Tick(DWORD now) {return(false);}
 
 		// A result the screen reaches on its own, without input; -1 while there is none.
 		virtual int Poll(void) {return(-1);}
+
+		// Whether the screen goes on while the player is in another program, unseen and without input.
+		virtual bool Runs_Unfocused(void) const {return(false);}
+
+		// Whether a cloud backup may run under this screen.
+		virtual bool Allows_Backup(void) const {return(true);}
 
 		// The result to hand back if the game ends while the screen is up.
 		virtual int Abandoned(void) {return(0);}
@@ -445,6 +477,8 @@ class ShellScreenClass
 		void Use_Backdrop(int darkness) {Backdrop = true; BackdropDarkness = darkness;}
 
 		void Hit(float x, float y, float w, float h, int id, int arg = 0, int flags = SHELL_HIT_PLAIN);
+		void Sync_Layout(void);
+		ShellHitType const * Hit_At(float x, float y) const {return(Find_Hit(x, y));}
 
 		// Registers a hover tip over an area, during Render; an empty text registers nothing.
 		void Tip(float x, float y, float w, float h, char const * text);
@@ -467,24 +501,27 @@ class ShellScreenClass
 		// the title beside it on its middle, no EVA / CABAL tile; code (may be null) follows the title on its line.
 		void Header_Emblem(ShellCanvasClass & canvas, char const * title, bool nod, char const * code, std::vector<ShellTileType> const & tiles);
 		void Draw_Header_Emblem_Sprite(void);
+		void Header_Backup_Note(ShellCanvasClass & canvas);
 		float Header_Tiles_X(std::vector<ShellTileType> const & tiles) const;
 		void Header_Tiles(ShellCanvasClass & canvas, std::vector<ShellTileType> const & tiles);
 		void Panel(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		float Panel_Head(ShellCanvasClass & canvas, float x, float y, float w, char const * code, char const * title, unsigned bar);
-		void Button(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * label, int id, int arg, bool primary, bool enabled = true);
-		void Slider(ShellCanvasClass & canvas, float x, float y, float w, float fraction, int id, int arg, bool enabled = true);
+		void Button(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * label, int id, int arg, bool primary, bool enabled = true, int icon = SHELL_ICON_NONE);
+		void Slider(ShellCanvasClass & canvas, float x, float y, float w, float fraction, int id, int arg, bool enabled = true, float level = 0.0f);
 		void Toggle(ShellCanvasClass & canvas, float x, float y, bool on, int id, int arg, bool enabled = true);
-		void Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled = true, unsigned swatch = 0xFFFFFFFF, char const * icon = nullptr);
+		void Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled = true, unsigned swatch = 0xFFFFFFFF, int logo = -1);
 		// The same for tight seat tables: narrower arrows and smaller type, the same clicks and wheel.
-		void Compact_Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled = true, unsigned swatch = 0xFFFFFFFF, char const * icon = nullptr);
+		void Compact_Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled = true, unsigned swatch = 0xFFFFFFFF, int logo = -1);
 		// Closed dropdown trigger matching Cycler/Compact_Cycler with chevron and optional color swatch.
-		void Dropdown(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg = 0, bool enabled = true, unsigned swatch = 0xFFFFFFFF);
+		// A size of 0 takes the text size from the box.
+		void Dropdown(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg = 0, bool enabled = true, unsigned swatch = 0xFFFFFFFF, float size = 0.0f);
 		void Open_Dropdown(int id, int arg, int selected, std::vector<ShellDropdown::OptionType> options);
 		void Close_Dropdown(void);
 		bool Dropdown_Open(void) const {return(DropdownState.Open);}
 		bool Tip_Shown(void) const {return(TipHover.Shown);}
 		bool Dropdown_Open(int id, int arg) const {return(DropdownState.Open && DropdownState.TriggerId == id && DropdownState.TriggerArg == arg);}
-		void Checkbox(ShellCanvasClass & canvas, float x, float y, float w, char const * label, bool on, int id, int arg, bool enabled = true);
+		// pitch is the distance to the next row; the click area never reaches into it.
+		void Checkbox(ShellCanvasClass & canvas, float x, float y, float w, char const * label, bool on, int id, int arg, bool enabled = true, float pitch = 64.0f);
 		std::string Fit(ShellCanvasClass & canvas, char const * text, ShellFontType font, float size, float width, float tracking = 0.0f);
 		// A line that may not fit its room. Flat: cut with an ellipsis (Fit) and drawn, as before. On the holotable
 		// (a skinned canvas) it is never cut: it shrinks in 1-unit steps to the floor, then scrolls (decision 31).
@@ -510,6 +547,9 @@ class ShellScreenClass
 		// Does a text field have the keyboard, so held letters and backspace repeat?
 		virtual bool Text_Active(void) const {return(false);}
 
+		// True when this screen claims key for its own handling, so global shortcuts like ScreenCapture leave it alone.
+		virtual bool Owns_Global_Key(int key) const;
+
 		// Does the header speak for Nod, so CABAL stands in for EVA?
 		virtual bool Header_Nod(void) const {return(false);}
 		void Redraw(void);
@@ -522,24 +562,40 @@ class ShellScreenClass
 		virtual bool Holo_Screen(void) const {return(HoloPage);}
 		virtual void Holo_Frame(double dt);
 		virtual double Holo_Page_Fade(void) {return(0.0);}
+		void Transition_Tab(int from, int to);
+		void Transition_Section(int from, int to);
+		void Motion_Panel(float x, float y, float w, float h);
+		// Puts part of the page over a match up again without drawing the page: opaque device pixels, width a row.
+		void Refresh_Modal(uint32_t const * pixels, int x, int y, int width, int height);
+		void Motion_Preview(HoloRectType rect, bool expanded);
+		void Motion_Lift(HoloRectType rect) {Moving.Lifted = Screen_Panel(rect);}
+		void Motion_Root(HoloAnim::Panel button) {Moving.Root = true; Moving.Origin = button;}
+		void Motion_Continue(void) {NextDialog = true;}
+		virtual int Navigation_Page(void) const {return(0);}
+		virtual HoloRectType Navigation_Region(void) const
+		{
+			return {SHELL_MARGIN, SHELL_BODY_Y, SHELL_CONTENT_W, SHELL_FOOT_Y - SHELL_BODY_Y - 24.0f};
+		}
 		// One pass of a holotable screen; without force it waits 15 ms after the last unless the page changed.
 		void Redraw_Holo_Screen(bool force, DWORD now = 0);
 
 		// A flat page drawn on the holotable (queue/w2/holopages-2520.md). A page that calls Use_Holotable in its
 		// constructor is a holotable screen while the holotable is available: its one Render draws into the
 		// holotable's page layer through the skin of the menu's scheme (shellskin.h), over the lattice backdrop,
-		// and screen changes crossfade. Without the holotable it is the flat page it always was.
+		// and the new page grows from the control that opens it.
 		void Use_Holotable(void);
 		void Use_MenuStudio_Skin(void);
 		bool Holo_Page(void) const {return(HoloPage);}
 		bool MenuStudio_Skinned(void) const {return(MenuStudioSkin);}
-		// The theme/scheme the page wears: the main menu's (3-state: Unassigned / GDI / Nod).
+		// Follow the parent menu, or the local side for in-match windows in Auto.
 		virtual ShellThemeMode Holo_Page_Theme(void) const;
 		virtual bool Holo_Page_Nod(void) const;
 		// Is the canvas being drawn on the holotable (a page's own branch, where the skin alone is not enough)?
 		static bool Holo_Drawing(ShellCanvasClass const & canvas) {return(canvas.Get_Skin() != nullptr);}
 		// The page's lines that scroll, each in a sprite of its own.
 		HoloMarqueesClass PageMarquees;
+		// The page's logos that turn while pointed at or selected.
+		HoloLogosClass PageLogos;
 		// The veil under a window opened over the page (canvas.Darken). On the holotable the lines that scroll on the
 		// page so far are put on the page first, so the veil and the window cover them (a sprite sits over both).
 		void Darken_Page(ShellCanvasClass & canvas, int alpha);
@@ -550,6 +606,11 @@ class ShellScreenClass
 
 		// The mouse button (VK_LBUTTON or VK_RBUTTON) behind the Click being handled.
 		int ClickButton = VK_LBUTTON;
+
+		// The bands beside the page, and above and below it, on a screen of another shape; in the
+		// page's own units, so a ground can be laid from -Band_X() to the width plus Band_X().
+		float Band_X(void) const {return(Scale > 0.0f && OffX > 0.0f ? OffX / Scale : 0.0f);}
+		float Band_Y(void) const {return(Scale > 0.0f && OffY > 0.0f ? OffY / Scale : 0.0f);}
 
 	private:
 		void Layout(void);
@@ -582,6 +643,7 @@ class ShellScreenClass
 		float OffX;
 		float OffY;
 		ShellCanvasClass Canvas;
+		ShellCanvasClass SyncCanvas;
 		std::vector<uint16_t> Frame16;
 		std::vector<ShellHitType> Hits;
 		std::vector<ShellTipType> Tips;
@@ -613,7 +675,24 @@ class ShellScreenClass
 		bool IngameModal = false;	// drawn as a true 32-bit BGRA8 GPU overlay over the dimmed 16-bit HUD/world
 		bool HoloOwn;		// a holotable screen while it runs: the pass a dialog over it runs under it
 		bool HoloPage = false;	// a flat page drawn on the holotable (Use_Holotable)
+		HoloRectType NavigationOrigin;
+		HoloAnim::Panel Dialog_Bounds(void) const;
+		float PageShade = 0.0f;
+		int NavigationPage = 0;
+		HoloRectType LastPress;
+		HoloRectType PopupOrigin;
+		bool PopupVisible = false;
+		ModalLayoutType Moving;
+		HoloAnim::Navigation ModalMotion = HoloAnim::Navigation::None;
+		HoloRectType DrawnPopup;
+		bool AwaitPopup = false;
+		bool NextDialog = false;
+		HoloAnim::Panel Screen_Panel(HoloRectType rect) const;
+		void Reset_Panels(void);
+		void Prepare_Navigation(void);
 		bool MenuStudioSkin = false;	// flat in-game overlay wearing MenuStudio skin (Use_MenuStudio_Skin)
+		bool HeaderDrawn = false;
+		std::string BackupShown;	// The backup note as the header last drew it.
 		bool HeaderSpinEmblem = false;
 		bool HeaderSpinNod = false;
 		float HeaderSpinX = 0.0f;
@@ -648,8 +727,13 @@ void Shell_Transition_Shown(char const * screen);
 int Shell_Get_Overlay_Exclusions(int * rects, int max);
 float Shell_Get_Backdrop_Brightness(void);
 bool Shell_Screen_Is_Open(void);
+bool Shell_Takes_Input(void);
 // True while the screen in front has a text field taking typed keys.
 bool Shell_Text_Active(void);
+void Shell_Push_Key(unsigned short key);
+void Shell_Push_Char(wchar_t ch);
+void Shell_Clear_Chars(void);
+bool Shell_Handle_Input_Message(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 
 
 namespace SkirmishStartRules {
@@ -695,6 +779,7 @@ inline std::string Validate(TeamCheckInput const & in)
 
 struct SideCycleInput {
 	bool IsHuman = false;
+	bool MayObserve = true;
 	bool Observing = false;
 	int Side = -1;
 	int Team = 0;
@@ -739,7 +824,7 @@ inline SideCycleResult Apply_Side_Cycle(SideCycleInput const & in)
 		}
 		choices.insert(choices.end(), in.Houses.begin(), in.Houses.end());
 	}
-	if (in.IsHuman) {
+	if (in.IsHuman && in.MayObserve) {
 		choices.push_back(OBSERVE);
 	}
 	if (choices.empty()) {

@@ -151,6 +151,8 @@ namespace RMGRoads
 		bool IsWater = false;		// flat bridgeable water (Cost remains 0 so roads never drive onto water)
 		bool NearBridge = false;	// within BRIDGE_APART of an existing bridge, or unsuitable for a bridge
 
+		signed char Crossing = NO_SIDE;	// only a straight cut along this axis may cross the planned track
+
 		bool operator==(Ground const & other) const { return((Cost == 0) == (other.Cost == 0) && High == other.High && Height == other.Height); }
 	};
 
@@ -187,7 +189,18 @@ namespace RMGRoads
 		int Side = NORTH;
 		int Cost = 0;
 		unsigned Open = 0;
+		int Approach = 0;		// cells of an elevated road behind its end block
 	};
+
+
+	// The bridge tile tapers off over four cells. A junction replaces the outer square and the rest goes straight to the bank.
+	constexpr Gate Bridge_Joint(int x, int y, Size size, int wide, unsigned open, int side, int cost)
+	{
+		int const along = (open & (Bit(EAST) | Bit(WEST))) != 0 ? size.Width : size.Height;
+		if (open == Bit(WEST)) x += size.Width - wide;
+		if (open == Bit(NORTH)) y += size.Height - wide;
+		return {Gate::What::JOINT, x, y, side, cost, open, along - wide};
+	}
 
 	struct Piece
 	{
@@ -229,6 +242,7 @@ namespace RMGRoads
 		int To = -1;
 		int Length = 0;
 		int Cost = 0;
+		char const * Refusal = nullptr;
 	};
 
 	constexpr int SLOPE_COST = 2;		// beside the cost of the ground, which is 1 where nothing speaks against a road
@@ -277,12 +291,19 @@ namespace RMGRoads
 		int const cost = Dearest(field, cut.X, cut.Y, is_x ? 1 : wide, is_x ? wide : 1);
 		int const high = field.Look(cut.X, cut.Y).High;
 		if (cost == 0 || (high != NO_SIDE && Is_Along_X(high) != is_x)) return(0);
+		for (int lane = 0; lane < wide; lane++) {
+			int const crossing = field.Look(cut.X + (is_x ? 0 : lane), cut.Y + (is_x ? lane : 0)).Crossing;
+			if (crossing != NO_SIDE && (high != NO_SIDE || Is_Along_X(crossing) != is_x)) return(0);
+		}
 		return(cost + (high != NO_SIDE ? SLOPE_COST : 0));
 	}
 
 	// The same for a block that is no straight piece. It lies level.
 	inline int Block_Cost(Field const & field, int wide, int x, int y)
 	{
+		for (int i = 0; i < wide * wide; i++) {
+			if (field.Look(x + i % wide, y + i / wide).Crossing != NO_SIDE) return(0);
+		}
 		return(field.Look(x, y).High == NO_SIDE ? Dearest(field, x, y, wide, wide) * wide : 0);
 	}
 
@@ -359,7 +380,7 @@ namespace RMGRoads
 	inline bool Try_Bridge_Ahead(Field const & field, int wide, Cut const & cut, Cut & out_after, BridgeSpan & out_span)
 	{
 		Ground const own = field.Look(cut.X, cut.Y);
-		if (own.Cost == 0 || own.High != NO_SIDE || own.NearBridge) return(false);
+		if (own.Cost == 0 || own.High != NO_SIDE || own.Crossing != NO_SIDE || own.NearBridge) return(false);
 		bool const is_x = Is_Along_X(cut.Dir);
 		Offset const step = Step(cut.Dir);
 		int const row_w = is_x ? 1 : wide;
@@ -370,14 +391,14 @@ namespace RMGRoads
 			if (Dearest(field, rx, ry, row_w, row_h) == 0) return(false);
 			for (int i = 0; i < wide; i++) {
 				Ground const g = field.Look(rx + (is_x ? 0 : i), ry + (is_x ? i : 0));
-				if (g.High != NO_SIDE || g.Height != level || g.NearBridge) return(false);
+				if (g.High != NO_SIDE || g.Crossing != NO_SIDE || g.Height != level || g.NearBridge) return(false);
 			}
 			return(true);
 		};
 		auto row_water = [&](int rx, int ry) {
 			for (int i = 0; i < wide; i++) {
 				Ground const g = field.Look(rx + (is_x ? 0 : i), ry + (is_x ? i : 0));
-				if (!g.IsWater || g.Cost != 0 || g.High != NO_SIDE || g.Height != level || g.NearBridge) return(false);
+				if (!g.IsWater || g.Cost != 0 || g.High != NO_SIDE || g.Crossing != NO_SIDE || g.Height != level || g.NearBridge) return(false);
 			}
 			return(true);
 		};
@@ -450,13 +471,19 @@ namespace RMGRoads
 
 		plan = Plan();
 		plan.Is = kind;
+		bool has_goal = false;
 		for (int i = 0; i < (int)to.size(); i++) {
 			int cost;
 			Cut cut = Gate_Cut(field, wide, to[i], cost);
 			if (cost == 0) continue;
+			has_goal = true;
 			cut.Dir = Opposite(cut.Dir);
 			int & goal = nodes[place(cut)].Goal;
 			if (goal < 0 || to[i].Cost < to[goal].Cost) goal = i;
+		}
+		if (!has_goal) {
+			plan.Refusal = "target blocked";
+			return(false);
 		}
 		for (int i = 0; i < (int)from.size(); i++) {
 			int cost;
@@ -464,6 +491,10 @@ namespace RMGRoads
 			if (cost > 0) reach(cut, cost + from[i].Cost, -2 - i);
 		}
 
+		if (open.empty()) {
+			plan.Refusal = "source blocked";
+			return(false);
+		}
 		int best = INT_MAX;
 		int last = -1;
 		while (!open.empty() && open.top()[0] < best) {
@@ -501,7 +532,10 @@ namespace RMGRoads
 				if (after > 0 && Level_At(field, next, Opposite(next.Dir)) == level) reach(next, cost + bend + BEND_COST + after, at);
 			}
 		}
-		if (last < 0) return(false);
+		if (last < 0) {
+			plan.Refusal = "no continuous route";
+			return(false);
+		}
 
 		std::vector<int> way(1, last);
 		while (nodes[way.back()].Before >= 0) way.push_back(nodes[way.back()].Before);
@@ -541,7 +575,23 @@ namespace RMGRoads
 		}
 		Add_Gate(plan.Pieces, to[plan.To], wide);
 		plan.Length += to[plan.To].Is == Gate::What::OPEN ? 0 : wide;
-		return(plan.Length <= most && Is_Plain(plan.Pieces, wide));
+		if (plan.Length > most) plan.Refusal = "too long";
+		else if (!Is_Plain(plan.Pieces, wide)) plan.Refusal = "doubles back";
+		return(plan.Refusal == nullptr);
+	}
+
+
+	// Replace the entire fading tile when the road goes on. Its inner cells are already reserved, outside the new road's length.
+	inline void Join_Approach(std::vector<Piece> & pieces, Gate const & gate, int wide, bool first)
+	{
+		if (gate.Approach <= 0) return;
+		int const dx = gate.Open == Bit(EAST) ? 1 : gate.Open == Bit(WEST) ? -1 : 0;
+		int const dy = gate.Open == Bit(SOUTH) ? 1 : gate.Open == Bit(NORTH) ? -1 : 0;
+		for (int n = 1; n <= gate.Approach; n++) {
+			int const x = gate.X + n * dx + (dx > 0 ? wide - 1 : 0);
+			int const y = gate.Y + n * dy + (dy > 0 ? wide - 1 : 0);
+			pieces.insert(first ? pieces.begin() : pieces.end(), Piece{x, y, dx ? 0 : 1});
+		}
 	}
 
 

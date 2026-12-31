@@ -10,6 +10,7 @@
 #pragma once
 
 #include "coord.h"
+#include "keepstate.h"
 #include "roadtrafficmath.h"
 #include "tokyovehlight.h"
 
@@ -17,12 +18,13 @@
 
 class SaveStreamClass;
 class Surface;
+class TechnoClass;
 
 /// <summary>
 /// Wave A/B deterministic urban road traffic and emergency responder director.
 ///
 /// Spawns bounded, real Neutral-owned UnitClass vehicles (automatically utilizing the
-/// 16-vehicle Tokyo Blue-Zone fleet when loaded, or stock civilian vehicles otherwise)
+/// 16-vehicle Tokyo Blue-Zone fleet on Tokyo maps, or stock civilian vehicles otherwise)
 /// along discovered urban roads and civic stations (Koban police boxes, Fire stations,
 /// Hospitals, parking decks, and edge road portals). Civilian vehicles obey traffic signals,
 /// divert around active police cordons, yield to military units, flee blasts, evacuate
@@ -50,10 +52,13 @@ namespace RoadTraffic {
 	void Init(void);
 	void Tick(void);
 	void Serialize(SaveStreamClass & stream);
+	void Post_Load(void);					// Once every object is back: the grid of the roads.
+	std::function<void()> Keep(void);		// Everything as it is now (keepstate.h).
 	unsigned CRC(void);
 
-	/// Synced combat hook (called from combat.cpp).
+	/// Synced combat & incident hooks (called from combat.cpp, simcrowd.cpp, unit.cpp).
 	void On_Explosion(Coord const & coord, int strength);
+	void Report_Incident(SimCrowdMath::IncidentKind kind, Coord const & where, int instigator_house, TechnoClass * attacker = nullptr);
 
 	/// Presentation-only audio event sink (wired from ambience.cpp).
 	void Set_Event_Sink(void (*sink)(EventKind, Coord const &));
@@ -65,6 +70,10 @@ namespace RoadTraffic {
 	bool Has_Active_Responders(void);
 	bool Has_Active_Lighting(void);
 	bool Is_Managed_Unit(int unit_id);
+	bool Is_Managed_Ambient_Unit(int unit_id);
+	bool Is_Drivable_Road_Cell(Cell const & cell);
+	bool Is_Drivable_Road_Cell(Cell const & cell, bool on_bridge);
+	char const * Hover_Name(int object_id, bool infantry);
 	RoadTrafficMath::CivicAlertLevel Civic_Alert_Level(void);
 	uint32_t Patients_Delivered(void);
 	uint32_t Riot_Dispatches(void);

@@ -199,8 +199,12 @@ void ThemeClass::Init_Themes(CCINIClass const & ini)
 			}
 
 			ctrl->Fill_In(ini);
-			ctrl->Enabled = Options.Is_Theme_Enabled(ctrl->Name);
 		}
+	}
+
+	// Every score follows the player's playlist, also an original one the files do not list.
+	for (int theme = THEME_FIRST; theme < Themes.Count(); theme++) {
+		Themes[theme]->Enabled = Options.Is_Theme_Enabled(Themes[theme]->Name);
 	}
 }
 
@@ -309,7 +313,8 @@ static float Probe_Audio_Header(char const * fname, int & channels_out, bool & w
 
 void ThemeClass::Scan(void)
 {
-	if (ScoresPresent && Audio_Available() && !Debug_Quiet) {
+	// The list is made from the files alone, so that it is there when a missing device comes back.
+	if (ScoresPresent && !Debug_Quiet) {
 		for (ThemeType theme = THEME_FIRST; theme < Themes.Count(); theme++) {
 			char const * fname = Theme_File_Name(theme);
 			bool present = (fname != NULL && fname[0] != '\0' && CCFileClass(fname).Is_Available());
@@ -401,7 +406,7 @@ ThemeClass::ThemeClass(void) :
 	IsFade(true),
 	PlayStartTick(0),
 	Suspended(false),
-	SuspendHold(false),
+	SuspendHold(HoldType::NONE),
 	LowPowerHold(false),
 	SuspendFraction(0.0f),
 	SuspendLevel(-1),
@@ -467,7 +472,7 @@ void ThemeClass::AI(void)
 		**	passing loss of focus carries on here from where it was. A held score waits for
 		**	whoever held it.
 		*/
-		if (Suspended && !SuspendHold && !LowPowerHold) {
+		if (Suspended && SuspendHold == HoldType::NONE && !LowPowerHold) {
 			Resume();
 		}
 		if (!Suspended && !LowPowerHold && ScoresPresent && Volume > 0) {
@@ -651,7 +656,13 @@ ThemeType ThemeClass::Next_Song(ThemeType theme, bool skip)
 	// Shuffle overrides a score's own Repeat setting but not repeat one. A skip (the player's
 	// Next) ignores both repeat one and the end of the playlist.
 	bool stop_at_end = !skip && RepeatMode == THEME_REPEAT_OFF;
-	bool again = !skip && (RepeatMode == THEME_REPEAT_ONE || (LoopCurrent && theme == Score) || (!IsShuffle && (unsigned)theme < (unsigned)Themes.Count() && Themes[theme]->Repeat));
+	bool again = !skip && (unsigned)theme < (unsigned)Themes.Count()
+		&& ThemePlan::Should_Repeat_Track(
+			RepeatMode == THEME_REPEAT_ONE,
+			LoopCurrent && theme == Score,
+			IsShuffle,
+			Themes[theme]->Repeat,
+			Themes[theme]->Normal);
 	if ((unsigned)theme >= (unsigned)Themes.Count() || !Themes[theme]->Available || !Themes[theme]->Enabled || !again) {
 		if (Options.IsDynamicMusic && ScenarioActive && GameActive && !Debug_Map && !stop_at_end) {
 			std::vector<MusicDirector::Candidate> cands;
@@ -768,6 +779,9 @@ void ThemeClass::Queue_Song(ThemeType theme)
 	// A value that is neither a score nor one of the quiet/none/pick codes changes nothing.
 	if (theme < THEME_QUIET || theme >= Themes.Count()) return;
 
+	// A score the player took out of the playlist gives way to the next one that is in it.
+	if (theme >= THEME_FIRST && !Is_Enabled(theme)) theme = THEME_PICK_ANOTHER;
+
 	/*
 	**	Set the pending theme and fade the current song out so the queued track starts.
 	*/
@@ -776,7 +790,7 @@ void ThemeClass::Queue_Song(ThemeType theme)
 	*/
 	if (Suspended) {
 		Suspended = false;
-		SuspendHold = false;
+		SuspendHold = HoldType::NONE;
 		if (theme == THEME_QUIET || theme == THEME_NONE) Score = THEME_NONE;
 	}
 
@@ -825,7 +839,7 @@ int ThemeClass::Play_Song(ThemeType theme)
 	**	Asking for a score by name replaces whatever was suspended.
 	*/
 	Suspended = false;
-	SuspendHold = false;
+	SuspendHold = HoldType::NONE;
 
 	if (ScoresPresent && Audio_Available() && !Debug_Quiet) {
 		if (Current != -1 && Still_Playing()) {
@@ -871,7 +885,12 @@ int ThemeClass::Play_Song(ThemeType theme)
 				ListEnded = false;
 				LoopCurrent = LoopNext;
 				LoopNext = false;
-				bool repeat_this = (RepeatMode == THEME_REPEAT_ONE || LoopCurrent || (!IsShuffle && Themes[theme]->Repeat));
+				bool repeat_this = ThemePlan::Should_Repeat_Track(
+					RepeatMode == THEME_REPEAT_ONE,
+					LoopCurrent,
+					IsShuffle,
+					Themes[theme]->Repeat,
+					Themes[theme]->Normal);
 				DebugString("Theme::PlaySong(%d) - %s\n", Score, repeat_this ? "Repeating" : "Playing");
 				if (repeat_this) {
 					Pending = theme;
@@ -911,6 +930,11 @@ int ThemeClass::Play_Song(ThemeType theme)
 			} else {
 				Pending = theme;
 			}
+		} else {
+			// Asked for silence, as a menu with all its scores out of the playlist does: the score
+			// that was lined up to follow the stopped one must not start.
+			Score = THEME_NONE;
+			Pending = THEME_NONE;
 		}
 	}
 	return(Current);
@@ -990,6 +1014,7 @@ int ThemeClass::Track_Length(ThemeType theme) const
 
 int ThemeClass::Play_Elapsed_Seconds(void) const
 {
+	if (Is_Player_Paused()) return((int)(SuspendFraction * Track_Length(Score)));
 	if (Current == -1 || !Still_Playing() || (unsigned)Score >= (unsigned)Themes.Count()) return(0);
 	int total = Track_Length(Score);
 	int elapsed = (int)((Theme_Now_Ms() - PlayStartTick) / 1000UL);
@@ -1000,6 +1025,7 @@ int ThemeClass::Play_Elapsed_Seconds(void) const
 
 float ThemeClass::Play_Progress(void) const
 {
+	if (Is_Player_Paused()) return(SuspendFraction);
 	if (Current == -1 || !Still_Playing() || (unsigned)Score >= (unsigned)Themes.Count()) return(0.0f);
 	float length_ms = Themes[Score]->Duration * 60000.0f;
 	if (length_ms <= 0.0f) return(0.0f);
@@ -1013,6 +1039,11 @@ bool ThemeClass::Seek_Fraction(float fraction)
 	if (!ScoresPresent || !Audio_Available() || Debug_Quiet) return(false);
 	if (Score == THEME_NONE || Score == THEME_QUIET || !Is_Available(Score) || Volume <= 0) return(false);
 	fraction = fraction < 0.0f ? 0.0f : (fraction > 0.995f ? 0.995f : fraction);
+	if (Suspended) {
+		if (!Is_Player_Paused()) return(false);
+		SuspendFraction = fraction;
+		return(true);
+	}
 
 	if (Current != -1) {
 		Audio.Stop_Sample(Current);
@@ -1061,11 +1092,12 @@ void ThemeClass::Stop(bool fade)
 	LastDirectorMs = 0;
 	if (Suspended) {
 		Suspended = false;
-		SuspendHold = false;
+		SuspendHold = HoldType::NONE;
 		Score = THEME_NONE;
 		Pending = THEME_NONE;
 	}
-	if (ScoresPresent && Audio_Available() && !Debug_Quiet && Current != -1) {
+	// Also without a device: a handle kept here would bring the stopped score back with it.
+	if (Current != -1) {
 
 		if (fade && IsFade && Still_Playing() == true) {
 			DebugString("Theme::Stop(%d) - Fading\n", Score);
@@ -1094,11 +1126,24 @@ void ThemeClass::Stop(bool fade)
 void ThemeClass::Suspend(bool hold)
 {
 	if (Suspended) {
-		if (hold) SuspendHold = true;
+		if (hold && SuspendHold == HoldType::NONE) SuspendHold = HoldType::DIALOG;
 		return;
 	}
 	if (ScoresPresent && Audio_Available() && !Debug_Quiet && Current != -1 && Still_Playing()) {
-		if (Suspend_Current("")) SuspendHold = hold;
+		if (Suspend_Current("")) SuspendHold = hold ? HoldType::DIALOG : HoldType::NONE;
+	}
+}
+
+
+void ThemeClass::Toggle_Player_Pause(void)
+{
+	if (LowPowerHold || Volume <= 0 || !Audio_Available() || Debug_Quiet) return;
+	if (Is_Player_Paused()) {
+		SuspendHold = HoldType::NONE;
+		Resume();
+	} else if (!Suspended) {
+		Suspend();
+		if (Suspended) SuspendHold = HoldType::PLAYER;
 	}
 }
 
@@ -1136,16 +1181,16 @@ bool ThemeClass::Suspend_Current(char const * why)
 /// did not force the resume. Should the score fail to restart, the game falls back to the
 /// usual logic for picking music when none is playing.
 /// </summary>
-/// <param name="force">Resume even a held suspension?</param>
+/// <param name="force">Resume even a dialog hold? Only the player can release a manual pause.</param>
 void ThemeClass::Resume(bool force)
 {
-	if (!Suspended || (SuspendHold && !force)) return;
+	if (!Suspended || Is_Player_Paused() || (SuspendHold == HoldType::DIALOG && !force)) return;
 	if (LowPowerHold) {
-		if (force) SuspendHold = false;
+		if (force) SuspendHold = HoldType::NONE;
 		return;
 	}
 	Suspended = false;
-	SuspendHold = false;
+	SuspendHold = HoldType::NONE;
 
 	if (!ScoresPresent || !Audio_Available() || Debug_Quiet || Volume <= 0) return;
 	if ((unsigned)Score >= (unsigned)Themes.Count()) return;
@@ -1314,6 +1359,19 @@ ThemeType ThemeClass::From_Name(char const * name) const
 
 
 /// <summary>
+/// Fetches a score the game starts on its own, such as a menu's or the score screen's.
+/// The playlist page lists these too, so one the player switched off there does not play.
+/// </summary>
+/// <returns>Returns with the score, or THEME_NONE if the game does not have it, its file is
+/// missing or the player took it out of the playlist.</returns>
+ThemeType ThemeClass::Playlist_Theme(char const * name) const
+{
+	ThemeType const theme = From_Name(name);
+	return(Is_Available(theme) && Is_Enabled(theme) ? theme : THEME_NONE);
+}
+
+
+/// <summary>
 /// Sets the volume that the music is played at.
 /// This routine is used by the options screen. Any score that happens to be playing has
 /// its volume adjusted right away rather than waiting for the next track to start.
@@ -1414,12 +1472,13 @@ void ThemeClass::Begin_Mission_Music(ThemeType start)
 
 /// <summary>
 /// Plays a front-end screen's score and plays it again each time it ends. Asking again while it
-/// plays does nothing. A score the game does not have leaves the current music alone.
+/// plays does nothing. A score the game does not have, or that the player took out of the
+/// playlist, leaves the current music alone.
 /// </summary>
 void ThemeClass::Play_Screen_Song(ThemeType theme)
 {
 	LowPowerHold = false;
-	if (theme < THEME_FIRST || theme >= Themes.Count()) {
+	if (!Is_Enabled(theme)) {
 		return;
 	}
 	if (Score == theme && LoopCurrent && (Suspended || Still_Playing())) {
@@ -1447,7 +1506,7 @@ void ThemeClass::Set_Low_Power_Hold(bool on)
 void ThemeClass::Clear_Low_Power_Hold(void)
 {
 	LowPowerHold = false;
-	if (Suspended && !SuspendHold) {
+	if (Suspended && SuspendHold == HoldType::NONE) {
 		Resume(false);
 	}
 }
@@ -1463,6 +1522,12 @@ void ThemeClass::Note_Combat_Event(float weight)
 
 void ThemeClass::Suspend_For_Ion_Storm(void)
 {
+	// With the storm's own score out of the playlist the music carries on through the storm.
+	if (Playlist_Theme("IONSTORM") == THEME_NONE) {
+		IonSavedTheme = THEME_NONE;
+		IonSavedFraction = 0.0f;
+		return;
+	}
 	if (Current != -1 && Still_Playing() && Score >= THEME_FIRST && Score < Themes.Count()) {
 		IonSavedTheme = Score;
 		IonSavedFraction = Play_Progress();
@@ -1480,6 +1545,7 @@ void ThemeClass::Resume_From_Ion_Storm(ThemeType fallback)
 	float const frac = std::clamp(IonSavedFraction, 0.0f, 0.99f);
 	IonSavedTheme = THEME_NONE;
 	IonSavedFraction = 0.0f;
+	if (Playlist_Theme("IONSTORM") == THEME_NONE) return;
 	if (saved >= THEME_FIRST && saved < Themes.Count() && Is_Available(saved) && Is_Enabled(saved)
 			&& ScoresPresent && Audio_Available() && !Debug_Quiet && Volume > 0) {
 		Stop(false);

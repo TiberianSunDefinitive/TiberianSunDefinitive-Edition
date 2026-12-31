@@ -267,13 +267,15 @@ void IPXManagerClass::Configure_Tunnel(unsigned short local_id, unsigned long tu
 /// <param name="local_id">The ID this machine registers with the tunnel under.</param>
 /// <param name="tunnel_ip">Address of the tunnel server, in network order.</param>
 /// <param name="tunnel_port">Port of the tunnel server, in network order.</param>
-void IPXManagerClass::Configure_Tunnel_V3(unsigned long local_id, unsigned long tunnel_ip, unsigned short tunnel_port)
+/// <param name="game">The match's number, by which it finds the keys its lobby left for it. CnCNet's leaves none.</param>
+void IPXManagerClass::Configure_Tunnel_V3(unsigned long local_id, unsigned long tunnel_ip, unsigned short tunnel_port, unsigned int game)
 {
 	Shutdown();
 
 	UDPInterfaceClass *udp = new UDPInterfaceClass;
 	udp->Set_Local_Port(0);
 	udp->Configure_Tunnel_V3(local_id, tunnel_ip, tunnel_port);
+	udp->Configure_Seal(PacketSeal::Keys_For(game));
 
 	PacketTransport = udp;
 	TransportMode = TRANSPORT_TUNNEL;

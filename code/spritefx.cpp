@@ -17,6 +17,7 @@
 */
 #include "always.h"
 #include "spritefx.h"
+#include "treemesh.h"
 #include "cratemath.h"
 #include "florastruct.h"
 #include "plantglow.h"
@@ -25,6 +26,7 @@
 #include "structlights.h"
 #include "veinowner.h"
 #include "veinramp.h"
+#include "veins3d.h"
 #include "veintree.h"
 
 #include "_map.h"
@@ -218,8 +220,7 @@ namespace
 		put(10, GpuVeinLook::AGIT_GAIN, GpuVeinLook::AGIT_STEPS, GpuFloaterLook::GLOW, GpuFloaterLook::CLEAR);
 		put(11, GpuVeinLook::BREATH_AMOUNT, GpuFloaterLook::FLASH, GpuVeinLook::EXCITE_SPEED, GpuVeinLook::EXCITE_AMOUNT - 1.0f);
 		put(12, GpuVeinLook::FLOW_SPEED, GpuVeinLook::FLOW_GAIN, GpuVeinLook::FLOW_NOISE_KEEP, GpuVeinLook::FLOW_GLOW);
-		put(13, GpuWaterfallLook::PICTURE_FOAM, GpuWaterfallLook::PICTURE_STREAK, GpuCrystalLook::SOIL, GpuCrystalLook::DEEP);
-		put(14, GpuCrystalLook::FACET_FROM, GpuCrystalLook::FACET_TO, GpuCrystalLook::RIM, GpuCrystalLook::FACET);
+		put(13, GpuWaterfallLook::PICTURE_FOAM, GpuWaterfallLook::PICTURE_STREAK, GpuCrystalLook::SOIL, GpuCrystalLook::RIM);
 		GpuSprite_Set_Fx_Frame(v);
 		float const glow = ((Viewdiag_Effects_Off() & VIEWDIAG_OFF_TIBERIUM_GLOW) != 0)
 			? 0.0f
@@ -237,7 +238,7 @@ void SpriteFx_Ensure_Frame(void)
 
 bool SpriteFx_Active(void)
 {
-	return GpuSprite_Skip_Cpu && Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD;
+	return GpuSprite_Skip_Cpu;
 }
 
 
@@ -323,7 +324,7 @@ static MotionSlot const & Motion_Slot(TerrainTypeClass const & type)
 /// Do the type's rules or the theatre say how the picture that is shown moves?
 static bool Is_Motion_Given(TerrainTypeClass const & type)
 {
-	return Motion_Slot(type).IsGiven && Tc32_Sprite(static_cast<ShapeSet const *>(type.Get_Image_Data())) != nullptr;
+	return Motion_Slot(type).IsGiven && Tc32_Draw_Sprite(static_cast<ShapeSet const *>(type.Get_Image_Data()), 0) != nullptr;
 }
 
 
@@ -356,7 +357,7 @@ void SpriteFx_Read_Motion(CCINIClass const & ini, char const * theater)
 float SpriteFx_Lamp_Share(TerrainTypeClass const & type, int cx, int cy)
 {
 	if (!SpriteFx_Active() || !Motion_Slot(type).IsFlickering || IonStormClass::Render_Ion_Calm()
-		|| Tc32_Sprite(static_cast<ShapeSet const *>(type.Get_Image_Data())) == nullptr) {
+		|| Tc32_Draw_Sprite(static_cast<ShapeSet const *>(type.Get_Image_Data()), 0) == nullptr) {
 		return 1.0f;
 	}
 	return TerrainLight::Flicker(cx, cy, RenderInterp::Game_Seconds());
@@ -381,10 +382,78 @@ static float Sway_Of_Top(int cx, int cy, float strength, float height)
 }
 
 
+// Nearby trees share the same dry pocket, with some individuals holding on longer.
+float TreeMesh::Stress(int cx, int cy, bool bank, bool contaminated)
+{
+	float const patch = Hash01(cx / 4 + 151, cy / 4 + 707);
+	float const tree = Hash01(cy + 373, cx + 811);
+	float const exposure = (bank ? 0.08f : 0.35f) + 0.25f * patch + 0.51f * tree;
+	return std::clamp(exposure + (contaminated ? 0.23f : 0.0f), 0.0f, 1.0f);
+}
+
+
+// A changed plant that nothing else gives a motion takes the sway of its crystals' effect (SpriteFx_Tag_Flora).
+static PlantMotion::Motion Model_Motion(TerrainTypeClass const & type)
+{
+	PlantMotion::Motion motion = SpriteFx_Motion(type);
+	if (TiberiumFlora::Stage(&type) > 0 && !Is_Motion_Given(type)) {
+		motion.How = PlantMotion::SWAY;
+		motion.Amount = GpuFloraLook::SWAY;
+	}
+	return motion;
+}
+
+
+void TreeMesh::Wind(TerrainTypeClass const & type, int cx, int cy, float height, float & bend, float & phase)
+{
+	bend = 0.0f;
+	phase = -1.0f;
+	if (!SpriteFx_Active()) {
+		return;
+	}
+	PlantMotion::Motion const motion = Model_Motion(type);
+	if (motion.How == PlantMotion::SWAY && motion.Amount > 0.0f) {
+		Ensure_Frame();
+		bend = Sway_Of_Top(cx, cy, motion.Amount, height * 0.8660254f);
+		phase = _FlutterPhase + Hash01(cx, cy) * TWO_PI;
+	} else if (motion.How == PlantMotion::WRITHE) {
+		bend = PlantMotion::Writhe(Hash01(cx, cy), 1.0f, RenderInterp::Game_Seconds()) * motion.Amount * height * 0.8660254f;
+	}
+}
+
+
+void TreeMesh::Breath(TerrainTypeClass const & type, int cx, int cy, float & wider, float & taller)
+{
+	using L = PlantMotion::Look;
+	wider = taller = 1.0f;
+	if (!SpriteFx_Active()) {
+		return;
+	}
+	PlantMotion::Motion const motion = Model_Motion(type);
+	if (motion.How == PlantMotion::BREATHE) {
+		float const full = PlantMotion::Breath(Hash01(cx, cy), 1.0f, RenderInterp::Game_Seconds()) * motion.Amount;
+		wider += L::BREATH_WIDER * full;
+		taller += L::BREATH_TALLER * full;
+	}
+}
+
+
+float TreeMesh::Glow(TerrainTypeClass const & type, int cx, int cy)
+{
+	float const lamp = SpriteFx_Lamp_Share(type, cx, cy);
+	if (!SpriteFx_Active() || TiberiumFlora::Stage(&type) <= 0) {
+		return lamp;
+	}
+	// Its crystals light and pulse like the field (SpriteFx_Tag_Flora and fs_gpusprite.sc Fx_Flora_Colour).
+	float const field = ((Viewdiag_Effects_Off() & VIEWDIAG_OFF_TIBERIUM_GLOW) != 0) ? 0.0f : std::clamp(Dev_Look(DEVLOOK_TIBERIUM), 0.0f, 1.0f) * IonStormClass::Render_Tiberium_Share(false);
+	return lamp * field * (1.0f + 0.09f * float(std::sin(1.2 * RenderInterp::Game_Seconds() + double(Hash01(cx, cy) * TWO_PI))));
+}
+
+
 float SpriteFx_Shadow_Pull(TerrainTypeClass const & type, int cx, int cy, ShapeSet const & shapes, int frame)
 {
 	using L = PlantMotion::Look;
-	if (!SpriteFx_Active() || Tc32_Sprite(&shapes) == nullptr) {
+	if (!SpriteFx_Active() || Tc32_Draw_Sprite(&shapes, frame) == nullptr) {
 		return 0.0f;
 	}
 	PlantMotion::Motion const motion = SpriteFx_Motion(type);
@@ -572,8 +641,10 @@ namespace
 		int Data = 0;					// Overlay data when last drawn.
 		int LastSerial = 0;				// Rendered frame it was last drawn in.
 		float ChangeClock = -1.0e9f;	// Game clock of the change the simulation made (seen while on screen).
-		int Style = 0;					// 0 settled, 1 appeared (fading in).
-		float Agit = 0.0f;				// Agitation level, smoothed.
+		int Style = 0;					// -1 raised lip, 0 settled, 1 appeared (fading in).
+		int Feed = -1;					// Keep the same root even as the branch tree changes.
+		float Shown = 1.0f;
+		SpriteFxVeinPhase Phase;
 		float AgitClock = 0.0f;
 		int PointX = 0, PointY = 0;		// The draw point at the last draw, and the scroll then.
 		int TacX = 0, TacY = 0;
@@ -587,6 +658,19 @@ namespace
 	std::unordered_map<int, VeinCell> _VeinCells;
 	int _VeinPruneAt = 0;
 
+	// The first withdrawing picture repeats the exact pose last seen on the living cell.
+	// Offset its local clock by the interval since that picture, then let it run on.
+	SpriteFxVeinPhase Vein_End_Phase(VeinCell const & cell)
+	{
+		SpriteFxVeinPhase phase = cell.Phase;
+		float const elapsed = (_Clock - cell.AgitClock) / GpuFoliageLook::GAME_FPS;
+		if (elapsed > 0.0f && elapsed < 8.0f) {
+			phase.Extra -= elapsed;
+		}
+		return phase;
+	}
+
+
 	// The thick picture of a vein cell that has just thinned, drawn once more over the thin one while it fades.
 	struct VeinFade
 	{
@@ -597,6 +681,9 @@ namespace
 		int ZAdjust, Brightness, Ramp;
 		float Start;
 		float Wither;		// The patch's wither when the picture changed: the old picture fades at the look it had.
+		int Feed;
+		float Shown;
+		SpriteFxVeinPhase Phase;
 	};
 	std::vector<VeinFade> _VeinFades;
 	constexpr size_t VEIN_FADES_MAX = SPRITEFX_VEIN_GHOSTS_MAX;
@@ -611,6 +698,50 @@ namespace
 	{
 		return (cy << 16) | (cx & 0xFFFF);
 	}
+
+	// Frames 0..47 have three variants of each NESW mask. Prefer the actual parent.
+	// A second cell cannot sprout across a crossing the first cell has yet to reach.
+	int Vein_Feed(int x, int y, VeinCell const & cell, int parent, bool growing)
+	{
+		int const mask = std::min(15, cell.Data / 3);
+		int candidate = -1;
+		int fallback = -1;
+		bool waiting = false;
+		for (int d = 0; d < 4; ++d) {
+			int const side = (d + 1) & 3;		// Tree directions start with east.
+			if (!(mask & (1 << side))) {
+				continue;
+			}
+			if (d == parent || fallback < 0) {
+				fallback = side;
+			}
+			int const key = Vein_Key(x + VeinTree::DIR_DX[d], y + VeinTree::DIR_DY[d]);
+			auto it = _VeinCells.find(key);
+			if (it == _VeinCells.end()) {
+				continue;
+			}
+			VeinCell const & other = it->second;
+			if (other.Ghost || other.LastSerial < _Serial - 2 || !(std::min(15, other.Data / 3) & (1 << (side ^ 2)))) {
+				continue;
+			}
+			if (other.Shown == 1.0f) {
+				if (d == parent) {
+					return side;
+				}
+				candidate = side;
+			} else if (other.Feed >= 0 || other.TreeDepth < cell.TreeDepth
+				|| (other.TreeDepth == cell.TreeDepth && key < Vein_Key(x, y))) {
+				// Order simultaneous arrivals without making two new cells wait on one another.
+				waiting = true;
+			}
+		}
+		if (candidate >= 0) {
+			return candidate;
+		}
+		// Give this picture's neighbours one visit before treating an isolated seed as its own root.
+		return growing && (waiting || cell.LastSerial == 0) ? -1 : std::max(0, fallback);
+	}
+
 
 	// The branch trees of the veinholes' patches (veintree.h), rebuilt from the simulation's map (read only) when a drawn vein
 	// cell is missing from them, a cell goes, or the monsters' counters change; never more often than TREE_REBUILD_FRAMES.
@@ -883,7 +1014,7 @@ namespace
 **	veins). The cell's real state is never touched: a cell that appears or changes is animated
 **	after the fact, over GROW_SECONDS, from the moment the render side first sees the change.
 */
-bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zadjust, int brightness, int ramp, int vein_data)
+static bool Read_Vein(CellClass const & cell, int point_x, int point_y, int zadjust, int brightness, int ramp, int vein_data, Veins3D::Motion * model)
 {
 	if (!SpriteFx_Active() || cell.IsFogged) {
 		return false;
@@ -930,7 +1061,11 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 		patch_wither = GpuVeinLook::WITHER_LEVEL * Smooth(0.0f, 1.0f, (age - delay) / ramp_frames);
 	}
 
-	bool const continuous = (it != _VeinCells.end()) && !it->second.Ghost && (_Serial - it->second.LastSerial <= 2);
+	// The eight dummies sit a level above the true pit floor. When the hole dies the actual ramps take
+	// their place immediately. A fade of the old lip here would suspend eight flat tiles over the new slopes.
+	bool const rim = model != nullptr && model->Rim != 0;
+	bool const continuous = (it != _VeinCells.end()) && !it->second.Ghost && (_Serial - it->second.LastSerial <= 2)
+		&& (it->second.Style != -1 || rim);
 	if (it == _VeinCells.end()) {
 		VeinCell e;
 		e.Data = data;
@@ -944,21 +1079,31 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 		it->second.Data = data;
 		it->second.ChangeClock = -1.0e9f;
 		it->second.Style = 0;
-		it->second.Agit = 0.0f;
+		it->second.Feed = -1;
+		it->second.Phase = {};
 		it->second.AgitClock = _Clock;
 		it->second.Ghost = false;
 	} else if (it->second.Data != data) {
 		// Any new picture (grown, thickened, thinned, or a neighbour's change picking another variant) shows at once under
 		// the old one, which fades out over it.
-		it->second.Style = 0;
-		if (_VeinFades.size() < VEIN_FADES_MAX) {
+		it->second.Style = model != nullptr ? 1 : 0;
+		if (!rim && _VeinFades.size() < VEIN_FADES_MAX) {
 			VeinCell const & old = it->second;
-			_VeinFades.push_back({ cx, cy, old.Data, old.PointX, old.PointY, old.TacX, old.TacY, old.ZAdjust, old.Brightness, old.Ramp, _Clock, patch_wither });
+			_VeinFades.push_back({ cx, cy, old.Data, old.PointX, old.PointY, old.TacX, old.TacY, old.ZAdjust, old.Brightness, old.Ramp, _Clock, patch_wither,
+				old.Feed >= 0 ? old.Feed : Vein_Feed(cx, cy, old, tree_node ? tree_node->ToParent : -1, false), old.Shown, Vein_End_Phase(old) });
 		}
 		it->second.ChangeClock = _Clock;
+		it->second.Feed = -1;
 		it->second.Data = data;
 	}
 	VeinCell & e = it->second;
+	if (rim) {
+		e.Style = -1;
+	} else if (model && e.Style == 1 && e.Feed < 0) {
+		e.TreeDepth = tree_node ? tree_node->Depth : -1;
+		e.Feed = Vein_Feed(cx, cy, e, tree_node ? tree_node->ToParent : -1, true);
+		e.ChangeClock = _Clock;
+	}
 	e.LastSerial = _Serial;
 	e.PointX = point_x;
 	e.PointY = point_y;
@@ -986,10 +1131,10 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 	float const fy = Smooth(0.0f, 1.0f, ny - float(iy));
 	float const top = Hash01(ix, iy) + (Hash01(ix + 1, iy) - Hash01(ix, iy)) * fx;
 	float const bot = Hash01(ix, iy + 1) + (Hash01(ix + 1, iy + 1) - Hash01(ix, iy + 1)) * fx;
-	float phase = (top + (bot - top) * fy) * TWO_PI;
+	float phase = model != nullptr ? 0.0f : (top + (bot - top) * fy) * TWO_PI;
 	int dir16 = 16;
 	int flowq = 0;
-	if (tree_node != nullptr && tree_node->ToParent >= 0) {
+	if ((model == nullptr || _FlowOn) && tree_node != nullptr && tree_node->ToParent >= 0) {
 		// The crest runs along the tree: phase from the path length from the hole, direction away from the parent, strength
 		// from the subtree below (a trunk carries the flow, a tip flickers).
 		dir16 = VeinTree::Screen_Dir16(-VeinTree::DIR_DX[tree_node->ToParent], -VeinTree::DIR_DY[tree_node->ToParent]);
@@ -1018,12 +1163,38 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 	float const dc = (_Clock >= e.AgitClock && _Clock - e.AgitClock < 120.0f) ? (_Clock - e.AgitClock) : 0.0f;
 	e.AgitClock = _Clock;
 	float const target = (!orphan && cell.IsAnimAttached) ? 1.0f : 0.0f;
-	e.Agit = orphan ? 0.0f : (e.Agit + (target - e.Agit) * (1.0f - std::exp(-dc / 3.0f)));
+	float & agitation = e.Phase.Agitation;
+	agitation = orphan ? 0.0f : (agitation + (target - agitation) * (1.0f - std::exp(-dc / 3.0f)));
 
+	e.Shown = model ? fade : 1.0f;
+	if (model != nullptr) {
+		model->Feed = std::max(0, e.Feed);
+		model->Growth = fade;
+		e.Phase.Extra += 1.5f * agitation * (dc / GpuFoliageLook::GAME_FPS);
+		e.Phase.Wither = wither;
+		e.Phase.Flow = flowq > 0 ? phase + 8.0f * float(dir16 + 17 * flowq) : 0.0f;
+		model->Extra = e.Phase.Extra;
+		model->Flow = e.Phase.Flow;
+		model->Wither = wither;
+		model->Agitation = agitation;
+		return true;
+	}
 	float p0, p1, p2;
-	Pack_Vein(phase, dir16, flowq, scale, fade, wither, e.Agit, ramp, p0, p1, p2);
+	Pack_Vein(phase, dir16, flowq, scale, fade, wither, agitation, ramp, p0, p1, p2);
 	GpuSprite_Set_Fx(GPU_FX_VEIN, p0, p1, p2);
 	return true;
+}
+
+
+bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zadjust, int brightness, int ramp, int vein_data)
+{
+	return Read_Vein(cell, point_x, point_y, zadjust, brightness, ramp, vein_data, nullptr);
+}
+
+
+bool Veins3D::Read_Motion(CellClass const & cell, int x, int y, int z, int brightness, int ramp, int frame, Motion & motion)
+{
+	return Read_Vein(cell, x, y, z, brightness, ramp, frame, &motion);
 }
 
 
@@ -1056,6 +1227,9 @@ int SpriteFx_Vein_Ghosts(SpriteFxVeinGhost * out, int max_count)
 			g.Ramp = f.Ramp;
 			g.Progress = u;
 			g.Wither = f.Wither;
+			g.Feed = f.Feed;
+			g.Growth = f.Shown;
+			g.Phase = f.Phase;
 		}
 		++i;
 	}
@@ -1064,6 +1238,28 @@ int SpriteFx_Vein_Ghosts(SpriteFxVeinGhost * out, int max_count)
 		int const cx = it->first & 0xFFFF;
 		int const cy = it->first >> 16;
 		bool erase = false;
+		if (!e.Ghost && e.LastSerial == _Serial - 1) {
+			// Drawn last frame, not yet this one. If the simulation has removed the veins from the cell and the cell is
+			// still on screen (not scrolled away), and not under shroud or fog, it withers out.
+			Cell const c(cx, cy);
+			if (Map.Is_Valid(c)) {
+				CellClass const & cc = Map[c];
+				int const x = e.PointX + (e.TacX - _TacX);
+				int const y = e.PointY + (e.TacY - _TacY);
+				bool const inside = x >= 0 && y >= 0 && x < TacticalRect.Width && y < TacticalRect.Height;
+				bool const gone = (cc.Overlay != OVERLAY_VEINS)
+					&& (cc.Overlay != OVERLAY_VEINHOLE_DUMMY || cc.Get_Veinhole_Dummy_Vein_Data() < 0);
+				if (inside && gone && !cc.IsFogged && !Map.Is_Shrouded_Apparent(c.As_Coord()) && e.Style != -1) {
+					if (e.Feed < 0) {
+						e.Feed = Vein_Feed(cx, cy, e, SpriteFx_Vein_To_Parent(cx, cy), false);
+					}
+					e.Ghost = true;
+					e.GhostStart = _Clock;
+					e.Phase = Vein_End_Phase(e);
+					_Tree.Dirty = true;
+				}
+			}
+		}
 		if (e.Ghost) {
 			float const u = (_Clock - e.GhostStart) / frames;
 			if (u >= 1.0f || u < 0.0f) {
@@ -1080,23 +1276,9 @@ int SpriteFx_Vein_Ghosts(SpriteFxVeinGhost * out, int max_count)
 				g.Ramp = e.Ramp;
 				g.Progress = u;
 				g.Wither = -1.0f;
-			}
-		} else if (e.LastSerial == _Serial - 1) {
-			// Drawn last frame, not yet this one. If the simulation has removed the veins from the cell and the cell is
-			// still on screen (not scrolled away), and not under shroud or fog, it withers out.
-			Cell const c(cx, cy);
-			if (Map.Is_Valid(c)) {
-				CellClass const & cc = Map[c];
-				int const x = e.PointX + (e.TacX - _TacX);
-				int const y = e.PointY + (e.TacY - _TacY);
-				bool const inside = x >= 0 && y >= 0 && x < TacticalRect.Width && y < TacticalRect.Height;
-				bool const gone = (cc.Overlay != OVERLAY_VEINS)
-					&& (cc.Overlay != OVERLAY_VEINHOLE_DUMMY || cc.Get_Veinhole_Dummy_Vein_Data() < 0);
-				if (inside && gone && !cc.IsFogged && !Map.Is_Shrouded_Apparent(c.As_Coord()) && e.Style != -1) {
-					e.Ghost = true;
-					e.GhostStart = _Clock;
-					_Tree.Dirty = true;
-				}
+				g.Feed = e.Feed;
+				g.Growth = e.Shown;
+				g.Phase = e.Phase;
 			}
 		} else if (e.LastSerial < _Serial - 1800) {
 			erase = true;
@@ -1165,7 +1347,7 @@ namespace
 **	gas (IsToPuffGas rises). Both are read from the monster when it is drawn, never written.
 **	Not while it is under fog (the monster draws its shut mouth there).
 */
-bool SpriteFx_Tag_Veinhole(VeinholeMonsterClass const & m)
+bool Veins3D::Breath(VeinholeMonsterClass const & m, float & phase, float & excitement)
 {
 	if (!SpriteFx_Active() || m.IsDead || Map[m.CellID.As_Coord()].IsFogged) {
 		return false;
@@ -1213,6 +1395,18 @@ bool SpriteFx_Tag_Veinhole(VeinholeMonsterClass const & m)
 	float const ex = Smooth(0.0f, 1.0f, h->Excite);
 	float const rate = TWO_PI / (GpuVeinLook::BREATH_PERIOD * GpuFoliageLook::GAME_FPS);
 	h->Phase = std::fmod(h->Phase + dc * rate * (1.0f + (GpuVeinLook::EXCITE_SPEED - 1.0f) * ex), TWO_PI);
+	phase = h->Phase;
+	excitement = ex;
+	return true;
+}
+
+
+bool SpriteFx_Tag_Veinhole(VeinholeMonsterClass const & m)
+{
+	float phase, ex;
+	if (!Veins3D::Breath(m, phase, ex)) {
+		return false;
+	}
 	int active_dummy = 0;
 	for (int dy = -1; dy <= 1; ++dy) {
 		for (int dx = -1; dx <= 1; ++dx) {
@@ -1226,7 +1420,7 @@ bool SpriteFx_Tag_Veinhole(VeinholeMonsterClass const & m)
 		}
 	}
 	float const vein_share = std::clamp(float(active_dummy) / 8.0f, 0.0f, 1.0f);
-	GpuSprite_Set_Fx(GPU_FX_VEINHOLE, h->Phase, ex, vein_share);
+	GpuSprite_Set_Fx(GPU_FX_VEINHOLE, phase, ex, vein_share);
 	return true;
 }
 
@@ -1722,7 +1916,7 @@ SpriteFxPlantGlow const * SpriteFx_Plant_Glow(TerrainTypeClass const & type, flo
 		return nullptr;
 	}
 	ShapeSet const * const shapes = static_cast<ShapeSet const *>(type.Get_Image_Data());
-	tc32::TcSprite const * const art = (shapes != nullptr) ? Tc32_Sprite(shapes) : nullptr;
+	tc32::TcSprite const * const art = (shapes != nullptr) ? Tc32_Draw_Sprite(shapes, 0) : nullptr;
 	if (art == nullptr) {
 		return nullptr;
 	}
@@ -2034,7 +2228,7 @@ void SpriteFx_Crate_Clear(void)
 }
 
 
-bool SpriteFx_Tag_Crate(CellClass const & cell)
+bool SpriteFx_Tag_Crate(CellClass const & cell, CrateModelLook * look)
 {
 	if (!SpriteFx_Active() || !cell.IsMapped || cell.IsFogged) {
 		return false;
@@ -2042,9 +2236,14 @@ bool SpriteFx_Tag_Crate(CellClass const & cell)
 	Ensure_Frame();
 	double const now = RenderInterp::Game_Seconds();
 	float const seed = Hash01(cell.CellID.X, cell.CellID.Y);
+	if (look) look->IsActive = true;
 
 	float const appear = Find_Appear_Progress(cell.CellID, now);
 	if (appear >= 0.0f) {
+		if (look) {
+			look->Shown = std::clamp(appear, 0.02f, 1.0f);
+			look->Light = 1.0f + 0.6f * (1.0f - appear);
+		}
 		GpuSprite_Set_Fx(GPU_FX_CRATE, static_cast<float>(CrateMath::MODE_APPEAR), appear, seed);
 		return true;
 	}
@@ -2053,6 +2252,9 @@ bool SpriteFx_Tag_Crate(CellClass const & cell)
 	int const warn_ticks = CrateMath::Warn_Window_Ticks(TICKS_PER_SECOND);
 	float const warn = CrateMath::Warn_Strength(rem, warn_ticks);
 	if (warn > 0.0f) {
+		if (look) {
+			look->Light = 1.0f + 0.7f * warn * (0.5f - 0.5f * static_cast<float>(std::cos(now * 7.8)));
+		}
 		GpuSprite_Set_Fx(GPU_FX_CRATE, static_cast<float>(CrateMath::MODE_WARN), warn, seed);
 		return true;
 	}
@@ -2127,11 +2329,26 @@ void SpriteFx_Draw_Crate_Ghosts(void)
 				point.Y -= ISO_TILE_PIXEL_H / 2;
 			}
 		}
+		// As CellClass::Overlay_Draw_Offset, for the crate itself is no longer on the cell.
+		point += Point2D(ISO_TILE_PIXEL_W / 2, ISO_TILE_PIXEL_H / 2 + TacticalRect.Y - LEVEL_PIXEL_H_1 * cellref.Height);
 		point -= TacticalRect.Top_Left();
 		int const yoffset = LEVEL_PIXEL_H_1 * (cellref.Height + (cellref.IsBridgeDeck ? BRIDGE_CELL_HEIGHT : 0));
 		int const offset_y = (otype->IsDrawFlat || otype->IsARock) ? 0 : CELL_PIXEL_W / -2;
 
 		float const prog = CrateMath::Progress(elapsed, g.DurationSeconds);
+		CrateModelLook look;
+		look.IsActive = true;
+		look.Shown = std::max(1.0f - prog, 0.02f);
+		if (g.Mode == CrateMath::MODE_CAPTURE) {
+			look.Light = 1.9f - 0.9f * prog;
+			look.Size = 1.0f + 0.22f * prog;
+		} else {
+			look.Light = 1.0f + 0.5f * prog;
+			look.Rise = 6.5f * prog * prog;
+		}
+		if (Draw_Crate_Ghost_Mesh(cellref, *otype, look, point, TacticalRect, -2 - yoffset)) {
+			continue;
+		}
 		float const seed = Hash01(g.Where.X, g.Where.Y);
 		GpuSprite_Set_Fx(GPU_FX_CRATE, static_cast<float>(g.Mode), prog, seed);
 		Draw_Shape(
@@ -2152,7 +2369,7 @@ void SpriteFx_Draw_Crate_Ghosts(void)
 }
 
 
-bool SpriteFx_Tag_Sign_Interference(AnimClass const & anim, BuildingClass const * owner)
+bool SpriteFx_Sign_Interference(AnimClass const & anim, BuildingClass const * owner, float & mode, float & packed, float & seed)
 {
 	if (!SpriteFx_Active() || anim.Class == NULL) {
 		return false;
@@ -2204,13 +2421,10 @@ bool SpriteFx_Tag_Sign_Interference(AnimClass const & anim, BuildingClass const 
 		return false;
 	}
 
-	Ensure_Frame();
-	int const mode = is_screen ? SignInterference::MODE_SCREEN_NOISE : SignInterference::MODE_NEON_FLICKER;
-	bool const reduce = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
-	float const packed = SignInterference::Pack_Param(st, reduce);
+	mode = static_cast<float>(is_screen ? SignInterference::MODE_SCREEN_NOISE : SignInterference::MODE_NEON_FLICKER);
+	packed = SignInterference::Pack_Param(st, AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
 	int const id_salt = (owner != NULL) ? owner->ID : static_cast<int>(anim.Class->HeapID);
-	float const seed = Hash01(cell.X * 17 + (id_salt & 255), cell.Y * 31 + ((id_salt >> 8) & 255));
-	GpuSprite_Set_Fx(GPU_FX_SIGN_FX, static_cast<float>(mode), packed, seed);
+	seed = Hash01(cell.X * 17 + (id_salt & 255), cell.Y * 31 + ((id_salt >> 8) & 255));
 	return true;
 }
 

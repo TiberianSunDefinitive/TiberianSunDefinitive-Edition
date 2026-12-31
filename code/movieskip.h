@@ -45,5 +45,6 @@ namespace MovieSkip
 
 	bool Idle(void);
 	void Receive(int player, GlobalPacketType const & packet);
+	bool Has_Overlay(void);
 	void Draw_Overlay(Surface & surface, Rect const & area);
 }

@@ -443,7 +443,8 @@ namespace RMGPaths
 			std::vector<int> Order;				// trail index (-1 for kept old, -2 empty)
 			std::vector<int> SystemOf;			// system id (-1 empty; negative <= -100 for old)
 			std::vector<uint8_t> GroundOf;		// recovered ground family for old/all cells
-			std::unordered_map<int, int> Halo;
+			std::vector<int> Halo;				// extra cost near a path, 0 none
+			std::vector<int> HaloCells;			// the cells of it that are not 0
 			std::unordered_map<int, ThingKind> Things;
 
 			struct Trail
@@ -499,6 +500,15 @@ namespace RMGPaths
 
 			std::vector<int> Step4;
 
+			// Which ways into a cell (side and run, one bit each) the search numbered Search has settled.
+			struct Settled
+			{
+				uint32_t Search = 0;
+				uint32_t Ways = 0;
+			};
+			mutable std::vector<Settled> Seen;
+			mutable uint32_t Search = 0;
+
 			State(Input const & g, uint32_t seed, std::function<int(int, int)> roll)
 				: G(g)
 				, Roll(std::move(roll))
@@ -516,6 +526,8 @@ namespace RMGPaths
 				Inner.assign(n, 0);
 				Order.assign(n, -2);
 				SystemOf.assign(n, -1);
+				Halo.assign(n, 0);
+				Seen.assign(n, Settled());
 				Look();
 			}
 
@@ -809,8 +821,8 @@ namespace RMGPaths
 					int Parent;
 				};
 				std::priority_queue<HeapItem, std::vector<HeapItem>, std::greater<HeapItem>> heap;
-				std::unordered_map<uint64_t, int> seen;
 				std::vector<Node> nodes;
+				Search++;
 				int seq = 0;
 				int const * const run_cost = guide != nullptr ? nullptr : (gentle ? RUN_GENTLE : RUN_COST);
 				int const bend = guide != nullptr ? 0 : BEND;
@@ -837,10 +849,12 @@ namespace RMGPaths
 				while (!heap.empty()) {
 					HeapItem const cur = heap.top();
 					heap.pop();
-					uint64_t const key = (uint64_t(uint32_t(cur.Cell)) << 5) | (uint64_t(cur.Dir) << 3) | uint64_t(cur.Run);
-					if (seen.find(key) != seen.end()) continue;
+					Settled & seen = Seen[size_t(cur.Cell)];
+					if (seen.Search != Search) seen = Settled{ Search, 0u };
+					uint32_t const way_in = 1u << (int(cur.Dir) * 5 + int(cur.Run));	// Run is 0 to 4
+					if ((seen.Ways & way_in) != 0u) continue;
 					int const node_id = int(nodes.size());
-					seen.emplace(key, node_id);
+					seen.Ways |= way_in;
 					nodes.push_back(Node{ cur.Cell, cur.Dir, cur.Parent });
 
 					if (cur.Parent >= 0) {
@@ -869,8 +883,7 @@ namespace RMGPaths
 					int kn = cur.Cost;
 					if (guide == nullptr) {
 						kn += Cost[size_t(n)];
-						auto const hi = Halo.find(n);
-						if (hi != Halo.end()) kn += hi->second;
+						kn += Halo[size_t(n)];
 						if (shun != nullptr) {
 							auto const si = shun->find(n);
 							if (si != shun->end()) kn += si->second;
@@ -1064,7 +1077,8 @@ namespace RMGPaths
 
 			void Fresh()
 			{
-				Halo.clear();
+				for (int c : HaloCells) Halo[size_t(c)] = 0;
+				HaloCells.clear();
 				std::vector<int> seeds;
 				for (int y = 0; y < G.Height; y++) {
 					for (int x = 0; x < G.Width; x++) {
@@ -1075,7 +1089,8 @@ namespace RMGPaths
 				auto const dist = Spread(seeds, 4);
 				for (auto const & kv : dist) {
 					if (kv.second > 1 && kv.second <= 4) {
-						Halo[kv.first] = NEAR_PATH[kv.second];
+						Halo[size_t(kv.first)] = NEAR_PATH[kv.second];
+						HaloCells.push_back(kv.first);
 					}
 				}
 			}
@@ -1167,12 +1182,15 @@ namespace RMGPaths
 
 			bool Is_Apart(int cell, int room, int system = -999999) const
 			{
-				for (int y = 0; y < G.Height; y++) {
-					for (int x = 0; x < G.Width; x++) {
+				// Only a cell of the square about it can lie so near.
+				int const cx = G.Cell_X(cell);
+				int const cy = G.Cell_Y(cell);
+				for (int y = std::max(0, cy - room); y <= std::min(G.Height - 1, cy + room); y++) {
+					for (int x = std::max(0, cx - room); x <= std::min(G.Width - 1, cx + room); x++) {
 						int const c = G.Pack(x, y);
 						if (Net[size_t(c)] == 0) continue;
 						if (system != -999999 && SystemOf[size_t(c)] == system) continue;
-						if (Far(G, cell, c) <= room) return false;
+						return false;
 					}
 				}
 				return true;
@@ -1269,13 +1287,14 @@ namespace RMGPaths
 				return out;
 			}
 
+			/// Every place a path could begin at. Those that lie under a path by now are for the caller to leave out.
 			std::vector<Source> Gather_Sources() const
 			{
 				std::vector<Source> out;
 				for (int y = 3; y < G.Height - 3; y++) {
 					for (int x = 3; x < G.Width - 3; x++) {
 						int const c = G.Pack(x, y);
-						if (Cost[size_t(c)] == 0 || G.Cells[size_t(c)].High != 4 || Net[size_t(c)] != 0) continue;
+						if (Cost[size_t(c)] == 0 || G.Cells[size_t(c)].High != 4) continue;
 						int8_t const lv = G.Cells[size_t(c)].Level;
 						for (int s = 0; s < SIDES; s++) {
 							int const nx = x + DX[s];
@@ -1766,7 +1785,7 @@ namespace RMGPaths
 				for (int i = 0; i < int(Why.size()); i++) {
 					Reason const & r = Why[size_t(i)];
 					int const d = Far(G, at, r.Cell);
-					if (d >= reach.first && d <= reach.second && Halo.find(r.Cell) == Halo.end()
+					if (d >= reach.first && d <= reach.second && Halo[size_t(r.Cell)] == 0
 						&& Net[size_t(r.Cell)] == 0 && !Touching(r.Cell, {})) {
 						by[r.Why].push_back(i);
 					}
@@ -1796,7 +1815,7 @@ namespace RMGPaths
 						if (x <= 4 || y <= 4 || x >= G.Width - 4 || y >= G.Height - 4) continue;
 						int const c = G.Pack(x, y);
 						if (Far(G, at, c) < reach.first || Cost[size_t(c)] == 0 || G.Cells[size_t(c)].High != 4
-							|| Net[size_t(c)] != 0 || Halo.find(c) != Halo.end()) {
+							|| Net[size_t(c)] != 0 || Halo[size_t(c)] != 0) {
 							continue;
 						}
 						if (k == END_FADE) {
@@ -2118,14 +2137,19 @@ namespace RMGPaths
 					}
 				}
 
+				std::vector<Source> sources;
+				for (Source const & s : Gather_Sources()) {
+					if (OwnFlag[size_t(s.Cell)]) sources.push_back(s);
+				}
+
 				int made = 0;
 				for (int turn = 0; turn < wanted * 24 && made < wanted; turn++) {
 					TrailKind const size = (turn < wanted * 12) ? TrailKind::MAIN : TrailKind::BRANCH;
 					int const system = made;
 					std::vector<uint8_t> used;
 					std::vector<Source> src;
-					for (Source const & s : Gather_Sources()) {
-						if (OwnFlag[size_t(s.Cell)] && Is_Apart(s.Cell, APART)) src.push_back(s);
+					for (Source const & s : sources) {
+						if (Net[size_t(s.Cell)] == 0 && Is_Apart(s.Cell, APART)) src.push_back(s);
 					}
 					bool const nowhere = Roll(0, 9) < 3 || src.empty();
 					std::vector<int> way;

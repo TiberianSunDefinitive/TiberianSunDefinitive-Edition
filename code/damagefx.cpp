@@ -34,6 +34,7 @@
 #include "terrain.h"
 #include "terrtype.h"
 #include "aircraft.h"
+#include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
 #include "building.h"
@@ -43,6 +44,7 @@
 #include "edgescenery.h"
 #include "globals.h"
 #include "gpucfx.h"
+#include "bridge3d.h"
 #include "gpulight.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
@@ -65,6 +67,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -398,7 +401,9 @@ void Low_Health_Sparks(ObjectClass * object, ObjState & st, float dev)
 	if (age >= LD::SPARK_LIFE) {
 		return;
 	}
-	Coord const center = object->Center_Coord();
+	Coord center = object->Center_Coord();
+	unsigned short heading = 0;
+	RenderInterp::Rolled_Aside(object, center, heading);		// Beside its place while it rolls round.
 	bool const building = object->RTTI == RTTI_BUILDING;
 	unsigned const seed = Mix(id, static_cast<unsigned>(slot));
 	Coord const at = Surface_Point(center, seed, Object_Radius(object) * 0.6f, building ? 60 : 20, building ? 150 : 50);
@@ -430,7 +435,7 @@ void Add_Blood(ShaderFX::HitInfo const & hit, bool crushed = false)
 {
 	Coord at = hit.Center;
 	int const ground = Map.Get_Height_GL(at);
-	if (at.Z - ground > 100 || Map[at.As_Cell()].Land_Type() == LAND_WATER) {
+	if (at.Z - ground > 100 || Map[at.As_Cell()].Land_Type() == LAND_WATER || GpuTerrain_Water_Share_At(at.X, at.Y) > 0.5f) {
 		return;		// On a bridge or in water: no stain.
 	}
 	at.Z = ground;
@@ -493,9 +498,10 @@ void Draw_Blood(float now, float alpha, float dev)
 		if (age < 0.0f || !Visible(p.At)) {
 			continue;
 		}
+		static constexpr float IMPACT_POOL_IN_FRAMES = 6.0f;
 		float const in = p.Crushed
 			? std::clamp((age - 1.0f) / LD::CRUSH_POOL_IN_FRAMES, 0.0f, 1.0f)
-			: std::clamp((age - 3.0f) / LD::POOL_IN_FRAMES, 0.0f, 1.0f);
+			: std::clamp(age / IMPACT_POOL_IN_FRAMES, 0.0f, 1.0f);
 		float const out = std::clamp((life - age) / (life * LD::POOL_FADE), 0.0f, 1.0f);
 		float const k = in * out * dev;
 		if (k <= 0.0f) {
@@ -534,7 +540,7 @@ void Draw_Blood(float now, float alpha, float dev)
 		} else {
 			float const rad = LD::POOL_PX * (0.85f + 0.3f * Hash(p.Seed, 6u)) * spread;
 			Stain(GPU_CFX_GROUND, x, y, rad, rad * 0.5f, LD::BLOOD_R, LD::BLOOD_G, LD::BLOOD_B, LD::POOL_A * k, Hash(p.Seed, 7u), 0.9f, now, depth);
-			float const drop_in = std::clamp((age - 2.0f) / 4.0f, 0.0f, 1.0f);
+			float const drop_in = std::clamp(age / 3.0f, 0.0f, 1.0f);
 			for (int d = 0; d < LD::POOL_DROPS; d++) {
 				unsigned const ds = Mix(p.Seed, 20u + static_cast<unsigned>(d));
 				float const spread_ang = (Hash(ds, 1u) - 0.5f) * 1.6f;
@@ -823,6 +829,7 @@ void Draw_Pocks(float now, float alpha, float dev)
 		y += 0.5f;
 		if (water) {
 			// Concentric surface ripple ring.
+			float const light = ShaderFX::Water_Light();
 			float const ru = std::clamp(age / water_life, 0.0f, 1.0f);
 			float const rx = 12.0f + 16.0f * Hash(p.Seed, 3u);
 			GpuCfxShape ring;
@@ -832,10 +839,11 @@ void Draw_Pocks(float now, float alpha, float dev)
 			ring.Seed = Hash(p.Seed, 4u);
 			ring.Age = ru;
 			ring.Time = now;
-			ring.R = 0.82f;
-			ring.G = 0.93f;
-			ring.B = 1.0f;
+			ring.R = 0.82f * light;
+			ring.G = 0.93f * light;
+			ring.B = light;
 			ring.A = 0.65f * (1.0f - ru) * dev;
+			ring.P[1] = light;
 			ring.P[2] = 1.0f;
 			ring.P[3] = 0.07f;
 			GpuCfx_Box(ring, x, y, rx, rx * 0.52f, Ground_Depth(p.At, 2.0f));
@@ -851,15 +859,15 @@ void Draw_Pocks(float now, float alpha, float dev)
 					jet.Seed = Hash(p.Seed, 6u);
 					jet.Age = ju;
 					jet.Time = now;
-					jet.R = 0.92f;
-					jet.G = 0.97f;
-					jet.B = 1.0f;
+					jet.R = 0.92f * light;
+					jet.G = 0.97f * light;
+					jet.B = light;
 					jet.A = 0.72f * (1.0f - ju) * dev;
 					jet.P[0] = 1.6f;
 					jet.P[2] = 0.3f;
 					GpuCfx_Box(jet, x, y - jet_h * 0.5f, 1.8f + 1.2f * ju, jet_h * 0.5f + 1.0f, Ground_Depth(p.At, 4.0f) - jet_h * 0.5f);
 				}
-				Sparks(p.At, p.At.Z, p.Seed, 3, 5.5f, 9.0f, 8.0f, age, 0.88f, 0.96f, 1.0f, 0.75f * dev, now);
+				Sparks(p.At, p.At.Z, p.Seed, 3, 5.5f, 9.0f, 8.0f, age, 0.88f * light, 0.96f * light, light, 0.75f * dev, now);
 			}
 			continue;
 		}
@@ -996,7 +1004,8 @@ void Draw_Bridge_Hits(float now, float alpha, float dev)
 			continue;
 		}
 		float const age = static_cast<float>(Frame - h.Frame) + alpha;
-		if (age > life) {
+		Cell const cell = h.At.As_Cell();
+		if (age > life || !Map.In_Radar(cell) || !Map[cell].IsUnderBridge) {
 			h.Used = false;
 			continue;
 		}
@@ -1076,6 +1085,37 @@ void Track_Repairs(void)
 			w.Id = id;
 			w.Level = st.Weld;
 			w.Radius = Object_Radius(u);
+			_Welds.push_back(w);
+		}
+	}
+	for (int i = 0; i < Aircraft.Count(); i++) {
+		AircraftClass * a = Aircraft[i];
+		if (a == nullptr || !a->IsActive || a->IsInLimbo || a->Class == nullptr) {
+			continue;
+		}
+		unsigned const id = static_cast<unsigned>(a->ID);
+		auto it = _State.find(id);
+		bool const damaged = a->Strength < a->Class->MaxStrength;
+		if (it == _State.end()) {
+			if (!damaged) {
+				continue;
+			}
+			it = _State.emplace(id, ObjState()).first;
+		}
+		ObjState & st = it->second;
+		st.LastSeen = std::max(st.LastSeen, Frame);
+		if (st.LastStrength >= 0 && a->Strength > st.LastStrength) {
+			st.RiseFrame = Frame;
+		}
+		st.LastStrength = a->Strength;
+		bool const repairing = Frame - st.RiseFrame <= LD::WELD_HOLD && Frame - st.RepairHitFrame <= LD::WELD_HOLD;
+		st.Weld = repairing ? std::min(1.0f, st.Weld + LD::WELD_RISE) : std::max(0.0f, st.Weld - LD::WELD_FALL);
+		if (st.Weld > 0.02f && static_cast<int>(_Welds.size()) < LD::MAX_WELDS && Seen_Normally(a)) {
+			Weld w;
+			w.Center = a->Center_Coord();
+			w.Id = id;
+			w.Level = st.Weld;
+			w.Radius = Object_Radius(a);
 			_Welds.push_back(w);
 		}
 	}
@@ -1299,19 +1339,31 @@ struct FallenPiece {
 	bool Steel;
 	bool End;
 	bool Water;		// It comes down on water: a splash, no dust or lumps.
+	bool Ice;		// It breaks through ice, which throws up its own water (icefx.cpp).
+	float Crown;	// The size of its splash; 1 is that of a tank shell.
+	Coord Splash;	// Its middle, where it meets the water.
 	bool Low = false;	// A wooden low bridge: it lies on the ground already.
-	int SplashCount = 1;
+	int SplashCount = 1;	// The wave and the drops are shared by the pieces next to each other.
 	Coord SplashCentre;
+	float SplashDelay = 0.0f;
 };
 std::vector<FallenPiece> _FallenPieces;
+
+
+// As MapClass::Ice_Solidification_AI asks it before it breaks the ice under a piece.
+bool Breaks_Ice(CellClass const & cell)
+{
+	return Scen->Theater == THEATER_SNOW && !cell.Is_Tile_Water() && MapClass::Is_Tile_Water_Ice(cell.ITType);
+}
 
 
 void Add_Fallen_Piece(FallenPiece piece)
 {
 	piece.SplashCentre = piece.Deck;
+	piece.SplashDelay = piece.Delay;
 	if (piece.Water) {
 		for (FallenPiece & group : _FallenPieces) {
-			if (!group.Water || group.Started != piece.Started || group.Low != piece.Low ||
+			if (!group.Water || group.Started != piece.Started || group.Low != piece.Low || group.Ice != piece.Ice ||
 				group.Ground != piece.Ground) {
 				continue;
 			}
@@ -1323,6 +1375,7 @@ void Add_Fallen_Piece(FallenPiece piece)
 			++group.SplashCount;
 			group.SplashCentre.X += dx / group.SplashCount;
 			group.SplashCentre.Y += dy / group.SplashCount;
+			group.SplashDelay = std::min(group.SplashDelay, piece.Delay);
 			piece.SplashCount = 0;
 			break;
 		}
@@ -1336,6 +1389,7 @@ void Draw_Fallen_Pieces(float now, float alpha, float dev)
 	constexpr float DROP = static_cast<float>(NarrowHigh::FALL_FRAMES);
 	constexpr float DUST_STONE = 60.0f, DUST_STEEL = 26.0f;		// Game frames the dust hangs.
 	constexpr float GRAVITY = 1.0f;								// Leptons a frame, squared, as in Sparks.
+	constexpr float CROWN = 16.0f;								// Game frames the splash of a piece stands.
 
 	for (auto it = _FallenPieces.begin(); it != _FallenPieces.end();) {
 		it = (Frame < it->Started || Frame - it->Started > 110) ? _FallenPieces.erase(it) : std::next(it);
@@ -1347,7 +1401,7 @@ void Draw_Fallen_Pieces(float now, float alpha, float dev)
 		}
 		Coord ground = piece.Deck;
 		ground.Z = piece.Ground;
-		float const landed = piece.Low ? age : age - DROP;
+		float landed = piece.Low ? age : age - DROP;
 		float const seen = std::min(1.0f, dev);
 
 		// Steel: sparks where the members shear off the pier, and again as the frame hits the ground.
@@ -1360,43 +1414,18 @@ void Draw_Fallen_Pieces(float now, float alpha, float dev)
 			}
 		}
 
-		// Water: the rings run out from where the piece went under.
+		// Water: a crown where and when the piece goes under, and one wave and one spray of drops for the pieces beside each other.
 		if (piece.Water) {
+			if (!piece.Ice && landed >= 0.0f && landed < CROWN) {
+				ShaderFX::Water_Splash(piece.Seed, piece.Splash, piece.Crown, landed / CROWN, now);
+			}
+			landed += piece.Delay - piece.SplashDelay;
 			ground.X = piece.SplashCentre.X;
 			ground.Y = piece.SplashCentre.Y;
-		}
-		if (piece.Water && piece.SplashCount && landed >= 0.0f) {
-			if (landed < 8.0f) {
+			if (!piece.Ice && piece.SplashCount && landed >= 0.0f && landed < 8.0f) {
 				float const heavy = 1.0f + 0.25f * static_cast<float>(std::min(piece.SplashCount, 5) - 1);
 				WaterDisp::Impact(WaterDisp::Key(WaterDisp::FALLEN, piece.Seed), static_cast<float>(ground.X) / CELL_LEPTON_W, static_cast<float>(ground.Y) / CELL_LEPTON_H,
 					0.55f * heavy, 7.0f * heavy, 0.6f);
-			}
-			for (int k = 0; k < 3; k++) {
-				unsigned const ks = Mix(piece.Seed, 200u + static_cast<unsigned>(k));
-				float const u = (landed - 5.0f * static_cast<float>(k)) / 34.0f;
-				if (u < 0.0f || u >= 1.0f) {
-					continue;
-				}
-				Coord c = ground;
-				c.X += static_cast<int>((Hash(ks, 1u) - 0.5f) * 120.0f);
-				c.Y += static_cast<int>((Hash(ks, 2u) - 0.5f) * 120.0f);
-				float cx, cy;
-				Project(c, cx, cy);
-				float const rx = 22.0f + 10.0f * Hash(ks, 3u) + 10.0f * (piece.SplashCount - 1);
-				GpuCfxShape s;
-				s.List = GPU_CFX_GROUND;
-				s.Blend = GPU_CFX_ALPHA;
-				s.Kind = GPU_CFX_SPLASH;
-				s.Seed = Hash(ks, 4u);
-				s.Age = u;
-				s.Time = now;
-				s.R = 0.74f;
-				s.G = 0.84f;
-				s.B = 0.90f;
-				s.A = 0.55f * seen;
-				s.P[2] = 1.0f;
-				s.P[3] = 0.08f;
-				GpuCfx_Box(s, cx + 0.5f, cy + 0.5f, rx, rx * 0.52f, Ground_Depth(c, 2.0f));
 			}
 		}
 
@@ -1608,12 +1637,30 @@ DL::BridgeStyle Classify_Cell_Bridge(CellClass const & c, int * low_idx = nullpt
 		if (Overlay_Is_Truss(ov)) {
 			return DL::BRIDGE_STYLE_RAIL;
 		}
-		DL::BridgeStyle style = DL::Classify_Bridge_Overlay(
-			ot->Name(), ot->Graphic_Name(), static_cast<int>(ov),
-			static_cast<int>(OVERLAY_LOWBRIDGE_FIRST), static_cast<int>(OVERLAY_LOWBRIDGE_LAST),
-			static_cast<int>(OVERLAY_LOWBRIDGE_FAKE_END1), static_cast<int>(OVERLAY_LOWBRIDGE_FAKE_END4),
-			static_cast<int>(OVERLAY_BRIDGE1), static_cast<int>(OVERLAY_BRIDGE2),
-			static_cast<int>(OVERLAY_RAIL_BRIDGE1), static_cast<int>(OVERLAY_RAIL_BRIDGE2));
+		// Its names say it, and are read letter by letter: kept for each type, since every wall and fence in view asks in every picture.
+		struct NamedStyle
+		{
+			std::string Name;
+			std::string Graphic;
+			DL::BridgeStyle Style = DL::BRIDGE_STYLE_NONE;
+			bool IsKnown = false;
+		};
+		static std::unordered_map<int, NamedStyle> _styles;
+		NamedStyle & named = _styles[static_cast<int>(ov)];
+		char const * const own_name = (ot->Name() != nullptr) ? ot->Name() : "";
+		char const * const own_graphic = (ot->Graphic_Name() != nullptr) ? ot->Graphic_Name() : "";
+		if (!named.IsKnown || named.Name != own_name || named.Graphic != own_graphic) {
+			named.IsKnown = true;
+			named.Name = own_name;
+			named.Graphic = own_graphic;
+			named.Style = DL::Classify_Bridge_Overlay(
+				ot->Name(), ot->Graphic_Name(), static_cast<int>(ov),
+				static_cast<int>(OVERLAY_LOWBRIDGE_FIRST), static_cast<int>(OVERLAY_LOWBRIDGE_LAST),
+				static_cast<int>(OVERLAY_LOWBRIDGE_FAKE_END1), static_cast<int>(OVERLAY_LOWBRIDGE_FAKE_END4),
+				static_cast<int>(OVERLAY_BRIDGE1), static_cast<int>(OVERLAY_BRIDGE2),
+				static_cast<int>(OVERLAY_RAIL_BRIDGE1), static_cast<int>(OVERLAY_RAIL_BRIDGE2));
+		}
+		DL::BridgeStyle style = named.Style;
 		if (style == DL::BRIDGE_STYLE_NONE) {
 			if (Overlay_Is_Any_Low_Bridge(ov)) {
 				style = DL::BRIDGE_STYLE_LOW;
@@ -2126,10 +2173,12 @@ void Draw_Bridge_Trickle(double game_seconds, float dev)
 				rip.Seed = Hash(ev_seed, 9u);
 				rip.Age = DL::Clamp01(su);
 				rip.Time = now_f;
-				rip.R = 0.74f;
-				rip.G = 0.84f;
-				rip.B = 0.90f;
+				float const light = ShaderFX::Water_Light();
+				rip.R = 0.74f * light;
+				rip.G = 0.84f * light;
+				rip.B = 0.90f * light;
 				rip.A = std::min(0.45f, (0.24f + 0.18f * excess) * std::min(1.0f, dev));
+				rip.P[1] = light;
 				rip.P[2] = 1.0f;
 				rip.P[3] = 0.08f;
 				GpuCfx_Box(rip, wx + 0.5f, wy + 0.5f, rx, rx * 0.52f, Ground_Depth(water_at, 2.0f));
@@ -2203,6 +2252,11 @@ void Draw_Heads(float now, float dev)
 		}
 		if (stage > 0 && ember > 0.0f) {
 			Add_Smoulder(at, ember);
+		}
+		// Narrow piers never take damage. Under a replacement model
+		// the tile is soil, so neither can carry a deck's rebar.
+		if (NarrowHigh::Piece(c) != NarrowHigh::PIECE_NONE || Bridge3D::Covers(c)) {
+			continue;
 		}
 		float x, y;
 		Project(at, x, y);
@@ -2679,6 +2733,12 @@ void DamageFX::Bridge_Built(Cell const & cell, OverlayType before)
 }
 
 
+bool DamageFX::Bridge_Waiting(CellClass const & cell)
+{
+	return(GpuSprite_Skip_Cpu && GpuCfx_Recording() && Build_Waiting(cell));
+}
+
+
 float DamageFX::Wreck_Clearing(Cell const & cell)
 {
 	if (_LeavingWrecks.empty() || !GpuSprite_Skip_Cpu || !GpuCfx_Recording()) {
@@ -2693,7 +2753,7 @@ float DamageFX::Wreck_Clearing(Cell const & cell)
 }
 
 
-void DamageFX::Span_Piece_Fell(Cell const & cell, bool steel, float delay, bool end)
+void DamageFX::Span_Piece_Fell(Cell const & cell, int lanes, float delay, bool end)
 {
 	if (TacticalMap == nullptr || !Options.DamageDetail || _FallenPieces.size() >= 128) {
 		return;
@@ -2702,7 +2762,15 @@ void DamageFX::Span_Piece_Fell(Cell const & cell, bool steel, float delay, bool 
 	int const ground = deck.Z;
 	deck.Z += BRIDGE_LEPTON_HEIGHT;
 	unsigned const seed = static_cast<unsigned>(cell.X) * 73856093u ^ static_cast<unsigned>(cell.Y) * 19349663u ^ static_cast<unsigned>(Frame) * 83492791u;
-	Add_Fallen_Piece({ deck, ground, Frame, delay, seed, steel, end, NarrowHigh::Sinks_At(Map[cell]) });
+	Coord splash = deck;
+	splash.Z = ground;
+	if (lanes == 2) {
+		// The deck row is the nearer one of the two.
+		(Map[cell].IsBridgeEastWest ? splash.Y : splash.X) -= CELL_LEPTON / 2;
+	}
+	float const crown = (lanes == 1 ? 0.85f : lanes == 2 ? 1.15f : 1.45f) * (0.9f + 0.2f * Hash(seed, 7u));
+	bool const water = NarrowHigh::Sinks_At(Map[cell]);
+	Add_Fallen_Piece({ deck, ground, Frame, delay, seed, lanes == 1, end, water, water && Breaks_Ice(Map[cell]), crown, splash });
 }
 
 
@@ -2713,7 +2781,8 @@ void DamageFX::Low_Piece_Fell(Cell const & cell)
 	}
 	Coord const at = Deck_Centre(Map[cell], false);
 	unsigned const seed = static_cast<unsigned>(cell.X) * 73856093u ^ static_cast<unsigned>(cell.Y) * 19349663u ^ static_cast<unsigned>(Frame) * 83492791u;
-	Add_Fallen_Piece({ at, at.Z, Frame, 0.0f, seed, false, false, NarrowHigh::Sinks_At(Map[cell]), true });
+	bool const water = NarrowHigh::Sinks_At(Map[cell]);
+	Add_Fallen_Piece({ at, at.Z, Frame, 0.0f, seed, false, false, water, water && Breaks_Ice(Map[cell]), 0.7f * (0.9f + 0.2f * Hash(seed, 7u)), at, true });
 }
 
 
@@ -2949,7 +3018,7 @@ void DamageFX::Corpse_Landed(Coord const & at, unsigned id, float vx, float vy)
 		return;
 	}
 	int const ground = Map.Get_Height_GL(at);
-	if (at.Z - ground > 100 || Map[at.As_Cell()].Land_Type() == LAND_WATER || !Visible(at)) {
+	if (at.Z - ground > 100 || Map[at.As_Cell()].Land_Type() == LAND_WATER || GpuTerrain_Water_Share_At(at.X, at.Y) > 0.5f || !Visible(at)) {
 		return;
 	}
 	BloodPool & p = _Pools[_PoolHead];
@@ -3077,12 +3146,20 @@ void DamageFX::Add_Lights(void)
 		return;
 	}
 	for (Weld const & w : _Welds) {
-		Coord const at = Weld_Point(w, Frame / LD::WELD_SLOT);
+		Coord at = Weld_Point(w, Frame / LD::WELD_SLOT);
+		float level = w.Level;
+		float burn = 1.0f;
+		if (Vehicle3D::Repair_Weld(w.Id, at, burn)) {
+			if (burn <= 0.01f) {
+				continue;
+			}
+			level *= burn;
+		}
 		if (!Visible(at)) {
 			continue;
 		}
 		float const flick = 0.6f + 0.4f * Hash(w.Id, static_cast<unsigned>(Clock() * 30.0f));
-		float const k = LD::WELD_LIGHT * w.Level * flick * dev;
+		float const k = LD::WELD_LIGHT * level * flick * dev;
 		GpuWorldLight l;
 		l.Kind = GPU_LIGHT_POINT;
 		l.X = static_cast<float>(at.X);

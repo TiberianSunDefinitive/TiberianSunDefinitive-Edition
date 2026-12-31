@@ -100,4 +100,5 @@ class OverlayClass : public ObjectClass
 };
 
 Point2D Overlay_Draw_Offset(OverlayType overlay);
+bool Overlay_Model_Name(OverlayType overlay, bool winter, char * name, int size);
 TiberiumType Which_Tiberium_Type(OverlayType overlay);

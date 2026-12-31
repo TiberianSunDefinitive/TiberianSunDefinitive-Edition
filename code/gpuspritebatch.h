@@ -11,6 +11,20 @@
 #include <cstdint>
 #include <vector>
 
+// The two quads share the frame pair and lighting, with complementary coverage in fs_gpusprite.sc.
+template<class Vertex>
+inline void GpuSprite_Split_Living_Quad(std::vector<Vertex> & vertices, uint32_t base, std::vector<uint32_t> & translucent)
+{
+	uint32_t const copy = uint32_t(vertices.size());
+	for (uint32_t corner = 0; corner < 4; ++corner) {
+		Vertex soft = vertices[base + corner];
+		vertices[base + corner].Pad = -3.0f;
+		soft.Pad = -4.0f;
+		vertices.push_back(soft);
+	}
+	translucent.insert(translucent.end(), {copy, copy + 1, copy + 2, copy, copy + 2, copy + 3});
+}
+
 struct GpuSpriteWorldItem
 {
 	uint32_t BaseVertex = 0;

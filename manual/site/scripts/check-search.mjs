@@ -128,7 +128,7 @@ await expectRoute('Nightly developer builds', `${base}/using/project-status/`);
 await expectRoute('Toggle follow state', `${base}/commands/follow/`);
 await expectRoute('Command-line help', `${base}/using/command-line/help/`);
 await expectRoute('CRC-indexed archive members', `${base}/formats/mix/`);
-await expectRoute('RandomMap', `${base}/reference/map-seeds/`);
+await expectRoute('Map seed definition', `${base}/reference/map-seeds/`);
 await expectRoute('Each TileSet section defines', `${base}/reference/theater-controls/`);
 await expectNoRoute('Browse all INI keys', `${base}/keys/`);
 

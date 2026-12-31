@@ -63,14 +63,14 @@ void Match_Result(MatchResultType & result)
 	result.LocalWon = !result.Observer && PlayerPtr != NULL && !PlayerPtr->IsDefeated;
 
 	if (result.Winners.empty()) {
-		result.Headline = "Draw";
+		result.Headline = Horde::Is_Active() ? "The horde wins" : "Draw";
 	} else {
 		result.Headline = Names_Text(result.Winners) + (result.Winners.size() == 1 ? " wins" : " win");
 	}
 }
 
 
-void Match_Announce_End(void)
+void Match_Announce_End(bool local_fell)
 {
 	if (PlayerPtr == NULL || Session.Type == GAME_NORMAL) {
 		return;
@@ -82,7 +82,7 @@ void Match_Announce_End(void)
 	bool const spectating_end = result.Observer || ((GameModes::Active().SoleSurvivor || Session.Type == GAME_SKIRMISH) && PlayerPtr->IsDefeated);
 	if (spectating_end) {
 		int const lead = result.Winners.empty() ? -1 : result.Winners[0];
-		if (!Hud_Banner_Result(result.Headline.c_str(), lead)) {
+		if (local_fell ? !Hud_Active() : !Hud_Banner_Result(result.Headline.c_str(), lead)) {
 			Session.Messages.Add_Message(NULL, 0, result.Headline.c_str(), lead >= 0 ? Houses[lead]->Scheme : PlayerPtr->Scheme,
 				TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
 		}

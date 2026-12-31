@@ -528,8 +528,30 @@ void Test_Mesh_Batches(void)
 	Check(plain, "a 3D vehicle has a batch of its own without quads, which writes nothing into the material view");
 }
 
+static void Test_Living_Quad()
+{
+	struct Vertex {
+		int Corner;
+		int Sprite;
+		float Pad;
+	};
+	std::vector<Vertex> vertices = {{9, 1, 0}, {0, 7, 0}, {1, 7, 0}, {2, 7, 0}, {3, 7, 0}, {1, 6, 0}};
+	std::vector<uint32_t> translucent = {0, 1, 2, 0, 2, 3};
+	GpuSprite_Split_Living_Quad(vertices, 1, translucent);
+	Check(translucent == std::vector<uint32_t>{0, 1, 2, 0, 2, 3, 6, 7, 8, 6, 8, 9}, "The translucent quad follows existing effects, outside the depth-writing batch");
+	bool same = vertices.size() == 10 && vertices[0].Pad == 0 && vertices[5].Pad == 0;
+	for (int i = 0; i < 4 && same; ++i) {
+		Vertex const & body = vertices[1 + i];
+		Vertex const & soft = vertices[6 + i];
+		same = body.Pad == -3.0f && soft.Pad == -4.0f && body.Corner == i && soft.Corner == i && body.Sprite == 7 && soft.Sprite == 7;
+	}
+	Check(same, "The two coverage passes share corners and animation data without tagging neighbors");
+}
+
+
 int main(void)
 {
+	Test_Living_Quad();
 	Test_Mesh_Batches();
 	Test_Bridge_Deck_Shadows();
 	Test_Translucent_And_Equal_Depth_Ties();

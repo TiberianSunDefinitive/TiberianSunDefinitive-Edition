@@ -117,6 +117,7 @@ static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer);
 #include "cctooltip.h"
 #include "cell.h"
 #include "chat.h"
+#include "cliprecorder.h"
 #include "command.h"
 #include "computerlevel.h"
 #include "conquer.h"
@@ -140,6 +141,8 @@ static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer);
 #include "gamedlg.h"
 #include "getcpu.h"
 #include "globals.h"
+#include "liveplay.h"
+#include "liveplayview.h"
 #include "gpusprite.h"
 #include "houstype.h"
 #include "hud.h"
@@ -163,6 +166,7 @@ static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer);
 #include "mixfile.h"
 #include "mixmountorder.h"
 #include "misc.h"
+#include "modemaps.h"
 #include "mono.h"
 #include "mouse.h"
 #include "movie.h"
@@ -287,6 +291,7 @@ static void Play_Intro(bool sequenced=false);
 static void Init_Color_Remaps(void);
 static void Init_Heaps(void);
 static bool _NewMenuSettingsPrepared = false;
+static bool _MenuIntroPending = false;
 static bool Init_Expansion_Files(void);
 static bool Init_One_Time_Systems(void);
 static bool Init_Fonts(void);
@@ -500,9 +505,9 @@ int Init_Game(int , char * [])
 		}
 	}
 
-	if (!Spawner_Is_Requested()) {
-		// Modernization: Skip startup logos and intro movies cleanly unless explicitly configured
-		if (ConfigINI.Get_Bool("Intro", "PlayIntro", false)) {
+	if (!Spawner_Is_Requested() && !ModeMaps::Is_Worker()) {
+		// The startup movies play only for a player who switched Skip intro off.
+		if (!Options.SkipIntro) {
 			if (Special.IsFromInstall == true) {
 				DebugString("Playing first time intro sequence.\n");
 				Play_Movie("EVA.VQA", THEME_NONE, false);
@@ -510,7 +515,9 @@ int Init_Game(int , char * [])
 
 			DebugString("Playing startup movies.\n");
 			Play_Movie("WWLOGO.VQA", THEME_NONE);
-			if (!Get_New_Menu()->MixFile) {
+			if (Get_New_Menu()->MixFile) {
+				_MenuIntroPending = Shell_Menu_Wanted() && Shell_Holo_Available() && !Viewdiag_Skip_Movies();
+			} else {
 				if (CCFileClass("FS_TITLE.VQA").Is_Available() == true) {
 					Play_Movie("FS_TITLE.VQA", THEME_NONE, false);
 				} else {
@@ -1281,6 +1288,7 @@ bool Select_Game(bool )
 	Show_Mouse();
 
 restart:
+	LivePlay::End();
 	gameloaded = false;
 	process = true;
 
@@ -1294,6 +1302,7 @@ restart:
 	**	[Re]set any globals that need it, in preparation for a new scenario
 	*/
 	GameActive = true;
+	Options.GameSpeed = Options_Own_Game_Speed();
 	Clear_Active_Playthrough_Run();
 	PlayerPtr = NULL;
 	UIControls.Clear_Side_Overrides();
@@ -1345,7 +1354,10 @@ restart:
 	**	If the last game we played was a multiplayer game, jump right to that
 	**	menu by pre-setting 'selection'.
 	*/
-	if (Session.Type == GAME_NORMAL) {
+	if (Shell_Live_Play_Page()) {
+		Session.Type = GAME_SKIRMISH;
+		selection = SEL_MULTIPLAYER_GAME;
+	} else if (Session.Type == GAME_NORMAL) {
 		selection = SEL_NONE;
 	} else if (Session.IsWDT) {
 		if (!WDT_Is_Allowed() || !WDT_Play_Next_Battle(false)) {
@@ -1369,7 +1381,9 @@ restart:
 		/*
 		**	Menu selection processing loop
 		*/
-		Theme.Play_Song(Fetch_Menu_Theme(selection == SEL_MULTIPLAYER_GAME));
+		if (!_MenuIntroPending || selection != SEL_NONE) {
+			Theme.Play_Song(Fetch_Menu_Theme(selection == SEL_MULTIPLAYER_GAME));
+		}
 
 		/*
 		**	If we're playing back a recording, load all pertinent values & skip
@@ -1529,12 +1543,24 @@ restart:
 							if (!Session.IsWDT && !Skirmish_Mode_Dialog()) {
 								Session.Type = GAME_NORMAL;
 								selection = SEL_NONE;
+							} else {
+								int mission_diff = -1;
+								if (Shell_Live_Play_Page() && Shell_Live_Play_Mission(mission_diff)) {
+									Session.Type = GAME_NORMAL;
+								}
 							}
 							break;
 
 						}
 					}
 					switch (Session.Type) {
+						case GAME_NORMAL:
+							if (LivePlay::Pending()) {
+								Theme.Stop(true);
+								process = false;
+							}
+							break;
+
 						/*
 						**	Internet
 						*/
@@ -1737,6 +1763,17 @@ restart:
 			Session.CampaignCDifficulty = Computer_Handicap(Options.Difficulty);
 		}
 
+		int live_mission_diff = -1;
+		if (LivePlay::Pending() && Session.Type == GAME_NORMAL && Shell_Live_Play_Mission(live_mission_diff)) {
+			Session.CampaignDifficulty = (DiffType)std::clamp(live_mission_diff, 0, DIFF_COUNT - 1);
+			Session.CampaignCDifficulty = Computer_Handicap(Session.CampaignDifficulty);
+			Scen->Campaign = CAMPAIGN_NONE;
+			Scen->Scenario = 1;
+			new (&Environment) EnvironmentClass;
+			_ReplayActive = false;
+			_ReplayPending = false;
+		}
+
 		// A replayed mission is played on the difficulty picked for it, which leaves the
 		// player's own difficulty setting as it was.
 		bool const replaying = _ReplayActive && selection == SEL_CAMPAIGN_GAME && Session.Type == GAME_NORMAL && !Session.Play && !Spawner_Is_Active() && !Debug_ForceScenario;
@@ -1747,8 +1784,8 @@ restart:
 			_ReplayActive = false;
 		}
 
-		if (Session.Type != GAME_NORMAL || Debug_ForceScenario || Session.Play || Spawner_Is_Active()) {
-			if (!Start_Scenario(Scen->ScenarioName, !Viewdiag_Active(), Spawner_Is_Active() ? Scen->Campaign : CAMPAIGN_NONE)) {
+		if (Session.Type != GAME_NORMAL || LivePlay::Pending() || Debug_ForceScenario || Session.Play || Spawner_Is_Active()) {
+			if (!Start_Scenario(Scen->ScenarioName, !Viewdiag_Active() && !LivePlay::Pending(), Spawner_Is_Active() ? Scen->Campaign : CAMPAIGN_NONE)) {
 				if (Debug_Map) {
 					return(false);
 				} else {
@@ -1772,12 +1809,12 @@ restart:
 			}
 
 			if (replaying) {
-				Shell_Load_Screen_Back("MISSIONS", "FOR THE MISSION LIST");
+				Shell_Load_Screen_Back("MISSIONS");
 			} else {
-				Shell_Load_Screen_Back("MAIN MENU", "FOR THE MAIN MENU");
+				Shell_Load_Screen_Back("MAIN MENU");
 			}
 			bool const started = Start_Scenario(replaying ? _ReplayScenario : Campaigns[Scen->Campaign]->ScenarioName, true, Scen->Campaign);
-			Shell_Load_Screen_Back(nullptr, nullptr);
+			Shell_Load_Screen_Back(nullptr);
 			if (!started) {
 				// A player who left the briefing lands where the mission was started from: the
 				// mission list when it was picked there, else the main menu.
@@ -3232,7 +3269,7 @@ void Init_Mouse(void)
 		Point2D pt = Point2D(0, 0);
 		Set_Mouse_Cursor(pt, temp_mouse_shapes, 0);
 
-		while (Get_Mouse_State() < 0) Show_Mouse();
+		while (MouseCursor->Is_Hidden()) Show_Mouse();
 
 		Hide_Mouse();
 		Show_Mouse();
@@ -3240,7 +3277,7 @@ void Init_Mouse(void)
 
 	Map.Set_Default_Mouse(MOUSE_NORMAL, false);
 	//Show_Mouse();
-	while (Get_Mouse_State() < 0) Show_Mouse();
+	while (MouseCursor->Is_Hidden()) Show_Mouse();
 	Call_Back();
 	Hide_Mouse();
 }
@@ -5784,7 +5821,7 @@ class SuperweaponCommandClass : public CommandClass
 
 
 /*
- * Capture the screen to Screenshots\SCRNnnnn.png file.
+ * Capture the screen to Screenshots\YYYY-MM-DD_HH-MM-SS.png.
  */
 class ScreenCaptureCommandClass : public CommandClass
 {
@@ -5802,24 +5839,91 @@ class ScreenCaptureCommandClass : public CommandClass
 			return(Fetch_String(TXT_SCRNCAP_DESC));
 		}
 		virtual void Execute(void) const {
-			std::string short_name;
-			std::string full_path;
-			bool ready = false;
-			for (int index = 0; index < 10000; index++) {
-				short_name = Image_Format_Screenshot_Name(index);
-				std::string const rel_path = std::string("Screenshots\\") + short_name;
-				full_path = User_File_Write_Name(rel_path.c_str());
-				if (!ScreenCapture_Path_Taken(full_path.c_str())) {
-					ready = true;
-					break;
-				}
-			}
+			ScreenCapture_Trigger();
+		}
+};
 
-			if (!ready || !ScreenCapture_Ensure_Directory(full_path.c_str()) || !ScreenCapture_Request_Png(full_path.c_str(), short_name.c_str())) {
-				ScreenCapture_Show_Message(false, NULL);
-				return;
-			}
-			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+
+class ScreenCaptureCleanCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("ScreenCaptureClean");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Clean Screenshot");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Take a screenshot of the battlefield without the interface. Saved as a PNG file in the Screenshots folder.");
+		}
+		virtual void Execute(void) const {
+			ScreenCapture_Trigger_Clean();
+		}
+};
+
+
+class ScreenCaptureAreaCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("ScreenCaptureArea");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Area Screenshot");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Drag a rectangle on screen to save a cropped PNG file in the Screenshots folder.");
+		}
+		virtual void Execute(void) const {
+			ScreenCapture_Start_Area_Select();
+		}
+};
+
+
+class ClipRecordToggleCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("ClipRecordToggle");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Record Video Clip");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Start or stop recording an MP4 gameplay clip saved in the Clips folder.");
+		}
+		virtual void Execute(void) const {
+			ClipCapture_Toggle_Record();
+		}
+};
+
+
+class ClipSaveBufferCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("ClipSaveBuffer");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Save Instant Replay Clip");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Save the last 15, 30, or 60 seconds from the rolling replay buffer into the Clips folder (when enabled in Options).");
+		}
+		virtual void Execute(void) const {
+			ClipCapture_Save_Buffer();
 		}
 };
 
@@ -6262,6 +6366,47 @@ void Reset_Selection_Filters(void)
 }
 
 
+static bool Pick_Completed_Placement(HouseClass * house, BuildingClass * & out_pending, BuildingClass * & out_builder, bool & out_is_defense)
+{
+	out_pending = NULL;
+	out_builder = NULL;
+	out_is_defense = false;
+	if (house == NULL) {
+		return(false);
+	}
+	struct Candidate {
+		FactoryClass * Factory;
+		bool IsDefense;
+	} const candidates[2] = {
+		{house->BuildingFactory, false},
+		{house->DefenseFactory, true},
+	};
+	for (int pass = 0; pass < 2; ++pass) {
+		for (Candidate const & cand : candidates) {
+			if (cand.Factory == NULL || !cand.Factory->Has_Completed()) {
+				continue;
+			}
+			TechnoClass * obj = cand.Factory->Get_Object();
+			if (obj == NULL || obj->RTTI != RTTI_BUILDING) {
+				continue;
+			}
+			// Prefer a finished item not already on the cursor so the hotkey swaps between structure and defense.
+			if (pass == 0 && Map.PendingObjectPtr == obj) {
+				continue;
+			}
+			BuildingClass * builder = obj->Who_Can_Build_Me(false, false);
+			if (builder == NULL) {
+				continue;
+			}
+			out_pending = (BuildingClass *)obj;
+			out_builder = builder;
+			out_is_defense = cand.IsDefense;
+			return(true);
+		}
+	}
+	return(false);
+}
+
 class ManualPlaceCommandClass : public CommandClass
 {
 	public:
@@ -6279,29 +6424,23 @@ class ManualPlaceCommandClass : public CommandClass
 		}
 
 		virtual void Execute(void) const {
-			FactoryClass * factory = PlayerPtr->Fetch_Factory(RTTI_BUILDING);
-			if (factory == NULL || !factory->Has_Completed()) {
+			BuildingClass * pending = NULL;
+			BuildingClass * builder = NULL;
+			bool is_defense = false;
+			if (!Pick_Completed_Placement(PlayerPtr, pending, builder, is_defense) || Map.PendingObjectPtr == pending) {
 				return;
 			}
 
-			TechnoClass * pending = factory->Get_Object();
-			if (pending == NULL || pending->RTTI != RTTI_BUILDING) {
-				return;
+			if (Map.PendingObjectPtr != NULL) {
+				Map.PendingObjectPtr = NULL;
+				Map.PendingObject = NULL;
+				Map.PendingHouse = HOUSE_NONE;
+				Map.Set_Cursor_Shape(NULL);
 			}
-
-			if (Map.PendingObjectPtr == pending) {
-				return;
-			}
-
-			BuildingClass * builder = pending->Who_Can_Build_Me(false, false);
-			if (builder == NULL) {
-				return;
-			}
-
 			// Drop any superweapon cursor, so that placing the building does not return to it.
 			Map.IsTargettingMode = SUPER_NONE;
 
-			PlayerPtr->Manual_Place(builder, (BuildingClass *)pending);
+			PlayerPtr->Manual_Place(builder, pending);
 		}
 };
 
@@ -6426,7 +6565,7 @@ class RepeatLastAircraftCommandClass : public CommandClass
 /// </summary>
 static bool Quick_Save_Allowed(void)
 {
-	if (!ScenarioActive || Session.Play || Scen->IsInputLocked) {
+	if (LivePlay::Active() || !ScenarioActive || Session.Play || Scen->IsInputLocked) {
 		return(false);
 	}
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
@@ -6603,6 +6742,17 @@ extern void Hud_Run_Selection_Action(int action);
 extern void Hud_Scoreboard_Toggle(void);
 
 
+// The keys of the sidebar's tabs go to whoever has the sidebar: the build lists, or the map editor while time is held.
+static void Open_Sidebar_Tab(int tab)
+{
+	if (LivePlay::Palette_Shown()) {
+		LivePlay::Want({LivePlay::Action::TAB, tab});
+	} else {
+		Map.Set_Active_Tab(tab);
+	}
+}
+
+
 class SidebarTab1CommandClass : public CommandClass
 {
 	public:
@@ -6619,7 +6769,7 @@ class SidebarTab1CommandClass : public CommandClass
 			return("Switches the sidebar to the Structures build tab.");
 		}
 		virtual void Execute(void) const {
-			Map.Set_Active_Tab(0);
+			Open_Sidebar_Tab(0);
 		}
 };
 
@@ -6640,7 +6790,7 @@ class SidebarTab2CommandClass : public CommandClass
 			return("Switches the sidebar to the Defences build tab.");
 		}
 		virtual void Execute(void) const {
-			Map.Set_Active_Tab(1);
+			Open_Sidebar_Tab(1);
 		}
 };
 
@@ -6661,7 +6811,7 @@ class SidebarTab3CommandClass : public CommandClass
 			return("Switches the sidebar to the Infantry build tab.");
 		}
 		virtual void Execute(void) const {
-			Map.Set_Active_Tab(2);
+			Open_Sidebar_Tab(2);
 		}
 };
 
@@ -6682,7 +6832,7 @@ class SidebarTab4CommandClass : public CommandClass
 			return("Switches the sidebar to the Vehicles and aircraft build tab.");
 		}
 		virtual void Execute(void) const {
-			Map.Set_Active_Tab(3);
+			Open_Sidebar_Tab(3);
 		}
 };
 
@@ -6703,17 +6853,24 @@ class StructureTabCommandClass : public CommandClass
 			return("Selects the Structures category tab and enters placement for a completed building when ready.");
 		}
 		virtual void Execute(void) const {
-			Map.Set_Active_Tab(SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Structure));
-			if (PlayerPtr == NULL) {
+			bool const palette = LivePlay::Palette_Shown();
+			BuildingClass * pending = NULL;
+			BuildingClass * builder = NULL;
+			bool is_defense = false;
+			bool const found = !palette && (PlayerPtr != NULL) && Pick_Completed_Placement(PlayerPtr, pending, builder, is_defense);
+			Open_Sidebar_Tab((found && is_defense) ? 1 : SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Structure));
+			if (PlayerPtr == NULL || palette) {
 				return;
 			}
-			FactoryClass * factory = PlayerPtr->Fetch_Factory(RTTI_BUILDING);
-			TechnoClass * pending = (factory != NULL && factory->Has_Completed()) ? factory->Get_Object() : NULL;
-			bool const is_building = (pending != NULL && pending->RTTI == RTTI_BUILDING);
-			BuildingClass * builder = is_building ? pending->Who_Can_Build_Me(false, false) : NULL;
-			if (SidebarTabCmd::Should_Start_Structure_Placement(is_building, Map.PendingObjectPtr == pending, builder != NULL, false)) {
+			if (SidebarTabCmd::Should_Start_Structure_Placement(found, Map.PendingObjectPtr == pending, builder != NULL, false)) {
+				if (Map.PendingObjectPtr != NULL) {
+					Map.PendingObjectPtr = NULL;
+					Map.PendingObject = NULL;
+					Map.PendingHouse = HOUSE_NONE;
+					Map.Set_Cursor_Shape(NULL);
+				}
 				Map.IsTargettingMode = SUPER_NONE;
-				PlayerPtr->Manual_Place(builder, (BuildingClass *)pending);
+				PlayerPtr->Manual_Place(builder, pending);
 			}
 		}
 };
@@ -6735,7 +6892,7 @@ class InfantryTabCommandClass : public CommandClass
 			return("Selects the Infantry category tab.");
 		}
 		virtual void Execute(void) const {
-			Map.Set_Active_Tab(SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Infantry));
+			Open_Sidebar_Tab(SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Infantry));
 		}
 };
 
@@ -6756,7 +6913,7 @@ class UnitTabCommandClass : public CommandClass
 			return("Selects the Unit category tab.");
 		}
 		virtual void Execute(void) const {
-			Map.Set_Active_Tab(SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Unit));
+			Open_Sidebar_Tab(SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Unit));
 		}
 };
 
@@ -6777,29 +6934,7 @@ class SpecialTabCommandClass : public CommandClass
 			return("Selects the Special category tab without firing a super weapon.");
 		}
 		virtual void Execute(void) const {
-			Map.Set_Active_Tab(SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Special));
-		}
-};
-
-
-class VisualModeCommandClass : public CommandClass
-{
-	public:
-		virtual char const * Get_Unique_Name(void) const {
-			return("VisualMode");
-		}
-		virtual char const * Get_Display_Name(void) const {
-			return("Visual mode");
-		}
-		virtual char const * Get_Category(void) const {
-			return(Fetch_String((TXT_INTERFACE)));
-		}
-		virtual char const * Get_Description(void) const {
-			return("Toggles between the Modern HD and Classic 1999 visual modes.");
-		}
-
-		virtual void Execute(void) const {
-			Toggle_Visual_Mode();
+			Open_Sidebar_Tab(SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Special));
 		}
 };
 
@@ -7047,13 +7182,18 @@ static void Apply_Default_Hotkeys(std::unordered_set<std::string> const * unboun
 	// Plain F2 and F4: free in the stock keyboard file and in these defaults (F5 is Taunt 1, F9 the stock Bookmark 1).
 	claim(KN_F2, "QuickSave");
 	claim(KN_F4, "QuickLoad");
+	// Backup keys when KEYBOARD.INI left capture commands unbound and the defaults are free.
+	claim(KN_F11, "ScreenCapture");
+	claim((KeyNumType)(KN_F11 | KN_SHIFT_BIT), "ScreenCaptureClean");
+	claim((KeyNumType)(KN_F11 | KN_CTRL_BIT | KN_SHIFT_BIT), "ScreenCaptureArea");
+	claim((KeyNumType)(KN_F9 | KN_SHIFT_BIT), "ClipRecordToggle");
+	claim((KeyNumType)(KN_F10 | KN_SHIFT_BIT), "ClipSaveBuffer");
 
 	claim(KN_Q, "SidebarTab1");
 	claim(KN_W, "SidebarTab2");
 	claim(KN_E, "SidebarTab3");
 	claim(KN_R, "SidebarTab4");
 	claim(KN_Z, "WaypointMode");
-	claim(KN_F11, "VisualMode");
 	claim(KN_TAB, "ToggleScoreboard");
 	claim(KN_I, "HarvestObject");
 	claim(KN_Y, "RepairObject");
@@ -7072,8 +7212,8 @@ static void Apply_Default_Hotkeys(std::unordered_set<std::string> const * unboun
 	}
 
 	/*
-	**	The taunts take F5 to F12 where the keyboard file left them free. F11 is claimed by
-	**	VisualMode by default, so the seventh taunt starts unbound.
+	**	The taunts take F5 to F10 and F12 where the keyboard file left them free;
+	**	the seventh taunt starts unbound.
 	*/
 	static KeyNumType const tauntkeys[TAUNT_COUNT] = {KN_F5, KN_F6, KN_F7, KN_F8, KN_F9, KN_F10, KN_NONE, KN_F12};
 	for (int taunt = 0; taunt < TAUNT_COUNT; taunt++) {
@@ -7222,6 +7362,10 @@ static void Init_Commands(void)
 	}
 
 	AllCommands.Add(new ScreenCaptureCommandClass);
+	AllCommands.Add(new ScreenCaptureCleanCommandClass);
+	AllCommands.Add(new ScreenCaptureAreaCommandClass);
+	AllCommands.Add(new ClipRecordToggleCommandClass);
+	AllCommands.Add(new ClipSaveBufferCommandClass);
 
 	AllCommands.Add(new PrevThemeCommandClass);
 	AllCommands.Add(new NextThemeCommandClass);
@@ -7312,7 +7456,6 @@ static void Init_Commands(void)
 	AllCommands.Add(new SidebarTab2CommandClass);
 	AllCommands.Add(new SidebarTab3CommandClass);
 	AllCommands.Add(new SidebarTab4CommandClass);
-	AllCommands.Add(new VisualModeCommandClass);
 	AllCommands.Add(new ScoreboardCommandClass);
 	AllCommands.Add(new HarvestObjectCommandClass);
 	AllCommands.Add(new RepairObjectCommandClass);
@@ -7530,6 +7673,14 @@ void Delete_All_Objects(void)
 
 	ObjectsToDelete.Clear();
 
+	if (!GameActive) {
+		// While the program ends, objects are deleted without leaving the lists of their cells (ObjectClass::Limbo), and a
+		// structure's cells look through theirs again when it goes.
+		for (int i = 0; i < Map.Array.Length(); i++) {
+			if (Map.Array[i] != NULL) Map.Array[i]->Forget_Occupiers();
+		}
+	}
+
 	while (TargetTracker.Count()) {
 		AbstractClass * ptr = TargetTracker.Fetch_By_Position(0);
 		delete ptr;
@@ -7604,6 +7755,9 @@ void Delete_All_Objects(void)
 		delete EMPulseClass::EMPulses[0];
 	}
 	Process_Deferred_Deletion();
+	while (IonBlastClass::IonBlasts.Count()) {
+		delete IonBlastClass::IonBlasts[0];
+	}
 	while (SpotLights.Count()) {
 		delete SpotLights[0];
 	}
@@ -7794,6 +7948,18 @@ void Init_Theater(TheaterType theater)
 						(unsigned char)(SchemePalette[index].Get_Green()<<2),
 						(unsigned char)(SchemePalette[index].Get_Blue()<<2));
 			}
+		}
+
+		/*
+		**	Rebuild TiberiumDrawer for the active theater's unit palette so theater-specific
+		**	blossom trees (e.g. PNW/TKY TIBTRE01..03) do not inherit the startup UNITSNO.PAL.
+		*/
+		if (VisibleSurface != NULL) {
+			GpuSprite_Invalidate();
+			if (TiberiumDrawer != NULL && TiberiumDrawer != VoxelDrawer) {
+				delete TiberiumDrawer;
+			}
+			TiberiumDrawer = new ConvertClass(SchemePalette, GamePalette, *VisibleSurface, NUM_INTENSITY_LEVELS);
 		}
 
 		int last_percent = 12;
@@ -8456,28 +8622,23 @@ bool Prep_Speech_For_Side(SideType side)
 /// Fetches the theme to play behind the main menu.
 /// </summary>
 /// <returns>Returns with the theme to play, favoring the expansion's own music whenever the
-/// expansion is installed.</returns>
+/// expansion is installed. A theme the player took out of the playlist is passed over;
+/// THEME_NONE says that every menu theme is out of it.</returns>
 static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer)
 {
-	bool const has_renegade = CCFileClass("Music\\RENMENU.WAV").Is_Available() || CCFileClass("RENMENU.WAV").Is_Available();
-	MenuTheme::Choice const choice = MenuTheme::Pick(
-		has_renegade,
-		Addon_Installed(ADDON_FIRESTORM),
-		Addon_Enabled(ADDON_FIRESTORM),
-		returning_to_multiplayer);
-	if (choice == MenuTheme::Choice::Renegade) {
-		ThemeType theme = Theme.From_Name("RENMENU");
-		if (theme != THEME_NONE) {
-			return(theme);
-		}
+	ThemeType const renegade = Theme.Playlist_Theme("RENMENU");
+	ThemeType const firestorm = Theme.Playlist_Theme("FSMENU");
+	ThemeType const tiberian_sun = Theme.Playlist_Theme("INTRO");
+	switch (MenuTheme::Pick(
+			{renegade != THEME_NONE, firestorm != THEME_NONE, tiberian_sun != THEME_NONE},
+			Addon_Installed(ADDON_FIRESTORM),
+			Addon_Enabled(ADDON_FIRESTORM),
+			returning_to_multiplayer)) {
+		case MenuTheme::Choice::Renegade:		return(renegade);
+		case MenuTheme::Choice::Firestorm:		return(firestorm);
+		case MenuTheme::Choice::TiberianSun:	return(tiberian_sun);
+		default:								return(THEME_NONE);
 	}
-	if (choice == MenuTheme::Choice::Firestorm) {
-		ThemeType theme = Theme.From_Name("FSMENU");
-		if (theme != THEME_NONE) {
-			return(theme);
-		}
-	}
-	return(Theme.From_Name("INTRO"));
 }
 
 ThemeType Fetch_Main_Menu_Theme(void)
@@ -8562,13 +8723,20 @@ int New_Main_Menu(void)
 	_NewMenuSettingsPrepared = false;
 	Session.Type = GAME_NORMAL;
 	Session.IsWDT = false;
+	Shell_Live_Play_Page(false);
 	// Only a World Domination territory forbids MCVs or superweapons; any other game starts with both.
 	Session.Options.AllowMCV = true;
 	Session.Options.AllowSuperweapons = true;
 
-	int selection = newmenu->Process_Game_Select();
+	bool const play_intro = _MenuIntroPending;
+	_MenuIntroPending = false;
+	int selection = newmenu->Process_Game_Select(play_intro);
 
 	if (selection == NSEL_OLD_MENU) {
+		// The song was held back for an intro that never came, because the new menu could not start.
+		if (play_intro) {
+			Theme.Play_Song(Fetch_Menu_Theme(false));
+		}
 		return(Main_Menu(TIMER_MINUTE));
 	}
 
@@ -8585,6 +8753,11 @@ int New_Main_Menu(void)
 
 		case NSEL_SKIRMISH:
 			Session.Type = GAME_SKIRMISH;
+			break;
+
+		case NSEL_LIVE_PLAY:
+			Session.Type = GAME_SKIRMISH;
+			Shell_Live_Play_Page(true);
 			break;
 
 		case NSEL_WDT:

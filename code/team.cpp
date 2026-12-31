@@ -111,6 +111,7 @@
 #include "inline.h"
 #include "ion.h"
 #include "isotype.h"
+#include "liveplay.h"
 #include "map.h"
 #include "maprules.h"
 #include "mission.h"
@@ -120,6 +121,7 @@
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "scheme.h"
 #include "script.h"
 #include "session.h"
 #include "sun.h"
@@ -227,6 +229,41 @@ static inline bool _Is_It_Playing(FootClass const * object)
 	**	information.
 	*/
 	return(true);
+}
+
+
+bool TeamClass::Any_Member_May_Hit(AbstractClass const * target) const
+{
+	for (FootClass const * member = Member; member != NULL; member = member->Member) {
+		if (_Is_It_Playing(member) && member->Has_Weapon_That_May_Hit_Layer(target)) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+void TeamClass::Keep_Up_With_Team(FootClass * unit) const
+{
+	if (unit->TarCom != NULL || Zone == NULL) {
+		return;
+	}
+	auto busy = [unit](MissionType mission) {
+		return(mission == MISSION_ENTER || mission == MISSION_CAPTURE || mission == MISSION_SABOTAGE || (mission == MISSION_UNLOAD && unit->Deploy_To_Fire()));
+	};
+	if (busy(unit->Mission) || busy(unit->MissionQueue)) {
+		return;
+	}
+	if (unit->Distance(Zone) > Rule->StrayDistance) {
+		if (unit->NavCom == NULL) {
+			unit->Assign_Mission(MISSION_MOVE);
+			Cell dest = unit->Adjust_Dest(Zone->Center_Coord().As_Cell());
+			unit->Assign_Destination(&Map[dest]);
+		}
+	} else if (unit->Mission != MISSION_GUARD && unit->Mission != MISSION_GUARD_AREA) {
+		unit->Assign_Mission(MISSION_GUARD);
+		unit->Assign_Destination(NULL);
+	}
 }
 
 
@@ -1910,7 +1947,7 @@ void TeamClass::Took_Damage(FootClass * unit, ResultType result, TechnoClass * s
 					/*
 					**	Don't change target to aggressor if the aggressor cannot normally be attacked.
 					*/
-					if (source->RTTI == RTTI_AIRCRAFT) {
+					if (source->RTTI == RTTI_AIRCRAFT || !Any_Member_May_Hit(source)) {
 						return;
 					}
 
@@ -1973,15 +2010,27 @@ void TeamClass::Coordinate_Attack(void)
 
 		TeamMissionClass mission = Script->Get_Current_Mission();
 		bool has_attacker = false;
+		bool has_capable_attacker = false;
+		bool skipped_member = false;
 		FootClass * unit = Member;
 		while (unit != NULL) {
 
 			Coordinate_Conscript(unit);
 
 			if (_Is_It_Playing(unit)) {
-				if (mission.Mission == TMISSION_SPY && unit->RTTI == RTTI_INFANTRY && ((InfantryClass *)unit)->Class->IsCapture) {
+				bool const is_spy_capture = mission.Mission == TMISSION_SPY && unit->RTTI == RTTI_INFANTRY && ((InfantryClass *)unit)->Class->IsCapture;
+				bool const can_act = is_spy_capture || unit->Has_Weapon_That_May_Hit_Layer(Target) || unit->TClass->IsHunterSeeker;
+				if (is_spy_capture) {
 					unit->Assign_Mission(MISSION_CAPTURE);
 					unit->Assign_Target(Target);
+				} else if (unit->May_Never_Hit_Target(Target)) {
+					skipped_member = true;
+					if (unit->TarCom == Target) {
+						unit->Assign_Target(NULL);
+					}
+					Keep_Up_With_Team(unit);
+					unit = unit->Member;
+					continue;
 				} else {
 					if (unit->Mission != MISSION_ATTACK && unit->Mission != MISSION_ENTER && unit->Mission != MISSION_CAPTURE && (unit->Mission != MISSION_UNLOAD || !unit->Deploy_To_Fire())) {
 						unit->Transmit_Message(RADIO_OVER_OUT);
@@ -1997,13 +2046,21 @@ void TeamClass::Coordinate_Attack(void)
 
 				if (unit->RTTI != RTTI_AIRCRAFT || unit->PrimaryWeapon == NULL || unit->Ammo > 0) {
 					has_attacker = true;
+					if (can_act) {
+						has_capable_attacker = true;
+					}
 				}
 			}
 
 			unit = unit->Member;
 		}
-		if (!has_attacker) {
-			IsNextMission = true;
+		if (!has_attacker || (skipped_member && !has_capable_attacker)) {
+			if (skipped_member && MissionTarget != NULL && Target != MissionTarget) {
+				Target = MissionTarget;
+			} else {
+				Target = NULL;
+				IsNextMission = true;
+			}
 		}
 	}
 }
@@ -2752,7 +2809,9 @@ void TeamClass::TMission_ATT_WAYPT(TeamMissionClass * mission, bool first_time)
 					|| Is_Tile_Of_Set(tile, IsometricTileTypeClass::BridgeSet, BRIDGE_COUNT)
 					|| Is_Tile_Of_Set(tile, IsometricTileTypeClass::TrainBridgeSet, TRAIN_BRIDGE_COUNT);
 				content.Cliff = trgt->Is_Tile_Destroyable_Cliff();
-				if (leader != NULL && TeamWaypoint::Target_Gone(leader->RTTI == RTTI_AIRCRAFT, content)) {
+				bool const has_following_step = (Script != NULL && Script->Get_Next_Mission().Mission != TMISSION_NONE);
+				bool const is_human_player = (House != NULL && House->Is_Human_Player());
+				if (leader != NULL && TeamWaypoint::Target_Gone(leader->RTTI == RTTI_AIRCRAFT, content, has_following_step, is_human_player)) {
 					Assign_Mission_Target(NULL);
 					IsNextMission = true;
 					return;
@@ -3589,6 +3648,19 @@ void TeamClass::TMission_PLAY_SOUND(TeamMissionClass * mission, bool)
 /// </summary>
 void TeamClass::TMission_PLAY_MOVIE(TeamMissionClass * mission, bool)
 {
+	if (LivePlay::Active()) {
+		VQType const vq = mission->Data.Movie;
+		if (vq >= 0 && vq < Movies.Count() && Movies[vq] != NULL && Movies[vq][0] != '\0') {
+			char text[96];
+			snprintf(text, sizeof(text), "Film: %s", Movies[vq]);
+			int const color = (PlayerPtr != NULL && PlayerPtr->Scheme >= 0 && PlayerPtr->Scheme < ColorSchemes.Count()) ? PlayerPtr->Scheme : 0;
+			Session.Messages.Add_Message(NULL, 0, text, color,
+				TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW),
+				int(Rule->MessageDelay * TICKS_PER_MINUTE));
+		}
+		IsNextMission = true;
+		return;
+	}
 	Play_Movie(mission->Data.Movie, THEME_NONE, true);
 	IsNextMission = true;
 }

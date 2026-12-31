@@ -11,6 +11,7 @@
 #include "always.h"
 
 #include "vein.h"
+#include "veins3d.h"
 
 #include "_map.h"
 #include "_mixfile.h"
@@ -37,6 +38,7 @@
 #include "particle.h"
 #include "partsys.h"
 #include "ptype.h"
+#include "rulegate.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
@@ -282,23 +284,53 @@ VeinholeMonsterClass::VeinholeMonsterClass(Cell const & cell) :
 /// </summary>
 VeinholeMonsterClass::~VeinholeMonsterClass(void)
 {
-	for (int x = -2; x <= 2; x++) {
-		for (int y = -2; y <= 2; y++) {
-			Cell cell(CellID + Cell(x,y));
-
-			int cellid = Map_Cell_Index(cell);
-			if (cellid >= 0 && cellid < Map_Cell_Count()) {
-				GlobalGrowthState[cellid] = false;
-				GrowthState[cellid] = false;
+	int const reach = RuleGate::Veinhole_Death_Withers_All() ? 3 : 2;
+	for (int x = -reach; x <= reach; x++) {
+		for (int y = -reach; y <= reach; y++) {
+			if (std::abs(x) == 3 && std::abs(y) == 3) {
+				continue;
+			}
+			Cell const cell(CellID + Cell(x, y));
+			if (!Map.Is_Valid(cell)) {
+				continue;
 			}
 
-			CellClass * cellptr = &Map[cell];
-			if (cellptr->Overlay == OVERLAY_VEINS || (cellptr->Overlay != OVERLAY_NONE && OverlayTypes[cellptr->Overlay]->IsVeins)) {
-				Map.Radar_Background(cellptr->CellID);
-				Point2D point(TacticalRect.Top_Left());
-				TacticalMap->Register_Dirty_Area(Union(cellptr->Overlay_Render_Rect(), cellptr->Overlay_Shadow_Render_Rect()) - point);
-				cellptr->Overlay = OVERLAY_NONE;
-				cellptr->OverlayData = 0;
+			int const cellid = Map_Cell_Index(cell);
+			bool const in_inner = (std::abs(x) <= 2 && std::abs(y) <= 2);
+			bool const owned_here = (GrowthState != NULL && cellid >= 0 && cellid < Map_Cell_Count() && GrowthState[cellid]);
+			if (!in_inner && !owned_here) {
+				continue;
+			}
+
+			bool owned_by_other_live = false;
+			if (!in_inner && cellid >= 0 && cellid < Map_Cell_Count()) {
+				for (int i = VeinholeMonsters.Count() - 1; i >= 0; i--) {
+					VeinholeMonsterClass const * other = VeinholeMonsters[i];
+					if (other != NULL && other != this && !other->IsDead && other->GrowthState != NULL && other->GrowthState[cellid]) {
+						owned_by_other_live = true;
+						break;
+					}
+				}
+			}
+
+			if (cellid >= 0 && cellid < Map_Cell_Count()) {
+				if (GrowthState != NULL) {
+					GrowthState[cellid] = false;
+				}
+				if (GlobalGrowthState != NULL && !owned_by_other_live) {
+					GlobalGrowthState[cellid] = false;
+				}
+			}
+
+			if (!owned_by_other_live) {
+				CellClass * cellptr = &Map[cell];
+				if (cellptr->Overlay == OVERLAY_VEINS || (cellptr->Overlay != OVERLAY_NONE && OverlayTypes[cellptr->Overlay]->IsVeins)) {
+					Map.Radar_Background(cellptr->CellID);
+					Point2D point(TacticalRect.Top_Left());
+					TacticalMap->Register_Dirty_Area(Union(cellptr->Overlay_Render_Rect(), cellptr->Overlay_Shadow_Render_Rect()) - point);
+					cellptr->Overlay = OVERLAY_NONE;
+					cellptr->OverlayData = 0;
+				}
 			}
 		}
 	}
@@ -511,7 +543,7 @@ void VeinholeMonsterClass::Draw_All(void)
 			Cell const gcell(g.CellX, g.CellY);
 			if (!Map.Is_Valid(gcell)) continue;
 			CellClass const & gc = Map[gcell];
-			if (gc.IsFogged) continue;
+			if (gc.IsFogged || Veins3D::Draw_Ghost(gc, g)) continue;
 			int r_tint, g_tint, b_tint;
 			gc.Display_Tint(r_tint, g_tint, b_tint);
 			ColorScheme * scheme = ColorSchemes[PlayerPtr->Scheme];
@@ -568,6 +600,9 @@ void VeinholeMonsterClass::Draw_It(void)
 		drawpoint.Y += -49 - height;
 		TacticalMap->Add_To_Selectables(this, Point2D(drawpoint.X, TacticalRect.Y + drawpoint.Y + 49));
 		CellClass const & cell = Map[CellID];
+		if (Veins3D::Draw_Hole(*this, drawpoint, height)) {
+			return;
+		}
 		int r_tint, g_tint, b_tint;
 		cell.Display_Tint(r_tint, g_tint, b_tint);
 		ColorScheme * scheme = ColorSchemes[PlayerPtr->Scheme];
@@ -578,7 +613,7 @@ void VeinholeMonsterClass::Draw_It(void)
 		// GPU world view: slow breathing, quicker when hit or puffing (spritefx.cpp). Not under fog.
 		bool const fx = SpriteFx_Tag_Veinhole(*this);
 		// A theatre's own true-colour picture spreads its arms over the veins in the pit, which are drawn 12 rows nearer than the ground (CellClass::Draw_Overlay).
-		tc32::TcSprite const * const picture = Tc32_Sprite(shape);
+		tc32::TcSprite const * const picture = Tc32_Draw_Sprite(shape, frame);
 		int const over_veins = (picture != NULL && Tc32_Is_Theater_Art(*picture)) ? 14 : 0;
 		Draw_Shape(*LogicalSurface, *drawer, shape, frame, drawpoint, TacticalRect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), 0, -2 - over_veins - LEVEL_PIXEL_H_1 - height, ZGRAD_GROUND, Map[coord].Display_Tile_Brightness());
 		SpriteFx_Clear(fx);
@@ -1086,58 +1121,141 @@ void VeinholeMonsterClass::Clear_Growth(void)
 /// </summary>
 void VeinholeMonsterClass::Destroy_Monster(void)
 {
+	if (!Map.Is_Valid(CellID)) {
+		IsDead = true;
+		return;
+	}
+
+	if (!RuleGate::Veinhole_Death_Withers_All()) {
+		Destroy_Monster_Original();
+		return;
+	}
+
+	CellClass & cptr = Map[CellID];
+	cptr.Overlay = OVERLAY_VEINS;
+	cptr.OverlayData = abs(Scen->RandomNumber()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
+	cptr.Recalc_Attributes();
+	Map.Radar_Background(cptr.CellID);
+
+	// Convert all 8 pit ramp cells (cardinal straight ramps and diagonal corner ramps) to solid/ramp veins
+	// so pit ramps stay covered on death and enter Build_Shrinking_Queue even if an outer neighbor blocks Place_Veins.
+	for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
+		Cell const adj_cell = Adjacent_Cell(CellID, dir);
+		if (!Map.Is_Valid(adj_cell)) continue;
+		CellClass & adj = Map[adj_cell];
+		adj.Overlay = OVERLAY_VEINS;
+		if (adj.Ramp > RAMP_NONE && adj.Ramp <= RAMP_SOUTH) {
+			adj.OverlayData = 2 * adj.Ramp + (abs(Scen->RandomNumber()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
+		} else {
+			adj.OverlayData = abs(Scen->RandomNumber()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
+		}
+		adj.Recalc_Attributes();
+		Map.Radar_Background(adj.CellID);
+	}
+
+	// Snapshot whether any outer +/-3 cardinal ring cell already carried a solid/ramp vein prior to
+	// death-time Place_Veins(), which can spread onto adjacent ramps at +/-3.
+	bool pre_outer_solid[7][7] = {};
+	for (int y = -3; y <= 3; y++) {
+		for (int x = -3; x <= 3; x++) {
+			if ((std::abs(x) != 3 && std::abs(y) != 3) || (std::abs(x) == 3 && std::abs(y) == 3)) {
+				continue;
+			}
+			Cell const c = Cell(x, y) + CellID;
+			if (!Map.Is_Valid(c)) continue;
+			CellClass const & cell = Map[c];
+			pre_outer_solid[y + 3][x + 3] = (cell.Overlay == OVERLAY_VEINS && cell.OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN);
+		}
+	}
+
+	for (int y = -2; y <= 2; y++) {
+		for (int x = -2; x <= 2; x++) {
+			Cell const c = Cell(x, y) + CellID;
+			if (!Map.Is_Valid(c)) continue;
+			CellClass & cptr2 = Map[c];
+			cptr2.Place_Veins();
+			cptr2.Recalc_Attributes();
+		}
+	}
+
+	// Mark converted pit cells, unowned -2..2 vein cells, and any outer +/-3 solid/ramp vein newly
+	// created by death-time Place_Veins() as owned before building the shrinking queue so no unowned
+	// solid ramp veins stick forever at +/-3 without stealing a living neighbor's cells.
+	for (int y = -3; y <= 3; y++) {
+		for (int x = -3; x <= 3; x++) {
+			if (std::abs(x) == 3 && std::abs(y) == 3) continue;
+			Cell const c = Cell(x, y) + CellID;
+			if (!Map.Is_Valid(c)) continue;
+			int const index = Map_Cell_Index(c);
+			if (index < 0 || index >= Map_Cell_Count()) continue;
+			CellClass const & cell = Map[c];
+			if (cell.Overlay != OVERLAY_VEINS) continue;
+			bool const in_outer = (std::abs(x) == 3 || std::abs(y) == 3);
+			if (in_outer) {
+				if (pre_outer_solid[y + 3][x + 3] || cell.OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN) {
+					continue;
+				}
+			}
+			bool const in_pit = (std::abs(x) <= 1 && std::abs(y) <= 1);
+			bool owned_by_other = false;
+			if (!in_pit) {
+				for (int i = VeinholeMonsters.Count() - 1; i >= 0; i--) {
+					VeinholeMonsterClass const * other = VeinholeMonsters[i];
+					if (other != NULL && other != this && other->GrowthState != NULL && other->GrowthState[index]
+						&& (in_outer || !other->IsDead)) {
+						owned_by_other = true;
+						break;
+					}
+				}
+			}
+			if (!owned_by_other) {
+				if (GrowthState != NULL) {
+					GrowthState[index] = true;
+				}
+				if (GlobalGrowthState != NULL) {
+					GlobalGrowthState[index] = true;
+				}
+			}
+		}
+	}
+
+	Build_Shrinking_Queue();
+	Map.Update_Cell_Zone(CellID);
+	Map.Update_Cell_Subzones(CellID);
+	IsDead = true;
+}
+
+
+/// <summary>
+/// The death of a veinhole monster as the original has it: the corners of the pit are bared, its
+/// sides and center turn to veins and only what the monster owned withers.
+/// </summary>
+void VeinholeMonsterClass::Destroy_Monster_Original(void)
+{
 	CellClass & cptr = Map[CellID];
 	cptr.Overlay = OVERLAY_VEINS;
 	cptr.OverlayData = 0;
 	cptr.Recalc_Attributes();
 
 	for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
-		CellClass & adj = cptr.Adjacent_Cell(dir);
-		if (dir % 2 != 0) {
-			adj.Overlay = OVERLAY_NONE;
-			adj.OverlayData = 0;
-		} else {
-			adj.Overlay = OVERLAY_VEINS;
-			adj.OverlayData = 0;
+		Cell const beside = Adjacent_Cell(CellID, dir);
+		if (!Map.Is_Valid(beside)) {
+			continue;
 		}
+		CellClass & adj = Map[beside];
+		adj.Overlay = (dir % 2 != 0) ? OVERLAY_NONE : OVERLAY_VEINS;
+		adj.OverlayData = 0;
 	}
 
 	for (int y = -2; y <= 2; y++) {
 		for (int x = -2; x <= 2; x++) {
-			CellClass & cptr2 = Map[Cell(x, y) + CellID];
-			cptr2.Place_Veins();
-			cptr2.Recalc_Attributes();
-		}
-	}
-
-	// Mark converted pit cells and any unowned -2..2 vein cells as owned before building the shrinking queue
-	// so they wither dark and shrink cleanly alongside the rest of the dead patch without stealing a living neighbor's cells.
-	for (int y = -2; y <= 2; y++) {
-		for (int x = -2; x <= 2; x++) {
-			Cell const c = Cell(x, y) + CellID;
-			if (!Map.Is_Valid(c)) continue;
-			int const index = Map_Cell_Index(c);
-			if (index >= 0 && index < Map_Cell_Count() && Map[c].Overlay == OVERLAY_VEINS) {
-				bool const in_pit = (std::abs(x) <= 1 && std::abs(y) <= 1);
-				bool owned_by_other_live = false;
-				if (!in_pit) {
-					for (int i = VeinholeMonsters.Count() - 1; i >= 0; i--) {
-						VeinholeMonsterClass const * other = VeinholeMonsters[i];
-						if (other != NULL && other != this && !other->IsDead && other->GrowthState != NULL && other->GrowthState[index]) {
-							owned_by_other_live = true;
-							break;
-						}
-					}
-				}
-				if (!owned_by_other_live) {
-					if (GrowthState != NULL) {
-						GrowthState[index] = true;
-					}
-					if (GlobalGrowthState != NULL) {
-						GlobalGrowthState[index] = true;
-					}
-				}
+			Cell const around = Cell(x, y) + CellID;
+			if (!Map.Is_Valid(around)) {
+				continue;
 			}
+			CellClass & cell = Map[around];
+			cell.Place_Veins();
+			cell.Recalc_Attributes();
 		}
 	}
 
@@ -1330,10 +1448,14 @@ void VeinholeMonsterClass::Reduce_Veins_At(CellClass * cellptr)
 {
 	if (cellptr->Overlay == OVERLAY_VEINS && cellptr->OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
 
-		bool facingbools[4];
+		bool facingbools[4] = {};
 		int facing;
 		for (facing = FACING_FIRST; facing < FACING_COUNT; facing += FACING_90) {
-			CellClass * adjacent = &cellptr->Adjacent_Cell((FacingType)facing);
+			Cell const adj_cell = Adjacent_Cell(cellptr->CellID, (FacingType)facing);
+			if (!Map.Is_Valid(adj_cell)) {
+				continue;
+			}
+			CellClass * adjacent = &Map[adj_cell];
 			facingbools[facing / 2] = (adjacent->Overlay == OVERLAY_VEINS && (adjacent->OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN || adjacent->OverlayData > OVERLAYDATA_FIRST_SOLID_VEIN + 3));
 		}
 
@@ -1341,7 +1463,11 @@ void VeinholeMonsterClass::Reduce_Veins_At(CellClass * cellptr)
 		VeinCount--;
 
 		for (facing = FACING_FIRST; facing < FACING_COUNT; facing += FACING_90) {
-			CellClass * adjacent = &cellptr->Adjacent_Cell((FacingType)facing);
+			Cell const adj_cell = Adjacent_Cell(cellptr->CellID, (FacingType)facing);
+			if (!Map.Is_Valid(adj_cell)) {
+				continue;
+			}
+			CellClass * adjacent = &Map[adj_cell];
 			if (adjacent->Overlay == OVERLAY_NONE) {
 				int cindex = Map_Cell_Index(adjacent->CellID);
 				if (cindex >= 0 && cindex < Map_Cell_Count()) {

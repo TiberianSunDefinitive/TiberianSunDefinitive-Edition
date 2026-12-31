@@ -147,7 +147,7 @@ A house that senses the cell an object stands on treats that object as though it
 
 - its threat scans and its weapons accept the object as a target;
 - an attacker keeps it as a target when it disappears, and a vehicle, infantryman or aircraft keeps it as a destination;
-- it is plotted on the radar.
+- it is plotted on the radar unless a [Mobile Radar Jammer](#mobile-radar-jammer) masks it.
 
 Sensing does not draw the object on the tactical map or let the local player click it. Only its owner, a house under the local player's control, or a faction the player treats as allied sees a hidden object as shadowy.
 
@@ -196,7 +196,7 @@ A hidden object is still drawn shadowy, rather than not at all, for the player t
 
 ### On the radar
 
-The local player's radar asks these questions in order and takes the first answer:
+The local player's radar first drops contacts masked by a [Mobile Radar Jammer](#mobile-radar-jammer). For every other object it takes the first matching rule below.
 
 1. `Invisible=yes` — never plotted, for any house.
 2. [`RadarVisible=yes`](/keys/radarvisible/) — always plotted.
@@ -207,6 +207,12 @@ The local player's radar asks these questions in order and takes the first answe
 An object of a house the player is not allied to that reaches the last step counts as a detection rather than a sighting. A player who has been given the whole map senses every cell and never counts a sighting as a detection; [observers and coach mode](/systems/observers/) owns who that is. A radar event is raised at its cell, and EVA speaks the hard-coded `00-I172` line for a hidden object or `00-I174` for one more than 20 leptons below ground. An object traveling through a tunnel raises no announcement, and a detection close to an enemy-sensed event already on the radar is dropped rather than repeated.
 
 A structure is asked the same questions, with its own fade level added to the hidden test and without the height and ability tests, and always reports the hidden line rather than the underground one.
+
+### Mobile Radar Jammer
+
+In Definitive games, the Mobile Radar Jammer (`MRJ`) hides itself and friendly or mutually allied vehicles and infantry within six cells from enemy radar. Enemy threat sensors omit their attack and movement orders. Even a sensed contact stays off the radar. The jammer leaves direct sight and targeting unchanged.
+
+An immobilized jammer or one in a tunnel provides no cover. Jamming does not hide aircraft or structures and has no effect on observers. [`TurretSpins`](/keys/turretspins/) turns the dish. The vehicle's ObjectType ID determines whether it jams radar.
 
 ### Radius rings
 

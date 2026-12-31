@@ -134,6 +134,11 @@ int main()
 	Check(Theater_Traits(THEATER_TEMPERATE).Environment == Atmosphere::ENV_TEMPERATE && Theater_Traits(THEATER_SNOW).Environment == Atmosphere::ENV_TUNDRA
 		&& Theater_Traits(THEATER_PACIFICNW).Environment == Atmosphere::ENV_PACIFICNW && Theater_Traits(THEATER_TOKYO).Environment == Atmosphere::ENV_TOKYO,
 		"each theatre has its own weather");
+	static_assert(THEATER_TEMPERATE == 0 && THEATER_SNOW == 1 && THEATER_PACIFICNW == 2 && THEATER_TOKYO == 3 && THEATER_BADLANDS == 4);
+	TheaterTraitsType const & bad = Theater_Traits(THEATER_BADLANDS);
+	Check(bad.Base == THEATER_TEMPERATE && bad.Environment == Atmosphere::ENV_BADLANDS && !bad.IsBlueZone
+		&& bad.IsVeinholes && bad.IsTileDigest && !bad.IsClearGrass && std::strcmp(bad.UnitPalette, "UNITBAD.PAL") == 0,
+		"Badlands uses its own arid Yellow Zone profile and borrows Temperate buildings");
 	TheaterTraitsType const & tokyo = Theater_Traits(THEATER_TOKYO);
 	Check(tokyo.Base == THEATER_TEMPERATE && !tokyo.IsVeinholes && tokyo.IsTileDigest && tokyo.IsNightLamps && tokyo.TibGrowthScale > 0.0f && tokyo.TibGrowthScale < 1.0f
 		&& std::strcmp(tokyo.UnitPalette, "UNITTKY.PAL") == 0 && tokyo.WaterDeep[2] > tokyo.WaterDeep[1] && tokyo.WaterDeep[1] > tokyo.WaterDeep[0],

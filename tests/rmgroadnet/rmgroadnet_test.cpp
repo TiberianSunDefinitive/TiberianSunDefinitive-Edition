@@ -267,10 +267,36 @@ void Test_Dead_End_Stitch_And_Prune(void)
 	Check(!prot_pruned[0] && !prot_pruned[1], "Non-vehicular and protected nodes are never pruned");
 }
 
+
+void Test_Next_Places(void)
+{
+	std::vector<Anchor> anchors(8);
+	int const at[8][2] = {{0, 0}, {10, 0}, {0, 12}, {15, 0}, {0, 20}, {30, 0}, {5, 5}, {90, 0}};
+	for (int i = 0; i < 8; i++) {
+		anchors[i].Id = i;
+		anchors[i].X = at[i][0];
+		anchors[i].Y = at[i][1];
+	}
+	anchors[6].Component = 1;		// across the water
+	std::vector<int> const nets = {0, 1, 1, 3, 4, 1, 1, 1};
+	std::vector<bool> in_net = {false, true, true, false, true, true, true, true};
+	Check(Next_Places(anchors, nets, in_net, 0, 1, 60) == std::vector<int>({2, 4, 5}),
+		"Next_Places gives the nearest three of the network, without the one tried, the cut-off and the unreachable");
+	Check(Next_Places(anchors, nets, in_net, 0, -1, 60, 2) == std::vector<int>({1, 2}), "Next_Places gives no more than asked for");
+	Check(Next_Places(anchors, nets, in_net, 1, -1, 60) == std::vector<int>({4}), "Next_Places leaves out what is joined already");
+}
+
 }
 
 int main(void)
 {
+	Check(Is_Road_Terminal(HalfCliff::FURTHER_QUAYS, 0) && !Is_Road_Terminal(HalfCliff::FURTHER_RETAINING_WALLS, 0)
+		&& !Is_Road_Terminal(HalfCliff::FURTHER_FOOTPATHS, 0) && !Is_Road_Terminal(HalfCliff::FURTHER_SEA_PATHS, 0),
+		"a quay takes a road, a wall or walkway does not");
+	int const creek = HalfCliff::FURTHER_SMALL_BRIDGES;
+	int const tile = HalfCliff::FURTHER_SETS[creek].FirstTile;
+	Check(Is_Road_Terminal(creek, tile) && Is_Road_Terminal(creek, tile + 3) && Is_Road_Terminal(creek, tile + 6)
+		&& !Is_Road_Terminal(creek, tile + 4) && !Is_Road_Terminal(creek, tile + 9), "only vehicle crossings over a creek take a road");
 	Test_Diagonal_Scaling();
 	Test_Very_Large_Basin_MST_And_Classes();
 	Test_Chordal_Loop_Detour_And_Non_Parallel();
@@ -278,6 +304,7 @@ int main(void)
 	Test_Water_Crossing_Bridges();
 	Test_DRSLPE_Indexing_And_Rotation();
 	Test_Dead_End_Stitch_And_Prune();
+	Test_Next_Places();
 	std::printf("RMGRoadNetTest: %d passed, %d failed\n", Passed, Failures);
 	return(Failures == 0 ? 0 : 1);
 }

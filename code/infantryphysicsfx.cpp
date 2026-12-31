@@ -14,70 +14,97 @@
 #include "_convert.h"
 #include "_map.h"
 #include "_rect.h"
+#include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "anim.h"
+#include "badlandsfloodruntime.h"
 #include "building.h"
 #include "builtype.h"
 #include "cell.h"
 #include "damagefx.h"
 #include "draw.h"
+#include "droppod.h"
+#include "edgescenery.h"
 #include "foot.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpusprite.h"
+#include "gputerrain.h"
 #include "infantry.h"
+#include "infantry3d.h"
 #include "infantryphysics.h"
 #include "infatype.h"
 #include "ion.h"
 #include "knockback.h"
+#include "lowbridge3d.h"
+#include "overtype.h"
+#include "ragdoll.h"
+#include "renderinterp.h"
+#include "rules.h"
+#include "scenario.h"
+#include "shaderfx.h"
 #include "shapeset.h"
 #include "tactical.h"
 #include "techno.h"
+#include "thrownbody.h"
+#include "voc.h"
+#include "win.h"
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace
 {
 	constexpr int MAX_CORPSES = 128;
 	constexpr int FLUNG_LIFE_FRAMES = 36;
 	constexpr int REST_CORPSE_LIFE_FRAMES = 600;
-	constexpr float GRAVITY_PX_Z = 5.5f;
+	constexpr int HAND_OVER_FRAMES = 6;
+	constexpr int SWEEP_FRAMES = 64;
+	constexpr int DISSOLVE_FRAMES = 45;
+	constexpr int SPLASH_TICKS = 16;
+	constexpr int DECK_REACH = 60;				// Leptons under a bridge's deck from which it still carries him.
+	constexpr float UNIT = 256.0f / 33.9411255f;	// Leptons in a mesh unit.
 
-	struct CorpseSlot
+	/*
+	 * A soldier with a model keeps his body: a Doll, from the hit until the body the simulation left is gone. That one is not drawn
+	 * then. A soldier who is a picture tumbles as a picture along a Flight, and the body the simulation left takes over.
+	 */
+	struct Corpse
 	{
-		bool Active = false;
-		int OwnerID = -1;
-		ShapeSet const * Shape = nullptr;
-		int ShapeNum = 0;
-		int RestShapeNum = 0;
-		int ShadowOffset = 0;
-		ConvertClass * Converter = nullptr;
-		int Brightness = 1000;
-		bool IsOnBridge = false;
-		bool UnderHull = false;
-		bool IsCyborg = false;
-		bool LeaveBody = true;
-		bool Grounded = false;
-		bool BledOnLand = false;
-		bool Bounced = false;
-		int Age = 0;
-		int MaxAge = FLUNG_LIFE_FRAMES;
-		int8_t SpinDir = 1;
-
-		float X = 0.0f;
-		float Y = 0.0f;
-		float Z = 0.0f;
+		int Thrown = 0;				// The frame he was hit in.
+		ThrownBody::Place Start;
 		float Vx = 0.0f;
 		float Vy = 0.0f;
 		float Vz = 0.0f;
-		float Angle = 0.0f;
-		float SpinRate = 0.0f;
+		ThrownBody::Flight Flight;	// Empty until it is first asked for (Flight_Of).
+		bool UnderHull = false;
+		bool Lay = false;			// He was dead on the ground already when he was let go.
+		bool BledOnLand = false;
+		int Life = REST_CORPSE_LIFE_FRAMES;		// Unless the simulation leaves a body.
+		int StockID = -1;			// That body, and the frame it appeared in.
+		int StockFrame = 0;
+		int GoneFrame = -1;			// He dissolves from here on.
+		int8_t SpinDir = 1;
+
+		Ragdoll::Doll Doll;			// Where he is after DollTick ticks, from Start.
+		int DollTick = 0;
+		int WaterTick = -1;			// When he fell into water.
+		bool Splashes = false;
+		bool StartsInWater = false;	// The simulation makes that splash.
+		bool HasSounded = false;
+
+		Infantry3D::BodyLook Look;
+		ShapeSet const * Shape = nullptr;
+		int ShapeNum = 0;
+		int RestShapeNum = 0;
+		ConvertClass * Converter = nullptr;
 	};
 
-	CorpseSlot _Slots[MAX_CORPSES];
-	int _NextSlot = 0;
-	int _LastFrame = -1;
+	std::map<int, Corpse> _Corpses;		// By the soldier's ID.
+	std::map<int, int> _Stock;			// The soldier's ID by that of the body the simulation left.
+	int _SweptFrame = 0;
 
 	void Build_Transform_Quad(float w, float h, float cx, float cy, float angle, float sx, float sy, float out_screen[8], float out_local[8])
 	{
@@ -95,23 +122,511 @@ namespace
 		}
 	}
 
-	int Corpse_Ground_Z(float x, float y, bool on_bridge)
+	// As knockback.cpp has it for a living soldier.
+	bool Is_Solid(CellClass const & cell)
 	{
+		if (BuildingClass const * bldg = cell.Cell_Building()) {
+			if (!bldg->Class->IsInvisibleInGame && !(bldg->Class->IsGate && bldg->Is_Gate_Open())) {
+				return(true);
+			}
+		}
+		return((cell.Overlay != OVERLAY_NONE && OverlayTypes[cell.Overlay]->IsWall) || cell.Flag.Occupy.Monolith);
+	}
+
+	ThrownBody::Ground Ground_At(float x, float y, bool on_bridge)
+	{
+		ThrownBody::Ground ground;
 		Coord const at(static_cast<int>(x), static_cast<int>(y), 0);
 		Cell const c = at.As_Cell();
 		if (!Map.In_Radar(c)) {
-			return(0);
+			ground.Solid = true;
+			return(ground);
 		}
-		int gz = Map.Get_Height_GL(at);
-		if (on_bridge && Map[c].IsUnderBridge) {
-			gz += BRIDGE_LEPTON_HEIGHT;
+		CellClass const & cell = Map[c];
+		ground.Z = static_cast<float>(Map.Get_Height_GL(at));
+		if (on_bridge && cell.IsUnderBridge) {
+			ground.Bridge = true;
+			ground.Z += static_cast<float>(cell.Bridge_Height_Leptons(at));
+			return(ground);
 		}
-		return(gz);
+		ground.Solid = Is_Solid(cell);
+		// A shore cell is water in part.
+		float const water = GpuTerrain_Water_Share_At(at.X, at.Y);
+		ground.Water = BadlandsFlood::Is_Closed(c) || ((water >= 0.0f) ? (water > 0.5f) : (cell.Land_Type() == LAND_WATER));
+		ground.Ice = cell.Land_Type() == LAND_ICE;
+		ground.Wet = std::max(IonStormClass::Sim_Wetness(), IonStormClass::Sim_Snow_Cover()) > 256;
+		return(ground);
+	}
+
+	// Upward normal of the ground, in the mesh's axes.
+	void Slope_At(ThrownBody::Place const & at, float up[3])
+	{
+		constexpr float PROBE = 40.0f;
+		constexpr float CLIFF = 50.0f;		// A greater difference is an edge, not a slope.
+		auto const height = [&at](float dx, float dy) {
+			return(static_cast<float>(Map.Get_Height_GL(Coord(static_cast<int>(at.X + dx), static_cast<int>(at.Y + dy), 0))));
+		};
+		float const east = height(PROBE, 0.0f) - height(-PROBE, 0.0f);
+		float const south = height(0.0f, PROBE) - height(0.0f, -PROBE);
+		up[0] = up[1] = 0.0f;
+		up[2] = 1.0f;
+		if (!at.Bridge && std::fabs(east) <= CLIFF && std::fabs(south) <= CLIFF) {
+			float const nx = -east / (2.0f * PROBE);
+			float const ny = south / (2.0f * PROBE);
+			float const length = std::sqrt(nx * nx + ny * ny + 1.0f);
+			up[0] = nx / length;
+			up[1] = ny / length;
+			up[2] = 1.0f / length;
+		}
+	}
+
+	// What the player may see at a point (as collapsefx.cpp): in the local radar, mapped, not fogged.
+	bool Visible(Coord const & at)
+	{
+		Cell const cell = at.As_Cell();
+		if (!Map.In_Radar(cell)) {
+			return(false);
+		}
+		if (Debug_Map || Debug_Unshroud) {
+			return(true);
+		}
+		if (MainWindow && !EdgeScenery::Is_Uncovered(cell)) {
+			return(false);
+		}
+		return(Scen == nullptr || !Scen->Special.IsFogOfWar || !Map.Is_Fogged_Apparent(at));
+	}
+
+	Coord Doll_Coord(Corpse const & corpse, Ragdoll::Vec const & at)
+	{
+		return(Coord(
+			static_cast<int>(std::lround(corpse.Start.X + at.X * UNIT)),
+			static_cast<int>(std::lround(corpse.Start.Y - at.Y * UNIT)),
+			static_cast<int>(std::lround(corpse.Start.Z + at.Z * UNIT))));
+	}
+
+	bool On_Deck(Coord const & at)
+	{
+		if (!Map.In_Radar(at.As_Cell()) || !Map[at.As_Cell()].IsUnderBridge) {
+			return(false);
+		}
+		return(at.Z >= Map.Get_Height_GL(at) + Map[at.As_Cell()].Bridge_Height_Leptons(at) - DECK_REACH);
+	}
+
+	Ragdoll::Ground Doll_Ground(Corpse const & corpse, Ragdoll::Vec const & at)
+	{
+		Coord const place = Doll_Coord(corpse, at);
+		ThrownBody::Place point;
+		point.X = static_cast<float>(place.X);
+		point.Y = static_cast<float>(place.Y);
+		point.Bridge = On_Deck(place);
+		ThrownBody::Ground const under = Ground_At(point.X, point.Y, point.Bridge);
+
+		Ragdoll::Ground ground;
+		ground.Solid = under.Solid;
+		if (!Map.In_Radar(place.As_Cell())) {
+			return(ground);
+		}
+		ground.Z = (under.Z - corpse.Start.Z) / UNIT;
+		ground.Water = under.Water;
+		ground.Grip = under.Ice ? 0.12f : (under.Wet ? 0.5f : 0.85f);
+		if (!under.Water) {
+			float up[3];
+			Slope_At(point, up);
+			ground.Up = Ragdoll::Vec{up[0], up[1], up[2]};
+		}
+		return(ground);
+	}
+
+	// Worked out late: by then the blast has brought down what it brings down.
+	ThrownBody::Flight const & Flight_Of(Corpse & corpse)
+	{
+		if (corpse.Flight.Path.empty()) {
+			if (corpse.UnderHull) {
+				ThrownBody::Place lies = corpse.Start;
+				lies.Z = Ground_At(lies.X, lies.Y, lies.Bridge).Z;
+				corpse.Flight.Path.push_back(lies);
+			} else {
+				corpse.Flight = ThrownBody::Fly(corpse.Start, corpse.Vx, corpse.Vy, corpse.Vz, Ground_At);
+			}
+		}
+		return(corpse.Flight);
+	}
+
+	// Ticks since he was hit, at the moment the picture shows.
+	float Ticks_Of(Corpse const & corpse)
+	{
+		return(std::max(0.0f, static_cast<float>(static_cast<double>(static_cast<int>(Frame) - corpse.Thrown) - RenderInterp::Behind())));
+	}
+
+	bool Has_Own_Body(Corpse const & corpse)
+	{
+		return(corpse.Doll.Is_Set() && Infantry3D::Has_Body(corpse.Look));
+	}
+
+	// Brings the doll to the tick after the picture's moment. Returns how far that moment is from the tick before to that one.
+	float Move_Doll(Corpse & corpse)
+	{
+		float const tick = Ticks_Of(corpse);
+		int const last = static_cast<int>(tick) + 1;
+		auto const ground = [&corpse](Ragdoll::Vec const & at) {return(Doll_Ground(corpse, at));};
+		if (corpse.DollTick < last) {
+			corpse.Doll.Look_Down(ground);
+		}
+		while (corpse.DollTick < last) {
+			corpse.Doll.Tick(ground);
+			corpse.DollTick = (corpse.Doll.Is_Still() || corpse.Doll.Is_Sunk()) ? last : (corpse.DollTick + 1);
+			if (corpse.WaterTick < 0 && corpse.Doll.Water_Tick() >= 0) {
+				corpse.WaterTick = corpse.DollTick;
+				corpse.Splashes = corpse.Doll.Fell_In() && !corpse.StartsInWater;
+			}
+		}
+		return(std::clamp(tick - static_cast<float>(corpse.DollTick - 1), 0.0f, 1.0f));
+	}
+
+	// The tick in which the body the simulation left takes over.
+	float Hand_Over_Tick(Corpse & corpse)
+	{
+		return(static_cast<float>(std::max(Flight_Of(corpse).Rest(), corpse.StockFrame - corpse.Thrown)));
+	}
+
+	Coord To_Coord(ThrownBody::Place const & place)
+	{
+		return(Coord(static_cast<int>(place.X), static_cast<int>(place.Y), static_cast<int>(place.Z)));
+	}
+
+	// The deck he lay on has gone, and he with it.
+	bool Fell_With_Bridge(ThrownBody::Place const & place)
+	{
+		return(place.Bridge && !Map[To_Coord(place).As_Cell()].IsUnderBridge);
+	}
+
+	// As InfantryClass::Draw_It lights a living soldier.
+	int Brightness_At(Coord const & at, bool on_bridge)
+	{
+		CellClass const & cell = Map[at.As_Cell()];
+		int const over = at.Z - Map.Get_Height_GL(at);
+		int brightness = cell.Display_Object_Brightness() + Rule->ExtraInfantryLight;
+		if (on_bridge || (cell.IsOvershadowed && over > BRIDGE_LEPTON_HEIGHT / 2)) {
+			brightness += (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight) * (over / (2 * LEVEL_LEPTON_H));
+		} else if (cell.IsOvershadowed) {
+			brightness -= 500;
+		}
+		return(IonStormClass::Night_Object_Brightness(brightness));
+	}
+
+	int Compute_Rest_Shape(InfantryClass const & inf, ShapeSet const * shape, int fallback_shape)
+	{
+		InfantryTypeClass const * cls = inf.Shown_Class() != nullptr ? inf.Shown_Class() : inf.Class;
+		if (cls == nullptr || shape == nullptr) {
+			return(fallback_shape);
+		}
+		int const half_count = std::max(1, shape->Get_Count() / 2);
+		int const slot = InfantryClass::HumanShape[DirType(inf.PrimaryFacing.Current()).As_Dir32()];
+		static DoType const candidates[3] = { DO_GUN_DEATH, DO_EXPLOSION_DEATH, DO_PRONE };
+		for (DoType dt : candidates) {
+			DoInfoStruct const & ctrl = cls->DoControls[dt];
+			if (ctrl.Count > 0) {
+				int const frame = ctrl.Frame + (ctrl.Count - 1) + (ctrl.Jump > 0 ? slot * ctrl.Jump : 0);
+				if (frame >= 0 && frame < half_count) {
+					return(frame);
+				}
+			}
+		}
+		return(fallback_shape);
+	}
+
+	// Forgets a body once the one the simulation left has gone too, or his time is up without one.
+	void Sweep(void)
+	{
+		int const frame = static_cast<int>(Frame);
+		if (frame >= _SweptFrame && frame - _SweptFrame < SWEEP_FRAMES) {
+			return;
+		}
+		_SweptFrame = frame;
+		std::erase_if(_Corpses, [frame](auto const & item) {
+			Corpse const & corpse = item.second;
+			bool const stock_left = corpse.StockID >= 0 && _Stock.contains(corpse.StockID);
+			return(!stock_left && ((corpse.GoneFrame >= 0) ? (frame - corpse.GoneFrame > DISSOLVE_FRAMES) : (Ticks_Of(corpse) > static_cast<float>(corpse.Life))));
+		});
+	}
+
+	Corpse * Add_Corpse(InfantryClass const & inf)
+	{
+		Sweep();			// No picture may have been drawn for a while.
+		// The oldest gives way.
+		auto oldest = _Corpses.end();
+		int shown = 0;
+		for (auto item = _Corpses.begin(); item != _Corpses.end(); ++item) {
+			if (item->second.GoneFrame < 0) {
+				shown++;
+				if (oldest == _Corpses.end() || item->second.Thrown < oldest->second.Thrown) {
+					oldest = item;
+				}
+			}
+		}
+		if (shown >= MAX_CORPSES) {
+			oldest->second.GoneFrame = static_cast<int>(Frame);
+		}
+
+		int const id = inf.Fetch_ID();
+		Corpse & corpse = _Corpses[id];
+		corpse = Corpse{};
+		corpse.Thrown = static_cast<int>(Frame);
+		corpse.Start.X = static_cast<float>(inf.PositionCoord.X);
+		corpse.Start.Y = static_cast<float>(inf.PositionCoord.Y);
+		corpse.Start.Z = static_cast<float>(inf.PositionCoord.Z);
+		corpse.Start.Bridge = inf.IsOnBridge;
+		corpse.StartsInWater = !inf.IsOnBridge && inf.HeightAGL <= 10 && (Map[inf.PositionCoord.As_Cell()].Land_Type() == LAND_WATER || BadlandsFlood::Is_Closed(inf.PositionCoord.As_Cell()));
+		corpse.SpinDir = ((id ^ inf.PositionCoord.X) & 1) ? 1 : -1;
+		corpse.Look = Infantry3D::Look_Of(inf);
+		return(&corpse);
+	}
+
+	void Throw(InfantryClass const & inf, float vx, float vy, float vz, bool under_hull, int life)
+	{
+		ShapeSet const * const shape = static_cast<ShapeSet const *>(inf.Get_Image_Data());
+		ConvertClass * const conv = inf.Object_Converter();
+		if (shape == nullptr || conv == nullptr) {
+			return;
+		}
+		Corpse & corpse = *Add_Corpse(inf);
+		corpse.Vx = vx;
+		corpse.Vy = vy;
+		corpse.Vz = vz;
+		corpse.UnderHull = under_hull;
+		corpse.BledOnLand = under_hull || inf.Class->IsCyborg;
+		corpse.Life = life;
+		corpse.Shape = shape;
+		corpse.ShapeNum = inf.Render_Shape_Number();
+		corpse.RestShapeNum = Compute_Rest_Shape(inf, shape, corpse.ShapeNum);
+		corpse.Converter = conv;
+
+		// The Flight's path, but slower: his limbs need the time. He turns over his middle, mostly forward, no two of them alike.
+		static float const slower = std::sqrt(Ragdoll::GRAVITY * UNIT / ThrownBody::GRAVITY);
+		Ragdoll::Vec const speed = Ragdoll::Vec{vx, -vy, vz} * (slower / UNIT);
+		unsigned const chance = static_cast<unsigned>(corpse.Look.ID) * 2654435761u;
+		auto const any = [chance](int shift) {return(static_cast<float>((chance >> shift) & 0xFFu) / 255.0f);};
+		float const fast = std::hypot(speed.X, speed.Y);
+		Ragdoll::Vec spin;
+		if (!under_hull && fast > 0.01f) {
+			float const over = (0.08f + 0.05f * fast) * (0.7f + 0.6f * any(8)) * ((any(16) < 0.25f) ? -1.0f : 1.0f);
+			spin = Ragdoll::Vec{-speed.Y / fast * over, speed.X / fast * over, 0.16f * (any(24) - 0.5f)};
+		}
+		Infantry3D::Let_Go(corpse.Look, speed, spin, corpse.Doll);
+	}
+
+	// He has died on his feet, or is run over, and the simulation has left its body: this one is drawn in its place, if he has a model.
+	void Lay_Down(InfantryClass const & inf, int anim_id, Ragdoll::Vec const & speed, int death)
+	{
+		if (!InfantryPhysicsFX::Enabled() || !Infantry3D::Has_Body(Infantry3D::Look_Of(inf))) {
+			return;
+		}
+		int const id = inf.Fetch_ID();
+		Corpse & corpse = *Add_Corpse(inf);
+		corpse.Look.Death = death;
+		if (!Infantry3D::Let_Go(corpse.Look, speed, Ragdoll::Vec{}, corpse.Doll)) {
+			_Corpses.erase(id);
+			return;
+		}
+		corpse.Lay = true;
+		corpse.BledOnLand = true;
+		corpse.StockID = anim_id;
+		corpse.StockFrame = static_cast<int>(Frame);
+		_Stock[anim_id] = id;
+	}
+
+	// The flat picture of a soldier without a model, turned about its middle.
+	void Draw_Sprite(Corpse const & corpse, float tick, Coord const & at, int ground_z, int brightness, float gone)
+	{
+		bool const rests = tick >= static_cast<float>(corpse.Flight.Rest());
+		int const draw_shape = rests ? corpse.RestShapeNum : corpse.ShapeNum;
+		Rect const image = corpse.Shape->Get_Rect(draw_shape);
+		if (image.Width <= 0 || image.Height <= 0) {
+			return;
+		}
+		gone = std::max(gone, static_cast<float>(ground_z - at.Z) / ThrownBody::SINK_DEPTH);
+		ShapeFlags_Type const fade_flag = (gone <= 0.0f) ? SHAPE_NORMAL
+			: ((gone < 0.34f) ? SHAPE_TRANSLUCENT25 : ((gone < 0.67f) ? SHAPE_TRANSLUCENT50 : SHAPE_TRANSLUCENT75));
+
+		// Draw shadow at ground plane underneath the tumbling/resting corpse.
+		Point2D point;
+		if (at.Z >= ground_z && TacticalMap->Coord_To_Pixel(Coord(at.X, at.Y, ground_z), point)) {
+			int const half = corpse.Shape->Get_Count() / 2;
+			int const shadow_shape = (half > 0 && draw_shape + half < corpse.Shape->Get_Count()) ? (draw_shape + half) : draw_shape;
+			ShapeFlags_Type const sflags = ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZGRAD);
+			Draw_Shape(*LogicalSurface, *NormalDrawer, corpse.Shape, shadow_shape, point, TacticalRect, sflags, nullptr, -4 - Tactical::Z_Lepton_To_Pixel(ground_z));
+		}
+
+		float const angle = rests ? 0.0f : ((tick < static_cast<float>(corpse.Flight.Touch)) ? (0.25f + tick * 0.26f) : 1.48f);
+		float const sx = corpse.UnderHull ? 1.08f : 1.0f;
+		float const sy = corpse.UnderHull ? 0.86f : (rests ? 1.0f : 0.90f);
+		float const w = static_cast<float>(image.Width);
+		float const h = static_cast<float>(image.Height);
+		float screen[8];
+		float local[8];
+		Build_Transform_Quad(w, h, w * 0.5f, h * 0.5f, static_cast<float>(corpse.SpinDir) * angle, sx, sy, screen, local);
+
+		TacticalMap->Coord_To_Pixel(at, point);
+		GpuSprite_Set_Warp(screen, local);
+		ShapeFlags_Type const bflags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD | fade_flag);
+		Draw_Shape(*LogicalSurface, *corpse.Converter, corpse.Shape, draw_shape, point, TacticalRect, bflags, nullptr, -10 - Tactical::Z_Lepton_To_Pixel(at.Z), ZGRAD_90DEG, brightness);
+		GpuSprite_Clear_Warp();
+	}
+
+	// The picture is taken on the planks of a low bridge and on the softened ground, as that of a soldier on foot (Tactical::Draw_Objects).
+	void Set_On_Ground(Coord const & at)
+	{
+		int const lift = LowBridge3D::Lift_Leptons(Map[at.As_Cell()], at.X & 0xFF, at.Y & 0xFF);
+		int const soft = static_cast<int>(std::lround(GpuTerrain_Soft_Delta_Levels(at.X, at.Y) * static_cast<float>(LEVEL_PIXEL_H_1)));
+		RenderInterp::DrawOffset.Y = -Tactical::Z_Lepton_To_Pixel(std::max(lift, 0)) - soft;
+		RenderInterp::DrawZAdjust = -soft;
+	}
+
+	// How far he has dissolved since his place was needed or the body the simulation left has gone.
+	float Given_Up(Corpse const & corpse)
+	{
+		return((corpse.GoneFrame < 0) ? 0.0f
+			: (static_cast<float>(static_cast<int>(Frame) - corpse.GoneFrame) - static_cast<float>(RenderInterp::Behind())) / static_cast<float>(DISSOLVE_FRAMES));
+	}
+
+	float Fade_Of(Corpse const & corpse)
+	{
+		return(static_cast<float>((corpse.Life >= REST_CORPSE_LIFE_FRAMES) ? DISSOLVE_FRAMES : 14));
+	}
+
+	void Draw_Doll(int id, Corpse & corpse)
+	{
+		float const share = Move_Doll(corpse);
+		float const tick = Ticks_Of(corpse);
+		Ragdoll::Vec const hips = corpse.Doll.Middle(share);
+		Coord const at = Doll_Coord(corpse, hips);
+
+		if (corpse.Splashes) {
+			Ragdoll::Vec const & touched = corpse.Doll.Water_Place();
+			Coord const splash = Doll_Coord(corpse, touched);
+			float const since = tick - static_cast<float>(corpse.WaterTick);
+			if (since >= 0.0f && !corpse.HasSounded) {
+				corpse.HasSounded = true;
+				static VocType const vocs[3] = {VOC_SSPLASH1, VOC_SSPLASH2, VOC_SSPLASH3};
+				if (since < 3.0f && Visible(splash)) {
+					Sound_Effect(vocs[static_cast<unsigned>(id) % 3u], splash);
+				}
+			}
+			if (since >= 0.0f && since < static_cast<float>(SPLASH_TICKS)) {
+				ShaderFX::Water_Splash(static_cast<unsigned>(id), splash, since / static_cast<float>(SPLASH_TICKS));
+			}
+		}
+		if (!corpse.BledOnLand && corpse.Doll.Has_Landed()) {
+			corpse.BledOnLand = true;
+			if (corpse.WaterTick < 0) {
+				Ragdoll::Vec const speed = corpse.Doll.Speed();
+				DamageFX::Corpse_Landed(at, static_cast<unsigned>(std::max(0, id)), speed.X * UNIT, -speed.Y * UNIT);
+			}
+		}
+
+		float gone = Given_Up(corpse);
+		if (corpse.GoneFrame < 0 && corpse.StockID < 0) {
+			gone = 1.0f - (static_cast<float>(corpse.Life) - tick) / Fade_Of(corpse);
+		}
+		if (corpse.Doll.Under_Tick() >= 0) {
+			gone = std::max(gone, static_cast<float>(corpse.Doll.Age() - corpse.Doll.Under_Tick()) / static_cast<float>(Ragdoll::GUN_TICKS));
+		}
+		if (gone >= 1.0f || corpse.Doll.Is_Sunk() || !Visible(at)) {
+			return;
+		}
+
+		bool const on_deck = On_Deck(at);
+		if (!on_deck) {
+			Set_On_Ground(at);
+		}
+		Point2D from;
+		Point2D point;
+		TacticalMap->Coord_To_Pixel(To_Coord(corpse.Start), from);
+		if (TacticalMap->Coord_To_Pixel(at, point)) {
+			Ragdoll::Ground const ground = Doll_Ground(corpse, hips);
+			Infantry3D::BodyPlace body;
+			body.At = at;
+			// From where he started, whole pixels would make him shake.
+			body.DrawX = static_cast<float>(from.X) + GpuMeshPose::INV_SQRT2 * (hips.X + hips.Y);
+			body.DrawY = static_cast<float>(from.Y) + 0.5f * GpuMeshPose::INV_SQRT2 * (hips.X - hips.Y) - GpuMeshPose::SIN_60 * hips.Z;
+			body.Over = hips.Z - ground.Z;
+			body.GroundZ = static_cast<int>(std::lround(corpse.Start.Z + ground.Z * UNIT));
+			body.Up[0] = ground.Up.X;
+			body.Up[1] = ground.Up.Y;
+			body.Up[2] = ground.Up.Z;
+			body.InWater = corpse.Doll.Is_Wet();
+			body.OverWater = hips.Z - corpse.Doll.Water_Level();
+			body.Brightness = Brightness_At(at, on_deck);
+			body.Gone = std::max(gone, 0.0f);
+
+			InfantryAnim3D::Pose pose;
+			corpse.Doll.Shown(share, hips, pose);
+			bool const sun_shade = Gpu_Sun_Shade_Begin(at, static_cast<float>(at.Z - Map.Get_Height_GL(at)));
+			Infantry3D::Draw_Body(corpse.Look, body, pose);
+			if (sun_shade) {
+				GpuSprite_Set_Sun_Shade(0.0f);
+			}
+		}
+		RenderInterp::DrawOffset = Point2D(0, 0);
+		RenderInterp::DrawZAdjust = 0;
+	}
+
+	void Draw_Picture(int id, Corpse & corpse)
+	{
+		if (corpse.Shape == nullptr) {
+			return;
+		}
+		ThrownBody::Flight const & flight = Flight_Of(corpse);
+		float const tick = Ticks_Of(corpse);
+		if (!corpse.BledOnLand && !flight.Sunk && tick >= static_cast<float>(flight.Touch)) {
+			corpse.BledOnLand = true;
+			ThrownBody::Place const & down = flight.Path[flight.Touch];
+			ThrownBody::Place const & before = flight.Path[std::max(0, flight.Touch - 1)];
+			DamageFX::Corpse_Landed(To_Coord(down), static_cast<unsigned>(std::max(0, id)), down.X - before.X, down.Y - before.Y);
+		}
+
+		float gone = 0.0f;
+		if (flight.Sunk && tick >= static_cast<float>(flight.Rest())) {
+			return;
+		} else if (corpse.StockID >= 0 && !Map.Is_Fogged_Apparent(To_Coord(corpse.Start))) {	// Fog there hides that body (Tactical::Draw_Objects).
+			gone = (tick - Hand_Over_Tick(corpse)) / static_cast<float>(HAND_OVER_FRAMES);
+		} else {
+			gone = 1.0f - (static_cast<float>(corpse.Life) - tick) / Fade_Of(corpse);
+		}
+		gone = std::max(gone, Given_Up(corpse));
+		ThrownBody::Place place = flight.At(tick);
+		Coord at = To_Coord(place);
+		Point2D point;
+		bool const no_deck = Fell_With_Bridge(place);
+		if (gone >= 1.0f || (no_deck && tick >= static_cast<float>(flight.Rest())) || !Visible(at) || !TacticalMap->Coord_To_Pixel(at, point)) {
+			return;
+		}
+		place.Bridge = place.Bridge && !no_deck;		// Between two ticks he may fly over the deck's edge.
+
+		int const ground_z = static_cast<int>(Ground_At(place.X, place.Y, place.Bridge).Z);
+		if (!flight.Sunk || tick < static_cast<float>(flight.Touch)) {
+			at.Z = std::max(at.Z, ground_z);		// Between two ticks he may cut a rising edge; under the ground is under water.
+		}
+		if (!place.Bridge) {
+			Set_On_Ground(at);
+		}
+		bool const sun_shade = Gpu_Sun_Shade_Begin(at, static_cast<float>(at.Z - Map.Get_Height_GL(at)));
+		Draw_Sprite(corpse, tick, at, ground_z, Brightness_At(at, place.Bridge), std::max(gone, 0.0f));
+		if (sun_shade) {
+			GpuSprite_Set_Sun_Shade(0.0f);
+		}
+		RenderInterp::DrawOffset = Point2D(0, 0);
+		RenderInterp::DrawZAdjust = 0;
 	}
 }
 
 namespace InfantryPhysicsFX
 {
+	bool Enabled(void)
+	{
+		return(GpuSprite_Skip_Cpu && Options.InfantryRagdolls);
+	}
+
 	bool Apply_Live_Warp(TechnoClass const * techno, ShapeSet const * shapefile, int shapenum)
 	{
 		if (!GpuSprite_Skip_Cpu || !Options.InfantryRagdolls || LogicalSurface != CompositeSurface) {
@@ -164,282 +679,121 @@ namespace InfantryPhysicsFX
 		return(true);
 	}
 
-	int Compute_Rest_Shape(InfantryClass const & inf, ShapeSet const * shape, int fallback_shape)
+	void Throw_Killed(InfantryClass const & soldier, int infantry_death, InfantryPhysics::KnockbackState const & blast)
 	{
-		InfantryTypeClass const * cls = inf.Shown_Class() != nullptr ? inf.Shown_Class() : inf.Class;
-		if (cls == nullptr || shape == nullptr) {
-			return(fallback_shape);
+		ThrownBody::Death death;
+		death.InfantryDeath = infantry_death;
+		death.Tumbles = soldier.Doing == DO_TUMBLE;
+		death.Webbed = soldier.Doing == DO_STRUGGLE || soldier.ProneStruggleTimer > 0;
+		death.InPod = dynamic_cast<DropPodLocomotionClass const *>(soldier.Locomotion.GetInterfacePtr()) != nullptr;
+		if (!Enabled() || !ThrownBody::Is_Thrown(death)) {
+			return;
 		}
-		int const half_count = std::max(1, shape->Get_Count() / 2);
-		int const slot = InfantryClass::HumanShape[DirType(inf.PrimaryFacing.Current()).As_Dir32()];
-		static DoType const candidates[3] = { DO_GUN_DEATH, DO_EXPLOSION_DEATH, DO_PRONE };
-		for (DoType dt : candidates) {
-			DoInfoStruct const & ctrl = cls->DoControls[dt];
-			if (ctrl.Count > 0) {
-				int const frame = ctrl.Frame + (ctrl.Count - 1) + (ctrl.Jump > 0 ? slot * ctrl.Jump : 0);
-				if (frame >= 0 && frame < half_count) {
-					return(frame);
-				}
-			}
-		}
-		return(fallback_shape);
-	}
-
-	CorpseSnap Prepare_Corpse(InfantryClass const & inf)
-	{
-		CorpseSnap snap;
-		if (!GpuSprite_Skip_Cpu || !Options.InfantryRagdolls) {
-			return(snap);
-		}
-		ShapeSet const * shape = static_cast<ShapeSet const *>(inf.Get_Image_Data());
-		ConvertClass * conv = inf.Object_Converter();
-		if (shape == nullptr || conv == nullptr) {
-			return(snap);
-		}
-		snap.OwnerID = inf.Fetch_ID();
-		snap.Shape = shape;
-		snap.ShapeNum = inf.Render_Shape_Number();
-		snap.RestShapeNum = Compute_Rest_Shape(inf, shape, snap.ShapeNum);
-		snap.ShadowOffset = shape->Get_Count() / 2;
-		snap.Converter = conv;
-		snap.Pos = inf.PositionCoord;
-		Cell const tcell = inf.Get_Target_Cell();
-		snap.Brightness = Map.In_Radar(tcell) ? Map[tcell].Display_Object_Brightness() : 1000;
-		snap.IsOnBridge = inf.IsOnBridge;
-		snap.IsDoggie = inf.Class != nullptr && inf.Class->IsDoggie;
-		snap.IsCyborg = inf.Class != nullptr && inf.Class->IsCyborg;
-		snap.Valid = true;
-		return(snap);
+		float const q8 = static_cast<float>(InfantryPhysics::Q8);
+		float const vx = static_cast<float>(blast.VxQ8) / q8;
+		float const vy = static_cast<float>(blast.VyQ8) / q8;
+		Throw(soldier, vx, vy, ThrownBody::Rise(vx, vy, static_cast<float>(blast.VzQ8) / q8), false, REST_CORPSE_LIFE_FRAMES);
 	}
 
 	void Spawn_Corpse(InfantryClass const & inf, int vx_q8, int vy_q8, int vz_q8, bool under_hull, bool leave_body)
 	{
-		if (!GpuSprite_Skip_Cpu || !Options.InfantryRagdolls) {
+		if (!Enabled() || Has_Active_Corpse_For(inf.Fetch_ID())) {
 			return;
 		}
-		Spawn_Corpse(Prepare_Corpse(inf), vx_q8, vy_q8, vz_q8, under_hull, leave_body);
-	}
-
-	void Spawn_Corpse(CorpseSnap const & snap, int vx_q8, int vy_q8, int vz_q8, bool under_hull, bool leave_body)
-	{
-		if (!GpuSprite_Skip_Cpu || !Options.InfantryRagdolls || !snap.Valid || snap.Shape == nullptr || snap.Converter == nullptr) {
-			return;
-		}
-
-		CorpseSlot & slot = _Slots[_NextSlot];
-		_NextSlot = (_NextSlot + 1) % MAX_CORPSES;
-
-		slot = CorpseSlot{};
-		slot.Active = true;
-		slot.OwnerID = snap.OwnerID;
-		slot.Shape = snap.Shape;
-		slot.ShapeNum = snap.ShapeNum;
-		slot.RestShapeNum = snap.RestShapeNum;
-		slot.ShadowOffset = snap.ShadowOffset;
-		slot.Converter = snap.Converter;
-		slot.Brightness = snap.Brightness;
-		slot.IsOnBridge = snap.IsOnBridge;
-		slot.UnderHull = under_hull;
-		slot.IsCyborg = snap.IsCyborg;
-		slot.LeaveBody = leave_body && !snap.IsCyborg;
-		slot.MaxAge = slot.LeaveBody ? REST_CORPSE_LIFE_FRAMES : FLUNG_LIFE_FRAMES;
-		slot.SpinDir = ((snap.OwnerID ^ snap.Pos.X) & 1) ? 1 : -1;
-
-		slot.X = static_cast<float>(snap.Pos.X);
-		slot.Y = static_cast<float>(snap.Pos.Y);
-		slot.Z = static_cast<float>(snap.Pos.Z);
-		if (under_hull) {
-			slot.Vx = static_cast<float>(vx_q8) / static_cast<float>(InfantryPhysics::Q8) * 0.35f;
-			slot.Vy = static_cast<float>(vy_q8) / static_cast<float>(InfantryPhysics::Q8) * 0.35f;
-			slot.Vz = 0.0f;
-			slot.Angle = 0.0f;
-			slot.SpinRate = 0.0f;
-			slot.Grounded = true;
-			slot.BledOnLand = true;
-			slot.Z = static_cast<float>(Corpse_Ground_Z(slot.X, slot.Y, slot.IsOnBridge));
-		} else {
-			slot.Vx = static_cast<float>(vx_q8) / static_cast<float>(InfantryPhysics::Q8);
-			slot.Vy = static_cast<float>(vy_q8) / static_cast<float>(InfantryPhysics::Q8);
-			slot.Vz = std::max(4.0f, static_cast<float>(vz_q8) / static_cast<float>(InfantryPhysics::Q8));
-			slot.Angle = static_cast<float>(slot.SpinDir) * 0.25f;
-			slot.SpinRate = static_cast<float>(slot.SpinDir) * (0.20f + static_cast<float>(snap.OwnerID & 3) * 0.04f);
-		}
+		float const q8 = static_cast<float>(InfantryPhysics::Q8);
+		Throw(inf, static_cast<float>(vx_q8) / q8, static_cast<float>(vy_q8) / q8, std::max(4.0f, static_cast<float>(vz_q8) / q8),
+			under_hull, (leave_body && !inf.Class->IsCyborg) ? REST_CORPSE_LIFE_FRAMES : FLUNG_LIFE_FRAMES);
 	}
 
 	bool Has_Active_Corpse_For(int object_id)
 	{
-		if (object_id < 0) {
-			return(false);
+		return(_Corpses.contains(object_id));
+	}
+
+	void Forget(int object_id)
+	{
+		auto const found = _Corpses.find(object_id);
+		if (found != _Corpses.end()) {
+			_Stock.erase(found->second.StockID);
+			_Corpses.erase(found);
 		}
-		for (CorpseSlot const & slot : _Slots) {
-			if (slot.Active && slot.OwnerID == object_id) {
-				return(true);
+	}
+
+	void Note_Stock_Body(InfantryClass const & soldier, int anim_id)
+	{
+		auto const found = _Corpses.find(soldier.Fetch_ID());
+		if (found != _Corpses.end()) {
+			found->second.StockID = anim_id;
+			found->second.StockFrame = static_cast<int>(Frame);
+			_Stock[anim_id] = soldier.Fetch_ID();
+		} else {
+			Lay_Down(soldier, anim_id, Ragdoll::Vec{}, soldier.Doing);
+		}
+	}
+
+	void Note_Crushed(InfantryClass const & soldier, int vx_q8, int vy_q8, int anim_id)
+	{
+		constexpr float DOWN = -1.5f;		// The hull is on him.
+		float const share = 0.5f / (static_cast<float>(InfantryPhysics::Q8) * UNIT);
+		Lay_Down(soldier, anim_id, Ragdoll::Vec{static_cast<float>(vx_q8) * share, -static_cast<float>(vy_q8) * share, DOWN}, -1);
+	}
+
+	void Stock_Body_Gone(int anim_id)
+	{
+		auto const stock = _Stock.find(anim_id);
+		if (stock != _Stock.end()) {
+			auto const found = _Corpses.find(stock->second);
+			if (found != _Corpses.end() && found->second.GoneFrame < 0) {
+				found->second.GoneFrame = static_cast<int>(Frame);
 			}
+			_Stock.erase(stock);
 		}
-		return(false);
+	}
+
+	StockBody Stock_Body(int anim_id, Coord & lies)
+	{
+		auto const stock = _Stock.find(anim_id);
+		if (stock == _Stock.end()) {
+			return(StockBody::InPlace);
+		}
+		auto const found = _Corpses.find(stock->second);
+		if (found == _Corpses.end()) {
+			return(StockBody::InPlace);
+		}
+		if (Has_Own_Body(found->second)) {
+			return(StockBody::Hidden);
+		}
+		if (found->second.Lay) {
+			return(StockBody::InPlace);
+		}
+		ThrownBody::Flight const & flight = Flight_Of(found->second);
+		ThrownBody::Place const & end = flight.Path.back();
+		if (flight.Sunk || Fell_With_Bridge(end) || !Visible(To_Coord(end)) || Ticks_Of(found->second) < Hand_Over_Tick(found->second)) {
+			return(StockBody::Hidden);
+		}
+		lies = To_Coord(end);
+		return(StockBody::Moved);
 	}
 
 	void Draw(void)
 	{
-		if (!GpuSprite_Skip_Cpu || !Options.InfantryRagdolls || TacticalMap == nullptr || LogicalSurface == nullptr) {
+		if (!GpuSprite_Skip_Cpu || TacticalMap == nullptr || LogicalSurface == nullptr || _Corpses.empty()) {
 			return;
 		}
-		int const cur_frame = static_cast<int>(Frame);
-		int const dt = (_LastFrame >= 0 && cur_frame >= _LastFrame) ? std::min(cur_frame - _LastFrame, 4) : 1;
-		_LastFrame = cur_frame;
-
-		for (CorpseSlot & slot : _Slots) {
-			if (!slot.Active) {
-				continue;
+		Sweep();
+		for (auto & [id, corpse] : _Corpses) {
+			if (Has_Own_Body(corpse)) {
+				Draw_Doll(id, corpse);
+			} else {
+				Draw_Picture(id, corpse);
 			}
-			for (int step = 0; step < dt; step++) {
-				slot.Age++;
-				if (slot.Age >= slot.MaxAge) {
-					slot.Active = false;
-					break;
-				}
-				Coord const cpos(static_cast<int>(slot.X), static_cast<int>(slot.Y), static_cast<int>(slot.Z));
-				Cell const c = cpos.As_Cell();
-				if (!Map.In_Radar(c)) {
-					slot.Active = false;
-					break;
-				}
-				CellClass const & cell = Map[c];
-				if (slot.IsOnBridge && !cell.IsUnderBridge) {
-					slot.IsOnBridge = false;
-				}
-				if (!slot.IsOnBridge && cell.Land_Type() == LAND_WATER) {
-					slot.Active = false;
-					break;
-				}
-				if (slot.Age > 4) {
-					if (BuildingClass const * bldg = cell.Cell_Building()) {
-						if (!bldg->Class->IsInvisibleInGame) {
-							slot.Active = false;
-							break;
-						}
-					}
-				}
-
-				int const gz_i = Corpse_Ground_Z(slot.X, slot.Y, slot.IsOnBridge);
-				float const gz = static_cast<float>(gz_i);
-				if (!slot.UnderHull) {
-					if (slot.Z > gz || slot.Vz > 0.0f) {
-						slot.Vz -= GRAVITY_PX_Z;
-						slot.Vx *= 0.985f;
-						slot.Vy *= 0.985f;
-						slot.X += slot.Vx;
-						slot.Y += slot.Vy;
-						slot.Z += slot.Vz;
-						slot.Angle += slot.SpinRate;
-						if (slot.Z <= gz) {
-							slot.Z = gz;
-							if (!slot.BledOnLand && !slot.IsCyborg) {
-								slot.BledOnLand = true;
-								DamageFX::Corpse_Landed(Coord(static_cast<int>(slot.X), static_cast<int>(slot.Y), gz_i),
-									static_cast<unsigned>(std::max(0, slot.OwnerID)), slot.Vx, slot.Vy);
-							}
-							if (!slot.Bounced && std::fabs(slot.Vz) > 6.0f) {
-								slot.Bounced = true;
-								slot.Vz = -slot.Vz * 0.30f;
-								slot.Vx *= 0.65f;
-								slot.Vy *= 0.65f;
-								slot.SpinRate *= 0.5f;
-							} else {
-								slot.Vz = 0.0f;
-								slot.SpinRate = 0.0f;
-								slot.Angle = static_cast<float>(slot.SpinDir) * 1.48f;
-							}
-						}
-					} else {
-						if (!slot.BledOnLand && !slot.IsCyborg) {
-							slot.BledOnLand = true;
-							DamageFX::Corpse_Landed(Coord(static_cast<int>(slot.X), static_cast<int>(slot.Y), gz_i),
-								static_cast<unsigned>(std::max(0, slot.OwnerID)), slot.Vx, slot.Vy);
-						}
-						bool const is_ice = (!slot.IsOnBridge && cell.Land_Type() == LAND_ICE);
-						int const wet = slot.IsOnBridge ? 0 : std::max(IonStormClass::Sim_Wetness(), IonStormClass::Sim_Snow_Cover());
-						float const decel = is_ice ? 0.40f : (wet > 256 ? 0.85f : 1.35f);
-						float const spd = std::sqrt(slot.Vx * slot.Vx + slot.Vy * slot.Vy);
-						if (spd <= decel) {
-							slot.Vx = 0.0f;
-							slot.Vy = 0.0f;
-							slot.Grounded = true;
-							slot.Angle = 0.0f;
-						} else {
-							float const keep = (spd - decel) / spd;
-							slot.Vx *= keep;
-							slot.Vy *= keep;
-							slot.X += slot.Vx;
-							slot.Y += slot.Vy;
-						}
-						slot.Z = gz;
-					}
-				} else {
-					slot.Z = gz;
-				}
-			}
-
-			if (!slot.Active || slot.Shape == nullptr || slot.Converter == nullptr) {
-				continue;
-			}
-			int const draw_shape = slot.Grounded ? slot.RestShapeNum : slot.ShapeNum;
-			Rect const image = slot.Shape->Get_Rect(draw_shape);
-			if (image.Width <= 0 || image.Height <= 0) {
-				continue;
-			}
-
-			Coord const draw_coord(static_cast<int>(slot.X), static_cast<int>(slot.Y), static_cast<int>(slot.Z));
-			Point2D pt;
-			if (!TacticalMap->Coord_To_Pixel(draw_coord, pt)) {
-				continue;
-			}
-			int const gz_i = Corpse_Ground_Z(slot.X, slot.Y, slot.IsOnBridge);
-			int const fade_window = (slot.MaxAge >= REST_CORPSE_LIFE_FRAMES) ? 45 : 14;
-			int const fade_start = slot.MaxAge - fade_window;
-			ShapeFlags_Type fade_flag = SHAPE_NORMAL;
-			if (slot.Age > fade_start) {
-				int const rem = slot.MaxAge - slot.Age;
-				if (rem <= fade_window / 3) {
-					fade_flag = SHAPE_TRANSLUCENT75;
-				} else if (rem <= (fade_window * 2) / 3) {
-					fade_flag = SHAPE_TRANSLUCENT50;
-				} else {
-					fade_flag = SHAPE_TRANSLUCENT25;
-				}
-			}
-
-			// Draw shadow at ground plane underneath the tumbling/resting corpse.
-			Point2D spt;
-			if (TacticalMap->Coord_To_Pixel(Coord(static_cast<int>(slot.X), static_cast<int>(slot.Y), gz_i), spt)) {
-				int const sh_frame = (slot.ShadowOffset > 0 && draw_shape + slot.ShadowOffset < slot.Shape->Get_Count())
-					? (draw_shape + slot.ShadowOffset)
-					: draw_shape;
-				ShapeFlags_Type const sflags = ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZGRAD);
-				Draw_Shape(*LogicalSurface, *NormalDrawer, slot.Shape, sh_frame, spt, TacticalRect, sflags, nullptr, -4);
-			}
-
-			float const w = static_cast<float>(image.Width);
-			float const h = static_cast<float>(image.Height);
-			float const sx = slot.Grounded ? (slot.UnderHull ? 1.08f : 1.0f) : 1.0f;
-			float const sy = slot.Grounded ? (slot.UnderHull ? 0.86f : 1.0f) : 0.90f;
-			float screen[8];
-			float local[8];
-			Build_Transform_Quad(w, h, w * 0.5f, h * 0.5f, slot.Grounded ? 0.0f : slot.Angle, sx, sy, screen, local);
-
-			GpuSprite_Set_Warp(screen, local);
-			ShapeFlags_Type const bflags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD | fade_flag);
-			Draw_Shape(*LogicalSurface, *slot.Converter, slot.Shape, draw_shape, pt, TacticalRect, bflags, nullptr, -10, ZGRAD_90DEG, slot.Brightness);
-			GpuSprite_Clear_Warp();
 		}
 	}
 
 	void Clear(void)
 	{
-		for (CorpseSlot & slot : _Slots) {
-			slot = CorpseSlot{};
-		}
-		_NextSlot = 0;
-		_LastFrame = -1;
+		_Corpses.clear();
+		_Stock.clear();
+		_SweptFrame = 0;
 	}
 }

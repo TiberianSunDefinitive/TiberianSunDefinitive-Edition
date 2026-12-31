@@ -1,4 +1,5 @@
 #include "gputerrain.h"
+#include "hdterrain.h"
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -546,9 +547,28 @@ static bool Test_Mirror_Query_And_Reflect_Viewport() {
 	return true;
 }
 
+static bool Test_World_Supersample() {
+	CHECK(HdTerrain::World_Supersample(1.001f) == 1);
+	CHECK(HdTerrain::World_Supersample(1.002f) == 2);
+	CHECK(HdTerrain::World_Supersample(2.001f) == 2);
+	CHECK(HdTerrain::World_Supersample(2.002f) == 3);
+	CHECK(HdTerrain::World_Supersample(3.0f) == 3);
+	CHECK(HdTerrain::World_Supersample(3.001f) == 3);
+	CHECK(HdTerrain::World_Supersample(3.002f) == 4);
+	CHECK(HdTerrain::Sheet_Density(-1) == 1);
+	CHECK(HdTerrain::Sheet_Density(0) == 1);
+	CHECK(HdTerrain::Sheet_Density(1) == 1);
+	CHECK(HdTerrain::Sheet_Density(2) == 2);
+	CHECK(HdTerrain::Sheet_Density(3) == 4);
+	CHECK(HdTerrain::Sheet_Density(4) == 4);
+	++s_testsPassed;
+	return true;
+}
+
 int main() {
 	std::cout << "=== Starting GpuTerrain Unit Tests ===\n";
 
+	Test_World_Supersample();
 	Test_Diamond_Unpack();
 	Test_Extra_Unpack();
 	Test_Flatten_Extra_Z();

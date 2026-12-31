@@ -15,6 +15,7 @@
 // - Isotropic foothills show talus modulation and exact symmetry
 
 #include "rmgtopo.h"
+#include "rmgregions.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -76,6 +77,35 @@ bool Is_Symmetric(Grid const & g)
 
 int main(void)
 {
+	{
+		Grid g = Make_Plateau_Grid(120, 38, 81, RMGSymmetry::Mode::None);
+		Grid again = g;
+		RMGRegions::Draw(g, 299);
+		RMGRegions::Draw(again, 299);
+		int x0 = g.Width, y0 = g.Height, x1 = 0, y1 = 0, area = 0;
+		for (int y = 0; y < g.Height; y++) {
+			for (int x = 0; x < g.Width; x++) {
+				if (g.Elevation[g.Index(x, y)] != 8) continue;
+				x0 = std::min(x0, x);
+				y0 = std::min(y0, y);
+				x1 = std::max(x1, x);
+				y1 = std::max(y1, y);
+				area++;
+			}
+		}
+		Check(g.Elevation == again.Elevation && area * 5 < (x1 - x0 + 1) * (y1 - y0 + 1) * 4, "a dry region has repeatable shoulders before trimming its corners");
+		Grid locked = Make_Plateau_Grid(120, 38, 81, RMGSymmetry::Mode::None);
+		auto const before = locked.Elevation;
+		for (size_t i = 0; i < before.size(); i++) locked.Locked[i] = before[i] == 4;
+		RMGRegions::Draw(locked, 299);
+		Check(locked.Elevation == before, "no change to a region surrounded by reserved ground");
+		for (auto mode : {RMGSymmetry::Mode::Rot180, RMGSymmetry::Mode::FourWay}) {
+			Grid copy = Make_Plateau_Grid(120, 38, 81, mode);
+			RMGRegions::Draw(copy, 299);
+			Check(Is_Symmetric(copy), "the whole ridge is mirrored");
+		}
+	}
+
 	// 1. Large rectangular plateau: feature stretches preserve >= 10-cell runs, sheer stretches cap straights <= 9.
 	{
 		bool all_sheer_capped = true;
@@ -113,7 +143,7 @@ int main(void)
 		std::printf("  average feature share: %d%% (%d / %d faces)\n", feat_pct, total_feat, total_all);
 		Check(all_feature_preserved, "feature stretches preserve >= 10-cell straight runs across 20 seeds");
 		Check(all_sheer_capped, "sheer stretches cap straight walls at <= 9 cells across 20 seeds");
-		Check(feat_pct >= 45 && feat_pct <= 75, "feature vs sheer partition stays balanced around 55-65%");
+		Check(feat_pct >= 27 && feat_pct <= 33, "10-cell features alternate with 20-27 cells of sheer cliff");
 		Check(all_4level_valid, "elevation remains strictly on 4-level tiers with no 8-level jumps");
 	}
 
@@ -187,6 +217,35 @@ int main(void)
 			}
 		}
 		Check(margin_ok, ">= 4-cell locked water margin is strictly preserved");
+	}
+
+	// 4b. Right angles are cut back, long walls broken beside the ramp approaches, and no plateau loses its way up.
+	{
+		int corners = 0;
+		int long_walls = 0;
+		bool approaches = true;
+		for (std::uint32_t seed = 500; seed < 540; seed++) {
+			Grid g = Make_Plateau_Grid(88, 22, 65, RMGSymmetry::Mode::None);
+			Shape_Elevation(g, seed);
+			for (int const y : {22, 65}) {
+				for (int const x : {22, 65}) {
+					if (g.Elevation[static_cast<std::size_t>(g.Index(x, y))] == 8) corners++;
+				}
+			}
+			Detail::Contours const c = Detail::Extract_Contours(g, 8);
+			int run = 0;
+			for (std::size_t i = 0; i < c.Faces.size(); i++) {
+				run = i > 0 && c.Faces[i].Side == c.Faces[i - 1].Side ? run + 1 : 1;
+				if (run == WALL_MAX_STRAIGHT + 1) long_walls++;
+			}
+			if (Measure_Metrics(g, 8).FeatureRunsAtLeast10 < 2) approaches = false;
+		}
+		std::printf("  %d of 160 corners left, %d walls over %d cells on 40 plateaus\n", corners, long_walls, WALL_MAX_STRAIGHT);
+		Check(corners < 16, "the right angles of a square plateau are cut back");
+		Check(long_walls < 40, "a ramp approach and the wall beside it seldom make one long line");
+		Check(approaches, "every plateau keeps two straight ramp approaches");
+		Check(Detail::Corner_Reach(4) == 1 && Detail::Corner_Reach(10) == 0 && Detail::Corner_Reach(20) == 4 && Detail::Corner_Reach(60) == CORNER_MAX_CUT,
+			"a corner cut leaves a wall its ramp approach");
 	}
 
 	// 5. Isotropic foothills: symmetric on Rot180/FourWay, bounded [-2, +2], talus rises near escarpment.

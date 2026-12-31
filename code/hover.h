@@ -69,6 +69,9 @@ class HoverLocomotionClass : public LocomotionClass
 		int Drift_Y_Q8(void) const { return(DriftY_Q8); }
 		bool Has_Hover_Dyn(void) const { return(HasHoverDyn); }
 
+		/// What it floats in a tick now, leptons.
+		int Step_Speed(void) const;
+
 	private:
 
 		/*

@@ -36,6 +36,11 @@ float Mesh_Shadow_Vis(vec2 tact_px, float wz_local, vec3 wnorm)
 	if (u_meshShadow[3].x < 0.5) {
 		return 1.0;
 	}
+	// A face that looks straight at the viewer is painted rock with its light already in it (the TUN_ models). The bound is
+	// that of the numbers' own rounding: on a round hull it would be less than a pixel.
+	if (dot(wnorm, vec3(0.61237244, -0.61237244, 0.5)) > 0.999999) {
+		return 1.0;
+	}
 	vec3 wnorm_iso = vec3(
 		0.70710678 * (wnorm.x + wnorm.y),
 		0.70710678 * (wnorm.x - wnorm.y),

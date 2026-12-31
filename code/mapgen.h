@@ -46,6 +46,7 @@ enum BiomeType {
 	BIOME_MUTATED,
 	BIOME_PACIFICNW,
 	BIOME_TOKYO,
+	BIOME_BADLANDS,
 	BIOME_COUNT,
 
 	BIOME_FIRST = 0,
@@ -657,6 +658,9 @@ class MapGeneratorClass
 		bool Settle_Water(int region_id, bool is_sinking);
 		bool Raise_Land_Round_Water(int region_id, Cell const & origin);
 		bool Has_Coasts(void) const { return(SeedData.Biome == BIOME_PACIFICNW); }
+		// Where harbors and ways along the water ask what kind of water they stand on.
+		bool Notes_Waters(void) const { return(Has_Coasts() || SeedData.Biome == BIOME_TOKYO); }
+		bool Uses_River_Beds(void) const { return(Has_Coasts() || SeedData.Biome == BIOME_BADLANDS); }
 		bool Seed_Lake(const Cell & cell, bool again = false);
 		bool Seed_Arctic_Lake(const Cell & cell);
 		bool Seed_River(const Cell & cell, double start_angle, bool is_branch);
@@ -843,7 +847,7 @@ inline bool My_In_Radar(Cell const &cell)
 bool Do_Random_Map(HWND, bool (*callback)());
 
 // Raise whenever the generator's output for a given seed changes, so cached previews of generated maps are rebuilt.
-int const RMG_OUTPUT_REVISION = 36;
+int const RMG_OUTPUT_REVISION = 39;
 
 // Generates the map RandomMapGen.SeedData describes and writes its full-colour preview with start
 // markers to path (MapPreviewClass::Write_Raw). Nothing else is written; RandMap.img and the rmcache stay as they were.
@@ -852,6 +856,20 @@ bool Render_Random_Map_Preview(char const * path, bool (*callback)());
 // Set while the shell draws generation progress itself; the percentage generation has reached.
 extern bool RMGQuietProgress;
 extern int RMGProgressPercent;
+
+// Sets the percentage back for a new build, unless an RMGProgressPress holds it.
+void RMG_Begin_Progress(void);
+
+// One press of a button may take several builds until a map fits. While one of these lives the percentage does
+// not go back: each further build fills what the ones before it left.
+class RMGProgressPress
+{
+	public:
+		RMGProgressPress(void);
+		~RMGProgressPress(void);
+		RMGProgressPress(RMGProgressPress const &) = delete;
+		RMGProgressPress & operator=(RMGProgressPress const &) = delete;
+};
 
 // Set by Do_Random_Map: was the preview served from the rmcache rather than generated?
 extern bool RMGCacheHit;
@@ -946,6 +964,8 @@ void RMG_Lay_Creeks(unsigned terrain_seed);
 // The undergrowth (rmgundergrowth.cpp): the plants of a theater's control file, and planting them.
 void RMG_Read_Undergrowth(CCINIClass const & ini, char const * theater);
 bool RMG_Has_Undergrowth(void);
+void RMG_Raise_Badlands(unsigned terrain_seed);
+void RMG_Paint_Badlands(unsigned terrain_seed);
 void RMG_Plant_Undergrowth(unsigned terrain_seed);
 void RMG_Plant_Xeno_Flora(unsigned terrain_seed);
 
@@ -983,6 +1003,8 @@ void RMG_Clear_Planned_Rails(void);
 void RMG_Plan_Rail_Corridor(unsigned terrain_seed);
 void RMG_Lay_Rails(unsigned terrain_seed);
 bool RMG_Is_Planned_Rail(Cell const & cell);
+bool RMG_Is_By_Planned_Rail(Cell const & cell);
+void RMG_Hold_Rail_Ground(bool is_held);
 bool RMG_Can_Road_Cross_Rail(Cell const & cell, int side);
 
 // The cliff or the ground that a mouth of a tunnel took the place of, and all cells that the tunnels need as they are.
@@ -1008,6 +1030,7 @@ unsigned RMG_Terrain_Seed(void);
 // The small towns and the buildings that stand alone (rmgtown.cpp), in the order the generator calls them.
 void RMG_Read_Town(CCINIClass const & ini, char const * theater);
 void RMG_Prepare_Towns(unsigned terrain_seed);
+void RMG_Forget_Towns(void);
 bool RMG_Build_Town(int settlement, Cell & middle);
 bool RMG_Is_In_Town(Cell const & cell);
 struct RMGWaterHouse

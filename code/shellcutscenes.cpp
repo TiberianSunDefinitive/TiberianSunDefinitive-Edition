@@ -37,6 +37,7 @@
 #include "shellmenu.h"
 #include "shellmissions.h"
 #include "shellscreen.h"
+#include "shellscroll.h"
 #include "taction.hh"
 #include "theme.h"
 #include "tmission.hh"
@@ -59,7 +60,8 @@ enum CutscenesHitType {
 	HIT_TAB,
 	HIT_ROW,
 	HIT_LIST,
-	HIT_PLAY
+	HIT_PLAY,
+	HIT_SCROLL
 };
 
 struct CampaignTabType
@@ -316,9 +318,19 @@ class CutscenesScreenClass : public ShellScreenClass
 		ArchiveType const & Archive(int tab) const {return(Archives[tab]);}
 
 	protected:
+		virtual HoloRectType Navigation_Region(void) const override
+		{
+			float const y = SHELL_BODY_Y + SHELL_TAB_H + 24.0f;
+			return {SHELL_MARGIN, y, SHELL_CONTENT_W, 1900.0f - y};
+		}
 		virtual void Render(ShellCanvasClass & canvas) override;
 		virtual int Click(int id, int arg, int direction) override;
 		virtual int Key(int code, int key) override;
+		virtual void Drag(int id, int, float fraction) override
+		{
+			if (id == HIT_SCROLL) Scroll = ScrollBar.Drag(fraction);
+		}
+		virtual void Release(int, int) override {ScrollBar.Release();}
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual int Abandoned(void) override {return(0);}
 		virtual bool Header_Nod(void) const override {return(_Tabs[Tab].Nod);}
@@ -340,6 +352,7 @@ class CutscenesScreenClass : public ShellScreenClass
 		int Tab;
 		int Selected;
 		int Scroll;
+		ShellRowScrollClass ScrollBar;
 		int Visible;
 		bool KeepInView;	// Bring the selected row, and its mission's heading, into view at the next draw.
 
@@ -478,6 +491,7 @@ int CutscenesScreenClass::Click(int id, int arg, int direction)
 		case HIT_BACK:
 			return(0);
 		case HIT_TAB:
+			Transition_Tab(Tab, arg);
 			Show_Tab(arg);
 			return(-1);
 		case HIT_ROW:
@@ -491,7 +505,7 @@ int CutscenesScreenClass::Click(int id, int arg, int direction)
 }
 
 
-int CutscenesScreenClass::Key(int code, int)
+int CutscenesScreenClass::Key(int code, int key)
 {
 	if (Loading && code != VK_ESCAPE && code != VK_BACK) return(-1);
 	switch (code) {
@@ -506,15 +520,18 @@ int CutscenesScreenClass::Key(int code, int)
 			return(-1);
 		case VK_LEFT:
 		case VK_RIGHT:
-		case VK_TAB:
-			for (int step = 1; step < TAB_COUNT; step++) {
-				int const tab = (Tab + (code == VK_LEFT ? TAB_COUNT - step : step)) % TAB_COUNT;
+		case VK_TAB: {
+			int const step = code == VK_LEFT || (code == VK_TAB && (key & WWKEY_SHIFT_BIT)) ? -1 : 1;
+			for (int distance = 1; distance < TAB_COUNT; distance++) {
+				int const tab = (Tab + TAB_COUNT + step * distance) % TAB_COUNT;
 				if (Archives[tab].Installed) {
+					Transition_Tab(0, step);
 					Show_Tab(tab);
 					break;
 				}
 			}
 			return(-1);
+		}
 		case VK_RETURN:
 		case 'P':
 			return(2);
@@ -525,7 +542,7 @@ int CutscenesScreenClass::Key(int code, int)
 
 void CutscenesScreenClass::Wheel(int id, int, int steps)
 {
-	if (id == HIT_LIST || id == HIT_ROW) {
+	if (id == HIT_LIST || id == HIT_ROW || id == HIT_SCROLL) {
 		Scroll = std::clamp(Scroll - steps, 0, std::max(0, (int)Archives[Tab].Rows.size() - Visible));
 	}
 }
@@ -542,9 +559,12 @@ void CutscenesScreenClass::Render_Tabs(ShellCanvasClass & canvas, float x, float
 		bool const hover = usable && !on && Is_Hover(HIT_TAB, tab);
 		float const tx = x + tab * (tabw + gap);
 		ShellFocusInkType const mark = Shell_Open_Tab(canvas, tx, y, tabw, h, on, hover);
-		canvas.Fill(tx, y, 8.0f, h, _Tabs[tab].Nod ? SHELL_RED : SHELL_AMBER, usable ? 255 : 90);
 		unsigned const ink = on ? mark.Ink : (usable || Loading ? SHELL_WHITE : SHELL_RULE2);
-		canvas.Text(tx + 36.0f, y + (h - 26.0f) / 2.0f - 2.0f, _Tabs[tab].Label, SHELL_FONT_MONO, 26.0f, ink, SHELL_ALIGN_LEFT, 0.14f);
+		bool const nod = _Tabs[tab].Nod;
+		unsigned const accent = nod ? SHELL_RED : SHELL_AMBER;
+		Holo_Draw_Mark(canvas, nod ? HOLO_MARK_NOD : HOLO_MARK_GDI, tx + 26.0f, y + (h - 62.0f) * 0.5f, 62.0f,
+			on ? accent : ink, usable || Loading ? 255 : 100);
+		canvas.Text(tx + 110.0f, y + (h - 26.0f) / 2.0f - 2.0f, _Tabs[tab].Label, SHELL_FONT_MONO, 26.0f, ink, SHELL_ALIGN_LEFT, 0.10f);
 		char count[32];
 		if (Loading) {
 			count[0] = '\0';
@@ -564,16 +584,13 @@ void CutscenesScreenClass::Render_List(ShellCanvasClass & canvas, float x, float
 	ArchiveType const & archive = Archives[Tab];
 	unsigned const bar = _Tabs[Tab].Nod ? SHELL_RED : SHELL_AMBER;
 	Panel(canvas, x, y, w, h);
-	float top = Panel_Head(canvas, x, y, w, "CUT", "CUTSCENES", bar);
+	float top = y + 12.0f;
 
 	float const crole = x + 36.0f;
-	float const cfeed = x + 560.0f;
 	float const clen = x + w - 300.0f;
 	float const ctag = x + w - 40.0f;
-	canvas.Text(crole, top + 18.0f, "MISSION " SHELL_DOT " CUTSCENE", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	canvas.Text(cfeed, top + 18.0f, "FEED", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	canvas.Text(crole, top + 18.0f, "MISSION", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	canvas.Text(clen, top + 18.0f, "LENGTH", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
-	canvas.Text(ctag, top + 18.0f, "CC " SHELL_DOT " SOURCE", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 	top += 58.0f;
 	top += 6.0f;
 
@@ -612,7 +629,7 @@ void CutscenesScreenClass::Render_List(ShellCanvasClass & canvas, float x, float
 			} else {
 				Fit_Line(canvas, crole + 250.0f, ry + 18.0f, clen - crole - 420.0f, Shell_Upper(mission.Name.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 26.0f, SHELL_WHITE);
 			}
-			canvas.Text(ctag, ry + 22.0f, mission.Completed ? "COMPLETE" : "NOT COMPLETE", SHELL_FONT_MONO, 20.0f, mission.Completed ? SHELL_GREEN : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+			if (mission.Completed) canvas.Text(ctag, ry + 22.0f, "COMPLETE", SHELL_FONT_MONO, 20.0f, SHELL_GREEN, SHELL_ALIGN_RIGHT, 0.14f);
 			continue;
 		}
 
@@ -640,24 +657,17 @@ void CutscenesScreenClass::Render_List(ShellCanvasClass & canvas, float x, float
 		}
 
 		unsigned const ink = selected ? mark.Ink : (facts.Available ? SHELL_WHITE : SHELL_MUTED);
-		unsigned const soft = selected ? mark.InkSoft : SHELL_MUTED;
 		canvas.Text(crole + 40.0f, ty, Role_Label(entry.Role), SHELL_FONT_BODY_BOLD, 28.0f, ink);
-		canvas.Text(cfeed, ty + 2.0f, entry.Name.c_str(), SHELL_FONT_MONO, 24.0f, soft, SHELL_ALIGN_LEFT, 0.1f);
 		if (facts.Available) {
 			canvas.Text(clen, ty + 2.0f, Clock(facts.Seconds).c_str(), SHELL_FONT_HUD_NUM, 24.0f, ink, SHELL_ALIGN_RIGHT);
-			std::string tags = std::string(facts.Captions ? "CC  " : "") + (facts.Restored ? "RESTORED" : "ORIGINAL");
-			canvas.Text(ctag, ty + 4.0f, tags.c_str(), SHELL_FONT_MONO, 20.0f, soft, SHELL_ALIGN_RIGHT, 0.12f);
 		} else {
 			canvas.Text(ctag, ty + 4.0f, "NOT INSTALLED", SHELL_FONT_MONO, 20.0f, selected ? mark.Ink : SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.12f);
 		}
 		Hit(x, ry, w, rowh, HIT_ROW, index);
 	}
 
-	if (count > Visible) {
-		float const track = Visible * rowh;
-		float const bar_h = std::max(40.0f, track * Visible / count);
-		float const at = (track - bar_h) * Scroll / std::max(1, count - Visible);
-		canvas.Fill(x + w - 8.0f, top + at, 4.0f, bar_h, SHELL_RULE2);
+	if (ScrollBar.Draw(canvas, x + w, top, Visible * rowh, count, Visible, Scroll, Is_Hover_Id(HIT_SCROLL))) {
+		Hit(x + w - ScrollBar.WIDTH, top, ScrollBar.WIDTH, Visible * rowh, HIT_SCROLL, 0, SHELL_HIT_DRAG);
 	}
 }
 
@@ -683,8 +693,7 @@ void CutscenesScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, flo
 
 	Find_Still();
 	if (!entry.Open) {
-		Icon(canvas, SHELL_ICON_LOCK, sx + sw / 2.0f, sy + sh / 2.0f - 40.0f, 48.0f, SHELL_RULE2);
-		canvas.Text(sx + sw / 2.0f, sy + sh / 2.0f + 40.0f, "CLASSIFIED", SHELL_FONT_DISPLAY, 34.0f, SHELL_RULE2, SHELL_ALIGN_CENTER, 0.14f);
+		Icon(canvas, SHELL_ICON_LOCK, sx + sw / 2.0f, sy + sh / 2.0f, 48.0f, SHELL_RULE2);
 	} else if (!StillPixels.empty()) {
 		float const scale = std::min(sw / StillWidth, sh / StillHeight);
 		float const dw = StillWidth * scale;
@@ -727,10 +736,8 @@ void CutscenesScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, flo
 			char const * Label;
 			std::string Value;
 		} const facts_rows[] = {
-			{"FEED", entry.Name},
 			{"LENGTH", facts.Available ? Clock(facts.Seconds) : std::string(SHELL_EN_DASH)},
 			{"CAPTIONS", facts.Captions ? "YES" : "NONE"},
-			{"SOURCE", !facts.Available ? "NOT INSTALLED" : (facts.Restored ? "RESTORED VIDEO" : "ORIGINAL VIDEO")},
 		};
 		for (auto const & fact : facts_rows) {
 			canvas.Text(sx, ly + 4.0f, fact.Label, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
@@ -738,8 +745,6 @@ void CutscenesScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, flo
 			ly += 54.0f;
 		}
 	}
-	float const by = y + h - 60.0f - 104.0f;
-	Button(canvas, sx, by, sw, 104.0f, "PLAY CUTSCENE", HIT_PLAY, 0, true, entry.Open && facts.Available);
 }
 
 
@@ -757,18 +762,22 @@ void CutscenesScreenClass::Render(ShellCanvasClass & canvas)
 		{"OPEN", fraction, _Tabs[Tab].Nod ? SHELL_RED : SHELL_AMBER, SHELL_BLACK},
 	});
 
-	float const tabh = 76.0f;
-	float const top = SHELL_BODY_Y;
-	float const bottom = 1840.0f;
+	HoloRectType const content = Navigation_Region();
 	float const gap = 24.0f;
 	float const detailw = 1180.0f;
-	float const listw = SHELL_CONTENT_W - detailw - gap;
-	Render_Tabs(canvas, SHELL_MARGIN, top, SHELL_CONTENT_W, tabh);
-	Render_List(canvas, SHELL_MARGIN, top + tabh + 24.0f, listw, bottom - top - tabh - 24.0f);
-	Render_Detail(canvas, SHELL_MARGIN + listw + gap, top + tabh + 24.0f, detailw, bottom - top - tabh - 24.0f);
+	float const listw = content.W - detailw - gap;
+	Render_Tabs(canvas, content.X, SHELL_BODY_Y, content.W, SHELL_TAB_H);
+	Render_List(canvas, content.X, content.Y, listw, content.H);
+	Render_Detail(canvas, content.X + listw + gap, content.Y, detailw, content.H);
 
 	float const by = SHELL_FOOT_Y;
-	Button(canvas, SHELL_MARGIN, by, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, false);
+	Button(canvas, SHELL_MARGIN, by, SHELL_BACK_W, SHELL_FOOT_H, "BACK", HIT_BACK, 0, false);
+	if (Selected >= 0) {
+		ArchiveType const & archive = Archives[Tab];
+		int const chosen = archive.Rows[Selected].Entry;
+		Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - SHELL_MAIN_W, by, SHELL_MAIN_W, SHELL_FOOT_H, "PLAY CUTSCENE", HIT_PLAY, 0, true,
+			archive.Entries[chosen].Open && archive.Facts[chosen].Available);
+	}
 }
 
 

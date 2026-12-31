@@ -15,11 +15,14 @@
 #include "_rect.h"
 #include "_tactica.h"
 #include "_xmouse.h"
+#include "autodetail.h"
 #include "compositedirty.h"
+#include "dbgprint.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gscreen.h"
 #include "house.h"
+#include "liveplay.h"
 #include "misc.h"
 #include "options.h"
 #include "rulegate.h"
@@ -89,7 +92,7 @@ bool Observer_Zoom_Allowed(void)
 /// </summary>
 static bool Zoom_Held(void)
 {
-	return(TacticalMap->ZoomFactor != 1.0 || (Scen != NULL && Scen->IsInputLocked));
+	return(TacticalMap->ZoomFactor != 1.0 || (Scen != NULL && Scen->IsInputLocked && !LivePlay::Editing()));
 }
 
 
@@ -102,6 +105,12 @@ bool Camera_Zoom_Takes_Input(void)
 float Camera_Zoom(void)
 {
 	return(_Shown);
+}
+
+
+float Camera_Buffer_Zoom(void)
+{
+	return _ViewZoom;
 }
 
 
@@ -183,6 +192,19 @@ Point2D Observer_Zoom_Screen_To_View_Any(Point2D const & screen)
 }
 
 
+void Observer_Zoom_Screen_To_View_Exact(Point2D const & screen, float & x, float & y)
+{
+	Rect const & full = Tactical_Screen_Rect();
+	if (Zoom_Is_Identity() || full.Width <= 0 || full.Height <= 0) {
+		x = static_cast<float>(screen.X - TacticalRect.X);
+		y = static_cast<float>(screen.Y - TacticalRect.Y);
+		return;
+	}
+	x = static_cast<float>(_OffsetX + (screen.X - full.X) / _Shown);
+	y = static_cast<float>(_OffsetY + (screen.Y - full.Y) / _Shown);
+}
+
+
 Point2D Observer_Zoom_View_To_Screen(Point2D const & point)
 {
 	Rect const & full = Tactical_Screen_Rect();
@@ -207,6 +229,21 @@ bool Camera_Zoom_Mouse(Point2D & view_point)
 }
 
 
+Rect Camera_Zoom_Part(float zoom)
+{
+	float x, y, w, h;
+	Camera_Zoom_Shown(x, y, w, h);
+	Point2D mouse;
+	bool const at_mouse = Camera_Zoom_Mouse(mouse);
+	float const about_x = at_mouse ? (float)mouse.X : x + w * 0.5f;
+	float const about_y = at_mouse ? (float)mouse.Y : y + h * 0.5f;
+	float const grown = _Shown / std::max(zoom, CAMERA_ZOOM_MIN);
+	int const left = (int)std::floor(about_x - (about_x - x) * grown) - TacticalRect.X;
+	int const top = (int)std::floor(about_y - (about_y - y) * grown) - TacticalRect.Y;
+	return(Rect(left, top, (int)std::ceil(w * grown), (int)std::ceil(h * grown)));
+}
+
+
 void Observer_Zoom_Publish(void)
 {
 	Rect const & full = Tactical_Screen_Rect();
@@ -215,12 +252,15 @@ void Observer_Zoom_Publish(void)
 	Video_Set_Tactical_Zoom(x, y, w, h, full.X, full.Y, full.Width, full.Height);
 	if (TacticalMap != nullptr) {
 		Video_Set_Tactical_Zoom_Origin((double)TacticalMap->TacPixelX + _OffsetX, (double)TacticalMap->TacPixelY + _OffsetY, _Anchored);
+	} else {
+		Video_Set_Tactical_Zoom_Origin(0.0, 0.0, false);
 	}
 }
 
 
 void Observer_Zoom_Reset(void)
 {
+	WorldDetail = AutoDetail();
 	_Shown = 1.0f;
 	_Target = 1.0f;
 	_Pending = 0.0f;
@@ -236,6 +276,7 @@ void Observer_Zoom_Reset(void)
 	_StartFocus = Point2D(0, 0);
 	_SettledSec = 0.0f;
 	Video_Reset_Tactical_Zoom();
+	Video_Set_Tactical_Zoom_Origin(0.0, 0.0, false);
 }
 
 
@@ -277,6 +318,7 @@ static float Start_Zoom(void)
 /// </summary>
 static void Capture_Anchor(bool at_mouse)
 {
+	_Glide.Tail = 0.0;	// Carry the speed into a new gesture from the position on screen.
 	Rect const full = Tactical_Screen_Rect();
 	float sx = full.Width * 0.5f;
 	float sy = full.Height * 0.5f;
@@ -291,6 +333,9 @@ static void Capture_Anchor(bool at_mouse)
 	_AnchorY.Screen = sy;
 	_AnchorX.Map = (double)TacticalMap->TacPixelX + _OffsetX + sx / _Shown;
 	_AnchorY.Map = (double)TacticalMap->TacPixelY + _OffsetY + sy / _Shown;
+	double const goal = Zoom_Held() ? 1.0 : (double)_Target;
+	ZoomView::Rest_On_Pixels(_AnchorX, goal);
+	ZoomView::Rest_On_Pixels(_AnchorY, goal);
 	_Anchored = true;
 	_Placed = false;
 	_SettledSec = 0.0f;
@@ -322,6 +367,28 @@ void Camera_Zoom_Reset_View(void)
 }
 
 
+bool Camera_Zoom_Bench_Set(float zoom)
+{
+	if (!Camera_Zoom_Takes_Input()) {
+		return(false);
+	}
+	_StartPending = false;
+	Capture_Anchor(false);
+	_Pending = 0.0f;
+	_Target = std::clamp(zoom, CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
+	_Shown = _Target;
+	_Glide = ZoomView::Glide();
+	_SettledSec = 1.0f;
+	return(true);
+}
+
+
+bool Camera_Zoom_Bench_At_Rest(void)
+{
+	return(!_StartPending && !_Anchored && _Shown == _Target && _ViewZoom == _Shown);
+}
+
+
 /// <summary>
 /// Sizes the drawn view for a new view zoom. The caller sets the tactical position again.
 /// </summary>
@@ -331,6 +398,19 @@ static void Resize_View(Rect const & full, float view_zoom)
 	_Resizing = true;
 	Map.Set_View_Dimensions(full);
 	_Resizing = false;
+}
+
+
+void Camera_Zoom_Restore(Point2D const & center, float zoom)
+{
+	Observer_Zoom_Reset();
+	_StartPending = false;
+	if (Camera_Zoom_Takes_Input()) _Shown = _Target = std::clamp(zoom, CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
+	Resize_View(Tactical_Screen_Rect(), _Shown);
+	TacticalMap->Set_Tactical_Position(center);
+	CompositeDirty_Reset();
+	Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	Observer_Zoom_Publish();
 }
 
 
@@ -352,7 +432,7 @@ void Observer_Zoom_Apply(void)
 	bool const laid_out = ScenarioActive && TacticalMap != NULL && TacticalScreenRect.Width > 0 && TacticalScreenRect.Height > 0;
 
 	if (!laid_out || !Observer_Zoom_Allowed()) {
-		bool const was = _Shown != 1.0f || _ViewZoom != 1.0f || _OffsetX != 0.0f || _OffsetY != 0.0f;
+		bool const was = _Shown != 1.0f || _ViewZoom != 1.0f || _OffsetX != 0.0f || _OffsetY != 0.0f || _Anchored;
 		_Shown = 1.0f;
 		_Target = 1.0f;
 		_Pending = 0.0f;
@@ -362,9 +442,11 @@ void Observer_Zoom_Apply(void)
 		_OffsetY = 0.0f;
 		_Anchored = false;
 		_Placed = false;
+		_SettledSec = 0.0f;
 		if (laid_out && !View_Matches(full)) {
 			Resize_View(full, 1.0f);
 			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+			Observer_Zoom_Publish();
 		} else if (was) {
 			Observer_Zoom_Publish();
 		}
@@ -429,23 +511,16 @@ void Observer_Zoom_Apply(void)
 		want_y = ZoomView::Place(_AnchorY, _Shown, scrolled_y, full.Height / _Shown, boxed, camera.Y, camera.Height);
 	}
 
-	/*
-	 * The drawn view grows before the picture eases out, by half as much again as the step needs
-	 * so that a spin of the wheel resizes once or twice, and shrinks to the shown part once the
-	 * picture settles. Each resize reallocates the view's buffers once, as a whole step did.
-	 */
-	bool const settled_long = !smooth || dt <= 0.0f || _SettledSec >= 0.25f;
-	float view_zoom = _ViewZoom;
-	float const low = std::min(_Shown, goal);
-	if (low < _ViewZoom - 0.0001f) {
-		view_zoom = (smooth && goal > 1.26f)
-			? std::clamp(_ViewZoom / (float)std::pow(_ViewZoom / low, 1.5f), CAMERA_ZOOM_MIN, low)
-			: (smooth ? CAMERA_ZOOM_MIN : low);
-		_SettledSec = 0.0f;
-	} else if (settled && settled_long && _ViewZoom != _Shown) {
-		view_zoom = _Shown;
-	}
+	// The drawn view changes only when the glide reaches another stop or comes to rest.
+	bool const settled_long = !smooth || held || _SettledSec >= 0.15f;
+	float const view_zoom = ZoomView::View_Zoom(_ViewZoom, _Shown, goal, settled_long);
 	bool const resize = view_zoom != _ViewZoom || !View_Matches(full);
+	// World supersampling = Auto gives detail up, or takes it back, only while the zoom rests.
+	bool const eased = WorldDetail.Tick(dt, Video_Gpu_Time_Ms(), (Options.RenderFPS > 0) ? 1000.0 / Options.RenderFPS : 0.0,
+		settled_long && !held && !resize && !Viewdiag_Hold_Detail());
+	if (eased) {
+		DebugString("Zoom %.2f: graphics %.1f ms a picture, World supersampling = Auto goes to step %d\n", _Shown, Video_Gpu_Time_Ms(), WorldDetail.Step());
+	}
 	if (resize) {
 		Resize_View(full, view_zoom);
 	}

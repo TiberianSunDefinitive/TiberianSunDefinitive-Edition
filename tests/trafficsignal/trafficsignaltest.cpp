@@ -9,9 +9,14 @@
 
 // Unit tests for the pure-logic BC traffic signal and crossing state machine (trafficsignal.h).
 
+#include "terrainlight.h"
 #include "trafficsignal.h"
 
 #include <cstdio>
+#include <cstring>
+#include <map>
+#include <utility>
+#include <vector>
 
 static int Failures = 0;
 
@@ -23,9 +28,198 @@ static void Check(bool condition, char const * what)
 	}
 }
 
+namespace {
+
+using namespace TrafficSignal;
+
+// A few junctions and poles on an empty map.
+struct Town
+{
+	std::vector<Site> Sites;
+	std::map<std::pair<int, int>, Pole> Poles;
+
+	void Junction(int x, int y, int width, char const * prefix, unsigned corners = 15)
+	{
+		static char const * const TOKYO[] = {"TKYSIGN01", "TKYSIGN02", "TKYSIGN03", "TKYSIGN04"};
+		static char const * const NORTHWEST[] = {"PNWTRF01", "PNWTRF02", "PNWTRF03", "PNWTRF04"};
+		bool const tokyo = std::strcmp(prefix, "TKYSIGN") == 0;
+		Sites.push_back({x, y, width, width});
+		for (int i = 0; i < 4; ++i) {
+			if ((corners & (1u << i)) == 0) continue;
+			int const px = CORNERS[i][0] < 0 ? x - 1 : x + width;
+			int const py = CORNERS[i][1] < 0 ? y - 1 : y + width;
+			// As in the rules: the first and the third pole say cycle_ns in Tokyo and cycle_ew in the Pacific Northwest.
+			bool const ew = tokyo ? i % 2 == 1 : i % 2 == 0;
+			Poles[{px, py}] = {ew ? Mode::CYCLE_EW : Mode::CYCLE_NS, tokyo ? TOKYO[i] : NORTHWEST[i]};
+		}
+	}
+
+	auto Site_At() const
+	{
+		return [this](int x, int y) {
+			for (Site const & site : Sites) {
+				if (x >= site.X && x < site.X + site.Width && y >= site.Y && y < site.Y + site.Height) return site;
+			}
+			return Site();
+		};
+	}
+
+	auto Pole_At() const
+	{
+		return [this](int x, int y) {
+			auto const found = Poles.find({x, y});
+			return found == Poles.end() ? Pole() : found->second;
+		};
+	}
+
+	bool Car(int x, int y, int dx, int dy, int tick) const { return Car_Must_Wait(x, y, dx, dy, tick, Site_At(), Pole_At()); }
+	bool Walker(int x, int y, int dx, int dy, int per_cell, int tick) const { return Walker_Must_Wait(x, y, dx, dy, per_cell, tick, Site_At(), Pole_At()); }
+
+	// What the pole that a driver on this road looks at shows.
+	int Shown(int px, int py, int tick) const
+	{
+		Pole const pole = Pole_At()(px, py);
+		Site const site = Site_Of_Pole(pole, px, py, Site_At());
+		return Cross_Signal(site.X, site.Y, pole.Kind == Mode::CYCLE_EW ? Axis::ALONG_X : Axis::ALONG_Y, tick).Frame;
+	}
+};
+
+
+// The way a car comes in from each arm (east, north, west, south).
+constexpr int INWARD[4][2] = {{-1, 0}, {0, 1}, {1, 0}, {0, -1}};
+
+
+void Test_Every_Arm(char const * prefix, int width)
+{
+	Town town;
+	int const x = 91;
+	int const y = 130;
+	town.Junction(x, y, width, prefix);
+	bool cars_see_their_light = true, walkers_safe = true, walkers_get_over = true, inside_drives_on = true, both_go = false;
+	for (int side = 0; side < 4; ++side) {
+		int const dx = INWARD[side][0];
+		int const dy = INWARD[side][1];
+		bool walked = false;
+		for (int lane = 0; lane < width; ++lane) {
+			int const edge_x = dx > 0 ? x : dx < 0 ? x + width - 1 : x + lane;
+			int const edge_y = dy > 0 ? y : dy < 0 ? y + width - 1 : y + lane;
+			// The two poles whose arm lies across this road.
+			int const first = dx != 0 ? 1 : 0;
+			for (int tick = 0; tick < 2 * CROSS_CYCLE_TICKS; ++tick) {
+				bool const wait = town.Car(edge_x - 2 * dx, edge_y - 2 * dy, dx, dy, tick);
+				for (int i = first; i < 4; i += 2) {
+					int const frame = town.Shown(CORNERS[i][0] < 0 ? x - 1 : x + width, CORNERS[i][1] < 0 ? y - 1 : y + width, tick);
+					cars_see_their_light &= wait == (frame != 0);
+				}
+				inside_drives_on &= !town.Car(edge_x - dx, edge_y - dy, dx, dy, tick) && !town.Car(edge_x, edge_y, dx, dy, tick)
+					&& !town.Car(edge_x - 2 * dx, edge_y - 2 * dy, -dx, -dy, tick) && !town.Car(edge_x - 3 * dx, edge_y - 3 * dy, dx, dy, tick);
+				both_go |= !wait && !town.Car(x + 1 - 2 * dy - (dy > 0 ? 1 : 0) + (dy < 0 ? width - 2 : 0), y + 1 - 2 * dx - (dx > 0 ? 1 : 0) + (dx < 0 ? width - 2 : 0), dy, dx, tick);
+				// Somebody crosses this arm, on the zebra or one cell further out.
+				for (int out = 1; out <= 2; ++out) {
+					int const per_cell = 24;
+					if (town.Walker(edge_x - out * dx, edge_y - out * dy, dy, dx, per_cell, tick)) continue;
+					walked = true;
+					for (int later = 0; later < width * per_cell; ++later) {
+						walkers_safe &= town.Car(edge_x - 2 * dx, edge_y - 2 * dy, dx, dy, tick + later);
+					}
+				}
+			}
+		}
+		walkers_get_over &= walked;
+	}
+	char text[120];
+	std::snprintf(text, sizeof(text), "%s, %d cells wide: each car stops when the pole it looks at is not green", prefix, width);
+	Check(cars_see_their_light, text);
+	Check(inside_drives_on, "... never on the zebra, in the junction, leaving it or a cell too early");
+	Check(!both_go, "... and never do both roads have green");
+	Check(walkers_get_over, "... on every arm the walkers get their turn");
+	Check(walkers_safe, "... and are over before that arm's cars go");
+}
+
+
+void Test_Neighbours()
+{
+	for (int gap = 1; gap <= 4; ++gap) {
+		Town town;
+		// 95 and 98 lie in different blocks of the phase, so the two lights differ.
+		int const second = 95 + 2 + gap;
+		town.Junction(95, 60, 2, "TKYSIGN");
+		town.Junction(second, 60, 2, "TKYSIGN");
+		bool own = true, eastbound = true, saw_wait = false, saw_go = false;
+		for (auto const & [at, pole] : town.Poles) {
+			Site const site = Site_Of_Pole(pole, at.first, at.second, town.Site_At());
+			int const number = pole.Name[8] - '1';
+			own &= site.Is_Any() && at.first == (CORNERS[number][0] < 0 ? site.X - 1 : site.X + 2);
+		}
+		int const stop = gap >= 2 ? second - 2 : second - 1;
+		for (int tick = 0; tick < CROSS_CYCLE_TICKS; ++tick) {
+			bool const wait = town.Car(stop, 60, 1, 0, tick);
+			eastbound &= wait == (Cross_Signal(second, 60, Axis::ALONG_X, tick).Colour != Light::GREEN);
+			saw_wait |= wait;
+			saw_go |= !wait;
+		}
+		char text[120];
+		std::snprintf(text, sizeof(text), "Two junctions %d apart: every pole keeps to its own", gap);
+		Check(own, text);
+		Check(eastbound && saw_wait && saw_go, "... and a car between them obeys the one ahead");
+	}
+}
+
+
+void Test_Missing_And_Turned_Poles()
+{
+	for (unsigned corners : {1u, 2u, 4u, 8u}) {
+		Town whole, worn;
+		whole.Junction(40, 40, 2, "TKYSIGN");
+		worn.Junction(40, 40, 2, "TKYSIGN", corners);
+		bool same = true;
+		for (int tick = 0; tick < CROSS_CYCLE_TICKS; ++tick) {
+			same &= whole.Car(38, 40, 1, 0, tick) == worn.Car(38, 40, 1, 0, tick) && whole.Car(41, 38, 0, 1, tick) == worn.Car(41, 38, 0, 1, tick);
+		}
+		Check(same, "One pole left of a junction still rules both of its roads");
+	}
+	Town dark;
+	dark.Junction(40, 40, 2, "TKYSIGN", 0);
+	Check(!dark.Car(38, 40, 1, 0, 0) && !dark.Car(38, 40, 1, 0, 105) && !dark.Walker(39, 40, 0, 1, 24, 0), "Without a pole nobody waits");
+
+	Town turned;
+	turned.Junction(40, 40, 2, "TKYSIGN", 0);
+	turned.Poles[{42, 39}] = {Mode::CYCLE_NS, "TKYSIGN01"};
+	Site const site = Site_Of_Pole(turned.Poles[{42, 39}], 42, 39, turned.Site_At());
+	Check(site.X == 40 && site.Y == 40, "A pole at another corner than its number says finds its junction all the same");
+}
+
+
+void Test_Crossing()
+{
+	Town town;
+	town.Sites.push_back({70, 71, 1, 2});	// A zebra over a road along x, with its poles one cell along the kerb from it.
+	town.Poles[{71, 70}] = {Mode::BC_PED_NS, "PNWPED04"};
+	town.Poles[{69, 73}] = {Mode::BC_PED_NS, "PNWPED02"};
+	bool same = true, cars = true, walkers = true, half_way = true;
+	for (int tick = 0; tick < WALK_CYCLE_TICKS; ++tick) {
+		Signal const signal = Walk_Signal(70, 71, tick);
+		for (auto const & [at, pole] : town.Poles) {
+			same &= Site_Of_Pole(pole, at.first, at.second, town.Site_At()) == town.Sites[0];
+		}
+		cars &= town.Car(69, 71, 1, 0, tick) == (signal.Frame <= 2 ? false : true) && town.Car(71, 72, -1, 0, tick) == (signal.Frame > 2);
+		bool const starts = !town.Walker(70, 71, 0, 1, 24, tick);
+		walkers &= !starts || signal.Frame == 4;
+		for (int later = 0; starts && later < 48; ++later) {
+			half_way &= town.Car(69, 71, 1, 0, tick + later);
+		}
+	}
+	Check(same, "Both poles of a crossing take the zebra's time");
+	Check(cars, "Cars stop before the zebra at amber and red");
+	Check(walkers, "People step off only while the walking man shows");
+	Check(half_way, "... and are over before the cars go");
+}
+
+} // namespace
+
+
 int main()
 {
-	using namespace TrafficSignal;
 
 	Check(Parse_Mode("cycle_ew") == Mode::CYCLE_EW && Parse_Mode("CYCLE_NS") == Mode::CYCLE_NS, "Parse_Mode handles case-insensitive cycle modes");
 	Check(Parse_Mode("flash_red") == Mode::FLASH_RED && Parse_Mode("flash_amber") == Mode::FLASH_AMBER, "Parse_Mode handles failsafe flash modes");
@@ -56,36 +250,47 @@ int main()
 	}
 	Check(!conflict && saw_ew_g && saw_ew_y && saw_ns_g && saw_ns_y && saw_all_red, "EW/NS cycle covers all phases with zero green/amber conflicts");
 
-	for (int width : {2, 3}) {
-		int const x = width == 2 ? 90 : 89;
-		int const y = width == 2 ? 90 : 130;
-		int px[] = {x - 1, x - 1, x + width, x + width};
-		int py[] = {y - 1, y + width, y + width, y - 1};
-		char const * const names[] = {"TKYSIGN01", "TKYSIGN02", "TKYSIGN03", "TKYSIGN04"};
-		for (int i = 0; i < 4; ++i) {
-			Tokyo_Junction_Origin(names[i], px[i], py[i], [=](int cx, int cy) {
-				return cx >= x && cx < x + width && cy >= y && cy < y + width ? width : 0;
-			});
-			Check(px[i] == x && py[i] == y, "Tokyo signal resolves its own intersection across phase boundaries");
+	for (char const * prefix : {"TKYSIGN", "PNWTRF"}) {
+		for (int width : {2, 3}) {
+			Test_Every_Arm(prefix, width);
 		}
-		bool overlap = false;
-		for (int ms = 0; ms < 14000; ++ms) {
-			int frames[4];
-			for (int i = 0; i < 4; ++i) {
-				frames[i] = Frame_Of(i % 2 ? Mode::CYCLE_EW : Mode::CYCLE_NS, ms * .001, px[i], py[i], 4, false, 1.0f);
-			}
-			overlap |= frames[0] != frames[2] || frames[1] != frames[3] || (frames[0] < 2 && frames[1] < 2);
-		}
-		Check(!overlap, "Tokyo opposite approaches agree and crossing traffic never shares green or amber");
 	}
-	int pole_x = 11, pole_y = 17;
-	Tokyo_Junction_Origin("PNWTRF01", pole_x, pole_y, [](int, int) { return 2; });
-	Tokyo_Junction_Origin("TKYSIGN01", pole_x, pole_y, [](int, int) { return 0; });
-	Check(pole_x == 11 && pole_y == 17, "Standalone and non-Tokyo signals keep their original phase");
+	Test_Neighbours();
+	Test_Missing_And_Turned_Poles();
+	Test_Crossing();
+
+	bool rest_ok = true;
+	for (int tick = -500; tick < 1000; ++tick) {
+		for (Axis axis : {Axis::ALONG_X, Axis::ALONG_Y}) {
+			Signal const now = Cross_Signal(33, 71, axis, tick);
+			rest_ok &= now.Rest > 0 && Cross_Signal(33, 71, axis, tick + now.Rest - 1).Colour == now.Colour
+				&& Cross_Signal(33, 71, axis, tick + now.Rest).Colour != now.Colour;
+		}
+		Signal const now = Walk_Signal(33, 71, tick);
+		rest_ok &= now.Rest > 0 && Walk_Signal(33, 71, tick + now.Rest - 1).Colour == now.Colour && Walk_Signal(33, 71, tick + now.Rest).Colour != now.Colour;
+	}
+	Check(rest_ok, "The rest time ends with the colour, before the first tick as well");
+
+	for (int facing = 0; facing < 4; ++facing) {
+		Check(PNW_Pedestrian_Pole(1, facing) == nullptr, "One-lane roads never receive BC pedestrian poles");
+		char const * const pole = PNW_Pedestrian_Pole(2, facing);
+		Check(pole && std::strncmp(pole, "PNWPED", 6) == 0 && Pedestrian_Indicator(pole),
+			"Multi-lane crossings use pedestrian signals and exclude blinking yellow beacons");
+	}
+	for (Mode mode : {Mode::BC_PED_EW, Mode::BC_PED_NS}) {
+		double const cycle = 24.0 * (1.0 - Intersection_Phase_Offset(7, 13));
+		double const samples[] = {0.25, 0.75, 14.5, 16.5, 18.0, 22.0};
+		for (int i = 0; i < 6; ++i) {
+			int const f = Frame_Of(mode, cycle + samples[i], 7, 13, 6, false, 1.0f);
+			Check(f == i, "The crossing's pictures follow each other");
+		}
+	}
 
 	// BC flashing-green half-signal alternates 0 and 1 during its rest period, then cycles 2->3->4->5.
 	bool ped_flash_0 = false, ped_flash_1 = false, ped_2 = false, ped_3 = false, ped_4 = false, ped_5 = false;
-	for (int step = 0; step < 240; ++step) {
+	bool ped_order_ok = true;
+	int ped_prev = Frame_Of(Mode::BC_PED_EW, 0.0, 0, 0, 6, false, 1.0f);
+	for (int step = 0; step < 480; ++step) {
 		int const f = Frame_Of(Mode::BC_PED_EW, step * 0.1, 0, 0, 6, false, 1.0f);
 		ped_flash_0 |= (f == 0);
 		ped_flash_1 |= (f == 1);
@@ -93,8 +298,14 @@ int main()
 		ped_3 |= (f == 3);
 		ped_4 |= (f == 4);
 		ped_5 |= (f == 5);
+		// Steady phases only advance 2->3->4->5 and then return to the flashing rest.
+		if (ped_prev >= 2 && f != ped_prev && f != ped_prev + 1 && !(ped_prev == 5 && f <= 1)) ped_order_ok = false;
+		if (ped_prev <= 1 && f >= 3) ped_order_ok = false;
+		ped_prev = f;
 	}
 	Check(ped_flash_0 && ped_flash_1 && ped_2 && ped_3 && ped_4 && ped_5, "BC pedestrian half-signal visits all 6 frames including flash rest");
+	Check(ped_order_ok, "BC pedestrian cycle advances flash -> green -> amber -> red -> flash");
+	Check(Frame_Of(Mode::BC_PED_NS, 1.0, 0, 0, 2, false, 1.0f) <= 1, "BC pedestrian cycle clamps to short bodies");
 
 	// Failsafe flash toggles 0/1 at 1 Hz and turns light tint OFF on frame 1.
 	float r = 0.0f, g = 0.0f, b = 0.0f, s = 0.0f;
@@ -108,8 +319,27 @@ int main()
 	Check(s > 0.5f && r > b && g > b, "CYCLE_EW frame 1 emits amber light");
 	Light_Tint(Mode::SHORT_ERRATIC, 2, r, g, b, s);
 	Check(s == 0.0f, "SHORT_ERRATIC frame 2 is dark");
+	Light_Tint(Mode::BC_PED_EW, 0, r, g, b, s);
+	Check(s > 0.5f && g > r && g > b, "BC_PED frame 0 emits green light");
 	Light_Tint(Mode::BC_PED_EW, 1, r, g, b, s);
 	Check(s == 0.0f, "BC_PED frame 1 flashing green off-phase turns light off");
+	Light_Tint(Mode::BC_PED_EW, 2, r, g, b, s);
+	Check(s > 0.5f && g > r && g > b, "BC_PED frame 2 steady green");
+	Light_Tint(Mode::BC_PED_EW, 3, r, g, b, s);
+	Check(s > 0.5f && r > b && g > b && r > g, "BC_PED frame 3 steady amber");
+	for (int frame = 4; frame <= 5; ++frame) {
+		Light_Tint(Mode::BC_PED_NS, frame, r, g, b, s);
+		Check(s > 0.5f && r > g && r > b, "BC_PED frames 4 and 5 steady red (pedestrian walk)");
+	}
+	// No blinking-yellow pedestrian mode: the BC ped cycle never shows amber during the flashing rest.
+	bool ped_rest_amber = false;
+	for (int step = 0; step < 140; ++step) {
+		int const f = Frame_Of(Mode::BC_PED_EW, step * 0.1, 0, 0, 6, false, 1.0f);
+		if (f > 1) continue;
+		Light_Tint(Mode::BC_PED_EW, f, r, g, b, s);
+		ped_rest_amber |= (s > 0.0f && r > g);
+	}
+	Check(!ped_rest_amber, "BC_PED flashing rest is green only, never blinking yellow");
 	Light_Tint(Mode::SPECIAL_XWALK, 0, r, g, b, s);
 	Check(s > 0.5f && r > 0.8f && g > 0.8f && b > 0.7f, "SPECIAL_XWALK emits warm white downlight");
 
@@ -128,9 +358,14 @@ int main()
 	int ax = 0, ay = 0;
 	Check(Signal_Arm("PNWTRF01", ax, ay) && ax == 1 && ay == 0, "PNWTRF01 arm points +X");
 	Check(Signal_Arm("PNWTRF06", ax, ay) && ax == 0 && ay == -1, "PNWTRF06 arm points -Y");
-	Check(Signal_Arm("pnwped03", ax, ay) && ax == -1 && ay == 0, "pnwped03 arm points -X case-insensitive");
-	Check(Signal_Arm("PNWSPX02", ax, ay) && ax == 0 && ay == -1, "PNWSPX02 arm points -Y");
+	Check(!Signal_Arm("pnwped03", ax, ay) && Pedestrian_Indicator("pnwped03"), "pnwped03 is a pedestrian indicator regardless of case");
+	Check(!Signal_Arm("PNWSPX02", ax, ay) && Pedestrian_Indicator("PNWSPX02"), "PNWSPX02 is a pedestrian indicator");
+	Check(!Pedestrian_Indicator("PNWTRF01") && !Pedestrian_Indicator(nullptr), "Pedestrian indicators exclude traffic arms and null names");
 	Check(Signal_Arm("PNWXNG04", ax, ay) && ax == 0 && ay == 1, "PNWXNG04 arm points +Y");
+	Check(TerrainLight::Lamp_Arm("TKYLMP01", ax, ay) && ax == 1 && ay == 0
+		&& TerrainLight::Lamp_Arm("TKYLMP12", ax, ay) && ax == 0 && ay == 1, "Tokyo streetlamps have overhead arms");
+	Check(!TerrainLight::Lamp_Arm("TKYLMP13", ax, ay) && !TerrainLight::Lamp_Arm("TKYLMP14", ax, ay),
+		"Low Tokyo bollards have no directional arm");
 	Check(Signal_Arm("TKYSIGN01", ax, ay) && ax == 1 && ay == 0, "TKYSIGN01 arm points +X");
 	Check(Signal_Arm("TKYSIGN02", ax, ay) && ax == 0 && ay == -1, "TKYSIGN02 arm points -Y");
 	Check(Signal_Arm("TKYXNG03", ax, ay) && ax == -1 && ay == 0, "TKYXNG03 arm points -X");

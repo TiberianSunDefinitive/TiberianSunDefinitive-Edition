@@ -324,6 +324,20 @@ int BulletClass::Resolve_Shader_Shell_Kind(void) const
 }
 
 
+static bool Is_Hover_Launcher(BulletTypeClass const * type, TechnoClass const * payback)
+{
+	return(payback != NULL && payback->RTTI == RTTI_UNIT && payback->TClass != NULL
+		&& _stricmp(payback->TClass->IniName, "HVR") == 0 && type != NULL && !type->IsInvisible);
+}
+
+
+/// Older saves lack the flag. There a rocket in the air is known by its launcher.
+bool BulletClass::Is_Hover_Rocket(void) const
+{
+	return(IsHoverRocket || Is_Hover_Launcher(Class, Payback));
+}
+
+
 /// <summary>
 /// Fills in the firing data for a newly created projectile.
 /// This routine is used by Create_Bullet to tell the projectile everything it must know
@@ -346,8 +360,7 @@ void BulletClass::Set_Bullet_Data(BulletTypeClass const *type, AbstractClass *ta
 	Range = range;
 	AnimFrame = 0;
 	AnimRate = Class->AnimRate;
-	IsHoverRocket = (payback != NULL && payback->RTTI == RTTI_UNIT && payback->TClass != NULL
-		&& _stricmp(payback->TClass->IniName, "HVR") == 0 && type != NULL && !type->IsInvisible);
+	IsHoverRocket = Is_Hover_Launcher(type, payback);
 	ShaderShellKind = Derive_Shader_Shell_Kind(type, payback);
 }
 
@@ -564,7 +577,10 @@ void BulletClass::AI(void)
 	 */
 	if (TrailerCadence::Should_Spawn_Trailer(Class->Trailer != NULL, Class->SpawnDelay, (int)Frame)) {
 		AnimClass * trailer = new AnimClass(Class->Trailer, coord, 1, 1);
-		if (trailer != NULL && (IsHoverRocket || ShaderFX::Tracks_Bullet_Trailer(*this))) {
+		if (trailer != NULL) {
+			Vehicle3D::Note_Struck(*trailer, Vehicle3D::Shot_Place(*this) - coord);
+		}
+		if (trailer != NULL && (Is_Hover_Rocket() || ShaderFX::Tracks_Bullet_Trailer(*this))) {
 			trailer->Mark_Gpu_Trailer();
 		}
 	}
@@ -1128,9 +1144,14 @@ void BulletClass::Draw_It(Point2D const & true_point, Rect const & cliprect) con
 	if (Class->IsVoxel) {
 		if (Class->Voxel.VoxLib == NULL) return;
 
+		Coord const drift = Vehicle3D::Shot_Drift(*this);
+		TVelocity3D<double> way = Velocity;
+		way.X += drift.X;
+		way.Y += drift.Y;
+		way.Z += drift.Z;
 		Matrix3D matrix(true);
-		matrix.Rotate_Z(Velocity.Get_Yaw().As_Radian32());
-		matrix.Rotate_Y(-Velocity.Get_Pitch().As_Radian32());
+		matrix.Rotate_Z(way.Get_Yaw().As_Radian32());
+		matrix.Rotate_Y(-way.Get_Pitch().As_Radian32());
 		Draw_Voxel(Class->Voxel, Get_Isometric_View_Matrix() * matrix, point, cliprect, 0, ShapeFlags_Type(SHAPE_ALPHA | SHAPE_ZGRAD), NORMAL_LIGHT);
 
 	} else {
@@ -1557,6 +1578,9 @@ void BulletClass::Detonate(Coord const & coord)
 {
 	WarheadTypeClass * warhead = Warhead;
 
+	// For the eye only: a target that is drawn beside its place is seen to be hit there (vehicle3d.h). What the hit does it does at coord.
+	Coord const drawn_aside = Vehicle3D::Strike_Shift(*this, coord);
+
 	if (warhead != NULL && warhead->IsEMEffect) {
 		int const credit = GameModes::Arena_Credit(PaybackHouse);
 		new EMPulseClass(coord.As_Cell(), Warhead->SpreadFactor, Strength, Payback);
@@ -1639,7 +1663,7 @@ void BulletClass::Detonate(Coord const & coord)
 		|| _stricmp(Warhead->IniName, "SAMWH") == 0
 		|| _stricmp(Warhead->IniName, "RPG") == 0);
 	if (IsBright || bright_warhead) {
-		Combat_Lighting(blast_coord, Strength, Warhead, true);
+		Combat_Lighting(blast_coord + drawn_aside, Strength, Warhead, true);
 	}
 
 	if (Warhead != NULL) {
@@ -1649,12 +1673,15 @@ void BulletClass::Detonate(Coord const & coord)
 	// Cosmetic layers (sparks, dust, splash, ring, smoke column); render-side pool, no sim state.
 	// Crusher rollers draw their own work (rollerfx.h).
 	if (!RollerFX::Is_Bite(Payback, Warhead)) {
-		CombatFX::Impact(blast_coord, Strength, Warhead, land, IsBright);
-		ShaderFX::Impact_Note(blast_coord, Strength, Warhead, anim);
+		CombatFX::Impact(blast_coord + drawn_aside, Strength, Warhead, land, IsBright);
+		ShaderFX::Impact_Note(blast_coord + drawn_aside, Strength, Warhead, anim);
 	}
 
 	if (anim != NULL) {
 		AnimClass * aptr = new AnimClass(anim, blast_coord, 0, 1, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER), Get_Explosion_Z(blast_coord));
+		if (aptr != NULL) {
+			Vehicle3D::Note_Struck(*aptr, drawn_aside);
+		}
 		/*
 		**	Special case trap: if they're making the nuclear explosion,
 		**	and no anim is available, force the nuclear damage anyway
@@ -1770,6 +1797,9 @@ void BulletClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(LaunchGround);
 	} else if (stream.Is_Loading()) {
 		LaunchGround = INT_MIN;
+	}
+	if (stream.Version() >= SaveStamps::Turns_Posts_Pads) {
+		stream.Serialize(IsHoverRocket);
 	}
 }
 

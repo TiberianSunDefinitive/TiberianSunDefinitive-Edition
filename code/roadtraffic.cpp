@@ -20,6 +20,7 @@
 #include "_xmouse.h"
 #include "anim.h"
 #include "animtype.h"
+#include "atmosphere.h"
 #include "building.h"
 #include "builtype.h"
 #include "cell.h"
@@ -29,6 +30,7 @@
 #include "globals.h"
 #include "gpucfx.h"
 #include "gputerrain.h"
+#include "halfcliff.h"
 #include "house.h"
 #include "houstype.h"
 #include "infantry.h"
@@ -43,6 +45,7 @@
 #include "overlay.hh"
 #include "railtraffic.h"
 #include "renderinterp.h"
+#include "roadsignals.h"
 #include "roadtrafficmath.h"
 #include "rulegate.h"
 #include "rules.h"
@@ -53,10 +56,10 @@
 #include "simcrowd.h"
 #include "spawner.h"
 #include "tactical.h"
+#include "techno.h"
 #include "terrain.h"
 #include "terrtype.h"
 #include "tiberium.h"
-#include "trafficsignal.h"
 #include "unit.h"
 #include "unitind.h"
 #include "unittype.h"
@@ -65,6 +68,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdint>
 #include <vector>
@@ -186,7 +190,7 @@ namespace {
 
 	UnitTypeClass const * Lookup_Unit_Type(char const * name)
 	{
-		if (name == nullptr) {
+		if (name == nullptr || (CrowdMath::Starts_With_NoCase(name, "TK") && (Scen == nullptr || Scen->Theater != THEATER_TOKYO))) {
 			return nullptr;
 		}
 		UnitType const ut = UnitTypeClass::From_Name(name);
@@ -230,7 +234,7 @@ namespace {
 			}
 		}
 
-		static char const * const POLICE_CHAIN[] = { "TKKOBV", "CAR", "PICK", "JEEP" };
+		static char const * const POLICE_CHAIN[] = { "TKKOBV", "CAR", "PICK", "TDJEEP" };
 		for (char const * name : POLICE_CHAIN) {
 			if (UnitTypeClass const * ut = Lookup_Unit_Type(name)) {
 				_Roster.Police = ut;
@@ -256,12 +260,11 @@ namespace {
 
 		_Roster.Sweeper = Lookup_Unit_Type("TKCLNR");
 
-		static char const * const RIOT_CHAIN[] = { "TKRIOT", "E1", "CTECH" };
-		for (char const * name : RIOT_CHAIN) {
-			InfantryType const it = InfantryTypeClass::From_Name(name);
+		_Roster.RiotPolice = nullptr;
+		if (Scen != nullptr && Scen->Theater == THEATER_TOKYO) {
+			InfantryType const it = InfantryTypeClass::From_Name("TKRIOT");
 			if (it >= INFANTRY_FIRST && it < InfantryTypes.Count() && InfantryTypes[it] != nullptr) {
 				_Roster.RiotPolice = InfantryTypes[it];
-				break;
 			}
 		}
 	}
@@ -304,13 +307,48 @@ namespace {
 
 	bool Is_Road_Tile(CellClass const & cell)
 	{
-		return cell.Land_Type() == LAND_ROAD
-			|| cell.Is_Tile_Paved_Road()
-			|| cell.Is_Tile_Paved_Road_End()
-			|| cell.Is_Tile_Paved_Road_Slope()
-			|| cell.Is_Tile_Narrow_Road()
-			|| cell.Is_Tile_Dirt_Road()
-			|| cell.Is_Tile_Road_Median();
+		if (cell.Is_Tile_Dirt_Road()
+			|| cell.Is_Tile_Pavement()
+			|| cell.Is_Tile_Misc_Pavement()
+			|| cell.Is_Tile_Footpath()) {
+			return false;
+		}
+		if (IsometricTileTypeClass::ClearToPaveLat != ISOTILE_INVALID
+			&& cell.ITType >= IsometricTileTypeClass::ClearToPaveLat
+			&& cell.ITType < IsometricTileTypeClass::ClearToPaveLat + 16) {
+			return false;
+		}
+		int const further = IsometricTileTypeClass::Further_Set(cell.ITType);
+		if (HalfCliff::Is_Quarantine_Pad(further) || HalfCliff::Is_Airport_Ground(further) || further == HalfCliff::FURTHER_FARM_TRACKS
+			|| further == HalfCliff::FURTHER_QUAYS || further == HalfCliff::FURTHER_WHARVES) {
+			return false;
+		}
+		if (IsometricTileTypeClass::DirtRoadSlopes != ISOTILE_INVALID
+			&& cell.ITType >= IsometricTileTypeClass::DirtRoadSlopes
+			&& cell.ITType < IsometricTileTypeClass::DirtRoadSlopes + DIRT_ROAD_SLOPES_COUNT) {
+			return false;
+		}
+		// The tiles of a paved road hold its verge as well.
+		return cell.Land_Type() == LAND_ROAD || cell.Is_Tile_Narrow_Road();
+	}
+
+	bool Is_Traversable_Road_Bridge(CellClass const & cell)
+	{
+		if (cell.Is_Overlay_Rail_Bridge()
+			|| Overlay_Is_Elevated_Rail(cell.Overlay)
+			|| (cell.Overlay >= OVERLAY_TRAIN_01 && cell.Overlay <= OVERLAY_TRAIN_12)) {
+			return false;
+		}
+		if (cell.IsUnderBridge && cell.IsBridgeTraversable) {
+			CellClass const * deck = cell.IsBridgeDeck ? &cell : cell.BridgeDeckCell;
+			if (deck != nullptr && (deck->Is_Overlay_Rail_Bridge()
+				|| Overlay_Is_Elevated_Rail(deck->Overlay)
+				|| (deck->Overlay >= OVERLAY_TRAIN_01 && deck->Overlay <= OVERLAY_TRAIN_12))) {
+				return false;
+			}
+			return true;
+		}
+		return Overlay_Is_Any_Low_Bridge(cell.Overlay) && Overlay_Is_Standing_Low_Bridge(cell.Overlay);
 	}
 
 	bool Is_Ground_Rail_Crossing(Cell const & where)
@@ -331,7 +369,7 @@ namespace {
 		return ns || ew;
 	}
 
-	bool Is_Drivable_Road_Cell(Cell const & where)
+	bool Is_Drivable_Road_Cell_Impl(Cell const & where, bool allow_bridge, bool require_bridge)
 	{
 		if (!Cell_In_Play(where)) {
 			return false;
@@ -340,8 +378,19 @@ namespace {
 		if (cell.Cell_Building() != nullptr) {
 			return false;
 		}
+		bool const road_bridge = Is_Traversable_Road_Bridge(cell);
+		if (require_bridge) {
+			return road_bridge;
+		}
+		if (allow_bridge && road_bridge) {
+			return true;
+		}
+		if (!allow_bridge && Overlay_Is_Any_Low_Bridge(cell.Overlay) && Overlay_Is_Standing_Low_Bridge(cell.Overlay)) {
+			return true;
+		}
 		bool const rail_xng = Is_Ground_Rail_Crossing(where);
-		if (cell.Land_Type() == LAND_WATER
+		if ((!rail_xng && !Is_Road_Tile(cell))
+			|| cell.Land_Type() == LAND_WATER
 			|| cell.Land_Type() == LAND_ROCK
 			|| cell.Land_Type() == LAND_WALL
 			|| (cell.Land_Type() == LAND_RAILROAD && !rail_xng)
@@ -362,6 +411,11 @@ namespace {
 			}
 		}
 		return true;
+	}
+
+	bool Is_Drivable_Road_Cell(Cell const & where)
+	{
+		return Is_Drivable_Road_Cell_Impl(where, true, false);
 	}
 
 	bool Is_Urban_Pave_Tile(CellClass const & cell)
@@ -399,9 +453,14 @@ namespace {
 		return nullptr;
 	}
 
+	bool Is_Tokyo(void)
+	{
+		return Scen != nullptr && (IonStormClass::Sim_Env() == Atmosphere::ENV_TOKYO || Scen->Theater == THEATER_TOKYO);
+	}
+
 	bool Is_Eligible_Match(CrowdMath::ModeOverride mode)
 	{
-		if (mode == CrowdMath::MODE_NONE || Debug_Map || Scen == nullptr) {
+		if (mode == CrowdMath::MODE_NONE || Debug_Map || !Is_Tokyo()) {
 			return false;
 		}
 		if (!RuleGate::Urban_Road_Traffic() || Session.IsWDT) {
@@ -446,6 +505,24 @@ namespace {
 		return false;
 	}
 
+	// A junction, its zebras and the place before them are each next to one of its lights.
+	bool Is_Beside_Signal(Cell const & at)
+	{
+		for (int dy = -1; dy <= 1; ++dy) {
+			for (int dx = -1; dx <= 1; ++dx) {
+				Cell const cell(at.X + dx, at.Y + dy);
+				if (!Map.Is_Valid(cell)) {
+					continue;
+				}
+				TerrainClass const * const thing = Map[cell].Cell_Terrain();
+				if (thing != nullptr && thing->Class != nullptr && thing->Class->Has_Traffic_Signal()) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	bool Find_Adjacent_Road_For_Building(BuildingClass const * b, int & out_x, int & out_y)
 	{
 		if (b == nullptr || b->Class == nullptr) {
@@ -454,6 +531,7 @@ namespace {
 		Cell const origin = b->Get_Cell();
 		int const bw = std::max(1, static_cast<int>(b->Class->Width()));
 		int const bh = std::max(1, static_cast<int>(b->Class->Height()));
+		int nearest = 3;
 		for (int dy = -2; dy <= bh + 1; ++dy) {
 			for (int dx = -2; dx <= bw + 1; ++dx) {
 				if (dx >= 0 && dx < bw && dy >= 0 && dy < bh) {
@@ -461,14 +539,28 @@ namespace {
 				}
 				int const cx = static_cast<int>(origin.X) + dx;
 				int const cy = static_cast<int>(origin.Y) + dy;
-				if ((Grid_At(cx, cy) & RCELL_ROAD) != 0u) {
+				int const distance = std::abs(dx - std::clamp(dx, 0, bw - 1)) + std::abs(dy - std::clamp(dy, 0, bh - 1));
+				if (distance < nearest && (Grid_At(cx, cy) & RCELL_ROAD) && Map.In_Local_Radar(Cell(cx, cy), false)
+					&& ((Grid_At(cx - 1, cy) | Grid_At(cx + 1, cy) | Grid_At(cx, cy - 1) | Grid_At(cx, cy + 1)) & RCELL_ROAD)) {
 					out_x = cx;
 					out_y = cy;
-					return true;
+					nearest = distance;
 				}
 			}
 		}
-		return false;
+		return nearest < 3;
+	}
+
+	uint8_t Heading_Along_Road(int cx, int cy)
+	{
+		static int const DX4[4] = { 1, 0, -1, 0 };
+		static int const DY4[4] = { 0, 1, 0, -1 };
+		for (int d = 0; d < 4; ++d) {
+			if ((Grid_At(cx + DX4[d], cy + DY4[d]) & RCELL_ROAD) != 0u) {
+				return static_cast<uint8_t>((2 + d * 2) & 7);
+			}
+		}
+		return 2u;
 	}
 
 	void Rebuild_Road_Grid(bool populate_portals)
@@ -494,18 +586,18 @@ namespace {
 		for (int y = 0; y < _Grid.H; ++y) {
 			for (int x = 0; x < _Grid.W; ++x) {
 				Cell const where(_Grid.X0 + x, _Grid.Y0 + y);
-				if (!Is_Drivable_Road_Cell(where)) {
+				if (!Cell_In_Play(where)) {
 					continue;
 				}
 				CellClass const & cell = Map[where];
 				size_t const idx = static_cast<size_t>(y) * static_cast<size_t>(_Grid.W) + static_cast<size_t>(x);
-				if (Is_Road_Tile(cell) || Is_Ground_Rail_Crossing(where)) {
+				if (Is_Drivable_Road_Cell(where) || Is_Traversable_Road_Bridge(cell)) {
 					_Grid.Flags[idx] = RCELL_ROAD;
 					if (road_count < 60000u) {
 						++road_count;
 					}
 					candidate_roads.push_back((static_cast<int32_t>(where.X) << 16) | (static_cast<int32_t>(where.Y) & 0xFFFF));
-				} else if (Is_Urban_Pave_Tile(cell)) {
+				} else if (Is_Urban_Pave_Tile(cell) && cell.Cell_Building() == nullptr) {
 					_Grid.Flags[idx] = RCELL_PAVE;
 				}
 			}
@@ -523,7 +615,7 @@ namespace {
 
 		// Pass 1: Register dedicated municipal emergency stations first (Police Koban, Fire Station, Hospitals)
 		// so they are never crowded out of MAX_ROAD_PORTALS by generic garages.
-		for (int pass = 0; pass < 2; ++pass) {
+		for (int pass = 0; pass < 3; ++pass) {
 			for (int i = 0; i < Buildings.Count(); ++i) {
 				BuildingClass const * b = Buildings[i];
 				if (b == nullptr || !b->IsActive || b->IsInLimbo || b->Strength <= 0 || b->Class == nullptr) {
@@ -540,37 +632,29 @@ namespace {
 				if (_State.PortalCount >= MAX_ROAD_PORTALS) {
 					continue;
 				}
-				uint8_t sflag = Classify_Station_Flag(b->Class->IniName, b->Class->IsHospital);
-				bool const is_emergency_station = (sflag & (PFLAG_POLICE_STATION | PFLAG_FIRE_STATION | PFLAG_HOSPITAL)) != 0u;
-				if (pass == 0 && !is_emergency_station) {
+				if (Scen->Theater != THEATER_TOKYO && CrowdMath::Starts_With_NoCase(b->Class->IniName, "TK")) {
 					continue;
 				}
-				if (pass == 1) {
-					if (is_emergency_station) {
-						continue;
-					}
-					if (sflag == PFLAG_NONE) {
-						bool comm = false;
-						bool subway = false;
-						uint16_t const hub = CrowdMath::Building_Hub_Score(b->Class->IniName, b->Class->CanBeOccupied, b->Class->IsTechBuilding, comm, subway);
-						if (hub >= 3u) {
-							sflag = PFLAG_GARAGE;
-						}
-					}
-					if (sflag == PFLAG_NONE) {
-						continue;
-					}
+				uint8_t const sflag = Classify_Station_Flag(b->Class->IniName, b->Class->IsHospital);
+				bool const is_emergency_station = (sflag & (PFLAG_POLICE_STATION | PFLAG_FIRE_STATION | PFLAG_HOSPITAL)) != 0u;
+				if (is_emergency_station && _State.PortalCount >= MAX_STATION_PORTALS) {
+					continue;
+				}
+				int const priority = is_emergency_station ? 0 : (sflag == PFLAG_GARAGE ? 1 : 2);
+				if (sflag == PFLAG_NONE || pass != priority) {
+					continue;
 				}
 				int road_x = -1;
 				int road_y = -1;
 				if (!Find_Adjacent_Road_For_Building(b, road_x, road_y)) {
 					continue;
 				}
-				// Dedicated stations only deduplicate against identical coordinates; generic garages space out by 10 cells.
+				// Transit stops and emergency stations cannot displace a nearby garage.
 				int const min_sep = is_emergency_station ? 3 : 10;
 				bool too_close = false;
 				for (uint16_t p = 0u; p < _State.PortalCount; ++p) {
-					if (Manhattan_Cells(_State.Portals[p].CellX, _State.Portals[p].CellY, road_x, road_y) < min_sep) {
+					if ((_State.Portals[p].Flags & sflag)
+						&& Manhattan_Cells(_State.Portals[p].CellX, _State.Portals[p].CellY, road_x, road_y) < min_sep) {
 						too_close = true;
 						break;
 					}
@@ -580,13 +664,13 @@ namespace {
 					pt.CellX = static_cast<int16_t>(road_x);
 					pt.CellY = static_cast<int16_t>(road_y);
 					pt.BuildingID = b->Fetch_ID();
-					pt.Heading = 2u;
+					pt.Heading = Heading_Along_Road(road_x, road_y);
 					pt.Flags = static_cast<uint8_t>(sflag | PFLAG_VALID);
 				}
 			}
 		}
 
-		// Pass 2: Map-edge road entry/exit portals (roads within 3 cells of playable diamond border).
+		// Pass 2: Map-edge road entry/exit portals (last playable road cell).
 		for (int32_t packed : candidate_roads) {
 			if (_State.PortalCount >= MAX_ROAD_PORTALS) {
 				break;
@@ -602,8 +686,9 @@ namespace {
 			static uint8_t const INWARD_H[4] = { 4u, 6u, 0u, 2u };
 			int edge_dir = -1;
 			for (int d = 0; d < 4; ++d) {
-				Cell const out_c(cx + DX4[d] * 3, cy + DY4[d] * 3);
-				if (!Map.In_Local_Radar(out_c, false)) {
+				Cell const out_c(cx + DX4[d], cy + DY4[d]);
+				if ((!Cell_In_Play(out_c) || !Map.In_Local_Radar(out_c, false))
+					&& (Grid_At(cx - DX4[d], cy - DY4[d]) & RCELL_ROAD) != 0u) {
 					edge_dir = d;
 					break;
 				}
@@ -613,7 +698,8 @@ namespace {
 			}
 			bool too_close = false;
 			for (uint16_t p = 0u; p < _State.PortalCount; ++p) {
-				if (Manhattan_Cells(_State.Portals[p].CellX, _State.Portals[p].CellY, cx, cy) < 12) {
+				if ((_State.Portals[p].Flags & PFLAG_EDGE)
+					&& Manhattan_Cells(_State.Portals[p].CellX, _State.Portals[p].CellY, cx, cy) < 12) {
 					too_close = true;
 					break;
 				}
@@ -650,19 +736,6 @@ namespace {
 				_State.Waypoints[_State.WaypointCount++] = packed;
 			}
 		}
-
-		if (_State.PortalCount == 0u && _State.WaypointCount > 0u) {
-			uint16_t const stride = std::max<uint16_t>(1u, static_cast<uint16_t>(_State.WaypointCount / 8u));
-			for (uint16_t i = 0u; i < _State.WaypointCount && _State.PortalCount < 8u; i = static_cast<uint16_t>(i + stride)) {
-				int32_t const packed = _State.Waypoints[i];
-				RoadPortal & pt = _State.Portals[_State.PortalCount++];
-				pt.CellX = static_cast<int16_t>(packed >> 16);
-				pt.CellY = static_cast<int16_t>(packed & 0xFFFF);
-				pt.BuildingID = -1;
-				pt.Heading = 2u;
-				pt.Flags = PFLAG_VALID;
-			}
-		}
 	}
 
 	void Refresh_Station_Portals(void)
@@ -673,7 +746,8 @@ namespace {
 				continue;
 			}
 			BuildingClass const * b = Find_Building_By_ID(p.BuildingID);
-			if (b == nullptr || !b->IsActive || b->IsInLimbo || b->Strength <= 0) {
+			if (b == nullptr || !b->IsActive || b->IsInLimbo || b->Strength <= 0 || b->Class == nullptr
+				|| ((p.Flags & PFLAG_GARAGE) && !(Classify_Station_Flag(b->Class->IniName, b->Class->IsHospital) & PFLAG_GARAGE))) {
 				bool const was_emergency = (p.Flags & (PFLAG_POLICE_STATION | PFLAG_FIRE_STATION | PFLAG_HOSPITAL)) != 0u;
 				p.Flags &= static_cast<uint8_t>(~PFLAG_VALID);
 				if (was_emergency) {
@@ -739,7 +813,7 @@ namespace {
 					if (!Is_Drivable_Road_Cell(c) || !Map.In_Local_Radar(c, false)) {
 						continue;
 					}
-					if ((Grid_At(c.X, c.Y) & (RCELL_ROAD | RCELL_PAVE)) == 0u && r < 2) {
+					if ((Grid_At(c.X, c.Y) & RCELL_ROAD) == 0u && !Is_Traversable_Road_Bridge(Map[c])) {
 						continue;
 					}
 					if (Map[c].Cell_Solid_Occupier() != nullptr) {
@@ -753,17 +827,116 @@ namespace {
 		return false;
 	}
 
-	void Issue_Move_Cell(UnitClass * u, int cx, int cy)
+	constexpr int ROAD_DX[] = {0, 1, 0, -1};
+	constexpr int ROAD_DY[] = {-1, 0, 1, 0};
+	constexpr int LEG_CELLS = 14;
+	constexpr int OFFROAD_RECOVERY_RADIUS_CELLS = 3;
+	constexpr uint8_t MAX_AMBIENT_STRANDED_RETRIES = 3u;
+	constexpr uint8_t VFLAG_STRANDED_SHIFT = 4u;
+	constexpr uint8_t VFLAG_STRANDED_MASK = 0x70u;
+
+	uint8_t Get_Stranded_Retries(VehicleSlot const & slot)
+	{
+		return static_cast<uint8_t>((slot.Flags & VFLAG_STRANDED_MASK) >> VFLAG_STRANDED_SHIFT);
+	}
+
+	void Set_Stranded_Retries(VehicleSlot & slot, uint8_t retries)
+	{
+		uint8_t const clamped = static_cast<uint8_t>(std::min<uint8_t>(retries, 7u));
+		slot.Flags = static_cast<uint8_t>((slot.Flags & ~VFLAG_STRANDED_MASK) | (clamped << VFLAG_STRANDED_SHIFT));
+	}
+
+	bool In_Road_Grid(Cell const & c)
+	{
+		return _Grid.Built && c.X >= _Grid.X0 && c.Y >= _Grid.Y0
+			&& c.X < _Grid.X0 + _Grid.W && c.Y < _Grid.Y0 + _Grid.H;
+	}
+
+	bool Road_Node(Cell const & c)
+	{
+		if (!Cell_In_Play(c) || !Map.In_Local_Radar(c, false)) {
+			return false;
+		}
+		return ((Grid_At(c.X, c.Y) & RCELL_ROAD) != 0u || Is_Traversable_Road_Bridge(Map[c])) && Is_Drivable_Road_Cell(c);
+	}
+
+
+	bool Road_Leg(Cell const & from, Cell const & goal, Cell & leg)
+	{
+		if (!Road_Node(goal)) {
+			return false;
+		}
+		if (!Road_Node(from)) {
+			return Find_Nearest_Drivable_Cell(from.X, from.Y, OFFROAD_RECOVERY_RADIUS_CELLS, leg);
+		}
+		if ((from.X == goal.X || from.Y == goal.Y) && Manhattan_Cells(from.X, from.Y, goal.X, goal.Y) <= LEG_CELLS) {
+			Cell step = from;
+			while (step != goal) {
+				step.X += std::clamp(goal.X - step.X, -1, 1);
+				step.Y += std::clamp(goal.Y - step.Y, -1, 1);
+				if (!Road_Node(step)) {
+					break;
+				}
+			}
+			if (step == goal) {
+				leg = goal;
+				return true;
+			}
+		}
+		if (!In_Road_Grid(from) || !In_Road_Grid(goal)) {
+			return false;
+		}
+		auto index = [](Cell const & c) { return (c.Y - _Grid.Y0) * _Grid.W + c.X - _Grid.X0; };
+		// Keep only the final goal in saved slots. Reconstruct the next straight stretch on demand.
+		static std::vector<int> parent;
+		static std::vector<Cell> queue;
+		parent.assign(_Grid.Flags.size(), -1);
+		queue.clear();
+		queue.push_back(from);
+		parent[index(from)] = 0;
+		for (size_t i = 0; i < queue.size(); ++i) {
+			Cell const cur = queue[i];
+			if (cur == goal) {
+				leg = cur;
+				for (int j = static_cast<int>(i); j > 0; j = parent[index(queue[j])]) {
+					Cell const prev = queue[parent[index(queue[j])]];
+					if ((prev.X != leg.X && prev.Y != leg.Y)
+						|| Manhattan_Cells(prev.X, prev.Y, leg.X, leg.Y) > LEG_CELLS) {
+						leg = queue[j];
+					}
+				}
+				return true;
+			}
+			for (int d = 0; d < 4; ++d) {
+				Cell const next(cur.X + ROAD_DX[d], cur.Y + ROAD_DY[d]);
+				if (In_Road_Grid(next) && parent[index(next)] < 0 && Road_Node(next)) {
+					parent[index(next)] = static_cast<int>(i);
+					queue.push_back(next);
+				}
+			}
+		}
+		return false;
+	}
+
+
+	bool Issue_Move_Cell(UnitClass * u, int cx, int cy)
 	{
 		if (u == nullptr || !u->IsActive || u->IsInLimbo) {
-			return;
+			return false;
 		}
-		Cell const c(cx, cy);
-		if (!Cell_In_Play(c)) {
-			return;
+		Cell leg(cx, cy);
+		if (!Road_Leg(u->Get_Cell(), Cell(cx, cy), leg)) {
+			return false;
+		}
+		// Never re-issue an unchanged destination while the vehicle is already moving to that leg.
+		if (u->Mission == MISSION_MOVE && u->NavCom != nullptr
+			&& u->NavCom->Center_Coord().As_Cell() == leg
+			&& u->Locomotion != nullptr && u->Locomotion->Is_Moving()) {
+			return true;
 		}
 		u->Assign_Mission(MISSION_MOVE);
-		u->Assign_Destination(&Map[c]);
+		u->Assign_Destination(&Map[leg]);
+		return true;
 	}
 
 	void Despawn_Unit_Cleanly(UnitClass * u)
@@ -790,62 +963,193 @@ namespace {
 		return false;
 	}
 
-	bool Pick_Cruise_Waypoint(int from_x, int from_y, int16_t & out_x, int16_t & out_y)
+	bool Pick_Cruise_Waypoint(UnitClass * unit, VehicleSlot & slot)
 	{
-		if (_State.WaypointCount == 0u) {
+		Cell const from = unit->Get_Cell();
+		int const facing = unit->PrimaryFacing.Current().As_Dir8();
+		static int const DIR8_DX[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+		static int const DIR8_DY[8] = { -1, -1, 0, 1, 1, 1, 0, -1 };
+		int const fdx = DIR8_DX[std::clamp(facing, 0, 7)];
+		int const fdy = DIR8_DY[std::clamp(facing, 0, 7)];
+
+		// Prefer connected road waypoints 12..16 cells ahead along arterials so cars cruise smoothly without halting.
+		if (_State.WaypointCount > 0u) {
+			int best_wp_score = -1;
+			Cell best_wp(0, 0);
+			int const probes = std::min<int>(static_cast<int>(_State.WaypointCount), 24);
+			uint32_t const start_i = Lcg_Next(_State.RngState) % _State.WaypointCount;
+			for (int k = 0; k < probes; ++k) {
+				int32_t const packed = _State.Waypoints[(start_i + static_cast<uint32_t>(k)) % _State.WaypointCount];
+				Cell const cand(static_cast<short>(packed >> 16), static_cast<short>(packed & 0xFFFF));
+				int const dist = Manhattan_Cells(from.X, from.Y, cand.X, cand.Y);
+				if (dist < 10 || dist > 26 || !Road_Node(cand) || Map[cand].Cell_Solid_Occupier() != nullptr) {
+					continue;
+				}
+				int cord_x = 0, cord_y = 0;
+				if (Is_Cell_Blocked_By_Police_Cordon(cand.X, cand.Y, cord_x, cord_y)
+					&& Manhattan_Cells(cand.X, cand.Y, cord_x, cord_y) <= Manhattan_Cells(from.X, from.Y, cord_x, cord_y)) {
+					continue;
+				}
+				int const align = (cand.X - from.X) * fdx + (cand.Y - from.Y) * fdy;
+				int const dist_bonus = 24 - std::abs(dist - 15);
+				int const score = (align > 0 ? 40 : (align == 0 ? 15 : 0)) + dist_bonus + Lcg_Range(_State.RngState, 0, 10);
+				Cell leg;
+				if (score > best_wp_score && Road_Leg(from, cand, leg)) {
+					best_wp_score = score;
+					best_wp = cand;
+				}
+			}
+			if (best_wp_score >= 0) {
+				slot.GoalCellX = best_wp.X;
+				slot.GoalCellY = best_wp.Y;
+				slot.StuckTicks = 0u;
+				slot.StateTicks = 0u;
+				return true;
+			}
+		}
+
+		int best = -1;
+		for (int d = 0; d < 4; ++d) {
+			int const turn = std::abs(2 * d - facing);
+			int const bias = std::min(turn, 8 - turn) >= 3 ? 0 : 12;
+			int const variation = Lcg_Range(_State.RngState, 0, 6);
+			for (int n = 1; n <= LEG_CELLS; ++n) {
+				Cell const c(from.X + n * ROAD_DX[d], from.Y + n * ROAD_DY[d]);
+				int cord_x = 0, cord_y = 0;
+				if (!Road_Node(c) || Map[c].Cell_Solid_Occupier() != nullptr
+					|| (Is_Cell_Blocked_By_Police_Cordon(c.X, c.Y, cord_x, cord_y)
+						&& Manhattan_Cells(c.X, c.Y, cord_x, cord_y) <= Manhattan_Cells(from.X, from.Y, cord_x, cord_y))) {
+					break;
+				}
+				int const score = bias + variation + n;
+				if (score > best) {
+					best = score;
+					slot.GoalCellX = c.X;
+					slot.GoalCellY = c.Y;
+				}
+			}
+		}
+		if (best < 0) {
 			return false;
 		}
-		int best_x = from_x;
-		int best_y = from_y;
-		int best_score = -1;
-		for (int attempt = 0; attempt < 10; ++attempt) {
-			int32_t const packed = _State.Waypoints[Lcg_Next(_State.RngState) % _State.WaypointCount];
-			int const wx = packed >> 16;
-			int const wy = packed & 0xFFFF;
-			int cx_dummy = 0, cy_dummy = 0;
-			if (Is_Cell_Blocked_By_Police_Cordon(wx, wy, cx_dummy, cy_dummy)) {
-				continue;
-			}
-			int const dist = Manhattan_Cells(from_x, from_y, wx, wy);
-			if (dist < 10 || dist > 64) {
-				continue;
-			}
-			int const score = 100 - std::abs(dist - 28);
-			if (score > best_score) {
-				best_score = score;
-				best_x = wx;
-				best_y = wy;
-			}
-		}
-		if (best_score < 0) {
-			int32_t const packed = _State.Waypoints[Lcg_Next(_State.RngState) % _State.WaypointCount];
-			best_x = packed >> 16;
-			best_y = packed & 0xFFFF;
-		}
-		out_x = static_cast<int16_t>(best_x);
-		out_y = static_cast<int16_t>(best_y);
+		slot.StuckTicks = 0u;
+		slot.StateTicks = 0u;
 		return true;
 	}
 
-	int Pick_Portal_For_Target(int tgt_x, int tgt_y, VehicleRole role, int min_dist, bool prefer_near, bool require_clear)
+
+	bool Usable_Portal(RoadPortal const & p, VehicleRole role)
 	{
-		int best_idx = -1;
-		int32_t best_score = -99999;
+		uint8_t const kinds = PFLAG_EDGE | PFLAG_GARAGE | Station_Flag_For_Role(role);
+		return (p.Flags & PFLAG_VALID) && (p.Flags & kinds) && Road_Node(Cell(p.CellX, p.CellY));
+	}
+
+
+	// Civilian cars come out of garages and go back into them. The map edge serves a map without any.
+	bool Has_Garage()
+	{
 		for (uint16_t i = 0u; i < _State.PortalCount; ++i) {
 			RoadPortal const & p = _State.Portals[i];
-			if ((p.Flags & PFLAG_VALID) == 0u) {
+			if ((p.Flags & PFLAG_GARAGE) != 0u && Usable_Portal(p, ROLE_AMBIENT)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+
+	int Pick_Ambient_Portal()
+	{
+		if (_State.PortalCount == 0) {
+			return -1;
+		}
+		uint8_t const wanted = Has_Garage() ? PFLAG_GARAGE : PFLAG_EDGE;
+		int const start = static_cast<int>(Lcg_Next(_State.RngState) % _State.PortalCount);
+		for (int i = 0; i < _State.PortalCount; ++i) {
+			int const idx = (start + i) % _State.PortalCount;
+			RoadPortal const & p = _State.Portals[idx];
+			int cord_x = 0, cord_y = 0;
+			if ((p.Flags & wanted) != 0u && Usable_Portal(p, ROLE_AMBIENT)
+				&& Map[Cell(p.CellX, p.CellY)].Cell_Solid_Occupier() == nullptr
+				&& Is_Portal_Clear_Of_Combat(p.CellX, p.CellY)
+				&& !Is_Cell_Blocked_By_Police_Cordon(p.CellX, p.CellY, cord_x, cord_y)) {
+				return idx;
+			}
+		}
+		return -1;
+	}
+
+
+	bool At_Exit(VehicleSlot const & slot, Cell const & cc)
+	{
+		for (uint16_t i = 0; i < _State.PortalCount; ++i) {
+			RoadPortal const & p = _State.Portals[i];
+			if (cc.X == p.CellX && cc.Y == p.CellY && Usable_Portal(p, static_cast<VehicleRole>(slot.Role))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool Near_Any_Portal(Cell const & cc, int radius_cells)
+	{
+		for (uint16_t i = 0u; i < _State.PortalCount; ++i) {
+			RoadPortal const & p = _State.Portals[i];
+			if ((p.Flags & PFLAG_VALID) != 0u && Chebyshev_Cells(cc.X, cc.Y, p.CellX, p.CellY) <= radius_cells) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool Can_Despawn_At_Exit(VehicleSlot const & slot, Cell const & cc, int dist_goal)
+	{
+		if (dist_goal == 0 && At_Exit(slot, cc)) {
+			return true;
+		}
+		if (dist_goal <= 1) {
+			Cell const goal(slot.GoalCellX, slot.GoalCellY);
+			if (At_Exit(slot, goal) && Map[goal].Cell_Solid_Occupier() != nullptr) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	int Pick_Portal_For_Target(int tgt_x, int tgt_y, VehicleRole role, int min_dist, bool prefer_near, bool require_clear, Cell const * from = nullptr, uint8_t kinds = 0xFFu)
+	{
+		int best_free_idx = -1;
+		int32_t best_free_score = -99999;
+		int best_occ_idx = -1;
+		int32_t best_occ_score = -99999;
+		for (uint16_t i = 0u; i < _State.PortalCount; ++i) {
+			RoadPortal const & p = _State.Portals[i];
+			if ((p.Flags & kinds & ~PFLAG_VALID) == 0u || !Usable_Portal(p, role)) {
 				continue;
 			}
 			if (require_clear && !Is_Portal_Clear_Of_Combat(p.CellX, p.CellY)) {
 				continue;
 			}
 			int32_t const sc = Score_Portal_For_Role(p.CellX, p.CellY, p.Flags, role, tgt_x, tgt_y, min_dist, prefer_near);
-			if (sc > best_score) {
-				best_score = sc;
-				best_idx = static_cast<int>(i);
+			if (sc <= -50000) {
+				continue;
+			}
+			Cell const pcell(p.CellX, p.CellY);
+			bool const occupied = Map[pcell].Cell_Solid_Occupier() != nullptr
+				&& (from == nullptr || from->X != p.CellX || from->Y != p.CellY);
+			int32_t const cur_best = occupied ? best_occ_score : best_free_score;
+			Cell leg;
+			if (sc > cur_best && (from == nullptr || (Road_Node(*from) && Road_Leg(*from, pcell, leg)))) {
+				if (occupied) {
+					best_occ_score = sc;
+					best_occ_idx = static_cast<int>(i);
+				} else {
+					best_free_score = sc;
+					best_free_idx = static_cast<int>(i);
+				}
 			}
 		}
-		return best_idx;
+		return (best_free_idx >= 0) ? best_free_idx : best_occ_idx;
 	}
 
 	UnitClass * Spawn_Managed_Vehicle(VehicleRole role, int portal_idx, uint32_t & out_seed)
@@ -860,7 +1164,7 @@ namespace {
 		}
 		RoadPortal const & p = _State.Portals[portal_idx];
 		Cell const cell(p.CellX, p.CellY);
-		if (!Is_Drivable_Road_Cell(cell) || Map[cell].Cell_Solid_Occupier() != nullptr) {
+		if (!Usable_Portal(p, role) || Map[cell].Cell_Solid_Occupier() != nullptr) {
 			return nullptr;
 		}
 		UnitClass * unit = new UnitClass(utype, neutral);
@@ -897,34 +1201,66 @@ namespace {
 		return false;
 	}
 
-	bool Check_Traffic_Signal_Red(Cell const & cur_cell, bool is_emergency_dispatch)
+	// Is the light ahead against this car while it can still halt in its cell? Its legs are straight, so the end of the leg tells
+	// which way it goes. For a car that has none the way is looked up only on every fifth tick.
+	bool Is_Held_By_Light(UnitClass * car, VehicleSlot const & slot, Cell const & at)
 	{
-		if (is_emergency_dispatch) {
+		Cell leg = car->NavCom != nullptr ? car->NavCom->Center_Coord().As_Cell() : at;
+		if (leg == at && ((slot.StateTicks % 5u) != 0u || !Road_Leg(at, Cell(slot.GoalCellX, slot.GoalCellY), leg))) {
 			return false;
 		}
-		for (int dy = -1; dy <= 1; ++dy) {
-			for (int dx = -1; dx <= 1; ++dx) {
-				Cell const where(cur_cell.X + dx, cur_cell.Y + dy);
-				if (!Cell_In_Play(where)) {
-					continue;
+		int const dx = leg.X - at.X;
+		int const dy = leg.Y - at.Y;
+		if ((dx == 0 && dy == 0) || (car->Locomotion != nullptr && car->Locomotion->Head_To_Coord().As_Cell() != at)) {
+			return false;
+		}
+		bool const along_x = std::abs(dx) >= std::abs(dy);
+		return RoadSignals::Car_Must_Wait(at, along_x ? std::clamp(dx, -1, 1) : 0, along_x ? 0 : std::clamp(dy, -1, 1), Frame);
+	}
+
+	// Does the car stand in the queue behind one that waits for a light or a train?
+	bool Is_In_Queue(UnitClass const * car, Cell const & at)
+	{
+		if (car->NavCom == nullptr) {
+			return false;
+		}
+		Cell const leg = car->NavCom->Center_Coord().As_Cell();
+		for (Cell ahead = at; ahead != leg; ) {
+			ahead.X += std::clamp(leg.X - ahead.X, -1, 1);
+			ahead.Y += std::clamp(leg.Y - ahead.Y, -1, 1);
+			if (!Cell_In_Play(ahead)) {
+				return false;
+			}
+			UnitClass const * const other = Map[ahead].Cell_Unit();
+			if (other == nullptr) {
+				return false;
+			}
+			bool in_line = false;
+			for (VehicleSlot const & slot : _State.Slots) {
+				if (slot.Phase != VPHASE_INACTIVE && slot.UnitID == other->Fetch_ID()) {
+					if (slot.Phase == VPHASE_SIGNAL_WAIT) {
+						return true;
+					}
+					in_line = slot.Phase == VPHASE_CRUISING || slot.Phase == VPHASE_RETURNING;
 				}
-				TerrainClass const * t = Map[where].Cell_Terrain();
-				if (t == nullptr || t->Class == nullptr || !t->Class->Has_Traffic_Signal()) {
-					continue;
-				}
-				TrafficSignal::Mode const mode = t->Class->TrafficSignalMode;
-				if (!TrafficSignal::Is_Active_Mode(mode)) {
-					continue;
-				}
-				bool const is_ped = (mode == TrafficSignal::Mode::BC_PED_EW || mode == TrafficSignal::Mode::BC_PED_NS);
-				bool const is_cycle = (mode == TrafficSignal::Mode::CYCLE_EW || mode == TrafficSignal::Mode::CYCLE_NS);
-				if (!is_ped && !is_cycle) {
-					continue;
-				}
-				return Is_Vehicle_Red_Light(static_cast<uint32_t>(Frame), where.X, where.Y, false);
+			}
+			if (!in_line) {
+				return false;
 			}
 		}
 		return false;
+	}
+
+	// Sets off again after a halt, unless the light is red.
+	void Drive_On(UnitClass * car, VehicleSlot & slot, Cell const & at)
+	{
+		slot.StateTicks = 0u;
+		if (Is_Held_By_Light(car, slot, at)) {
+			slot.Phase = VPHASE_SIGNAL_WAIT;
+			return;
+		}
+		slot.Phase = VPHASE_CRUISING;
+		Issue_Move_Cell(car, slot.GoalCellX, slot.GoalCellY);
 	}
 
 	bool Check_Military_Yield(UnitClass * car, VehicleSlot & slot)
@@ -955,7 +1291,11 @@ namespace {
 						continue;
 					}
 					Cell const cand(cc.X + dx, cc.Y + dy);
-					if (!Is_Drivable_Road_Cell(cand) || Map[cand].Cell_Solid_Occupier() != nullptr) {
+					if (!Road_Node(cand) || Map[cand].Cell_Solid_Occupier() != nullptr) {
+						continue;
+					}
+					Cell leg;
+					if (!Road_Leg(cc, cand, leg)) {
 						continue;
 					}
 					int const d = Manhattan_Cells(cand.X, cand.Y, oc.X, oc.Y);
@@ -966,16 +1306,34 @@ namespace {
 					}
 				}
 			}
-			if (best_x >= 0) {
+			if (best_x >= 0 && Issue_Move_Cell(car, best_x, best_y)) {
 				slot.Phase = VPHASE_YIELDING;
 				slot.StateTicks = 0u;
 				slot.YieldCooldown = 45u;
-				Issue_Move_Cell(car, best_x, best_y);
 				Emit_Event(RoadTraffic::EventKind::Horn, car->Center_Coord());
 				return true;
 			}
 		}
 		return false;
+	}
+
+	// Is there somebody in the first cell the car can still halt before?
+	bool Is_Walker_Ahead(UnitClass * car, VehicleSlot const & slot, Cell const & at)
+	{
+		Cell leg = car->NavCom != nullptr ? car->NavCom->Center_Coord().As_Cell() : at;
+		if (leg == at && !Road_Leg(at, Cell(slot.GoalCellX, slot.GoalCellY), leg)) {
+			return false;
+		}
+		Cell ahead = at;
+		if (car->Locomotion != nullptr && car->Locomotion->Is_Moving()) {
+			ahead = car->Locomotion->Head_To_Coord().As_Cell();
+		}
+		if (ahead == leg) {
+			return false;
+		}
+		ahead.X += std::clamp(leg.X - ahead.X, -1, 1);
+		ahead.Y += std::clamp(leg.Y - ahead.Y, -1, 1);
+		return SimCrowd::Is_Anybody_In_Cell(ahead);
 	}
 
 	int Count_Close_Hostiles(Cell const & at)
@@ -1039,7 +1397,7 @@ namespace {
 		if (free_slot < 0) {
 			return false;
 		}
-		int const portal_idx = Pick_Portal_For_Target(scene_x, scene_y, role, 5, true, true);
+		int portal_idx = Pick_Portal_For_Target(scene_x, scene_y, role, 5, true, true);
 		if (portal_idx < 0) {
 			return false;
 		}
@@ -1051,11 +1409,15 @@ namespace {
 		Compute_StandOff_Cell(portal.CellX, portal.CellY, scene_x, scene_y, standoff, sx, sy);
 		Cell dest_cell(sx, sy);
 		if (!Find_Nearest_Drivable_Cell(sx, sy, 3, dest_cell)) {
-			if (!Find_Nearest_Drivable_Cell(scene_x, scene_y, 4, dest_cell)) {
+			if (!Find_Nearest_Drivable_Cell(scene_x, scene_y, role == ROLE_POLICE ? POLICE_WALK_CELLS : 4, dest_cell)) {
 				return false;
 			}
 		}
 
+		portal_idx = Pick_Portal_For_Target(scene_x, scene_y, role, 5, true, true, &dest_cell);
+		if (portal_idx < 0) {
+			return false;
+		}
 		uint32_t seed_u = 1u;
 		UnitClass * unit = Spawn_Managed_Vehicle(role, portal_idx, seed_u);
 		if (unit == nullptr) {
@@ -1071,8 +1433,8 @@ namespace {
 		slot.GoalCellY = static_cast<int16_t>(dest_cell.Y);
 		slot.SceneCellX = static_cast<int16_t>(scene_x);
 		slot.SceneCellY = static_cast<int16_t>(scene_y);
-		slot.LastCellX = static_cast<int16_t>(portal.CellX);
-		slot.LastCellY = static_cast<int16_t>(portal.CellY);
+		slot.LastCellX = _State.Portals[portal_idx].CellX;
+		slot.LastCellY = _State.Portals[portal_idx].CellY;
 		slot.TargetBuildingID = target_bid;
 		slot.LifeTicks = 1650u;
 		slot.SeedU = seed_u;
@@ -1082,26 +1444,95 @@ namespace {
 		++_State.DispatchesTotal;
 		Issue_Move_Cell(unit, slot.GoalCellX, slot.GoalCellY);
 		Emit_Responder_Siren(role, unit->Center_Coord());
+		if (role == ROLE_POLICE) {
+			SimCrowd::Answer_Deaths_Near(Coord(scene_x * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2, scene_y * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2, 0),
+				CORDON_AVOID_CELLS * LEPTONS_PER_CELL);
+		}
 		return true;
+	}
+
+	// Its time runs from the call, so a crew that worked long had none left for the way home and was gone in the middle of the road.
+	void Allow_Way_Home(VehicleSlot & slot, Cell const & from, RoadPortal const & exit)
+	{
+		if (slot.Role == ROLE_AMBIENT || slot.Phase == VPHASE_RETURNING || slot.Phase == VPHASE_FLEEING || slot.Phase == VPHASE_EVACUATING) {
+			return;
+		}
+		int const way = std::min(150 + 20 * Manhattan_Cells(from.X, from.Y, exit.CellX, exit.CellY), 1200);
+		slot.LifeTicks = std::max(slot.LifeTicks, static_cast<uint16_t>(slot.AgeTicks + way));
 	}
 
 	void Send_Vehicle_Home(UnitClass * u, VehicleSlot & slot, bool fleeing, int threat_x, int threat_y)
 	{
 		Recall_Slot_Crew(slot, u->Center_Coord(), false);
 		Cell const cc = u->Get_Cell();
+		Cell from_cell = cc;
+		bool const has_road_base = Road_Node(from_cell)
+			|| Find_Nearest_Drivable_Cell(cc.X, cc.Y, OFFROAD_RECOVERY_RADIUS_CELLS, from_cell);
 		VehicleRole const role = static_cast<VehicleRole>(slot.Role);
-		int portal_idx = fleeing
-			? Pick_Portal_For_Target(threat_x, threat_y, ROLE_AMBIENT, 8, false, false)
-			: Pick_Portal_For_Target(cc.X, cc.Y, role, 3, true, false);
-		if (portal_idx < 0 && _State.PortalCount > 0u) {
-			portal_idx = static_cast<int>(Lcg_Next(_State.RngState) % _State.PortalCount);
+		int portal_idx = -1;
+		if (has_road_base) {
+			auto const pick = [&](uint8_t kinds) {
+				return fleeing
+					? Pick_Portal_For_Target(threat_x, threat_y, role, 8, false, false, &from_cell, kinds)
+					: Pick_Portal_For_Target(cc.X, cc.Y, role, 0, true, false, &from_cell, kinds);
+			};
+			if (role == ROLE_AMBIENT) {
+				portal_idx = pick(PFLAG_GARAGE);
+			}
+			if (portal_idx < 0) {
+				portal_idx = pick(0xFFu);
+			}
+			if (portal_idx < 0 && fleeing) {
+				portal_idx = Pick_Portal_For_Target(cc.X, cc.Y, role, 0, true, false, &from_cell);
+			}
 		}
-		if (portal_idx >= 0) {
-			slot.GoalCellX = _State.Portals[portal_idx].CellX;
-			slot.GoalCellY = _State.Portals[portal_idx].CellY;
-			slot.Phase = fleeing ? VPHASE_FLEEING : VPHASE_RETURNING;
+		if (portal_idx < 0) {
+			if (role == ROLE_AMBIENT) {
+				// Bounded deterministic retirement for permanently stranded ambient cars (off-road or isolated from all exits).
+				uint8_t const retries = static_cast<uint8_t>(std::min<uint8_t>(Get_Stranded_Retries(slot) + 1u, 7u));
+				Set_Stranded_Retries(slot, retries);
+				bool const can_resume = has_road_base && retries <= MAX_AMBIENT_STRANDED_RETRIES
+					&& Pick_Cruise_Waypoint(u, slot) && Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
+				if (!can_resume) {
+					Despawn_Unit_Cleanly(u);
+					slot = VehicleSlot();
+					return;
+				}
+				slot.Phase = VPHASE_CRUISING;
+				slot.StuckTicks = 0u;
+				slot.StateTicks = 0u;
+				slot.YieldCooldown = std::max<uint8_t>(slot.YieldCooldown, 90u);
+				uint32_t const next_retry = static_cast<uint32_t>(slot.AgeTicks) + 180u;
+				if (next_retry >= 60000u) {
+					slot.AgeTicks = 0u;
+					slot.LifeTicks = 180u;
+				} else {
+					slot.LifeTicks = static_cast<uint16_t>(next_retry);
+				}
+				return;
+			}
+			// Stranded responder with no reachable exit portal: pull away once, then retire cleanly so the sole role slot is never locked.
+			bool const already_leaving = (slot.Phase == VPHASE_RETURNING || slot.Phase == VPHASE_FLEEING || slot.Phase == VPHASE_EVACUATING);
+			if (already_leaving || slot.AgeTicks >= slot.LifeTicks || !Pick_Cruise_Waypoint(u, slot) || !Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY)) {
+				Despawn_Unit_Cleanly(u);
+				slot = VehicleSlot();
+				return;
+			}
+			slot.Phase = VPHASE_RETURNING;
+			slot.StuckTicks = 0u;
 			slot.StateTicks = 0u;
-			Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
+			return;
+		}
+		Set_Stranded_Retries(slot, 0u);
+		slot.StuckTicks = 0u;
+		slot.GoalCellX = _State.Portals[portal_idx].CellX;
+		slot.GoalCellY = _State.Portals[portal_idx].CellY;
+		Allow_Way_Home(slot, cc, _State.Portals[portal_idx]);
+		slot.Phase = fleeing ? VPHASE_FLEEING : VPHASE_RETURNING;
+		slot.StateTicks = 0u;
+		if (!Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY)) {
+			Despawn_Unit_Cleanly(u);
+			slot = VehicleSlot();
 		}
 	}
 
@@ -1109,20 +1540,25 @@ namespace {
 	{
 		Recall_Slot_Crew(slot, u->Center_Coord(), false);
 		Cell const cc = u->Get_Cell();
-		int portal_idx = Pick_Portal_For_Target(cc.X, cc.Y, ROLE_AMBULANCE, 2, true, false);
-		if (portal_idx < 0 && _State.PortalCount > 0u) {
-			portal_idx = static_cast<int>(Lcg_Next(_State.RngState) % _State.PortalCount);
-		}
+		Cell from_cell = cc;
+		bool const has_road_base = Road_Node(from_cell)
+			|| Find_Nearest_Drivable_Cell(cc.X, cc.Y, OFFROAD_RECOVERY_RADIUS_CELLS, from_cell);
+		int const portal_idx = has_road_base
+			? Pick_Portal_For_Target(cc.X, cc.Y, ROLE_AMBULANCE, 0, true, false, &from_cell)
+			: -1;
 		if (portal_idx >= 0) {
+			slot.StuckTicks = 0u;
 			slot.GoalCellX = _State.Portals[portal_idx].CellX;
 			slot.GoalCellY = _State.Portals[portal_idx].CellY;
+			Allow_Way_Home(slot, cc, _State.Portals[portal_idx]);
 			slot.Phase = VPHASE_EVACUATING;
 			slot.StateTicks = 0u;
-			Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
-			Emit_Event(RoadTraffic::EventKind::AmbulanceSiren, u->Center_Coord());
-		} else {
-			Send_Vehicle_Home(u, slot, false, cc.X, cc.Y);
+			if (Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY)) {
+				Emit_Event(RoadTraffic::EventKind::AmbulanceSiren, u->Center_Coord());
+				return;
+			}
 		}
+		Send_Vehicle_Home(u, slot, false, cc.X, cc.Y);
 	}
 
 	void Perform_On_Scene_Work(UnitClass * u, VehicleSlot & slot)
@@ -1170,9 +1606,9 @@ namespace {
 				}
 			}
 		} else if (slot.Role == ROLE_AMBULANCE) {
-			// Board wounded SimCrowd survivors FIRST before field stabilization tops them up to full HP.
+			// Give dismounted medics time to reach patients before loading the ambulance.
 			int boarded = 0;
-			if (slot.PatientsOnboard < MAX_PATIENTS_PER_AMBULANCE) {
+			if (slot.StateTicks >= 60u && slot.PatientsOnboard < MAX_PATIENTS_PER_AMBULANCE) {
 				int const room = MAX_PATIENTS_PER_AMBULANCE - static_cast<int>(slot.PatientsOnboard);
 				boarded = SimCrowd::Evacuate_Wounded_Near(scene_coord, 5 * LEPTONS_PER_CELL, room);
 				if (boarded < room) {
@@ -1184,7 +1620,7 @@ namespace {
 				}
 			}
 
-			int const treated = SimCrowd::Stabilize_Near(scene_coord, 4 * LEPTONS_PER_CELL, 15);
+			int const treated = slot.StateTicks >= 60u ? SimCrowd::Stabilize_Near(scene_coord, 4 * LEPTONS_PER_CELL, 15) : 0;
 			_State.CiviliansStabilized += static_cast<uint32_t>(treated);
 
 			if (treated > 0 || boarded > 0) {
@@ -1211,10 +1647,17 @@ namespace {
 					inf->Strength = std::min(static_cast<int>(inf->Class->MaxStrength), inf->Strength + 20);
 					++_State.CiviliansStabilized;
 				} else if (!inf->Class->IsCivilian && inf->House != nullptr && inf->House != neutral) {
-					// Tactical goodwill payoff: on-scene ambulances passively stabilize wounded infantry
-					// of non-aggressor houses (0 civilian casualties).
 					int const hid = static_cast<int>(inf->House->HeapID);
-					if (hid >= 0 && hid < SimCrowdMath::MAX_HOUSES && SimCrowd::House_Stats(hid).Killed == 0u) {
+					bool aggressor = false;
+					for (int j = 0; j < SimCrowd::Recent_Incident_Count(); ++j) {
+						auto const * inc = SimCrowd::Recent_Incident(j);
+						if (inc != nullptr && inc->InstigatorHouse == hid && static_cast<uint32_t>(Frame) - inc->Frame <= 450u
+							&& (inc->Kind == SimCrowdMath::INC_FATALITY || inc->Kind == SimCrowdMath::INC_COLLAPSE)) {
+							aggressor = true;
+							break;
+						}
+					}
+					if (!aggressor) {
 						inf->Strength = std::min(static_cast<int>(inf->Class->MaxStrength), inf->Strength + 12);
 						Emit_Event(RoadTraffic::EventKind::TriageChime, inf->Center_Coord());
 					}
@@ -1271,6 +1714,17 @@ namespace {
 			}
 		}
 		_State.LastIncidentFrame = newest_seen;
+
+		// No car could start when it happened: the last death that waits is tried again every second.
+		if ((_State.TickCount % TICKS_PER_SEC) == 3u && _State.RoleCooldown[ROLE_POLICE] == 0u) {
+			for (int i = inc_count - 1; i >= 0; --i) {
+				SimCrowdMath::SimIncident const * inc = SimCrowd::Recent_Incident(i);
+				if (inc != nullptr && Is_Death_Open(*inc, static_cast<uint32_t>(Frame))) {
+					Dispatch_Responder(ROLE_POLICE, inc->X / LEPTONS_PER_CELL, inc->Y / LEPTONS_PER_CELL, -1);
+					break;
+				}
+			}
+		}
 
 		if ((_State.TickCount % 30u) == 0u && _State.RoleCooldown[ROLE_FIRE] == 0u) {
 			HouseClass const * neutral = Neutral_House();
@@ -1330,7 +1784,7 @@ namespace {
 			slot.StuckTicks = 0u;
 		} else if (slot.Phase != VPHASE_SIGNAL_WAIT && slot.Phase != VPHASE_ON_SCENE
 			&& slot.Phase != VPHASE_TRANSIT_STOP && slot.Phase != VPHASE_ABANDONED) {
-			if (slot.StuckTicks < 255u) {
+			if (slot.StuckTicks < 255u && !((slot.Phase == VPHASE_CRUISING || slot.Phase == VPHASE_RETURNING) && Is_In_Queue(u, cc))) {
 				++slot.StuckTicks;
 			}
 		}
@@ -1377,20 +1831,40 @@ namespace {
 			}
 		}
 
-		// Abandoned crippled civilian car remains claimable/destructible briefly before clearing the slot.
+		// Keep abandoned cars bounded inside their slot while claimable; tow them cleanly on timeout,
+		// ion danger, portal proximity (<= 2 cells), or excess wrecks so portals never jam and streets stay bounded.
 		if (slot.Phase == VPHASE_ABANDONED) {
-			if (slot.StateTicks >= 240u || ion_danger) {
+			bool const near_portal = At_Exit(slot, cc) || Near_Any_Portal(cc, 2);
+			int abandoned_count = 0;
+			for (int i = 0; i < MAX_AMBIENT_SLOTS; ++i) {
+				if (_State.Slots[i].Phase == VPHASE_ABANDONED) {
+					++abandoned_count;
+				}
+			}
+			uint16_t const timeout = near_portal ? 90u : (abandoned_count > 2 ? 240u : 600u);
+			if (ion_danger || slot.StateTicks >= timeout) {
 				Despawn_Unit_Cleanly(u);
 				slot = VehicleSlot();
 			}
 			return;
 		}
 
-		// Ion storm or citywide lockdown sends ambient commuters home off the streets.
-		if (!is_responder && (ion_danger || _State.CivicAlert == ALERT_LOCKDOWN)
-			&& slot.Phase != VPHASE_RETURNING && slot.Phase != VPHASE_FLEEING) {
+		// Ion storm sends ambient commuters home off the streets.
+		if (!is_responder && ion_danger
+			&& slot.Phase != VPHASE_RETURNING && slot.Phase != VPHASE_FLEEING
+			&& slot.YieldCooldown == 0u) {
 			Send_Vehicle_Home(u, slot, false, cc.X, cc.Y);
 			return;
+		}
+
+		// A car that has halted stays while somebody walks before it, four seconds at most. Then it goes on for two before it looks again.
+		if (slot.Phase == VPHASE_SIGNAL_WAIT) {
+			if (slot.StateTicks < 60u && ((slot.StateTicks % 5u) != 0u || Is_Walker_Ahead(u, slot, cc))) {
+				return;
+			}
+			if (slot.StateTicks == 60u) {
+				slot.YieldCooldown = std::max<uint8_t>(slot.YieldCooldown, 30u);
+			}
 		}
 
 		// Responder self-preservation.
@@ -1421,7 +1895,7 @@ namespace {
 				}
 				return;
 			}
-			if (dist_goal <= 2 || slot.StuckTicks >= STUCK_LIMIT_TICKS) {
+			if (Can_Despawn_At_Exit(slot, cc, dist_goal)) {
 				_State.PatientsDelivered += static_cast<uint32_t>(slot.PatientsOnboard);
 				_LastEvacCoord = u->Center_Coord();
 				_HasLastEvacCoord = true;
@@ -1431,7 +1905,15 @@ namespace {
 				slot = VehicleSlot();
 				return;
 			}
-			if ((slot.StateTicks % 10u) == 0u && (u->Locomotion == nullptr || !u->Locomotion->Is_Moving())) {
+			if (slot.AgeTicks >= slot.LifeTicks) {
+				Despawn_Unit_Cleanly(u);
+				slot = VehicleSlot();
+				return;
+			}
+			if (slot.StuckTicks >= STUCK_LIMIT_TICKS || (dist_goal == 0 && slot.StateTicks >= 30u)) {
+				slot.StuckTicks = 0u;
+				Send_Ambulance_To_Hospital(u, slot);
+			} else if ((slot.StateTicks % 10u) == 0u && (u->Locomotion == nullptr || !u->Locomotion->Is_Moving())) {
 				Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
 			}
 			return;
@@ -1439,7 +1921,8 @@ namespace {
 
 		// Returning / fleeing vehicles despawn cleanly at their exit portal.
 		if (slot.Phase == VPHASE_RETURNING || slot.Phase == VPHASE_FLEEING) {
-			if (Check_Rail_Crossing_Active(cc, slot.GoalCellX, slot.GoalCellY)) {
+			if (Check_Rail_Crossing_Active(cc, slot.GoalCellX, slot.GoalCellY)
+				|| (slot.Phase == VPHASE_RETURNING && !ion_danger && Is_Held_By_Light(u, slot, cc))) {
 				slot.StuckTicks = 0u;
 				u->Assign_Mission(MISSION_GUARD);
 				u->Assign_Destination(nullptr);
@@ -1448,12 +1931,20 @@ namespace {
 				}
 				return;
 			}
-			if (dist_goal <= 2 || slot.StuckTicks >= STUCK_LIMIT_TICKS) {
+			if (Can_Despawn_At_Exit(slot, cc, dist_goal)) {
 				Despawn_Unit_Cleanly(u);
 				slot = VehicleSlot();
 				return;
 			}
-			if ((slot.StateTicks % 10u) == 0u && (u->Locomotion == nullptr || !u->Locomotion->Is_Moving())) {
+			if (is_responder && slot.AgeTicks >= slot.LifeTicks) {
+				Despawn_Unit_Cleanly(u);
+				slot = VehicleSlot();
+				return;
+			}
+			if (slot.StuckTicks >= STUCK_LIMIT_TICKS || (dist_goal == 0 && slot.StateTicks >= 30u)) {
+				slot.StuckTicks = 0u;
+				Send_Vehicle_Home(u, slot, false, cc.X, cc.Y);
+			} else if ((slot.StateTicks % 10u) == 0u && (u->Locomotion == nullptr || !u->Locomotion->Is_Moving())) {
 				Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
 			}
 			return;
@@ -1513,7 +2004,14 @@ namespace {
 				Perform_On_Scene_Work(u, slot);
 			}
 			bool const ambu_full = (slot.Role == ROLE_AMBULANCE && slot.PatientsOnboard >= MAX_PATIENTS_PER_AMBULANCE && slot.StateTicks >= 45u);
-			if (ambu_full || slot.StateTicks >= ON_SCENE_DURATION_TICKS || ion_danger) {
+			// The car waits for officers whose scene is a walk away.
+			int const walk = slot.Role != ROLE_POLICE ? 0 : SimCrowdMath::Dist2D_Leptons(
+				(slot.SceneCellX - cc.X) * LEPTONS_PER_CELL, (slot.SceneCellY - cc.Y) * LEPTONS_PER_CELL) / LEPTONS_PER_CELL;
+			int const work_ends = ON_SCENE_DURATION_TICKS + Crew_Way_There(walk);
+			if (Crew_Way_Back(walk) > 0 && slot.StateTicks >= work_ends) {
+				Recall_Slot_Crew(slot, u->Center_Coord(), false);
+			}
+			if (ambu_full || slot.StateTicks >= work_ends + Crew_Way_Back(walk) || ion_danger) {
 				if (slot.Role == ROLE_AMBULANCE && slot.PatientsOnboard > 0u) {
 					Send_Ambulance_To_Hospital(u, slot);
 				} else {
@@ -1526,9 +2024,7 @@ namespace {
 		// Ambient car yielding to military unit.
 		if (slot.Phase == VPHASE_YIELDING) {
 			if (slot.StateTicks >= 36u || (u->Locomotion != nullptr && !u->Locomotion->Is_Moving())) {
-				slot.Phase = VPHASE_CRUISING;
-				slot.StateTicks = 0u;
-				Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
+				Drive_On(u, slot, cc);
 			}
 			return;
 		}
@@ -1536,7 +2032,7 @@ namespace {
 		// Ambient car waiting at red crosswalk signal or active railway grade crossing.
 		if (slot.Phase == VPHASE_SIGNAL_WAIT) {
 			bool const rail_wait = Check_Rail_Crossing_Active(cc, slot.GoalCellX, slot.GoalCellY);
-			if (!rail_wait && (slot.StateTicks >= 180u || !Check_Traffic_Signal_Red(cc, false))) {
+			if (!rail_wait && (slot.StateTicks % 5u) == 0u && !Is_Held_By_Light(u, slot, cc)) {
 				slot.Phase = VPHASE_CRUISING;
 				slot.StateTicks = 0u;
 				Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
@@ -1553,10 +2049,8 @@ namespace {
 				}
 			}
 			if (slot.StateTicks >= 45u) {
-				slot.Phase = VPHASE_CRUISING;
-				slot.StateTicks = 0u;
 				slot.TransitCooldown = 180u;
-				Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
+				Drive_On(u, slot, cc);
 			}
 			return;
 		}
@@ -1566,7 +2060,7 @@ namespace {
 			int cord_x = 0, cord_y = 0;
 			if (Is_Cell_Blocked_By_Police_Cordon(cc.X, cc.Y, cord_x, cord_y)
 				|| Is_Cell_Blocked_By_Police_Cordon(slot.GoalCellX, slot.GoalCellY, cord_x, cord_y)) {
-				if (Pick_Cruise_Waypoint(cc.X, cc.Y, slot.GoalCellX, slot.GoalCellY)) {
+				if (Pick_Cruise_Waypoint(u, slot)) {
 					Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
 				} else {
 					Send_Vehicle_Home(u, slot, true, cord_x, cord_y);
@@ -1580,7 +2074,8 @@ namespace {
 			&& slot.TransitCooldown == 0u
 			&& _State.CivicAlert <= ALERT_CAUTION
 			&& (slot.AgeTicks % 6u) == 0u
-			&& Near_Transit_Curb(cc.X, cc.Y)) {
+			&& Near_Transit_Curb(cc.X, cc.Y)
+			&& !Is_Beside_Signal(cc)) {
 			slot.Phase = VPHASE_TRANSIT_STOP;
 			slot.StateTicks = 0u;
 			u->Assign_Mission(MISSION_GUARD);
@@ -1595,11 +2090,21 @@ namespace {
 			Send_Vehicle_Home(u, slot, false, cc.X, cc.Y);
 			return;
 		}
+		if ((slot.AgeTicks % 3u) == 0u && slot.YieldCooldown == 0u && Is_Walker_Ahead(u, slot, cc)) {
+			slot.Phase = VPHASE_SIGNAL_WAIT;
+			slot.StateTicks = 0u;
+			u->Assign_Mission(MISSION_GUARD);
+			u->Assign_Destination(nullptr);
+			if (u->Locomotion != nullptr) {
+				u->Locomotion->Stop_Moving();
+			}
+			return;
+		}
 		if ((slot.AgeTicks % 5u) == 0u && Check_Military_Yield(u, slot)) {
 			return;
 		}
 		if (Check_Rail_Crossing_Active(cc, slot.GoalCellX, slot.GoalCellY)
-			|| ((slot.AgeTicks % 4u) == 0u && Check_Traffic_Signal_Red(cc, false))) {
+			|| Is_Held_By_Light(u, slot, cc)) {
 			slot.Phase = VPHASE_SIGNAL_WAIT;
 			slot.StateTicks = 0u;
 			u->Assign_Mission(MISSION_GUARD);
@@ -1610,17 +2115,35 @@ namespace {
 			return;
 		}
 		if (dist_goal <= 2 || slot.StuckTicks >= 60u) {
-			if (slot.StuckTicks >= STUCK_LIMIT_TICKS) {
-				Despawn_Unit_Cleanly(u);
-				slot = VehicleSlot();
-				return;
+			if (Pick_Cruise_Waypoint(u, slot) && Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY)) {
+				Set_Stranded_Retries(slot, 0u);
+			} else if (slot.StuckTicks >= STUCK_LIMIT_TICKS) {
+				slot.StuckTicks = 0u;
+				Send_Vehicle_Home(u, slot, false, cc.X, cc.Y);
 			}
-			if (Pick_Cruise_Waypoint(cc.X, cc.Y, slot.GoalCellX, slot.GoalCellY)) {
-				slot.StateTicks = 0u;
-				Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
+		} else {
+			bool advance_leg = false;
+			if (u->NavCom != nullptr) {
+				Cell const leg_c = u->NavCom->Center_Coord().As_Cell();
+				if (leg_c.X != slot.GoalCellX || leg_c.Y != slot.GoalCellY) {
+					// Advance when reaching the junction cell, or proactively extend collinear straight stretches.
+					int const d_leg = Manhattan_Cells(cc.X, cc.Y, leg_c.X, leg_c.Y);
+					if (d_leg == 0) {
+						advance_leg = true;
+					} else if (d_leg <= 2) {
+						Cell next_leg;
+						if (Road_Leg(cc, Cell(slot.GoalCellX, slot.GoalCellY), next_leg) && next_leg != leg_c) {
+							advance_leg = true;
+						}
+					}
+				}
 			}
-		} else if ((slot.StateTicks % 45u) == 0u && (u->Locomotion == nullptr || !u->Locomotion->Is_Moving())) {
-			Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
+			if (advance_leg || ((slot.StateTicks % 45u) == 0u && (u->Locomotion == nullptr || !u->Locomotion->Is_Moving()))) {
+				if (!Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY) && slot.StuckTicks >= STUCK_LIMIT_TICKS) {
+					slot.StuckTicks = 0u;
+					Send_Vehicle_Home(u, slot, false, cc.X, cc.Y);
+				}
+			}
 		}
 	}
 
@@ -1647,7 +2170,40 @@ namespace {
 		inf->Delete_Me();
 	}
 
-	InfantryClass * Find_Aggressor_Infantry_Near(int house_idx, int cx, int cy, int radius_cells)
+	bool Is_Violent_Riot_Incident(SimCrowdMath::IncidentKind kind)
+	{
+		return kind == SimCrowdMath::INC_FATALITY
+			|| kind == SimCrowdMath::INC_COLLAPSE
+			|| kind == SimCrowdMath::INC_BURN
+			|| kind == SimCrowdMath::INC_INJURY;
+	}
+
+	FootClass * Resolve_Exact_Attacker(int rtti, int32_t id, HouseClass const * expected_house, int cx, int cy, int radius_cells)
+	{
+		if (id < 0 || expected_house == nullptr) {
+			return nullptr;
+		}
+		if (rtti == static_cast<int>(RTTI_INFANTRY)) {
+			InfantryClass * inf = Find_Infantry_By_ID(id);
+			if (inf != nullptr && inf->House == expected_house && inf->Class != nullptr && !inf->Class->IsCivilian) {
+				Cell const cc = inf->Get_Cell();
+				if (Chebyshev_Cells(cx, cy, cc.X, cc.Y) <= radius_cells) {
+					return inf;
+				}
+			}
+		} else if (rtti == static_cast<int>(RTTI_UNIT)) {
+			UnitClass * u = Find_Unit_By_ID(id);
+			if (u != nullptr && u->House == expected_house && u->Class != nullptr && !RoadTraffic::Is_Managed_Unit(id)) {
+				Cell const cc = u->Get_Cell();
+				if (Chebyshev_Cells(cx, cy, cc.X, cc.Y) <= radius_cells) {
+					return u;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	FootClass * Find_Aggressor_Techno_Near(int house_idx, int cx, int cy, int radius_cells, int preferred_rtti = static_cast<int>(RTTI_NONE), int32_t preferred_id = -1)
 	{
 		if (house_idx < 0 || house_idx >= Houses.Count()) {
 			return nullptr;
@@ -1656,42 +2212,102 @@ namespace {
 		if (aggressor == nullptr) {
 			return nullptr;
 		}
-		InfantryClass * best = nullptr;
-		int best_d = radius_cells + 1;
+		// Always prioritize the exact validated attacker recorded on the incident before scanning nearby armed hostiles.
+		if (FootClass * exact = Resolve_Exact_Attacker(preferred_rtti, preferred_id, aggressor, cx, cy, radius_cells)) {
+			return exact;
+		}
+		FootClass * best_armed = nullptr;
+		int best_armed_d = radius_cells + 1;
 		for (int i = 0; i < Infantry.Count(); ++i) {
 			InfantryClass * cand = Infantry[i];
 			if (cand == nullptr || !cand->IsActive || cand->IsInLimbo || cand->Strength <= 0 || cand->Class == nullptr) {
 				continue;
 			}
-			if (cand->House != aggressor || cand->Class->IsCivilian) {
+			if (cand->House != aggressor || cand->Class->IsCivilian || !cand->Is_Weapon_Equipped()) {
 				continue;
 			}
 			Cell const cc = cand->Get_Cell();
 			int const d = Chebyshev_Cells(cx, cy, cc.X, cc.Y);
-			if (d <= radius_cells && d < best_d) {
-				best_d = d;
-				best = cand;
+			if (d <= radius_cells && d < best_armed_d) {
+				best_armed_d = d;
+				best_armed = cand;
+			}
+		}
+		for (int i = 0; i < Units.Count(); ++i) {
+			UnitClass * cand = Units[i];
+			if (cand == nullptr || !cand->IsActive || cand->IsInLimbo || cand->Strength <= 0 || cand->Class == nullptr) {
+				continue;
+			}
+			if (cand->House != aggressor || RoadTraffic::Is_Managed_Unit(cand->Fetch_ID())) {
+				continue;
+			}
+			// Never fall back to unarmed harvesters/MCVs/utility vehicles when looking for an armed aggressor.
+			if (!cand->Is_Weapon_Equipped() || cand->Class->IsToHarvest || (cand->Class->DeploysInto != NULL && cand->Class->DeploysInto->IsConstructionYard)) {
+				continue;
+			}
+			Cell const cc = cand->Get_Cell();
+			int const d = Chebyshev_Cells(cx, cy, cc.X, cc.Y);
+			if (d <= radius_cells && d < best_armed_d) {
+				best_armed_d = d;
+				best_armed = cand;
+			}
+		}
+		return best_armed;
+	}
+
+	bool Can_Mobilize_Riot_Police(void)
+	{
+		if (!_State.IsUrbanTheater) {
+			return false;
+		}
+		if (Has_Intact_Station_For_Role(ROLE_POLICE)) {
+			return true;
+		}
+		// Require a real intact Police Station or an intact Tokyo urban district (never rural/snow maps).
+		return _State.UrbanHubCount >= 4u && _State.StationsDestroyed == 0u;
+	}
+
+	// The street in front of the nearest police station, else the nearest road over the edge of the map.
+	int Pick_Riot_Portal(int x, int y, int max_dist)
+	{
+		int best = -1;
+		int best_dist = 0;
+		bool best_is_station = false;
+		for (uint16_t i = 0u; i < _State.PortalCount; ++i) {
+			RoadPortal const & p = _State.Portals[i];
+			bool const is_station = (p.Flags & PFLAG_POLICE_STATION) != 0u;
+			if ((p.Flags & PFLAG_VALID) == 0u || (!is_station && (p.Flags & PFLAG_EDGE) == 0u)) {
+				continue;
+			}
+			int const dist = Chebyshev_Cells(x, y, p.CellX, p.CellY);
+			if (dist > max_dist) {
+				continue;
+			}
+			if (best < 0 || (is_station && !best_is_station) || (is_station == best_is_station && dist < best_dist)) {
+				best = static_cast<int>(i);
+				best_dist = dist;
+				best_is_station = is_station;
 			}
 		}
 		return best;
 	}
 
-	bool Dispatch_Riot_Squad(int house_idx, int scene_x, int scene_y)
+	bool Dispatch_Riot_Squad(int house_idx, int scene_x, int scene_y, int attacker_rtti = static_cast<int>(RTTI_NONE), int32_t attacker_id = -1)
 	{
+		if (!Can_Mobilize_Riot_Police()) {
+			return false;
+		}
 		Resolve_Roster();
 		HouseClass * neutral = Neutral_House();
 		if (neutral == nullptr || _Roster.RiotPolice == nullptr) {
 			return false;
 		}
-		int const portal_idx = Pick_Portal_For_Target(scene_x, scene_y, ROLE_POLICE, 3, true, true);
-		int spawn_cx = scene_x;
-		int spawn_cy = scene_y;
-		if (portal_idx >= 0) {
-			spawn_cx = _State.Portals[portal_idx].CellX;
-			spawn_cy = _State.Portals[portal_idx].CellY;
-		} else {
-			Compute_StandOff_Cell(scene_x + 4, scene_y + 4, scene_x, scene_y, 4, spawn_cx, spawn_cy);
+		int const portal_idx = Pick_Riot_Portal(scene_x, scene_y, RIOT_MARCH_CELLS);
+		if (portal_idx < 0) {
+			return false;
 		}
+		int const spawn_cx = _State.Portals[portal_idx].CellX;
+		int const spawn_cy = _State.Portals[portal_idx].CellY;
 
 		int deployed = 0;
 		for (int i = 0; i < MAX_RIOT_SLOTS && deployed < 2; ++i) {
@@ -1722,10 +2338,10 @@ namespace {
 			rs.AggressorHouse = static_cast<int16_t>(house_idx);
 			rs.SceneCellX = static_cast<int16_t>(scene_x);
 			rs.SceneCellY = static_cast<int16_t>(scene_y);
-			rs.LifeTicks = 900u;
+			rs.LifeTicks = static_cast<uint16_t>(900 + RIOT_MARCH_TICKS_PER_CELL * Chebyshev_Cells(spawn_cx, spawn_cy, scene_x, scene_y));
 			rs.Active = 1u;
 
-			InfantryClass * tgt = Find_Aggressor_Infantry_Near(house_idx, scene_x, scene_y, RIOT_ENGAGE_RADIUS_CELLS);
+			FootClass * tgt = Find_Aggressor_Techno_Near(house_idx, scene_x, scene_y, RIOT_ENGAGE_RADIUS_CELLS, attacker_rtti, attacker_id);
 			if (tgt != nullptr) {
 				rs.Engaging = 1u;
 				officer->Assign_Mission(MISSION_ATTACK);
@@ -1753,7 +2369,7 @@ namespace {
 		return false;
 	}
 
-	void Step_Riot_Slot(RiotSlot & rs, bool ion_danger)
+	void Step_Riot_Slot(int, RiotSlot & rs, bool ion_danger)
 	{
 		if (rs.Active == 0u) {
 			return;
@@ -1766,20 +2382,47 @@ namespace {
 		}
 		++rs.AgeTicks;
 		int const max_hp = (officer->Class != nullptr) ? static_cast<int>(officer->Class->MaxStrength) : 140;
+		Cell const oc = officer->Get_Cell();
 		if (Should_Riot_Retreat(officer->Strength, max_hp, rs.AgeTicks, rs.LifeTicks, rs.IdleTicks, ion_danger)) {
-			Despawn_Infantry_Cleanly(officer);
-			rs = RiotSlot();
+			// The end of his duty is the moment he turned back, so he does not turn round again.
+			rs.LifeTicks = std::min(rs.LifeTicks, rs.AgeTicks);
+			rs.Engaging = 0u;
+			int const way = rs.AgeTicks - rs.LifeTicks;
+			int const home = Pick_Riot_Portal(oc.X, oc.Y, MAP_CELL_W);
+			if (home < 0 || way >= RIOT_WITHDRAW_TICKS
+				|| Chebyshev_Cells(oc.X, oc.Y, _State.Portals[home].CellX, _State.Portals[home].CellY) <= 1) {
+				Despawn_Infantry_Cleanly(officer);
+				rs = RiotSlot();
+			} else if (way % 45 == 0) {
+				officer->Assign_Target(nullptr);
+				officer->Assign_Mission(MISSION_MOVE);
+				officer->Assign_Destination(&Map[Cell(_State.Portals[home].CellX, _State.Portals[home].CellY)]);
+			}
 			return;
 		}
 
 		if ((rs.AgeTicks % 10u) != 0u) {
 			return;
 		}
-		Cell const oc = officer->Get_Cell();
-		// Strictly enforce infantry-only deterrent targeting (never chase tanks, vehicles, or bases).
-		InfantryClass * tgt = Find_Aggressor_Infantry_Near(rs.AggressorHouse, oc.X, oc.Y, RIOT_ENGAGE_RADIUS_CELLS);
+		// Keep tracking the officer's already-serialized TarCom if it remains a valid aggressor in range,
+		// otherwise acquire the nearest armed combat threat from the aggressor house.
+		FootClass * tgt = nullptr;
+		if (officer->TarCom != nullptr && rs.AggressorHouse >= 0 && rs.AggressorHouse < Houses.Count()) {
+			HouseClass const * aggressor = Houses[rs.AggressorHouse];
+			int const cur_rtti = static_cast<int>(officer->TarCom->RTTI);
+			if (cur_rtti == static_cast<int>(RTTI_INFANTRY) || cur_rtti == static_cast<int>(RTTI_UNIT)) {
+				int32_t const cur_id = officer->TarCom->Fetch_ID();
+				tgt = Resolve_Exact_Attacker(cur_rtti, cur_id, aggressor, oc.X, oc.Y, RIOT_ENGAGE_RADIUS_CELLS);
+				if (tgt == nullptr) {
+					tgt = Resolve_Exact_Attacker(cur_rtti, cur_id, aggressor, rs.SceneCellX, rs.SceneCellY, RIOT_ENGAGE_RADIUS_CELLS);
+				}
+			}
+		}
 		if (tgt == nullptr) {
-			tgt = Find_Aggressor_Infantry_Near(rs.AggressorHouse, rs.SceneCellX, rs.SceneCellY, RIOT_ENGAGE_RADIUS_CELLS);
+			tgt = Find_Aggressor_Techno_Near(rs.AggressorHouse, oc.X, oc.Y, RIOT_ENGAGE_RADIUS_CELLS);
+		}
+		if (tgt == nullptr) {
+			tgt = Find_Aggressor_Techno_Near(rs.AggressorHouse, rs.SceneCellX, rs.SceneCellY, RIOT_ENGAGE_RADIUS_CELLS);
 		}
 		if (tgt != nullptr) {
 			rs.IdleTicks = 0u;
@@ -1800,7 +2443,7 @@ namespace {
 
 	void Poll_Riot_Escalation(bool ion_danger)
 	{
-		if (ion_danger || _State.RiotCooldown > 0u) {
+		if (ion_danger || _State.RiotCooldown > 0u || !Can_Mobilize_Riot_Police()) {
 			return;
 		}
 		int active_riot = 0;
@@ -1822,26 +2465,38 @@ namespace {
 			if (!Should_Deploy_Riot_Police(static_cast<int>(stats.Killed), ion_danger, active_riot, _State.RiotCooldown)) {
 				continue;
 			}
-			// Find latest incident linked to this aggressor house, or an aggressor infantryman near urban roads.
+			// Require a fresh, unconsumed violent incident (never stale or generic panic events).
 			int sx = -1;
 			int sy = -1;
+			int chosen_inc = -1;
 			int const inc_n = SimCrowd::Recent_Incident_Count();
 			for (int i = inc_n - 1; i >= 0; --i) {
 				SimCrowdMath::SimIncident const * inc = SimCrowd::Recent_Incident(i);
-				if (inc != nullptr && inc->InstigatorHouse == hid) {
-					sx = inc->X / LEPTONS_PER_CELL;
-					sy = inc->Y / LEPTONS_PER_CELL;
-					break;
+				if (inc == nullptr || inc->InstigatorHouse != hid) {
+					continue;
 				}
+				if (static_cast<uint32_t>(Frame) - inc->Frame > 450u) {
+					continue;
+				}
+				if (!Is_Violent_Riot_Incident(static_cast<SimCrowdMath::IncidentKind>(inc->Kind))) {
+					continue;
+				}
+				if (SimCrowd::Is_Incident_Escalation_Consumed(i)) {
+					continue;
+				}
+				sx = inc->X / LEPTONS_PER_CELL;
+				sy = inc->Y / LEPTONS_PER_CELL;
+				chosen_inc = i;
+				break;
 			}
-			if (sx < 0) {
+			if (sx < 0 || chosen_inc < 0) {
 				continue;
 			}
-			// Only deploy when aggressor actually has infantry near the urban incident (never against pure armor raids).
-			if (Find_Aggressor_Infantry_Near(hid, sx, sy, RIOT_ENGAGE_RADIUS_CELLS + 2) == nullptr) {
+			if (Find_Aggressor_Techno_Near(hid, sx, sy, RIOT_ENGAGE_RADIUS_CELLS + 2) == nullptr) {
 				continue;
 			}
 			if (Dispatch_Riot_Squad(hid, sx, sy)) {
+				SimCrowd::Consume_Incident_Escalation(chosen_inc);
 				return;
 			}
 		}
@@ -1934,7 +2589,7 @@ void RoadTraffic::Init(void)
 	}
 	_State.Active = true;
 	_State.Mode = static_cast<uint8_t>(mode);
-	_State.IsUrbanTheater = (IonStormClass::Sim_Env() >= 6) || _Roster.HasTokyoFleet;
+	_State.IsUrbanTheater = Scen->Theater == THEATER_TOKYO;
 	_State.TickCount = 0u;
 	_State.SpawnCooldown = 15u;
 
@@ -1948,11 +2603,11 @@ void RoadTraffic::Init(void)
 
 	int const initial_cars = std::min(cap, std::max(1, cap / 2));
 	for (int k = 0; k < initial_cars && k < MAX_AMBIENT_SLOTS; ++k) {
-		int const pidx = static_cast<int>(Lcg_Next(_State.RngState) % _State.PortalCount);
-		RoadPortal const & p = _State.Portals[pidx];
-		if (!Is_Portal_Clear_Of_Combat(p.CellX, p.CellY)) {
-			continue;
+		int const pidx = Pick_Ambient_Portal();
+		if (pidx < 0) {
+			break;
 		}
+		RoadPortal const & p = _State.Portals[pidx];
 		uint32_t seed_u = 1u;
 		UnitClass * u = Spawn_Managed_Vehicle(ROLE_AMBIENT, pidx, seed_u);
 		if (u == nullptr) {
@@ -1969,9 +2624,9 @@ void RoadTraffic::Init(void)
 		}
 		slot.LastCellX = p.CellX;
 		slot.LastCellY = p.CellY;
-		slot.LifeTicks = static_cast<uint16_t>(Lcg_Range(_State.RngState, 900, 1800));
+		slot.LifeTicks = static_cast<uint16_t>(Lcg_Range(_State.RngState, 2700, 4500));
 		slot.SeedU = seed_u;
-		if (Pick_Cruise_Waypoint(p.CellX, p.CellY, slot.GoalCellX, slot.GoalCellY)) {
+		if (Pick_Cruise_Waypoint(u, slot)) {
 			Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
 		}
 	}
@@ -1992,6 +2647,28 @@ void RoadTraffic::Init(void)
 void RoadTraffic::Tick(void)
 {
 	if (!_State.Active || Scen == nullptr) {
+		return;
+	}
+	if (!Is_Eligible_Match(static_cast<CrowdMath::ModeOverride>(_State.Mode))) {
+		// A save brings its traffic along, also one from before traffic was kept to Tokyo: cars and riot police leave the map with it.
+		HouseClass const * const neutral = Neutral_House();
+		for (VehicleSlot const & slot : _State.Slots) {
+			if (slot.Phase != VPHASE_INACTIVE) {
+				UnitClass * const u = Find_Unit_By_ID(slot.UnitID);
+				if (u != nullptr && u->House == neutral && u->CommandeeredFrom == HOUSE_NONE) {
+					Despawn_Unit_Cleanly(u);
+				}
+			}
+		}
+		for (RiotSlot const & rs : _State.RiotSlots) {
+			if (rs.Active != 0u) {
+				InfantryClass * const officer = Find_Infantry_By_ID(rs.InfantryID);
+				if (officer != nullptr && officer->House == neutral) {
+					Despawn_Infantry_Cleanly(officer);
+				}
+			}
+		}
+		Reset();
 		return;
 	}
 	if (!_Grid.Built) {
@@ -2021,7 +2698,15 @@ void RoadTraffic::Tick(void)
 	if ((_State.TickCount % 15u) == 1u) {
 		uint8_t const prev_alert = _State.CivicAlert;
 		int const recent_inc = SimCrowd::Recent_Incidents_Within(900u);	// Last 60 s.
-		int const casualties = SimCrowd::Total_Casualties();
+		int casualties = 0;
+		uint32_t const now = static_cast<uint32_t>(Frame);
+		for (int i = 0; i < SimCrowd::Recent_Incident_Count(); ++i) {
+			auto const * inc = SimCrowd::Recent_Incident(i);
+			if (inc != nullptr && now - inc->Frame <= 900u
+				&& (inc->Kind == SimCrowdMath::INC_FATALITY || inc->Kind == SimCrowdMath::INC_COLLAPSE)) {
+				++casualties;
+			}
+		}
 		int const responders = Responder_Count();
 		_State.CivicAlert = static_cast<uint8_t>(Compute_Civic_Alert_Level(recent_inc, casualties, responders, ion_danger));
 		if (prev_alert < static_cast<uint8_t>(ALERT_LOCKDOWN) && _State.CivicAlert == static_cast<uint8_t>(ALERT_LOCKDOWN)) {
@@ -2042,9 +2727,9 @@ void RoadTraffic::Tick(void)
 		}
 	}
 
-	for (RiotSlot & rs : _State.RiotSlots) {
-		if (rs.Active != 0u) {
-			Step_Riot_Slot(rs, ion_danger);
+	for (int i = 0; i < MAX_RIOT_SLOTS; ++i) {
+		if (_State.RiotSlots[i].Active != 0u) {
+			Step_Riot_Slot(i, _State.RiotSlots[i], ion_danger);
 		}
 	}
 
@@ -2058,7 +2743,7 @@ void RoadTraffic::Tick(void)
 		int cap = Compute_Ambient_Cap(
 			_State.RoadCellCount, _State.UrbanHubCount, _State.IsUrbanTheater,
 			dark, rain, dust, false, static_cast<CrowdMath::ModeOverride>(_State.Mode));
-		cap = (cap * Alert_Cap_Percent(static_cast<CivicAlertLevel>(_State.CivicAlert))) / 100;
+		cap = (cap * Alert_Cap_Percent(static_cast<CivicAlertLevel>(_State.CivicAlert)) + 99) / 100;
 		int const live_amb = Ambient_Count();
 		if (live_amb < cap) {
 			if (_State.SpawnCooldown > 0u) {
@@ -2073,12 +2758,9 @@ void RoadTraffic::Tick(void)
 					}
 				}
 				if (free_slot >= 0) {
-					int const pidx = static_cast<int>(Lcg_Next(_State.RngState) % _State.PortalCount);
-					RoadPortal const & p = _State.Portals[pidx];
-					int cx_d = 0, cy_d = 0;
-					if ((p.Flags & PFLAG_VALID) != 0u
-						&& Is_Portal_Clear_Of_Combat(p.CellX, p.CellY)
-						&& !Is_Cell_Blocked_By_Police_Cordon(p.CellX, p.CellY, cx_d, cy_d)) {
+					int const pidx = Pick_Ambient_Portal();
+					if (pidx >= 0) {
+						RoadPortal const & p = _State.Portals[pidx];
 						uint32_t seed_u = 1u;
 						UnitClass * u = Spawn_Managed_Vehicle(ROLE_AMBIENT, pidx, seed_u);
 						if (u != nullptr) {
@@ -2093,9 +2775,9 @@ void RoadTraffic::Tick(void)
 							}
 							slot.LastCellX = p.CellX;
 							slot.LastCellY = p.CellY;
-							slot.LifeTicks = static_cast<uint16_t>(Lcg_Range(_State.RngState, 900, 1800));
+							slot.LifeTicks = static_cast<uint16_t>(Lcg_Range(_State.RngState, 2700, 4500));
 							slot.SeedU = seed_u;
-							if (Pick_Cruise_Waypoint(p.CellX, p.CellY, slot.GoalCellX, slot.GoalCellY)) {
+							if (Pick_Cruise_Waypoint(u, slot)) {
 								Issue_Move_Cell(u, slot.GoalCellX, slot.GoalCellY);
 							}
 						}
@@ -2112,6 +2794,54 @@ void RoadTraffic::Tick(void)
 			_State.DispatchesTotal, _State.RiotDispatches, _State.StationsDestroyed,
 			_State.FiresExtinguished, _State.CiviliansStabilized, _State.PatientsDelivered,
 			_State.TransitStops, _State.DriversBailed, ion_danger ? 1 : 0);
+	}
+}
+
+
+namespace RoadTraffic {
+	void Report_Incident(SimCrowdMath::IncidentKind kind, Coord const & where, int instigator_house);
+}
+
+void RoadTraffic::Report_Incident(SimCrowdMath::IncidentKind kind, Coord const & where, int instigator_house, TechnoClass * attacker)
+{
+	if (!_State.Active || IonStormClass::Sim_Ion_Approaching()) {
+		return;
+	}
+	int const cx = where.X / LEPTONS_PER_CELL;
+	int const cy = where.Y / LEPTONS_PER_CELL;
+	VehicleRole const primary = Primary_Role_For_Incident(kind);
+	if (primary != ROLE_AMBIENT) {
+		Dispatch_Responder(primary, cx, cy, -1);
+	}
+	if (Incident_Warrants_Police(kind)) {
+		Dispatch_Responder(ROLE_POLICE, cx, cy, -1);
+	}
+	// Restrict immediate Riot Police escalation to fresh lethal/violent incidents in Tokyo urban zones with a Police Station.
+	bool const violent_offense = Is_Violent_Riot_Incident(kind)
+		&& kind != SimCrowdMath::INC_INJURY;
+	if (violent_offense && Can_Mobilize_Riot_Police()
+		&& instigator_house >= 0 && instigator_house < Houses.Count() && instigator_house < SimCrowdMath::MAX_HOUSES) {
+		HouseClass const * h = Houses[instigator_house];
+		HouseClass const * neutral = Neutral_House();
+		if (h != nullptr && h != neutral && h->Class != nullptr && !h->Class->IsMultiplayPassive && !h->IsDefeated) {
+			int active_riot = 0;
+			for (RiotSlot const & rs : _State.RiotSlots) {
+				if (rs.Active != 0u) {
+					++active_riot;
+				}
+			}
+			SimCrowdMath::HouseCollateral const stats = SimCrowd::House_Stats(instigator_house);
+			int const effective_kills = static_cast<int>(stats.Killed);
+			int const att_rtti = (attacker != nullptr && (attacker->RTTI == RTTI_INFANTRY || attacker->RTTI == RTTI_UNIT))
+				? static_cast<int>(attacker->RTTI) : static_cast<int>(RTTI_NONE);
+			int32_t const att_id = (att_rtti != static_cast<int>(RTTI_NONE)) ? attacker->Fetch_ID() : -1;
+			if (Should_Deploy_Riot_Police(effective_kills, false, active_riot, _State.RiotCooldown)
+				&& Find_Aggressor_Techno_Near(instigator_house, cx, cy, RIOT_ENGAGE_RADIUS_CELLS + 2, att_rtti, att_id) != nullptr) {
+				if (Dispatch_Riot_Squad(instigator_house, cx, cy, att_rtti, att_id)) {
+					SimCrowd::Consume_Latest_Incident_Escalation(instigator_house);
+				}
+			}
+		}
 	}
 }
 
@@ -2267,9 +2997,24 @@ void RoadTraffic::Serialize(SaveStreamClass & stream)
 			hp = HospitalPulse();
 		}
 		if (_State.Active) {
-			Rebuild_Road_Grid(false);
+			_State.IsUrbanTheater = Scen != nullptr && Scen->Theater == THEATER_TOKYO;
 		}
 	}
+}
+
+
+// These values are read before the buildings and the overlay types, so what goes by them has to wait until the load is through.
+void RoadTraffic::Post_Load(void)
+{
+	if (_State.Active) {
+		Rebuild_Road_Grid(false);
+	}
+}
+
+
+std::function<void()> RoadTraffic::Keep(void)
+{
+	return Keep_State(_State, _Grid);
 }
 
 
@@ -2383,6 +3128,33 @@ bool RoadTraffic::Is_Managed_Unit(int unit_id)
 		}
 	}
 	return false;
+}
+
+
+bool RoadTraffic::Is_Managed_Ambient_Unit(int unit_id)
+{
+	if (!_State.Active || unit_id < 0) {
+		return false;
+	}
+	for (int i = 0; i < MAX_AMBIENT_SLOTS; ++i) {
+		VehicleSlot const & s = _State.Slots[i];
+		if (s.Phase != VPHASE_INACTIVE && s.Role == ROLE_AMBIENT && s.UnitID == unit_id) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+bool RoadTraffic::Is_Drivable_Road_Cell(Cell const & cell)
+{
+	return Is_Drivable_Road_Cell_Impl(cell, true, false);
+}
+
+
+bool RoadTraffic::Is_Drivable_Road_Cell(Cell const & cell, bool on_bridge)
+{
+	return Is_Drivable_Road_Cell_Impl(cell, on_bridge, on_bridge);
 }
 
 
@@ -2791,113 +3563,60 @@ void RoadTraffic::Render_FX(void)
 }
 
 
-void RoadTraffic::Draw_Hover_Hint(Surface & composite)
+char const * RoadTraffic::Hover_Name(int object_id, bool infantry)
 {
-	(void)composite;
-	if (!_State.Active || !UnitInd_Active() || TacticalMap == nullptr || Scen == nullptr || MouseCursor == nullptr || MovePreview::Showing()) {
-		return;
+	if (!_State.Active || object_id < 0) {
+		return nullptr;
 	}
-	if (Map.PendingObject != nullptr || Map.IsRepairMode || Map.IsSellMode || Map.IsPowerMode) {
-		return;
-	}
-	Point2D const screen_mouse = Get_Mouse_Point();
-	Point2D const view_mouse = Observer_Zoom_Screen_To_View(screen_mouse);
-	Point2D const tac_mouse(view_mouse.X - TacticalRect.X, view_mouse.Y - TacticalRect.Y);
-	if (tac_mouse.X < 0 || tac_mouse.Y < 0 || tac_mouse.X >= TacticalRect.Width || tac_mouse.Y >= TacticalRect.Height) {
-		return;
-	}
-
-	Cell cell;
-	Coord coord;
-	ObjectClass * obj = nullptr;
-	bool fog = false;
-	bool shadow = false;
-	Map.Resolve_Point(tac_mouse, cell, coord, obj, fog, shadow);
-	if (obj == nullptr || shadow || fog) {
-		return;
-	}
-	if (obj->RTTI == RTTI_INFANTRY) {
-		int const iid = obj->Fetch_ID();
+	if (infantry) {
 		for (RiotSlot const & rs : _State.RiotSlots) {
-			if (rs.Active != 0u && rs.InfantryID == iid) {
-				char const * rlbl = (rs.Engaging != 0u) ? "Riot Police - Engaging" : "Riot Police - Deterrent";
-				int tx = tac_mouse.X + 18;
-				int ty = tac_mouse.Y + 18;
-				if (tx + 175 > TacticalRect.Width) {
-					tx = std::max(8, tac_mouse.X - 180);
-				}
-				if (ty + 18 > TacticalRect.Height) {
-					ty = std::max(8, tac_mouse.Y - 22);
-				}
-				UnitInd_Text(Point2D(tx, ty), rlbl, 0x70B8FFu, 11.0f, 0);
-				return;
+			if (rs.Active != 0u && rs.InfantryID == object_id) {
+				return rs.Engaging ? "Riot Police - Engaging" : "Riot Police";
 			}
 		}
-		return;
+		return nullptr;
 	}
-	if (obj->RTTI != RTTI_UNIT) {
-		return;
-	}
-	int const uid = obj->Fetch_ID();
-	VehicleSlot const * found = nullptr;
 	for (VehicleSlot const & s : _State.Slots) {
-		if (s.Phase != VPHASE_INACTIVE && s.UnitID == uid) {
-			found = &s;
-			break;
+		if (s.Phase == VPHASE_INACTIVE || s.UnitID != object_id) {
+			continue;
 		}
+		switch (s.Role) {
+			case ROLE_POLICE: return s.Phase == VPHASE_ON_SCENE ? "Police Patrol - Cordon" : "Police Patrol";
+			case ROLE_FIRE: return s.Phase == VPHASE_ON_SCENE ? "Fire Rescue - Extinguishing" : "Fire Rescue";
+			case ROLE_AMBULANCE:
+				if (s.Phase == VPHASE_EVACUATING) return "Ambulance - Evacuating";
+				return s.Phase == VPHASE_ON_SCENE ? "Ambulance - Triage" : "Ambulance";
+			case ROLE_SWEEPER: return "Hazard Sweeper";
+			default:
+				if (s.Phase == VPHASE_TRANSIT_STOP) return "Transit - Boarding";
+				if (s.Phase == VPHASE_ABANDONED) return "Abandoned Vehicle";
+				if (s.Phase == VPHASE_FLEEING) return "Civilian Vehicle - Fleeing";
+				break;
+		}
+		UnitClass const * u = Find_Unit_By_ID(object_id);
+		if (u != nullptr && u->Class != nullptr) {
+			struct VehicleName { char const * Ini; char const * Label; };
+			static constexpr VehicleName names[] = {
+				{"TKSEDN", "Sedan"}, {"TKHATC", "Hatchback"}, {"TKKBOX", "Micro Wagon"},
+				{"TKMPV", "Minivan"}, {"TKCPEX", "Coupe"}, {"TKCVAN", "Cargo Van"},
+				{"TKCROS", "Crossover"}, {"TKKTR", "Mini Truck"}, {"TKKEI", "Compact Car"},
+				{"TKTAXI", "Taxi"}, {"TKDELV", "Delivery Van"}, {"TKSHTL", "Shuttle"},
+				{"TKMAIV", "Maintenance Rig"}, {"CAR", "Civilian Car"}, {"PICK", "Pickup Truck"},
+				{"BUS", "Bus"}, {"WINI", "Motorhome"}, {"TRUCKA", "Truck"}, {"TRUCKB", "Truck"}
+			};
+			for (VehicleName const & name : names) {
+				if (CrowdMath::Str_Eq_NoCase(u->Class->IniName, name.Ini)) {
+					return name.Label;
+				}
+			}
+		}
+		return "Civilian Vehicle";
 	}
-	if (found == nullptr) {
-		return;
-	}
+	return nullptr;
+}
 
-	char label[64] = {};
-	unsigned rgb = 0xD8E8F0u;
-	if (found->Role == ROLE_POLICE) {
-		rgb = 0x70B8FFu;
-		char const * st = (found->Phase == VPHASE_ON_SCENE) ? "Cordon Active"
-			: ((found->Phase == VPHASE_RESPONDING) ? "En Route" : "Returning");
-		std::snprintf(label, sizeof(label), "Police Patrol - %s", st);
-	} else if (found->Role == ROLE_FIRE) {
-		rgb = 0xFF7A4Au;
-		char const * st = (found->Phase == VPHASE_ON_SCENE) ? "Extinguishing"
-			: ((found->Phase == VPHASE_RESPONDING) ? "En Route" : "Returning");
-		std::snprintf(label, sizeof(label), "Fire Rescue - %s", st);
-	} else if (found->Role == ROLE_AMBULANCE) {
-		rgb = 0x6EF2A4u;
-		if (found->Phase == VPHASE_EVACUATING) {
-			std::snprintf(label, sizeof(label), "Ambulance - Evacuating (%u)", static_cast<unsigned>(found->PatientsOnboard));
-		} else {
-			char const * st = (found->Phase == VPHASE_ON_SCENE) ? "Medical Triage"
-				: ((found->Phase == VPHASE_RESPONDING) ? "En Route" : "Returning");
-			std::snprintf(label, sizeof(label), "Ambulance - %s", st);
-		}
-	} else if (found->Role == ROLE_SWEEPER) {
-		rgb = 0x5CE6FFu;
-		char const * st = (found->Phase == VPHASE_ON_SCENE) ? "Neutralizing"
-			: ((found->Phase == VPHASE_RESPONDING) ? "En Route" : "Returning");
-		std::snprintf(label, sizeof(label), "Hazard Sweeper - %s", st);
-	} else {
-		rgb = 0xE6ECEFu;
-		if (found->Phase == VPHASE_TRANSIT_STOP) {
-			std::snprintf(label, sizeof(label), "Transit - Boarding");
-		} else if (found->Phase == VPHASE_ABANDONED) {
-			std::snprintf(label, sizeof(label), "Civilian Vehicle - Abandoned");
-			rgb = 0xFFD25Cu;
-		} else {
-			char const * st = (found->Phase == VPHASE_FLEEING) ? "Fleeing"
-				: ((found->Phase == VPHASE_YIELDING) ? "Yielding"
-				: ((found->Phase == VPHASE_SIGNAL_WAIT) ? "Red Light" : "Commuter"));
-			std::snprintf(label, sizeof(label), "Civilian Vehicle - %s", st);
-		}
-	}
 
-	int tx = tac_mouse.X + 18;
-	int ty = tac_mouse.Y + 18;
-	if (tx + 175 > TacticalRect.Width) {
-		tx = std::max(8, tac_mouse.X - 180);
-	}
-	if (ty + 18 > TacticalRect.Height) {
-		ty = std::max(8, tac_mouse.Y - 22);
-	}
-	UnitInd_Text(Point2D(tx, ty), label, rgb, 11.0f, 0);
+void RoadTraffic::Draw_Hover_Hint(Surface &)
+{
+	// DisplayClass::Help_Text supplies the single cursor label.
 }

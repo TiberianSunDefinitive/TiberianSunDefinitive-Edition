@@ -62,7 +62,6 @@
 #include "findmake.h"
 #include "globals.h"
 #include "gpumaterial.h"
-#include "halfcliff.h"
 #include "house.h"
 #include "incdec.h"
 #include "isotype.h"
@@ -71,6 +70,7 @@
 #include "railfx.h"
 #include "railtraffic.h"
 #include "renderinterp.h"
+#include "roadsignals.h"
 #include "rules.h"
 #include "savestamps.h"
 #include "savestream.h"
@@ -371,8 +371,8 @@ Cell const * TerrainTypeClass::Occupy_List(bool ) const
 /// <returns>bool; Was the terrain type data read?</returns>
 bool TerrainTypeClass::Read_INI(CCINIClass const & ini)
 {
-	Free_Image();		// The rules may name other art.
 	if (BASECLASS::Read_INI(ini)) {
+		Free_Image();		// The rules may name other art.
 
 		Read_Living_Round(ini);
 		Read_Traffic_Signal(ini);
@@ -388,7 +388,7 @@ bool TerrainTypeClass::Read_INI(CCINIClass const & ini)
 		}
 
 		IsWaterBased = ini.Get_Bool(Name(), "WaterBound", IsWaterBased);
-		IsRailPillar = ini.Get_Bool(Name(), "RailPillar", IsRailPillar);
+		Read_Rail_Pillar(ini);
 		IsTiberiumSpawn = ini.Get_Bool(Name(), "SpawnsTiberium", IsTiberiumSpawn);
 		IsFlammable = ini.Get_Bool(Name(), "IsFlammable", IsFlammable);
 
@@ -459,6 +459,12 @@ bool TerrainTypeClass::Read_INI(CCINIClass const & ini)
 void TerrainTypeClass::Read_Gas_Vent(CCINIClass const & ini)
 {
 	IsGasVent = ini.Get_Bool(Name(), "GasVent", IsGasVent);
+}
+
+
+void TerrainTypeClass::Read_Rail_Pillar(CCINIClass const & ini)
+{
+	IsRailPillar = ini.Get_Bool(Name(), "RailPillar", IsRailPillar);
 }
 
 
@@ -618,20 +624,11 @@ int TerrainTypeClass::Traffic_Signal_Frame(Cell const & cell, int body_frames) c
 	if (TrafficSignalMode == TrafficSignal::Mode::RAIL_GATE) {
 		rail_near = Query_Rail_Approach_Near(cell, rail_dist01);
 	}
-	int x = cell.X;
-	int y = cell.Y;
-	if (TrafficSignalMode == TrafficSignal::Mode::CYCLE_EW || TrafficSignalMode == TrafficSignal::Mode::CYCLE_NS) {
-		TrafficSignal::Tokyo_Junction_Origin(Name(), x, y, [](int cx, int cy) {
-			Cell const corner(cx, cy);
-			if (!Map.In_Radar(corner)) return 0;
-			int const tile = Map[corner].ITType;
-			int const wide = HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_WIDE_ROADS].FirstTile;
-			if (tile >= wide + 6 && tile <= wide + 10) return 2;
-			int const paved = IsometricTileTypeClass::PavedRoads;
-			return paved != ISOTILE_INVALID && tile == paved + 2 ? 3 : 0;
-		});
+	int frame = 0;
+	if (RoadSignals::Pole_Frame(*this, cell, RoadSignals::Shown_Tick(), frame)) {
+		return(std::min(frame, body_frames - 1));
 	}
-	return(TrafficSignal::Frame_Of(TrafficSignalMode, RenderInterp::Game_Seconds(), x, y, body_frames, rail_near, rail_dist01));
+	return(TrafficSignal::Frame_Of(TrafficSignalMode, RenderInterp::Game_Seconds(), cell.X, cell.Y, body_frames, rail_near, rail_dist01));
 }
 
 

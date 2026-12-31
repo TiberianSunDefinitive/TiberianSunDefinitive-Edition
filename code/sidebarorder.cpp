@@ -102,7 +102,7 @@ BuildOrder::GroupType Derived_Group(TechnoTypeClass const * type)
 		BuildOrder::BuildingTraits t;
 		t.IsDefenceTab = ::Is_Defense_Building(id);
 		t.IsWall = b->IsWall || b->IsGate || b->IsLaserFence || b->IsLaserFencePost || b->IsFirestormWall || b->ToTile != NULL;
-		t.IsSuperweapon = Grants_Superweapon(b->SuperWeapon) || Grants_Superweapon(b->SuperWeapon2) || b->IsNukeSilo || b->IsICBMLauncher || b->IsEMPulseCannon;
+		t.IsSuperweapon = Grants_Superweapon(b->SuperWeapon) || Grants_Superweapon(b->SuperWeapon2) || Grants_Superweapon(b->SuperWeapon3) || b->IsNukeSilo || b->IsICBMLauncher || b->IsEMPulseCannon;
 		t.IsDefenceSupport = b->IsSensorArray || b->IsCloakGenerator || _stricmp(b->IniName, "GALITE") == 0;
 		t.IsProduction = b->ToBuild != RTTI_NONE || b->IsConstructionYard || b->IsHelipad || b->IsAirstrip;
 		t.IsPowerPlant = b->Power > 0;

@@ -59,6 +59,15 @@
 #include "always.h"
 
 #include "options.h"
+#include "aa3d.h"
+#include "audiodsp.h"
+#include "audioengine.h"
+#include "clipencoder.h"
+#include "clippacing.h"
+#include "clipring.h"
+#include "bgfxbackend.h"
+#include "gpumesh.h"
+#include "meshpose.h"
 #include "profile.h"
 
 #include "accessoptions.h"
@@ -73,17 +82,20 @@
 #include "cheats.h"
 #include "command.h"
 #include "crowdmath.h"
+#include "trackmath.h"
 #include "dbgprint.h"
 #include "dsurface.h"
 #include "globals.h"
 #include "goptions.h"
 #include "hdrencode.h"
 #include "init.h"
+#include "modemaps.h"
 #include "ipxmgr.h"
 #include "keyboard.h"
 #include "language/language.h"
 #include "modkeys.h"
 #include "mouse.h"
+#include "movieview.h"
 #include "msgbox.h"
 #include "ownrdraw.h"
 #include "rules.h"
@@ -102,10 +114,14 @@
 #include "diff.hh"
 
 #include <algorithm>
+#include <cstdio>
 
 
 
 char const * const OptionsClass::HotkeyName = "WinHotkeys";
+AA3D::Settings AA3DOptions;
+int ClassicMusicEnhance = AudioDsp::CLASSIC_MUSIC_SUBTLE;
+CaptureOptionsType CaptureOptions;
 
 
 namespace {
@@ -144,6 +160,18 @@ int const CHEAT_KEY_COUNT = (int)(sizeof(CheatKeys) / sizeof(CheatKeys[0]));
  * HISTORY:                                                                                    *
  *   07/21/1994 JLB : Created.                                                                 *
  *=============================================================================================*/
+static int _OwnGameSpeed = 3;
+
+int Options_Own_Game_Speed(void)
+{
+	return(_OwnGameSpeed);
+}
+
+void Options_Set_Own_Game_Speed(int speed)
+{
+	_OwnGameSpeed = std::clamp(speed, 0, OptionsClass::MAX_SPEED_SETTING - 1);
+}
+
 OptionsClass::OptionsClass(void) :
 	Difficulty(DIFF_NORMAL),
 	GameSpeed(3),
@@ -158,6 +186,7 @@ OptionsClass::OptionsClass(void) :
 	ClickScheme(CLICK_SCHEME_CLASSIC),
 	DamagedHealthBars(true),
 	HdUnitIndicators(true),
+	UnitIndicatorStyle(0),
 	CampaignBuildQueues(true),
 	FirestormMissionMap(true),
 	ShowKeyHints(false),
@@ -216,6 +245,7 @@ OptionsClass::OptionsClass(void) :
 	HoloShell(true),
 	ShellTheme(0),
 	MenuNoise(true),
+	SkipIntro(true),
 	AutoSaveMinutes(5),
 	AutoSaveCount(5),
 	AutoSaveInSkirmish(true),
@@ -223,7 +253,9 @@ OptionsClass::OptionsClass(void) :
 	ScreenHeight(-1),
 	ScrollMethod(0),
 	DetailLevel(2),
-	StretchMovies(0),
+	StretchMovies(true),
+	MovieFilter(MovieView::FILTER_RESTORE),
+	MovieShape(MovieView::SHAPE_ORIGINAL),
 	Fullscreen(true),
 	WindowWidth(-1),
 	WindowHeight(-1),
@@ -232,6 +264,7 @@ OptionsClass::OptionsClass(void) :
 	VSync(false),
 	IsoSort(true),
 	ShowHiddenObjects(true),
+	BurrowTrail(true),
 	BuildingNightLights(true),
 	EmergencyFlares(true),
 	HeadlightBeams(true),
@@ -239,14 +272,15 @@ OptionsClass::OptionsClass(void) :
 	BlendGround(true),
 	SoftTerrain(true),
 	Reflections(true),
-	WaterDepth(false),	// Off until its 4K cost is shown within 2 percent (docs/gpu_water_stealth.md section 3.19).
+	WaterDepth(false),
 	WaterDepthStrength(0.8f),
 	WaterDisplacement(true),
 	EdgeScenery(true),
 	GroundVariation(true),
 	GrassBlades(true),
 	CrowdDensity(CrowdMath::DENSITY_STANDARD),
-	HdArtwork(false),
+	TrackQuality(TrackMath::QUALITY_DEFAULT),
+	HdArtwork(true),
 	GarrisonArt(true),
 	ZoomDetail(true),
 	DamageDetail(true),
@@ -255,10 +289,9 @@ OptionsClass::OptionsClass(void) :
 	VehicleDestruction(true),
 	InfantryRagdolls(true),
 	ImpactSparks(1),
-	VoxelSupersample(true),
 	Vehicle3D(true),
 	Building3D(true),
-	Vehicle3DGait(1),
+	Vehicle3DGait(GpuMeshPose::GAIT_CLASSIC),
 	SmoothTurning(true),
 	VehicleIdleAnimations(2),
 	GodRays(false),
@@ -551,7 +584,8 @@ void OptionsClass::Load_Settings(void)
 	/*
 	**	Read in the Options values
 	*/
-	GameSpeed = ConfigINI.Get_Int("Options", "GameSpeed", GameSpeed);
+	_OwnGameSpeed = std::clamp(ConfigINI.Get_Int("Options", "GameSpeed", _OwnGameSpeed), 0, MAX_SPEED_SETTING - 1);
+	GameSpeed = _OwnGameSpeed;
 	DebugString("GameSpeed = %d\n", GameSpeed);
 
 	Difficulty = ConfigINI.Get_Int("Options", "Difficulty", Difficulty);
@@ -580,6 +614,7 @@ void OptionsClass::Load_Settings(void)
 	}
 	DamagedHealthBars = ConfigINI.Get_Bool("Options", "DamagedHealthBars", DamagedHealthBars);
 	HdUnitIndicators = ConfigINI.Get_Bool("Options", "HdUnitIndicators", HdUnitIndicators);
+	UnitIndicatorStyle = std::clamp(ConfigINI.Get_Int("Options", "UnitIndicatorStyle", UnitIndicatorStyle), 0, 3);
 	CampaignBuildQueues = ConfigINI.Get_Bool("Options", "CampaignBuildQueues", CampaignBuildQueues);
 	FirestormMissionMap = ConfigINI.Get_Bool("Options", "FirestormMissionMap", FirestormMissionMap);
 	ShowKeyHints = ConfigINI.Get_Bool("Options", "ShowKeyHints", ShowKeyHints);
@@ -628,6 +663,7 @@ void OptionsClass::Load_Settings(void)
 	HoloShell = ConfigINI.Get_Bool("Options", "HoloShell", HoloShell);
 	ShellTheme = std::clamp(ConfigINI.Get_Int("Options", "ShellTheme", ShellTheme), 0, 3);
 	MenuNoise = ConfigINI.Get_Bool("Options", "MenuNoise", MenuNoise);
+	SkipIntro = ConfigINI.Get_Bool("Options", "SkipIntro", SkipIntro);
 	AutoSaveMinutes = ConfigINI.Get_Int("Options", "AutoSaveMinutes", AutoSaveMinutes);
 	if (!ConfigINI.Is_Present("Options", "AutoSaveMinutes") && ConfigINI.Is_Present("Options", "AutoSaveInterval")) {
 		int legacy = ConfigINI.Get_Int("Options", "AutoSaveInterval", 0);
@@ -651,6 +687,18 @@ void OptionsClass::Load_Settings(void)
 	StretchMovies = ConfigINI.Get_Bool("Video", "StretchMovies", StretchMovies);
 	DebugString("StretchMovies is %s\n", StretchMovies == true ? "ON" : "OFF");
 
+	{
+		char name[32];
+		ConfigINI.Get_String("Video", "MovieFilter", (char *)MovieView::Filter_Name(MovieFilter), name, sizeof(name));
+		MovieFilter = MovieView::Filter_From_Name(name, MovieFilter);
+		ConfigINI.Get_String("Video", "MovieShape", (char *)MovieView::Shape_Name(MovieShape), name, sizeof(name));
+		MovieShape = MovieView::Shape_From_Name(name, MovieShape);
+		if (ConfigINI.Is_Present("Video", "MovieShape")) {
+			StretchMovies = true;
+		}
+		DebugString("MovieFilter is %s, MovieShape is %s\n", MovieView::Filter_Name(MovieFilter), MovieView::Shape_Name(MovieShape));
+	}
+
 	IntegerScaling = ConfigINI.Get_Bool("Video", "IntegerScaling", IntegerScaling);
 
 	char scalename[32];
@@ -660,11 +708,11 @@ void OptionsClass::Load_Settings(void)
 
 	IsoSort = ConfigINI.Get_Bool("Video", "IsoSort", IsoSort);
 	ShowHiddenObjects = ConfigINI.Get_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
+	BurrowTrail = ConfigINI.Get_Bool("Video", "BurrowTrail", BurrowTrail);
 	BuildingNightLights = ConfigINI.Get_Bool("Video", "BuildingNightLights", BuildingNightLights);
 	EmergencyFlares = ConfigINI.Get_Bool("Video", "EmergencyFlares", EmergencyFlares);
 	HeadlightBeams = ConfigINI.Get_Bool("Video", "HeadlightBeams", HeadlightBeams);
 	SmoothStructureAnims = ConfigINI.Get_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
-	BlendGround = ConfigINI.Get_Bool("Video", "BlendGround", BlendGround);
 	SoftTerrain = ConfigINI.Get_Bool("Video", "SoftTerrain", SoftTerrain);
 	GroundVariation = ConfigINI.Get_Bool("Video", "GroundVariation", GroundVariation);
 	GrassBlades = ConfigINI.Get_Bool("Video", "GrassBlades", GrassBlades);
@@ -673,11 +721,16 @@ void OptionsClass::Load_Settings(void)
 		ConfigINI.Get_String("Video", "CrowdDensity", CrowdMath::Density_Name(CrowdDensity), crowd_buf, sizeof(crowd_buf));
 		CrowdDensity = static_cast<int>(CrowdMath::Density_From_Name(crowd_buf));
 	}
+	{
+		char track_buf[16];
+		ConfigINI.Get_String("Video", "TrackQuality", TrackMath::Quality_Name(TrackQuality), track_buf, sizeof(track_buf));
+		TrackQuality = TrackMath::Quality_From_Name(track_buf);
+	}
 	HdArtwork = ConfigINI.Get_Bool("Video", "HdArtwork", HdArtwork);
+	HdArtwork = true;
 	GarrisonArt = ConfigINI.Get_Bool("Video", "GarrisonArt", GarrisonArt);
 	ZoomDetail = ConfigINI.Get_Bool("Video", "ZoomDetail", ZoomDetail);
 	Reflections = ConfigINI.Get_Bool("Video", "Reflections", Reflections);
-	WaterDepth = ConfigINI.Get_Bool("Video", "WaterDepth", WaterDepth);
 	WaterDepthStrength = std::clamp(static_cast<float>(ConfigINI.Get_Float("Video", "WaterDepthStrength", WaterDepthStrength)), 0.0f, 1.0f);
 	WaterDisplacement = ConfigINI.Get_Bool("Video", "WaterDisplacement", WaterDisplacement);
 	EdgeScenery = ConfigINI.Get_Bool("Video", "EdgeScenery", EdgeScenery);
@@ -695,10 +748,21 @@ void OptionsClass::Load_Settings(void)
 		ConfigINI.Get_String("Video", "ImpactSparks", "Normal", sparks, sizeof(sparks));
 		ImpactSparks = _stricmp(sparks, "Off") == 0 ? 0 : (_stricmp(sparks, "Strong") == 0 ? 2 : 1);
 	}
-	VoxelSupersample = ConfigINI.Get_Bool("Video", "VoxelSupersample", VoxelSupersample);
 	Vehicle3D = ConfigINI.Get_Bool("Video", "Vehicle3D", Vehicle3D);
 	Building3D = ConfigINI.Get_Bool("Video", "Building3D", Building3D);
-	Vehicle3DGait = std::clamp(ConfigINI.Get_Int("Video", "Vehicle3DGait", Vehicle3DGait), 0, 4);
+	Vehicle3D = true;
+	Building3D = true;
+	{
+		// Only a name is a choice: the number in older files is the default of its day, saved with everything else.
+		char gait[16];
+		ConfigINI.Get_String("Video", "Vehicle3DGait", "Classic", gait, sizeof(gait));
+		Vehicle3DGait = GpuMeshPose::GAIT_CLASSIC;
+		for (int style = 0; style < GpuMeshPose::GAIT_TITAN_COUNT; ++style) {
+			if (_stricmp(gait, GpuMeshPose::GAITS[style].Name) == 0) {
+				Vehicle3DGait = style;
+			}
+		}
+	}
 	SmoothTurning = ConfigINI.Get_Bool("Video", "SmoothTurning", SmoothTurning);
 	{
 		char idle[16];
@@ -707,6 +771,29 @@ void OptionsClass::Load_Settings(void)
 	}
 	GodRays = false;
 	LowPowerInterference = ConfigINI.Get_Bool("Video", "LowPowerInterference", LowPowerInterference);
+	{
+		char aa_buf[32];
+		ConfigINI.Get_String("Video", "AntiAliasMode", AA3D::Format_AntiAlias(AA3D::Clamp_AntiAlias(AA3DOptions.AntiAliasMode)), aa_buf, sizeof(aa_buf));
+		AA3DOptions.AntiAliasMode = static_cast<int>(AA3D::Parse_AntiAlias(aa_buf, AA3D::DEFAULT_AA_MODE));
+
+		char aniso_buf[32];
+		ConfigINI.Get_String("Video", "AnisoMode", AA3D::Format_Aniso(AA3D::Clamp_Aniso(AA3DOptions.AnisoMode)), aniso_buf, sizeof(aniso_buf));
+		AA3DOptions.AnisoMode = static_cast<int>(AA3D::Parse_Aniso(aniso_buf, AA3D::DEFAULT_ANISO_MODE));
+
+		char ssaa_buf[32];
+		ConfigINI.Get_String("Video", "WorldSsaaMode", AA3D::Format_WorldSsaa(AA3D::Clamp_WorldSsaa(AA3DOptions.WorldSsaaMode)), ssaa_buf, sizeof(ssaa_buf));
+		AA3DOptions.WorldSsaaMode = static_cast<int>(AA3D::Parse_WorldSsaa(ssaa_buf, AA3D::DEFAULT_WORLD_SSAA_MODE));
+
+		char density_buf[32];
+		ConfigINI.Get_String("Video", "SceneDensity", AA3D::Format_SceneDensity(AA3D::Clamp_SceneDensity(AA3DOptions.SceneDensity)), density_buf, sizeof(density_buf));
+		AA3DOptions.SceneDensity = static_cast<int>(AA3D::Parse_SceneDensity(density_buf, AA3D::DEFAULT_SCENE_DENSITY));
+
+		char sharp_def[16];
+		std::snprintf(sharp_def, sizeof(sharp_def), "%d", AA3D::Clamp_Sharpen(AA3DOptions.Sharpen3D));
+		char sharp_buf[32];
+		ConfigINI.Get_String("Video", "Sharpen3D", sharp_def, sharp_buf, sizeof(sharp_buf));
+		AA3DOptions.Sharpen3D = AA3D::Parse_Sharpen3D(sharp_buf, AA3D::DEFAULT_SHARPEN_3D);
+	}
 
 	Reset_Modifier_Keys();
 	auto read_mod = [](char const * key, KeyNumType & k1, KeyNumType & k2) {
@@ -766,6 +853,7 @@ void OptionsClass::Load_Settings(void)
 	EffectsOther = std::clamp((float)ConfigINI.Get_Float("Audio", "EffectsOther", EffectsOther), 0.0f, 1.0f);
 	EffectsIncome = std::clamp((float)ConfigINI.Get_Float("Audio", "EffectsIncome", EffectsIncome), 0.0f, 1.0f);
 	AudioMixPreset = std::clamp(ConfigINI.Get_Int("Audio", "AudioMixPreset", AudioMixPreset), 0, 3);
+	ClassicMusicEnhance = std::clamp(ConfigINI.Get_Int("Audio", "ClassicMusicEnhance", ClassicMusicEnhance), 0, static_cast<int>(AudioDsp::CLASSIC_MUSIC_COUNT) - 1);
 	IsDynamicMusic = ConfigINI.Get_Bool("Audio", "DynamicMusic", IsDynamicMusic);
 	IsAcousticReverb = ConfigINI.Get_Bool("Audio", "AcousticReverb", IsAcousticReverb);
 	IsSuperweaponConcussion = ConfigINI.Get_Bool("Audio", "SuperweaponConcussion", IsSuperweaponConcussion);
@@ -787,12 +875,23 @@ void OptionsClass::Load_Settings(void)
 	SoundLatency = ConfigINI.Get_Int("Audio", "SoundLatency", SoundLatency);
 	DebugString("Emulated sound card latency default = %d\n", SoundLatency);
 
+	CaptureOptions.CopyToClipboard = ConfigINI.Get_Bool("Capture", "CopyToClipboard", CaptureOptions.CopyToClipboard);
+	int const default_clip_quality = ClipPacing::Default_Quality(ClipEncoder_Probe_Hardware_H264());
+	int const loaded_clip_quality = ConfigINI.Get_Int("Capture", "ClipQuality", default_clip_quality);
+	CaptureOptions.ClipQuality = std::clamp(loaded_clip_quality, 0, static_cast<int>(ClipPacing::CLIP_QUALITY_COUNT) - 1);
+	CaptureOptions.IncludeGameAudio = ConfigINI.Get_Bool("Capture", "IncludeGameAudio", CaptureOptions.IncludeGameAudio);
+	CaptureOptions.ReplayBufferSeconds = ClipRing::Sanitize_Buffer_Seconds(ConfigINI.Get_Int("Capture", "ReplayBufferSeconds", 0));
+
 	DebugString("--------- Complete -------------------------------\n");
 
 	AccessOptions.Load(ConfigINI);
 	QuickReplies.Load(ConfigINI);
 	Map.Toggle_Cameo_Text(SidebarCameoText);
 	TechnoClass::Set_Action_Lines(ActionLines);
+	Backend_Set_AA3D(AA3DOptions.AntiAliasMode, AA3DOptions.AnisoMode, AA3DOptions.Sharpen3D);
+	Backend_Set_Scene_Density(AA3DOptions.SceneDensity);
+	GpuMesh_Set_Aniso_Mode(AA3DOptions.AnisoMode);
+	AudioEngine::Set_Classic_Music_Enhance(static_cast<AudioDsp::ClassicMusicMode>(ClassicMusicEnhance));
 }
 
 
@@ -815,6 +914,7 @@ void OptionsClass::Load_Settings(void)
  *=============================================================================================*/
 void OptionsClass::Save_Settings (void)
 {
+	if (ModeMaps::Is_Worker()) return;
 	CCFileClass file(CONFIG_FILE_NAME);
 
 	DebugString("Saving game settings\n");
@@ -822,7 +922,7 @@ void OptionsClass::Save_Settings (void)
 	/*
 	**	Save Options settings
 	*/
-	ConfigINI.Put_Int("Options", "GameSpeed", GameSpeed);
+	ConfigINI.Put_Int("Options", "GameSpeed", _OwnGameSpeed);
 	ConfigINI.Put_Int("Options", "Difficulty", Difficulty);
 	ConfigINI.Put_Int("Options", "ScrollMethod", ScrollMethod);
 	ConfigINI.Put_Int("Options", "ScrollRate", ScrollRate);
@@ -833,6 +933,7 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Int("Options", "ClickScheme", ClickScheme);
 	ConfigINI.Put_Bool("Options", "DamagedHealthBars", DamagedHealthBars);
 	ConfigINI.Put_Bool("Options", "HdUnitIndicators", HdUnitIndicators);
+	ConfigINI.Put_Int("Options", "UnitIndicatorStyle", UnitIndicatorStyle);
 	ConfigINI.Put_Bool("Options", "CampaignBuildQueues", CampaignBuildQueues);
 	ConfigINI.Put_Bool("Options", "FirestormMissionMap", FirestormMissionMap);
 	ConfigINI.Put_Bool("Options", "ShowKeyHints", ShowKeyHints);
@@ -859,12 +960,15 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Options", "HoloShell", HoloShell);
 	ConfigINI.Put_Int("Options", "ShellTheme", ShellTheme);
 	ConfigINI.Put_Bool("Options", "MenuNoise", MenuNoise);
+	ConfigINI.Put_Bool("Options", "SkipIntro", SkipIntro);
 	ConfigINI.Put_Int("Options", "AutoSaveMinutes", AutoSaveMinutes);
 	ConfigINI.Put_Int("Options", "AutoSaveCount", AutoSaveCount);
 	ConfigINI.Put_Bool("Options", "AutoSaveInSkirmish", AutoSaveInSkirmish);
 	ConfigINI.Put_Int("Video", "ScreenWidth", ScreenWidth);
 	ConfigINI.Put_Int("Video", "ScreenHeight", ScreenHeight);
 	ConfigINI.Put_Bool("Video", "StretchMovies", StretchMovies);
+	ConfigINI.Put_String("Video", "MovieFilter", (char *)MovieView::Filter_Name(MovieFilter));
+	ConfigINI.Put_String("Video", "MovieShape", (char *)MovieView::Shape_Name(MovieShape));
 	ConfigINI.Put_Bool("Video", "Fullscreen", Fullscreen);
 	ConfigINI.Put_Int("Video", "WindowWidth", WindowWidth);
 	ConfigINI.Put_Int("Video", "WindowHeight", WindowHeight);
@@ -873,20 +977,19 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Video", "VSync", VSync);
 	ConfigINI.Put_Bool("Video", "IsoSort", IsoSort);
 	ConfigINI.Put_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
+	ConfigINI.Put_Bool("Video", "BurrowTrail", BurrowTrail);
 	ConfigINI.Put_Bool("Video", "BuildingNightLights", BuildingNightLights);
 	ConfigINI.Put_Bool("Video", "EmergencyFlares", EmergencyFlares);
 	ConfigINI.Put_Bool("Video", "HeadlightBeams", HeadlightBeams);
 	ConfigINI.Put_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
-	ConfigINI.Put_Bool("Video", "BlendGround", BlendGround);
 	ConfigINI.Put_Bool("Video", "SoftTerrain", SoftTerrain);
 	ConfigINI.Put_Bool("Video", "GroundVariation", GroundVariation);
 	ConfigINI.Put_Bool("Video", "GrassBlades", GrassBlades);
 	ConfigINI.Put_String("Video", "CrowdDensity", CrowdMath::Density_Name(CrowdDensity));
-	ConfigINI.Put_Bool("Video", "HdArtwork", HdArtwork);
+	ConfigINI.Put_String("Video", "TrackQuality", TrackMath::Quality_Name(TrackQuality));
 	ConfigINI.Put_Bool("Video", "GarrisonArt", GarrisonArt);
 	ConfigINI.Put_Bool("Video", "ZoomDetail", ZoomDetail);
 	ConfigINI.Put_Bool("Video", "Reflections", Reflections);
-	ConfigINI.Put_Bool("Video", "WaterDepth", WaterDepth);
 	ConfigINI.Put_Bool("Video", "WaterDisplacement", WaterDisplacement);
 	ConfigINI.Put_Bool("Video", "EdgeScenery", EdgeScenery);
 	ConfigINI.Put_Bool("Video", "DamageDetail", DamageDetail);
@@ -895,13 +998,15 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Video", "VehicleDestruction", VehicleDestruction);
 	ConfigINI.Put_Bool("Video", "InfantryRagdolls", InfantryRagdolls);
 	ConfigINI.Put_String("Video", "ImpactSparks", ImpactSparks <= 0 ? "Off" : (ImpactSparks == 1 ? "Normal" : "Strong"));
-	ConfigINI.Put_Bool("Video", "VoxelSupersample", VoxelSupersample);
-	ConfigINI.Put_Bool("Video", "Vehicle3D", Vehicle3D);
-	ConfigINI.Put_Bool("Video", "Building3D", Building3D);
-	ConfigINI.Put_Int("Video", "Vehicle3DGait", Vehicle3DGait);
+	ConfigINI.Put_String("Video", "Vehicle3DGait", GpuMeshPose::Gait_Style(Vehicle3DGait).Name);
 	ConfigINI.Put_Bool("Video", "SmoothTurning", SmoothTurning);
 	ConfigINI.Put_String("Video", "VehicleIdleAnimations", VehicleIdleAnimations <= 0 ? "Off" : (VehicleIdleAnimations == 1 ? "Subtle" : "All"));
 	ConfigINI.Put_Bool("Video", "LowPowerInterference", LowPowerInterference);
+	ConfigINI.Put_String("Video", "AntiAliasMode", AA3D::Format_AntiAlias(AA3D::Clamp_AntiAlias(AA3DOptions.AntiAliasMode)));
+	ConfigINI.Put_String("Video", "AnisoMode", AA3D::Format_Aniso(AA3D::Clamp_Aniso(AA3DOptions.AnisoMode)));
+	ConfigINI.Put_String("Video", "WorldSsaaMode", AA3D::Format_WorldSsaa(AA3D::Clamp_WorldSsaa(AA3DOptions.WorldSsaaMode)));
+	ConfigINI.Put_String("Video", "SceneDensity", AA3D::Format_SceneDensity(AA3D::Clamp_SceneDensity(AA3DOptions.SceneDensity)));
+	ConfigINI.Put_Int("Video", "Sharpen3D", AA3D::Clamp_Sharpen(AA3DOptions.Sharpen3D));
 	ConfigINI.Put_Int("Modifiers", "ForceMove", (int)KeyForceMove1);
 	ConfigINI.Put_Int("Modifiers", "ForceAttack", (int)KeyForceAttack1);
 	ConfigINI.Put_Int("Modifiers", "Select", (int)KeySelect1);
@@ -946,6 +1051,7 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Float("Audio", "EffectsOther", EffectsOther);
 	ConfigINI.Put_Float("Audio", "EffectsIncome", EffectsIncome);
 	ConfigINI.Put_Int("Audio", "AudioMixPreset", AudioMixPreset);
+	ConfigINI.Put_Int("Audio", "ClassicMusicEnhance", ClassicMusicEnhance);
 	ConfigINI.Put_Bool("Audio", "DynamicMusic", IsDynamicMusic);
 	ConfigINI.Put_Bool("Audio", "AcousticReverb", IsAcousticReverb);
 	ConfigINI.Put_Bool("Audio", "SuperweaponConcussion", IsSuperweaponConcussion);
@@ -955,6 +1061,13 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Audio", "SpatialCommandVoices", IsSpatialCommandVoices);
 	ConfigINI.Put_Bool("Audio", "DiegeticUiAudio", IsDiegeticUiAudio);
 	ConfigINI.Put_Int("Audio", "SoundLatency", SoundLatency);
+	ConfigINI.Put_Bool("Capture", "CopyToClipboard", CaptureOptions.CopyToClipboard);
+	int const save_clip_quality = (CaptureOptions.ClipQuality >= 0 && CaptureOptions.ClipQuality < ClipPacing::CLIP_QUALITY_COUNT)
+		? CaptureOptions.ClipQuality
+		: ClipPacing::Default_Quality(ClipEncoder_Probe_Hardware_H264());
+	ConfigINI.Put_Int("Capture", "ClipQuality", save_clip_quality);
+	ConfigINI.Put_Bool("Capture", "IncludeGameAudio", CaptureOptions.IncludeGameAudio);
+	ConfigINI.Put_Int("Capture", "ReplayBufferSeconds", ClipRing::Sanitize_Buffer_Seconds(CaptureOptions.ReplayBufferSeconds));
 
 	ConfigINI.Clear("MusicPlaylist");
 	for (std::string const & name : DisabledThemes) {
@@ -1004,6 +1117,10 @@ void OptionsClass::Set(void)
 	Spatial.Apply_Mix_Preset();
 	Map.Toggle_Cameo_Text(SidebarCameoText);
 	TechnoClass::Set_Action_Lines(ActionLines);
+	Backend_Set_AA3D(AA3DOptions.AntiAliasMode, AA3DOptions.AnisoMode, AA3DOptions.Sharpen3D);
+	Backend_Set_Scene_Density(AA3DOptions.SceneDensity);
+	GpuMesh_Set_Aniso_Mode(AA3DOptions.AnisoMode);
+	AudioEngine::Set_Classic_Music_Enhance(static_cast<AudioDsp::ClassicMusicMode>(ClassicMusicEnhance));
 }
 
 

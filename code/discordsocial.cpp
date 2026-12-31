@@ -58,7 +58,9 @@ struct BridgeProcessType
 	bool FriendsDirty = false;
 
 	std::deque<DiscordJoin::EventType> JoinEvents;
-	std::deque<DiscordSocialLogic::ActivityInviteInfoType> IncomingInvites;
+	std::string PrivateParty;
+	std::string PendingFriend;
+	ULONGLONG InviteDeadline = 0;
 
 	DiscordSocialLogic::MatchmakerMachine Match;
 	bool MatchDirty = false;
@@ -179,6 +181,11 @@ void Close_Handles(BridgeProcessType & s, bool wait_graceful)
 		s.Job = nullptr;
 	}
 	s.Reader.Reset();
+	s.JoinEvents.clear();
+	if (!s.PendingFriend.empty()) {
+		s.PendingFriend.clear();
+		s.LastNotice = "Discord disconnected before confirming the invite.";
+	}
 	s.Auth.BridgeReady = false;
 	s.Auth.Connected = false;
 	if (s.Auth.Status == DiscordSocialLogic::AuthStateType::Ready ||
@@ -345,12 +352,16 @@ void Handle_Bridge_Event(BridgeProcessType & s, DiscordSocialLogic::BridgeEventT
 		case Ev::DesktopUser: {
 			DiscordSocialLogic::AuthStateType::StatusType const before = s.Auth.Status;
 			DiscordSocialLogic::Apply_Auth_Event(s.Auth, ev);
+			if (!s.Auth.Connected && !s.PendingFriend.empty()) {
+				s.PendingFriend.clear();
+				s.LastNotice = "Discord disconnected before confirming the invite.";
+			}
 			if (ev.Kind == Ev::AuthState && s.Auth.Status != before) {
 				s.AuthChangedMs = Now_Ms();
 				DebugString("DiscordSocial: account %s (%s)\n", DiscordSocialLogic::Auth_Status_Name(s.Auth.Status), s.Auth.Detail.c_str());
 			}
 			if (ev.Kind == Ev::AuthError) {
-				DebugString("DiscordSocial: auth error [%s]: %s\n", ev.Secondary.c_str(), ev.Text.c_str());
+				DebugString("DiscordSocial: auth error [%s]\n", ev.Secondary.c_str());
 			} else if (ev.Kind == Ev::AuthState && ev.Text == "ready") {
 				Flush_Cached_State(s, plan);
 			}
@@ -368,44 +379,35 @@ void Handle_Bridge_Event(BridgeProcessType & s, DiscordSocialLogic::BridgeEventT
 				DiscordJoin::EventType join;
 				join.Kind = DiscordJoin::EventType::Join;
 				join.Secret = ev.Secret;
+				join.PartyId = ev.PartyId;
 				s.JoinEvents.push_back(std::move(join));
 			}
 			break;
 
 		case Ev::ActivityJoinRequest:
-			if (plan.Invites && ev.BoolFlag && s.JoinEvents.size() < EVENT_QUEUE_CAP) {
-				DiscordJoin::EventType req;
-				req.Kind = DiscordJoin::EventType::JoinRequest;
-				req.UserId = ev.UserId;
-				req.UserName = !ev.DisplayName.empty() ? ev.DisplayName : ev.Username;
-				s.JoinEvents.push_back(std::move(req));
-			}
-			break;
-
 		case Ev::ActivityInvite:
-			if (plan.Invites && ev.BoolFlag) {
-				if (s.IncomingInvites.size() >= EVENT_QUEUE_CAP) {
-					s.IncomingInvites.pop_front();
+			if (plan.Invites && s.JoinEvents.size() < EVENT_QUEUE_CAP && !ev.InviteKey.empty() && ev.InviteKey.size() <= 41) {
+				DiscordJoin::EventType event;
+				if (ev.Kind == Ev::ActivityJoinRequest) {
+					if (!ev.BoolFlag || s.PrivateParty.empty() || ev.PartyId != s.PrivateParty) break;
+					event.Kind = DiscordJoin::EventType::JoinRequest;
+				} else {
+					event.Kind = ev.BoolFlag ? DiscordJoin::EventType::Invitation : DiscordJoin::EventType::Withdrawn;
 				}
-				DiscordSocialLogic::ActivityInviteInfoType inv;
-				inv.InviteKey = ev.InviteKey;
-				inv.UserId = ev.UserId;
-				inv.Username = ev.Username;
-				inv.DisplayName = ev.DisplayName;
-				inv.PartyId = ev.PartyId;
-				inv.Valid = ev.BoolFlag;
-				s.IncomingInvites.push_back(std::move(inv));
+				event.UserId = ev.UserId;
+				event.UserName = !ev.DisplayName.empty() ? ev.DisplayName : ev.Username;
+				event.PartyId = ev.PartyId;
+				event.InviteKey = ev.InviteKey;
+				s.JoinEvents.push_back(std::move(event));
 			}
 			break;
 
 		case Ev::InviteResult:
-			if (ev.BoolFlag) {
-				s.LastNotice = "Discord invite sent";
-			} else {
-				s.LastNotice = ev.Text.empty() ? std::string("Invite failed") : DiscordSocialLogic::Clean_Ui_Text(ev.Text, 120);
-			}
+			if (s.PendingFriend.empty() || ev.UserId != s.PendingFriend) break;
+			s.PendingFriend.clear();
+			s.LastNotice = ev.BoolFlag ? "Discord invite sent" : "Discord could not send the invite. Check your connection and retry.";
 			s.AuthDirty = true;
-			DebugString("DiscordSocial: invite_result ok=%d %s\n", ev.BoolFlag ? 1 : 0, ev.Text.c_str());
+			DebugString("DiscordSocial: invite_result ok=%d\n", ev.BoolFlag ? 1 : 0);
 			break;
 
 		case Ev::MatchHostNeeded:
@@ -456,7 +458,7 @@ void Handle_Bridge_Event(BridgeProcessType & s, DiscordSocialLogic::BridgeEventT
 			break;
 
 		case Ev::SdkLog:
-			DebugString("DiscordSDK [%s]: %s\n", ev.Level.c_str(), ev.Text.c_str());
+			if (ev.Text.find("TSJ1") == std::string::npos) DebugString("DiscordSDK [%s]: %s\n", ev.Level.c_str(), ev.Text.c_str());
 			break;
 
 		default:
@@ -492,6 +494,10 @@ void Pump(void)
 
 	std::string app_id;
 	DiscordPolicy::PlanType const plan = Current_Plan(app_id);
+	if (!plan.Invites) {
+		s.JoinEvents.clear();
+		if (!s.PrivateParty.empty()) Clear_Presence();
+	}
 	if (!plan.Status) {
 		if (s.Process != nullptr) {
 			Send_Line(DiscordSocialLogic::Cmd_Shutdown());
@@ -541,6 +547,10 @@ void Pump(void)
 		}
 	}
 
+	if (!s.PendingFriend.empty() && Now_Ms() >= s.InviteDeadline) {
+		s.PendingFriend.clear();
+		s.LastNotice = "Discord did not confirm delivery. Check with your friend before trying again.";
+	}
 	if (s.Match.Tick(Now_Ms())) {
 		Send_Line(DiscordSocialLogic::Cmd_Matchmake_Stop());
 		s.MatchDirty = true;
@@ -575,24 +585,19 @@ void Set_Presence(char const * details, char const * state, long long started, D
 
 	std::string d = details != nullptr ? details : "";
 	std::string st = state != nullptr ? state : "";
-	std::string pid;
-	int psize = 0;
-	int pmax = 0;
-	std::string secret;
-	if (invites_enabled && party.Active) {
-		pid = party.Id;
-		psize = party.Size;
-		pmax = party.Max;
-		secret = party.Secret;
-	}
-
-	std::string cmd = DiscordSocialLogic::Cmd_Presence(d, st, started, pid, psize, pmax, secret);
-	s.HasPresence = true;
-	s.CachedPresenceCmd = cmd;
-
 	std::string app_id;
 	DiscordPolicy::PlanType const plan = Current_Plan(app_id);
 	if (!plan.Status) return;
+	bool const sharing = plan.Invites && invites_enabled && DiscordJoin::Valid_Social_Party(party);
+	std::string const id = sharing ? party.Id : std::string();
+	if (id != s.PrivateParty) {
+		s.LastNotice.clear();
+		s.PendingFriend.clear();
+		s.PrivateParty = id;
+	}
+	std::string cmd = DiscordSocialLogic::Cmd_Presence(d, st, started, sharing ? party : DiscordJoin::PartyType{});
+	s.HasPresence = true;
+	s.CachedPresenceCmd = cmd;
 
 	if (s.Process == nullptr) {
 		Spawn_Bridge(app_id);
@@ -610,6 +615,8 @@ void Clear_Presence(void)
 	if (Spawner_Background()) return;
 	BridgeProcessType & s = State();
 	s.HasPresence = false;
+	s.PrivateParty.clear();
+	s.PendingFriend.clear();
 	s.CachedPresenceCmd.clear();
 	s.SentPresenceCmd.clear();
 	if (s.Process != nullptr && s.Auth.BridgeReady) {
@@ -631,10 +638,10 @@ bool Poll_Join_Events(std::vector<DiscordJoin::EventType> & out_events)
 }
 
 
-void Reply_Join(std::string const & user_id, bool accept)
+void Reply_Join(std::string const & user_id, std::string const & key, bool accept)
 {
-	if (Spawner_Background()) return;
-	Send_Line(DiscordSocialLogic::Cmd_Reply_Join(user_id, accept));
+	if (!Discord_Invites_Enabled() || State().PrivateParty.empty() || key.empty()) return;
+	Send_Line(DiscordSocialLogic::Cmd_Reply_Join(user_id, key, accept));
 }
 
 
@@ -690,6 +697,8 @@ void Auth_Disconnect(void)
 	s.FriendList.clear();
 	s.FriendsDirty = true;
 	s.LastNotice.clear();
+	s.JoinEvents.clear();
+	s.PendingFriend.clear();
 	Send_Line(DiscordSocialLogic::Cmd_Auth_Disconnect());
 }
 
@@ -728,10 +737,17 @@ void Refresh_Relationships(void)
 }
 
 
-void Send_Invite(std::string const & user_id, std::string const & content)
+bool Send_Invite(std::string const & user_id, std::string const & content)
 {
-	if (Spawner_Background()) return;
-	Send_Line(DiscordSocialLogic::Cmd_Send_Invite(user_id, content));
+	BridgeProcessType & s = State();
+	if (!Discord_Invites_Enabled() || !s.Auth.BridgeReady || !s.Auth.Connected || !s.HasPresence
+		|| s.PrivateParty.empty() || s.CachedPresenceCmd != s.SentPresenceCmd || !s.PendingFriend.empty()
+		|| !DiscordSocialLogic::Parse_UInt64_String(user_id)) return(false);
+	s.LastNotice.clear();
+	if (!Send_Line(DiscordSocialLogic::Cmd_Send_Invite(user_id, content, s.PrivateParty))) return(false);
+	s.PendingFriend = user_id;
+	s.InviteDeadline = Now_Ms() + 30000;
+	return(true);
 }
 
 
@@ -744,21 +760,10 @@ bool Consume_Friends_Dirty(void)
 }
 
 
-bool Poll_Incoming_Invite(DiscordSocialLogic::ActivityInviteInfoType & out_invite)
+bool Accept_Incoming_Invite(std::string const & invite_key, std::string const & user_id)
 {
-	if (Spawner_Background()) return(false);
-	BridgeProcessType & s = State();
-	if (s.IncomingInvites.empty()) return(false);
-	out_invite = std::move(s.IncomingInvites.front());
-	s.IncomingInvites.pop_front();
-	return(true);
-}
-
-
-void Accept_Incoming_Invite(std::string const & invite_key, std::string const & user_id)
-{
-	if (Spawner_Background()) return;
-	Send_Line(DiscordSocialLogic::Cmd_Accept_Invite(invite_key, user_id));
+	return(Discord_Invites_Enabled() && State().Auth.Connected && !invite_key.empty()
+		&& Send_Line(DiscordSocialLogic::Cmd_Accept_Invite(invite_key, user_id)));
 }
 
 

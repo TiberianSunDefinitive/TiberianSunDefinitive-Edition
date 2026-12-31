@@ -18,9 +18,10 @@
  *
  * Haze: every Tiberium cell, plant and crystal cliff in view is splatted as a wide soft bell into a grid of SCALE composite
  * pixels a sample (gpupost.cpp, fs_haze_splat.sc). The sum under a point is how dense the field is round it, measured over
- * about three cells each way; the resolve (fs_haze_resolve.sc) shapes that density with a tight ground-hugging core,
- * domain-warped rolling mist banks and finer rising vapor wisps that drift on the match's wind axis while keeping each
- * species' own colour.
+ * about three cells each way; the resolve (fs_haze_resolve.sc) shapes that density with a tight ground-hugging core and, step
+ * by step up through the air over the field, domain-warped rolling mist banks and finer rising vapor plumes that thin out
+ * upward, drift with the wind and lean downwind, while keeping each species' own colour. What stands in the haze covers what
+ * is behind and below it.
  *
  * Sparks: each Tiberium cell and glowing plant has a slot on its own cycle; a cycle lights a spark with a chance, and the
  * spark lives a short part of the cycle (shaderfx.cpp Tiberium_Spark).
@@ -40,7 +41,10 @@ namespace TibGlowLook {
 	static constexpr float DAY = 0.085f;			// Peak strength by day ...
 	static constexpr float NIGHT = 0.46f;			// ... and at full night (screen blend, x the ion storm's Tiberium share).
 	static constexpr float HAZE_WARP_SAMPLES = 3.0f;	// Curl offset of the density lookup (samples, scaled by reach).
-	static constexpr float HAZE_AIR_LIFT_SAMPLES = 1.4f;	// Upward screen lift of the buoyant airborne haze layer (samples, scaled by reach).
+	static constexpr float HAZE_MIST_HEIGHT = 24.0f;	// How high the mist reaches above the field (composite pixels, two levels) ...
+	static constexpr float HAZE_PLUME_HEIGHT = 36.0f;	// ... and the plumes, three levels.
+	static constexpr float HAZE_LEAN = 0.5f;			// How far a plume leans downwind per pixel of height, per unit of wind (1: a fair breeze) ...
+	static constexpr float HAZE_LEAN_MAX = 1.0f;		// ... and at most, in a storm.
 	static constexpr float HAZE_CORE_EXP = 1.85f;		// Steepness of the ground-hugging core so the perimeter stays wispy.
 	static constexpr float HAZE_CORE_DAY = 0.05f;		// Ground core share by day ...
 	static constexpr float HAZE_CORE_NIGHT = 0.24f;		// ... and at night.
@@ -48,6 +52,7 @@ namespace TibGlowLook {
 	static constexpr float HAZE_BANK_NIGHT = 0.68f;		// ... and at night.
 	static constexpr float HAZE_WISP_DAY = 1.15f;		// Buoyant airborne haze plume share by day ...
 	static constexpr float HAZE_WISP_NIGHT = 0.52f;		// ... and at night.
+	static constexpr float HAZE_FLOOR = 0.85f;				// What the floor of a dense field keeps of the core and the mist at night, so that the crystals stand out. The plumes lose half as much.
 	static constexpr float HAZE_BANK_CRYSTAL_SPARE = 0.80f;	// Share of low ground mist spared on HD crystals (core keeps 0.95).
 	static constexpr float HAZE_AIR_CRYSTAL_SPARE = 0.45f;	// Share of airborne haze spared on HD crystals so vapor drifts across them.
 }
@@ -75,6 +80,22 @@ namespace TibGlow {
 	inline float Peak(float night)
 	{
 		return TibGlowLook::DAY + (TibGlowLook::NIGHT - TibGlowLook::DAY) * std::clamp(night, 0.0f, 1.0f);
+	}
+
+	// The haze's lean on the screen, pixels a pixel of height, for the wind in screen axes (x right, y down).
+	inline void Haze_Lean(float wind_x, float wind_y, float (&lean)[2])
+	{
+		float const speed = std::sqrt(wind_x * wind_x + wind_y * wind_y);
+		float const share = std::min(TibGlowLook::HAZE_LEAN, TibGlowLook::HAZE_LEAN_MAX / std::max(speed, 0.001f));
+		lean[0] = wind_x * share;
+		lean[1] = wind_y * share;
+	}
+
+	// How far outside the view the haze grid must reach, in samples: a pixel sees the air over ground this far off.
+	inline int Haze_Guard(float reach)
+	{
+		namespace L = TibGlowLook;
+		return 1 + static_cast<int>(std::ceil(L::HAZE_WARP_SAMPLES * reach + L::HAZE_PLUME_HEIGHT * (1.0f + L::HAZE_LEAN_MAX) / float(L::SCALE)));
 	}
 
 	// Combined haze level before Peak(night) and breathing (fs_haze_resolve.sc): compact ground core plus rolling mist and rising wisps.

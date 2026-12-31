@@ -182,14 +182,14 @@ __forceinline int NewMenuClass::Game_Select_Loop(NewMenuClass * menu)
 /// </summary>
 /// <returns>Returns with the menu selection the player made, or NSEL_OLD_MENU if the
 /// graphical menu is unavailable.</returns>
-int NewMenuClass::Process_Game_Select(void)
+int NewMenuClass::Process_Game_Select(bool play_intro)
 {
 	// The shell draws at the play resolution, while the dialogs it leads to are still
 	// authored for the 640 x 400 menu mode, so the display is switched for its duration.
 	if (Shell_Menu_Wanted()) {
 		Enter_Play_Display_Mode();
 		if (Shell_Menu_Available()) {
-			int result = Shell_Menu_Run(GameMode);
+			int result = Shell_Menu_Run(GameMode, play_intro);
 			Enter_Menu_Display_Mode();
 			return(result);
 		}

@@ -57,6 +57,18 @@ this copy is checked in instead of pinned as a submodule. It holds only the
 LZO1X-1 sources the engine calls; take a later release by extracting it over
 the files already there, in a separate change.
 
+Direct links between players use three small libraries, each vendored as the few files needed and built by
+`thirdparty/CMakeLists.txt`: [Monocypher](https://monocypher.org/) 4.0.3 for keys and encryption,
+[libsecp256k1](https://github.com/bitcoin-core/secp256k1) 0.8.0 for the signatures of notes on public servers (x64
+only), and the XML readers of [miniupnpc](https://github.com/miniupnp/miniupnp) 2.3.5. `tools/p2pcheck` builds the
+connection check; its test and `p2pwebsocket` run only where Node is installed.
+
+The [Epic developer trials](../tools/epicrelay/README.md) use separate helpers for Private Play
+and the online commander record. Build and install either helper independently. The game and its
+offline tests build without the Epic SDK. The normal build and release packages omit both helpers.
+The `commander` test exercises the profile binding and sync logic with a simulated service.
+The `epicpipe` and `epicprofilepipe` tests use local test executables that belong only in the test fixture.
+
 ## Configure and build
 
 Run these commands from the repository root in PowerShell:

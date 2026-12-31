@@ -71,6 +71,7 @@
 #include "paveplan.h"
 #include "cmdstats.h"
 #include "house.h"
+#include "hud.h"
 #include "infantry.h"
 #include "language/language.h"
 #include "mouse.h"
@@ -873,7 +874,9 @@ void EventClass::Execute(void)
 		*/
 		case DESTRUCT:
 			Speech_Note_Resign(house);
-			house->Flag_To_Die();
+			if (house->Flag_To_Die() && house == PlayerPtr && !house->IsDefeated && !house->IsObserver) {
+				Hud_Banner(false, TXT_LOST);
+			}
 			break;
 
 		/*
@@ -1428,6 +1431,7 @@ void EventClass::Execute(void)
 				break;
 			}
 			Options.GameSpeed = Data.General.Value;
+			Session.Options.GameSpeed = Data.General.Value;
 
 			house = Houses[ID];
 			if (house != PlayerPtr && house != NULL) {

@@ -90,7 +90,7 @@ vec2 Wc_Rings(vec2 g, float t, float cell, float radius, float rate, float densi
 	vec2 base = floor(g / cell - 0.5);
 	for (int j = 0; j < 2; ++j) {
 		for (int i = 0; i < 2; ++i) {
-			vec2 c = base + vec2(float(i), float(j));
+			precise vec2 c = base + vec2(float(i), float(j));
 			float h0 = Wc_Hash(c + vec2(3.7, 1.9));
 			float life = t * rate + h0;
 			float n = floor(life);

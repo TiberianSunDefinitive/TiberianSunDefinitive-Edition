@@ -31,6 +31,12 @@ inline float Team_Cell(float room, int teams, float cellgap, float least, float 
 	return(cell < least ? least : (cell > most ? most : cell));
 }
 
+// The factor the buttons' widths, `sum` together, take to give up `excess`, so the control groups fit.
+inline float Shrink_Factor(float sum, float excess)
+{
+	return((excess > 0.0f && sum > excess) ? (sum - excess) / sum : 1.0f);
+}
+
 // Left edge of the control groups' first cell: right-anchored, but never closer to the last left group
 // than one group gap, so the two tabs keep their clear space.
 inline float Teams_Left(float left_end, float right_limit, float rowwidth)

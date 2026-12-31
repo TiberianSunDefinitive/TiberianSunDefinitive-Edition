@@ -23,6 +23,7 @@
 #include "bench.hh"
 #include "bgfxbackend.h"
 #include "ccini.h"
+#include "cliprecorder.h"
 #include "compositedirty.h"
 #include "dbgprint.h"
 #include "devoptions.h"
@@ -30,14 +31,17 @@
 #include "globals.h"
 #include "goptions.h"
 #include "gpucompare.h"
+#include "gpumovie.h"
 #include "gpupost.h"
 #include "gpushell.h"
 #include "gpusprite.h"
 #include "gscreen.h"
 #include "gputerrain.h"
+#include "liveplay.h"
 #include "misc.h"
 #include "movies.h"
 #include "presentpolicy.h"
+#include "previewfilm.h"
 #include "renderprep.h"
 #include "shellscreen.h"
 #include "spawner.h"
@@ -78,6 +82,8 @@ static bool _FrameIsDirty = false;
 static bool _PlayfieldPresent = false;
 // The last present was the holotable's (Video_Present_Shell): a present that falls due repeats it, not the 16-bit surface.
 static bool _ShellPresent = false;
+// The last present was a full-screen GPU movie (Video_Present_Movie): keepalive and screenshot presents repeat it.
+static bool _MoviePresent = false;
 static unsigned int _LastPresentTime = 0;
 static unsigned int _PresentInterval = 16;
 
@@ -210,9 +216,10 @@ bool Video_Init(NativeWindow const & window, int drawablewidth, int drawableheig
 	_WorldFilterDebug = ConfigINI.Get_Bool("Debug", "WorldFilterDebug", false);
 	_ZoomDetailDebug = ConfigINI.Get_Bool("Debug", "ZoomDetailDebug", false);
 	Backend_Set_Zoom_Detail_Debug(_ZoomDetailDebug, ConfigINI.Get_Int("Debug", "ZoomDetailAB", 0), ConfigINI.Get_Bool("Debug", "ZoomDetailSmallPage", false));
-	int const compare_interval = ConfigINI.Get_Int("Debug", "CompareInterval", 0);
+	(void)ConfigINI.Get_Int("Debug", "CompareInterval", 0);
+	int const compare_interval = 0;
 
-	Backend_Set_Gpu_Profiler(_GpuProfilerSetting);
+	Backend_Set_Gpu_Profiler(_GpuProfilerSetting || Spawner_Benchmark_Frames() > 0);
 	GpuPost_Set_Enabled(true);
 	Backend_Set_Hdr(Options.HdrOutput, Options.HdrPaperWhite, Options.HdrPeakBrightness);
 	Backend_Set_Hdr_Probe_Dump(ConfigINI.Get_Bool("Debug", "HdrProbeDump", false), ConfigINI.Get_Bool("Debug", "HdrFlashShowCopy", false));
@@ -266,6 +273,8 @@ void Video_Shutdown(void)
 	_Initialized = false;
 	_FrameIsDirty = false;
 	_PlayfieldPresent = false;
+	_ShellPresent = false;
+	_MoviePresent = false;
 	_SpawnerProfilerChecked = false;
 	_CompareCapturePending = false;
 	_CompareApplyFn = nullptr;
@@ -604,10 +613,18 @@ static void Ui_Touch_Tile(int tile)
  * dialog up over a running scenario holds whatever is still live (Popup_Hold_Acquire, from
  * Update_Overlay_Exclusions), and the first tactical frame rendered once no dialog is up lets
  * go (Video_Ui_Begin_Frame, before that frame hands the presenter its fresh overlays). An
- * explicit Video_Hold_Cloud_Overlay(false) elsewhere still releases everything at once.
+ * explicit release outside the in-game dialog loop still releases everything at once.
  */
 static bool _PopupHold = false;
 static bool _ZoomPopup = false;
+
+static void Sync_Zoom_Popup(void)
+{
+	// Begin publishes the screen's backdrop before it increments the dialog count.
+	// A present during that interval must keep the last undimmed battlefield.
+	bool const shell = ScenarioActive && Shell_Screen_Is_Open();
+	Backend_Set_Tactical_Zoom_Popup(_ZoomPopup || _dialog_count > 0 || shell, shell || (_ZoomPopup && _dialog_count <= 0));
+}
 
 static void Popup_Hold_Acquire(void)
 {
@@ -642,7 +659,7 @@ bool Video_Ui_Lifts_Composite_Rect(int x, int y, int width, int height)
 void Video_Ui_Begin_Frame(Surface * composite)
 {
 	// A tactical frame with no pop-up left over it: stop holding the overlays (see above).
-	if (_dialog_count <= 0) {
+	if (!_ZoomPopup && _dialog_count <= 0) {
 		Popup_Hold_Release();
 	}
 
@@ -856,7 +873,7 @@ static void Ui_Send_Mask(int mapx, bool playfield)
 static void Zoom_Send(int mapx)
 {
 	// A dialog or shell screen is up: the presenter keeps the last zoomed battlefield behind it.
-	Backend_Set_Tactical_Zoom_Popup(_ZoomPopup || _dialog_count > 0, _ZoomPopup && _dialog_count <= 0);
+	Sync_Zoom_Popup();
 	Backend_Set_Tactical_Zoom(_ZoomOn,
 		(float)mapx + _ZoomView[0], _ZoomView[1], _ZoomView[2], _ZoomView[3],
 		mapx + _ZoomFull[0], _ZoomFull[1], _ZoomFull[2], _ZoomFull[3]);
@@ -1002,6 +1019,8 @@ void Video_Hold_Cloud_Overlay(bool hold)
 	if (!_Initialized) {
 		return;
 	}
+	// After Resume_Scenario a keepalive present can precede the first fresh battlefield.
+	if (!hold && _ZoomPopup && _PopupHold && ScenarioActive) return;
 	Backend_Hold_Cloud_Overlay(hold);
 }
 
@@ -1015,7 +1034,7 @@ void Video_Set_Zoom_Popup(bool popup)
 	if (!_Initialized) {
 		return;
 	}
-	Backend_Set_Tactical_Zoom_Popup(_ZoomPopup || _dialog_count > 0, _ZoomPopup && _dialog_count <= 0);
+	Sync_Zoom_Popup();
 }
 
 
@@ -1256,6 +1275,7 @@ void Video_Present(void)
 		return;
 	}
 	_ShellPresent = false;
+	_MoviePresent = false;
 
 	DSurface * surface = (DSurface *)VisibleSurface;
 	void * pixels = surface->Get_Buffer();
@@ -1268,21 +1288,21 @@ void Video_Present(void)
 	_Presenting = true;
 	Update_Overlay_Exclusions();
 	Ui_Send_Mask(0, false);
+	bool const battlefield = ScenarioActive && !Movie_Is_Playing();
 	{
 		// The visible surface holds the composite where Update_Visible_Surface put it.
 		int mapx = 0;
 		if (!Options.IsSidebarOnRight && !Debug_Map && SidebarSurface != NULL) {
 			mapx = SidebarSurface->Get_Width();
 		}
-		// A full-screen movie during a mission fills the frame: it is not the battlefield.
-		bool const battlefield = ScenarioActive && !Movie_Is_Playing();
 		Zoom_Send(battlefield ? mapx : 0);
 		if (!battlefield) {
 			Backend_Set_Tactical_Zoom(false, 0, 0, 0, 0, 0, 0, 0, 0);
 		}
 	}
 	BStart(BENCH_PRESENT_SUBMIT);
-	Backend_Present(pixels, surface->Stride(), _ScaleInfo.DestX, _ScaleInfo.DestY, _ScaleInfo.DestWidth, _ScaleInfo.DestHeight, Backend_Scale_Mode());
+	Backend_Present(pixels, surface->Stride(), _ScaleInfo.DestX, _ScaleInfo.DestY, _ScaleInfo.DestWidth, _ScaleInfo.DestHeight,
+		Backend_Scale_Mode(), battlefield && (_PopupHold || GpuShell_Ingame_Modal_Active()));
 	BEnd(BENCH_PRESENT_SUBMIT);
 	_Presenting = false;
 
@@ -1327,9 +1347,10 @@ bool Video_Present_Shell(void)
 	Ui_Send_Mask(0, false);
 	Backend_Set_Tactical_Zoom(false, 0, 0, 0, 0, 0, 0, 0, 0);
 	BStart(BENCH_PRESENT_SUBMIT);
+	_MoviePresent = false;
 	_ShellPresent = true;
 	GpuShell_Arm(true);
-	Backend_Submit_Present(_ScaleInfo.DestX, _ScaleInfo.DestY, _ScaleInfo.DestWidth, _ScaleInfo.DestHeight, Backend_Scale_Mode());
+	Backend_Submit_Present(_ScaleInfo.DestX, _ScaleInfo.DestY, _ScaleInfo.DestWidth, _ScaleInfo.DestHeight, Backend_Scale_Mode(), false);
 	GpuShell_Arm(false);
 	BEnd(BENCH_PRESENT_SUBMIT);
 	_Presenting = false;
@@ -1346,6 +1367,50 @@ bool Video_Present_Shell(void)
 }
 
 
+bool Video_Movie_Available(void)
+{
+	return(_Initialized && GpuMovie_Available() && Backend_Scene_Target_Ready());
+}
+
+
+bool Video_Present_Movie(void)
+{
+	if (!_Initialized || _Presenting || !GpuMovie_Is_Active() || !Backend_Scene_Target_Ready()) {
+		return(false);
+	}
+
+	Maybe_Enable_Benchmark_Profiler();
+	_Presenting = true;
+	Update_Overlay_Exclusions();
+	Ui_Send_Mask(0, false);
+	Backend_Set_Tactical_Zoom(false, 0, 0, 0, 0, 0, 0, 0, 0);
+	BStart(BENCH_PRESENT_SUBMIT);
+	_ShellPresent = false;
+	_MoviePresent = true;
+	GpuMovie_Arm(true);
+	Backend_Submit_Present(_ScaleInfo.DestX, _ScaleInfo.DestY, _ScaleInfo.DestWidth, _ScaleInfo.DestHeight, Backend_Scale_Mode(), false);
+	GpuMovie_Arm(false);
+	BEnd(BENCH_PRESENT_SUBMIT);
+	_Presenting = false;
+
+	_PlayfieldPresent = false;
+	_FrameIsDirty = false;
+	CompositeDirty_Reset();
+	bool const recovered = Backend_Take_Device_Recovered();
+	if (recovered) {
+		Video_Mark_Dirty();
+	}
+	_LastPresentTime = timeGetTime();
+	return(recovered);
+}
+
+
+void Video_Movie_Stop(void)
+{
+	_MoviePresent = false;
+}
+
+
 /// <summary>
 /// Puts the composite playfield and the sidebar on the screen without copying them into the
 /// visible surface first. Used when the view is not shaken or zoomed.
@@ -1356,6 +1421,7 @@ void Video_Present_Playfield(void)
 		return;
 	}
 	_ShellPresent = false;
+	_MoviePresent = false;
 
 	/*
 	 * GPU world view: a present that comes while a frame is being recorded (from a message pump
@@ -1430,7 +1496,7 @@ void Video_Present_Playfield(void)
 
 	Update_Overlay_Exclusions();
 	BStart(BENCH_PRESENT_SUBMIT);
-	Backend_Submit_Present(_ScaleInfo.DestX, _ScaleInfo.DestY, _ScaleInfo.DestWidth, _ScaleInfo.DestHeight, Backend_Scale_Mode());
+	Backend_Submit_Present(_ScaleInfo.DestX, _ScaleInfo.DestY, _ScaleInfo.DestWidth, _ScaleInfo.DestHeight, Backend_Scale_Mode(), true);
 	BEnd(BENCH_PRESENT_SUBMIT);
 	_Presenting = false;
 
@@ -1446,9 +1512,10 @@ void Video_Present_Playfield(void)
 
 // A checksum benchmark shows every frame it draws: its frame images are taken by frame number, and a present
 // skipped by the wall clock would leave the image of another frame on screen.
+// The preview recorder steps the picture by hand, so each one it draws is shown too.
 static bool Every_Frame_Presented(void)
 {
-	return(Spawner_Benchmark_Frames() > 0 && Spawner_Frame_Checksum());
+	return(PreviewFilm::Running || (Spawner_Benchmark_Frames() > 0 && Spawner_Frame_Checksum()));
 }
 
 
@@ -1460,9 +1527,15 @@ static bool Every_Frame_Presented(void)
 /// </summary>
 static void Present_Current_If_Due(bool require_dirty, unsigned int interval_ms)
 {
+	// A message pump or an overlay asks in the middle of a load, and the surfaces are empty by then.
+	if (LivePlay::Is_Between_Pictures()) {
+		return;
+	}
+
 	bool const screenshot_pending = Backend_Has_Pending_Screenshots();
+	bool const clip_active = ClipCapture_Is_Capture_Active();
 	// The holotable's exit fade runs over the 16-bit screen after it: those frames are due as well.
-	if (require_dirty && !_FrameIsDirty && !screenshot_pending && !GpuShell_Fading()) {
+	if (require_dirty && !_FrameIsDirty && !screenshot_pending && !clip_active && !GpuShell_Fading()) {
 		return;
 	}
 
@@ -1471,7 +1544,9 @@ static void Present_Current_If_Due(bool require_dirty, unsigned int interval_ms)
 		return;
 	}
 
-	if (_ShellPresent) {
+	if (_MoviePresent && GpuMovie_Is_Active()) {
+		Video_Present_Movie();
+	} else if (_ShellPresent) {
 		Video_Present_Shell();
 	} else if (_PlayfieldPresent && !_ZoomPopup && _dialog_count <= 0) {
 		Video_Present_Playfield();

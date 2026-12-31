@@ -25,6 +25,7 @@
 #include "keyboard.h"
 #include "_xmouse.h"
 #include "language/language.h"
+#include "liveplay.h"
 #include "loaddlg.h"
 #include "msgbox.h"
 #include "netdlg.h"
@@ -34,6 +35,7 @@
 #include "rawfile.h"
 #include "rules.h"
 #include "saveload.h"
+#include "savethumb.h"
 #include "savever.h"
 #include "scenario.h"
 #include "session.h"
@@ -58,10 +60,22 @@ static AutosaveClass::KindType Single_Player_Kind(void)
 
 void SaveManagerClass::Service(void)
 {
+	if (LivePlay::Active()) return;
 	Autosave_Service();
 	Quick_Save_Service();
 	Process_Pending_Save_Game();
 	Process_Pending_Load_Game();
+	if (!PendingThumbnail.empty()) {
+		Save_Thumbnail_Write(PendingThumbnail.c_str());
+		PendingThumbnail.clear();
+	}
+}
+
+
+void SaveManagerClass::Restore_Thumbnail(char const * file_name)
+{
+	bool const missing = GetFileAttributesA(Save_Thumbnail_Name(file_name).c_str()) == INVALID_FILE_ATTRIBUTES;
+	PendingThumbnail = missing ? file_name : "";
 }
 
 
@@ -294,6 +308,7 @@ bool SaveManagerClass::Perform_Quick_Load(void)
 
 void SaveManagerClass::Quick_Save_Begin_Match(void)
 {
+	if (LivePlay::Pending() || LivePlay::Active()) return;
 	QuickSaveTie.Begin_Match();
 }
 

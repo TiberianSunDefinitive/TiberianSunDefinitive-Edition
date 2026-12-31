@@ -80,6 +80,7 @@
 #include "gamemode.h"
 #include "globals.h"
 #include "gpumaterial.h"
+#include "gpusprite.h"
 #include "rmgtech.h"
 #include "wallcost.h"
 #include "house.h"
@@ -106,6 +107,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <unordered_map>
 
 void const * BuildingTypeClass::BuildingZShape;
 void const * BuildingTypeClass::PowerOffShapes;
@@ -123,7 +125,7 @@ static void Free_Demand_Loaded_Shape(void const *& data)
 	data = NULL;
 }
 
-Cell const BuildingTypeClass::OccupyLists[BSIZE_COUNT][24] = {
+Cell const BuildingTypeClass::OccupyLists[BSIZE_COUNT][51] = {
 	/* BSIZE_11,	*/ { Cell(0,0),REFRESH_EOL },
 	/* BSIZE_21,	*/ { Cell(0,0),Cell(1,0),REFRESH_EOL },
 	/* BSIZE_12,	*/ { Cell(0,0),Cell(0,1),REFRESH_EOL },
@@ -151,11 +153,19 @@ Cell const BuildingTypeClass::OccupyLists[BSIZE_COUNT][24] = {
 	/* BSIZE_52,	*/ { Cell(0,0),Cell(1,0),Cell(2,0),Cell(3,0),Cell(4,0),Cell(0,1),Cell(1,1),Cell(2,1),Cell(3,1),Cell(4,1),REFRESH_EOL },
 	/* BSIZE_62,	*/ { Cell(0,0),Cell(1,0),Cell(2,0),Cell(3,0),Cell(4,0),Cell(5,0),Cell(0,1),Cell(1,1),Cell(2,1),Cell(3,1),Cell(4,1),Cell(5,1),REFRESH_EOL },
 	/* BSIZE_72,	*/ { Cell(0,0),Cell(1,0),Cell(2,0),Cell(3,0),Cell(4,0),Cell(5,0),Cell(6,0),Cell(0,1),Cell(1,1),Cell(2,1),Cell(3,1),Cell(4,1),Cell(5,1),Cell(6,1),REFRESH_EOL },
-	/* BSIZE_27,	*/ { Cell(0,0),Cell(1,0),Cell(0,1),Cell(1,1),Cell(0,2),Cell(1,2),Cell(0,3),Cell(1,3),Cell(0,4),Cell(1,4),Cell(0,5),Cell(1,5),Cell(0,6),Cell(1,6),REFRESH_EOL }
+	/* BSIZE_27,	*/ { Cell(0,0),Cell(1,0),Cell(0,1),Cell(1,1),Cell(0,2),Cell(1,2),Cell(0,3),Cell(1,3),Cell(0,4),Cell(1,4),Cell(0,5),Cell(1,5),Cell(0,6),Cell(1,6),REFRESH_EOL },
+	/* BSIZE_105,	*/ {
+		Cell(0,0),Cell(1,0),Cell(2,0),Cell(3,0),Cell(4,0),Cell(5,0),Cell(6,0),Cell(7,0),Cell(8,0),Cell(9,0),
+		Cell(0,1),Cell(1,1),Cell(2,1),Cell(3,1),Cell(4,1),Cell(5,1),Cell(6,1),Cell(7,1),Cell(8,1),Cell(9,1),
+		Cell(0,2),Cell(1,2),Cell(2,2),Cell(3,2),Cell(4,2),Cell(5,2),Cell(6,2),Cell(7,2),Cell(8,2),Cell(9,2),
+		Cell(0,3),Cell(1,3),Cell(2,3),Cell(3,3),Cell(4,3),Cell(5,3),Cell(6,3),Cell(7,3),Cell(8,3),Cell(9,3),
+		Cell(0,4),Cell(1,4),Cell(2,4),Cell(3,4),Cell(4,4),Cell(5,4),Cell(6,4),Cell(7,4),Cell(8,4),Cell(9,4),
+		REFRESH_EOL
+	}
 };
 
 
-Cell const BuildingTypeClass::ExitLists[BSIZE_COUNT][30] = {
+Cell const BuildingTypeClass::ExitLists[BSIZE_COUNT][35] = {
 	/* BSIZE_11,	*/	{ Cell(0,1),Cell(-1,1),Cell(1,1),Cell(-1,0),Cell(1,0),Cell(0,-1),Cell(-1,-1),Cell(1,-1),REFRESH_EOL },
 	/* BSIZE_21,	*/	{ Cell(0,1),Cell(1,1),Cell(-1,1),Cell(2,1),Cell(-1,0),Cell(2,0),Cell(0,-1),Cell(1,-1),Cell(-1,-1),Cell(2,-1),REFRESH_EOL },
 	/* BSIZE_12,	*/	{ Cell(0,2),Cell(1,2),Cell(-1,2),Cell(-1,1),Cell(1,1),Cell(-1,0),Cell(1,0),Cell(0,-1),Cell(-1,-1),Cell(1,-1),REFRESH_EOL },
@@ -183,7 +193,13 @@ Cell const BuildingTypeClass::ExitLists[BSIZE_COUNT][30] = {
 	/* BSIZE_52,	*/	{ Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(3,-1),Cell(4,-1),Cell(5,-1),Cell(-1,0),Cell(5,0),Cell(-1,1),Cell(5,1),Cell(-1,2),Cell(0,2),Cell(1,2),Cell(2,2),Cell(3,2),Cell(4,2),Cell(5,2),REFRESH_EOL },
 	/* BSIZE_62,	*/	{ Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(3,-1),Cell(4,-1),Cell(5,-1),Cell(6,-1),Cell(-1,0),Cell(6,0),Cell(-1,1),Cell(6,1),Cell(-1,2),Cell(0,2),Cell(1,2),Cell(2,2),Cell(3,2),Cell(4,2),Cell(5,2),Cell(6,2),REFRESH_EOL },
 	/* BSIZE_72,	*/	{ Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(3,-1),Cell(4,-1),Cell(5,-1),Cell(6,-1),Cell(7,-1),Cell(-1,0),Cell(7,0),Cell(-1,1),Cell(7,1),Cell(-1,2),Cell(0,2),Cell(1,2),Cell(2,2),Cell(3,2),Cell(4,2),Cell(5,2),Cell(6,2),Cell(7,2),REFRESH_EOL },
-	/* BSIZE_27,	*/	{ Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(-1,0),Cell(2,0),Cell(-1,1),Cell(2,1),Cell(-1,2),Cell(2,2),Cell(-1,3),Cell(2,3),Cell(-1,4),Cell(2,4),Cell(-1,5),Cell(2,5),Cell(-1,6),Cell(2,6),Cell(-1,7),Cell(0,7),Cell(1,7),Cell(2,7),REFRESH_EOL }
+	/* BSIZE_27,	*/	{ Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(-1,0),Cell(2,0),Cell(-1,1),Cell(2,1),Cell(-1,2),Cell(2,2),Cell(-1,3),Cell(2,3),Cell(-1,4),Cell(2,4),Cell(-1,5),Cell(2,5),Cell(-1,6),Cell(2,6),Cell(-1,7),Cell(0,7),Cell(1,7),Cell(2,7),REFRESH_EOL },
+	/* BSIZE_105,	*/	{
+		Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(3,-1),Cell(4,-1),Cell(5,-1),Cell(6,-1),Cell(7,-1),Cell(8,-1),Cell(9,-1),Cell(10,-1),
+		Cell(-1,0),Cell(10,0),Cell(-1,1),Cell(10,1),Cell(-1,2),Cell(10,2),Cell(-1,3),Cell(10,3),Cell(-1,4),Cell(10,4),
+		Cell(-1,5),Cell(0,5),Cell(1,5),Cell(2,5),Cell(3,5),Cell(4,5),Cell(5,5),Cell(6,5),Cell(7,5),Cell(8,5),Cell(9,5),Cell(10,5),
+		REFRESH_EOL
+	}
 };
 
 
@@ -215,7 +231,8 @@ int BuildingTypeClass::SizeWidth[BSIZE_COUNT] = {
 	5,
 	6,
 	7,
-	2
+	2,
+	10
 };
 
 
@@ -247,7 +264,8 @@ int BuildingTypeClass::SizeHeight[BSIZE_COUNT] = {
 	2,
 	2,
 	2,
-	7
+	7,
+	5
 };
 
 
@@ -417,6 +435,7 @@ void BuildingTypeClass::Read_Multi_Dock(CCINIClass const & ini)
 	IsAerialRefinery = ini.Get_Bool(Name(), "AerialRefinery", IsAerialRefinery);
 	DockingAltitude = std::max(0, ini.Get_Int(Name(), "DockingAltitude", DockingAltitude));
 	IsFreeUnitOnCapture = ini.Get_Bool(Name(), "FreeUnitOnCapture", IsFreeUnitOnCapture);
+	UnitBuildSpeedMultiplier = std::clamp(double(ini.Get_Float(Name(), "UnitBuildSpeedMultiplier", UnitBuildSpeedMultiplier)), 0.25, 4.0);
 }
 
 
@@ -555,6 +574,7 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	IsNODBarracks(false),
 	SuperWeapon(SUPER_NONE),
 	SuperWeapon2(SUPER_NONE),
+	SuperWeapon3(SUPER_NONE),
 	GateStages(9),
 	PowersUpToLevel(-1),
 	VoxelBarrelScale(1.0),
@@ -824,6 +844,9 @@ void BuildingTypeClass::Fetch_Z_Data(void)
 			}
 		}
 	}
+
+	// The GPU sprite pass placed the old depths by this copy's address: they are read again.
+	GpuSprite_Invalidate_Building_Z();
 }
 
 
@@ -1194,6 +1217,13 @@ void const * BuildingTypeClass::Get_Image_Data(void) const
 {
 	if (ImageData == NULL && IsDemandLoad) {
 		if (TheaterImageFile[0] != '\0') {
+			// One that has no picture anywhere is asked for again with every picture of the screen, and each search goes to the disk.
+			static std::unordered_map<BuildingTypeClass const *, ULONGLONG> _none;
+			static constexpr ULONGLONG SEARCH_AGAIN = 5000;		// Milliseconds.
+			auto const none = _none.find(this);
+			if (none != _none.end() && GetTickCount64() - none->second < SEARCH_AGAIN) {
+				return(NULL);
+			}
 			ArtFileClass file(TheaterImageFile);
 			(void *&)ImageData = Load_Alloc_Data(file);
 			if (ImageData != NULL) {
@@ -1209,6 +1239,9 @@ void const * BuildingTypeClass::Get_Image_Data(void) const
 				(void const *&)ImageData = Fetch_Temperate_Fallback(TheaterImageFile, Scen->Theater, true, temperate, sizeof(temperate));
 				if (temperate[0] != '\0') {
 					DebugString("%s: no %s, %s temperate art %s\n", Name(), TheaterImageFile, ImageData != NULL ? "using" : "and no", temperate);
+				}
+				if (ImageData == NULL) {
+					_none[this] = GetTickCount64();
 				}
 			}
 		}
@@ -1444,7 +1477,7 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		IsTechBuilding = ini.Get_Bool(Name(), "TechBuilding", IsTechBuilding);
 
 		IsBase = ini.Get_Bool(Name(), "BaseNormal", IsBase);
-		if (!stricmp(Name(), "NAFNCE") || !stricmp(Name(), "NAPOST")) {
+		if (&ini == RuleINI && !Rulesets::Is_Definitive() && (!stricmp(Name(), "NAFNCE") || !stricmp(Name(), "NAPOST"))) {
 			IsBase = false;
 		}
 
@@ -1571,6 +1604,7 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		IsTickTank = ini.Get_Bool(Name(), "TickTank", IsTickTank);
 		SuperWeapon = ini.Get_SuperWeaponType(Name(), "SuperWeapon", SuperWeapon);
 		SuperWeapon2 = ini.Get_SuperWeaponType(Name(), "SuperWeapon2", SuperWeapon2);
+		SuperWeapon3 = ini.Get_SuperWeaponType(Name(), "SuperWeapon3", SuperWeapon3);
 		IsCloakGenerator = ini.Get_Bool(Name(), "CloakGenerator", IsCloakGenerator);
 		IsSensorArray = ini.Get_Bool(Name(), "SensorArray", IsSensorArray);
 		CloakRadiusInCells = ini.Get_Int(Name(), "CloakRadiusInCells", CloakRadiusInCells);
@@ -1818,7 +1852,8 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		if (strlen(AnimData[BANIM_SPECIAL_ONE].Anim) || strlen(AnimData[BANIM_SPECIAL_ONE].AnimDamaged)) {
 			AnimData[BANIM_SPECIAL_ONE].Location.X = ArtINI.Get_Int(Name(), "SpecialAnimX", AnimData[BANIM_SPECIAL_ONE].Location.X);
 			AnimData[BANIM_SPECIAL_ONE].Location.Y = ArtINI.Get_Int(Name(), "SpecialAnimY", AnimData[BANIM_SPECIAL_ONE].Location.Y);
-			AnimData[BANIM_SPECIAL_ONE].ZAdjust = ArtINI.Get_Int(Name(), "SpecialAnimZAdjust", AnimData[BANIM_SPECIAL_ONE].ZAdjust);
+			AnimData[BANIM_SPECIAL_ONE].ZAdjust = ArtINI.Get_Int(Graphic_Name(), "SpecialAnimZAdjust",
+				ArtINI.Get_Int(Name(), "SpecialAnimZAdjust", AnimData[BANIM_SPECIAL_ONE].ZAdjust));
 			AnimData[BANIM_SPECIAL_ONE].YSort = ArtINI.Get_Int(Name(), "SpecialAnimYSort", AnimData[BANIM_SPECIAL_ONE].YSort);
 			AnimData[BANIM_SPECIAL_ONE].Powered = ArtINI.Get_Bool(Name(), "SpecialAnimPowered", AnimData[BANIM_SPECIAL_ONE].Powered);
 			AnimData[BANIM_SPECIAL_ONE].PoweredLight = ArtINI.Get_Bool(Name(), "SpecialAnimPoweredLight", AnimData[BANIM_SPECIAL_ONE].PoweredLight);
@@ -2607,6 +2642,10 @@ void const * BuildingTypeClass::Get_Buildup_Data(void) const
 			if (BuildupData != NULL) {
 				GpuMaterial_On_Shp_Retrieved(fullname, BuildupData);
 				Tc32_On_Shp_Demand_Loaded(fullname, BuildupData);
+				// Read in the background: this runs inside a step, when the building's production starts. The timing below is the 8-bit art's.
+				if (Tc32_Is_Shown()) {
+					Tc32_Read_Ahead(fullname);
+				}
 				int timedelay = 1;
 				int count = ((ShapeSet const *)BuildupData)->Get_Count()/2;
 				if (IsGate) {

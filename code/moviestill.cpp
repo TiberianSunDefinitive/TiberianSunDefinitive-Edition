@@ -11,16 +11,24 @@
 
 #include "moviestill.h"
 
+#include "bsurface.h"
+#include "dsurface.h"
+#include "movies.h"
 #include "rect.h"
 #include "gamedirs.h"
 #include "shelldraw.h"
+#include "shellvideo.h"
 #include "surface.h"
+#include "vqa.h"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <map>
+#include <memory>
 #include <string>
 
 
@@ -146,18 +154,10 @@ void Movie_Still_Frame(Surface & surface, Rect const & area)
 		uint16_t const * row = (uint16_t const *)(base + (area.Y + y) * stride) + area.X;
 		uint32_t * out = &still.Pixels[(size_t)y * area.Width];
 		for (int x = 0; x < area.Width; x++) {
-			unsigned p = row[x];
-			unsigned r, g, b;
-			if (is565) {
-				r = (p >> 11) & 0x1F; g = (p >> 5) & 0x3F; b = p & 0x1F;
-				r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2);
-			} else {
-				r = (p >> 10) & 0x1F; g = (p >> 5) & 0x1F; b = p & 0x1F;
-				r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2);
-			}
-			out[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+			unsigned const pixel = Shell_Still_Pixel(row[x], is565);
+			out[x] = pixel;
 			if (((x | y) & 3) == 0) {
-				double luma = 0.299 * r + 0.587 * g + 0.114 * b;
+				double luma = 0.299 * ((pixel >> 16) & 255) + 0.587 * ((pixel >> 8) & 255) + 0.114 * (pixel & 255);
 				sum += luma;
 				square += luma * luma;
 				samples++;
@@ -210,5 +210,139 @@ bool Movie_Still_Get(char const * name, std::vector<uint32_t> & pixels, int & wi
 	pixels = found->second.Pixels;
 	width = found->second.Width;
 	height = found->second.Height;
+	return(true);
+}
+
+
+namespace {
+
+struct SampleReader final : ShellMovieLoopType::Reader
+{
+	std::vector<uint16_t> Frame;
+	std::unique_ptr<BSurface> Surface;
+	VQHandle Movie;
+	int Width = 0;
+	int Height = 0;
+	int Pending = 0;
+	bool Is565 = false;
+
+	bool Open(char const * name)
+	{
+		if (!CCFileClass(name).Is_Available()) return(false);
+		Movie.VQA = new VQAClass(name, VQACF_STILL, Movie_Lock_Surface, Movie_Unlock_Surface, nullptr);
+		VQAClass & vqa = *Movie.VQA;
+		if (!vqa.Open_And_Load_Buffers()) return(false);
+		Width = vqa.Get_VQA_Width();
+		Height = vqa.Get_VQA_Height();
+		if (!ShellMovieLoopType::Frame_Limit(Width, Height) || vqa.Get_Total_Frames() < 1
+				|| (vqa.Get_Desired_Color_Mode() != 4 && vqa.Get_Desired_Color_Mode() != 1)) return(false);
+
+		Frame.resize((size_t)Width * Height);
+		Surface = std::make_unique<BSurface>(Width, Height, 2, Frame.data());
+		Movie.DrawSurface = Surface.get();
+		Movie.InitialRect = Rect(0, 0, Width, Height);
+		vqa.Set_Primary_Color_Mode(DSurface::Get_Primary_Color_Mode());
+		Is565 = Shell_Surface_Is_565();
+		return(vqa.Set_Draw_Buffer(nullptr, Width, Height));
+	}
+
+	bool Seek(uint32_t seed, unsigned attempt)
+	{
+		int const target = Shell_Still_Frame(Movie.VQA->Get_Total_Frames(), seed, attempt);
+		Movie.VQA->Seek_To_Frame(target);
+		int const start = Movie.VQA->Get_Current_Frame();
+		if (start > target) return(false);
+		std::fill(Frame.begin(), Frame.end(), 0);
+		// Rebuild the selected image from a loop boundary, at most 30 delta frames away.
+		Pending = 1 + (target - start) % 30;
+		return(true);
+	}
+
+	bool Walk(void)
+	{
+		bool finished = false;
+		return(Movie_Advance_Frame(&Movie, finished));
+	}
+
+	bool Dull(void) const
+	{
+		return(Shell_Frame_Is_Dull_16(Frame.data(), Width, Width, Height, !Is565));
+	}
+
+	void Copy(std::vector<uint32_t> & pixels) const
+	{
+		pixels.resize(Frame.size());
+		for (size_t i = 0; i < Frame.size(); ++i) pixels[i] = Shell_Still_Pixel(Frame[i], Is565);
+	}
+
+	bool Advance(ShellMovieLoopType & loop) override
+	{
+		// Keep showing the cached still while rebuilding the decoder's previous blocks.
+		if (Pending > 0) {
+			for (int i = 0; i < 4 && Pending > 0; ++i, --Pending) {
+				if (!Walk()) return(false);
+			}
+			return(true);
+		}
+		if (!Walk() || Dull()) return(false);
+		Copy(loop.Frames.emplace_back());
+		return((int)loop.Frames.size() < ShellMovieLoopType::Frame_Limit(Width, Height));
+	}
+};
+
+}
+
+
+bool Movie_Still_Sample(char const * name, uint32_t seed, std::vector<uint32_t> & pixels, int & width, int & height,
+	ShellMovieLoopType * loop)
+{
+	if (!name || !*name || strlen(name) >= MAX_PATH) return(false);
+	// Keep recent frames separate from the canonical briefing still and its on-disk cache.
+	struct SampleType {
+		std::string Name;
+		uint32_t Seed;
+		unsigned Attempt;
+		StillType Frame;
+	};
+	static std::deque<SampleType> recent;
+	auto const found = std::find_if(recent.begin(), recent.end(), [&](auto const & sample) {
+		return(seed == sample.Seed && name == sample.Name);
+	});
+	if (found != recent.end()) {
+		pixels = found->Frame.Pixels;
+		width = found->Frame.Width;
+		height = found->Frame.Height;
+		if (!loop) return(true);
+	}
+
+	auto reader = std::make_unique<SampleReader>();
+	if (!reader->Open(name)) return(found != recent.end());
+	if (found != recent.end()) {
+		if (width != reader->Width || height != reader->Height || !reader->Seek(seed, found->Attempt)) return(true);
+	} else {
+		unsigned attempt = 0;
+		for (; attempt < 3; ++attempt) {
+			if (!reader->Seek(seed, attempt)) return(false);
+			while (reader->Pending > 0) {
+				if (!reader->Walk()) return(false);
+				--reader->Pending;
+			}
+			if (!reader->Dull()) break;
+		}
+		if (attempt == 3) return(false);
+		reader->Copy(pixels);
+		width = reader->Width;
+		height = reader->Height;
+		while (recent.size() >= 9) recent.pop_front();
+		recent.push_back({name, seed, attempt, {pixels, width, height}});
+	}
+
+	if (loop) {
+		loop->Width = width;
+		loop->Height = height;
+		loop->Fps = (float)std::clamp(reader->Movie.VQA->Get_Frame_Rate(), 1, 30);
+		loop->Frames.push_back(std::move(pixels));
+		loop->Decoder = std::move(reader);
+	}
 	return(true);
 }

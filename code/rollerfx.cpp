@@ -44,6 +44,7 @@
 #include "tunnel.h"
 #include "unit.h"
 #include "unittype.h"
+#include "vehicle3d.h"
 #include "warhead.h"
 #include "weapon.h"
 
@@ -63,6 +64,7 @@ constexpr int EVENTS = 96;
 constexpr int MAX_DRAWN = 360;			// Shapes a frame, every bite together.
 constexpr size_t MAX_RIGS = 1024;
 constexpr int NEVER = -100000;
+constexpr float MESH_UNIT = 256.0f / 33.9411255f;	// Leptons.
 
 constexpr float SPARK_HALF_PX = 0.55f;
 constexpr float SPARK_A = 0.85f;
@@ -423,7 +425,7 @@ bool RollerFX::Is_Bite(TechnoClass const * source, WarheadTypeClass const * warh
 
 void RollerFX::Bite(TechnoClass const & techno, AbstractClass const * target)
 {
-	if (target == nullptr || techno.RTTI != RTTI_UNIT || TacticalMap == nullptr || Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999) {
+	if (target == nullptr || techno.RTTI != RTTI_UNIT || TacticalMap == nullptr) {
 		return;
 	}
 	UnitClass const & unit = static_cast<UnitClass const &>(techno);
@@ -450,7 +452,9 @@ void RollerFX::Bite(TechnoClass const & techno, AbstractClass const * target)
 	Coord const center = unit.Center_Coord();
 	Coord const point = Near_Point(unit, target);
 	float const side = std::clamp(static_cast<float>(point.X - center.X) * -fy + static_cast<float>(point.Y - center.Y) * fx, -RM::PINCH_SIDE, RM::PINCH_SIDE);
-	Vector3 const nose = unit.Locomotion->Draw_Matrix(NULL) * Vector3(RM::PINCH_FORWARD, -side, RM::PINCH_UP);
+	Matrix3D hull = unit.Locomotion->Draw_Matrix(NULL);
+	Vehicle3D::Shown_Hull(unit, hull);
+	Vector3 const nose = hull.Rotate_Vector(Vector3(RM::PINCH_FORWARD, -side, RM::PINCH_UP)) + hull.Get_Translation() * MESH_UNIT;
 
 	Event & e = _Events[_Head];
 	_Head = (_Head + 1) % EVENTS;
@@ -505,7 +509,7 @@ float RollerFX::Drum_Angle(UnitClass const & unit)
 
 void RollerFX::Pose(UnitClass const & unit, IdleAnim::DrawPose & pose)
 {
-	if (_Rigs.empty() || Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999) {
+	if (_Rigs.empty()) {
 		return;
 	}
 	auto const it = _Rigs.find(unit.ID);

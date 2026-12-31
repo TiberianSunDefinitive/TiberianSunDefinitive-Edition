@@ -82,6 +82,7 @@ void DevOptionsType::Load(INIClass const & ini)
 	InfantryAnimLog = ini.Get_Bool(SECTION, "InfantryAnimLog", false);
 	InfantryAnimLogFrames = std::clamp(ini.Get_Int(SECTION, "InfantryAnimLogFrames", 300), 30, 100000);
 	HtolDemo = ini.Get_Bool(SECTION, "HtolDemo", false);
+	EpicLobby = ini.Get_Bool(SECTION, "EpicLobby", false);
 	InfantryPhysics = ini.Get_Bool(SECTION, "InfantryPhysics", true);
 	FlightDynamics = ini.Get_Bool(SECTION, "FlightDynamics", true);
 	VehicleDynamics = ini.Get_Bool(SECTION, "VehicleDynamics", true);
@@ -111,6 +112,7 @@ void DevOptionsType::Save(INIClass & ini) const
 	ini.Put_Bool(SECTION, "InfantryAnimLog", InfantryAnimLog);
 	ini.Put_Int(SECTION, "InfantryAnimLogFrames", InfantryAnimLogFrames);
 	ini.Put_Bool(SECTION, "HtolDemo", HtolDemo);
+	ini.Put_Bool(SECTION, "EpicLobby", EpicLobby);
 	ini.Put_Bool(SECTION, "InfantryPhysics", InfantryPhysics);
 	ini.Put_Bool(SECTION, "FlightDynamics", FlightDynamics);
 	ini.Put_Bool(SECTION, "VehicleDynamics", VehicleDynamics);

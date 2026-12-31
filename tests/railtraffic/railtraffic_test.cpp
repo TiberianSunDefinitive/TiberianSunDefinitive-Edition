@@ -17,6 +17,10 @@
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -453,6 +457,160 @@ void Test_Tokyo_Train_Type_Selection(void)
 	Check(std::strcmp(Tokyo_Train_Type_Name(CarKind::CargoCar, ConsistStyle::Freight), "JPFRTC") == 0, "Tokyo freight car is JPFRTC");
 }
 
+
+std::string Read_Source_File(char const * rel_path)
+{
+	std::filesystem::path const root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+	std::ifstream file(root / rel_path, std::ios::binary);
+	std::ostringstream out;
+	out << file.rdbuf();
+	return(out.str());
+}
+
+
+std::string Slice_Between(std::string const & src, char const * start_marker, char const * end_marker)
+{
+	std::size_t const s = src.find(start_marker);
+	if (s == std::string::npos) {
+		return(std::string());
+	}
+	std::size_t const e = src.find(end_marker, s + std::strlen(start_marker));
+	return(e == std::string::npos ? src.substr(s) : src.substr(s, e - s));
+}
+
+
+void Test_Curved_Corridors_Feed_Clamp_And_Exit_Boundary(void)
+{
+	// Parallel curved tracks 1 cell apart with exact AllowedDirs masks must stay 2 independent corridors
+	// without cross-track shortcuts, and trace every 45-degree curve cell in order.
+	TrackGraph g;
+	g.Resize(30, 30);
+	Mark_Playable_Box(g, 3, 3, 26, 26);
+
+	auto bit = [](int h) -> std::uint8_t { return(static_cast<std::uint8_t>(1u << (h & 7))); };
+	std::uint8_t const ew_mask = static_cast<std::uint8_t>(bit(2) | bit(6));
+	std::uint8_t const ns_mask = static_cast<std::uint8_t>(bit(0) | bit(4));
+	std::uint8_t const w_se_mask = static_cast<std::uint8_t>(bit(6) | bit(3));
+	std::uint8_t const nw_s_mask = static_cast<std::uint8_t>(bit(7) | bit(4));
+
+	// Outer curved corridor: (0,10)..(9,10) [EW] -> (10,10) [W<->SE] -> (11,11) [NW<->S] -> (11,12)..(11,29) [NS].
+	for (int x = 0; x <= 9; x++) {
+		g.Set_Cell(x, 10, CELL_RAIL | CELL_STRAIGHT, ew_mask);
+	}
+	g.Set_Cell(10, 10, CELL_RAIL, w_se_mask);
+	g.Set_Cell(11, 11, CELL_RAIL, nw_s_mask);
+	for (int y = 12; y <= 29; y++) {
+		g.Set_Cell(11, y, CELL_RAIL | CELL_STRAIGHT, ns_mask);
+	}
+
+	// Inner parallel curved corridor 1 cell away: (0,11)..(8,11) [EW] -> (9,11) [W<->SE] -> (10,12) [NW<->S] -> (10,13)..(10,29) [NS].
+	for (int x = 0; x <= 8; x++) {
+		g.Set_Cell(x, 11, CELL_RAIL | CELL_STRAIGHT, ew_mask);
+	}
+	g.Set_Cell(9, 11, CELL_RAIL, w_se_mask);
+	g.Set_Cell(10, 12, CELL_RAIL, nw_s_mask);
+	for (int y = 13; y <= 29; y++) {
+		g.Set_Cell(10, y, CELL_RAIL | CELL_STRAIGHT, ns_mask);
+	}
+
+	std::vector<CorridorDef> const cors = Discover_Corridors(g);
+	Check(cors.size() == 2u, "discovers two independent parallel curved mainlines without cross-track shortcuts");
+	if (cors.size() == 2u) {
+		Check(cors[0].Nodes.size() == 30u && cors[0].Nodes[10] == Point{ 10, 10 } && cors[0].Nodes[11] == Point{ 11, 11 },
+			"outer curved corridor preserves both 45-degree curve transition nodes");
+		Check(cors[1].Nodes.size() == 28u && cors[1].Nodes[9] == Point{ 9, 11 } && cors[1].Nodes[10] == Point{ 10, 12 },
+			"inner parallel curved corridor preserves its own curve transition nodes");
+	}
+
+	// Closed-loop intermediate waypoint stride capping (keeps path legs <= MAINLINE_WAYPOINT_STRIDE < CONQUER_PATH_MAX=24).
+	Check(Next_Loop_Waypoint_Target(0, 9, 36, true) == 9, "short loop quarter-waypoint (dist 9 <= 20) targets quarter-waypoint directly");
+	Check(Next_Loop_Waypoint_Target(0, 35, 140, true) == 20, "large 140-cell loop caps forward leg to 20 cells (< 24 path buffer)");
+	Check(Next_Loop_Waypoint_Target(18, 35, 140, true) == 35, "large loop snaps to quarter-waypoint once within 20 cells");
+	Check(Next_Loop_Waypoint_Target(5, 105, 140, false) == 125, "large loop caps reverse leg across wrap boundary cleanly");
+
+	// Mid-curve replan deferral avoids clearing/replanning mid-curve while plenty of runway remains.
+	Check(Should_Defer_Mid_Curve_Replan(true, true, 6), "defers waypoint replan while mid-curve with 6 cells remaining");
+	Check(Should_Defer_Mid_Curve_Replan(true, true, 4), "defers waypoint replan while mid-curve with 4 cells remaining");
+	Check(!Should_Defer_Mid_Curve_Replan(true, true, 3), "allows replan at <= 3 cells so SlowdownDistance=700 is never reached");
+	Check(!Should_Defer_Mid_Curve_Replan(false, true, 6), "does not defer waypoint replan on straight track");
+	Check(!Should_Defer_Mid_Curve_Replan(true, false, 6), "does not defer replan when locomotive lost NavCom");
+
+	// Portal feed target clamping to [EntryInnerIdx, ExitInnerIdx] (Part B.3).
+	// 35-node mainline with EntryInnerIdx=3, ExitInnerIdx=31.
+	Check(Clamp_Feed_Target_Node(5, 4, true, 3, 31, 35) == 3,
+		"forward feed clamps trailing car target up to EntryInnerIdx=3 (never outer portal 0..2)");
+	Check(Clamp_Feed_Target_Node(20, 3, true, 3, 31, 35) == 17,
+		"forward feed preserves interior slot offset when inside playable bounds");
+	Check(Clamp_Feed_Target_Node(29, 4, false, 3, 31, 35) == 31,
+		"reverse feed clamps trailing car target down to ExitInnerIdx=31 (never outer portal 32..34)");
+	Check(Clamp_Feed_Target_Node(15, 2, false, 3, 31, 35) == 17,
+		"reverse feed steps backward toward ExitInnerIdx inside playable bounds");
+
+	// Off-map exit boundary deletion rules (Part B.2 & B.4).
+	Point const exit_outer{ 34, 20 };
+	Check(!Should_Delete_Exiting_Car(Point{ 31, 20 }, exit_outer, true, true, true),
+		"does not delete exiting car at ExitInnerIdx inside LocalRect");
+	Check(!Should_Delete_Exiting_Car(Point{ 32, 20 }, exit_outer, true, false, true),
+		"does not delete exiting car 1 cell past LocalRect while heading to exit_outer_idx");
+	Check(!Should_Delete_Exiting_Car(Point{ 33, 20 }, exit_outer, true, false, true),
+		"does not delete exiting car 2 cells past LocalRect while heading to exit_outer_idx");
+	Check(Should_Delete_Exiting_Car(Point{ 34, 20 }, exit_outer, true, false, true),
+		"deletes exiting car upon reaching exit_outer_idx");
+	Check(Should_Delete_Exiting_Car(Point{ 34, 20 }, exit_outer, true, true, true),
+		"deletes exiting car at exit_outer_idx even if elevated height keeps In_Local_Radar true");
+	Check(Should_Delete_Exiting_Car(Point{ 33, 20 }, exit_outer, false, false, true),
+		"deletes exiting car past LocalRect if NavCom already cleared");
+	Check(Should_Delete_Exiting_Car(Point{ 35, 20 }, exit_outer, true, false, false),
+		"deletes exiting car immediately if outside In_Radar");
+}
+
+
+void Test_Engine_Integration_Contracts(void)
+{
+	std::string const drive_cpp = Read_Source_File("code/drive.cpp");
+	std::string const foot_cpp = Read_Source_File("code/foot.cpp");
+	std::string const unit_cpp = Read_Source_File("code/unit.cpp");
+	std::string const astar_cpp = Read_Source_File("code/astar.cpp");
+	std::string const rail_cpp = Read_Source_File("code/railtraffic.cpp");
+
+	std::string const jump_fn = Slice_Between(drive_cpp, "bool DriveLocomotionClass::Should_Jump_Tracks", "int DriveLocomotionClass::Effective_Track_Control_Index");
+	Check(jump_fn.find("LinkedTo->TClass->IsTrain") != std::string::npos,
+		"DriveLocomotionClass::Should_Jump_Tracks enables smooth curve track jumping for trains");
+
+	std::string const replan_fn = Slice_Between(drive_cpp, "void DriveLocomotionClass::Replan_Mid_Track", "void STDMETHODCALLTYPE DriveLocomotionClass::Stop_Moving");
+	Check(replan_fn.find("saved_path") != std::string::npos && replan_fn.find("LinkedTo->Path") != std::string::npos,
+		"DriveLocomotionClass::Replan_Mid_Track restores Path[] if mid-track replan fails");
+
+	std::string const while_moving = Slice_Between(drive_cpp, "bool DriveLocomotionClass::While_Moving", "bool DriveLocomotionClass::Start_Of_Move");
+	std::size_t const head_snap = while_moving.find("if (HeadToCoord.As_Cell() != LinkedTo->PositionCoord.As_Cell())");
+	std::size_t const pcp_end = head_snap != std::string::npos ? while_moving.find("LinkedTo->Per_Cell_Process(PCP_END);", head_snap) : std::string::npos;
+	std::string const track_end_slice = (head_snap != std::string::npos && pcp_end != std::string::npos)
+		? while_moving.substr(head_snap, pcp_end - head_snap) : std::string{};
+	Check(track_end_slice.find("LinkedTo->IsOnBridge = true") != std::string::npos
+		&& track_end_slice.find("LinkedTo->IsOnBridge = false") != std::string::npos,
+		"DriveLocomotionClass::While_Moving updates IsOnBridge at track end before Per_Cell_Process");
+
+	std::string const offmap_fn = Slice_Between(foot_cpp, "bool FootClass::Should_Delete_Off_Map", "void FootClass::Set_Waypoint_Path");
+	Check(offmap_fn.find("PositionCell != nav_cell") != std::string::npos && offmap_fn.find("Map.In_Radar(PositionCell)") != std::string::npos,
+		"FootClass::Should_Delete_Off_Map spares exiting trains until reaching exit portal cell");
+
+	Check(rail_cpp.find("Clamp_Feed_Target_Node(") != std::string::npos && rail_cpp.find("Should_Delete_Exiting_Car(") != std::string::npos,
+		"railtraffic.cpp clamps feed target to inner bounds and deletes exiting cars at outer portal");
+
+	std::string const can_enter = Slice_Between(unit_cpp, "MoveType UnitClass::Can_Enter_Cell", "ActionType UnitClass::What_Action");
+	Check(can_enter.find("Rail_Cell_Allowed_Dirs(") != std::string::npos,
+		"UnitClass::Can_Enter_Cell enforces directional rail piece and elevated rail edge masks");
+
+	std::string const find_reg = Slice_Between(astar_cpp, "PathStruct * AStarClass::Find_Path_Regular", "AStarClass::RegularOpenNode * AStarClass::Create_Node");
+	Check(find_reg.find("if (!is_train)") != std::string::npos && find_reg.find("train_start_dir") != std::string::npos,
+		"AStarClass::Find_Path_Regular preserves curved train moves and uses arrival heading at search start");
+
+	Check(drive_cpp.find("Cell_Has_Stationary_Train(") != std::string::npos,
+		"drive.cpp blocks trains from stacking onto cells occupied by stationary trains");
+	Check(rail_cpp.find("Corridor_Has_Preplaced_Train(") != std::string::npos,
+		"railtraffic.cpp skips ambient corridors hosting pre-existing scripted map trains");
+}
+
 } // namespace
 
 
@@ -466,6 +624,8 @@ int main(void)
 	Test_Bridge_Recovery_Orphans_And_Crate_Quota();
 	Test_Serialize_RoundTrip_CRC_And_SaveStamp();
 	Test_Tokyo_Train_Type_Selection();
+	Test_Curved_Corridors_Feed_Clamp_And_Exit_Boundary();
+	Test_Engine_Integration_Contracts();
 
 	std::printf("\nRailTrafficTest: %d assertions, %d failed\n", Assertions, Failures);
 	return(Failures == 0 ? 0 : 1);

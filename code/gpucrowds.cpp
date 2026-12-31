@@ -10,6 +10,8 @@
 #include "always.h"
 
 #include "gpucrowds.h"
+#include "atmosphere.h"
+#include "rulegate.h"
 
 #include "_infantr.h"
 #include "_map.h"
@@ -36,7 +38,9 @@
 #include "gpusprite.h"
 #include "gputerrain.h"
 #include "infantry.h"
+#include "infantry3d.h"
 #include "infantryframes.h"
+#include "lightcon.h"
 #include "infatype.h"
 #include "inline.h"
 #include "ion.h"
@@ -46,8 +50,10 @@
 #include "options.h"
 #include "overlay.h"
 #include "overlay.hh"
+#include "overtype.h"
 #include "railtraffic.h"
 #include "renderinterp.h"
+#include "roadsignals.h"
 #include "rules.h"
 #include "scenario.h"
 #include "scheme.h"
@@ -61,7 +67,6 @@
 #include "terrain.h"
 #include "terrtype.h"
 #include "tiberium.h"
-#include "trafficsignal.h"
 #include "unit.h"
 #include "unittype.h"
 #include "voc.h"
@@ -73,6 +78,8 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -118,6 +125,7 @@ namespace {
 		float StridePhase = 0.0f;
 		float StateTimer = 0.0f;
 		float StateDuration = 1.0f;
+		float PanicCooldown = 0.0f;
 		float Age = 0.0f;
 		float Life = 35.0f;
 		float ShroudFade = 1.0f;
@@ -127,12 +135,15 @@ namespace {
 	};
 
 	struct ShelterSite {
+		int Block = -1;
 		int BuildingID = -1;
+		int BuildingTypeID = -1;
 		float DoorX = 0.0f;
 		float DoorY = 0.0f;
 		float Weight = 1.0f;
 		bool IsSubway = false;
 		bool IsCommercial = false;
+		bool HubValid = false;
 		uint16_t Sheltered = 0;
 		uint32_t LastSeenStamp = 0;
 	};
@@ -194,6 +205,49 @@ namespace {
 	int _CivSchemes[CivilianPaint::COLOURS] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
 	int _CivSchemeCountSnap = -1;
 	ColorScheme const * _CivSchemeFirstSnap = nullptr;
+
+	// Per-frame lookup caches built once in Advance_Frame (int-keyed for simlint compliance).
+	std::unordered_map<int, BuildingClass const *> _FrameBuildingsByID;
+	std::unordered_set<int> _FrameBurningBuildingIDs;
+	std::vector<Cell> _FrameWarnedCrossings;
+	bool _FrameCachesReady = false;
+
+	struct FrameCacheScope {
+		FrameCacheScope(void) {
+			_FrameBuildingsByID.clear();
+			_FrameBuildingsByID.reserve(static_cast<size_t>(std::max(Buildings.Count(), 0)));
+			for (int i = 0; i < Buildings.Count(); ++i) {
+				BuildingClass const * b = Buildings[i];
+				if (b != nullptr && b->IsActive && !b->IsInLimbo) {
+					_FrameBuildingsByID[b->Fetch_ID()] = b;
+				}
+			}
+
+			_FrameBurningBuildingIDs.clear();
+			for (int i = 0; i < Anims.Count(); ++i) {
+				AnimClass const * anim = Anims[i];
+				if (anim == nullptr || !anim->IsActive || anim->IsInLimbo || anim->Class == nullptr) {
+					continue;
+				}
+				if (anim->Class->Damage <= 0.0) {
+					continue;
+				}
+				if (anim->xObject != nullptr && anim->xObject->RTTI == RTTI_BUILDING) {
+					_FrameBurningBuildingIDs.insert(anim->xObject->Fetch_ID());
+				}
+				if (anim->BuildingOwner != nullptr) {
+					_FrameBurningBuildingIDs.insert(anim->BuildingOwner->Fetch_ID());
+				}
+			}
+
+			_FrameWarnedCrossings.clear();
+			RailTraffic::Collect_Warning_Crossings(_FrameWarnedCrossings);
+			_FrameCachesReady = true;
+		}
+		~FrameCacheScope(void) {
+			_FrameCachesReady = false;
+		}
+	};
 
 	uint32_t Next_U32(void)
 	{
@@ -404,6 +458,16 @@ namespace {
 		return _Map.Static[static_cast<size_t>(ly) * static_cast<size_t>(_Map.W) + static_cast<size_t>(lx)];
 	}
 
+	bool Cell_Has_Building_For_Crowd(int cx, int cy)
+	{
+		Cell const where(cx, cy);
+		if (!Map.Is_Valid(where)) {
+			return false;
+		}
+		CellClass const & cell = Map[where];
+		return cell.Cell_Building() != nullptr || cell.Flag.Occupy.Building;
+	}
+
 	bool Is_Cell_Passable_For_Crowd(int cx, int cy)
 	{
 		uint8_t const f = Static_Flags_At(cx, cy);
@@ -415,14 +479,40 @@ namespace {
 			return false;
 		}
 		CellClass const & cell = Map[where];
-		if (cell.Cell_Building() != nullptr) {
+		if (cell.Cell_Building() != nullptr || cell.Flag.Occupy.Building || cell.Land_Type() == LAND_WALL) {
 			return false;
 		}
 		if (cell.Overlay != OVERLAY_NONE) {
 			if (Which_Tiberium_Type(cell.Overlay) != TIBERIUM_NONE
-				|| cell.Overlay == OVERLAY_VEINS || cell.Overlay == OVERLAY_VEINHOLE || cell.Overlay == OVERLAY_VEINHOLE_DUMMY) {
+				|| cell.Overlay == OVERLAY_VEINS || cell.Overlay == OVERLAY_VEINHOLE || cell.Overlay == OVERLAY_VEINHOLE_DUMMY
+				|| (cell.Overlay < OverlayTypes.Count() && OverlayTypes[cell.Overlay] != nullptr && OverlayTypes[cell.Overlay]->IsWall)) {
 				return false;
 			}
+		}
+		return true;
+	}
+
+	bool Can_Step_Crowd(float from_x, float from_y, float to_x, float to_y)
+	{
+		int const to_cx = static_cast<int>(std::floor(to_x));
+		int const to_cy = static_cast<int>(std::floor(to_y));
+		if (!Is_Cell_Passable_For_Crowd(to_cx, to_cy)) {
+			return false;
+		}
+		constexpr float WALL_MARGIN = 0.19f;
+		float const fx = to_x - static_cast<float>(to_cx);
+		float const fy = to_y - static_cast<float>(to_cy);
+		if (fx < WALL_MARGIN && Cell_Has_Building_For_Crowd(to_cx - 1, to_cy) && to_x <= from_x) {
+			return false;
+		}
+		if (fx > (1.0f - WALL_MARGIN) && Cell_Has_Building_For_Crowd(to_cx + 1, to_cy) && to_x >= from_x) {
+			return false;
+		}
+		if (fy < WALL_MARGIN && Cell_Has_Building_For_Crowd(to_cx, to_cy - 1) && to_y <= from_y) {
+			return false;
+		}
+		if (fy > (1.0f - WALL_MARGIN) && Cell_Has_Building_For_Crowd(to_cx, to_cy + 1) && to_y >= from_y) {
+			return false;
 		}
 		return true;
 	}
@@ -431,6 +521,9 @@ namespace {
 	{
 		if (b == nullptr) {
 			return false;
+		}
+		if (_FrameCachesReady) {
+			return _FrameBurningBuildingIDs.find(b->Fetch_ID()) != _FrameBurningBuildingIDs.end();
 		}
 		for (int i = 0; i < Anims.Count(); ++i) {
 			AnimClass const * anim = Anims[i];
@@ -447,7 +540,7 @@ namespace {
 		return false;
 	}
 
-	bool Building_Is_Valid_Shelter(BuildingClass const * b)
+	bool Building_Is_Valid_Shelter(BuildingClass const * b, bool hub_already_valid = false)
 	{
 		if (b == nullptr || !b->IsActive || b->IsInLimbo || b->Strength <= 0 || b->Class == nullptr) {
 			return false;
@@ -463,6 +556,9 @@ namespace {
 		}
 		if (Building_Has_Active_Fire(b)) {
 			return false;
+		}
+		if (hub_already_valid) {
+			return true;
 		}
 		bool comm = false;
 		bool subway = false;
@@ -489,6 +585,10 @@ namespace {
 				if (dx >= 0 && dx < bw && dy >= 0 && dy < bh) {
 					continue;
 				}
+				// Require an orthogonal doorway cell flush with a building face, never a diagonal corner.
+				if ((dx == -1 || dx == bw) && (dy == -1 || dy == bh)) {
+					continue;
+				}
 				int const cx = x0 + dx;
 				int const cy = y0 + dy;
 				if (!Is_Cell_Passable_For_Crowd(cx, cy)) {
@@ -502,7 +602,7 @@ namespace {
 					score += 2;
 				}
 				if (dy == bh || dx == bw) {
-					score += 2;
+					score += 4;
 				}
 				if (score > best_score) {
 					best_score = score;
@@ -522,13 +622,16 @@ namespace {
 	ShelterSite * Find_Or_Add_Shelter(BuildingClass const * b, float door_x, float door_y, float weight, bool is_commercial, bool is_subway)
 	{
 		int const id = b->Fetch_ID();
+		int const type_id = (b->Class != nullptr) ? static_cast<int>(b->Class->HeapID) : -1;
 		for (ShelterSite & s : _Map.Shelters) {
 			if (s.BuildingID == id) {
+				s.BuildingTypeID = type_id;
 				s.DoorX = door_x;
 				s.DoorY = door_y;
 				s.Weight = weight;
 				s.IsCommercial = is_commercial;
 				s.IsSubway = is_subway;
+				s.HubValid = true;
 				s.LastSeenStamp = _Map.Stamp;
 				return &s;
 			}
@@ -548,21 +651,25 @@ namespace {
 			ShelterSite & s = _Map.Shelters[victim];
 			s = ShelterSite();
 			s.BuildingID = id;
+			s.BuildingTypeID = type_id;
 			s.DoorX = door_x;
 			s.DoorY = door_y;
 			s.Weight = weight;
 			s.IsCommercial = is_commercial;
 			s.IsSubway = is_subway;
+			s.HubValid = true;
 			s.LastSeenStamp = _Map.Stamp;
 			return &s;
 		}
 		ShelterSite s;
 		s.BuildingID = id;
+		s.BuildingTypeID = type_id;
 		s.DoorX = door_x;
 		s.DoorY = door_y;
 		s.Weight = weight;
 		s.IsCommercial = is_commercial;
 		s.IsSubway = is_subway;
+		s.HubValid = true;
 		s.LastSeenStamp = _Map.Stamp;
 		_Map.Shelters.push_back(s);
 		return &_Map.Shelters.back();
@@ -572,6 +679,10 @@ namespace {
 	{
 		if (id < 0) {
 			return nullptr;
+		}
+		if (_FrameCachesReady) {
+			auto const it = _FrameBuildingsByID.find(id);
+			return (it != _FrameBuildingsByID.end()) ? it->second : nullptr;
 		}
 		for (int i = 0; i < Buildings.Count(); ++i) {
 			BuildingClass const * b = Buildings[i];
@@ -646,13 +757,12 @@ namespace {
 					bool const is_pave = cell.Is_Tile_Pavement()
 						|| cell.Is_Tile_Misc_Pavement()
 						|| cell.Is_Tile_Footpath();
-					bool const is_road = cell.Land_Type() == LAND_ROAD
+					bool const is_road = !cell.Is_Tile_Dirt_Road() && (cell.Land_Type() == LAND_ROAD
 						|| cell.Is_Tile_Paved_Road()
 						|| cell.Is_Tile_Paved_Road_End()
 						|| cell.Is_Tile_Paved_Road_Slope()
 						|| cell.Is_Tile_Narrow_Road()
-						|| cell.Is_Tile_Dirt_Road()
-						|| cell.Is_Tile_Road_Median();
+						|| cell.Is_Tile_Road_Median());
 
 					if (is_pave) {
 						flags |= CELL_WALKABLE | CELL_SIDEWALK;
@@ -664,6 +774,7 @@ namespace {
 			}
 		}
 
+		auto const paved = _Map.Static;
 		for (int y = 0; y < _Map.H; ++y) {
 			for (int x = 0; x < _Map.W; ++x) {
 				size_t const idx = static_cast<size_t>(y) * static_cast<size_t>(_Map.W) + static_cast<size_t>(x);
@@ -679,7 +790,7 @@ namespace {
 				if (cell.Land_Type() != LAND_CLEAR && cell.Land_Type() != LAND_ROUGH) {
 					continue;
 				}
-				if (cell.Ramp != 0
+				if (cell.Is_Tile_Dirt_Road() || cell.Ramp != 0
 					|| cell.Is_Tile_Water()
 					|| cell.Is_Tile_Cliff()
 					|| cell.Is_Tile_Swamp()
@@ -698,7 +809,7 @@ namespace {
 						if (nx < 0 || ny < 0 || nx >= _Map.W || ny >= _Map.H) {
 							continue;
 						}
-						uint8_t const nf = _Map.Static[static_cast<size_t>(ny) * static_cast<size_t>(_Map.W) + static_cast<size_t>(nx)];
+						uint8_t const nf = paved[static_cast<size_t>(ny) * static_cast<size_t>(_Map.W) + static_cast<size_t>(nx)];
 						if ((nf & (CELL_ROAD | CELL_SIDEWALK)) != 0u) {
 							near_urban = true;
 							break;
@@ -747,9 +858,6 @@ namespace {
 		int const x_end = std::min(bx + BLOCK_CELLS, _Map.W);
 		int const y_end = std::min(by + BLOCK_CELLS, _Map.H);
 
-		uint32_t spawn_seen = 0u;
-		uint32_t hub_seen = 0u;
-		int last_seen_bldg_id = -1;
 		uint32_t zone_scores[CrowdMath::UZONE_COUNT] = {};
 
 		for (int y = by; y < y_end; ++y) {
@@ -783,17 +891,11 @@ namespace {
 				}
 				if (Is_Cell_Passable_For_Crowd(cx, cy)) {
 					++blk.Walkable;
-					uint32_t const weight = ((f & CELL_SIDEWALK) != 0u) ? 3u : 1u;
-					spawn_seen += weight;
-					if (spawn_seen == weight || (CrowdMath::Hash_U32(static_cast<uint32_t>(cx * 73856093 ^ cy * 19349663)) % spawn_seen) < weight) {
-						blk.SampleSpawnX = static_cast<float>(cx) + 0.5f;
-						blk.SampleSpawnY = static_cast<float>(cy) + 0.5f;
-					}
 				}
 
 				BuildingClass const * b = cell.Cell_Building();
-				if (b != nullptr && b->Class != nullptr && b->Fetch_ID() != last_seen_bldg_id && b->IsActive && !b->IsInLimbo && b->Strength > 0) {
-					last_seen_bldg_id = b->Fetch_ID();
+				if (b != nullptr && b->Class != nullptr && b->PositionCell == where
+					&& b->IsActive && !b->IsInLimbo && b->Strength > 0) {
 					bool comm = false;
 					bool subway = false;
 					uint16_t const hub = CrowdMath::Building_Hub_Score(b->Class->IniName, b->Class->CanBeOccupied, b->Class->IsTechBuilding, comm, subway);
@@ -807,20 +909,14 @@ namespace {
 						if (Building_Has_Active_Fire(b)) {
 							++blk.ActiveFires;
 						}
-						if (Building_Is_Valid_Shelter(b)) {
+						if (Building_Is_Valid_Shelter(b, true)) {
 							float door_x = 0.0f;
 							float door_y = 0.0f;
 							if (Find_Building_Door_Cell(b, door_x, door_y)) {
-								++blk.ShelterCount;
 								float const w = static_cast<float>(hub) * 0.4f;
-								Find_Or_Add_Shelter(b, door_x, door_y, w, comm, subway);
-								++hub_seen;
-								if (hub_seen == 1u || subway || (CrowdMath::Hash_U32(static_cast<uint32_t>(b->Fetch_ID() * 2654435761u)) % hub_seen) == 0u) {
-									blk.SampleHubX = door_x;
-									blk.SampleHubY = door_y;
-									blk.SampleShelterX = door_x;
-									blk.SampleShelterY = door_y;
-									blk.SampleShelterBuildingID = b->Fetch_ID();
+								if (ShelterSite * site = Find_Or_Add_Shelter(b, door_x, door_y, w, comm, subway)) {
+									site->Block = index;
+									++blk.ShelterCount;
 								}
 							}
 						}
@@ -927,7 +1023,7 @@ namespace {
 
 		env.Env = IonStormClass::Render_Env();
 		env.IsSnowTheater = (LastTheater == THEATER_SNOW);
-		env.IsUrbanTheater = (env.Env >= 6);
+		env.IsUrbanTheater = (env.Env == Atmosphere::ENV_TOKYO) || (Scen != nullptr && Scen->Theater == THEATER_TOKYO);
 		env.IsMutated = IonStormClass::Render_Is_Mutated();
 		env.Hour = look.Hour;
 		env.Moon = look.Moon;
@@ -942,7 +1038,11 @@ namespace {
 		env.ReduceFlashes = AccessOptions.ReduceFlashes != 0;
 		env.Density = static_cast<CrowdMath::DensitySetting>(std::clamp(Options.CrowdDensity, 0, 3));
 		env.Mode = static_cast<CrowdMath::ModeOverride>(std::clamp(IonStormClass::Render_Crowds_Mode(), 0, 3));
-		if (Session.Type != GAME_NORMAL && !Session.Options.UrbanCivilians) {
+		// Gate urban crowds strictly to Tokyo urban environments (never Temperate/Snow/Desert/PNW maps).
+		bool const enabled = env.IsUrbanTheater && RuleGate::Interactive_Crowds() && (Session.Type == GAME_NORMAL
+			? (env.Mode == CrowdMath::MODE_SPARSE || env.Mode == CrowdMath::MODE_RICH)
+			: Session.Options.UrbanCivilians);
+		if (Session.IsWDT || Debug_Map || !enabled) {
 			env.Mode = CrowdMath::MODE_NONE;
 		}
 		return env;
@@ -977,7 +1077,7 @@ namespace {
 		int best_idx = -1;
 		for (int i = 0; i < static_cast<int>(_Map.Shelters.size()); ++i) {
 			ShelterSite const & s = _Map.Shelters[i];
-			if (s.BuildingID < 0) {
+			if (s.BuildingID < 0 || !Is_Cell_Passable_For_Crowd(static_cast<int>(s.DoorX), static_cast<int>(s.DoorY))) {
 				continue;
 			}
 			float const sc = CrowdMath::Score_Shelter(ped_x, ped_y, threat_x, threat_y, s.DoorX, s.DoorY, s.Weight, s.IsSubway);
@@ -995,58 +1095,304 @@ namespace {
 		return true;
 	}
 
-	bool Pick_Calm_Destination(float from_x, float from_y, float & out_x, float & out_y)
+	void Loiter(Pedestrian & p)
 	{
-		int const cx0 = static_cast<int>(std::floor(from_x));
-		int const cy0 = static_cast<int>(std::floor(from_y));
-
-		float best_x = from_x;
-		float best_y = from_y;
-		int best_score = -1;
-		for (int attempt = 0; attempt < 6; ++attempt) {
-			float const ang = Next_Rand() * CrowdMath::TWO_PI;
-			float const dist = Rand_Range(4.0f, 10.0f);
-			int const tx = cx0 + static_cast<int>(std::lround(std::cos(ang) * dist));
-			int const ty = cy0 + static_cast<int>(std::lround(std::sin(ang) * dist));
-			if (!Is_Cell_Passable_For_Crowd(tx, ty)) {
-				continue;
-			}
-			int const bx = (tx - _Map.X0) / BLOCK_CELLS;
-			int const by = (ty - _Map.Y0) / BLOCK_CELLS;
-			if (bx < 0 || by < 0 || bx >= _Map.BW || by >= _Map.BH) {
-				continue;
-			}
-			WardBlock const & blk = _Map.Blocks[by * _Map.BW + bx];
-			if (blk.Heat >= 0.25f || blk.ActiveFires > 0u) {
-				continue;
-			}
-			uint8_t const f = Static_Flags_At(tx, ty);
-			int const score = ((f & CELL_SIDEWALK) != 0u ? 4 : 1) + (blk.HubScore > 0u ? 2 : 0);
-			if (score > best_score) {
-				best_score = score;
-				best_x = static_cast<float>(tx) + Rand_Range(0.22f, 0.78f);
-				best_y = static_cast<float>(ty) + Rand_Range(0.22f, 0.78f);
-			}
-		}
-		if (best_score < 0) {
-			return false;
-		}
-		out_x = best_x;
-		out_y = best_y;
-		return true;
+		p.State = CrowdMath::STATE_IDLE;
+		p.StateTimer = 0.0f;
+		p.StateDuration = Rand_Range(1.8f, 5.5f);
+		p.Vx = p.Vy = 0.0f;
 	}
 
-	bool Check_Crosswalk_Signal_Wait(float next_x, float next_y, double now_s, ActorState state)
+
+	void Apply_Sidewalk_Lane_Spread(float from_x, float from_y, float goal_x, float goal_y, uint32_t seed_u, float & out_x, float & out_y)
 	{
-		if (state != CrowdMath::STATE_CALM && state != CrowdMath::STATE_CROSSWALK_WAIT) {
-			return false;
+		float const dx = goal_x - from_x;
+		float const dy = goal_y - from_y;
+		float const len = std::hypot(dx, dy);
+		float const ux = (len > 1.0e-3f) ? (dx / len) : 1.0f;
+		float const uy = (len > 1.0e-3f) ? (dy / len) : 0.0f;
+		float const lat = (CrowdMath::Hash_Float(seed_u ^ 0x4C414E45u) * 2.0f - 1.0f) * CrowdMath::SIDEWALK_LANE_SPREAD_CELLS;
+		float const cx = goal_x - uy * lat;
+		float const cy = goal_y + ux * lat;
+		if (Can_Step_Crowd(goal_x, goal_y, cx, cy)) {
+			out_x = cx;
+			out_y = cy;
+		} else {
+			out_x = goal_x;
+			out_y = goal_y;
 		}
+	}
+
+	bool Is_Ped_Grounded_Live(Pedestrian const & p)
+	{
+		return p.Active && p.State != CrowdMath::STATE_DYING && p.State != CrowdMath::STATE_CORPSE
+			&& p.State != CrowdMath::STATE_SHELTERING;
+	}
+
+	void Try_Nudge_Ped(Pedestrian & p, float ox, float oy)
+	{
+		float const tx = p.X + ox;
+		float const ty = p.Y + oy;
+		if (Can_Step_Crowd(p.X, p.Y, tx, ty)) {
+			p.X = tx;
+			p.Y = ty;
+		} else if (std::fabs(ox) > 1.0e-5f && Can_Step_Crowd(p.X, p.Y, tx, p.Y)) {
+			p.X = tx;
+		} else if (std::fabs(oy) > 1.0e-5f && Can_Step_Crowd(p.X, p.Y, p.X, ty)) {
+			p.Y = ty;
+		}
+	}
+
+	void Resolve_Pedestrian_Anti_Clipping(float dt_s)
+	{
+		// O(N) 1-cell spatial hash grid over active grounded GpuCrowds pedestrians (zero per-frame heap alloc).
+		constexpr int HASH_SIZE = 256;
+		constexpr int HASH_MASK = HASH_SIZE - 1;
+		int head[HASH_SIZE];
+		int next[MAX_PEDESTRIANS];
+		int ped_cx[MAX_PEDESTRIANS];
+		int ped_cy[MAX_PEDESTRIANS];
+
+		auto hash_cell = [](int cx, int cy) -> int {
+			return static_cast<int>(((static_cast<uint32_t>(cx) * 73856093u) ^ (static_cast<uint32_t>(cy) * 19349663u)) & static_cast<uint32_t>(HASH_MASK));
+		};
+
+		auto rebuild_grid = [&]() {
+			std::fill(std::begin(head), std::end(head), -1);
+			for (int i = 0; i < MAX_PEDESTRIANS; ++i) {
+				next[i] = -1;
+				if (!Is_Ped_Grounded_Live(_Peds[i])) {
+					ped_cx[i] = 0;
+					ped_cy[i] = 0;
+					continue;
+				}
+				int const cx = static_cast<int>(std::floor(_Peds[i].X));
+				int const cy = static_cast<int>(std::floor(_Peds[i].Y));
+				ped_cx[i] = cx;
+				ped_cy[i] = cy;
+				int const b = hash_cell(cx, cy);
+				next[i] = head[b];
+				head[b] = i;
+			}
+		};
+
+		rebuild_grid();
+
+		// Strictly one-way read-only snapshot of live SimCrowd actor coordinates (never mutates SimCrowd).
+		int32_t sim_xy[SimCrowdMath::MAX_SIM_ACTORS * 2];
+		int const sim_count = SimCrowd::Gather_Live_Ground_Coords(sim_xy, SimCrowdMath::MAX_SIM_ACTORS);
+		float sim_cx[SimCrowdMath::MAX_SIM_ACTORS];
+		float sim_cy[SimCrowdMath::MAX_SIM_ACTORS];
+		for (int k = 0; k < sim_count; ++k) {
+			sim_cx[k] = static_cast<float>(sim_xy[k * 2]) / static_cast<float>(CELL_LEPTON_W);
+			sim_cy[k] = static_cast<float>(sim_xy[k * 2 + 1]) / static_cast<float>(CELL_LEPTON_H);
+		}
+
+		float const avoid_r = CrowdMath::PED_AVOID_RADIUS_CELLS;
+		float const avoid_r2 = avoid_r * avoid_r;
+		float const min_sep = CrowdMath::MIN_PED_SEP_CELLS;
+		float const sim_sep = CrowdMath::SIM_CROWD_SEP_CELLS;
+
+		// Pass 1: Soft neighbor repulsion (0.70 cell radius) + oncoming tangential side-pass.
+		float steer_x[MAX_PEDESTRIANS] = {};
+		float steer_y[MAX_PEDESTRIANS] = {};
+		for (int i = 0; i < MAX_PEDESTRIANS; ++i) {
+			Pedestrian const & a = _Peds[i];
+			if (!Is_Ped_Grounded_Live(a)) {
+				continue;
+			}
+			int const cx = ped_cx[i];
+			int const cy = ped_cy[i];
+			float sx = 0.0f;
+			float sy = 0.0f;
+			for (int oy = -1; oy <= 1; ++oy) {
+				for (int ox = -1; ox <= 1; ++ox) {
+					int const ncx = cx + ox;
+					int const ncy = cy + oy;
+					for (int j = head[hash_cell(ncx, ncy)]; j >= 0; j = next[j]) {
+						if (j == i || ped_cx[j] != ncx || ped_cy[j] != ncy) {
+							continue;
+						}
+						Pedestrian const & b = _Peds[j];
+						float const dx = a.X - b.X;
+						float const dy = a.Y - b.Y;
+						float const d2 = dx * dx + dy * dy;
+						if (d2 >= avoid_r2) {
+							continue;
+						}
+						float const dist = std::sqrt(d2);
+						float const w = (avoid_r - dist) / avoid_r;
+						if (dist > 1.0e-4f) {
+							sx += (dx / dist) * w;
+							sy += (dy / dist) * w;
+						}
+						float const dot = a.FacingX * b.FacingX + a.FacingY * b.FacingY;
+						if (dot < -0.25f) {
+							sx += (-a.FacingY) * w * 0.65f;
+							sy += (a.FacingX) * w * 0.65f;
+						}
+					}
+				}
+			}
+			for (int k = 0; k < sim_count; ++k) {
+				float const dx = a.X - sim_cx[k];
+				float const dy = a.Y - sim_cy[k];
+				float const d2 = dx * dx + dy * dy;
+				if (d2 < avoid_r2 && d2 > 1.0e-8f) {
+					float const dist = std::sqrt(d2);
+					float const w = (avoid_r - dist) / avoid_r;
+					sx += (dx / dist) * w * 1.25f;
+					sy += (dy / dist) * w * 1.25f;
+				}
+			}
+			steer_x[i] = sx;
+			steer_y[i] = sy;
+		}
+		float const steer_step = std::min(dt_s * 0.95f, 0.12f);
+		for (int i = 0; i < MAX_PEDESTRIANS; ++i) {
+			if (!Is_Ped_Grounded_Live(_Peds[i])) {
+				continue;
+			}
+			float const slen = std::hypot(steer_x[i], steer_y[i]);
+			if (slen > 1.0e-3f) {
+				float const scale = std::min(slen, 1.5f) * steer_step / slen;
+				Try_Nudge_Ped(_Peds[i], steer_x[i] * scale, steer_y[i] * scale);
+			}
+		}
+
+		// Rebuild spatial hash grid after Pass 1 displacement so Pass 2 sees up-to-date cell membership.
+		rebuild_grid();
+
+		// Pass 2: Hard pairwise minimum-distance projection (MIN_PED_SEP_CELLS = 0.34f) using the rebuilt spatial hash grid.
+		for (int i = 0; i < MAX_PEDESTRIANS; ++i) {
+			Pedestrian & a = _Peds[i];
+			if (!Is_Ped_Grounded_Live(a)) {
+				continue;
+			}
+			int const cx = ped_cx[i];
+			int const cy = ped_cy[i];
+			for (int oy = -1; oy <= 1; ++oy) {
+				for (int ox = -1; ox <= 1; ++ox) {
+					int const ncx = cx + ox;
+					int const ncy = cy + oy;
+					for (int j = head[hash_cell(ncx, ncy)]; j >= 0; j = next[j]) {
+						if (j <= i || ped_cx[j] != ncx || ped_cy[j] != ncy) {
+							continue;
+						}
+						Pedestrian & b = _Peds[j];
+						float const dx = a.X - b.X;
+						float const dy = a.Y - b.Y;
+						float const d2 = dx * dx + dy * dy;
+						if (d2 >= min_sep * min_sep) {
+							continue;
+						}
+						float nx = 1.0f;
+						float ny = 0.0f;
+						float const dist = std::sqrt(d2);
+						if (dist > 1.0e-4f) {
+							nx = dx / dist;
+							ny = dy / dist;
+						} else {
+							float const ang = CrowdMath::Hash_Float(a.SeedU ^ b.SeedU) * CrowdMath::TWO_PI;
+							nx = std::cos(ang);
+							ny = std::sin(ang);
+						}
+						float const push = (min_sep - dist) * 0.5f;
+						Try_Nudge_Ped(a, nx * push, ny * push);
+						Try_Nudge_Ped(b, -nx * push, -ny * push);
+					}
+				}
+			}
+
+			// Pass 3: Strictly one-way projection away from SimCrowd actors (0.36f cells; never moves SimCrowd).
+			for (int k = 0; k < sim_count; ++k) {
+				float const dx = a.X - sim_cx[k];
+				float const dy = a.Y - sim_cy[k];
+				float const d2 = dx * dx + dy * dy;
+				if (d2 >= sim_sep * sim_sep) {
+					continue;
+				}
+				float nx = 1.0f;
+				float ny = 0.0f;
+				float const dist = std::sqrt(d2);
+				if (dist > 1.0e-4f) {
+					nx = dx / dist;
+					ny = dy / dist;
+				} else {
+					float const ang = a.Seed * CrowdMath::TWO_PI;
+					nx = std::cos(ang);
+					ny = std::sin(ang);
+				}
+				float const push = sim_sep - dist;
+				Try_Nudge_Ped(a, nx * push, ny * push);
+			}
+		}
+	}
+
+	bool Pick_Calm_Destination(Pedestrian & p)
+	{
+		float const max_range = (p.Age >= p.Life * 1.5f) ? 24.0f : 10.0f;
+		float best = -1.0f;
+		for (ShelterSite const & site : _Map.Shelters) {
+			float const dx = site.DoorX - p.X;
+			float const dy = site.DoorY - p.Y;
+			float const d = std::hypot(dx, dy);
+			if (d > max_range || site.Block < 0) {
+				continue;
+			}
+			WardBlock const & block = _Map.Blocks[site.Block];
+			if (block.ActiveFires || (block.Heat >= 0.30f && p.Age < p.Life)) {
+				continue;
+			}
+			int const steps = std::max(1, static_cast<int>(std::ceil(d * 3.0f)));
+			bool clear = true;
+			for (int i = 1; i <= steps; ++i) {
+				float const t = static_cast<float>(i) / steps;
+				if (!Is_Cell_Passable_For_Crowd(static_cast<int>(p.X + dx * t), static_cast<int>(p.Y + dy * t))) {
+					clear = false;
+					break;
+				}
+			}
+			if (!clear) {
+				continue;
+			}
+			float const score = p.Age >= p.Life ? ((max_range + 1.0f) - d) : (d < 0.6f ? 0.0f : 1.0f + Next_Rand());
+			if (score > best) {
+				best = score;
+				Apply_Sidewalk_Lane_Spread(p.X, p.Y, site.DoorX, site.DoorY, p.SeedU, p.GoalX, p.GoalY);
+				p.ShelterBuildingID = site.BuildingID;
+			}
+		}
+		if (best == 0.0f) {
+			// A lone building still has a short walk around its entrance.
+			for (int i = 0; i < 8; ++i) {
+				int const x = static_cast<int>(p.X) + static_cast<int>(Next_U32() % 3u) - 1;
+				int const y = static_cast<int>(p.Y) + static_cast<int>(Next_U32() % 3u) - 1;
+				if ((Static_Flags_At(x, y) & CELL_SIDEWALK) && Is_Cell_Passable_For_Crowd(x, y)) {
+					p.GoalX = x + 0.5f;
+					p.GoalY = y + 0.5f;
+					p.ShelterBuildingID = -1;
+					break;
+				}
+			}
+		}
+		return best >= 0.0f;
+	}
+
+
+	// Must this one wait before stepping on that cell? The way they go is the way they face.
+	bool Check_Crosswalk_Signal_Wait(Pedestrian const & p, float next_x, float next_y, EnvironmentState const & env)
+	{
 		int const cx = static_cast<int>(std::floor(next_x));
 		int const cy = static_cast<int>(std::floor(next_y));
 		{
-			std::vector<Cell> warned;
-			RailTraffic::Collect_Warning_Crossings(warned);
-			for (Cell const & wc : warned) {
+			std::vector<Cell> const * warned_ptr = &_FrameWarnedCrossings;
+			std::vector<Cell> fallback_warned;
+			if (!_FrameCachesReady) {
+				RailTraffic::Collect_Warning_Crossings(fallback_warned);
+				warned_ptr = &fallback_warned;
+			}
+			for (Cell const & wc : *warned_ptr) {
 				if (std::max(std::abs(cx - static_cast<int>(wc.X)), std::abs(cy - static_cast<int>(wc.Y))) <= 1) {
 					return true;
 				}
@@ -1055,31 +1401,10 @@ namespace {
 		if ((Static_Flags_At(cx, cy) & CELL_ROAD) == 0u) {
 			return false;
 		}
-		for (int dy = -1; dy <= 1; ++dy) {
-			for (int dx = -1; dx <= 1; ++dx) {
-				Cell const where(cx + dx, cy + dy);
-				if (!Map.Is_Valid(where)) {
-					continue;
-				}
-				TerrainClass const * t = Map[where].Cell_Terrain();
-				if (t == nullptr || t->Class == nullptr || !t->Class->Has_Traffic_Signal()) {
-					continue;
-				}
-				TrafficSignal::Mode const mode = t->Class->TrafficSignalMode;
-				if (!TrafficSignal::Is_Active_Mode(mode)) {
-					continue;
-				}
-				bool const is_ped = (mode == TrafficSignal::Mode::BC_PED_EW || mode == TrafficSignal::Mode::BC_PED_NS);
-				bool const is_cycle = (mode == TrafficSignal::Mode::CYCLE_EW || mode == TrafficSignal::Mode::CYCLE_NS);
-				if (!is_ped && !is_cycle) {
-					continue;
-				}
-				int const frames = is_ped ? 6 : 4;
-				int const frame = TrafficSignal::Frame_Of(mode, now_s, static_cast<int>(where.X), static_cast<int>(where.Y), frames, false, 1.0f);
-				return CrowdMath::Crosswalk_Must_Wait(frame, is_ped, state);
-			}
-		}
-		return false;
+		float const speed = CrowdMath::Pedestrian_Speed(p.Speed, false, false, env.Rain > 0.12f);
+		int const ticks_per_cell = static_cast<int>(std::ceil(static_cast<float>(TrafficSignal::CLOCK_TICKS) / std::max(speed, 0.1f)));
+		return RoadSignals::Walker_Must_Wait(cx, cy, static_cast<int>(p.FacingX * 256.0f), static_cast<int>(p.FacingY * 256.0f),
+			ticks_per_cell, RoadSignals::Shown_Tick());
 	}
 
 	void Send_To_Flee(Pedestrian & p, float threat_x, float threat_y, bool immediate_sprint)
@@ -1087,6 +1412,10 @@ namespace {
 		if (p.State == CrowdMath::STATE_DYING || p.State == CrowdMath::STATE_CORPSE || p.State == CrowdMath::STATE_SHELTERING) {
 			return;
 		}
+		if (p.PanicCooldown > 0.0f || p.State == CrowdMath::STATE_FLEE || p.State == CrowdMath::STATE_STARTLED) {
+			return;
+		}
+		p.PanicCooldown = 10.0f;
 		p.ThreatX = threat_x;
 		p.ThreatY = threat_y;
 		p.ShelterBuildingID = -1;
@@ -1094,8 +1423,7 @@ namespace {
 		float sy = 0.0f;
 		int sid = -1;
 		if (Pick_Best_Shelter(p.X, p.Y, threat_x, threat_y, sx, sy, sid)) {
-			p.GoalX = sx;
-			p.GoalY = sy;
+			Apply_Sidewalk_Lane_Spread(p.X, p.Y, sx, sy, p.SeedU, p.GoalX, p.GoalY);
 			p.ShelterBuildingID = sid;
 		} else {
 			float dx = p.X - threat_x;
@@ -1115,7 +1443,7 @@ namespace {
 		if (immediate_sprint) {
 			p.State = CrowdMath::STATE_FLEE;
 			p.StateTimer = 0.0f;
-			p.StateDuration = Rand_Range(7.0f, 11.0f);
+			p.StateDuration = Rand_Range(3.5f, 6.0f);
 		} else if (p.State != CrowdMath::STATE_FLEE) {
 			p.State = CrowdMath::STATE_STARTLED;
 			p.StateTimer = 0.0f;
@@ -1123,33 +1451,16 @@ namespace {
 		}
 	}
 
-	void Spawn_Pedestrian(WardBlock & blk, EnvironmentState const & env, bool emerging_from_shelter, float custom_x = 0.0f, float custom_y = 0.0f, bool panicked = false, float threat_x = 0.0f, float threat_y = 0.0f)
+	bool Spawn_Pedestrian(WardBlock & blk, EnvironmentState const & env, float sx, float sy, bool panicked = false, float threat_x = 0.0f, float threat_y = 0.0f)
 	{
 		int const slot = Allocate_Slot(panicked);
-		if (slot < 0) {
-			return;
-		}
-
-		float sx = custom_x;
-		float sy = custom_y;
-		if (!panicked && (custom_x <= 0.0f && custom_y <= 0.0f)) {
-			if (emerging_from_shelter && blk.SampleShelterX > 0.0f) {
-				sx = blk.SampleShelterX + Rand_Range(-0.30f, 0.30f);
-				sy = blk.SampleShelterY + Rand_Range(-0.30f, 0.30f);
-			} else if (blk.SampleHubX > 0.0f && Next_Rand() < 0.60f) {
-				sx = blk.SampleHubX + Rand_Range(-0.45f, 0.45f);
-				sy = blk.SampleHubY + Rand_Range(-0.45f, 0.45f);
-			} else if (blk.SampleSpawnX > 0.0f) {
-				sx = blk.SampleSpawnX + Rand_Range(-0.32f, 0.32f);
-				sy = blk.SampleSpawnY + Rand_Range(-0.32f, 0.32f);
-			} else {
-				return;
-			}
+		if (slot < 0 || !Is_Cell_Passable_For_Crowd(static_cast<int>(sx), static_cast<int>(sy))) {
+			return false;
 		}
 
 		Coord const sc = Cell_Float_To_Coord(sx, sy, 0.0f);
 		if (!Is_Crowd_Visible(sc)) {
-			return;
+			return false;
 		}
 
 		Pedestrian & p = _Peds[slot];
@@ -1172,7 +1483,7 @@ namespace {
 			p.ColorSlot = static_cast<uint8_t>(CivilianPaint::Colour_Slot(static_cast<int>(p.SeedU & 0x7FFFFFFFu)));
 		}
 		p.HeightPx = Rand_Range(15.0f, 17.5f);
-		p.Speed = Rand_Range(0.74f, 1.02f);
+		p.Speed = Rand_Range(0.52f, 0.82f);
 		p.StridePhase = p.Seed * CrowdMath::TWO_PI;
 		p.Life = Rand_Range(28.0f, 52.0f);
 		bool const persona_umb = !_HasTokyoPersonas
@@ -1182,17 +1493,10 @@ namespace {
 
 		if (panicked) {
 			Send_To_Flee(p, threat_x, threat_y, true);
-			return;
+		} else {
+			Loiter(p);
 		}
-
-		p.State = CrowdMath::STATE_CALM;
-		if (!Pick_Calm_Destination(p.X, p.Y, p.GoalX, p.GoalY)) {
-			p.GoalX = p.X + Rand_Range(-3.0f, 3.0f);
-			p.GoalY = p.Y + Rand_Range(-3.0f, 3.0f);
-		}
-		if (emerging_from_shelter && blk.ShelteredPeople > 0u) {
-			--blk.ShelteredPeople;
-		}
+		return true;
 	}
 
 	void Check_Shelter_Evictions(EnvironmentState const & env)
@@ -1200,9 +1504,12 @@ namespace {
 		for (int i = static_cast<int>(_Map.Shelters.size()) - 1; i >= 0; --i) {
 			ShelterSite & s = _Map.Shelters[i];
 			BuildingClass const * b = Find_Building_By_ID(s.BuildingID);
-			if (Building_Is_Valid_Shelter(b)) {
+			bool const hub_ok = s.HubValid && b != nullptr && b->Class != nullptr
+				&& static_cast<int>(b->Class->HeapID) == s.BuildingTypeID;
+			if (Building_Is_Valid_Shelter(b, hub_ok)) {
 				continue;
 			}
+			s.BuildingID = -1;
 			int const evict_count = std::min<int>(static_cast<int>(s.Sheltered), 6);
 			if (evict_count > 0) {
 				float tx = s.DoorX;
@@ -1212,14 +1519,12 @@ namespace {
 					tx = static_cast<float>(bc.X) / static_cast<float>(CELL_LEPTON_W);
 					ty = static_cast<float>(bc.Y) / static_cast<float>(CELL_LEPTON_H);
 				}
-				int const bx = std::clamp((static_cast<int>(std::floor(s.DoorX)) - _Map.X0) / BLOCK_CELLS, 0, std::max(0, _Map.BW - 1));
-				int const by = std::clamp((static_cast<int>(std::floor(s.DoorY)) - _Map.Y0) / BLOCK_CELLS, 0, std::max(0, _Map.BH - 1));
-				WardBlock & blk = _Map.Blocks[by * _Map.BW + bx];
+				WardBlock & blk = _Map.Blocks[s.Block];
 				blk.ShelteredPeople = (blk.ShelteredPeople > s.Sheltered) ? static_cast<uint16_t>(blk.ShelteredPeople - s.Sheltered) : 0u;
 				for (int k = 0; k < evict_count; ++k) {
 					float const ox = s.DoorX + Rand_Range(-0.35f, 0.35f);
 					float const oy = s.DoorY + Rand_Range(-0.35f, 0.35f);
-					Spawn_Pedestrian(blk, env, false, ox, oy, true, tx, ty);
+					Spawn_Pedestrian(blk, env, ox, oy, true, tx, ty);
 				}
 			}
 			_Map.Shelters.erase(_Map.Shelters.begin() + i);
@@ -1287,7 +1592,7 @@ namespace {
 					Play_Death_Sfx(Cell_Float_To_Coord(p.X, p.Y, 0.0f), true, now_s);
 					break;
 				}
-				if (res.Kind == CrowdMath::CRUSHER_DODGE) {
+				if (res.Kind == CrowdMath::CRUSHER_DODGE && p.State != CrowdMath::STATE_FLEE) {
 					p.State = CrowdMath::STATE_FLEE;
 					p.ThreatX = c.X;
 					p.ThreatY = c.Y;
@@ -1302,9 +1607,10 @@ namespace {
 		}
 	}
 
-	void Update_Pedestrian(Pedestrian & p, EnvironmentState const & env, float dt_s, double now_s)
+	void Update_Pedestrian(Pedestrian & p, EnvironmentState const & env, float dt_s)
 	{
 		p.Age += dt_s;
+		p.PanicCooldown = std::max(0.0f, p.PanicCooldown - dt_s);
 
 		if (p.State == CrowdMath::STATE_CORPSE) {
 			if (p.Age >= p.Life) {
@@ -1335,7 +1641,7 @@ namespace {
 				float const spd = 1.65f;
 				float const nx = p.X + (p.FacingX * std::cos(steer) - p.FacingY * std::sin(steer)) * spd * dt_s;
 				float const ny = p.Y + (p.FacingX * std::sin(steer) + p.FacingY * std::cos(steer)) * spd * dt_s;
-				if (Is_Cell_Passable_For_Crowd(static_cast<int>(std::floor(nx)), static_cast<int>(std::floor(ny)))) {
+				if (Can_Step_Crowd(p.X, p.Y, nx, ny)) {
 					p.X = nx;
 					p.Y = ny;
 				}
@@ -1355,22 +1661,48 @@ namespace {
 				if (p.ShelterBuildingID >= 0) {
 					for (ShelterSite & s : _Map.Shelters) {
 						if (s.BuildingID == p.ShelterBuildingID) {
-							s.Sheltered = static_cast<uint16_t>(std::min<int>(32, static_cast<int>(s.Sheltered) + 1));
+							if (s.Sheltered < 32u) {
+								++s.Sheltered;
+								++_Map.Blocks[s.Block].ShelteredPeople;
+							}
 							break;
 						}
 					}
-					int const bx = std::clamp((static_cast<int>(std::floor(p.X)) - _Map.X0) / BLOCK_CELLS, 0, std::max(0, _Map.BW - 1));
-					int const by = std::clamp((static_cast<int>(std::floor(p.Y)) - _Map.Y0) / BLOCK_CELLS, 0, std::max(0, _Map.BH - 1));
-					WardBlock & blk = _Map.Blocks[by * _Map.BW + bx];
-					blk.ShelteredPeople = static_cast<uint16_t>(std::min<int>(48, static_cast<int>(blk.ShelteredPeople) + 1));
 				}
 				p.Active = false;
 			}
 			return;
 		}
 
-		if (p.Age >= p.Life && p.State == CrowdMath::STATE_CALM) {
-			p.Active = false;
+		if (p.State == CrowdMath::STATE_IDLE || p.State == CrowdMath::STATE_CALM || p.State == CrowdMath::STATE_CROSSWALK_WAIT) {
+			int const bx = std::clamp((static_cast<int>(p.X) - _Map.X0) / BLOCK_CELLS, 0, _Map.BW - 1);
+			int const by = std::clamp((static_cast<int>(p.Y) - _Map.Y0) / BLOCK_CELLS, 0, _Map.BH - 1);
+			WardBlock const & block = _Map.Blocks[by * _Map.BW + bx];
+			if ((block.Heat >= 0.30f || block.ActiveFires) && p.PanicCooldown <= 0.0f) {
+				Send_To_Flee(p, p.X, p.Y, false);
+				return;
+			}
+		}
+		if (p.State == CrowdMath::STATE_IDLE) {
+			p.StateTimer += dt_s;
+			if (p.StateTimer >= p.StateDuration) {
+				if (Pick_Calm_Destination(p)) {
+					p.State = CrowdMath::STATE_CALM;
+				} else if (p.Age >= p.Life * 2.0f) {
+					bool const in_vis = (p.X >= static_cast<float>(_Map.VisMinX) && p.X <= static_cast<float>(_Map.VisMaxX)
+						&& p.Y >= static_cast<float>(_Map.VisMinY) && p.Y <= static_cast<float>(_Map.VisMaxY));
+					if (!in_vis) {
+						p.Active = false;
+					} else {
+						p.ShelterBuildingID = -1;
+						p.State = CrowdMath::STATE_SHELTERING;
+						p.StateTimer = 0.0f;
+						p.StateDuration = 0.45f;
+					}
+				} else {
+					Loiter(p);
+				}
+			}
 			return;
 		}
 
@@ -1379,14 +1711,14 @@ namespace {
 			if (p.StateTimer >= p.StateDuration) {
 				p.State = CrowdMath::STATE_FLEE;
 				p.StateTimer = 0.0f;
-				p.StateDuration = Rand_Range(6.5f, 11.0f);
+				p.StateDuration = Rand_Range(3.5f, 6.0f);
 			}
 			return;
 		}
 
 		if (p.State == CrowdMath::STATE_CROSSWALK_WAIT) {
 			p.StateTimer += dt_s;
-			if (p.StateTimer >= 8.0f || !Check_Crosswalk_Signal_Wait(p.GoalX, p.GoalY, now_s, p.State)) {
+			if (!Check_Crosswalk_Signal_Wait(p, p.ThreatX, p.ThreatY, env)) {
 				p.State = CrowdMath::STATE_CALM;
 				p.StateTimer = 0.0f;
 			}
@@ -1399,7 +1731,7 @@ namespace {
 
 		if (p.State == CrowdMath::STATE_FLEE) {
 			p.StateTimer += dt_s;
-			if (p.ShelterBuildingID >= 0 && dist < 0.72f) {
+			if (p.ShelterBuildingID >= 0 && dist < 0.72f && Building_Is_Valid_Shelter(Find_Building_By_ID(p.ShelterBuildingID))) {
 				p.State = CrowdMath::STATE_SHELTERING;
 				p.StateTimer = 0.0f;
 				p.StateDuration = 0.32f;
@@ -1413,21 +1745,50 @@ namespace {
 					p.StateDuration = 0.50f;
 					return;
 				}
-				int const bx = std::clamp((static_cast<int>(std::floor(p.X)) - _Map.X0) / BLOCK_CELLS, 0, std::max(0, _Map.BW - 1));
-				int const by = std::clamp((static_cast<int>(std::floor(p.Y)) - _Map.Y0) / BLOCK_CELLS, 0, std::max(0, _Map.BH - 1));
-				if (_Map.Blocks[by * _Map.BW + bx].Heat > 0.25f) {
-					Send_To_Flee(p, p.ThreatX, p.ThreatY, true);
-				} else {
-					p.State = CrowdMath::STATE_CALM;
-					p.ShelterBuildingID = -1;
-					Pick_Calm_Destination(p.X, p.Y, p.GoalX, p.GoalY);
-				}
+				Loiter(p);
 				return;
 			}
 		} else if (dist < 0.45f) {
-			if (!Pick_Calm_Destination(p.X, p.Y, p.GoalX, p.GoalY)) {
+			if (p.Age >= p.Life && p.ShelterBuildingID >= 0
+				&& Building_Is_Valid_Shelter(Find_Building_By_ID(p.ShelterBuildingID))) {
+				p.State = CrowdMath::STATE_SHELTERING;
+				p.StateTimer = 0.0f;
+				p.StateDuration = 0.45f;
+			} else if (p.Age >= p.Life * 2.0f) {
+				bool const in_vis = (p.X >= static_cast<float>(_Map.VisMinX) && p.X <= static_cast<float>(_Map.VisMaxX)
+					&& p.Y >= static_cast<float>(_Map.VisMinY) && p.Y <= static_cast<float>(_Map.VisMaxY));
+				if (!in_vis) {
+					p.Active = false;
+				} else {
+					float sx = 0.0f;
+					float sy = 0.0f;
+					int sid = -1;
+					if (p.Age < p.Life * 3.0f && Pick_Best_Shelter(p.X, p.Y, p.X, p.Y, sx, sy, sid)) {
+						p.GoalX = sx;
+						p.GoalY = sy;
+						p.ShelterBuildingID = sid;
+						p.State = CrowdMath::STATE_CALM;
+					} else {
+						p.ShelterBuildingID = -1;
+						p.State = CrowdMath::STATE_SHELTERING;
+						p.StateTimer = 0.0f;
+						p.StateDuration = 0.45f;
+					}
+				}
+			} else {
+				Loiter(p);
+			}
+			return;
+		} else if (p.State == CrowdMath::STATE_CALM && p.Age >= p.Life * 3.0f) {
+			bool const in_vis = (p.X >= static_cast<float>(_Map.VisMinX) && p.X <= static_cast<float>(_Map.VisMaxX)
+				&& p.Y >= static_cast<float>(_Map.VisMinY) && p.Y <= static_cast<float>(_Map.VisMaxY));
+			if (!in_vis) {
 				p.Active = false;
-				return;
+			} else {
+				p.ShelterBuildingID = -1;
+				p.State = CrowdMath::STATE_SHELTERING;
+				p.StateTimer = 0.0f;
+				p.StateDuration = 0.45f;
 			}
 			return;
 		}
@@ -1437,12 +1798,9 @@ namespace {
 		p.FacingX = ux;
 		p.FacingY = uy;
 
-		float spd = p.Speed;
-		if (p.State == CrowdMath::STATE_FLEE) {
-			spd *= (env.IonActive || env.IonLevel >= 0.35f) ? 2.15f : 1.85f;
-		} else if (env.Rain > 0.12f) {
-			spd *= 1.18f;
-		}
+		bool const fleeing = p.State == CrowdMath::STATE_FLEE;
+		float const spd = CrowdMath::Pedestrian_Speed(p.Speed, fleeing, env.IonActive || env.IonLevel >= 0.35f, env.Rain > 0.12f);
+		float const cadence = CrowdMath::Stride_Radians_Per_Second(spd, fleeing);
 
 		float const nx = p.X + ux * spd * dt_s;
 		float const ny = p.Y + uy * spd * dt_s;
@@ -1454,97 +1812,69 @@ namespace {
 			int const nxt_cy = static_cast<int>(std::floor(ny));
 			if ((cur_cx != nxt_cx || cur_cy != nxt_cy)
 				&& (Static_Flags_At(cur_cx, cur_cy) & CELL_ROAD) == 0u
-				&& Check_Crosswalk_Signal_Wait(nx, ny, now_s, p.State)) {
+				&& Check_Crosswalk_Signal_Wait(p, nx, ny, env)) {
+				// The place on the road they wait for; the goal is a door further on.
+				p.ThreatX = nx;
+				p.ThreatY = ny;
 				p.State = CrowdMath::STATE_CROSSWALK_WAIT;
 				p.StateTimer = 0.0f;
 				return;
 			}
 		}
 
-		if (Is_Cell_Passable_For_Crowd(static_cast<int>(std::floor(nx)), static_cast<int>(std::floor(ny)))) {
+		if (Can_Step_Crowd(p.X, p.Y, nx, ny)) {
 			p.X = nx;
 			p.Y = ny;
 			p.Vx = ux * spd;
 			p.Vy = uy * spd;
-			p.StridePhase += dt_s * (p.State == CrowdMath::STATE_FLEE ? 13.5f : 7.8f);
+			p.StridePhase += dt_s * cadence;
 		} else {
-			bool moved = false;
-			if (Is_Cell_Passable_For_Crowd(static_cast<int>(std::floor(nx)), static_cast<int>(std::floor(p.Y)))) {
+			float slide = 0.0f;
+			if (std::abs(nx - p.X) > 0.0001f && Can_Step_Crowd(p.X, p.Y, nx, p.Y)) {
 				p.X = nx;
-				moved = true;
-			} else if (Is_Cell_Passable_For_Crowd(static_cast<int>(std::floor(p.X)), static_cast<int>(std::floor(ny)))) {
+				slide = std::abs(ux);
+			} else if (std::abs(ny - p.Y) > 0.0001f && Can_Step_Crowd(p.X, p.Y, p.X, ny)) {
 				p.Y = ny;
-				moved = true;
+				slide = std::abs(uy);
 			}
-			if (moved) {
-				p.StridePhase += dt_s * 7.5f;
-			} else if (p.State == CrowdMath::STATE_FLEE && p.ShelterBuildingID >= 0 && dist < 1.35f) {
+			if (slide > 0.0f) {
+				p.StridePhase += dt_s * cadence * slide;
+			} else if (p.State == CrowdMath::STATE_FLEE && p.ShelterBuildingID >= 0 && dist < 0.85f
+				&& Is_Cell_Passable_For_Crowd(static_cast<int>(std::floor(p.X)), static_cast<int>(std::floor(p.Y)))
+				&& Building_Is_Valid_Shelter(Find_Building_By_ID(p.ShelterBuildingID))) {
 				p.State = CrowdMath::STATE_SHELTERING;
 				p.StateTimer = 0.0f;
 				p.StateDuration = 0.30f;
-			} else if (!Pick_Calm_Destination(p.X, p.Y, p.GoalX, p.GoalY)) {
-				p.Active = false;
+			} else {
+				Loiter(p);
 			}
 		}
 
 		bool const allow_umb = !_HasTokyoPersonas
 			|| CrowdMath::Persona_Uses_Umbrella(static_cast<CrowdMath::TokyoPersona>(p.ArchetypeIdx % CrowdMath::TPERS_COUNT));
 		p.HasUmbrella = allow_umb
-			&& (p.State == CrowdMath::STATE_CALM || p.State == CrowdMath::STATE_CROSSWALK_WAIT)
+			&& (p.State == CrowdMath::STATE_IDLE || p.State == CrowdMath::STATE_CALM || p.State == CrowdMath::STATE_CROSSWALK_WAIT)
 			&& CrowdMath::Should_Carry_Umbrella(env, CrowdMath::Hash_Float(p.SeedU ^ 0xA1B2C3D4u));
-	}
-
-	bool Pick_Block_Walkable_Point(int block_idx, float & out_x, float & out_y)
-	{
-		if (block_idx < 0 || block_idx >= static_cast<int>(_Map.Blocks.size())) {
-			return false;
-		}
-		int const bx = (block_idx % _Map.BW) * BLOCK_CELLS;
-		int const by = (block_idx / _Map.BW) * BLOCK_CELLS;
-		int const x_end = std::min(bx + BLOCK_CELLS, _Map.W);
-		int const y_end = std::min(by + BLOCK_CELLS, _Map.H);
-		if (x_end <= bx || y_end <= by) {
-			return false;
-		}
-		int const w = x_end - bx;
-		int const h = y_end - by;
-		int best_x = -1;
-		int best_y = -1;
-		int best_pri = -1;
-		for (int attempt = 0; attempt < 10; ++attempt) {
-			int const cx = _Map.X0 + bx + static_cast<int>(Next_U32() % static_cast<uint32_t>(w));
-			int const cy = _Map.Y0 + by + static_cast<int>(Next_U32() % static_cast<uint32_t>(h));
-			if (!Is_Cell_Passable_For_Crowd(cx, cy)) {
-				continue;
-			}
-			int const pri = ((Static_Flags_At(cx, cy) & CELL_SIDEWALK) != 0u) ? 2 : 1;
-			if (pri > best_pri) {
-				best_pri = pri;
-				best_x = cx;
-				best_y = cy;
-				if (pri == 2) {
-					break;
-				}
-			}
-		}
-		if (best_x < 0) {
-			return false;
-		}
-		out_x = static_cast<float>(best_x) + Rand_Range(0.18f, 0.82f);
-		out_y = static_cast<float>(best_y) + Rand_Range(0.18f, 0.82f);
-		return true;
 	}
 
 	void Spawn_Tick(EnvironmentState const & env, std::vector<int> const & visible_blocks, float dt_s)
 	{
-		if (visible_blocks.empty() || CrowdMath::Is_Ion_Danger(env)) {
+		if (!_Map.HasUrbanPresence || _Map.Shelters.empty() || visible_blocks.empty() || CrowdMath::Is_Ion_Danger(env)) {
 			return;
 		}
 		int base_cap = CrowdMath::Target_Cap(env.Density, env.Mode);
-		if (RoadTraffic::Is_Active()) {
-			base_cap = (base_cap * RoadTrafficMath::Alert_Cap_Percent(RoadTraffic::Civic_Alert_Level())) / 100;
+		if (base_cap > 0 && RoadTraffic::Is_Active()) {
+			int const pct = RoadTrafficMath::Alert_Crowd_Percent(RoadTraffic::Civic_Alert_Level());
+			base_cap = (pct > 0) ? ((base_cap * pct + 99) / 100) : 0;
 		}
-		int const cap = std::max(0, base_cap - SimCrowd::Live_Count_In_View());
+		int doors = 0;
+		for (int index : visible_blocks) {
+			WardBlock const & block = _Map.Blocks[index];
+			if (CrowdMath::Block_Is_Urban_Viable(block)) {
+				doors += block.ShelterCount;
+			}
+		}
+		int const cap = std::max(0, std::min(base_cap, doors * 5) - SimCrowd::Live_Count_In_View());
 		if (cap <= 0) {
 			return;
 		}
@@ -1557,7 +1887,7 @@ namespace {
 			}
 			bool const in_vis = (p.X >= static_cast<float>(_Map.VisMinX) && p.X <= static_cast<float>(_Map.VisMaxX)
 				&& p.Y >= static_cast<float>(_Map.VisMinY) && p.Y <= static_cast<float>(_Map.VisMaxY));
-			if (!in_vis && p.State == CrowdMath::STATE_CALM) {
+			if (!in_vis && (p.State == CrowdMath::STATE_CALM || p.State == CrowdMath::STATE_IDLE)) {
 				p.Active = false;
 				continue;
 			}
@@ -1598,15 +1928,31 @@ namespace {
 				break;
 			}
 			WardBlock & blk = _Map.Blocks[best_idx];
-			bool const re_emerge = blk.ShelteredPeople > 0u && blk.AllClearTimer >= 40.0f;
-			float sx = 0.0f;
-			float sy = 0.0f;
-			if (!re_emerge && Pick_Block_Walkable_Point(best_idx, sx, sy)) {
-				Spawn_Pedestrian(blk, env, false, sx, sy, false);
-			} else {
-				Spawn_Pedestrian(blk, env, re_emerge);
+			ShelterSite * door = nullptr;
+			uint32_t choices = 0;
+			for (ShelterSite & s : _Map.Shelters) {
+				if (s.Block != best_idx || (s.Sheltered && blk.AllClearTimer < 40.0f)) {
+					continue;
+				}
+				int nearby = 0;
+				for (Pedestrian const & other : _Peds) {
+					if (other.Active && std::abs(other.X - s.DoorX) < 1.0f && std::abs(other.Y - s.DoorY) < 1.0f) {
+						++nearby;
+					}
+				}
+				if (nearby == 0 && (Next_U32() % ++choices) == 0u) {
+					door = &s;
+				}
 			}
-			++live_count;
+			if (door != nullptr && Spawn_Pedestrian(blk, env, door->DoorX + Rand_Range(-0.30f, 0.30f), door->DoorY + Rand_Range(-0.30f, 0.30f))) {
+				if (door->Sheltered > 0u) {
+					--door->Sheltered;
+					if (blk.ShelteredPeople > 0u) {
+						--blk.ShelteredPeople;
+					}
+				}
+				++live_count;
+			}
 		}
 	}
 
@@ -1618,7 +1964,7 @@ namespace {
 				continue;
 			}
 			p.HasUmbrella = false;
-			if (p.State == CrowdMath::STATE_CALM || p.State == CrowdMath::STATE_CROSSWALK_WAIT || p.State == CrowdMath::STATE_STARTLED) {
+			if (p.State == CrowdMath::STATE_IDLE || p.State == CrowdMath::STATE_CALM || p.State == CrowdMath::STATE_CROSSWALK_WAIT || p.State == CrowdMath::STATE_STARTLED) {
 				// Sprint straight into the nearest intact shelter door (or duck off-street if none is close).
 				float sx = 0.0f;
 				float sy = 0.0f;
@@ -1657,15 +2003,16 @@ namespace {
 		return InfantryClass::HumanShape[d32];
 	}
 
-	int Select_Sprite_Frame(InfantryTypeClass const * it, ShapeSet const * shapefile, InfantryFrames::Table const * in_betweens, Pedestrian const & p)
+	/// What a pedestrian does, and how much of it is over where it is an action that ends (else below 0).
+	DoType Select_Action(InfantryTypeClass const * it, Pedestrian const & p, float & anim_progress)
 	{
-		int const half_frames = std::max(1, shapefile->Get_Count() / 2);
 		DoType doit = DO_WALK;
-		float anim_progress = -1.0f;
+		anim_progress = -1.0f;
 
-		if (p.State == CrowdMath::STATE_CROSSWALK_WAIT) {
+		CrowdMath::Gait const gait = CrowdMath::Pedestrian_Gait(p.State, it->IsCivilian);
+		if (gait == CrowdMath::Gait::Ready) {
 			doit = DO_STAND_READY;
-		} else if (p.State == CrowdMath::STATE_STARTLED) {
+		} else if (gait == CrowdMath::Gait::Prone) {
 			doit = (it->DoControls[DO_PRONE].Count > 0) ? DO_PRONE : DO_STAND_READY;
 		} else if (p.State == CrowdMath::STATE_DYING || p.State == CrowdMath::STATE_CORPSE) {
 			if (p.Death == CrowdMath::DEATH_BURN && it->DoControls[DO_FIRE_DEATH].Count > 0) {
@@ -1680,9 +2027,20 @@ namespace {
 			anim_progress = (p.State == CrowdMath::STATE_CORPSE)
 				? 1.0f
 				: std::clamp(p.StateTimer / std::max(p.StateDuration, 0.1f), 0.0f, 1.0f);
+		} else if (gait == CrowdMath::Gait::Run && it->DoControls[DO_CRAWL].Count > 0) {
+			// Civilian sheets store their upright panic run in the crawl slot.
+			doit = DO_CRAWL;
 		} else {
 			doit = (it->DoControls[DO_WALK].Count > 0) ? DO_WALK : DO_STAND_READY;
 		}
+		return doit;
+	}
+
+	int Select_Sprite_Frame(InfantryTypeClass const * it, ShapeSet const * shapefile, InfantryFrames::Table const * in_betweens, Pedestrian const & p)
+	{
+		int const half_frames = std::max(1, shapefile->Get_Count() / 2);
+		float anim_progress = -1.0f;
+		DoType const doit = Select_Action(it, p, anim_progress);
 
 		DoInfoStruct const & seq = it->DoControls[doit];
 		int const count = std::max(1, static_cast<int>(seq.Count));
@@ -1750,14 +2108,6 @@ namespace {
 		}
 
 		InfantryTypeClass const * it = _CivTypes[p.ArchetypeIdx % _CivTypes.size()];
-		int const wearer_id = static_cast<int>(p.SeedU & 0x7FFFFFFFu);
-		Tc32WearerScope const wearer(wearer_id);
-		InfantryFrames::Table const * in_betweens = nullptr;
-		ShapeSet const * hd_sheet = Infantry_Visual_Sheet(*it, wearer_id, &in_betweens);
-		ShapeSet const * shapefile = (hd_sheet != nullptr) ? hd_sheet : static_cast<ShapeSet const *>(it->Get_Image_Data());
-		if (shapefile == nullptr || shapefile->Get_Count() < 2) {
-			return;
-		}
 
 		Cell const cell_id = ground.As_Cell();
 		if (!Map.Is_Valid(cell_id)) {
@@ -1775,13 +2125,10 @@ namespace {
 		}
 		int r_tint = 1000, g_tint = 1000, b_tint = 1000;
 		cell.Display_Tint(r_tint, g_tint, b_tint);
-		ConvertClass * converter = ColorSchemes[scheme_idx]->Converter_For_Tint(r_tint, g_tint, b_tint);
+		LightConvertClass * converter = ColorSchemes[scheme_idx]->Converter_For_Tint(r_tint, g_tint, b_tint);
 		if (converter == nullptr) {
 			return;
 		}
-
-		int const shapenum = Select_Sprite_Frame(it, shapefile, in_betweens, p);
-		int const shadow_frame = shapenum + shapefile->Get_Count() / 2;
 
 		int brightness = cell.Display_Object_Brightness() + (cell.IsOvershadowed ? -500 : 0);
 		if (Rule != nullptr) {
@@ -1795,12 +2142,46 @@ namespace {
 			fade = 1.0f - CrowdMath::Smoothstep(0.0f, std::max(p.StateDuration, 0.05f), p.StateTimer);
 		} else if (p.State == CrowdMath::STATE_CORPSE) {
 			fade = 1.0f - CrowdMath::Smoothstep(0.68f, 1.0f, p.Age / std::max(p.Life, 0.5f));
-		} else if (p.State == CrowdMath::STATE_CALM && p.Age > p.Life - 1.0f) {
-			fade *= 1.0f - CrowdMath::Smoothstep(p.Life - 1.0f, p.Life, p.Age);
 		}
 		if (fade <= 0.04f) {
 			return;
 		}
+
+		Infantry3D::Passerby who;
+		float progress = -1.0f;
+		who.Type = it;
+		who.Colours = converter;
+		who.ID = p.SeedU;
+		who.X = p.X;
+		who.Y = p.Y;
+		double const tick = RenderInterp::Tick_Ms() / 1000.0;
+		who.GoesX = p.Vx * tick;
+		who.GoesY = p.Vy * tick;
+		who.Z = pos.Z;
+		who.GroundZ = ground.Z;
+		who.FacingX = p.FacingX;
+		who.FacingY = p.FacingY;
+		who.Doing = Select_Action(it, p, progress);
+		who.Done = progress;
+		who.Cycles = p.StridePhase / CrowdMath::TWO_PI;
+		who.Brightness = brightness;
+		who.Shown = fade;
+		if (Infantry3D::Draw_Passerby(who)) {
+			++_FrameSprites;
+			++_FrameHdSprites;
+			return;
+		}
+
+		int const wearer_id = static_cast<int>(p.SeedU & 0x7FFFFFFFu);
+		Tc32WearerScope const wearer(wearer_id);
+		InfantryFrames::Table const * in_betweens = nullptr;
+		ShapeSet const * hd_sheet = Infantry_Visual_Sheet(*it, wearer_id, &in_betweens);
+		ShapeSet const * shapefile = (hd_sheet != nullptr) ? hd_sheet : static_cast<ShapeSet const *>(it->Get_Image_Data());
+		if (shapefile == nullptr || shapefile->Get_Count() < 2) {
+			return;
+		}
+		int const shapenum = Select_Sprite_Frame(it, shapefile, in_betweens, p);
+		int const shadow_frame = shapenum + shapefile->Get_Count() / 2;
 
 		ShapeFlags_Type const sidecar_flags = Tc32_Is_Shown() ? SHAPE_NORMAL : SHAPE_NO_TC32;
 		ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_NORMAL | SHAPE_ZGRAD | SHAPE_ALPHA | SHAPE_CENTER | SHAPE_WIN_REL | sidecar_flags);
@@ -1818,7 +2199,7 @@ namespace {
 		}
 
 		bool const has_own_shadows = (hd_sheet != nullptr && in_betweens != nullptr);
-		bool const proj_shadow = (p.Alt <= 2.0f && Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD);
+		bool const proj_shadow = (p.Alt <= 2.0f);
 		if (DrawShapeShadows && fade >= 0.45f) {
 			ProjectedShadowScope proj_scope(shapefile, shapenum, proj_shadow && !has_own_shadows);
 			Draw_Shape(
@@ -1876,7 +2257,7 @@ namespace {
 			&& (p.Death == CrowdMath::DEATH_SQUISH || p.Death == CrowdMath::DEATH_MELT);
 		bool const want_burn_flame = (p.State == CrowdMath::STATE_DYING && p.Death == CrowdMath::DEATH_BURN);
 		bool const want_umbrella = p.HasUmbrella
-			&& (p.State == CrowdMath::STATE_CALM || p.State == CrowdMath::STATE_CROSSWALK_WAIT);
+			&& (p.State == CrowdMath::STATE_IDLE || p.State == CrowdMath::STATE_CALM || p.State == CrowdMath::STATE_CROSSWALK_WAIT);
 		if (!want_ground_stain && !want_burn_flame && !want_umbrella) {
 			return;
 		}
@@ -1958,7 +2339,7 @@ namespace {
 			if (it != nullptr) {
 				int const wearer_id = static_cast<int>(p.SeedU & 0x7FFFFFFFu);
 				Tc32WearerScope const wearer(wearer_id);
-				use_hd_umbrella = (Infantry_Visual_Sheet(*it, wearer_id, nullptr) != nullptr);
+				use_hd_umbrella = Infantry3D::Has_Model(*it) || Infantry_Visual_Sheet(*it, wearer_id, nullptr) != nullptr;
 			}
 		}
 		// Isometric screen axes: screen X = fx - fy (right), screen Y = fx + fy (down/toward camera).
@@ -1967,7 +2348,7 @@ namespace {
 		float const screen_len = std::max(std::hypot(screen_dx, screen_dy), 1.0e-3f);
 		float const tilt_x = std::clamp(screen_dx / screen_len, -1.0f, 1.0f);
 		float const tilt_y = std::clamp(screen_dy / screen_len, -1.0f, 1.0f);
-		float const stride_bob = (p.State == CrowdMath::STATE_CROSSWALK_WAIT) ? 0.0f : (std::sin(p.StridePhase * 2.0f) * 0.45f);
+		float const stride_bob = (p.State == CrowdMath::STATE_CROSSWALK_WAIT || p.State == CrowdMath::STATE_IDLE) ? 0.0f : (std::sin(p.StridePhase * 2.0f) * 0.45f);
 		float const night_dim = 1.0f - 0.28f * look.Moon;
 		float const h = want_burn_flame ? (p.HeightPx * 1.25f) : (p.HeightPx * 1.50f);
 		float const half_w = want_burn_flame ? (h * 0.48f) : (h * 0.45f);
@@ -2004,10 +2385,13 @@ namespace {
 		if (_LastClockS < 0.0) {
 			_LastClockS = raw_now;
 		} else {
-			dt_s = static_cast<float>(std::clamp(raw_now - _LastClockS, 0.0, 0.10));
+			dt_s = static_cast<float>(std::clamp(raw_now - _LastClockS, 0.0, 0.50));
 			_LastClockS = raw_now;
 		}
+		// At the fast game speeds a frame is longer than a stride may be. In one step they would fall behind the traffic lights.
+		int const steps = std::max(1, static_cast<int>(std::ceil(dt_s / 0.10f - 0.001f)));
 
+		FrameCacheScope const frame_caches;
 		static std::vector<int> visible_blocks;
 		Ensure_Map_And_Refresh(visible_blocks);
 		if (_Map.Blocks.empty()) {
@@ -2030,10 +2414,13 @@ namespace {
 			static std::vector<CrusherSample> crushers;
 			Gather_Visible_Crushers(crushers);
 			Process_Crushers(crushers, raw_now);
-			for (Pedestrian & p : _Peds) {
-				if (p.Active) {
-					Update_Pedestrian(p, env, dt_s, raw_now);
+			for (int step = 0; step < steps; ++step) {
+				for (Pedestrian & p : _Peds) {
+					if (p.Active) {
+						Update_Pedestrian(p, env, dt_s / static_cast<float>(steps));
+					}
 				}
+				Resolve_Pedestrian_Anti_Clipping(dt_s / static_cast<float>(steps));
 			}
 		}
 
@@ -2086,6 +2473,10 @@ void GpuCrowds::Clear(void)
 	_CivTypes.clear();
 	_CivTypesCountSnap = -1;
 	_CivTypesTheaterSnap = -2;
+	_FrameBuildingsByID.clear();
+	_FrameBurningBuildingIDs.clear();
+	_FrameWarnedCrossings.clear();
+	_FrameCachesReady = false;
 }
 
 
@@ -2184,6 +2575,21 @@ void GpuCrowds::Blast(Coord const & at, int damage, WarheadTypeClass const * war
 	}
 	if (killed_any) {
 		Play_Death_Sfx(at, false, now_s);
+	}
+}
+
+
+void GpuCrowds::Preload_Models(void)
+{
+	if (Scen == nullptr) {
+		return;
+	}
+	EnvironmentState const env = Sample_Environment();
+	if (env.Density != CrowdMath::DENSITY_OFF && env.Mode != CrowdMath::MODE_NONE) {
+		Resolve_Civilian_Types(env.IsUrbanTheater);
+		for (InfantryTypeClass const * type : _CivTypes) {
+			Infantry3D::Has_Model(*type);
+		}
 	}
 }
 

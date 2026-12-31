@@ -15,6 +15,7 @@
 
 #include "buildid.h"
 #include "empimmunity.h"
+#include "savehighlights.h"
 #include "savestamps.h"
 
 #include <cstdio>
@@ -157,8 +158,17 @@ void Test_Stamp_List()
 	Check(SaveStamps::Road_Traffic_Civic + 1 == SaveStamps::Urban_Civilians_WaveC, "0x000273 and 0x000274 are consecutive");
 	Check(SaveStamps::Urban_Civilians_WaveE == 0x000275 && SaveStamps::Newest > SaveStamps::Urban_Civilians_WaveE && SaveStamps::Is_Known(SaveStamps::Urban_Civilians_WaveE), "urban riot police deterrent and station-loss tracking take stamp 0x000275");
 	Check(SaveStamps::Urban_Civilians_WaveC + 1 == SaveStamps::Urban_Civilians_WaveE, "0x000274 and 0x000275 are consecutive");
-	Check(SaveStamps::Tile_Allow_Building == 0x000276 && SaveStamps::Newest == SaveStamps::Tile_Allow_Building && SaveStamps::Is_Known(SaveStamps::Tile_Allow_Building), "per-tileset AllowBuilding takes stamp 0x000276, the newest");
+	Check(SaveStamps::Tile_Allow_Building == 0x000276 && SaveStamps::Is_Known(SaveStamps::Tile_Allow_Building), "per-tileset AllowBuilding takes stamp 0x000276");
+	Check(SaveStamps::Badlands_Flood == 0x000277 && SaveStamps::Newest > SaveStamps::Badlands_Flood
+		&& SaveStamps::Is_Known(SaveStamps::Badlands_Flood), "Badlands floods take stamp 0x000277");
+	Check(SaveStamps::Building_Level == 0x000278 && SaveStamps::Newest > SaveStamps::Building_Level
+		&& SaveStamps::Is_Known(SaveStamps::Building_Level), "building terrain levelling takes stamp 0x000278");
 	Check(SaveStamps::Urban_Civilians_WaveE + 1 == SaveStamps::Tile_Allow_Building, "0x000275 and 0x000276 are consecutive");
+	Check(SaveStamps::Tile_Allow_Building + 1 == SaveStamps::Badlands_Flood, "0x000276 and 0x000277 are consecutive");
+	Check(SaveStamps::Badlands_Flood + 1 == SaveStamps::Building_Level, "0x000277 and 0x000278 are consecutive");
+	Check(SaveStamps::Turns_Posts_Pads == 0x000279 && SaveStamps::Newest == SaveStamps::Turns_Posts_Pads
+		&& SaveStamps::Is_Known(SaveStamps::Turns_Posts_Pads), "turns, guard posts and pads take stamp 0x000279");
+	Check(SaveStamps::Building_Level + 1 == SaveStamps::Turns_Posts_Pads, "0x000278 and 0x000279 are consecutive");
 	Check(SaveStamps::Audit_State_And_CRC + 1 == SaveStamps::Tertiary_Contact && SaveStamps::Is_Known(SaveStamps::Tertiary_Contact), "saves of 0x000266 load");
 	Check(SaveStamps::Modern_Queues_And_Start_Options + 1 == SaveStamps::Audit_State_And_CRC && SaveStamps::Is_Known(SaveStamps::Audit_State_And_CRC), "saves of 0x000265 load");
 	Check(SaveStamps::Wide_Tube_Sight + 1 == SaveStamps::Passenger_Size && SaveStamps::Is_Known(SaveStamps::Passenger_Size), "saves of 0x000254 load");
@@ -211,6 +221,42 @@ void Test_Release_Number_Is_Not_A_Stamp()
 }
 
 
+void Test_Save_Highlights()
+{
+	using SaveHighlights::Lines;
+	using SaveHighlights::Moment;
+	SaveHighlights::Record record;
+	record.Seconds = 15;
+	auto lines = Lines(record);
+	Check(lines.size() == 1 && lines[0] == "00:15", "the clock stands alone before combat");
+
+	record.Event = Moment::FIRST_CONTACT;
+	record.EventSeconds = record.Seconds;
+	lines = Lines(record);
+	Check(lines.size() == 1 && lines.front() == "00:15  First contact", "an event at save time shows its clock once");
+
+	record.Seconds = 3723;
+	record.Kills = 1;
+	record.Losses = 3;
+	record.Event = Moment::HILL_TAKEN;
+	record.EventSeconds = 63;
+	lines = Lines(record);
+	Check(lines.size() == 2 && lines[0] == "01:03  First to take the hill"
+		&& lines[1] == "1:02:03  \xC2\xB7  1 kill  \xC2\xB7  3 losses", "the event and the match clock each use the time captured for the save");
+
+	record.EventSeconds = 3724;
+	Check(Lines(record).size() == 1, "a future event is hidden");
+	record.EventSeconds = 12;
+	record.Event = static_cast<Moment>(999);
+	Check(Lines(record).size() == 1, "an unknown event leaves the score intact");
+	record.Kills = -1;
+	Check(Lines(record).empty(), "invalid score totals have no caption");
+	record.Kills = 1;
+	record.Version++;
+	Check(Lines(record).empty(), "an unknown preview format is ignored");
+}
+
+
 void Test_Network_Build_Id()
 {
 	unsigned int const nov = Pack(26, 11, 0);
@@ -233,6 +279,7 @@ int main()
 	Test_Stamp_List();
 	Test_Emp_Immunity();
 	Test_Release_Number_Is_Not_A_Stamp();
+	Test_Save_Highlights();
 	Test_Network_Build_Id();
 	std::printf("%s\n", Failures == 0 ? "PASS" : "FAIL");
 	return(Failures == 0 ? 0 : 1);

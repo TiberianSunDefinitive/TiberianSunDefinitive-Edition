@@ -262,12 +262,12 @@ namespace ShaderFxLook {
 		static constexpr int MAX_TRAILS = 384;				// Engine trails a frame.
 		static constexpr float FULL_SPEED = 40.0f;			// Leptons per game frame at which a trail reaches full length and strength.
 		// A healthy aircraft leaves a thin pale contrail; warm trails read as a craft on fire (fire is kept for damage).
-		static constexpr float TRAIL_PX = 52.0f;			// Trail length at full speed ...
+		static constexpr float TRAIL_PX = 40.0f;			// Trail length at full speed ...
 		static constexpr float TRAIL_MIN_PX = 4.0f;			// ... and when hovering in flight (engine heat only).
 		static constexpr float TRAIL_W_PX = 1.3f;			// Trail half width at the engine.
-		static constexpr float GDI_A = 0.20f;				// GDI jets: pale vapour, faint.
+		static constexpr float GDI_A = 0.13f;				// GDI jets: pale vapour, faint.
 		static constexpr float GDI_R = 0.86f, GDI_G = 0.91f, GDI_B = 0.98f;
-		static constexpr float BANSHEE_A = 0.34f;			// Banshee: cooler plasma glow, stronger.
+		static constexpr float BANSHEE_A = 0.23f;			// Banshee: cooler plasma glow, stronger.
 		static constexpr float BANSHEE_R = 0.45f, BANSHEE_G = 0.85f, BANSHEE_B = 1.0f;
 		static constexpr float ENGINE_GLOW_PX = 3.0f;		// The hot spot in an engine at the rear of the hull, seen only from there (Banshee, Firehawk). A lift fan's heat is in its jet.
 		static constexpr float ENGINE[4] = { -10.5f, 0.0f, 3.4f, 0.0f };	// The Banshee's engine: ahead, left and up of the draw point, voxels, as Jet's mouths.
@@ -281,19 +281,19 @@ namespace ShaderFxLook {
 	namespace Vapour {
 		static constexpr int MAX_TRAILS = 768;				// Exhausts with a trail alive at once.
 		static constexpr int MAX_PIECES = 36000;			// Pieces drawn a frame.
-		static constexpr float A = 0.50f;
+		static constexpr float A = 0.28f;
 		static constexpr float R = 0.93f, G = 0.95f, B = 0.98f;
 		// Each hull sheds a pair of trails from behind the mouths of its last lift ducts (Jet's mouths): the half width in pixels there.
-		static constexpr float ORCA_PX = 2.0f, ORCAB_PX = 3.0f, ORCATRAN_PX = 2.8f, CARRYALL_PX = 3.6f, BANSHEE_PX = 1.5f;
+		static constexpr float ORCA_PX = 1.6f, ORCAB_PX = 2.3f, ORCATRAN_PX = 2.2f, CARRYALL_PX = 2.8f, BANSHEE_PX = 1.2f;
 		static constexpr float BANSHEE[2][4] = { { -5.5f, 13.3f, 3.5f, 0.0f }, { -5.5f, -13.3f, 3.5f, 0.0f } };	// The trailing edges of the crescent.
 		static constexpr float BANSHEE_R = 0.78f, BANSHEE_G = 0.93f, BANSHEE_B = 0.99f;
 		// Night share of the colour and strength: the night grade lifts pale shapes to a blue glow otherwise.
-		static constexpr float NIGHT_R = 0.44f, NIGHT_G = 0.40f, NIGHT_B = 0.36f, NIGHT_A = 0.65f;
+		static constexpr float NIGHT_R = 0.44f, NIGHT_G = 0.40f, NIGHT_B = 0.36f, NIGHT_A = 0.55f;
 		// Past CROWD_FREE trails at once each is fainter, by 1 / sqrt(1 + over / CROWD_HALF), so that a fleet's do not hide the field.
 		static constexpr float CROWD_FREE = 24.0f, CROWD_HALF = 30.0f;
 		static constexpr float OWN_STIR_TICKS = 30.0f;		// An aircraft stirs its own vapour only once it is this old.
 		// Loose puffs: radius in half widths of the line, how far each drifts its own way over a life (pixels), strength (several overlap).
-		static constexpr float PUFF_R = 1.75f, PUFF_DRIFT_PX = 26.0f, PUFF_A = 0.52f;
+		static constexpr float PUFF_R = 1.75f, PUFF_DRIFT_PX = 26.0f, PUFF_A = 0.48f;
 		static constexpr float WIND_LEPTONS = 150.0f;		// Downwind drift by the end of its life.
 		// Depth toward the viewer per pixel of height: the trail passes over structures lower than itself (their depth key
 		// rises a third of a row per row up from the footprint's front corner) and behind what stands well in front of it.
@@ -310,10 +310,13 @@ namespace ShaderFxLook {
 		static constexpr float PACK_BACK_LEPTONS = 28.0f;
 		static constexpr float PACK_LIFT_PX = 7.0f;
 		static constexpr float PACK_NEARER = 1.0f;			// Before the soldier's picture where he is seen from the side.
-		static constexpr float TRAIL_PX = 40.0f;			// Contrail length at full speed ...
+		// A 3D soldier's jets leave the two nozzles of the pack on his back (jumpjetpack.h) instead of that place.
+		static constexpr float NOZZLE_TILT = 0.4f;			// Blown aft at full speed on top of the lean of the pack itself.
+		static constexpr float NOZZLE_SHARE = 0.7f;			// Of the light and width of the one trail and hot spot, to each nozzle.
+		static constexpr float TRAIL_PX = 30.0f;			// Contrail length at full speed ...
 		static constexpr float TRAIL_MIN_PX = 6.0f;			// ... and hovering.
 		static constexpr float TRAIL_W_PX = 1.4f;
-		static constexpr float A = 0.45f;					// The GDI jets' contrail colour; stronger than theirs (Air::GDI_A 0.2), which a one-pixel trail would lose.
+		static constexpr float A = 0.26f;					// The GDI jets' contrail colour; stronger than theirs (Air::GDI_A), which a one-pixel trail would lose.
 		static constexpr float GLOW_PX = 2.6f;
 		static constexpr float JET_SCALE = 0.6f;			// The Orca jet (Jet::) at this size.
 	}
@@ -503,12 +506,12 @@ namespace ShaderFxLook {
 	// Follow-up round (2026-11-15): Orca jets, hover air cushion, vehicle dust, heat shimmer.
 	namespace Jet {
 		// Replaces the Orca fan blur discs (aircraft.cpp Draw_Rotor_Blur_Disc, is_orca) in the GPU view.
-		static constexpr float LEN_HOVER_PX = 7.0f;			// Plume length hovering in flight ...
-		static constexpr float LEN_SPEED_PX = 8.0f;			// ... plus this at full speed ...
-		static constexpr float LEN_CLIMB_PX = 6.0f;			// ... plus this climbing or descending at full rate.
+		static constexpr float LEN_HOVER_PX = 5.5f;			// Plume length hovering in flight ...
+		static constexpr float LEN_SPEED_PX = 6.5f;			// ... plus this at full speed ...
+		static constexpr float LEN_CLIMB_PX = 4.8f;			// ... plus this climbing or descending at full rate.
 		static constexpr float CLIMB_FULL = 10.0f;			// Leptons of height per game frame for full climb.
-		static constexpr float HALF_W_PX = 2.2f;			// Nozzle half width.
-		static constexpr float A_HOVER = 0.50f, A_SPEED = 0.25f, A_CLIMB = 0.20f;	// Strength parts.
+		static constexpr float HALF_W_PX = 1.85f;			// Nozzle half width.
+		static constexpr float A_HOVER = 0.28f, A_SPEED = 0.15f, A_CLIMB = 0.12f;	// Strength parts.
 		static constexpr float R = 0.74f, G = 0.86f, B = 1.0f;	// A clean pale blue engine glow, not flame.
 		static constexpr float AFT_TILT = 0.9f;				// Thrust leans aft with speed (0 straight down).
 		// The mouths the jets leave by (airjet.h): the lower edge of the ring round each lift fan, measured on the stock voxels with their
@@ -516,6 +519,7 @@ namespace ShaderFxLook {
 		// starboard, the front pair first. A 3D model's are measured when it is loaded (meshvehicle.h, Measure_Ducts).
 		static constexpr float ORCA[2][4] = { { -7.0f, 5.0f, 6.2f, 3.3f }, { -7.0f, -5.0f, 6.2f, 3.3f } };
 		static constexpr float ORCAB[2][4] = { { -2.0f, 14.1f, 4.0f, 5.3f }, { -2.0f, -14.1f, 4.0f, 5.3f } };
+		static constexpr float ORCAB_2[1][4] = { { -6.35f, 0.0f, 3.72f, 5.69f } };
 		static constexpr float ORCATRAN[4][4] = { { 25.5f, 10.0f, 6.4f, 3.3f }, { 25.5f, -9.0f, 6.4f, 3.3f }, { -21.0f, 14.5f, 6.4f, 3.7f }, { -21.0f, -13.5f, 6.4f, 3.7f } };
 		static constexpr float CARRYALL[4][4] = { { 16.8f, 10.8f, 9.6f, 5.1f }, { 16.8f, -10.8f, 9.6f, 5.1f }, { -16.1f, 12.7f, 9.6f, 5.1f }, { -16.1f, -12.7f, 9.6f, 5.1f } };
 		// A voxel carrier's load is drawn in front of it by its depth. The jets on the viewer's side pass before the load all the same.
@@ -553,16 +557,16 @@ namespace ShaderFxLook {
 		static constexpr float TRAIL_LEN_PX = 66.0f;		// ... plus this at full speed.
 		static constexpr float TRAIL_HALF_W0 = 7.0f;		// Trail half width at the stern and at the far end (px); copy in fs_cfx.sc.
 		static constexpr float TRAIL_HALF_W1 = 22.0f;
-		static constexpr float TRAIL_A_LAND = 0.60f;		// Trail strength x speed share x the caller's lift.
-		static constexpr float TRAIL_A_WATER = 0.65f;
+		static constexpr float TRAIL_A_LAND = 0.36f;		// Trail strength x speed share x the caller's lift.
+		static constexpr float TRAIL_A_WATER = 0.40f;
 		static constexpr float TRAIL_MIN_K = 0.06f;			// Below this speed share no trail is drawn.
-		static constexpr float HAZE_PX = 1.1f;				// Heat haze behind the fans: shift at full lift (45% resting, full moving).
+		static constexpr float HAZE_PX = 0.75f;				// Heat haze behind the fans: shift at full lift (45% resting, full moving).
 		static constexpr float HAZE_BACK_LEPTONS = 160.0f;	// The fans blow this far aft of the centre, behind the hull (139) ...
 		static constexpr float HAZE_LIFT_PX = 9.0f;			// ... and this high.
 		static constexpr float HAZE2_BACK_LEPTONS = 260.0f;	// A second, weaker patch further aft while moving.
 		static constexpr float HAZE_RX = 11.0f, HAZE_RY = 8.0f;
-		static constexpr float A_LAND = 0.75f;				// Overall strength x the caller's (lift squared);
-		static constexpr float A_WATER = 0.80f;				// ... the shader caps any pixel at 0.85.
+		static constexpr float A_LAND = 0.45f;				// Overall strength x the caller's (lift squared);
+		static constexpr float A_WATER = 0.50f;				// ... the shader caps any pixel at 0.85.
 		static constexpr float SAMPLE_LEPTONS = 150.0f;		// Sector sample distance from the hull centre.
 		static constexpr float LEVEL_TOLERANCE = 60.0f;		// Ground this much above or below the hull's own gets nothing.
 		static constexpr float DEPTH_MARGIN = 3.0f;			// Depth units toward the viewer from the surface.
@@ -633,10 +637,10 @@ namespace ShaderFxLook {
 		// A short pale blue thrust glow: orange jets and a glowing trail read as a craft on fire.
 		static constexpr float JET_HOVER_PX = 11.0f, JET_SPEED_PX = 6.0f, JET_CLIMB_PX = 10.0f, JET_DESCENT_PX = 8.0f;
 		static constexpr float JET_HALF_W_PX = 4.5f;
-		static constexpr float JET_A = 0.45f;
+		static constexpr float JET_A = 0.26f;
 		static constexpr float JET_R = 0.70f, JET_G = 0.85f, JET_B = 1.0f;
 		static constexpr float AFT_TILT = 0.9f;
-		static constexpr float SHIMMER_RX_PX = 20.0f, SHIMMER_RY_PX = 26.0f, SHIMMER_PX = 1.8f;
+		static constexpr float SHIMMER_RX_PX = 20.0f, SHIMMER_RY_PX = 26.0f, SHIMMER_PX = 1.2f;
 		static constexpr float SHIMMER_AFT_LEPTONS = 160.0f;	// A second shimmer behind each engine once the ship moves.
 		static constexpr float SHIMMER_GROUND_H = 1100.0f;	// Hot air over the ground below this height.
 		// Vapour trail: a puff per nozzle every EMIT_EVERY game frames, hot at birth, cooling and widening.
@@ -647,7 +651,7 @@ namespace ShaderFxLook {
 		static constexpr float THRUST_MIN = 0.25f;			// No vapour below this thrust.
 		static constexpr float LIFE_S = 1.8f;
 		static constexpr float R0_PX = 3.0f, R1_PX = 9.0f;	// Thin pale contrails, no glowing core.
-		static constexpr float A = 0.14f;
+		static constexpr float A = 0.09f;
 		static constexpr float HOT_FRAC = 0.08f;			// Share of the life during which the puff is tinted by the jet.
 		static constexpr float HOT_A = 0.0f;
 		static constexpr float RISE = 70.0f;				// Leptons per second the vapour climbs while it is hot, slowing.
@@ -664,7 +668,7 @@ namespace ShaderFxLook {
 		static constexpr float BLAST_H = 1500.0f;			// Leptons of height at which the downwash reaches the ground.
 		static constexpr float BLAST_POWER = 1.4f;			// Strength = (1 - height / BLAST_H) ^ this.
 		static constexpr float DUST_R_MIN_PX = 34.0f, DUST_R_MAX_PX = 86.0f;
-		static constexpr float DUST_A = 0.80f;
+		static constexpr float DUST_A = 0.50f;
 		static constexpr float SETTLE_S = 3.5f;				// The blast dies away over this long after touchdown.
 		static constexpr float LEVEL_TOLERANCE = 80.0f;		// Ground this much above or below the ship's gets no dust.
 		static constexpr float PAVEMENT_K = 0.35f, ROCK_K = 0.5f, SNOW_K = 0.85f, ICE_K = 0.45f;
@@ -676,7 +680,7 @@ namespace ShaderFxLook {
 		static constexpr float BURST_LEPTONS = 640.0f;		// Distance the front reaches.
 		static constexpr float PUSH_RATE = 2.4f;			// Front = reach x (1 - exp(-rate x seconds)).
 		static constexpr float BURST_R0_PX = 7.0f, BURST_R1_PX = 24.0f;
-		static constexpr float BURST_A = 0.50f;
+		static constexpr float BURST_A = 0.32f;
 		static constexpr float BILLOW_RISE = 230.0f;		// Leptons the billows climb.
 		// Light under the engines, scaled by darkness (Scen->CurrentAmbientLight).
 		static constexpr int LIGHT_SHIPS = 6;
@@ -698,6 +702,7 @@ namespace ShaderFxLook {
 		static constexpr int MAX_SITES = 32;				// Sites drawn a frame (nearest the newest).
 		static constexpr float W_PER_SIZE = 0.5f;			// Footprint half width (px) per pixel of the model's largest size.
 		static constexpr float W_MIN_PX = 16.0f, W_MAX_PX = 40.0f, W_DEFAULT_PX = 24.0f;
+		static constexpr float W_MONTAUK_PX = 36.0f;		// The Montauk stands on end in its hole, spikes and mandibles included.
 		static constexpr float LINGER_DIVE_S = 8.0f;		// After the unit is down: disturbed ground scar settles and lingers.
 		static constexpr float LINGER_SURFACE_S = 10.0f;	// After the unit is out: the torn crust slumps into a scar and lingers.
 		static constexpr float FADE_S = 3.0f;				// Then the scar fades back cleanly.
@@ -759,7 +764,7 @@ namespace ShaderFxLook {
 		static constexpr float WET_DUST_CUT = 0.75f;
 		static constexpr float TIB_TINT = 0.28f;
 		static constexpr float TIB_R = 0.32f, TIB_G = 0.48f, TIB_B = 0.20f;
-		static constexpr float GRASS_TRAMPLE_CELLS = 1.15f;	// Radius (cells) flattened in gpugrass around the breach.
+		static constexpr float GRASS_TRAMPLE_CELLS = 1.15f;	// Radius (cells) flattened in gpugrass around the breach; a site wider than W_DEFAULT_PX flattens more.
 	}
 	// Visceroid slime trail: ground marks left by moving small and large visceroids.
 	namespace Slime {
@@ -819,22 +824,21 @@ namespace ShaderFxLook {
 	namespace Prints {
 		static constexpr int POOL = 9600;					// Marks alive at once (ring; oldest overwritten).
 		static constexpr int MAX_DRAWN = 7200;
+		static constexpr int MAX_QUADS = 7200;				// Total quad budget cap across base + shoulder-rim marks.
 		static constexpr float LIFE_S = 60.0f;				// Seconds at no snowfall until a mark is gone.
-		static constexpr float SNOWFALL_RATE = 2.0f;		// Extra fade speed at full snowfall (x3 at 1.0).
+		static constexpr float SNOWFALL_RATE = 0.75f;		// Moderated extra fade speed at full snowfall (x1.75 at 1.0) so tracks stay legible.
 		static constexpr float MIN_SPEED = 1.0f;			// Leptons per game frame below which nothing is left.
 		static constexpr float FOOT_SPACING = 56.0f;		// Leptons between alternating infantry footfalls.
 		static constexpr float FOOT_SIDE = 14.0f;			// Half the gap between the two feet.
 		static constexpr float FOOT_RX_PX = 2.6f, FOOT_RY_PX = 1.5f;
-		static constexpr float FOOT_A = 0.55f;
+		static constexpr float FOOT_A = 0.62f;
 		static constexpr float WALKER_SPACING = 150.0f;		// Legged vehicles: one big footfall at a time.
 		static constexpr float WALKER_SIDE = 60.0f;
 		static constexpr float WALKER_RX_PX = 7.0f;
 		static constexpr float WALKER_PX_PER_SIZE = 0.11f;	// Footfall half width (px) per voxel of the model's largest size, clamped to the next two.
 		static constexpr float WALKER_MIN_PX = 3.5f, WALKER_MAX_PX = 10.0f;
-		static constexpr float TRACK_SPACING = 36.0f;		// Most leptons between dabs of a band; gauge and width come from the model.
-		static constexpr float TRACK_A = 0.38f, WHEEL_A = 0.34f;
 		static constexpr float FRESH_S = 0.15f;				// Fade-in so a mark does not pop.
-		static constexpr float R = 0.30f, G = 0.37f, B = 0.50f;	// Pressed snow in blue shadow: darker than lit snow, never brighter.
+		static constexpr float R = 0.17f, G = 0.23f, B = 0.34f;	// Crisp cool-shadow pressed snow: high contrast against lit snow.
 		static constexpr float DEPTH_MARGIN = 3.0f;
 	}
 	// Tiberium Floater: a soft light on the ground under it at night, and the discharge when it attacks.
@@ -868,7 +872,7 @@ namespace ShaderFxLook {
 		static constexpr float CORE_PX = 0.7f, GLOW_PX = 1.6f, FLICKER = 0.5f;
 		static constexpr float R = 0.70f, G = 1.0f, B = 0.80f;
 	}
-	// EM Pulse cannon: the PulsPr plasma ball in flight, the 3D electrical plasma ball burst, arcs over what it stuns.
+	// EM Pulse cannon: the PulsPr plasma ball in flight, the pulse (the animations of 1999, empfxmath.h) and the sparks on what it disabled.
 	namespace Emp {
 		static constexpr float HEAD_PX = 6.2f;				// Ball halo radius in flight.
 		static constexpr float TAIL_PX = 26.0f;				// Ionised trail behind the ball.
@@ -878,7 +882,7 @@ namespace ShaderFxLook {
 		static constexpr float BALL_ARC_PX = 16.0f;
 		static constexpr float ARC_STEP_HZ = 30.0f;			// The arcs are redrawn this often.
 		static constexpr float ARC_CORE_PX = 0.52f, ARC_GLOW_PX = 1.25f, ARC_FLICKER = 0.8f;
-		static constexpr float BOLT_CORE_PX = 0.82f, BOLT_GLOW_PX = 2.35f;	// Heavy tendrils across the detonation dome.
+		static constexpr float BOLT_CORE_PX = 0.82f, BOLT_GLOW_PX = 2.35f;	// The heavier arcs of the ball.
 		static constexpr float ARC_A = 0.95f;
 		static constexpr float R = 0.54f, G = 0.80f, B = 1.0f;
 		static constexpr float VIOLET_R = 0.44f, VIOLET_G = 0.30f, VIOLET_B = 1.0f;
@@ -886,31 +890,32 @@ namespace ShaderFxLook {
 		static constexpr float GROUND_GLOW_A = 0.38f;
 		static constexpr float BALL_LIGHT = 0.68f;			// FLASH light strength under the ball.
 		static constexpr float BALL_LIGHT_REACH = 3.5f;		// Cells.
-		static constexpr int DOME_SLICES = 32;				// Azimuthal slices (must be even) of the terrain-following 3D dome.
-		static constexpr float DOME_A = 0.94f;				// Peak strength of the 3D electrical plasma dome.
-		static constexpr float CORONA_WALL_PX = 24.0f;		// Upright electrical corona crest height along the outer front.
-		static constexpr float CORONA_FAR = 0.52f;			// Far-side share of the upright perimeter corona height.
-		static constexpr float CORONA_A = 0.78f;
-		static constexpr int RADIAL_TENDRILS = 12;			// 3D dome-arching lightning tendrils reaching the outer boundary.
-		static constexpr int RIM_ARCS = 12;					// Tangential lightning arcs crackling along the outer boundary.
-		static constexpr int AFTER_ARCS = 8;				// Residual ground ionization arcs across the area after dome peak.
-		static constexpr float BEND_HALF_PX = 22.0f;		// Refractive EM pressure band half-width at the outer front.
-		static constexpr float BEND_PX = 3.2f;				// Scene refraction displacement (px) riding the expanding front.
-		static constexpr float RING_FRAMES = 38.0f;			// Full 3D electrical ball burst duration, game frames.
-		static constexpr float RING_A = 0.85f;
-		static constexpr float RING2_DELAY = 5.0f;
-		static constexpr float FLASH_FRAMES = 34.0f;		// Detonation center & wavefront illumination duration.
-		static constexpr float FLASH_REACH = 12.5f;			// Cells (scales with Radius_Cells() up to full pulse area).
-		static constexpr float FLASH_STRENGTH = 0.95f;
-		static constexpr int WAVE_LIGHTS = 6;				// Perimeter flash lights riding the expanding wavefront to the edge.
-		static constexpr float WAVE_LIGHT_REACH = 3.4f;		// Cells per wavefront light node.
-		static constexpr float WAVE_LIGHT_STRENGTH = 0.52f;
-		static constexpr int MAX_STUNNED = 192;				// Stunned objects given arcs a frame.
-		static constexpr int STUN_ARCS = 3;					// Arc bursts per stunned object.
-		static constexpr float STUN_ARC_PX = 9.0f;			// Arc reach for a unit; buildings scale with their size.
-		static constexpr float STUN_KEEP = 0.70f;			// Share of arc steps that show an arc (they flicker in and out).
 		static constexpr float JAG_PX = 2.8f;
-		static constexpr float BOLT_JAG_PX = 4.6f;
+
+		static constexpr int PULSES = 16;					// Pulses remembered as having an animation of their own (ring).
+		static constexpr int PULSE_MAX_CELLS = 48;			// Cells the disc and the ring are laid over at most, from the middle.
+		static constexpr int PULSE_MIN_QUADS = 600;			// Quads that must be left, or the old animation is drawn.
+		static constexpr float PULSE_RISE = 14.0f;			// Rows of depth the disc and the ring stand before the ground: they wash about ten pixels up walls and hulls.
+		static constexpr float DISC_EDGE = 1.16f;			// The disc's ragged rim and its glow reach this far over its radius.
+		static constexpr float PULSE_REDUCED_A = 0.6f;		// With fewer flashes: strength of the pulse and of the sparks ...
+		static constexpr float BOLT_HOLD_REDUCED = 3.0f;	// ... and frames a bolt of the disc keeps its shape.
+		static constexpr float FLASH_NEAR = 26.0f;			// Rows of depth the flash stands before the ground under it.
+		static constexpr float FLASH_LIFT_PX = 5.0f;		// Its middle above that point.
+		static constexpr float FLASH_HALO = 1.9f;			// Its quad over its radius: where the halo ends (fs_cfx.sc Emp_Flash).
+		static constexpr float FLASH_REACH = 9.5f;			// Its light: cells at most, strength and colour.
+		static constexpr float FLASH_STRENGTH = 0.95f;
+		static constexpr float FLASH_R = 0.80f, FLASH_G = 0.72f, FLASH_B = 1.0f;
+		static constexpr int WAVE_LIGHTS = 6;				// Lights running outwards with the disc or the ring.
+		static constexpr float WAVE_LIGHT_REACH = 3.4f;		// Cells.
+		static constexpr float WAVE_LIGHT_STRENGTH = 0.52f;
+		static constexpr float WAVE_R = 0.42f, WAVE_G = 0.36f, WAVE_B = 1.0f;
+		static constexpr float SPARK_CORE_PX = 0.62f, SPARK_GLOW_PX = 0.75f;	// A spark's line: a pixel wide in 1999.
+		static constexpr float SPARK_A = 0.95f;
+		static constexpr float SPARK_R = 0.52f, SPARK_G = 0.36f, SPARK_B = 1.0f;
+		static constexpr float SPARK_NEAR = 32.0f;			// Rows of depth the sparks stand before the point they are drawn at: before the hull round it.
+		static constexpr float SPARK_LIGHT_PX = 16.0f;		// The light they throw on it: radius, strength while bolts run over it ...
+		static constexpr float SPARK_LIGHT_A = 0.22f;
+		static constexpr int SPARK_BOLT_LINES = 9;			// ... which is in the frames with at least so many lines.
 	}
 	// Meteor storms (anims with IsMeteor: METLARGE / METSMALL from the shower action, METEOR01 / METEOR02 voxels from the impact action). Times in game frames, sizes in view pixels at native 4K.
 	namespace Meteor {
@@ -1125,7 +1130,7 @@ namespace ShaderFxLook {
 		static constexpr float FIRE_LIFT_PX = 18.0f;
 		static constexpr float BURN_PX = 1.5f;				// Over a burning (red health) vehicle or structure.
 		static constexpr float BURN_RX = 18.0f, BURN_RY = 22.0f, BURN_LIFT_PX = 30.0f;
-		static constexpr float ENGINE_PX = 1.2f;			// Behind aircraft exhausts and Orca jets.
+		static constexpr float ENGINE_PX = 0.85f;			// Behind aircraft exhausts and Orca jets.
 		static constexpr float ENGINE_R_PX = 9.0f;
 		static constexpr float BLAST_PX = 1.4f;				// Above a fresh explosion (its light's life).
 		static constexpr float BLAST_RX = 22.0f, BLAST_RY = 26.0f, BLAST_LIFT_PX = 22.0f;
@@ -1217,8 +1222,14 @@ namespace ShaderFX {
 	bool Laser(LaserDrawClass const & laser);
 	// EBoltDrawClass::Draw_It: the electric bolt is drawn here (true) instead of CPU lines.
 	bool Electric_Bolt(EBoltDrawClass const & bolt);
+	// Something falls into the water at this place: a crown of water round a column. u: 0..1 of its life; scale 1: a tank shell's.
+	void Water_Splash(unsigned id, Coord const & at, float scale, float u, float now);
+	// The light white water has now, 1 by day (GPU_CFX_SPLASH takes it as P[1]).
+	float Water_Light(void);
 	// WaveClass laser waves (the red gain round a laser) are replaced by the beam glow.
 	bool Replaces_Laser_Waves(void);
+	// Does a signal, gate or crossing mast stand at this grade crossing? Without one it neither flashes nor rings.
+	bool Rail_Crossing_Has_Guard(Cell const & cell);
 	// ParticleClass::Draw_It, GPU world view: a railgun coil particle drawn as a soft glow (true)
 	// instead of one pixel. rgb 0..255 as the CPU computed it (fade included).
 	bool Rail_Particle(ParticleClass const & particle, int red, int green, int blue);
@@ -1232,6 +1243,9 @@ namespace ShaderFX {
 	// flash_drawn: set true when the shot's muzzle flash is a shader flash (or not to be seen at all),
 	// so the weapon's flat firing anim can be left out on GPU frames (Replaces_Muzzle_Anim).
 	bool Weapon_Fired(TechnoClass const & firer, WeaponTypeClass const & weapon, Coord const & muzzle, Coord const & target, bool * flash_drawn = nullptr);
+	// The muzzle flash Weapon_Fired has for such a shot: none, a rifle's, or a bigger one.
+	enum class MuzzleFlash { NONE, RIFLE, BIG };
+	MuzzleFlash Muzzle_Flash(TechnoClass const & firer, WeaponTypeClass const & weapon);
 	// AnimClass::Draw_It: a firing flash marked by Fire_At (AnimClass::Is_Gpu_Muzzle) is left out (true) on GPU frames.
 	bool Replaces_Muzzle_Anim(AnimClass const & anim);
 	// AnimClass::Draw_It: a Hover MLRS rocket trailer marked by BulletClass::AI (AnimClass::Is_Gpu_Trailer) is left out (true) on GPU frames.
@@ -1376,6 +1390,10 @@ namespace ShaderFX {
 	void Note_Aircraft(AircraftClass const & aircraft, Matrix3D const & hull, Point2D const & drawn, int zadjust, int lift, bool as_model);
 	// Forgets every contrail: a new scenario or a loaded game.
 	void Contrail_Clear(void);
+	// Forgets underground burrow ridges, furrows, and sensor outlines: a new scenario or a loaded game.
+	void Burrow_Clear(void);
+	// Monotonic session counter incremented on scenario clear and save load (Contrail_Clear).
+	unsigned Session_Serial(void);
 	// combatfx.cpp: 0..1, how much a live fireball near this point lights the underside of smoke there.
 	float Blast_Warmth(Coord const & at);
 
@@ -1400,9 +1418,13 @@ namespace ShaderFX {
 	void Dig_Event(Coord const & at, int kind, TechnoClass const * unit);
 	// AnimClass::Draw_It: the DIG sprite is left out (true) on GPU frames because the dirt effect draws it.
 	bool Replaces_Dig_Anim(void);
+	// tactical.cpp Hidden_Ground_Mark: true when the moving broken-soil ridge and furrow draw instead of the flat ground ring.
+	bool Draws_Underground_Trail(void);
 	// AnimClass::Draw_It: a Wake sprite spawned beside a unit that has a shader wake (hull, hover or levitating craft over water)
 	// or remaining WAKE1/WAKE2 ripple is left out (true) on GPU frames and drawn procedurally.
 	bool Replaces_Wake_Anim(AnimClass const & anim);
+	// The small splash of something that fell into water here, share 0 .. 1 of it over. For every picture while it lasts.
+	void Water_Splash(unsigned id, Coord const & at, float share);
 	// True when ShaderFX ion blasts replace IONBEAM / RING1 sprites.
 	bool Replaces_Ion_Blast(void);
 	// True when Firestorm wall GPU curtain suppresses Firestorm wall sprites.

@@ -1,6 +1,7 @@
 $input v_color0, v_texcoord0, v_texcoord1
 
 #include <bgfx_shader.sh>
+#include "viewgrid.sh"
 
 /*
  * Weather primitives on the 32-bit scene target (gpupost.cpp, drawn with vs_glow). One quad per
@@ -40,11 +41,13 @@ $input v_color0, v_texcoord0, v_texcoord1
 SAMPLER2D(s_wxDepth, 0);
 uniform vec4 u_wxDepth;
 
+// "precise": see water_common.sh Wc_Hash. Without it the noise can jump along the edge of a square of its grid.
 float wx_hash(vec2 p)
 {
-	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	precise vec3 p3 = fract(vec3(p.xyx) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.x + p3.y) * p3.z);
+	precise float h = fract((p3.x + p3.y) * p3.z);
+	return h;
 }
 
 float wx_noise(vec2 p)
@@ -52,8 +55,11 @@ float wx_noise(vec2 p)
 	vec2 i = floor(p);
 	vec2 f = p - i;
 	vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-	return mix(mix(wx_hash(i), wx_hash(i + vec2(1.0, 0.0)), u.x),
-	           mix(wx_hash(i + vec2(0.0, 1.0)), wx_hash(i + vec2(1.0, 1.0)), u.x), u.y);
+	precise vec2 ib = i + vec2(1.0, 0.0);
+	precise vec2 ic = i + vec2(0.0, 1.0);
+	precise vec2 id = i + vec2(1.0, 1.0);
+	return mix(mix(wx_hash(i), wx_hash(ib), u.x),
+	           mix(wx_hash(ic), wx_hash(id), u.x), u.y);
 }
 
 vec2 wx_rot(vec2 v, float a)
@@ -92,28 +98,31 @@ void main()
 	// Frame rows down from the quad's centre to this pixel (kind 9): p.y grows down the frame by construction, and
 	// only the derivative's size is used, as its sign differs between backends (bgfx negates dFdy on HLSL).
 	// A derivative, so taken before any branch.
-	float rows = p.y / max(abs(dFdy(p.y)), 0.000001);
+	float rows = p.y / max(abs(dFdy(p.y)), 0.000001) / Grid_Density();
 #endif
+	if (kind > 7.5 && kind < 9.5) {
+		float radius = 0.92 / (1.0 - 0.7 * v_texcoord1.w);
+		if (dot(p, p) >= radius * radius) {
+			discard;
+		}
+	}
 	float depth_fade = 1.0;
 	bool depth_line = kind > 4.5 && kind < 5.5 && v_texcoord1.w > 0.0;
 	if ((code > 0.5 || depth_line) && u_wxDepth.z > 0.0) {
-		vec2 at = floor(gl_FragCoord.xy) - u_wxDepth.xy;
-		vec2 uv = (at + 0.5) * u_wxDepth.zw;
+		vec2 uv = (Grid_Px(gl_FragCoord.xy) - u_wxDepth.xy) * u_wxDepth.zw;
 		if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 			float test_z = depth_line ? v_texcoord1.w : ((code - 1.0 + 0.25) / 65535.0);
 #ifdef WEATHER_BANK
 			if (kind > 8.5) {
 				// The depth key falls by one per row down the frame, as the ground under the bank does; soften spatially
-				// across five taps so foreground silhouettes never slice a point-sampled stair-step through mist.
+				// across three taps so foreground silhouettes never slice a point-sampled stair-step through mist.
 				vec2 texel = u_wxDepth.zw;
 				float ground = code - 1.0 - rows;
 				float f0 = smoothstep(-32.0, -2.0, texture2DLod(s_wxDepth, uv, 0.0).r * 65535.0 - ground);
 				vec2 off = vec2(6.0, 4.0);
 				float f1 = smoothstep(-32.0, -2.0, texture2DLod(s_wxDepth, uv + vec2(-off.x, -off.y) * texel, 0.0).r * 65535.0 - (ground + off.y));
-				float f2 = smoothstep(-32.0, -2.0, texture2DLod(s_wxDepth, uv + vec2( off.x, -off.y) * texel, 0.0).r * 65535.0 - (ground + off.y));
-				float f3 = smoothstep(-32.0, -2.0, texture2DLod(s_wxDepth, uv + vec2(-off.x,  off.y) * texel, 0.0).r * 65535.0 - (ground - off.y));
 				float f4 = smoothstep(-32.0, -2.0, texture2DLod(s_wxDepth, uv + vec2( off.x,  off.y) * texel, 0.0).r * 65535.0 - (ground - off.y));
-				depth_fade = 0.4 * f0 + 0.15 * (f1 + f2 + f3 + f4);
+				depth_fade = 0.5 * f0 + 0.25 * (f1 + f4);
 			} else {
 				float buffer_z = texture2DLod(s_wxDepth, uv, 0.0).r;
 				if (!(test_z < buffer_z)) {
@@ -136,10 +145,11 @@ void main()
 	if (kind < 0.5 || (kind > 4.5 && kind < 5.5)) {
 		float hw = v_texcoord1.y;
 		float len = max(v_texcoord1.z, 1.0);
-		float across = clamp(hw + 0.5 - abs(p.x), 0.0, 1.0);
+		float edge = Grid_Edge(hw);
+		float across = clamp((hw - abs(p.x)) * edge + 0.5, 0.0, 1.0);
 		float along = clamp(p.y, 0.0, 1.0);
-		float head = clamp(p.y * len + 0.5, 0.0, 1.0);
-		float tail = clamp((1.0 - p.y) * len * 0.5, 0.0, 1.0);
+		float head = clamp(p.y * len * edge + 0.5, 0.0, 1.0);
+		float tail = clamp((1.0 - p.y) * len * 0.5 * edge, 0.0, 1.0);
 		float tail_fade = (kind < 0.5) ? mix(1.0, v_texcoord1.w, along) : 1.0;
 		a = across * head * tail * tail_fade;
 	} else if (kind < 1.5) {
@@ -178,18 +188,17 @@ void main()
 		if (pad > 0.0) {
 			sd = min(wx_star_sd(p, v_texcoord1.y + 1.15 * pad, v_texcoord1.z + 1.15 * pad), sd - pad);
 		}
-		a = clamp(0.5 - sd, 0.0, 1.0);
+		a = clamp(0.5 - sd * Grid_Density(), 0.0, 1.0);
 	} else {
 		float n;
 #ifdef WEATHER_BANK
 		if (kind > 8.5) {
-			// Evaluate in isotropic screen space (bank quads have 0.42 height/width ratio) with three rotated C2 octaves.
+			// Evaluate in isotropic screen space (bank quads have 0.42 height/width ratio) with two rotated C2 octaves.
 			vec2 iso = vec2(p.x, p.y * 0.42);
 			float ang = v_texcoord1.z;
 			vec2 q1 = wx_rot(iso * 2.4, ang) + vec2(v_texcoord1.z * 17.13, v_texcoord1.z * 5.71);
 			vec2 q2 = wx_rot(iso * 5.1, ang + 1.0472) + vec2(v_texcoord1.z * 29.31 + 7.1, v_texcoord1.z * 9.43 + 13.7);
-			vec2 q3 = wx_rot(iso * 10.7, ang + 2.2143) + vec2(v_texcoord1.z * 41.73 + 23.3, v_texcoord1.z * 14.17 + 4.9);
-			n = 0.54 * wx_noise(q1) + 0.30 * wx_noise(q2) + 0.16 * wx_noise(q3);
+			n = 0.65 * wx_noise(q1) + 0.35 * wx_noise(q2);
 		} else
 #endif
 		{

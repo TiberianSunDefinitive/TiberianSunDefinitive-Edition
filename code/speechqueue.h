@@ -79,6 +79,17 @@ struct QueueState {
 		return(false);
 	}
 
+	// Does a line wait that does not give way to an original one?
+	bool Holds_Original(void) const
+	{
+		for (int i = 0; i < Count; i++) {
+			if (!Yields_In_Queue(Items[i])) {
+				return(true);
+			}
+		}
+		return(false);
+	}
+
 	void Clear(void)
 	{
 		Count = 0;

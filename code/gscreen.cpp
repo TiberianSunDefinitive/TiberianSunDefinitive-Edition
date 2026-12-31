@@ -68,8 +68,11 @@
 #include "conquer.h"
 #include "gadget.h"
 #include "globals.h"
+#include "liveplay.h"
 #include "goptions.h"
 #include "bgfxbackend.h"
+#include "gpumesh.h"
+#include "memstats.h"
 #include "gpupost.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
@@ -92,6 +95,7 @@
 #include "_logic.h"
 #include "logic.h"
 #include "object.h"
+#include "previewfilm.h"
 #include "queue.h"
 #include "renderinterp.h"
 #include "random.h"
@@ -679,7 +683,24 @@ void GScreenClass::Input(KeyNumType & key, int & x, int & y)
 	x = Get_Mouse_X();
 	y = Get_Mouse_Y();
 
-	if (Buttons != NULL) {
+	// A click belongs to what lay under it. By the time it is fetched, the pointer can be elsewhere.
+	Point2D clicked(x, y);
+	if (LivePlay::Active()) {
+		Keyboard->Next_Mouse_Point(clicked.X, clicked.Y);
+	}
+
+	if (LivePlay::Over_Panel(clicked)) {
+
+		/*
+		**	The map editor's bar lies over the HUD, so a click on it reaches no button below. A button
+		**	pressed elsewhere is let go of when the mouse is.
+		*/
+		key = Keyboard->Check() ? Keyboard->Get() : KN_NONE;
+		if (key & KN_RLSE_BIT) {
+			GadgetClass::Clear_Stuck();
+		}
+
+	} else if (Buttons != NULL) {
 
 		/*
 		**	If any buttons need redrawing, they will do so in the Input routine, and
@@ -705,7 +726,10 @@ void GScreenClass::Input(KeyNumType & key, int & x, int & y)
 		}
 	}
 
-	AI(key, Point2D(x, y));
+	if (LivePlay::Take_Click(key)) {
+		key = KN_NONE;
+	}
+	AI(key, clicked);
 }
 
 
@@ -884,8 +908,13 @@ void GScreenClass::Render(void)
 	BStart(BENCH_GSCREEN_RENDER);
 	SplitClock::time_point split_at = SplitClock::now();	// Logging only (FrameSplit).
 
-	// The camera zoom eases, and resizes the view at most once per gesture (observerzoom.h).
-	Observer_Zoom_Apply();
+	// The camera zoom eases, and resizes the view when a gesture needs it (observerzoom.h).
+	{
+		FrameProf::Scope prof_zoom(FrameProf::S_Zoom_Apply);
+		Observer_Zoom_Apply();
+	}
+	FrameProf::Add(FrameProf::S_V_Zoom, Camera_Zoom());
+	FrameProf::Add(FrameProf::S_V_View, Camera_Buffer_Zoom());
 
 	// The moment of the simulation this frame shows, for every smoothed position and fade drawn in it.
 	RenderInterp::Begin_Frame();
@@ -904,8 +933,11 @@ void GScreenClass::Render(void)
 	DiagPasses++;
 	Video_Sync_Overlay_Brightness();
 	GpuSprite_Begin_Frame();
-	Vehicle3D::Preload();
-	Building3D::Preload();
+	{
+		FrameProf::Scope prof_preload(FrameProf::S_Preload);
+		Vehicle3D::Preload();
+		Building3D::Preload();
+	}
 	if (GpuSprite_Active) {
 		if (GpuTerrain_Want_Compare(Frame)) {
 			DrawFlags = GS_REDRAW_ALL;
@@ -965,7 +997,7 @@ void GScreenClass::Render(void)
 	 */
 	// The threat glow is laid out on the drawn view's edges, so it magnifies with the view: a scope of its own, not lifted.
 	Video_Ui_Scope_Open();
-	Render_Low_Power_Interference(CompositeSurface, static_cast<unsigned long>(std::chrono::duration_cast<std::chrono::milliseconds>(split_at.time_since_epoch()).count()));
+	Render_Low_Power_Interference(CompositeSurface, PreviewFilm::Running ? PreviewFilm::Ms() : static_cast<unsigned long>(std::chrono::duration_cast<std::chrono::milliseconds>(split_at.time_since_epoch()).count()));
 	BattleOverlay_Draw_Threats(*CompositeSurface);	// Directional threat glow (battleoverlay.h): interface, under the buttons and readouts.
 	Video_Ui_Scope_Close();
 	Video_Ui_Screen_Layer(true);	// Kept at native size over a zoomed view (observerzoom.cpp).
@@ -1004,15 +1036,18 @@ void GScreenClass::Render(void)
 	**	Draw the multiplayer message system to the Hidpage at this point.
 	**	This way, they'll Blit along with the rest of the map.
 	*/
-	Session.Messages.Draw();
-	TemplatedText::Draw();
-	Caption_Classic_Draw();
+	if (!PreviewFilm::Running) {
+		Session.Messages.Draw();
+		TemplatedText::Draw();
+		Caption_Classic_Draw();
+	}
 	Diag_Layer(*CompositeSurface, "msgs");
 
 	// A tooltip follows the real mouse, so a checksummed run leaves it out.
-	if (ToolTips != NULL && !Spawner_Frame_Checksum()) {
+	if (ToolTips != NULL && !Spawner_Frame_Checksum() && !PreviewFilm::Running) {
 		ToolTips->Draw_Current();
 	}
+	if (LivePlay::Active()) LivePlay::Draw(*CompositeSurface);
 	_Split.UiDraw += Split_Ms(split_at);
 	FrameProf::Add_Since(FrameProf::S_Ui_Draw, split_at);
 	split_at = SplitClock::now();
@@ -1027,10 +1062,21 @@ void GScreenClass::Render(void)
 	 * emitted now, so a present that is held back and comes after the game logic has run never
 	 * reads a drawer or shape freed since. View off: two bool tests, nothing else happens.
 	 */
-	GpuTerrain_End_Recording();
+	{
+		FrameProf::Scope prof_end(FrameProf::S_End_Rec);
+		GpuTerrain_End_Recording();
+	}
+	FrameProf::Add(FrameProf::S_V_Density, GpuTerrain_Get_World_Supersample());
+	ScreenCapture_Flush_Clean_Requests();
 
-	Blit_Display();
-	GpuSprite_Render_Ended();
+	{
+		FrameProf::Scope prof_blit(FrameProf::S_Blit);
+		Blit_Display();
+	}
+	{
+		FrameProf::Scope prof_ended(FrameProf::S_Rec_Ended);
+		GpuSprite_Render_Ended();
+	}
 	DrawFlags = GS_REDRAW_DIRTY;
 
 	BEnd(BENCH_GSCREEN_RENDER);
@@ -1067,6 +1113,38 @@ void GScreenClass::Render(void)
 		}
 		s_prev_qpc = now_qpc;
 		s_has_prev_qpc = true;
+	}
+
+	// Once a second: how many pictures there were, the longest, and what was brought in for them. The lines below are means and hide a hitch.
+	if (Benches != NULL && s_qpc_freq.QuadPart > 0) {
+		static LARGE_INTEGER s_picture = {};
+		static LARGE_INTEGER s_second = {};
+		static double s_longest_ms = 0.0;
+		static unsigned s_pictures = 0;
+		static unsigned s_files = 0;
+		static uint64_t s_bytes = 0;
+		LARGE_INTEGER now = {};
+		QueryPerformanceCounter(&now);
+		double const per_ms = static_cast<double>(s_qpc_freq.QuadPart) / 1000.0;
+		if (s_picture.QuadPart != 0) {
+			s_longest_ms = std::max(s_longest_ms, static_cast<double>(now.QuadPart - s_picture.QuadPart) / per_ms);
+		}
+		s_picture = now;
+		s_pictures++;
+		double const span_ms = static_cast<double>(now.QuadPart - s_second.QuadPart) / per_ms;
+		if (span_ms >= 1000.0) {
+			unsigned const files = GpuMesh_Files_Loaded();
+			uint64_t const bytes = GpuSprite_Page_Bytes();
+			if (s_second.QuadPart != 0) {
+				DebugString("BENCH second frame=%d pictures=%.1f longest=%.1f models=%u page_kb=%u gpu=%.2f zoom=%.2f world_ss=%d\n", static_cast<int>(Frame),
+					s_pictures * 1000.0 / span_ms, s_longest_ms, files - s_files, static_cast<unsigned>((bytes - s_bytes) / 1024u), Video_Gpu_Time_Ms(), Camera_Zoom(), GpuTerrain_Get_World_Supersample());
+			}
+			s_second = now;
+			s_longest_ms = 0.0;
+			s_pictures = 0;
+			s_files = files;
+			s_bytes = bytes;
+		}
 	}
 
 	if (Benches != NULL && (Frame & 127) == 0) {
@@ -1164,6 +1242,7 @@ void GScreenClass::Render(void)
 					Benches[BENCH_TABS].Value(),
 					Benches[BENCH_RADAR].Value());
 				_Split = FrameSplit();
+				DebugString("BENCH mem frame=%d %s\n", (int)Frame, MemStats::Line().c_str());
 
 				// Zoomed presents only (none at 1x): screen interface tiles and texture updates per present.
 				unsigned int ui_tiles = 0;

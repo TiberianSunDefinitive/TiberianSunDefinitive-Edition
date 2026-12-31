@@ -513,7 +513,7 @@ class RulesClass
 		int VeinDamage;
 
 		/*
-		 * Stored from MaximumQueuedObjects. Caps multi-unit production queue capacity (defaults to 30 for YR parity).
+		 * Stored from MaximumQueuedObjects. Caps multi-unit production queue capacity (defaults to 100 for YR parity).
 		 */
 		int MaximumQueuedObjects;
 
@@ -552,6 +552,18 @@ class RulesClass
 		bool ChargeThroughLowPower;
 
 		/*
+		 * VehiclesBackOut (Definitive rules): a vehicle on tracks or wheels backs up a short way,
+		 * and backs out of a tight place, instead of turning on the spot (backout.h).
+		 */
+		bool VehiclesBackOut;
+
+		/*
+		 * VehiclesKeepDistance (Definitive rules): a vehicle or mech behind a slower friend takes on
+		 * its speed instead of running up to it and stopping in every cell (keepdistance.h).
+		 */
+		bool VehiclesKeepDistance;
+
+		/*
 		 * PrerequisitesRevoke (Definitive rules): a human house that no longer owns what an item
 		 * needs loses the item from its build lists, and its factories drop it with a refund.
 		 */
@@ -581,6 +593,15 @@ class RulesClass
 		 * skirmish and network games.
 		 */
 		bool MapCratesKept;
+
+		/*
+		 * Building foundation terrain levelling (Definitive rules, buildlevelplan.h): ordinary
+		 * structures level sloped ground under their footprint for a percentage surcharge on cost.
+		 */
+		bool BuildingLevels;
+		int BuildingLevelCostPercent;
+		int BuildingLevelReach;
+		int BuildingLevelSlopeSpan;
 
 		/*
 		 * CrateLifeScale ([CrateRules], Definitive rules): multiplies the stock life of a random

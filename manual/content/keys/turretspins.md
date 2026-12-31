@@ -11,4 +11,4 @@ Only a vehicle reads the flag. Once per frame its turret facing is snapped forwa
 
 The snap replaces the facing outright rather than setting a direction to turn toward, so an aim given to the turret earlier in the same frame is discarded before it can be acted on: a spinning turret never settles on a target. Nothing draws a turret unless the type also carries [`Turret=yes`](/keys/turret/), so on a type without one the spin is invisible.
 
-No stock type sets the flag.
+The [Mobile Radar Jammer](/systems/cloaking/#mobile-radar-jammer) uses the spin to turn its dish.

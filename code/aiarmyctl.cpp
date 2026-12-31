@@ -929,7 +929,7 @@ namespace
 	// The enemy buildings and the armed enemy units and soldiers the house knows within radius cells of (x,y) and can
 	// target now, in array order; hidden (when given) counts the known buildings there that are cloaked to it.
 	void Known_Near(HouseClass const * house, int x, int y, int building_radius, int unit_radius, std::vector<Seen> & buildings, std::vector<Seen> & units,
-		int * hidden = NULL)
+		int * hidden = NULL, std::vector<Member> const * members = NULL)
 	{
 		buildings.clear();
 		units.clear();
@@ -952,7 +952,19 @@ namespace
 			}
 		}
 		auto unit = [&](TechnoClass * techno) {
-			if (Known_Enemy(house, techno) && techno->Is_Weapon_Equipped() && !Hidden(techno, house)) {
+			if (Known_Enemy(house, techno) && techno->Is_Weapon_Equipped() && !techno->IsSinking && !Hidden(techno, house)) {
+				if (members != NULL) {
+					bool any_hits = false;
+					for (Member const & member : *members) {
+						if (member.Foot != NULL && member.Foot->Is_Weapon_Equipped() && member.Foot->Has_Weapon_That_May_Hit_Layer(techno)) {
+							any_hits = true;
+							break;
+						}
+					}
+					if (!any_hits) {
+						return;
+					}
+				}
 				Cell const cell = Cell_Of(techno);
 				if (AISearch::Cell_Distance(cell.X, cell.Y, x, y) <= unit_radius) {
 					units.push_back(Seen{ techno, cell.X, cell.Y });
@@ -1026,7 +1038,7 @@ namespace
 		std::vector<Seen> buildings;
 		std::vector<Seen> threats;
 		int hidden = 0;
-		Known_Near(house, now.AnchorX, now.AnchorY, values.DefenceRadius, values.LeashCells, buildings, threats, &hidden);
+		Known_Near(house, now.AnchorX, now.AnchorY, values.DefenceRadius, values.LeashCells, buildings, threats, &hidden, &members);
 		if (buildings.empty() && threats.empty()) {
 			// Cleared (or all it knows there is cloaked to it): the next known enemy building within FollowCells, else the
 			// teams' scripts take over.
@@ -1179,6 +1191,9 @@ namespace
 			} else {
 				int best_score = 0;
 				for (Seen const & seen : threats) {
+					if (foot->May_Never_Hit_Target(seen.Object)) {
+						continue;
+					}
 					int const verses = Verses(foot, seen.Object);
 					if (verses <= 0) {
 						continue;
@@ -2256,13 +2271,11 @@ bool AIArmyControl::Took_Damage(TeamClass * team, FootClass * unit, TechnoClass 
 	if (reaction == AIArmy::HIT_ANSWER) {
 		// Answer: every armed member near the hit unit takes the shooter; it keeps it while the army is shot at and the
 		// shooter stays within the leash of the member, then returns to its point (Order_All, AIArmy::Keep_Target).
-		army.AnswerAt = Frame;
-		army.AnswerBy = source->ID;
 		int answered = 0;
 		for (int key : std::vector<int>(army.Teams)) {
 			TeamClass * held = Team_By_Key(house, key);
 			for (FootClass * foot = held != NULL ? held->Member : NULL; foot != NULL; foot = foot->Member) {
-				if (!Breathing(foot) || foot->RTTI == RTTI_AIRCRAFT || !foot->Is_Weapon_Equipped()) {
+				if (!Breathing(foot) || foot->RTTI == RTTI_AIRCRAFT || !foot->Is_Weapon_Equipped() || foot->May_Never_Hit_Target(source)) {
 					continue;
 				}
 				Cell const here = Cell_Of(foot);
@@ -2274,9 +2287,13 @@ bool AIArmyControl::Took_Damage(TeamClass * team, FootClass * unit, TechnoClass 
 				answered++;
 			}
 		}
-		record.Answers++;
-		AI_Log(house, "ARMYANSWER army=%d by=%s id=%d at=%d,%d members=%d phase=%d", army.Id, source->Class_Of()->Name(), source->ID, from.X, from.Y,
-			answered, army.Phase);
+		if (answered > 0) {
+			army.AnswerAt = Frame;
+			army.AnswerBy = source->ID;
+			record.Answers++;
+			AI_Log(house, "ARMYANSWER army=%d by=%s id=%d at=%d,%d members=%d phase=%d", army.Id, source->Class_Of()->Name(), source->ID, from.X, from.Y,
+				answered, army.Phase);
+		}
 		return(true);
 	}
 	int const shot = reaction == AIArmy::HIT_EARLY ? AIArmy::SHOT_EARLY : (reaction == AIArmy::HIT_RETREAT ? AIArmy::SHOT_RETREAT : AIArmy::SHOT_NONE);

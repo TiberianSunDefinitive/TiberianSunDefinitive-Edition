@@ -33,6 +33,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "badlandsfloodruntime.h"
 #include "animcreate.h"
 #include "huntertarget.h"
 
@@ -296,6 +297,9 @@ boolean STDMETHODCALLTYPE FlyLocomotionClass::Process(void)
 	**	Fixed-wing HTOL pattern, orbit, and takeoff roll steering.
 	*/
 	if (Is_HTOL_Craft()) {
+		if (HeadToCoord != COORD_NONE && Process_HTOL_Taxi()) {
+			return(Is_Moving());
+		}
 		Step_HTOL_Navigation();
 	}
 
@@ -317,7 +321,7 @@ boolean STDMETHODCALLTYPE FlyLocomotionClass::Process(void)
 	if (LinkedTo->Strength > 0 &&
 		DestinationCoord != COORD_NONE &&
 		!IsLanding && !IsTakingOff && LinkedTo->HeightAGL > 0 &&
-		!(Is_HTOL_Craft() && (HTOLPhase != HTOL_NONE || HTOLOrbiting))) {
+		!(Is_HTOL_Craft() && (HTOLPhase != HTOL_NONE || HTOLOrbiting || HTOL_Is_Air_Combat()))) {
 		Nearing_Target(true, DestinationCoord);
 	}
 
@@ -356,7 +360,7 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Move_To(Coord to)
 			return;
 		}
 		if ((Coord)to == COORD_NONE) {
-			if (HTOLPhase >= HTOL_DOWNWIND && HTOLPhase <= HTOL_ROLLOUT) {
+			if (HeadToCoord != COORD_NONE || (HTOLPhase >= HTOL_DOWNWIND && HTOLPhase <= HTOL_ROLLOUT)) {
 				return;
 			}
 			if (LinkedTo->HeightAGL <= 0) {
@@ -371,11 +375,13 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Move_To(Coord to)
 			return;
 		}
 
-		bool const same_strip_pattern = (HTOLPhase >= HTOL_DOWNWIND && HTOLPhase <= HTOL_ROLLOUT &&
-			LinkedTo->Mission == MISSION_ENTER && LinkedTo->NavCom != NULL &&
-			((Coord)to).As_Cell() == HTOLAnchor.As_Cell());
-		if (same_strip_pattern) {
-			return;
+		if (HTOLPhase >= HTOL_DOWNWIND && HTOLPhase <= HTOL_ROLLOUT &&
+			LinkedTo->Mission == MISSION_ENTER && LinkedTo->NavCom != NULL) {
+			BuildingClass const * strip = LinkedTo->NavCom->RTTI == RTTI_BUILDING ? static_cast<BuildingClass const *>(LinkedTo->NavCom) : NULL;
+			if (to.As_Cell() == HTOLAnchor.As_Cell() || (strip != NULL && strip->Is_Multi_Dock() &&
+				strip->Docking_Coord() == HTOLAnchor && to.As_Cell() == strip->Docking_Coord_For(LinkedTo).As_Cell())) {
+				return;
+			}
 		}
 
 		HTOLOrbiting = false;
@@ -395,6 +401,10 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Move_To(Coord to)
 		DestinationCoord = to;
 		if (LinkedTo->TarCom && LinkedTo->Ammo) {
 			DestinationCoord.Z = LinkedTo->TClass->Flight_Level() + Map.Get_Height_GL(to);
+		}
+		if (RuleGate::HTOL_Air_Combat() && LinkedTo->HeightAGL > 0) {
+			TargetSpeed = 1.0;
+			FlightLevel = LinkedTo->TClass->Flight_Level();
 		}
 		IsMoving = true;
 		if (LinkedTo->Strength > 0 && !IsTakingOff && (IsLanding || LinkedTo->HeightAGL <= 0)) {
@@ -461,7 +471,7 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Stop_Moving(void)
 {
 	if (Is_Moving()) {
 		if (Is_HTOL_Craft()) {
-			if (HTOLPhase >= HTOL_DOWNWIND && HTOLPhase <= HTOL_ROLLOUT) {
+			if (HeadToCoord != COORD_NONE || (HTOLPhase >= HTOL_DOWNWIND && HTOLPhase <= HTOL_ROLLOUT)) {
 				return;
 			}
 			if (LinkedTo->HeightAGL <= 0 && !IsTakingOff) {
@@ -735,11 +745,22 @@ void FlyLocomotionClass::Movement_AI(void)
 				CrashBankSign = (CurrentROT != 0)
 					? (CurrentROT > 0 ? 1 : -1)
 					: (LinkedTo->RockingSidewaysPerFrame >= 0.0f ? 1 : -1);
+				// Give a hovering wreck forward momentum once, then let the bank bend its path.
+				if (LinkedTo->Strength <= 0 && std::abs(VelX_Q8) + std::abs(VelY_Q8) < 14 * FlightDynamics::Q8) {
+					int fx = 0, fy = 0;
+					FlightDynamics::Heading_Unit_Q12(static_cast<uint16_t>(LinkedTo->PrimaryFacing.Current().As_Int()), fx, fy);
+					VelX_Q8 = (16 * fx - 3 * CrashBankSign * fy) * FlightDynamics::Q8 / FlightDynamics::Q12;
+					VelY_Q8 = (16 * fy + 3 * CrashBankSign * fx) * FlightDynamics::Q8 / FlightDynamics::Q12;
+					VelZ_Q8 = std::min(VelZ_Q8, -2 * FlightDynamics::Q8);
+				}
 			}
 			bool const unpowered = !Is_Powered() && LinkedTo->Strength > 0;
 			int dx = 0;
 			int dy = 0;
 			int dz = 0;
+			if (LinkedTo->Strength <= 0 && FlightDynamics::Note_Crash_Bank != nullptr) {
+				FlightDynamics::Note_Crash_Bank(LinkedTo->ID, CrashBankSign);
+			}
 			FlightDynamics::Step_Crash(CrashBankSign, unpowered, VelX_Q8, VelY_Q8, VelZ_Q8, RemX_Q8, RemY_Q8, RemZ_Q8, dx, dy, dz);
 			coord = newcoord;
 			Coord cand(newcoord.X + dx, newcoord.Y + dy, newcoord.Z + dz);
@@ -1529,6 +1550,11 @@ bool FlyLocomotionClass::Process_Landing(void)
 		}
 	}
 
+	if (!ok && BadlandsFlood::Is_Closed(DestinationCoord.As_Cell())) {
+		IsLanding = false;
+		Take_Off();
+		return false;
+	}
 	if (!ok) {
 		LinkedTo->Take_Damage(LinkedTo->Strength, 0, Rule->C4Warhead, NULL, true, true);
 		DestinationCoord = COORD_NONE;
@@ -1784,7 +1810,7 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, Coord coord)
 		if (leaving_dropship) {
 			// Leaving the map: cruise level all the way out, no approach glide toward the exit point.
 			FlightLevel = DropLZ::Dropship_Flight_Level(true, dist, LinkedTo->TClass->Flight_Level(), LinkedTo->TClass->SlowdownDistance);
-		} else if (IsElevating && dist < 3 * CELL_LEPTON) {
+		} else if (IsElevating && dist < 3 * CELL_LEPTON && !(Is_HTOL_Craft() && RuleGate::HTOL_Air_Combat())) {
 			FlightLevel = DestinationCoord.Z - Map.Get_Height_GL(DestinationCoord);
 		} else {
 			if (LinkedTo->TClass->IsDropship) {
@@ -1854,7 +1880,33 @@ Matrix3D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Matrix(int * key)
 
 	if (LinkedTo->HeightAGL > 0 || LinkedTo->TClass->IsDropship) {
 
+		/*
+		 * As the player sees it, it leans the way it flies (airmotion.h). The game goes on reading the attitudes of 1999 below, and a jet
+		 * without flight dynamics has its own on the runway.
+		 */
+		bool const on_runway = HTOLPhase == HTOL_TAKEOFF_ROLL
+			|| (Is_HTOL_Craft() && !Flight_Dynamics_Active() && (IsTakingOff || HTOLPhase == HTOL_FINAL_GLIDE || HTOLPhase == HTOL_ROLLOUT));
+		float lean_pitch = 0.0f;
+		float lean_roll = 0.0f;
+		if (key != nullptr && !on_runway && LinkedTo->Strength > 0 && LinkedTo->RTTI == RTTI_AIRCRAFT &&
+			FlightAttitude::Compute_Pose(*static_cast<AircraftClass const *>(LinkedTo), lean_pitch, lean_roll)) {
+			*key = -1;
+			if (LinkedTo->IsRocking) {
+				lean_pitch += LinkedTo->AngleRotatedForwards;
+				lean_roll += LinkedTo->AngleRotatedSideways;
+			}
+			mtx.Rotate_Y(lean_pitch);
+			mtx.Rotate_X(lean_roll);
+			return(mtx);
+		}
+
 		if (LinkedTo->IsRocking) {
+			// A shot-down aircraft whose fall is drawn as a spiral takes its whole attitude from there.
+			if (key != nullptr && LinkedTo->RTTI == RTTI_AIRCRAFT && LinkedTo->Strength <= 0 &&
+				CollapseFX::Is_Aircraft_Spiraling(*static_cast<AircraftClass const *>(LinkedTo))) {
+				*key = -1;
+				return(mtx);
+			}
 			mtx.Rotate_X(LinkedTo->AngleRotatedSideways);
 
 			if (CurrentSpeed > LinkedTo->TClass->PitchSpeed) {
@@ -1872,18 +1924,9 @@ Matrix3D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Matrix(int * key)
 			if (HTOLPhase == HTOL_TAKEOFF_ROLL) {
 				int const rolled = Distance(Point2D(HTOLAnchor), Point2D(LinkedTo->Center_Coord()));
 				int const required_roll = HTOL::Takeoff_Roll_For(HTOLThresholdOffset);
-				if (rolled > (required_roll * 2) / 3) {
+				if (HeadToCoord == COORD_NONE && rolled > (required_roll * 2) / 3) {
 					mtx.Rotate_Y(float(-HTOL::TAKEOFF_PITCH_RAD * 0.5));
 				}
-				return(mtx);
-			}
-			float smooth_pitch = 0.0f;
-			float smooth_roll = 0.0f;
-			if (key != nullptr && LinkedTo->Strength > 0 && LinkedTo->HeightAGL > 0 && LinkedTo->RTTI == RTTI_AIRCRAFT &&
-				FlightAttitude::Compute_Pose(*static_cast<AircraftClass const *>(LinkedTo), *this, smooth_pitch, smooth_roll)) {
-				*key = -1;
-				mtx.Rotate_Y(smooth_pitch);
-				mtx.Rotate_X(smooth_roll);
 				return(mtx);
 			}
 			if (Is_HTOL_Craft() && (IsTakingOff || HTOLPhase == HTOL_FINAL_GLIDE || HTOLPhase == HTOL_ROLLOUT)) {
@@ -1931,14 +1974,6 @@ Matrix3D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Matrix(int * key)
 			if (key) {
 				*key = -1;
 			}
-			float smooth_pitch = 0.0f;
-			float smooth_roll = 0.0f;
-			if (key != nullptr && LinkedTo->Strength > 0 && LinkedTo->HeightAGL > 0 && LinkedTo->RTTI == RTTI_AIRCRAFT &&
-				FlightAttitude::Compute_Pose(*static_cast<AircraftClass const *>(LinkedTo), *this, smooth_pitch, smooth_roll)) {
-				mtx.Rotate_Y(smooth_pitch);
-				mtx.Rotate_X(smooth_roll);
-				return(mtx);
-			}
 			int dist = (Point2D(LinkedTo->PositionCoord) - Point2D(DestinationCoord)).Length();
 			if (dist < LinkedTo->TClass->SlowdownDistance && !IsTakingOff && LinkedTo->Mission != MISSION_RETREAT) {
 				mtx.Rotate_Y(-LinkedTo->PitchAngle);
@@ -1974,6 +2009,10 @@ Matrix3D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Matrix(int * key)
 Point2D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Point(void)
 {
 	int y = 0;
+	float down = 0.0f;
+	if (Drawn_Down(down)) {
+		return(Point2D(0, static_cast<int>(std::lround(down))));
+	}
 	IFlyControlPtr flyctrl(LinkedTo);
 
 	int landing_altitude = 0;
@@ -1989,17 +2028,30 @@ Point2D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Point(void)
 		} else {
 			y = (std::sin((Frame % 20) * M_PI / 10)) * 1.5 + 0.5;
 		}
-		if (Flight_Dynamics_Active() && !Spawner_Frame_Checksum() && Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999 &&
-			!LinkedTo->TClass->IsHunterSeeker && FlightLevel > 0 && LinkedTo->HeightAGL > FlightLevel / 2) {
-			double const frac = std::clamp(
-				static_cast<double>(LinkedTo->HeightAGL - FlightLevel / 2) / static_cast<double>(std::max(1, FlightLevel / 2)),
-				0.0,
-				1.0);
-			y -= static_cast<int>(std::lround((static_cast<double>(FlightDynamics::Altitude_Band_Offset(LinkedTo->Fetch_ID())) * frac) / 10.0));
-		}
 	}
 
 	return(Point2D(0, y));
+}
+
+
+/// <summary>
+/// Fetches how far below its place the aircraft is drawn, with the part of a pixel Draw_Point leaves out:
+/// its bobbing (airmotion.h) and, among others in the air, a level of its own. Drawing only.
+/// </summary>
+/// <param name="pixels">Set to the distance, in pixels at normal zoom.</param>
+/// <returns>bool; Is it drawn so? The bobbing of 1999 is used otherwise.</returns>
+bool FlyLocomotionClass::Drawn_Down(float & pixels) const
+{
+	float pitch = 0.0f;
+	float roll = 0.0f;
+	if (LinkedTo->RTTI != RTTI_AIRCRAFT || LinkedTo->TClass->IsHunterSeeker || !RenderInterp::Flight_Pose(LinkedTo, pitch, roll, pixels)) {
+		return(false);
+	}
+	if (Flight_Dynamics_Active() && !LinkedTo->TClass->IsDropship && FlightLevel > 0 && LinkedTo->HeightAGL > FlightLevel / 2) {
+		float const share = std::clamp(static_cast<float>(LinkedTo->HeightAGL - FlightLevel / 2) / static_cast<float>(std::max(1, FlightLevel / 2)), 0.0f, 1.0f);
+		pixels -= static_cast<float>(FlightDynamics::Altitude_Band_Offset(LinkedTo->Fetch_ID())) * share / 10.0f;
+	}
+	return(true);
 }
 
 
@@ -2029,21 +2081,24 @@ void FlyLocomotionClass::Take_Off(void)
 		if (Is_HTOL_Craft() && LinkedTo->HeightAGL <= 0) {
 			HTOLOrbiting = false;
 			HTOLPhase = HTOL_TAKEOFF_ROLL;
+			HeadToCoord = COORD_NONE;
 			HTOLAnchor = LinkedTo->PositionCoord;
 			HTOLRunwayFacing = LinkedTo->PrimaryFacing.Current();
 			HTOLThresholdOffset = -160;
+			// The radio link may already point to another strip or have been broken by an attack order.
+			BuildingClass * source = Map.In_Radar(LinkedTo->PositionCoord.As_Cell()) ? Map[LinkedTo->PositionCoord].Cell_Building() : NULL;
 			BuildingClass * strip = NULL;
 			TechnoClass * dock = LinkedTo->Contact_With_Whom();
-			if (dock != NULL && dock->RTTI == RTTI_BUILDING && ((BuildingClass *)dock)->Class->IsAirstrip) {
+			if (source != NULL && source->Class->IsAirstrip && source->Is_Multi_Dock()) {
+				strip = source;
+				HeadToCoord = LinkedTo->PositionCoord;
+				HTOLAnchor = strip->Docking_Coord();
+			} else if (dock != NULL && dock->RTTI == RTTI_BUILDING && ((BuildingClass *)dock)->Class->IsAirstrip) {
 				strip = (BuildingClass *)dock;
 			} else if (LinkedTo->NavCom != NULL && LinkedTo->NavCom->RTTI == RTTI_BUILDING && ((BuildingClass *)LinkedTo->NavCom)->Class->IsAirstrip) {
 				strip = (BuildingClass *)LinkedTo->NavCom;
-			} else if (Map.In_Radar(LinkedTo->PositionCoord.As_Cell())) {
-				// Assign_Destination() breaks radio tether before Move_To()->Take_Off(), and MISSION_ATTACK may set NavCom to a non-airstrip target building.
-				BuildingClass * under = Map[LinkedTo->PositionCoord].Cell_Building();
-				if (under != NULL && under->Class->IsAirstrip) {
-					strip = under;
-				}
+			} else if (source != NULL && source->Class->IsAirstrip) {
+				strip = source;
 			}
 			if (strip != NULL) {
 				HTOLRunwayFacing = DirType(strip->Class->RunwayFacing);
@@ -2052,10 +2107,12 @@ void FlyLocomotionClass::Take_Off(void)
 			FlightLevel = 0;
 			TargetSpeed = 1.0;
 			CurrentSpeed = std::max(CurrentSpeed, 0.25);
-			LinkedTo->PrimaryFacing.Set(HTOLRunwayFacing);
-			LinkedTo->PrimaryFacing.Set_Desired(HTOLRunwayFacing);
-			LinkedTo->SecondaryFacing.Set(HTOLRunwayFacing);
-			LinkedTo->SecondaryFacing.Set_Desired(HTOLRunwayFacing);
+			if (HeadToCoord == COORD_NONE) {
+				LinkedTo->PrimaryFacing.Set(HTOLRunwayFacing);
+				LinkedTo->PrimaryFacing.Set_Desired(HTOLRunwayFacing);
+				LinkedTo->SecondaryFacing.Set(HTOLRunwayFacing);
+				LinkedTo->SecondaryFacing.Set_Desired(HTOLRunwayFacing);
+			}
 			Sound_Effect(LinkedTo->TClass->AuxSound1, LinkedTo->PositionCoord);
 			return;
 		}
@@ -2268,6 +2325,7 @@ boolean STDMETHODCALLTYPE FlyLocomotionClass::Power_Off(void)
 		Stop_Moving();
 		Riser = 0;
 	}
+	HeadToCoord = COORD_NONE;
 	HTOLPhase = HTOL_NONE;
 	HTOLOrbiting = false;
 	return(BASECLASS::Power_Off());
@@ -2531,6 +2589,7 @@ void FlyLocomotionClass::Begin_HTOL_Orbit(Coord const & anchor)
 	if (!Is_HTOL_Craft() || LinkedTo->Strength <= 0) {
 		return;
 	}
+	HeadToCoord = COORD_NONE;
 	HTOLPhase = HTOL_NONE;
 	IsLanding = false;
 	HTOLOrbiting = true;
@@ -2552,6 +2611,31 @@ void FlyLocomotionClass::Clear_HTOL_Orbit(void)
 }
 
 
+void FlyLocomotionClass::Begin_HTOL_Air_Breakoff(Coord const & point)
+{
+	if (!Is_HTOL_Craft() || LinkedTo->Strength <= 0) {
+		return;
+	}
+	HTOLOrbiting = false;
+	IsLanding = false;
+	HTOLAnchor = point;
+	DestinationCoord = point;
+	FlightLevel = LinkedTo->TClass->Flight_Level();
+	TargetSpeed = 1.0;
+	IsMoving = true;
+}
+
+
+bool FlyLocomotionClass::HTOL_Is_Air_Combat(void) const
+{
+	if (!Is_HTOL_Craft() || !RuleGate::HTOL_Air_Combat()) {
+		return(false);
+	}
+	AircraftClass const * const air = static_cast<AircraftClass const *>(LinkedTo);
+	return(air->Is_HTOL_Air_Chasing() || air->Is_HTOL_Air_Breaking_Off());
+}
+
+
 void FlyLocomotionClass::Begin_Airstrip_Approach(BuildingClass * strip)
 {
 	if (!Is_HTOL_Craft() || strip == NULL || !strip->IsActive || !strip->Class->IsAirstrip) {
@@ -2570,6 +2654,12 @@ void FlyLocomotionClass::Begin_Airstrip_Approach(BuildingClass * strip)
 		return;
 	}
 
+	if (strip->Is_Multi_Dock() && HTOL_Runway_In_Use(strip->Docking_Coord(), false)) {
+		Begin_HTOL_Orbit(strip->Center_Coord());
+		return;
+	}
+
+	HeadToCoord = COORD_NONE;
 	HTOLAnchor = strip->Docking_Coord();
 	HTOLRunwayFacing = DirType(strip->Class->RunwayFacing);
 	HTOLThresholdOffset = strip->Class->RunwayThresholdOffset;
@@ -2611,6 +2701,123 @@ void FlyLocomotionClass::Begin_Airstrip_Approach(BuildingClass * strip)
 }
 
 
+// A departure waiting at its bay yields to an active taxi, roll or approach. Arrivals wait for queued departures as well.
+bool FlyLocomotionClass::HTOL_Runway_In_Use(Coord const & runway, bool departing) const
+{
+	for (int i = 0; i < Aircraft.Count(); i++) {
+		AircraftClass * other = Aircraft[i];
+		if (other == NULL || other == LinkedTo || !other->IsActive || other->IsInLimbo || other->Strength <= 0 ||
+			other->Class == NULL || !other->Class->IsHTOL) {
+			continue;
+		}
+		FlyLocomotionClass const * fly = dynamic_cast<FlyLocomotionClass const *>(other->Locomotion.GetInterfacePtr());
+		if (fly == NULL || fly->HTOLAnchor != runway || fly->HTOLPhase == HTOL_NONE) {
+			continue;
+		}
+		bool const waiting = fly->HTOLPhase == HTOL_TAKEOFF_ROLL && fly->HeadToCoord != COORD_NONE && fly->HeadToCoord != runway;
+		if (!departing || !waiting) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+bool FlyLocomotionClass::HTOL_Is_Rolling_On_Runway(void) const
+{
+	return(HTOLPhase == HTOL_TAKEOFF_ROLL && HeadToCoord == COORD_NONE);
+}
+
+
+bool FlyLocomotionClass::HTOL_Is_Waiting_At_Bay(void) const
+{
+	return(HTOLPhase == HTOL_TAKEOFF_ROLL && HeadToCoord != COORD_NONE && HeadToCoord != HTOLAnchor);
+}
+
+
+bool FlyLocomotionClass::HTOL_Is_Taxiing(void) const
+{
+	return(HeadToCoord != COORD_NONE && (HTOLPhase == HTOL_TAKEOFF_ROLL || HTOLPhase == HTOL_ROLLOUT));
+}
+
+
+// Follows the dedicated 10x5 taxiway lane between any bay stand and the runway threshold.
+bool FlyLocomotionClass::Process_HTOL_Taxi(void)
+{
+	bool const departing = HTOLPhase == HTOL_TAKEOFF_ROLL;
+	if (LinkedTo->Strength <= 0 || !Is_Powered() || (!departing && HTOLPhase != HTOL_ROLLOUT)) {
+		HeadToCoord = COORD_NONE;
+		return(false);
+	}
+	BuildingClass * strip = NULL;
+	if (departing) {
+		if (HeadToCoord != HTOLAnchor) {
+			if (HTOL_Runway_In_Use(HTOLAnchor, true)) {
+				return(true);
+			}
+			HeadToCoord = HTOLAnchor;
+		}
+		if (Map.In_Radar(LinkedTo->PositionCoord.As_Cell())) {
+			BuildingClass * under = Map[LinkedTo->PositionCoord].Cell_Building();
+			if (under != NULL && under->Class->IsAirstrip && under->Is_Multi_Dock()) {
+				strip = under;
+			}
+		}
+	} else {
+		strip = (LinkedTo->NavCom != NULL && LinkedTo->NavCom->RTTI == RTTI_BUILDING)
+			? static_cast<BuildingClass *>(LinkedTo->NavCom) : NULL;
+		if (strip == NULL || !strip->IsActive || LinkedTo->Mission != MISSION_ENTER || LinkedTo->Contact_With_Whom() != strip ||
+			!strip->Is_In_Dock_Contact(LinkedTo) || strip->Docking_Coord() != HTOLAnchor) {
+			Begin_HTOL_Orbit(LinkedTo->PositionCoord);
+			return(false);
+		}
+		HeadToCoord = strip->Docking_Coord_For(LinkedTo);
+	}
+
+	Coord const here = LinkedTo->PositionCoord;
+	double const rwy_rad = HTOLRunwayFacing.As_Radian();
+	Coord const goal = departing ? HTOLAnchor : HeadToCoord;
+	double stand_along = 0.0, stand_lat = 0.0;
+	if (!departing) {
+		HTOL::Runway_Projection(HeadToCoord, HTOLAnchor, HTOLRunwayFacing, stand_along, stand_lat);
+	} else if (strip != NULL) {
+		double dummy_a = 0.0;
+		HTOL::Runway_Projection(strip->Docking_Coord_For_Slot(0), HTOLAnchor, HTOLRunwayFacing, dummy_a, stand_lat);
+	} else {
+		double cur_a = 0.0;
+		HTOL::Runway_Projection(here, HTOLAnchor, HTOLRunwayFacing, cur_a, stand_lat);
+	}
+	HTOL::Vec3 const wp_v = HTOL::Taxiway_Next_Waypoint_Pure(
+		HTOL::To_Vec3(here), stand_lat, stand_along, HTOL::To_Vec3(HTOLAnchor), rwy_rad, departing);
+	Coord next(wp_v.X, wp_v.Y, here.Z);
+	if (Distance(Point2D(here), Point2D(goal)) <= 2) {
+		next = Coord(goal.X, goal.Y, here.Z);
+	}
+
+	int const distance = Distance(Point2D(here), Point2D(next));
+	DirType const park_dir = departing
+		? HTOLRunwayFacing
+		: DirType(Dir256(HTOL::Stand_Parking_Facing_Dir256(HTOLRunwayFacing.As_Dir256())));
+	DirType const turn = distance > 0 ? Direction(here, next) : park_dir;
+	LinkedTo->PrimaryFacing.Set_Desired(turn);
+	LinkedTo->SecondaryFacing.Set_Desired(turn);
+	if (LinkedTo->PrimaryFacing.Is_Rotating()) {
+		return(true);
+	}
+	if (distance > 0) {
+		int const speed = CELL_LEPTON / 10;
+		LinkedTo->Mark(MARK_UP);
+		LinkedTo->Set_Coord(distance > speed ? Move_Coord(here, turn, speed) : next);
+		LinkedTo->Mark(MARK_DOWN);
+	} else if (departing) {
+		HeadToCoord = COORD_NONE;
+	} else {
+		Landing_Takeoff_AI();
+	}
+	return(true);
+}
+
+
 void FlyLocomotionClass::Step_HTOL_Navigation(void)
 {
 	if (!Is_HTOL_Craft()) {
@@ -2629,6 +2836,9 @@ void FlyLocomotionClass::Step_HTOL_Navigation(void)
 			DestinationCoord = (LinkedTo->NavCom->RTTI == RTTI_BUILDING && static_cast<BuildingClass const *>(LinkedTo->NavCom)->Is_Multi_Dock())
 				? static_cast<BuildingClass const *>(LinkedTo->NavCom)->Docking_Coord_For(LinkedTo)
 				: LinkedTo->NavCom->Destination_Coord();
+			if (RuleGate::HTOL_Air_Combat() && LinkedTo->TarCom && LinkedTo->Ammo) {
+				DestinationCoord.Z = LinkedTo->TClass->Flight_Level() + Map.Get_Height_GL(DestinationCoord);
+			}
 		} else {
 			DestinationCoord = HTOL::Offset_In_Runway_Frame(
 				HTOLAnchor, HTOLRunwayFacing, (double)HTOL::Takeoff_Roll_For(HTOLThresholdOffset), 0.0, HTOLAnchor.Z);
@@ -2642,12 +2852,19 @@ void FlyLocomotionClass::Step_HTOL_Navigation(void)
 	if (HTOLPhase >= HTOL_DOWNWIND && HTOLPhase <= HTOL_ROLLOUT) {
 		BuildingClass * strip = (LinkedTo->NavCom != NULL && LinkedTo->NavCom->RTTI == RTTI_BUILDING)
 			? (BuildingClass *)LinkedTo->NavCom : NULL;
-		if (strip == NULL || !strip->IsActive || !strip->Class->IsAirstrip || LinkedTo->Mission != MISSION_ENTER) {
+		if (strip == NULL || !strip->IsActive || !strip->Class->IsAirstrip || LinkedTo->Mission != MISSION_ENTER ||
+			(strip->Is_Multi_Dock() && !strip->Is_In_Dock_Contact(LinkedTo))) {
 			Begin_HTOL_Orbit(LinkedTo->PositionCoord);
 			return;
 		}
 
-		HTOLAnchor = strip->Docking_Coord();
+		if (strip->Is_Multi_Dock() && HTOL_Runway_In_Use(strip->Docking_Coord(), false)) {
+		Begin_HTOL_Orbit(strip->Center_Coord());
+		return;
+	}
+
+	HeadToCoord = COORD_NONE;
+	HTOLAnchor = strip->Docking_Coord();
 		HTOLRunwayFacing = DirType(strip->Class->RunwayFacing);
 		HTOLThresholdOffset = strip->Class->RunwayThresholdOffset;
 		DirType const approach_facing = HTOL::Approach_Facing(HTOLRunwayFacing, HTOLThresholdOffset);
@@ -2740,6 +2957,59 @@ void FlyLocomotionClass::Step_HTOL_Navigation(void)
 		return;
 	}
 
+	if (HTOL_Is_Air_Combat() && !IsTakingOff && LinkedTo->HeightAGL > 0) {
+		AircraftClass const * const air = static_cast<AircraftClass const *>(LinkedTo);
+		HTOLOrbiting = false;
+		IsLanding = false;
+		IsMoving = true;
+		FlightLevel = LinkedTo->TClass->Flight_Level();
+		TargetSpeed = 1.0;
+		if (air->Is_HTOL_Air_Breaking_Off()) {
+			DestinationCoord = HTOLAnchor;
+		} else if (LinkedTo->TarCom != NULL) {
+			int tgt_vx = 0;
+			int tgt_vy = 0;
+			if (FootClass const * const tfoot = LinkedTo->TarCom->As_FootClass()) {
+				if (FlyLocomotionClass const * const tfly = dynamic_cast<FlyLocomotionClass const *>(tfoot->Locomotion.GetInterfacePtr())) {
+					if (tfly->Has_Flight_Vel()) {
+						tgt_vx = tfly->Vel_X_Q8();
+						tgt_vy = tfly->Vel_Y_Q8();
+					}
+				}
+				if (tgt_vx == 0 && tgt_vy == 0 && tfoot->Locomotion != NULL) {
+					int const tspd = const_cast<FootClass *>(tfoot)->Locomotion->Apparent_Speed();
+					if (tspd > 0) {
+						int tfx = 0;
+						int tfy = 0;
+						FlightDynamics::Heading_Unit_Q12(static_cast<uint16_t>(tfoot->PrimaryFacing.Current().As_Int() & 0xFFFF), tfx, tfy);
+						tgt_vx = static_cast<int>((int64_t(tfx) * tspd * FlightDynamics::Q8) / FlightDynamics::Q12);
+						tgt_vy = static_cast<int>((int64_t(tfy) * tspd * FlightDynamics::Q8) / FlightDynamics::Q12);
+					}
+				}
+			}
+			WeaponTypeClass const * const w = air->Get_Class_Weapon_Data(air->Active_Attack_Weapon())->Weapon;
+			int const proj_spd = (w != NULL && w->MaxSpeed > 0) ? (int)w->MaxSpeed : (int)LinkedTo->TClass->MaxSpeed;
+			int const w_range = air->Weapon_Range(air->Active_Attack_Weapon());
+			HTOL::PlayBounds const bounds = HTOL::Make_Play_Bounds(
+				Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
+			HTOL::Vec3 const aim = HTOL::Air_Pursuit_Point(
+				HTOL::To_Vec3(LinkedTo->Center_Coord()),
+				std::max(1, (int)LinkedTo->TClass->MaxSpeed),
+				HTOL::To_Vec3(LinkedTo->TarCom->Center_Coord()),
+				tgt_vx,
+				tgt_vy,
+				proj_spd,
+				w_range,
+				bounds);
+			DestinationCoord = Coord(aim.X, aim.Y, 0);
+		}
+		DestinationCoord.Z = Map.Get_Height_GL(DestinationCoord) + FlightLevel;
+		DirType const want = Direction(LinkedTo->Center_Coord(), DestinationCoord);
+		LinkedTo->PrimaryFacing.Set_Desired(want);
+		LinkedTo->SecondaryFacing = LinkedTo->PrimaryFacing;
+		return;
+	}
+
 	if (HTOLOrbiting) {
 		if (!IsMoving || LinkedTo->TarCom != NULL || LinkedTo->Mission == MISSION_ATTACK) {
 			HTOLOrbiting = false;
@@ -2753,7 +3023,13 @@ void FlyLocomotionClass::Step_HTOL_Navigation(void)
 		TargetSpeed = 1.0;
 		DestinationCoord = HTOL::Next_Orbit_Waypoint(LinkedTo->PositionCoord, HTOLAnchor, FlightLevel, HTOL::ORBIT_RADIUS_LEPTONS);
 		LinkedTo->PrimaryFacing.Set_Desired(Direction(LinkedTo->Center_Coord(), DestinationCoord));
-		LinkedTo->SecondaryFacing.Set_Desired(LinkedTo->PrimaryFacing.Current());
+		if (RuleGate::HTOL_Air_Combat()) {
+			LinkedTo->SecondaryFacing = LinkedTo->PrimaryFacing;
+		} else {
+			LinkedTo->SecondaryFacing.Set_Desired(LinkedTo->PrimaryFacing.Current());
+		}
+	} else if (RuleGate::HTOL_Air_Combat() && !IsLanding && LinkedTo->HeightAGL > 0) {
+		LinkedTo->SecondaryFacing = LinkedTo->PrimaryFacing;
 	}
 }
 
@@ -2791,9 +3067,9 @@ bool FlyLocomotionClass::Process_HTOL_Landing(void)
 
 	if (HTOLPhase == HTOL_ROLLOUT) {
 		int const dist_pad = Distance(Point2D(here), Point2D(HTOLAnchor));
-		if (dist_pad <= std::max(Apparent_Speed() + 16, HTOL::ROLLOUT_DONE_LEPTONS) ||
+		if (HeadToCoord != COORD_NONE || dist_pad <= std::max(Apparent_Speed() + 16, HTOL::ROLLOUT_DONE_LEPTONS) ||
 			along >= (double)HTOL::ROLLOUT_DONE_LEPTONS) {
-			Coord dock = HTOLAnchor;
+			Coord dock = HeadToCoord != COORD_NONE ? HeadToCoord : HTOLAnchor;
 			dock.Z = Map.Get_Height_GL(dock);
 			if (Map[dock].IsUnderBridge && HTOLAnchor.Z >= BRIDGE_LEPTON_HEIGHT + dock.Z) {
 				dock.Z += BRIDGE_LEPTON_HEIGHT;
@@ -2813,17 +3089,30 @@ bool FlyLocomotionClass::Process_HTOL_Landing(void)
 			RemZ_Q8 = 0;
 			CrashBankSign = 0;
 			HasFlightVel = false;
-			if (HTOL::Is_Turnaround_Runway(HTOLThresholdOffset)) {
-				LinkedTo->PrimaryFacing.Set_Desired(HTOLRunwayFacing);
-				LinkedTo->SecondaryFacing.Set_Desired(HTOLRunwayFacing);
+			bool const multi_parked = (HeadToCoord != COORD_NONE);
+			if (!multi_parked && LinkedTo->NavCom != NULL && LinkedTo->NavCom->RTTI == RTTI_BUILDING) {
+				BuildingClass * strip = static_cast<BuildingClass *>(LinkedTo->NavCom);
+				if (strip->Is_Multi_Dock() && strip->Is_In_Dock_Contact(LinkedTo)) {
+					HeadToCoord = strip->Docking_Coord_For(LinkedTo);
+					LinkedTo->Set_Height_AGL(1);
+					return(false);
+				}
+			}
+			HeadToCoord = COORD_NONE;
+			DirType const rest_dir = multi_parked
+				? DirType(Dir256(HTOL::Stand_Parking_Facing_Dir256(HTOLRunwayFacing.As_Dir256())))
+				: HTOLRunwayFacing;
+			if (!multi_parked && HTOL::Is_Turnaround_Runway(HTOLThresholdOffset)) {
+				LinkedTo->PrimaryFacing.Set_Desired(rest_dir);
+				LinkedTo->SecondaryFacing.Set_Desired(rest_dir);
 				if (LinkedTo->PrimaryFacing.Is_Rotating()) {
 					return(false);
 				}
 			}
-			LinkedTo->PrimaryFacing.Set(HTOLRunwayFacing);
-			LinkedTo->PrimaryFacing.Set_Desired(HTOLRunwayFacing);
-			LinkedTo->SecondaryFacing.Set(HTOLRunwayFacing);
-			LinkedTo->SecondaryFacing.Set_Desired(HTOLRunwayFacing);
+			LinkedTo->PrimaryFacing.Set(rest_dir);
+			LinkedTo->PrimaryFacing.Set_Desired(rest_dir);
+			LinkedTo->SecondaryFacing.Set(rest_dir);
+			LinkedTo->SecondaryFacing.Set_Desired(rest_dir);
 			IsLanding = false;
 			IsTakingOff = false;
 			IsMoving = false;

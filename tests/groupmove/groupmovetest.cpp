@@ -39,7 +39,7 @@ struct GridWorld
 	std::vector<bool> Blocked;
 	std::vector<bool> Seen;
 
-	GridWorld(void) : Level(W * H, 0), Bridge(W * H, false), ZoneId(W * H, 1), Blocked(W * H, false), Seen(W * H, true) {}
+	GridWorld(void) : Level(static_cast<size_t>(W) * static_cast<size_t>(H), 0), Bridge(static_cast<size_t>(W) * static_cast<size_t>(H), false), ZoneId(static_cast<size_t>(W) * static_cast<size_t>(H), 1), Blocked(static_cast<size_t>(W) * static_cast<size_t>(H), false), Seen(static_cast<size_t>(W) * static_cast<size_t>(H), true) {}
 
 	int At(CellXY c) const { return c.Y * W + c.X; }
 	bool Inside(CellXY c) const { return c.X >= 0 && c.Y >= 0 && c.X < W && c.Y < H; }
@@ -62,7 +62,7 @@ static std::vector<CellXY> Stock_Spread(GridWorld const & world, std::vector<Gro
 	int const count = int(movers.size());
 	std::vector<CellXY> command_cells(movers.size(), cell);
 	std::vector<bool> command_issued(movers.size(), false);
-	std::vector<bool> marks(world.W * world.H, false);
+	std::vector<bool> marks(static_cast<size_t>(world.W) * static_cast<size_t>(world.H), false);
 
 	for (int index = 0; index < count; index++) {
 		CellXY assigned_cell = cell;

@@ -25,7 +25,6 @@ class CellClass;
 **	hull (aiming a fixed gun) becomes a pivot about its front wheels lasting the stock turn time.
 **	Without car mode (Classic and CnCNet rulesets) it behaves as DriveLocomotionClass and turns on
 **	the spot with the stock three-point short tracks.
-**	Shares the exact serialized state layout of DriveLocomotionClass.
 */
 class WheeledLocomotionClass : public DriveLocomotionClass
 {
@@ -48,6 +47,9 @@ class WheeledLocomotionClass : public DriveLocomotionClass
 		// Whether car mode is active for this match (Definitive ruleset; deterministic across all peers).
 		static bool Car_Mode_Allowed(void);
 
+		// Whether it is turning on the spot.
+		bool Is_Turning(void) const { return(InTurn); }
+
 	protected:
 		virtual bool Should_Jump_Tracks(void) const override;
 		virtual bool Use_Car_Turning(void) const override;
@@ -58,9 +60,7 @@ class WheeledLocomotionClass : public DriveLocomotionClass
 		virtual bool Start_Of_Move(bool & stop_processing, bool retry = true, bool force_straight = false) override;
 		virtual bool Handle_Pre_Move_Turn(bool & stop_processing, bool retry, bool force_straight, FacingType & facing, Coord & dest, bool & out_result) override;
 		virtual void Before_Reverse_Decision(void) override;
-
-		// Whether the vehicle may back up on its own: reverse hooks, three-point turns, automatic reversing.
-		virtual bool Can_Back_And_Fill(void) const;
+		virtual bool Can_Come_Round(void) override;
 
 		// Distance in leptons from the centre to the point a turn on the spot pivots about.
 		virtual int Pivot_Radius(void) const;
@@ -78,7 +78,10 @@ class WheeledLocomotionClass : public DriveLocomotionClass
 		bool Drive_Pivot(bool just_started);
 		bool Finish_Turn(void);
 		bool Hook_Fits(DirType body) const;
+		bool Find_U_Turn(FacingType & out, FacingType & cross, bool & to_right) const;
 		bool Try_U_Turn(void);
+		bool Has_Way_Round(void) const;
+		virtual bool Comes_Round_On_U_Turn(void) const override;
 		bool Fixed_Gun_Target_Heading(int & heading16) const;
 		void Build_Segment(void);
 		bool Must_Stop_At_Head_To(int arrive16) const;
@@ -88,12 +91,13 @@ class WheeledLocomotionClass : public DriveLocomotionClass
 		bool Finish_Segment(int leftover);
 		bool Drive_Three_Point_Turn(bool just_started);
 		bool Settle_Short_Track(void);
-		bool Auto_Reverse_Fits(void) const;
+		bool Auto_Reverse_Fits(bool begun) const;
 		int Next_Hull16(FacingType next) const;
+		bool Backs_Next_Step(void) const;
 
 		/*
-		**	Runtime-only motion state, rebuilt from the saved position, facing, head-to cell and path
-		**	when missing, so the serialized layout stays identical to DriveLocomotionClass.
+		**	Motion state. What an older save lacks of it is rebuilt from the saved position, facing, head-to
+		**	cell and path.
 		*/
 		CarPath::Segment Seg;
 		CarPath::Vec2 SegOrigin;
@@ -115,6 +119,7 @@ class WheeledLocomotionClass : public DriveLocomotionClass
 		int UTurnSteps = 0;					// Steps of a U-turn still to drive.
 		int UTurnArrive16 = 0;				// Exit heading at the side cell of a forward U-turn.
 		FacingType UTurnCross = FACING_NONE;	// Second step of the U-turn (replan cancels it if changed).
+		Cell LastIntermediateTriggerCell = Cell(0, 0);	// Transient guard against re-firing a curve cell trigger.
 
 		CarPath::ThreePointTurn Turn;
 		TurnKind Kind = TurnKind::THREE_POINT;

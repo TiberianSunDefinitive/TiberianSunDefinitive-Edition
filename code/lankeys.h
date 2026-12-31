@@ -53,6 +53,8 @@ class KeyPairClass
 		// Makes the pair. False when Windows offers no such keys; the lobby then stays closed.
 		bool Create(void);
 
+		void Swap(KeyPairClass & other) noexcept;
+
 		std::string const & Key(void) const {return(PublicKey);}
 		std::string const & ID(void) const {return(PublicID);}
 

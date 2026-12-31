@@ -27,6 +27,8 @@ class ObjectClass;
 //   ScrollPath=yes         moves the view along a fixed back-and-forth path every game frame, to
 //                          exercise scrolling (the camera is not simulation state)
 //   ScrollSpeed=n          pixels per frame along the path, 1 to 64 (default 6)
+//   ScrollFrom=n           the frame the path begins with (default 2)
+//   HoldDetail=yes         World supersampling = Auto keeps its step, however busy the machine is
 //   EffectsOff1=frame:n    from this frame on EffectsOff is n (up to EffectsOff16, in the order of their frames), for pictures with and without
 //   EffectsOff=n           sum of the VIEWDIAG_OFF_ values below: draws the picture without those effects, to
 //                          tell in a capture which effect a shape belongs to
@@ -145,6 +147,10 @@ float Viewdiag_Anim_Ground_Share(void);
 //   band fix, 7 lets the camera zoom place the view as release 26.11.27 did (a scroll during a zoom is put back, the shown part is not kept
 //   in the camera box), 9 draws the sun shadow lift on tiles outside the map as release 26.11.21 did. A hidden bench aid: presentation only.
 int Viewdiag_Edge_Debug(void);
+bool Viewdiag_Hold_Detail(void);
+
+// Bench only: has the script of wheel steps (ZoomPlay) asked for the end of the run?
+bool Viewdiag_Play_Over(void);
 // [Benchmark] ContactDebug=n: the terrain pass paints the contact darkening's inputs (gputerrain.cpp Contact_Update_Field, on
 //   even with the option off): 1 the ground reference's height (a band a level, cliff faces at their own height, tinted), 2 what
 //   casts (structure bodies red, walls yellow, cliff top edges cyan) over the field in blue, 3 the field alone, 4 the G-buffer

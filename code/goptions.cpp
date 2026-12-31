@@ -40,6 +40,7 @@
 #include "data.h"
 #include "dbgprint.h"
 #include "gamedlg.h"
+#include "liveplay.h"
 #include "language/language.h"
 #include "loaddlg.h"
 #include "ownrdraw.h"
@@ -165,6 +166,9 @@ INT_PTR CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 		case WM_COMMAND: {
 			int code = HIWORD(wparam);
 			int* retval = (int *)GetWindowLongPtr(window, DWLP_USER);
+			int const command = LOWORD(wparam);
+			if (LivePlay::Active() && (command == IDC_SAVE_GAME || command == IDC_LOAD_GAME
+				|| command == IDC_DELETE_GAME || command == IDC_BRIEFING)) return TRUE;
 
 			switch (LOWORD(wparam)) {
 
@@ -312,6 +316,13 @@ INT_PTR CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 void Game_Options_On_INITDIALOG(HWND window)
 {
 	HWND handle;
+
+	if (LivePlay::Active()) {
+		for (int id : {IDC_SAVE_GAME, IDC_LOAD_GAME, IDC_DELETE_GAME, IDC_BRIEFING}) {
+			if (HWND item = GetDlgItem(window, id)) EnableWindow(item, FALSE);
+		}
+		return;
+	}
 
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
 		bool present = LoadOptionsClass().Files_Present();

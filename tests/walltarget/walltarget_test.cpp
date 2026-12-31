@@ -86,5 +86,21 @@ int main()
 	Expect(Can_Evaluate_Wall_Weapon(true, true, true, true, true), "AG wall-destroyer can evaluate wall");
 	Expect(Can_Evaluate_Wall_Weapon(true, true, true, false, false), "null bullet falls back to warhead wall flag");
 
+	// Cell-as-ground and weapon-layer helpers (Build 2 B2-01)
+	Expect(!Target_On_Ground(false, false), "neither ground nor cell stays false");
+	Expect(Target_On_Ground(true, false), "ground object counts as ground");
+	Expect(Target_On_Ground(false, true), "bare cell counts as ground");
+	Expect(!Weapon_May_Hit_Layer(false, false, true, true, true, false, false, true), "missing weapon cannot hit cell");
+	Expect(!Weapon_May_Hit_Layer(true, false, true, true, false, false, false, true), "AA-only rejects bare cell");
+	Expect(Weapon_May_Hit_Layer(true, false, true, false, true, false, false, true), "ground-only accepts bare cell");
+	Expect(!Weapon_May_Hit_Layer(true, false, true, false, true, true, false, false), "ground-only rejects flyer");
+	Expect(Weapon_May_Hit_Layer(true, false, true, true, false, true, false, false), "AA-only accepts flyer");
+	Expect(Weapon_May_Hit_Layer(true, true, false, false, false, false, true, false), "spawner without bullet stays allowed");
+	Expect(!May_Never_Hit_Slots(true, true, false, false, false, false, false, false), "hunter-seeker exempt");
+	Expect(!May_Never_Hit_Slots(false, false, false, false, false, false, false, false), "unarmed unit never flagged");
+	Expect(May_Never_Hit_Slots(false, true, false, false, false, false, false, false), "ground-only armed unit cannot hit flyer");
+	Expect(May_Never_Hit_Slots(false, true, false, false, false, false, true, true), "independent tertiary slot ignored");
+	Expect(!May_Never_Hit_Slots(false, true, false, false, false, true, true, true), "dependent tertiary AA slot allows hitting flyer");
+
 	return(failures == 0 ? 0 : 1);
 }

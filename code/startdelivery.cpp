@@ -23,6 +23,7 @@
 #include "foot.h"
 #include "gamemode.h"
 #include "globals.h"
+#include "liveplay.h"
 #include "house.h"
 #include "houstype.h"
 #include "ilocos.h"
@@ -599,6 +600,8 @@ void StartDelivery::Reset(void)
 
 bool StartDelivery::Is_Wanted(void)
 {
+	// The map editor needs the armies in place and combat enabled on the very first tick.
+	if (LivePlay::Pending() || LivePlay::Active()) return false;
 	if (!Config.Enabled || Session.Type == GAME_NORMAL || !Rulesets::Is_Definitive() || Scen->Special.IsCaptureTheFlag) {
 		return(false);
 	}

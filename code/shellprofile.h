@@ -7,15 +7,10 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-// The v2 profile picker: the player's profiles listed, with a field to start a new one.
-// Choosing a profile switches to it on the spot, so the saves, key bindings, gameplay
-// options and multiplayer identity in use are the new player's.
-
 #pragma once
 
 // Opens the picker over the front end.
-// Returns 1 if the active profile changed, 0 if it did not, or -1 when the shell cannot draw
-// and nothing was shown.
+// Returns 1 to refresh profile data, 0 for no profile change, or -1 when unavailable.
 int Shell_Profile_Picker(void);
 
 // Test only (HoloShot, HoloShotSet=p2c; queue/w2/holopages-2520.md, part 2): the picker as a window over the holotable menu,

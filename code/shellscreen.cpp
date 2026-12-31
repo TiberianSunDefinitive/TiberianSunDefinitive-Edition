@@ -8,6 +8,7 @@
  ******************************************************************************/
 
 #include "always.h"
+#include "audiosample.h"
 
 #include "shellscreen.h"
 
@@ -15,14 +16,19 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_xmouse.h"
+#include "accessoptions.h"
 #include "bgfxbackend.h"
+#include "commander.h"
+#include "cliprecorder.h"
 #include "conquer.h"
 #include "dbgprint.h"
 #include "spawner.h"
 #include "dsaudio.h"
+#include "formtext.h"
 #include "gamewindow.h"
 #include "globals.h"
 #include "keyboard.h"
+#include "keyholdrule.h"
 #include "msgloop.h"
 #include "netshare.h"
 #include "opsmapdress.h"
@@ -34,6 +40,9 @@
 #include "options.h"
 #include "ownrdraw.h"
 #include "rules.h"
+#include "screencaplogic.h"
+#include "session.h"
+#include "shellcloud.h"
 #include "shellholo.h"
 #include "holotext.h"
 #include "shellmenu.h"
@@ -41,6 +50,7 @@
 #include "surface.h"
 #include "taunt.h"
 #include "video.h"
+#include "vidscale.h"
 #include "viewdiag.h"
 #include "voc.h"
 
@@ -49,6 +59,19 @@
 #include <cmath>
 #include <cstring>
 #include <vector>
+
+
+/*
+**	The screens open now, the newest last; a screen can open another over itself.
+**	Suspended is true while a screen is inside its own input callback (e.g. Play_Movie),
+**	so modal non-shell loops keep using Keyboard->Message_Handler unless a child shell opens.
+*/
+struct OpenScreenEntry {
+	ShellScreenClass const * Screen = nullptr;
+	bool Suspended = false;
+};
+static std::vector<OpenScreenEntry> _OpenScreens;
+static FormInputQueueClass _ShellInput;
 
 
 unsigned Shell_Colorref_To_RGB(COLORREF color)
@@ -86,6 +109,44 @@ std::string Shell_From_Ansi(char const * text)
 		out.pop_back();
 	}
 	return(out);
+}
+
+
+std::string Shell_Mission_Name(std::string const & name)
+{
+	std::size_t at = 0;
+	auto const skip = [&](auto keep) {while (at < name.size() && keep((unsigned char)name[at])) at++;};
+	auto const space = [](unsigned char c) {return(c == ' ');};
+	auto const digit = [](unsigned char c) {return(c >= '0' && c <= '9');};
+	if (_strnicmp(name.c_str(), "GDI", 3) != 0 && _strnicmp(name.c_str(), "NOD", 3) != 0) return(name);
+	at = 3;
+	skip(space);
+	std::size_t const number = at;
+	skip(digit);
+	if (at == number) return(name);
+	if (at < name.size() && isalpha((unsigned char)name[at])) at++;
+	skip(space);
+	if (at >= name.size() || name[at] != ':') return(name);
+	at++;
+	skip(space);
+	return(at < name.size() ? name.substr(at) : name);
+}
+
+
+std::string Shell_Short_Date(SYSTEMTIME const & time)
+{
+	char date[64] = {};
+	if (!GetDateFormatA(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &time, nullptr, date, sizeof(date))) return(std::string());
+	return(Shell_From_Ansi(date));
+}
+
+
+std::string Shell_Short_Date(std::string const & stamp)
+{
+	SYSTEMTIME time = {};
+	if (sscanf_s(stamp.c_str(), "%hu-%hu-%hu", &time.wYear, &time.wMonth, &time.wDay) != 3) return(stamp);
+	std::string const date = Shell_Short_Date(time);
+	return(date.empty() ? stamp.substr(0, 10) : date);
 }
 
 
@@ -238,7 +299,7 @@ namespace {
 		if (hit.W >= 3839.0f && hit.H >= 2159.0f) {
 			return(false);
 		}
-		if (hit.Flags == SHELL_HIT_PLAIN && hit.W >= 600.0f && hit.H >= 300.0f) {
+		if ((hit.Flags & ~HOLO_HIT_ZOOM) == SHELL_HIT_PLAIN && hit.W >= 600.0f && hit.H >= 300.0f) {
 			return(false);
 		}
 		return(true);
@@ -557,6 +618,15 @@ void ShellScreenClass::Capture_Backdrop(void)
 }
 
 
+static unsigned Modal_Ground(ShellSkin::SkinType const & skin)
+{
+	unsigned rule = SHELL_RULE;
+	int alpha = SHELL_QUIET_REST;
+	skin.Map(ShellSkin::FILL, rule, alpha);
+	return ShellSkin::Blend(skin.PopupFill, rule, alpha);
+}
+
+
 /// <summary>
 /// A dialog over the holotable: the canvas, transparent but for the darkened surround and the
 /// dialog, goes to the holotable's modal layer, and the holotable's own pass presents it, so the
@@ -564,12 +634,13 @@ void ShellScreenClass::Capture_Backdrop(void)
 /// </summary>
 void ShellScreenClass::Redraw_Holo(bool present)
 {
+	Prepare_Navigation();
 	DWORD now = GetTickCount();
 	if (!GpuShell_Has_Layer(HOLO_MODAL)) {
 		Dirty = true;	// first frame, or the device was reset
 	}
 	// A line of the window that scrolls moves on the window itself (20 a second).
-	if (PageMarquees.Page_Due(HoloShellClass::Get().Now())) {
+	if (PageMarquees.Page_Due(HoloShellClass::Get().Now()) || PageLogos.Page_Due(HoloShellClass::Get().Now())) {
 		Dirty = true;
 	}
 	bool const drew = Dirty;
@@ -590,11 +661,13 @@ void ShellScreenClass::Redraw_Holo(bool present)
 		Canvas.Set_Skin(&PageSkin);
 		PageMarquees.Begin(HoloShellClass::Get().Now());
 		PageMarquees.Open = false;
+		PageLogos.Begin(HoloShellClass::Get().Now());
 		if (Box_Width() > 0.0f && Box_Height() > 0.0f) {
 			Shell_Modal_Backing(Canvas, 0.0f, 0.0f, Box_Width(), Box_Height());
 			Canvas.Set_Clip(0.0f, 0.0f, Box_Width(), Box_Height());
 		}
 		Audio_Service_Streams();
+		Reset_Panels();
 		Render(Canvas);
 		Audio_Service_Streams();
 		Canvas.Clear_Clip();
@@ -603,12 +676,15 @@ void ShellScreenClass::Redraw_Holo(bool present)
 			Draw_Tip(Canvas);
 		}
 		PageMarquees.End();
+		PageLogos.End();
 		Canvas.Set_Skin(nullptr);
 		Canvas.Sync();
 		GpuShell_Upload(HOLO_MODAL, Canvas.Get_Pixels(), Canvas.Get_Width(), Canvas.Get_Height());
 		Dirty = false;
 	}
+	HoloShellClass::Get().Set_Modal_Panels(Moving.Parts, Modal_Ground(PageSkin));
 	HoloShellClass::Get().Set_Modal(true);
+	PageLogos.Pass_Modal(Scale, OffX, OffY);
 	if (present && (drew || now - LastPresent >= 15)) {
 		HoloShellClass & holo = HoloShellClass::Get();
 		holo.Set_Modal(true);
@@ -623,6 +699,7 @@ void ShellScreenClass::Redraw_Holo(bool present)
 
 void ShellScreenClass::Redraw_Holo_Screen(bool force, DWORD now)
 {
+	Prepare_Navigation();
 	HoloShellClass & holo = HoloShellClass::Get();
 	if (!force && !Dirty && now != 0 && now - LastPresent < 15) {
 		return;
@@ -633,7 +710,7 @@ void ShellScreenClass::Redraw_Holo_Screen(bool force, DWORD now)
 		Dirty = true;
 	}
 	// A flat page's lines that scroll past its sprites move on the page itself.
-	if (HoloPage && PageMarquees.Page_Due(holo.Now())) {
+	if ((HoloPage && PageMarquees.Page_Due(holo.Now())) || PageLogos.Page_Due(holo.Now())) {
 		Dirty = true;
 	}
 	bool const drew = Dirty;
@@ -642,6 +719,7 @@ void ShellScreenClass::Redraw_Holo_Screen(bool force, DWORD now)
 		Tips.clear();
 		Animating = false;
 		Dirty = false;
+		Reset_Panels();
 		ShellCanvasClass & page = holo.Begin_Page(ScreenWidth, ScreenHeight, Scale, OffX, OffY);
 		// A flat page draws itself in the scheme's colours through the skin; its scrolling lines go to sprites,
 		// except while a list or a tip is drawn over the page (they would sit over it).
@@ -651,6 +729,7 @@ void ShellScreenClass::Redraw_Holo_Screen(bool force, DWORD now)
 			PageMarquees.Begin(holo.Now());
 			PageMarquees.Open = !TipHover.Shown && !DropdownState.Open;
 		}
+		PageLogos.Begin(holo.Now());
 		Audio_Service_Streams();
 		Render(page);
 		Audio_Service_Streams();
@@ -663,9 +742,19 @@ void ShellScreenClass::Redraw_Holo_Screen(bool force, DWORD now)
 			PageMarquees.End();
 			page.Set_Skin(nullptr);
 		}
+		PageLogos.End();
 		holo.Commit_Page(Holo_Page_Fade());
 	}
+	holo.Navigation_Layout().Shade = PageShade;
 	Holo_Frame(dt);
+	PageLogos.Pass();
+	auto & layout = holo.Navigation_Layout();
+	layout.Parts = Moving.Parts;
+	if (layout.Popup.W <= 0) layout.Popup = DrawnPopup;
+	if (layout.Popup.W > 0 && !PopupVisible) PopupOrigin = LastPress;
+	PopupVisible = layout.Popup.W > 0;
+	if (PopupVisible && layout.PopupOrigin.W <= 0) layout.PopupOrigin = PopupOrigin;
+	LastPress = {};
 	Shell_Update_Holo_Hum(true);
 	holo.Present();
 	if (now != 0) {
@@ -702,6 +791,7 @@ void ShellScreenClass::Leave_Holotable(void)
 
 ShellThemeMode ShellScreenClass::Holo_Page_Theme(void) const
 {
+	if (Backdrop && GameActive && ScenarioActive && !HoloModal && !HoloOwn) return(Shell_Match_Theme());
 	return(HoloShellClass::Get().Scheme_Theme());
 }
 
@@ -731,7 +821,7 @@ void ShellScreenClass::Holo_Frame(double dt)
 void ShellScreenClass::Draw_Header_Emblem_Sprite(void)
 {
 	if (!HoloPage || !HeaderSpinEmblem) return;
-	HoloShellClass::Get().Add_Spinning_Emblem(15, HeaderSpinNod, HeaderSpinX, HeaderSpinY, HeaderSpinSize, true, 1.0f);
+	HoloShellClass::Get().Add_Spinning_Emblem(15, HeaderSpinNod, HeaderSpinX, HeaderSpinY, HeaderSpinSize, false, 1.0f);
 }
 
 
@@ -743,7 +833,14 @@ double ShellScreenClass::Holo_Shot_Passes(int passes, bool page)
 	for (int pass = 0; pass < passes; pass++) {
 		if (page) Dirty = true;
 		Windows_Message_Handler();
-		Redraw_Holo_Screen(true);
+		if (HoloModal || IngameModal) {
+			// A dialog such as Save draws over the page. Sample the same layer as Step().
+			LastPresent = 0;
+			Redraw();
+		} else {
+			// Also used by Show_Once before the page enters its dialog loop.
+			Redraw_Holo_Screen(true);
+		}
 	}
 	QueryPerformanceCounter(&t1);
 	return((double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)frequency.QuadPart / std::max(1, passes));
@@ -760,11 +857,28 @@ void ShellScreenClass::Holo_Shot_Still(char const * folder, char const * name)
 }
 
 
+void ShellScreenClass::Holo_Shot_Logo(char const * folder, char const * name, int id, int arg)
+{
+	int const key = id * 4096 + arg;
+	Shot_Hover(id, arg);
+	double const turning = Holo_Shot_Passes(20);
+	bool const turned = PageLogos.Turning(key);
+	Holo_Shot_Still(folder, (std::string(name) + "_turn").c_str());
+	Shot_Hover(-1, -1);
+	Holo_Shot_Passes(30);
+	bool const finishing = PageLogos.Turning(key);
+	double const resting = Holo_Shot_Passes(240);
+	DebugString("HoloInput: logos: %s turns, finishes and rests: %s (%.2f ms a pass turning, %.2f ms)\n", name,
+		turned && finishing && !PageLogos.Turning(key) ? "ok" : "FAILED", turning, resting);
+	Holo_Shot_Still(folder, (std::string(name) + "_rest").c_str());
+}
+
+
 void ShellScreenClass::Holo_Shot_Page(char const * folder, char const * page, char const * scheme, void (*second)(ShellScreenClass &, void *), void * context,
 	char const * state)
 {
 	char name[96];
-	bool const stills = HiddenSurface->Get_Height() <= 1080 || Holo_Shot_Studio();
+	bool const stills = HiddenSurface->Get_Height() <= 1080 || Holo_Shot_Studio() || Holo_Shot_Archive() || Holo_Shot_Options_Preview();
 	HoloShellClass & holo = HoloShellClass::Get();
 	holo.Freeze(Holo_Shot_Clock());
 	Begin();
@@ -781,7 +895,6 @@ void ShellScreenClass::Holo_Shot_Page(char const * folder, char const * page, ch
 		snprintf(name, sizeof(name), "p2_%s_%s_%s", page, scheme, state != nullptr ? state : "second");
 		Holo_Shot_Still(folder, name);
 	}
-	// The frame the menu crossfades from is the page as it is left.
 	Holo_Shot_Passes(3, true);
 	End();
 }
@@ -812,13 +925,8 @@ int ShellScreenClass::Shot_Click(int id, int arg, int button)
 	// The pointer arrives first (hover), then the button goes down and up.
 	int result = Step();
 	if (result == -1) {
-		unsigned short const px = (unsigned short)(OffX + ShotX * Scale);
-		unsigned short const py = (unsigned short)(OffY + ShotY * Scale);
-		for (unsigned short const code : {(unsigned short)button, (unsigned short)(button | WWKEY_RLS_BIT)}) {
-			Keyboard->Put(code);
-			Keyboard->Put(px);
-			Keyboard->Put(py);
-		}
+		_ShellInput.Push_Key((unsigned short)button);
+		_ShellInput.Push_Key((unsigned short)(button | WWKEY_RLS_BIT));
 		result = Step();
 	}
 	for (int pass = 0; pass < 3 && result == -1; pass++) result = Step();
@@ -861,9 +969,36 @@ int ShellScreenClass::Shot_Key(int vk)
 	// Step takes no input while the window is not in focus (a run on the private desktop may not be).
 	bool const focus = GameInFocus;
 	GameInFocus = true;
-	Keyboard->Put((unsigned short)vk);
-	Keyboard->Put((unsigned short)(vk | WWKEY_RLS_BIT));
+	_ShellInput.Push_Key((unsigned short)vk);
+	_ShellInput.Push_Key((unsigned short)(vk | WWKEY_RLS_BIT));
 	int result = Step();
+	for (int pass = 0; pass < 3 && result == -1; pass++) result = Step();
+	GameInFocus = focus;
+	return(result);
+}
+
+
+int ShellScreenClass::Shot_Text(char const * utf8)
+{
+	if (utf8 == nullptr || utf8[0] == '\0') {
+		return(-1);
+	}
+	bool const focus = GameInFocus;
+	GameInFocus = true;
+	int result = -1;
+	int const wide_len = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
+	if (wide_len > 1) {
+		std::wstring wide((size_t)wide_len, L'\0');
+		MultiByteToWideChar(CP_UTF8, 0, utf8, -1, &wide[0], wide_len);
+		int const count = wide_len - 1;
+		for (int i = 0; i < count && result == -1; ) {
+			int const end = std::min(count, i + 128);
+			for (; i < end; ++i) {
+				_ShellInput.Push_Char(static_cast<char16_t>(wide[(size_t)i]));
+			}
+			result = Step();
+		}
+	}
 	for (int pass = 0; pass < 3 && result == -1; pass++) result = Step();
 	GameInFocus = focus;
 	return(result);
@@ -884,7 +1019,10 @@ void ShellScreenClass::Darken_Page(ShellCanvasClass & canvas, int alpha)
 	if (canvas.Get_Skin() != nullptr) {
 		PageMarquees.Flush(canvas);
 	}
-	canvas.Darken(alpha);
+	PageLogos.Flush(canvas);
+	PageShade = std::clamp(alpha, 0, 255) / 255.0f;
+	AwaitPopup = true;
+	canvas.Darken(alpha, IngameModal);
 }
 
 
@@ -899,10 +1037,9 @@ ShellFocusInkType Shell_Focus(ShellCanvasClass & canvas, float x, float y, float
 		return(mark);
 	}
 	// MenuStudio gradient focus wash + fading hairlines + luminous signal bar.
-	unsigned const accent = pal.Holo ? pal.Accent : (skin != nullptr ? skin->FocusAccent : SHELL_GREEN);
-	unsigned const signal = pal.Holo ? pal.White : (skin != nullptr && skin->Signal != 0 ? skin->Signal : accent);
-	unsigned const wash_rgb = pal.Holo ? accent : (skin != nullptr && skin->WashInk != 0 ? skin->WashInk : accent);
-	int const wash_alpha = pal.Holo ? 68 : (skin != nullptr ? skin->WashAlpha : 76);
+	unsigned const signal = pal.Holo ? pal.Signal : skin->Signal;
+	unsigned const wash_rgb = pal.Holo ? pal.WashInk : skin->WashInk;
+	int const wash_alpha = pal.Holo ? pal.WashAlpha : skin->WashAlpha;
 	unsigned const ground = pal.Holo ? pal.Ground : SHELL_BLACK;
 	int const ground_alpha = pal.Holo ? pal.GroundAlpha : 255;
 	canvas.Fill(x, y, w, h, ground, ground_alpha);
@@ -943,10 +1080,21 @@ void Shell_Focus_Frame(ShellCanvasClass & canvas, float x, float y, float w, flo
 void Shell_Modal_Backing(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
 	if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) {
-		canvas.Fill(x, y, w, h, skin->PopupFill);
-		// Without its outline the window stands off from the page by a lighter ground.
-		Shell_Quiet_Ground(canvas, x, y, w, h);
+		canvas.Fill(x, y, w, h, Modal_Ground(*skin));
 	}
+}
+
+
+void Shell_Match_Frame(ShellCanvasClass & canvas)
+{
+	float const x = SHELL_MARGIN - 24.0f;
+	float const y = 16.0f;
+	float const w = SHELL_CONTENT_W + 48.0f;
+	float const h = SHELL_DESIGN_HEIGHT - 2.0f * y;
+	Shell_Modal_Backing(canvas, x, y, w, h);
+	unsigned const trim = Shell_Highlight(canvas);
+	canvas.Fill(x, y, w, 3.0f, trim);
+	canvas.Fill(x, y + h - 3.0f, w, 3.0f, trim);
 }
 
 
@@ -963,11 +1111,18 @@ void Shell_Quiet_Ground(ShellCanvasClass & canvas, float x, float y, float w, fl
 }
 
 
+unsigned Shell_Highlight(ShellCanvasClass const & canvas)
+{
+	auto const * skin = canvas.Get_Skin();
+	return(skin ? skin->Signal : SHELL_GREEN);
+}
+
+
 void Shell_Entry_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h, bool editing, bool hover)
 {
 	Shell_Quiet_Ground(canvas, x, y, w, h, editing || hover);
 	if (editing) {
-		canvas.Fill(x, y, ShellSkin::FOCUS_BAR, h, SHELL_GREEN);
+		canvas.Fill(x, y, ShellSkin::FOCUS_BAR, h, Shell_Highlight(canvas));
 	}
 }
 
@@ -991,7 +1146,7 @@ unsigned Shell_Popup_Ink(ShellCanvasClass & canvas, unsigned color)
 
 void Shell_Key_Bar(ShellCanvasClass & canvas, float x, float y, float h)
 {
-	canvas.Fill(x, y, ShellSkin::FOCUS_BAR, h, SHELL_GREEN);
+	canvas.Fill(x, y, ShellSkin::FOCUS_BAR, h, Shell_Highlight(canvas));
 }
 
 
@@ -1029,6 +1184,34 @@ ShellFocusInkType Shell_Open_Cell(ShellCanvasClass & canvas, float x, float y, f
 }
 
 
+// A tab, a section or a page of a list changes in one frame: the page is drawn again and nothing moves.
+void ShellScreenClass::Transition_Tab(int from, int to)
+{
+	if (from != to) Dirty = true;
+}
+
+
+void ShellScreenClass::Transition_Section(int from, int to)
+{
+	Transition_Tab(from, to);
+}
+
+
+HoloAnim::Panel ShellScreenClass::Dialog_Bounds(void) const
+{
+	if (Box_Width() <= 0.0f || Box_Height() <= 0.0f || ScreenWidth <= 0 || ScreenHeight <= 0) return {};
+	return {OffX / ScreenWidth, OffY / ScreenHeight, Box_Width() * Scale / ScreenWidth, Box_Height() * Scale / ScreenHeight};
+}
+
+
+void ShellScreenClass::Prepare_Navigation(void)
+{
+	int const next = Navigation_Page();
+	Transition_Tab(NavigationPage, next);
+	NavigationPage = next;
+}
+
+
 void ShellScreenClass::Redraw(void)
 {
 	DWORD now = GetTickCount();
@@ -1041,6 +1224,7 @@ void ShellScreenClass::Redraw(void)
 		return;
 	}
 	if (IngameModal) {
+		Prepare_Navigation();
 		bool const drew_ig = Dirty;
 		if (Dirty) {
 			Hits.clear();
@@ -1049,7 +1233,11 @@ void ShellScreenClass::Redraw(void)
 			Canvas.Reset_Transform();
 			Canvas.Clear_Clip();
 			Canvas.Clear_Transparent();
-			if (Box_Width() <= 0.0f || Box_Height() <= 0.0f) {
+			Moving.Window = Dialog_Bounds();
+			int x, y, w, h;
+			if (MenuStudioSkin && Modal_Backdrop_Rect(x, y, w, h)) {
+				Moving.Window = {(float)x / ScreenWidth, (float)y / ScreenHeight, (float)w / ScreenWidth, (float)h / ScreenHeight};
+			} else if (Box_Width() <= 0.0f || Box_Height() <= 0.0f) {
 				Canvas.Fill(0.0f, 0.0f, (float)ScreenWidth, (float)ScreenHeight, 0x050708u, 216);
 			}
 			Canvas.Set_Transform(Scale, OffX, OffY);
@@ -1062,6 +1250,7 @@ void ShellScreenClass::Redraw(void)
 				Canvas.Set_Clip(0.0f, 0.0f, Box_Width(), Box_Height());
 			}
 			Audio_Service_Streams();
+			Reset_Panels();
 			Render(Canvas);
 			Audio_Service_Streams();
 			Canvas.Clear_Clip();
@@ -1073,7 +1262,15 @@ void ShellScreenClass::Redraw(void)
 				Canvas.Set_Skin(nullptr);
 			}
 			Canvas.Sync();
-			GpuShell_Set_Ingame_Modal(Canvas.Get_Pixels(), Canvas.Get_Width(), Canvas.Get_Height());
+			if (DrawnPopup.W > 0 && !PopupVisible) PopupOrigin = LastPress;
+			PopupVisible = DrawnPopup.W > 0;
+			Moving.Popup = Screen_Panel(DrawnPopup);
+			Moving.Fill = MenuStudioSkin ? Modal_Ground(PageSkin) : 0x050708u;
+			if (PopupVisible) Moving.PopupOrigin = Screen_Panel(PopupOrigin);
+			GpuShell_Set_Ingame_Modal(Canvas.Get_Pixels(), Canvas.Get_Width(), Canvas.Get_Height(), Moving, ModalMotion,
+				AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL);
+			ModalMotion = HoloAnim::Navigation::None;
+			LastPress = {};
 			if (!Back16.empty() && Back16.size() == Frame16.size()) {
 				Frame16 = Back16;
 			}
@@ -1147,7 +1344,7 @@ void ShellScreenClass::Redraw(void)
 
 	bool const animate_grid = !Backdrop && !Clean16.empty() && Clean16.size() == Frame16.size() && Canvas.Get_Width() == ScreenWidth && Canvas.Get_Height() == ScreenHeight;
 	// Animate the background grid smoothly at interactive frame rate without re-running Render().
-	if (drew || (animate_grid && now - LastPresent >= 16) || now - LastPresent >= 250) {
+	if (drew || (animate_grid && now - LastPresent >= 16) || now - LastPresent >= 250 || Backend_Has_Pending_Screenshots() || ScreenCapture_Is_Area_Selecting() || ClipCapture_Is_Capture_Active()) {
 		if (animate_grid) {
 			float scroll_x = 0.0f;
 			float scroll_y = 0.0f;
@@ -1198,6 +1395,37 @@ ShellHitType const * ShellScreenClass::Find_Hit(float x, float y) const
 void ShellScreenClass::Hit(float x, float y, float w, float h, int id, int arg, int flags)
 {
 	Hits.push_back({x, y, w, h, id, arg, flags});
+}
+
+
+void ShellScreenClass::Sync_Layout(void)
+{
+	if (SyncCanvas.Get_Width() <= 0 && !SyncCanvas.Resize(8, 8)) {
+		return;
+	}
+	bool const saved_anim = Animating;
+	ModalLayoutType const saved_moving = Moving;
+	HoloRectType const saved_popup = DrawnPopup;
+	bool const saved_await = AwaitPopup;
+	float const saved_shade = PageShade;
+	bool const saved_emblem = HeaderSpinEmblem;
+
+	Hits.clear();
+	Tips.clear();
+	SyncCanvas.Set_Transform(Scale > 0.0f ? Scale : 1.0f, OffX, OffY);
+	SyncCanvas.Clear_Clip();
+	SyncCanvas.Set_Skin(nullptr);
+	Render(SyncCanvas);
+	SyncCanvas.Clear_Clip();
+	Draw_Dropdown(SyncCanvas);
+
+	Animating = saved_anim;
+	Moving = saved_moving;
+	DrawnPopup = saved_popup;
+	AwaitPopup = saved_await;
+	PageShade = saved_shade;
+	HeaderSpinEmblem = saved_emblem;
+	Dirty = true;
 }
 
 
@@ -1267,6 +1495,7 @@ void ShellScreenClass::Draw_Tip(ShellCanvasClass & canvas)
 	float y = 0.0f;
 	Place_Tip(*tip, w, h, bw, bh, x, y);
 	Shell_Popup_Ground(canvas, x, y, w, h);
+	PageLogos.Cover(x, y, w, h);
 	for (size_t index = 0; index < lines.size(); index++) {
 		canvas.Text(x + TIP_PAD, y + TIP_PAD + index * TIP_PITCH, lines[index].c_str(), SHELL_FONT_BODY, TIP_SIZE, SHELL_WHITE);
 	}
@@ -1284,6 +1513,7 @@ bool ShellScreenClass::Pump(void)
 	if (Spawner_Background_Quit() || Viewdiag_Menu_Done()) {
 		return(true);
 	}
+	if (Allows_Backup()) Commander::Auto_Backup_Service();
 	if (GameActive) {
 		return(OwnerDraw::Dialog_Message_Handler());
 	}
@@ -1299,7 +1529,6 @@ bool ShellScreenClass::Pump(void)
 void ShellScreenClass::Show_Once(void)
 {
 	if (HoloPage) {
-		// On the holotable the screen before fades out over this frame (.4 s) only when a cover is active.
 		HoloShellClass & holo = HoloShellClass::Get();
 		Layout();
 		bool const has_cover = holo.Cover_Active();
@@ -1310,7 +1539,7 @@ void ShellScreenClass::Show_Once(void)
 			return;
 		}
 		double const start = holo.Now();
-		for (int pass = 0; pass < 40 && holo.Now() - start < 0.4; pass++) {
+		for (int pass = 0; pass < 40 && holo.Cover_Active() && holo.Now() - start < 0.4; pass++) {
 			Windows_Message_Handler();
 			Redraw_Holo_Screen(true);
 			Sleep(10);
@@ -1353,10 +1582,35 @@ void Shell_Transition_Shown(char const * screen)
 }
 
 
-/*
-**	The screens open now, the newest last; a screen can open another over itself.
-*/
-static std::vector<ShellScreenClass const *> _OpenScreens;
+namespace {
+
+struct ShellInputSuspendGuard {
+	ShellScreenClass const * Screen = nullptr;
+	bool Prev = false;
+
+	explicit ShellInputSuspendGuard(ShellScreenClass const * screen) : Screen(screen)
+	{
+		for (auto it = _OpenScreens.rbegin(); it != _OpenScreens.rend(); ++it) {
+			if (it->Screen == Screen) {
+				Prev = it->Suspended;
+				it->Suspended = true;
+				break;
+			}
+		}
+	}
+
+	~ShellInputSuspendGuard()
+	{
+		for (auto it = _OpenScreens.rbegin(); it != _OpenScreens.rend(); ++it) {
+			if (it->Screen == Screen) {
+				it->Suspended = Prev;
+				break;
+			}
+		}
+	}
+};
+
+} // namespace
 
 
 bool ShellScreenClass::Design_Rect_To_Backdrop(float dx, float dy, float dw, float dh, int & x, int & y, int & w, int & h) const
@@ -1390,7 +1644,8 @@ int Shell_Get_Overlay_Exclusions(int * rects, int max)
 	}
 
 	int count = 0;
-	for (ShellScreenClass const * screen : _OpenScreens) {
+	for (OpenScreenEntry const & entry : _OpenScreens) {
+		ShellScreenClass const * screen = entry.Screen;
 		if (screen == nullptr || screen->Is_Ingame_Modal()) {
 			continue;
 		}
@@ -1418,7 +1673,7 @@ float Shell_Get_Backdrop_Brightness(void)
 	if (_OpenScreens.empty()) {
 		return(1.0f);
 	}
-	return(_OpenScreens.back()->Backdrop_Brightness());
+	return(_OpenScreens.back().Screen->Backdrop_Brightness());
 }
 
 
@@ -1428,25 +1683,158 @@ bool Shell_Screen_Is_Open(void)
 }
 
 
+bool Shell_Takes_Input(void)
+{
+	return(!_OpenScreens.empty() && !_OpenScreens.back().Suspended);
+}
+
+
 bool Shell_Text_Active(void)
 {
-	return(!_OpenScreens.empty() && _OpenScreens.back()->Is_Taking_Text());
+	return(Shell_Takes_Input() && _OpenScreens.back().Screen->Is_Taking_Text());
+}
+
+
+void Shell_Push_Key(unsigned short key)
+{
+	if (!Shell_Takes_Input()) {
+		return;
+	}
+	_ShellInput.Push_Key(key);
+}
+
+
+void Shell_Push_Char(wchar_t ch)
+{
+	if (!Shell_Takes_Input()) {
+		return;
+	}
+	_ShellInput.Push_Char(static_cast<char16_t>(ch));
+}
+
+
+void Shell_Clear_Chars(void)
+{
+	_ShellInput.Clear();
+}
+
+
+bool Shell_Handle_Input_Message(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+	if (!Shell_Takes_Input()) {
+		return(false);
+	}
+	switch (message) {
+		case WM_SYSKEYDOWN: case WM_KEYDOWN:
+		case WM_SYSKEYUP: case WM_KEYUP:
+		case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+		case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
+		case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
+			break;
+		default:
+			return(false);
+	}
+
+	if (Spawner_Frame_Checksum() || KeyHold_Is_Mask_Message(message, (unsigned)wParam)) {
+		DefWindowProcW(hwnd, message, wParam, lParam);
+		return(true);
+	}
+
+	bool const is_press = (message == WM_SYSKEYDOWN || message == WM_KEYDOWN
+		|| message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN
+		|| message == WM_LBUTTONDBLCLK || message == WM_RBUTTONDBLCLK || message == WM_MBUTTONDBLCLK);
+	if (Overlay_Is_Active() && is_press) {
+		DefWindowProcW(hwnd, message, wParam, lParam);
+		return(true);
+	}
+
+	auto make_key = [](unsigned short vk, bool release) -> unsigned short {
+		if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) vk |= WWKEY_SHIFT_BIT;
+		if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) vk |= WWKEY_CTRL_BIT;
+		if ((GetKeyState(VK_MENU) & 0x8000) != 0) vk |= WWKEY_ALT_BIT;
+		if (release) vk |= WWKEY_RLS_BIT;
+		return(vk);
+	};
+
+	POINT point;
+	point.x = (short)LOWORD(lParam);
+	point.y = (short)HIWORD(lParam);
+	Clamp_To_Game(point);
+	int16_t const mx = (int16_t)point.x;
+	int16_t const my = (int16_t)point.y;
+
+	switch (message) {
+		case WM_SYSKEYDOWN:
+		case WM_KEYDOWN:
+			if (wParam != VK_SCROLL && !(lParam & (1 << 30))) {
+				_ShellInput.Push_Key(make_key((unsigned short)wParam, false));
+			}
+			break;
+		case WM_SYSKEYUP:
+		case WM_KEYUP:
+			_ShellInput.Push_Key(make_key((unsigned short)wParam, true));
+			break;
+		case WM_LBUTTONDOWN:
+			_ShellInput.Push_Mouse(VK_LBUTTON, mx, my);
+			break;
+		case WM_LBUTTONUP:
+			_ShellInput.Push_Mouse(VK_LBUTTON | WWKEY_RLS_BIT, mx, my);
+			break;
+		case WM_LBUTTONDBLCLK:
+			_ShellInput.Push_Mouse(VK_LBUTTON, mx, my);
+			_ShellInput.Push_Mouse(VK_LBUTTON | WWKEY_RLS_BIT, mx, my);
+			break;
+		case WM_MBUTTONDOWN:
+			_ShellInput.Push_Mouse(VK_MBUTTON, mx, my);
+			break;
+		case WM_MBUTTONUP:
+			_ShellInput.Push_Mouse(VK_MBUTTON | WWKEY_RLS_BIT, mx, my);
+			break;
+		case WM_MBUTTONDBLCLK:
+			_ShellInput.Push_Mouse(VK_MBUTTON, mx, my);
+			_ShellInput.Push_Mouse(VK_MBUTTON | WWKEY_RLS_BIT, mx, my);
+			break;
+		case WM_RBUTTONDOWN:
+			_ShellInput.Push_Mouse(VK_RBUTTON, mx, my);
+			break;
+		case WM_RBUTTONUP:
+			_ShellInput.Push_Mouse(VK_RBUTTON | WWKEY_RLS_BIT, mx, my);
+			break;
+		case WM_RBUTTONDBLCLK:
+			_ShellInput.Push_Mouse(VK_RBUTTON, mx, my);
+			_ShellInput.Push_Mouse(VK_RBUTTON | WWKEY_RLS_BIT, mx, my);
+			break;
+	}
+
+	DefWindowProcW(hwnd, message, wParam, lParam);
+	return(true);
 }
 
 
 void ShellScreenClass::Begin(void)
 {
 	// A dialog straight over the running holotable is its modal layer; anything else takes the
-	// holotable's last frame as its backdrop, and that frame fades out over it.
+	// holotable's last frame as its backdrop.
 	// A holotable screen takes the holotable over from the screen before (no hand-over), and is
 	// the pass a dialog opened over it runs under.
 	HoloOwn = Holo_Screen();
 	// Over the menu, or over the holotable screen on top (a page opened from a page, such as the key editor over
 	// Options or the achievements over the service record, is on top and owns the holotable's pass).
-	bool const over_holo = _OpenScreens.empty() || _OpenScreens.back()->HoloOwn;
+	bool const over_holo = _OpenScreens.empty() || _OpenScreens.back().Screen->HoloOwn;
 	HoloModal = !HoloOwn && Backdrop && over_holo && HoloShellClass::Get().Can_Modal();
 	IngameModal = !HoloOwn && !HoloModal && Backdrop && GpuShell_Ready();
-	_OpenScreens.push_back(this);
+	NavigationPage = Navigation_Page();
+	PopupVisible = false;
+	LastPress = {};
+	if (IngameModal) {
+		ModalMotion = HoloAnim::Navigation::OpenDialog;
+		NextDialog = false;
+		if (!_OpenScreens.empty()) {
+			auto const & parent = *_OpenScreens.back().Screen;
+			Moving.Origin = parent.Screen_Panel(parent.LastPress);
+		}
+	}
+	_OpenScreens.push_back({this, false});
 	if (_TransitionLabel == nullptr) {
 		Shell_Mark_Transition("opening a screen");
 	}
@@ -1455,26 +1843,23 @@ void ShellScreenClass::Begin(void)
 		holo.Get_Under(HoloSavedPass, HoloSavedContext);
 		holo.Set_Under([](void * self) {static_cast<ShellScreenClass *>(self)->Redraw_Holo_Screen(true);}, this);
 		Shell_Update_Holo_Hum(true);
-		// A flat page uses a whole-frame cover crossfade; skip Screen_Change() so the old page does not
-		// ghost in a second simultaneous page-layer crossfade underneath the cover.
-		if (HoloPage) {
-			Shell_Play_Sound(SHELL_SFX_HOLO_SWEEP);
-			holo.Take_Cover();
-			holo.Start_Cover();
-		} else {
-			holo.Screen_Change();
-		}
-	} else if (!HoloModal) {
+		if (HoloPage) Shell_Play_Sound(SHELL_SFX_HOLO_SWEEP);
+		NavigationOrigin = holo.Take_Cover();
+	} else if (HoloModal) {
+		Layout();
+		NavigationOrigin = HoloShellClass::Get().Take_Cover(HoloAnim::Navigation::OpenDialog, Dialog_Bounds(), 1.0f - Backdrop_Brightness());
+	} else {
 		Shell_Holo_Hand_Over();
 		if (Backdrop) {
 			Capture_Backdrop();
 		}
 	}
-	Layout();
+	if (!HoloModal) Layout();
 	HoverPrimed = false;
 	Close_Dropdown();
 	OwnerDraw::Capture_Mouse();
 	Keyboard->Clear();
+	Shell_Clear_Chars();
 	Game_Window_Take_Wheel();
 
 	// While a screen is up over a game, the presenter shows it rather than the playfield.
@@ -1488,12 +1873,17 @@ void ShellScreenClass::Begin(void)
 void ShellScreenClass::End(void)
 {
 	Close_Dropdown();
-	auto found = std::find(_OpenScreens.begin(), _OpenScreens.end(), this);
+	auto found = std::find_if(_OpenScreens.begin(), _OpenScreens.end(),
+		[this](OpenScreenEntry const & e) {return(e.Screen == this);});
 	if (found != _OpenScreens.end()) {
 		_OpenScreens.erase(found);
 	}
 	Shell_Mark_Transition("closing a screen");
+	if (HoloModal || HoloOwn) {
+		HoloShellClass::Get().Set_Navigation_Origin(NavigationOrigin.X, NavigationOrigin.Y, NavigationOrigin.W, NavigationOrigin.H);
+	}
 	if (HoloModal) {
+		HoloShellClass::Get().Take_Cover(HoloAnim::Navigation::CloseDialog, Dialog_Bounds(), 1.0f - Backdrop_Brightness());
 		HoloShellClass::Get().Set_Modal(false);
 		GpuShell_Drop_Layer(HOLO_MODAL);
 		HoloModal = false;
@@ -1502,35 +1892,33 @@ void ShellScreenClass::End(void)
 		IngameModal = false;
 		bool parent_modal = false;
 		for (auto it = _OpenScreens.rbegin(); it != _OpenScreens.rend(); ++it) {
-			if ((*it)->IngameModal) {
-				const_cast<ShellScreenClass *>(*it)->Dirty = true;
+			if (it->Screen->IngameModal) {
+				auto & parent = *const_cast<ShellScreenClass *>(it->Screen);
+				parent.ModalMotion = HoloAnim::Navigation::CloseDialog;
+				parent.Dirty = true;
 				parent_modal = true;
 				break;
 			}
 		}
 		if (!parent_modal) {
-			GpuShell_Clear_Ingame_Modal();
+			GpuShell_Dismiss_Ingame_Modal(Screen_Panel(NextDialog ? LastPress : HoloRectType{}),
+				AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL);
 		}
 	}
 	if (HoloOwn) {
 		HoloShellClass::Get().Set_Under(HoloSavedPass, HoloSavedContext);
 		HoloOwn = false;
-		if (HoloPage) {
-			if (Shell_Holo_Available()) {
-				// The page fades out whole over the screen that comes next (no second page-layer crossfade).
-				HoloShellClass::Get().Take_Cover();
-			} else {
-				// The holotable was turned off on this page: the flat menu takes this frame as its backdrop.
-				Shell_Holo_Hand_Over();
-				Shell_Holo_Release();
-			}
+		if (Shell_Holo_Available()) {
+			HoloShellClass::Get().Take_Cover(HoloAnim::Navigation::Back);
 		} else {
-			HoloShellClass::Get().Screen_Change();
+			Shell_Holo_Hand_Over();
+			Shell_Holo_Release();
 		}
 	}
 	--_dialog_count;
 	OwnerDraw::Release_Mouse();
 	Keyboard->Clear();
+	Shell_Clear_Chars();
 }
 
 
@@ -1552,12 +1940,14 @@ int ShellScreenClass::Step(void)
 
 	int result = -1;
 	DWORD now = GetTickCount();
+	ClipCapture_Service();
 	if (!GameInFocus || Overlay_Is_Active()) {
 		// While an overlay has focus or input, hold menu interaction still so clicks/keys/tips never leak through,
 		// while letting live lobby refreshes, animations and keepalive presents continue.
 		Dragging = false;
 		RepeatCode = 0;
 		Keyboard->Clear();
+		Shell_Clear_Chars();
 		Game_Window_Take_Wheel();
 		if (ShellTip::Step(TipHover, std::string(), now, SHELL_TIP_DELAY, false)) {
 			Dirty = true;
@@ -1597,8 +1987,11 @@ int ShellScreenClass::Step(void)
 				if (DragId == SHELL_DROPDOWN_SCROLL_HIT) {
 					Set_Dropdown_Scroll_Fraction(fraction);
 				} else {
-					Drag(DragId, DragArg, fraction);
-					if (!DragVertical && fabsf(fraction - LastDragFraction) >= 0.015f && now - LastDragSfx >= 60) {
+					{
+						ShellInputSuspendGuard suspend(this);
+						Drag(DragId, DragArg, fraction);
+					}
+					if (!DragVertical && !Quiet_Tick(DragId, DragArg) && fabsf(fraction - LastDragFraction) >= 0.015f && now - LastDragSfx >= 60) {
 						Shell_Play_Sound(SHELL_SFX_TOGGLE, 960 + (int)(fraction * 80.0f));
 						LastDragFraction = fraction;
 						LastDragSfx = now;
@@ -1607,6 +2000,7 @@ int ShellScreenClass::Step(void)
 			} else {
 				Dragging = false;
 				if (DragId != SHELL_DROPDOWN_SCROLL_HIT) {
+					ShellInputSuspendGuard suspend(this);
 					Release(DragId, DragArg);
 				}
 			}
@@ -1615,36 +2009,95 @@ int ShellScreenClass::Step(void)
 
 		int wheel = Game_Window_Take_Wheel();
 		if (wheel != 0 && hover != nullptr) {
+			bool const page_wheel = DropdownState.Open || !(hover->Flags & HOLO_HIT_ZOOM);
 			int const step = wheel > 0 ? 1 : -1;
 			if (DropdownState.Open) {
 				if (hover->Id == SHELL_DROPDOWN_ITEM_HIT || hover->Id == SHELL_DROPDOWN_PANEL_HIT || hover->Id == SHELL_DROPDOWN_SCROLL_HIT) {
 					Step_Dropdown_Scroll(step);
 				}
 			} else {
-				if ((hover->Flags & (SHELL_HIT_CYCLE | SHELL_HIT_DRAG | SHELL_HIT_DROPDOWN)) != 0) {
+				if ((hover->Flags & (SHELL_HIT_CYCLE | SHELL_HIT_DRAG | SHELL_HIT_DROPDOWN)) != 0 && !Quiet_Tick(hover->Id, hover->Arg)) {
 					Shell_Play_Sound(SHELL_SFX_TOGGLE, step > 0 ? 1050 : 940);
 				}
+				ShellInputSuspendGuard suspend(this);
 				Wheel(hover->Id, hover->Arg, step);
 			}
-			Dirty = true;
+			if (page_wheel) Dirty = true;
 		}
 
-		while (result == -1 && Keyboard->Check() != KN_NONE) {
-			int key = Keyboard->Get();
+		char16_t skip_char = 0;
+		auto take_event = [&](FormInputEvent & ev) -> bool {
+			if (_ShellInput.Pop(ev)) {
+				return(true);
+			}
+			if (Keyboard != nullptr && Keyboard->Check() != KN_NONE) {
+				int x = 0, y = 0;
+				bool const has_pos = Keyboard->Next_Mouse_Point(x, y);
+				unsigned short const k = (unsigned short)Keyboard->Get();
+				ev = {};
+				ev.Kind = FormInputEvent::KEY;
+				ev.Code = k;
+				if (has_pos) {
+					ev.X = (int16_t)x;
+					ev.Y = (int16_t)y;
+					ev.HasPos = true;
+				}
+				return(true);
+			}
+			return(_ShellInput.Pop(ev));
+		};
+
+		FormInputEvent ev;
+		while (result == -1 && take_event(ev)) {
+			if (ev.Kind == FormInputEvent::CHAR) {
+				if (skip_char != 0 && ev.Code == skip_char) {
+					skip_char = 0;
+					continue;
+				}
+				skip_char = 0;
+				Sync_After_Input();
+				// Characters that no active field accepts are dropped here at dispatch time, not before.
+				if (Text_Active()) {
+					ShellInputSuspendGuard suspend(this);
+					Char(static_cast<wchar_t>(ev.Code));
+				}
+				continue;
+			}
+
+			int const key = (int)ev.Code;
 			if (key & KN_RLSE_BIT) {
 				if ((key & 0xFF) == RepeatCode) {
 					RepeatCode = 0;
 				}
 				continue;
 			}
-			int code = key & 0xFF;
+			skip_char = 0;
+			int const code = key & 0xFF;
 			Dirty = true;
 
 			if (code == VK_LBUTTON || code == VK_RBUTTON) {
+				if (!ShotPointer && ev.HasPos && Scale > 0.0f) {
+					MouseX = (ev.X - OffX) / Scale;
+					MouseY = (ev.Y - OffY) / Scale;
+				}
+				Sync_After_Input();
 				ClickButton = code;
+				bool proceed = true;
+				{
+					ShellInputSuspendGuard suspend(this);
+					proceed = Prepare_Click(code, result);
+				}
+				if (!proceed) {
+					if (result == -1 && !_ShellInput.Empty()) Sync_After_Input();
+					continue;
+				}
 				hover = Find_Hit(MouseX, MouseY);
 				if (hover == nullptr) {
-					result = Click(-1, 0, 1);
+					{
+						ShellInputSuspendGuard suspend(this);
+						result = Click(-1, 0, 1);
+					}
+					if (result == -1 && !_ShellInput.Empty()) Sync_After_Input();
 					continue;
 				}
 				int direction = code == VK_LBUTTON ? 1 : -1;
@@ -1659,8 +2112,10 @@ int ShellScreenClass::Step(void)
 					}
 					if (hover->Id == SHELL_DROPDOWN_ITEM_HIT) {
 						if (direction > 0) {
+							ShellInputSuspendGuard suspend(this);
 							Accept_Dropdown_Item(hover->Arg);
 						}
+						if (result == -1 && !_ShellInput.Empty()) Sync_After_Input();
 						continue;
 					}
 				}
@@ -1683,8 +2138,11 @@ int ShellScreenClass::Step(void)
 					if (DragId == SHELL_DROPDOWN_SCROLL_HIT) {
 						Set_Dropdown_Scroll_Fraction(fraction);
 					} else {
-						Drag(DragId, DragArg, fraction);
-						if (!DragVertical) {
+						{
+							ShellInputSuspendGuard suspend(this);
+							Drag(DragId, DragArg, fraction);
+						}
+						if (!DragVertical && !Quiet_Tick(DragId, DragArg)) {
 							Shell_Play_Sound(SHELL_SFX_TOGGLE, 960 + (int)(fraction * 80.0f));
 						}
 					}
@@ -1700,8 +2158,16 @@ int ShellScreenClass::Step(void)
 				bool const was_dropdown = DropdownState.Open;
 				int const prev_trig_id = DropdownState.TriggerId;
 				int const prev_trig_arg = DropdownState.TriggerArg;
-				Shell_Play_Click_Sound(clicked, direction);
-				result = Click(clicked.Id, clicked.Arg, direction);
+				if (!Quiet_Tick(clicked.Id, clicked.Arg)) Shell_Play_Click_Sound(clicked, direction);
+				LastPress = {clicked.X, clicked.Y, clicked.W, clicked.H};
+				if (HoloOwn) {
+					HoloShellClass::Get().Set_Navigation_Origin(clicked.X, clicked.Y, clicked.W, clicked.H);
+				}
+				{
+					ShellInputSuspendGuard suspend(this);
+					result = Click(clicked.Id, clicked.Arg, direction);
+				}
+				if (HoloOwn) HoloShellClass::Get().Set_Navigation_Origin(0, 0, 0, 0);
 				if ((clicked.Flags & SHELL_HIT_DROPDOWN) != 0 && result == -1) {
 					if (direction < 0) {
 						Shell_Play_Sound(SHELL_SFX_TOGGLE, 940);
@@ -1711,11 +2177,15 @@ int ShellScreenClass::Step(void)
 						Shell_Play_Sound(SHELL_SFX_BACK);
 					}
 				}
+				if (result == -1 && !_ShellInput.Empty()) Sync_After_Input();
 				continue;
 			}
 
 			// The first press of a key that repeats starts the repeat; Windows' own repeats are
 			// passed over so the timing is the same everywhere.
+			if (!Owns_Global_Key(key) && ScreenCapture_Try_Hotkey(key)) {
+				continue;
+			}
 			bool repeats = Repeats(code);
 			if (repeats && code == RepeatCode) {
 				continue;
@@ -1733,10 +2203,24 @@ int ShellScreenClass::Step(void)
 			if (code == VK_ESCAPE) {
 				Shell_Play_Sound(SHELL_SFX_BACK);
 			}
-			result = Key(code, key);
+			Sync_After_Input();
+			bool const was_text = Text_Active();
+			{
+				ShellInputSuspendGuard suspend(this);
+				result = Key(code, key);
+			}
+			if (result == -1 && !_ShellInput.Empty()) Sync_After_Input();
+			if (result == -1 && !was_text && Text_Active() && code == VK_SPACE && (key & (WWKEY_CTRL_BIT | WWKEY_ALT_BIT)) == 0) {
+				skip_char = L' ';
+			}
 		}
 		if (result != -1) {
 			return(result);
+		}
+
+		if (!ShotPointer && Scale > 0.0f) {
+			MouseX = (Get_Mouse_X() - OffX) / Scale;
+			MouseY = (Get_Mouse_Y() - OffY) / Scale;
 		}
 
 		// Held keys repeat after a pause, as text fields do everywhere else.
@@ -1746,7 +2230,10 @@ int ShellScreenClass::Step(void)
 			} else if ((int)(now - RepeatNext) >= 0) {
 				RepeatNext = now + 33;
 				Dirty = true;
-				result = Key(RepeatCode, RepeatKey);
+				{
+					ShellInputSuspendGuard suspend(this);
+					result = Key(RepeatCode, RepeatKey);
+				}
 				if (result != -1) {
 					RepeatCode = 0;
 					return(result);
@@ -1766,7 +2253,12 @@ int ShellScreenClass::Step(void)
 		Dirty = true;
 	}
 
-	if (Tick(now)) {
+	bool ticked = false;
+	{
+		ShellInputSuspendGuard suspend(this);
+		ticked = Tick(now);
+	}
+	if (ticked || (HeaderDrawn && BackupShown != Shell_Backup_Note_Key())) {
 		Dirty = true;
 	}
 
@@ -1787,7 +2279,12 @@ int ShellScreenClass::Run(void)
 		}
 
 		bool const oop_overlay = !GameInFocus && Overlay_Foreground_Is_Discord();
-		if (!GameInFocus && !oop_overlay) {
+		bool const net_running = GameActive && Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH;
+		if (!GameInFocus && !oop_overlay && !net_running) {
+			if (Runs_Unfocused()) {
+				if (Tick(GetTickCount())) Dirty = true;
+				result = Poll();
+			}
 			Sleep(50);
 			continue;
 		}
@@ -1835,14 +2332,15 @@ void ShellScreenClass::Header(ShellCanvasClass & canvas, char const * title, cha
 		if (Shell_Logo_Speaking()) Animating = true;
 	}
 	Shell_Draw_Version(canvas);
+	Header_Backup_Note(canvas);
 	Header_Tiles(canvas, tiles);
 
 	float titlewidth = canvas.Text(SHELL_MARGIN, SHELL_TITLE_Y, title, SHELL_FONT_DISPLAY, 44.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.12f);
 	if (code != nullptr && code[0] != '\0') {
-		canvas.Text(SHELL_MARGIN + titlewidth + 32.0f, SHELL_TITLE_Y + 16.0f, code, SHELL_FONT_MONO, 24.0f, holo ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.2f);
+		canvas.Text(SHELL_MARGIN + titlewidth + 32.0f, SHELL_TITLE_Y + 16.0f, code, SHELL_FONT_MONO, 24.0f, holo ? Shell_Highlight(canvas) : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.2f);
 	}
 	if (holo) {
-		canvas.Fill(SHELL_MARGIN, SHELL_TITLE_Y + 58.0f, SHELL_DESIGN_WIDTH - 2.0f * SHELL_MARGIN, 2.0f, SHELL_AMBER, 165);
+		canvas.Fill(SHELL_MARGIN, SHELL_TITLE_Y + 58.0f, SHELL_DESIGN_WIDTH - 2.0f * SHELL_MARGIN, 2.0f, Shell_Highlight(canvas), 165);
 	}
 }
 
@@ -1883,6 +2381,7 @@ void ShellScreenClass::Header_Emblem(ShellCanvasClass & canvas, char const * tit
 		if (Shell_Logo_Speaking()) Animating = true;
 	}
 	Shell_Draw_Version(canvas);
+	Header_Backup_Note(canvas);
 	Header_Tiles(canvas, tiles);
 
 	float const size = 44.0f;
@@ -1890,8 +2389,18 @@ void ShellScreenClass::Header_Emblem(ShellCanvasClass & canvas, char const * tit
 	float const top = Holo_Css_Text(at.Top, size);
 	float titlewidth = canvas.Text(at.X, top, title, SHELL_FONT_DISPLAY, size, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.12f);
 	if (code != nullptr && code[0] != '\0') {
-		canvas.Text(at.X + titlewidth + 32.0f, top + 16.0f, code, SHELL_FONT_MONO, 24.0f, Holo_Drawing(canvas) ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.2f);
+		canvas.Text(at.X + titlewidth + 32.0f, top + 16.0f, code, SHELL_FONT_MONO, 24.0f, Holo_Drawing(canvas) ? Shell_Highlight(canvas) : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.2f);
 	}
+}
+
+
+// In the bottom margin, level with the build number of a holotable page.
+void ShellScreenClass::Header_Backup_Note(ShellCanvasClass & canvas)
+{
+	if (!Allows_Backup()) return;
+	HeaderDrawn = true;
+	BackupShown = Shell_Backup_Note_Key();
+	Shell_Draw_Backup_Note(canvas, SHELL_MARGIN, 2092.0f, SHELL_ALIGN_LEFT);
 }
 
 
@@ -1913,9 +2422,13 @@ void ShellScreenClass::Header_Tiles(ShellCanvasClass & canvas, std::vector<Shell
 		if (holo) {
 			// Feathered glass telemetry tiles with subtle top accent line (no hard solid boxes).
 			unsigned const bar = (tile.Background == SHELL_BLACK || tile.Background == SHELL_PANEL) ? SHELL_RULE : tile.Background;
-			canvas.Fill_Linear_Gradient(x, 96.0f, width, 104.0f, 0x050B0D, hover ? 210 : 168, 0x030607, hover ? 140 : 88, true, 1.0f);
+			auto const & pal = Holo_Palette_For(Holo_Page_Theme());
+			canvas.Fill_Linear_Gradient(x, 96.0f, width, 104.0f, pal.GroundIn, hover ? 210 : 168, pal.GroundOut, hover ? 140 : 88, true, 1.0f);
 			if (hover) canvas.Fill(x, 96.0f, width, 104.0f, SHELL_PANEL2, 90);
-			canvas.Fill_Linear_Gradient(x, 96.0f, width, 3.0f, bar, hover ? 255 : 210, bar, 30, false, 1.0f);
+			unsigned line = bar;
+			int line_alpha = hover ? 255 : 210;
+			if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) skin->Map(ShellSkin::FILL, line, line_alpha);	// A gradient takes finished colours.
+			canvas.Fill_Linear_Gradient(x, 96.0f, width, 3.0f, line, line_alpha, line, 30, false, 1.0f);
 			canvas.Text(x + 18.0f, 112.0f, tile.Code, SHELL_FONT_MONO, 19.0f, hover ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 			float valuex = x + 18.0f;
 			if (tile.Icon != SHELL_ICON_NONE) {
@@ -1944,8 +2457,57 @@ void ShellScreenClass::Header_Tiles(ShellCanvasClass & canvas, std::vector<Shell
 }
 
 
+HoloAnim::Panel ShellScreenClass::Screen_Panel(HoloRectType rect) const
+{
+	if (ScreenWidth <= 0 || ScreenHeight <= 0 || rect.W <= 0 || rect.H <= 0) return {0, 0, 0, 0};
+	return HoloAnim::Intersection({}, {(OffX + rect.X * Scale) / ScreenWidth, (OffY + rect.Y * Scale) / ScreenHeight,
+		rect.W * Scale / ScreenWidth, rect.H * Scale / ScreenHeight});
+}
+
+
+void ShellScreenClass::Reset_Panels(void)
+{
+	Moving.Parts.Count = 0;
+	Moving.Lifted = Moving.Preview = {0, 0, 0, 0};
+	Moving.Expanded = false;
+	AwaitPopup = false;
+	DrawnPopup = {};
+	PageShade = 0;
+}
+
+
+void ShellScreenClass::Motion_Preview(HoloRectType rect, bool expanded)
+{
+	Moving.Preview = Screen_Panel(rect);
+	Moving.Expanded = expanded;
+}
+
+
+void ShellScreenClass::Refresh_Modal(uint32_t const * pixels, int x, int y, int width, int height)
+{
+	if (!IngameModal || Dirty || pixels == nullptr) return;
+	Canvas.Clear_Clip();
+	Canvas.Draw_Premultiplied(pixels, width, height, x, y);
+	GpuShell_Upload_Rect(HOLO_INGAME_MODAL, Canvas.Get_Pixels(), Canvas.Get_Width(), x, y, width, height);
+	LastPresent = 0;
+}
+
+
+void ShellScreenClass::Motion_Panel(float x, float y, float w, float h)
+{
+	if (HoloOwn || HoloModal || IngameModal) Moving.Parts.Add(Screen_Panel({x, y, w, h}));
+}
+
+
 void ShellScreenClass::Panel(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
+	if (AwaitPopup) {
+		AwaitPopup = false;
+		DrawnPopup = {x, y, w, h};
+		Moving.Parts.Count = 0;
+	} else if (x != 0 || y != 0 || w != Box_Width() || h != Box_Height()) {
+		Motion_Panel(x, y, w, h);
+	}
 	Shell_Open_Ground(canvas, x, y, w, h);
 }
 
@@ -1953,20 +2515,19 @@ void ShellScreenClass::Panel(ShellCanvasClass & canvas, float x, float y, float 
 float ShellScreenClass::Panel_Head(ShellCanvasClass & canvas, float x, float y, float w, char const * code, char const * title, unsigned bar)
 {
 	if (Holo_Drawing(canvas)) {
-		canvas.Fill(x, y + 18.0f, 6.0f, 32.0f, bar);
-		canvas.Text(x + 20.0f, y + 20.0f, title, SHELL_FONT_DISPLAY, 24.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.1f);
+		canvas.Fill(x, y + 18.0f, 6.0f, 32.0f, bar == SHELL_RED ? bar : Shell_Highlight(canvas));
+		canvas.Text(x + 20.0f, y + 15.0f, title, SHELL_FONT_DISPLAY, 24.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.1f);
 		return(y + 70.0f);
 	}
-	float codewidth = canvas.Measure(code, SHELL_FONT_MONO, 22.0f, 0.16f) + 48.0f;
-	canvas.Fill(x, y, codewidth, 68.0f, bar);
-	canvas.Text(x + 24.0f, y + 20.0f, code, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.16f);
-	canvas.Text(x + codewidth + 24.0f, y + 20.0f, title, SHELL_FONT_DISPLAY, 24.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.1f);
+	canvas.Fill(x, y, 12.0f, 68.0f, bar);
+	canvas.Text(x + 36.0f, y + 15.0f, title, SHELL_FONT_DISPLAY, 24.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.1f);
 	return(y + 70.0f);
 }
 
 
-void ShellScreenClass::Button(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * label, int id, int arg, bool primary, bool enabled)
+void ShellScreenClass::Button(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * label, int id, int arg, bool primary, bool enabled, int icon)
 {
+	float const left = x, width = w;
 	bool hover = enabled && Is_Hover(id, arg);
 	bool const holo = Holo_Drawing(canvas);
 	unsigned ink = !enabled ? SHELL_RULE2 : (primary || hover ? SHELL_BLACK : SHELL_WHITE);
@@ -1978,48 +2539,59 @@ void ShellScreenClass::Button(ShellCanvasClass & canvas, float x, float y, float
 		canvas.Fill(x, y, w, h, SHELL_GREEN);
 	} else if (primary || hover) {
 		ink = Shell_Focus(canvas, x, y, w, h, ShellFocusPaletteType(), holo && primary).Ink;
-		if (primary && hover) canvas.Fill(x, y, w, h, SHELL_GREEN, ShellSkin::FOCUS_TINT_ALPHA);
+		if (primary && hover) canvas.Fill(x, y, w, h, Shell_Highlight(canvas), ShellSkin::FOCUS_TINT_ALPHA);
 	} else {
 		Shell_Quiet_Ground(canvas, x, y, w, h);
 	}
+	if (icon != SHELL_ICON_NONE && w >= 156.0f) {
+		float const gap = std::min(74.0f, h * 0.7f);
+		Icon(canvas, icon, x + gap * 0.58f, y + h * 0.5f, gap * 0.25f,
+			!enabled ? SHELL_MUTED : ink == SHELL_BLACK ? ink : Shell_Highlight(canvas));
+		x += gap;
+		w -= gap;
+	}
+	// A low button takes a smaller label. The middle of the display font's capitals lies 0.8 of its size below the line's top.
+	float size = std::min(32.0f, h * 0.62f);
+	float const room = w - 32.0f;
 	if (holo) {
 		// On the holotable a label is never cut or squeezed past its floor: it shrinks, then scrolls (decision 31).
-		Fit_Line(canvas, x + w / 2.0f, y + h / 2.0f - 32.0f * 0.5625f, w - 32.0f, label, SHELL_FONT_DISPLAY, 32.0f, ink, SHELL_ALIGN_CENTER, 0.12f);
+		size = Holo_Line_Fit(canvas, label, SHELL_FONT_DISPLAY, size, HoloText::FLOOR_NAME, room, 0.12f).Size;
+		Fit_Line(canvas, x + w / 2.0f, y + h / 2.0f - size * 0.8f, room, label, SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_CENTER, 0.12f);
 	} else {
 		// The label shrinks to fit a narrow button rather than running past its edges.
-		float size = 32.0f;
-		float room = w - 32.0f;
 		float wide = canvas.Measure(label, SHELL_FONT_DISPLAY, size, 0.12f);
 		if (wide > room && wide > 0.0f) {
 			size = std::max(16.0f, size * room / wide);
 		}
-		canvas.Text(x + w / 2.0f, y + h / 2.0f - size * 0.5625f, label, SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_CENTER, 0.12f);
+		canvas.Text(x + w / 2.0f, y + h / 2.0f - size * 0.8f, label, SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_CENTER, 0.12f);
 	}
 	if (enabled) {
 		int flags = SHELL_HIT_BUTTON;
 		if (Shell_Is_Back_Button_Label(label)) {
 			flags |= SHELL_HIT_BACK;
 		}
-		Hit(x, y, w, h, id, arg, flags);
+		Hit(left, y, width, h, id, arg, flags);
 	}
 }
 
 
-void ShellScreenClass::Slider(ShellCanvasClass & canvas, float x, float y, float w, float fraction, int id, int arg, bool enabled)
+void ShellScreenClass::Slider(ShellCanvasClass & canvas, float x, float y, float w, float fraction, int id, int arg, bool enabled, float level)
 {
 	fraction = std::clamp(fraction, 0.0f, 1.0f);
 	bool hover = enabled && Is_Hover(id, arg);
 	if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) {
 		unsigned const sig = skin->Signal != 0 ? skin->Signal : skin->FocusAccent;
 		canvas.Fill(x, y - 3.0f, w, 6.0f, SHELL_RULE);
-		canvas.Fill(x, y - 3.0f, w * fraction, 6.0f, enabled ? sig : SHELL_RULE2);
+		float const thick = AudioSampleLogic::Thickness(6.0f, level);
+		canvas.Fill(x, y - thick / 2.0f, w * fraction, thick, enabled ? sig : SHELL_RULE2);
 		float const tx = x + w * fraction;
 		if (enabled && hover) canvas.Fill(tx - 14.0f, y - 22.0f, 28.0f, 44.0f, skin->WashInk, 96);
 		canvas.Fill(tx - 7.0f, y - 18.0f, 14.0f, 36.0f, enabled ? sig : SHELL_RULE2);
 		canvas.Fill(tx - 2.0f, y - 12.0f, 4.0f, 24.0f, 0x05080A);
 	} else {
 		canvas.Fill(x, y - 4.0f, w, 8.0f, SHELL_RULE);
-		canvas.Fill(x, y - 4.0f, w * fraction, 8.0f, enabled ? SHELL_WHITE : SHELL_RULE2);
+		float const thick = AudioSampleLogic::Thickness(8.0f, level);
+		canvas.Fill(x, y - thick / 2.0f, w * fraction, thick, enabled ? SHELL_WHITE : SHELL_RULE2);
 		canvas.Fill(x + w * fraction - 10.0f, y - 20.0f, 20.0f, 40.0f, enabled ? (hover ? SHELL_GREEN : SHELL_WHITE) : SHELL_RULE2);
 	}
 	if (enabled) {
@@ -2060,22 +2632,18 @@ void ShellScreenClass::Toggle(ShellCanvasClass & canvas, float x, float y, bool 
 }
 
 
-void ShellScreenClass::Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch, char const * icon)
+void ShellScreenClass::Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch, int logo)
 {
 	bool hover = enabled && Is_Hover(id, arg);
 	if (hover) Shell_Quiet_Ground(canvas, x, y, w, h, true);
 	unsigned ink = enabled ? SHELL_WHITE : SHELL_RULE2;
 	float textx = x + SHELL_CYCLER_ARROW;
-	if (icon != nullptr && icon[0] != '\0') {
-		int iw = 0, ih = 0;
-		if (Shell_Image_Size(icon, iw, ih) && iw > 0 && ih > 0) {
-			float const box = std::max(16.0f, h - 14.0f);
-			float const sc = std::min(box / (float)iw, box / (float)ih);
-			float const dw = (float)iw * sc;
-			float const dh = (float)ih * sc;
-			canvas.Draw_Image(icon, textx, y + (h - dh) * 0.5f, dw, dh, enabled ? 245 : 120);
-			textx += dw + 14.0f;
+	if (logo >= 0) {
+		float const box = std::max(16.0f, h - 14.0f);
+		if (!PageLogos.Add(canvas, id * 4096 + arg, logo, textx, y + (h - box) * 0.5f, box, hover, enabled ? 245 : 120)) {
+			canvas.Draw_Image(logo == SPIN_NOD ? "NOD.PNG" : "GDI.PNG", textx, y + (h - box) * 0.5f, box, box, enabled ? 245 : 120);
 		}
+		textx += box + 14.0f;
 	}
 	if (swatch != 0xFFFFFFFF) {
 		canvas.Fill(textx, y + (h - 36.0f) / 2.0f, 36.0f, 36.0f, swatch);
@@ -2091,23 +2659,19 @@ void ShellScreenClass::Cycler(ShellCanvasClass & canvas, float x, float y, float
 }
 
 
-void ShellScreenClass::Compact_Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch, char const * icon)
+void ShellScreenClass::Compact_Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch, int logo)
 {
 	float const arrow = 40.0f;
 	bool hover = enabled && Is_Hover(id, arg);
 	if (hover) Shell_Quiet_Ground(canvas, x, y, w, h, true);
 	unsigned ink = enabled ? SHELL_WHITE : SHELL_RULE2;
 	float textx = x + arrow;
-	if (icon != nullptr && icon[0] != '\0') {
-		int iw = 0, ih = 0;
-		if (Shell_Image_Size(icon, iw, ih) && iw > 0 && ih > 0) {
-			float const box = std::max(14.0f, h - 12.0f);
-			float const sc = std::min(box / (float)iw, box / (float)ih);
-			float const dw = (float)iw * sc;
-			float const dh = (float)ih * sc;
-			canvas.Draw_Image(icon, textx, y + (h - dh) * 0.5f, dw, dh, enabled ? 245 : 120);
-			textx += dw + 10.0f;
+	if (logo >= 0) {
+		float const box = std::max(14.0f, h - 12.0f);
+		if (!PageLogos.Add(canvas, id * 4096 + arg, logo, textx, y + (h - box) * 0.5f, box, hover, enabled ? 245 : 120)) {
+			canvas.Draw_Image(logo == SPIN_NOD ? "NOD.PNG" : "GDI.PNG", textx, y + (h - box) * 0.5f, box, box, enabled ? 245 : 120);
 		}
+		textx += box + 10.0f;
 	}
 	if (swatch != 0xFFFFFFFF) {
 		float const box = std::min(30.0f, h - 12.0f);
@@ -2144,7 +2708,7 @@ std::vector<ShellDropdown::OptionType> Shell_Color_Dropdown_Options(
 }
 
 
-void ShellScreenClass::Dropdown(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch)
+void ShellScreenClass::Dropdown(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch, float size)
 {
 	bool const open = Dropdown_Open(id, arg);
 	bool const hover = enabled && Is_Hover(id, arg);
@@ -2159,7 +2723,7 @@ void ShellScreenClass::Dropdown(ShellCanvasClass & canvas, float x, float y, flo
 		canvas.Fill(textx, y + (h - box) / 2.0f, box, box, swatch);
 		textx += box + (compact ? 10.0f : 16.0f);
 	}
-	float const fontsize = compact ? 24.0f : 28.0f;
+	float const fontsize = size > 0.0f ? size : (compact ? 24.0f : 28.0f);
 	Marquee(canvas, textx, y + h / 2.0f - fontsize * 0.56f, std::max(24.0f, x + w - chevron_w - textx), value, SHELL_FONT_BODY, fontsize, ink);
 	if (enabled) {
 		unsigned const tint = open || hover ? SHELL_WHITE : SHELL_MUTED;
@@ -2322,6 +2886,7 @@ void ShellScreenClass::Draw_Dropdown(ShellCanvasClass & canvas)
 	DropdownState.Scroll = lp.Scroll;
 
 	Shell_Popup_Ground(canvas, lp.X, lp.Y, lp.W, lp.H);
+	PageLogos.Cover(lp.X, lp.Y, lp.W, lp.H);
 
 	Hit(-4000.0f, -4000.0f, 12000.0f, 10000.0f, SHELL_DROPDOWN_DISMISS_HIT, 0, SHELL_HIT_BACK);
 	Hit(lp.X, lp.Y, lp.W, lp.H, SHELL_DROPDOWN_PANEL_HIT, 0, SHELL_HIT_PLAIN);
@@ -2343,8 +2908,8 @@ void ShellScreenClass::Draw_Dropdown(ShellCanvasClass & canvas)
 
 		if (hovered) canvas.Fill(rx, ry, rw, lp.RowH - 2.0f, SHELL_RULE2);
 		if (selected) {
-			canvas.Fill(rx, ry, rw, lp.RowH - 2.0f, SHELL_GREEN, ShellSkin::FOCUS_TINT_ALPHA);
-			canvas.Fill(rx, ry, 4.0f, lp.RowH - 2.0f, SHELL_GREEN);
+			canvas.Fill(rx, ry, rw, lp.RowH - 2.0f, Shell_Highlight(canvas), ShellSkin::FOCUS_TINT_ALPHA);
+			canvas.Fill(rx, ry, 4.0f, lp.RowH - 2.0f, Shell_Highlight(canvas));
 		}
 
 		float const sy = ry + (lp.RowH - 2.0f - sw) * 0.5f;
@@ -2370,7 +2935,7 @@ void ShellScreenClass::Draw_Dropdown(ShellCanvasClass & canvas)
 			float const cx = rx + rw - 28.0f;
 			float const cy = ry + (lp.RowH - 2.0f) * 0.5f;
 			float tick[] = {cx, cy, cx + 6.0f, cy + 6.0f, cx + 16.0f, cy - 6.0f};
-			canvas.Polyline(tick, 3, 3.0f, SHELL_GREEN);
+			canvas.Polyline(tick, 3, 3.0f, Shell_Highlight(canvas));
 		}
 
 		if (!opt.Disabled) {
@@ -2389,7 +2954,7 @@ void ShellScreenClass::Draw_Dropdown(ShellCanvasClass & canvas)
 }
 
 
-void ShellScreenClass::Checkbox(ShellCanvasClass & canvas, float x, float y, float w, char const * label, bool on, int id, int arg, bool enabled)
+void ShellScreenClass::Checkbox(ShellCanvasClass & canvas, float x, float y, float w, char const * label, bool on, int id, int arg, bool enabled, float pitch)
 {
 	bool hover = enabled && Is_Hover(id, arg);
 	if (!enabled) {
@@ -2403,7 +2968,8 @@ void ShellScreenClass::Checkbox(ShellCanvasClass & canvas, float x, float y, flo
 	}
 	canvas.Text(x + 68.0f, y + 4.0f, label, SHELL_FONT_BODY, 28.0f, !enabled ? SHELL_RULE2 : (hover ? SHELL_WHITE : SHELL_SOFT));
 	if (enabled) {
-		Hit(x - 8.0f, y - 10.0f, w, 64.0f, id, arg, SHELL_HIT_CHECK | (on ? SHELL_HIT_STATE_ON : 0));
+		float const hith = std::min(pitch, 64.0f);
+		Hit(x - 8.0f, y + 22.0f - hith / 2.0f, w, hith, id, arg, SHELL_HIT_CHECK | (on ? SHELL_HIT_STATE_ON : 0));
 	}
 }
 
@@ -2611,6 +3177,12 @@ float ShellScreenClass::Marquee(ShellCanvasClass & canvas, float x, float y, flo
 	canvas.Clear_Clip();
 	Animating = true;
 	return(w);
+}
+
+
+bool ShellScreenClass::Owns_Global_Key(int key) const
+{
+	return(ScreenCapLogic::Shell_Owns_Global_Key(Text_Active(), false, key, VK_F1, VK_F24));
 }
 
 

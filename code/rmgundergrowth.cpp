@@ -30,6 +30,7 @@
 #include "rmgedge.h"
 #include "rmgplace.h"
 #include "rmgsymmetry.h"
+#include "rmgsteps.h"
 #include "rmgundergrowth.h"
 #include "rmgxenoflora.h"
 #include "scenario.h"
@@ -42,6 +43,7 @@
 #include "ramp.hh"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iterator>
 #include <string>
@@ -81,7 +83,7 @@ struct Spot
 	unsigned char Ground = 0;	// 0 where nothing may stand
 	unsigned char Places = 0;
 	unsigned char Far = FAR_OFF;	// cells to the nearest Tiberium
-	bool IsByCreek = false;		// plain ground where what likes swamp ground grows as well
+	bool IsByCreek = false;
 	bool IsShore = false;		// beside water, for the xeno-plants
 	short Line = -1;			// the plant that stands here
 	int Group = 0;
@@ -119,7 +121,7 @@ Spot & Spot_At(Cell const & cell)
 
 
 // What a plant would stand on. 0 for roads, rock, ramps, water and whatever holds something already.
-unsigned Ground_Of(Cell const & cell)
+unsigned Ground_Of(Cell const & cell, IsometricTileType formation)
 {
 	CellClass const & ground = Map[cell];
 	if (ground.Ramp != RAMP_NONE || ground.Overlay != OVERLAY_NONE || ground.Cell_Occupier() != NULL || ground.Cell_Terrain(false) != NULL
@@ -138,6 +140,9 @@ unsigned Ground_Of(Cell const & cell)
 	if (MapRegionClass::Get_Cell_Data(cell).IsDryRiver) {
 		return(ground.Is_Tile_Dry_River() ? RMGUndergrowth::DRY : 0);
 	}
+	if (formation != ISOTILE_NONE && Is_In_Tiles(ground, formation, 7)) {
+		return(RMGUndergrowth::ROUGH);
+	}
 	if (ground.ITType == IsometricTileTypeClass::SandTile || Is_In_Tiles(ground, IsometricTileTypeClass::ClearToSandLat, LAT_TILES)) {
 		return(RMGUndergrowth::SAND);
 	}
@@ -148,13 +153,6 @@ unsigned Ground_Of(Cell const & cell)
 		return(RMGUndergrowth::ROUGH);
 	}
 	return(ground.Is_Tile_Clear() ? RMGUndergrowth::CLEAR : 0);
-}
-
-
-// The grounds a plant is chosen by.
-unsigned Grounds_For(Spot const & spot)
-{
-	return(spot.IsByCreek ? spot.Ground | RMGUndergrowth::SWAMP : spot.Ground);
 }
 
 
@@ -219,7 +217,8 @@ void Measure_Tiberium(void)
 	std::vector<Cell> front;
 	Map.Reset_Iterator();
 	for (CellClass const * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
-		if (cptr->Overlay != OVERLAY_NONE && OverlayTypes[cptr->Overlay]->IsTiberium) {
+		if (cptr->Overlay != OVERLAY_NONE && (OverlayTypes[cptr->Overlay]->IsTiberium
+			|| OverlayTypes[cptr->Overlay]->IsVeins || OverlayTypes[cptr->Overlay]->IsVeinholeMonster)) {
 			Spot_At(cptr->CellID).Far = 0;
 			front.push_back(cptr->CellID);
 		}
@@ -240,7 +239,7 @@ void Measure_Tiberium(void)
 }
 
 
-void Look_At_Ground(std::vector<Cell> const & starts)
+void Look_At_Ground(std::vector<Cell> const & starts, IsometricTileType formation = ISOTILE_NONE)
 {
 	Spots.assign((size_t)MapCellStride * MapCellStride, Spot());
 	Measure_Tiberium();
@@ -251,7 +250,7 @@ void Look_At_Ground(std::vector<Cell> const & starts)
 			continue;
 		}
 		Spot & spot = Spot_At(cell);
-		spot.Ground = (unsigned char)Ground_Of(cell);
+		spot.Ground = (unsigned char)Ground_Of(cell, formation);
 		if (spot.Ground == 0 || (spot.Ground != RMGUndergrowth::SWAMP && Is_Near(cell, ROAD_REACH, Is_Road_Or_Path))) {
 			spot.Ground = 0;
 			continue;
@@ -259,7 +258,7 @@ void Look_At_Ground(std::vector<Cell> const & starts)
 		spot.Places = (unsigned char)Places_Of(cell, spot.Ground);
 		spot.IsByCreek = (spot.Ground & (RMGUndergrowth::CLEAR | RMGUndergrowth::GREEN | RMGUndergrowth::ROUGH)) != 0
 			&& Is_Near(cell, BANK_REACH, [](Cell const & other) { return(Map[other].Is_Tile_Creek()); });
-		if (spot.Far <= RMGUndergrowth::TOUCHED_REACH) {
+		if (spot.Far <= (formation == ISOTILE_NONE ? RMGUndergrowth::WOODS_TOUCHED_REACH : RMGUndergrowth::TOUCHED_REACH)) {
 			spot.Places |= RMGUndergrowth::TIBERIUM;
 		}
 	}
@@ -292,11 +291,14 @@ Types Types_Of(std::string const & name)
 
 
 // Finds the listed plants in the rules. One they do not know is left out.
-void Find_Types(void)
+void Find_Types(bool plants_only = false)
 {
 	Known.clear();
 	KnownTypes.clear();
 	for (Plant const & plant : Listed) {
+		if (plants_only && (plant.Kind == "hoodoo" || plant.Kind == "vent" || plant.Kind == "crystal")) {
+			continue;
+		}
 		Types const types = Types_Of(plant.Name);
 		if (types.Stage[0] != TERRAIN_NONE) {
 			Known.push_back(plant);
@@ -348,7 +350,7 @@ bool Is_Way_Kept(Places const & places)
 void Set_Plant(Places const & places, int line, int group, Tally & tally)
 {
 	Spot const & own = Spot_At(places.At[0]);
-	int const stage = RMGUndergrowth::Stage_Of(own.Far, Roll);
+	int const stage = RMGUndergrowth::Woods_Stage_Of(own.Far, Roll);
 	for (int n = 0; n < RMGUndergrowth::PLACE_COUNT; n++) {
 		tally.Places[n] += (own.Places >> n) & 1;
 	}
@@ -434,7 +436,7 @@ void Plant_Group(Cell const & at, int group, Tally & tally)
 
 	Spot const & seed = Spot_At(at);
 	RMGUndergrowth::Need need;
-	need.Ground = Grounds_For(seed);
+	need.Ground = seed.Ground;
 	need.Places = seed.Places;
 	need.Highest = std::min(need.Highest, RMG_Plant_Room(at));
 	int const first = Choose_In(Company_Of(at), {need});
@@ -472,7 +474,7 @@ void Plant_Group(Cell const & at, int group, Tally & tally)
 		}
 
 		RMGUndergrowth::Need any;
-		any.Ground = Grounds_For(spot);
+		any.Ground = spot.Ground;
 		any.Places = spot.Places;
 		any.Highest = std::min(RMGUndergrowth::Highest_At(lead.Height, offset.X * offset.X + offset.Y * offset.Y), RMG_Plant_Room(cell));
 		any.IsInGroup = true;
@@ -827,18 +829,21 @@ std::vector<short> Number_Fields(std::vector<int> & sizes)
 }
 
 
-// Does a plant like this place? With is_young set the seeds have gone a little further.
-bool Is_Place_For(RMGXenoFlora::Plant const & plant, Spot const & spot, bool is_young)
+constexpr int TIBERIUM_REACH = 3;
+constexpr int COLONY_REACH = 2;
+
+
+bool Is_Place_For(RMGXenoFlora::Plant const & plant, Spot const & spot)
 {
-	int const further = is_young ? 3 : 1;
-	return(((plant.Places & RMGXenoFlora::TIBERIUM) != 0 && spot.Far <= RMGXenoFlora::TIBERIUM_REACH + further - 1)
+	if (spot.Far > TIBERIUM_REACH) return(false);
+	if (stricmp(plant.Species.c_str(), "XF9") == 0 || (plant.Places & RMGXenoFlora::SHORE) != 0) return(spot.IsShore);
+	return((plant.Places & RMGXenoFlora::TIBERIUM) != 0
 		|| ((plant.Places & RMGXenoFlora::CLOSE) != 0 && spot.Far <= RMGXenoFlora::CLOSE_REACH)
-		|| ((plant.Places & RMGXenoFlora::SHORE) != 0 && spot.IsShore)
-		|| ((plant.Places & RMGXenoFlora::WATER) != 0 && (spot.IsByCreek || spot.Ground == RMGUndergrowth::SWAMP || (spot.Places & RMGUndergrowth::BANK) != 0)));
+		|| ((plant.Places & RMGXenoFlora::WATER) != 0 && (spot.IsByCreek || spot.Ground == RMGUndergrowth::SWAMP || spot.IsShore)));
 }
 
 
-bool Can_Xeno_Stand(Cell const & cell, RMGXenoFlora::Plant const & plant, bool is_young)
+bool Can_Xeno_Stand(Cell const & cell, RMGXenoFlora::Plant const & plant)
 {
 	if (!My_In_Radar(cell) || !Is_Own_Half(cell)) {
 		return(false);
@@ -849,7 +854,7 @@ bool Can_Xeno_Stand(Cell const & cell, RMGXenoFlora::Plant const & plant, bool i
 	}
 	for (int i = 0; i < places.Count; i++) {
 		Cell const & own = places.At[i];
-		if (!My_In_Radar(own) || !Map.In_Local_Radar(own) || Spot_At(own).Ground == 0 || Spot_At(own).Far == 0 || !Is_Place_For(plant, Spot_At(own), is_young)
+		if (!My_In_Radar(own) || !Map.In_Local_Radar(own) || Spot_At(own).Ground == 0 || Spot_At(own).Far == 0 || !Is_Place_For(plant, Spot_At(own))
 			|| Map[own].Cell_Terrain(false) != NULL) {
 			return(false);
 		}
@@ -864,12 +869,21 @@ bool Can_Xeno_Stand(Cell const & cell, RMGXenoFlora::Plant const & plant, bool i
 }
 
 
+// Where the ground stays wet, which is where the woods let alien plants in.
+bool Is_Wet(Spot const & spot)
+{
+	return(spot.IsByCreek || spot.IsShore || spot.Ground == RMGUndergrowth::SWAMP);
+}
+
+
 // Is there water within reach, or a swamp? A dry river is none.
 bool Is_Shore(Cell const & cell)
 {
-	return(Is_Near(cell, BANK_REACH, [](Cell const & other) {
+	return(Is_Near(cell, 1, [&](Cell const & other) {
 		CellClass const & ground = Map[other];
-		return(ground.Is_Tile_With_Water() || ground.Is_Tile_Creek() || Is_Pool(other)); }));
+		return(other != cell && !ground.Is_Tile_Dry_River()
+			&& (ground.Land_Type() == LAND_WATER || ground.Is_Tile_Creek() || Is_Pool(other)));
+	}));
 }
 
 
@@ -982,6 +996,420 @@ int Set_Heart(std::vector<Cell> const & field, RMGXenoFlora::Table const & table
 	return(0);
 }
 
+
+bool Below_Wall(Cell const & cell, int reach)
+{
+	int const level = Map[cell].Height;
+	return(Is_Near(cell, reach, [&](Cell const & other) {
+		CellClass const & rock = Map[other];
+		return(rock.Height >= level && (rock.Land_Type() == LAND_ROCK || (rock.Is_Tile_Cliff() && rock.Height > level)));
+	}));
+}
+
+
+bool At_Crystal_Face(Cell const & cell, IsometricTileType canyon, IsometricTileType intrusion, bool rear_only)
+{
+	if (!My_In_Radar(cell) || !Map.In_Local_Radar(cell)) return(false);
+	CellClass const & foot = Map[cell];
+	// ROCK07 already carries a veinhole, including where the seam runs beyond surface ore.
+	if (Spot_At(cell).Far > RMGUndergrowth::TOUCHED_REACH && (intrusion == ISOTILE_NONE || foot.ITType != intrusion)) return(false);
+	if (foot.ITType != ISOTILE_NONE && (foot.ITType == canyon || foot.ITType == intrusion)) {
+		// The carved canyon is level in the height map. Both the ledge and its wall carry raised artwork.
+		IsometricTileTypeClass * tile = IsometricTileTypes[foot.ITType];
+		auto raised = [&](CellClass const & part, LandType land) {
+			return(part.ITType == foot.ITType && tile->Land_Type(part.SubTile) == land && tile->Get_Y_Offset(part.SubTile) <= -ISO_TILE_PIXEL_H);
+		};
+		if (raised(foot, LAND_ROCK)) {
+			return(raised(Map[cell + Cell(1, 0)], LAND_ROUGH) || raised(Map[cell + Cell(0, 1)], LAND_ROUGH));
+		}
+		return(raised(foot, LAND_ROUGH)
+			&& (raised(Map[cell + Cell(-1, 0)], LAND_ROCK) || raised(Map[cell + Cell(0, -1)], LAND_ROCK)));
+	}
+	auto wall = [](CellClass const & rock) {
+		return(Is_In_Tiles(rock, IsometricTileTypeClass::CliffSet, CLIFF_COUNT)
+			|| Is_In_Tiles(rock, IsometricTileTypeClass::HalfCliffSet, IsometricTileTypeClass::HalfCliffSetCount));
+	};
+	// A wall's lower subtile can be level with the foot, with the high subtile one step farther in.
+	for (Cell const & step : {Cell(-1, 0), Cell(0, -1), Cell(1, 0), Cell(0, 1)}) {
+		if (rear_only && (step.X > 0 || step.Y > 0)) continue;
+		Cell const edge = cell + step;
+		if (My_In_Radar(edge) && wall(Map[edge]) && Map[edge].Height >= foot.Height
+			&& Is_Near(edge, 1, [&](Cell const & high) { return(wall(Map[high]) && Map[high].Height >= foot.Height + HalfCliff::LEVELS); })) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+void Plant_Badlands(unsigned terrain_seed)
+{
+	Stream = Random2Class(terrain_seed ^ 0x4D455341u);
+	IsometricTileType const formation = IsometricTileTypeClass::From_Name("ROCK01");
+	Look_At_Ground(Start_Cells(), formation);
+	int const density = std::clamp((int)RandomMapGen.SeedData.Vegetation, 0, 100);
+	Find_Types(true);
+	TerrainType pillars[10];
+	for (int i = 0; i < 10; i++) {
+		std::string const name = "BDHOO" + std::string(i < 9 ? "0" : "") + std::to_string(i + 1);
+		pillars[i] = TerrainTypeClass::From_Name(name.c_str());
+	}
+	TerrainType const vent = TerrainTypeClass::From_Name("BDVENT01");
+	TerrainType const veins[] = {TerrainTypeClass::From_Name("BDVEIN01"), TerrainTypeClass::From_Name("BDVEIN02")};
+	TerrainType const gems[] = {TerrainTypeClass::From_Name("BDGEM01"), TerrainTypeClass::From_Name("BDGEM02")};
+
+	// A pod can occupy exposed bedrock without closing a walkable ledge.
+	std::vector<Cell> const starts = Start_Cells();
+	auto rock_seat = [&](Cell const & cell) {
+		CellClass const & rock = Map[cell];
+		return(rock.Land_Type() == LAND_ROCK && rock.Overlay == OVERLAY_NONE && rock.Cell_Occupier() == NULL
+			&& !rock.IsUnderBridge && !rock.IsBridgeDeck && rock.Ramp == RAMP_NONE && Nearest(cell, starts) >= START_REACH
+			&& !Is_Near(cell, ROAD_REACH, Is_Road_Or_Path));
+	};
+
+	// Check every mirrored footprint before committing any of them. Keep the wash itself clear for crossings.
+	auto place = [&](Cell const & cell, TerrainType type, int spacing, int wall_reach, int line = -1) {
+		if (type == TERRAIN_NONE || (int)type >= TerrainTypes.Count()) {
+			return(0);
+		}
+		Places const places = Find_Places(cell, 1, 1);
+		if (!Are_Places_Apart(places, spacing + 1, spacing + 1)) {
+			return(0);
+		}
+		for (int i = 0; i < places.Count; i++) {
+			Cell const & at = places.At[i];
+			if (!My_In_Radar(at) || !Map.In_Local_Radar(at) || Spot_At(at).Ground == RMGUndergrowth::DRY
+				|| (Spot_At(at).Ground == 0 && !((type == gems[0] || type == gems[1]) && rock_seat(at)))
+				|| Map[at].Cell_Terrain(false) != NULL || (wall_reach > 0 && !Below_Wall(at, wall_reach))) {
+				return(0);
+			}
+			if (spacing > 0 && Is_Near(at, spacing, [](Cell const & other) { return(Map[other].Cell_Terrain(false) != NULL); })) {
+				return(0);
+			}
+		}
+		if (!Is_Way_Kept(places)) {
+			return(0);
+		}
+		for (int i = 0; i < places.Count; i++) {
+			new TerrainClass(TerrainTypes[type], places.At[i]);
+			Spot_At(places.At[i]).Line = (short)line;
+		}
+		return(places.Count);
+	};
+
+	std::vector<Cell> sites;
+	std::vector<Cell> ledges;
+	Map.Reset_Iterator();
+	for (CellClass const * ptr = Map.Iterate(); ptr != NULL; ptr = Map.Iterate()) {
+		Cell const cell = ptr->CellID;
+		if (!My_In_Radar(cell) || !Map.In_Local_Radar(cell) || !Is_Own_Half(cell)) continue;
+		if (Spot_At(cell).Ground != 0 && Spot_At(cell).Ground != RMGUndergrowth::DRY) {
+			sites.push_back(cell);
+		} else if (rock_seat(cell)) {
+			ledges.push_back(cell);
+		}
+	}
+
+	// Vary the spacing along a face without favouring the first cell in every row.
+	for (int i = (int)sites.size() - 1; i > 0; i--) {
+		std::swap(sites[i], sites[Roll(0, i)]);
+	}
+	int faces = 0;
+	int outcrops = 0;
+	int vents = 0;
+	int rocks = 0;
+	int flora = 0;
+	int changed = 0;
+	int banks = 0;
+	int const limit = std::max(4, int(RandomMapGen.LocalWidth) * int(RandomMapGen.LocalHeight) / 1200);
+	IsometricTileType const canyon_tile = IsometricTileTypeClass::From_Name("ROCK05");
+	IsometricTileType const intrusion = IsometricTileTypeClass::From_Name("ROCK07");
+	for (int i = (int)ledges.size() - 1; i > 0; i--) {
+		std::swap(ledges[i], ledges[Roll(0, i)]);
+	}
+	ledges.insert(ledges.end(), sites.begin(), sites.end());
+	// Reserve scarce ledges before placing veins. A mirrored pair may face opposite sides of the ridge.
+	for (bool rear_only : {true, false}) {
+		for (Cell const & cell : ledges) {
+			if (outcrops >= limit) break;
+			Spot const & spot = Spot_At(cell);
+			Places const places = Find_Places(cell, 1, 1);
+			if (std::all_of(places.At, places.At + places.Count, [&](Cell const & at) { return(At_Crystal_Face(at, canyon_tile, intrusion, rear_only)); })) {
+				int const blue = Is_Near(cell, spot.Far, Is_Blue) ? 1 : 0;
+				outcrops += place(cell, gems[blue], 4, 0);
+			}
+		}
+	}
+	for (Cell const & cell : sites) {
+		if (faces >= limit) break;
+		Spot const & spot = Spot_At(cell);
+		if (spot.Far <= RMGUndergrowth::TOUCHED_REACH && Below_Wall(cell, 1)) {
+			int const blue = Is_Near(cell, spot.Far, Is_Blue) ? 1 : 0;
+			faces += place(cell, veins[blue], 7, 1);
+		}
+	}
+	for (Cell const & cell : sites) {
+		if (Roll(0, 99) < 8 && Below_Wall(cell, 2)) {
+			if (vents == 0 || Roll(0, 99) < 15) {
+				vents += place(cell, vent, 5, 2);
+			} else {
+				rocks += place(cell, pillars[Roll(0, 9)], 2, 2);
+			}
+		}
+	}
+
+	// Where there was no room by a cliff, a lone chimney can rise from a patch of exposed stone.
+	if (vents == 0 && RandomMapGen.SeedData.Cliffs > 0) {
+		for (Cell const & cell : sites) {
+			if (Spot_At(cell).Ground == RMGUndergrowth::ROUGH && Spot_At(cell).Far > 5) {
+				vents += place(cell, vent, 4, 0);
+				if (vents > 0) break;
+			}
+		}
+	}
+
+	// Riparian thickets follow bends in the river. Shorter desert scrub gathers in the shelter of the cliffs.
+	for (Cell const & cell : sites) {
+		Spot const & spot = Spot_At(cell);
+		bool const bank = (spot.Places & RMGUndergrowth::BANK) != 0;
+		bool const touched = spot.Far <= RMGUndergrowth::TOUCHED_REACH;
+		bool const sheltered = Below_Wall(cell, 3);
+		bool const canyon = formation != ISOTILE_NONE && Is_In_Tiles(Map[cell], formation, 7);
+		int const cover = canyon ? 78 : bank ? 65 : sheltered && touched ? 50 : sheltered ? 25 : touched ? 15 : 5;
+		int const patch = std::clamp(100 + RMGUndergrowth::Slow_Noise(cell.X, cell.Y, terrain_seed), 20, 180);
+		if (Roll(0, 999999) >= cover * density * patch) {
+			continue;
+		}
+		RMGUndergrowth::Need need;
+		need.Ground = spot.Ground;
+		need.Places = bank ? RMGUndergrowth::BANK : RMGUndergrowth::OPEN;
+		need.Highest = RMG_Plant_Room(cell);
+		RMGUndergrowth::Need alien = need;
+		alien.Kind = "xeno";
+		alien.Places = RMGUndergrowth::TIBERIUM;
+		bool const want_alien = touched && sheltered && Roll(0, 99) < 8;
+		Company const company = Company_Of(cell);
+		int const line = want_alien ? Choose_In(company, {alien, need}) : Choose_In(company, {need});
+		if (line < 0) continue;
+		int const stage = RMGUndergrowth::Stage_Of(spot.Far, Roll);
+		TerrainType const type = KnownTypes[line].Stage[stage];
+		int const count = place(cell, type, 0, 0, line);
+		flora += count;
+		if (type != KnownTypes[line].Stage[0] || Known[line].Kind == "xeno") changed += count;
+		if (bank) banks += count;
+	}
+	DebugString("[BADLANDS] veins=%d outcrops=%d vents=%d hoodoos=%d flora=%d banks=%d mutated=%d\n",
+		faces, outcrops, vents, rocks, flora, banks, changed);
+	Spots.clear();
+}
+
+}
+
+
+// Try the narrower cut and the isolated buttes if a whole canyon cannot fit on a level shelf.
+// Leave a clear border and test the driveable routes on every copy before laying any rock.
+void RMG_Raise_Badlands(unsigned terrain_seed)
+{
+	Stream = Random2Class(terrain_seed ^ 0x43414E59u);
+	std::vector<Cell> const starts = Start_Cells();
+	std::vector<Cell> sites;
+	Map.Reset_Iterator();
+	for (CellClass const * ptr = Map.Iterate(); ptr != NULL; ptr = Map.Iterate()) {
+		Cell const cell = ptr->CellID;
+		if (My_In_Radar(cell) && Map.In_Local_Radar(cell) && Is_Own_Half(cell) && ptr->Is_Tile_Clear()
+			&& Nearest(cell, starts) >= START_REACH) {
+			sites.push_back(cell);
+		}
+	}
+	for (int i = (int)sites.size() - 1; i > 0; i--) {
+		std::swap(sites[i], sites[Roll(0, i)]);
+	}
+
+	auto fits = [&](Cell const & at, Piece const & piece) {
+		if (!My_In_Radar(at)) {
+			return(false);
+		}
+		int const level = Map[at].Height;
+		for (int y = -1; y <= piece.Height; y++) {
+			for (int x = -1; x <= piece.Width; x++) {
+				Cell const cell = at + Cell(x, y);
+				if (!My_In_Radar(cell) || !Map.In_Local_Radar(cell) || !MapRegionClass::CellData::Is_Not_Inviolate(cell)) {
+					return(false);
+				}
+				CellClass const & land = Map[cell];
+				if (!land.Is_Tile_Clear() || land.Height != level || land.Ramp != RAMP_NONE || land.Overlay != OVERLAY_NONE
+					|| land.Cell_Occupier() != NULL || land.Cell_Terrain(false) != NULL || Nearest(cell, starts) < START_REACH) {
+					return(false);
+				}
+			}
+		}
+		return(Is_Way_Left(at, piece, false));
+	};
+
+	// ROCK05 and ROCK03 are the uncolonised forms. The matching intrusions belong beside a real field.
+	int formations = 0;
+	int const target = 2 + RandomMapGen.SeedData.Cliffs / 40;
+	struct Formation {
+		char const * Stone;
+		char const * Vein;
+	};
+	Formation shapes[] = {
+		{"ROCK05", "ROCK07"}, {"ROCK03", "ROCK06"}, {"ROCK01", NULL}, {"ROCK02", NULL}, {"ROCK04", NULL},
+		{"MESA01", NULL}, {"MESA02", NULL}, {"MESA03", NULL}, {"MESA04", NULL}, {"MESA05", NULL},
+		{"MESA06", NULL}, {"MESA07", NULL}, {"MESA08", NULL}, {"MESA09", NULL}, {"MESA10", NULL}
+	};
+	// Start with a canyon, then vary the nearby rift and outliers independently.
+	if (Roll(0, 2) == 0) std::swap(shapes[0], shapes[1]);
+	for (int i = 14; i > 5; --i) std::swap(shapes[i], shapes[Roll(5, i)]);
+	std::swap(shapes[1], shapes[5]);
+	for (int i = 14; i > 2; --i) std::swap(shapes[i], shapes[Roll(2, i)]);
+	for (Formation const & shape : shapes) {
+		if (formations >= target) break;
+		Piece piece;
+		if (!Read_Piece(IsometricTileTypeClass::From_Name(shape.Stone), piece)) {
+			continue;
+		}
+		for (Cell const & site : sites) {
+			Places const places = Find_Places(site, piece.Width, piece.Height);
+			if (!Are_Places_Apart(places, piece.Width + 3, piece.Height + 3)
+				|| !std::all_of(places.At, places.At + places.Count, [&](Cell const & at) { return(fits(at, piece)); })) {
+				continue;
+			}
+			int tile = piece.Tile;
+			if (shape.Vein != NULL) {
+				Cell const middle = site + Cell(piece.Width / 2, piece.Height / 2);
+				if (Is_Near(middle, piece.Width / 2 + 5, [](Cell const & other) {
+					return(Map[other].Overlay != OVERLAY_NONE && OverlayTypes[Map[other].Overlay]->IsTiberium);
+				})) {
+					Piece vein;
+					if (Read_Piece(IsometricTileTypeClass::From_Name(shape.Vein), vein)
+						&& vein.Width == piece.Width && vein.Height == piece.Height && vein.Ground == piece.Ground) {
+						tile = vein.Tile;
+					}
+				}
+			}
+			for (int i = 0; i < places.Count; i++) {
+				Cell const & at = places.At[i];
+				for (int y = 0; y < piece.Height; y++) {
+					for (int x = 0; x < piece.Width; x++) {
+						Cell const cell = at + Cell(x, y);
+						if (piece.At(x, y) != LAND_NONE) Set_Tile(cell, tile, IsometricTileTypes[tile]->SubTile_Index(x, y));
+					}
+				}
+			}
+			DebugString("[BADLANDS] %s at %d,%d copies=%d\n", IsometricTileTypes[tile]->IniName, site.X, site.Y, places.Count);
+			formations++;
+			break;
+		}
+	}
+}
+
+
+// Build the entire contour before committing any of its mirrored copies.
+void RMG_Paint_Badlands(unsigned terrain_seed)
+{
+	using Tiles = IsometricTileTypeClass;
+	Stream = Random2Class(terrain_seed ^ 0x53414C54u);
+	std::vector<Cell> const starts = Start_Cells();
+	std::vector<Cell> sites;
+	Map.Reset_Iterator();
+	for (CellClass const * ptr = Map.Iterate(); ptr; ptr = Map.Iterate()) {
+		Cell const at = ptr->CellID;
+		if (My_In_Radar(at) && Map.In_Local_Radar(at) && ptr->Is_Tile_Clear() && Is_Own_Half(at)
+			&& Nearest(at, starts) >= START_REACH) sites.push_back(at);
+	}
+	for (int i = int(sites.size()) - 1; i > 0; --i) std::swap(sites[i], sites[Roll(0, i)]);
+
+	struct Part {
+		int Tile, Slot, Lift, Ramp;
+	};
+	auto stamp = [&](bool hill, bool brine, int wanted) {
+		int const side = hill ? 6 : 8;
+		int const centre = Symmetry_Sum() / 2;
+		int const reach = (RandomMapGen.LocalWidth + RandomMapGen.LocalHeight) / 4;
+		Piece piece;
+		piece.Width = piece.Height = side;
+		std::vector<Part> parts;
+		int const rock = Tiles::From_Name("ROCK01");
+		if (!hill && rock == ISOTILE_NONE) return;
+		auto level = [side](int x, int y) { return std::min({x, y, side - x, side - y, 2}); };
+		for (int y = 0; y < side; ++y) {
+			for (int x = 0; x < side; ++x) {
+				Part part{};
+				if (hill) {
+					std::array<int, 4> corners{level(x, y), level(x + 1, y), level(x + 1, y + 1), level(x, y + 1)};
+					part.Lift = *std::min_element(corners.begin(), corners.end());
+					for (int & z : corners) z -= part.Lift;
+					part.Ramp = RMGSteps::Ramp_Of(corners);
+					if (part.Ramp < 0) return;
+					int const set = part.Ramp ? HalfCliff::FURTHER_STEPS : HalfCliff::FURTHER_SHELVES;
+					int const ordinal = part.Ramp ? (part.Lift ? 40 : 0) + part.Ramp - 1 : 0;
+					if (ordinal >= Tiles::FurtherSetCounts[set]) return;
+					part.Tile = HalfCliff::FURTHER_SETS[set].FirstTile + ordinal;
+				} else {
+					// Clockwise vertex bits on a two-cell lattice. Brine requires four salt corners.
+					int crust = 0, pool = 0;
+					for (int k = 0; k < 4; ++k) {
+						int const u = x / 2 + RMGSteps::CORNERS[k].X;
+						int const v = y / 2 + RMGSteps::CORNERS[k].Y;
+						if (u >= 1 && u <= 3 && v >= 1 && v <= 3) crust |= 1 << k;
+						if (brine && u == 2 && v == 2) pool |= 1 << k;
+					}
+					if (!crust || (pool && crust != 15)) return;
+					part.Tile = rock + 6 + (pool ? 15 + pool : crust);
+					part.Slot = x % 2 + 2 * (y % 2);
+				}
+				if (part.Tile < 0 || part.Tile >= IsometricTileTypes.Count()) return;
+				Tiles * type = IsometricTileTypes[part.Tile];
+				int const width = hill ? 1 : 2;
+				if (!type || !type->Load_Tile_Image() || type->Width != width || type->Height != width
+					|| (!hill && type->TileSetBaseID != rock) || !type->Is_Tile_Index_Valid(part.Slot, false)
+					|| type->Ramp_Type(part.Slot) != part.Ramp) return;
+				LandType const land = type->Land_Type(part.Slot);
+				if (hill ? land != LAND_ROCK : (land != LAND_CLEAR && land != LAND_ROUGH && land != LAND_WATER)) return;
+				parts.push_back(part);
+				piece.Ground.push_back(land);
+			}
+		}
+
+		auto fits = [&](Cell const & at) {
+			if (!My_In_Radar(at) || (hill && Map[at].Height > 12)) return false;
+			if (hill && std::max(std::abs(at.X + side / 2 - centre), std::abs(at.Y + side / 2 - centre)) > reach) return false;
+			for (int y = -1; y <= side; ++y) {
+				for (int x = -1; x <= side; ++x) {
+					Cell const c = at + Cell(x, y);
+					if (!My_In_Radar(c) || !Map.In_Local_Radar(c) || !MapRegionClass::CellData::Is_Not_Inviolate(c)) return false;
+					CellClass const & cell = Map[c];
+					if (!cell.Is_Tile_Clear() || cell.Height != Map[at].Height || cell.Ramp != RAMP_NONE || cell.IsWaypoint
+						|| cell.IsUnderBridge || cell.IsBridgeDeck || cell.Overlay != OVERLAY_NONE || cell.Cell_Occupier()
+						|| cell.Cell_Terrain(false) || Nearest(c, starts) < START_REACH || Is_Road(c)) return false;
+				}
+			}
+			return Is_Way_Left(at, piece, false);
+		};
+		for (Cell const & site : sites) {
+			Places const copies = Find_Places(site, side, side);
+			if (!Are_Places_Apart(copies, side + 2, side + 2) || !std::all_of(copies.At, copies.At + copies.Count, fits)) continue;
+			for (int copy = 0; copy < copies.Count; ++copy) {
+				Cell const at = copies.At[copy];
+				int const base = Map[at].Height;
+				for (int i = 0; i < side * side; ++i) {
+					Cell const c = at + Cell(i % side, i / side);
+					Part const & part = parts[i];
+					Map[c].Height = static_cast<char>(base + part.Lift);
+					Map[c].Ramp = static_cast<unsigned char>(part.Ramp);
+					Set_Tile(c, part.Tile, part.Slot);
+					MapRegionClass::CellData::Set_Inviolate(c);
+				}
+			}
+			wanted -= copies.Count;
+			if (wanted <= 0) break;
+		}
+	};
+
+	if (RandomMapGen.SeedData.Cliffs > 0) stamp(true, false, Roll(1, 2));
+	int const water = RandomMapGen.SeedData.WaterAmount;
+	if (water < 65) stamp(false, water >= 30, Roll(1, 2));
 }
 
 
@@ -1091,17 +1519,17 @@ void RMG_Plant_Undergrowth(unsigned terrain_seed)
 }
 
 
-/*
- * Plants what [XenoFlora] of the rules lists: colonies at the Tiberium fields, one or two by the water for the species that like it,
- * and a lone young one here and there; along the shores those that grow nowhere else, and one in the heart of each blue field. Runs last of all, on ground that changes no more, and draws from a random stream of its
- * own, so the rest of a map stays what it was. Nothing of it grows in the cold.
- */
+// Xeno-flora uses its own stream after the ground and fields are final.
 void RMG_Plant_Xeno_Flora(unsigned terrain_seed)
 {
+	if (RandomMapGen.SeedData.Biome == BIOME_BADLANDS) {
+		Plant_Badlands(terrain_seed);
+		return;
+	}
+
 	int const TRIES = 60;
 	int const SHORE_TRIES = 300;		// A shore is narrow, and few of its cells have room for three.
 	int const LONE_ROOM_XENO = 5;		// Cells between a lone one and all others,
-	int const WATER_COLONIES = 2;		// and the most colonies that stand by the water without a field.
 
 	int const biome = RandomMapGen.SeedData.Biome;
 	if ((biome != BIOME_TEMPERATE && biome != BIOME_DESERT && biome != BIOME_MUTATED && biome != BIOME_PACIFICNW) || Biome_Theater(biome) == THEATER_SNOW) {
@@ -1120,20 +1548,18 @@ void RMG_Plant_Xeno_Flora(unsigned terrain_seed)
 	std::vector<RMGXenoFlora::Kind> const heart_kinds = RMGXenoFlora::Take_Kinds(kinds, [&](RMGXenoFlora::Kind const & kind) { return(RMGXenoFlora::Is_Of_Blue_Field(table, kind)); });
 	std::vector<RMGXenoFlora::Kind> const shore_kinds = RMGXenoFlora::Take_Kinds(kinds, [&](RMGXenoFlora::Kind const & kind) { return(RMGXenoFlora::Is_Of_Shore(table, kind)); });
 	kinds = RMGXenoFlora::Choose_Kinds(table, kinds, Roll);
-	bool const is_shore_drawn = RMGXenoFlora::Has_Shore(table, kinds);
 
 	// The cells round each field and those by the water, on the half that decides for its copies.
 	std::vector<std::vector<Cell>> round(sizes.size());
-	std::vector<Cell> banks;
 	std::vector<Cell> shores;
 	Map.Reset_Iterator();
 	for (CellClass const * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
 		Cell const cell = cptr->CellID;
-		if (!My_In_Radar(cell) || !Map.In_Local_Radar(cell) || Spot_At(cell).Ground == 0 || Spot_At(cell).Far == 0) {
+		if (!My_In_Radar(cell) || !Map.In_Local_Radar(cell) || Spot_At(cell).Ground == 0 || Spot_At(cell).Far == 0 || Spot_At(cell).Far > TIBERIUM_REACH) {
 			continue;
 		}
 		// On both halves, for the copies are looked at too.
-		Spot_At(cell).IsShore = (!shore_kinds.empty() || is_shore_drawn) && Is_Shore(cell);
+		Spot_At(cell).IsShore = Is_Shore(cell);
 		if (!Is_Own_Half(cell)) {
 			continue;
 		}
@@ -1142,8 +1568,6 @@ void RMG_Plant_Xeno_Flora(unsigned terrain_seed)
 		}
 		if (fields[Index(cell)] >= 0) {
 			round[fields[Index(cell)]].push_back(cell);
-		} else if (Spot_At(cell).IsByCreek || Spot_At(cell).Ground == RMGUndergrowth::SWAMP || (Spot_At(cell).Places & RMGUndergrowth::BANK) != 0 || (is_shore_drawn && Spot_At(cell).IsShore)) {
-			banks.push_back(cell);
 		}
 	}
 
@@ -1161,21 +1585,24 @@ void RMG_Plant_Xeno_Flora(unsigned terrain_seed)
 			std::vector<int> weights;
 			for (RMGXenoFlora::Kind const & kind : kinds) {
 				RMGXenoFlora::Plant const & big = table[kind.Lines[RMGXenoFlora::BIG]];
-				weights.push_back(Is_Place_For(big, Spot_At(at), false) ? big.Weight : 0);
+				weights.push_back(Is_Place_For(big, Spot_At(at)) ? big.Weight : 0);
 			}
 			int const kind = RMGXenoFlora::Draw(weights, Roll);
 			if (kind < 0) {
 				continue;
 			}
 			std::vector<RMGXenoFlora::Member> const colony = RMGXenoFlora::Lay_Colony(table, kinds[kind], Roll,
-				[&](RMGUndergrowth::Offset const & offset, RMGXenoFlora::Plant const & plant) { return(Can_Xeno_Stand(at + Cell(offset.X, offset.Y), plant, false)); });
+				[&](RMGUndergrowth::Offset const & offset, RMGXenoFlora::Plant const & plant) {
+					return(offset.X * offset.X + offset.Y * offset.Y <= COLONY_REACH * COLONY_REACH + 1
+						&& Can_Xeno_Stand(at + Cell(offset.X, offset.Y), plant));
+				});
 			if (colony.empty()) {
 				continue;
 			}
 			for (RMGXenoFlora::Member const & member : colony) {
 				Cell const cell = at + Cell(member.At.X, member.At.Y);
 				// Those that stand already may have left this one the only way.
-				if (Can_Xeno_Stand(cell, table[member.Line], false)) {
+				if (Can_Xeno_Stand(cell, table[member.Line])) {
 					plants += Set_Xeno(Find_Places(cell, 1, 1), table[member.Line], member.Sprite);
 					all.push_back(cell);
 				}
@@ -1200,6 +1627,11 @@ void RMG_Plant_Xeno_Flora(unsigned terrain_seed)
 		}
 	}
 	int const by_shore = colonies;
+	if (biome == BIOME_PACIFICNW) {
+		for (std::vector<Cell> & cells : round) {
+			cells.erase(std::remove_if(cells.begin(), cells.end(), [](Cell const & cell) { return(!Is_Wet(Spot_At(cell))); }), cells.end());
+		}
+	}
 	for (int field = 0; field < (int)sizes.size(); field++) {
 		if (round[field].empty()) {
 			continue;
@@ -1214,7 +1646,7 @@ void RMG_Plant_Xeno_Flora(unsigned terrain_seed)
 			Cell const at = round[field][Roll(0, (int)round[field].size() - 1)];
 			RMGXenoFlora::Kind const & kind = kinds[Roll(0, (int)kinds.size() - 1)];
 			int const line = kind.Lines[RMGXenoFlora::SMALL];
-			if (line < 0 || Nearest(at, all) < LONE_ROOM_XENO || !Can_Xeno_Stand(at, table[line], true)) {
+			if (line < 0 || Nearest(at, all) < LONE_ROOM_XENO || !Can_Xeno_Stand(at, table[line])) {
 				continue;
 			}
 			plants += Set_Xeno(Find_Places(at, 1, 1), table[line], Roll(0, (int)table[line].Sprites.size() - 1));
@@ -1222,9 +1654,6 @@ void RMG_Plant_Xeno_Flora(unsigned terrain_seed)
 			lone++;
 			break;
 		}
-	}
-	for (int left = Roll(0, WATER_COLONIES); left > 0; left--) {
-		lay_one(banks, kinds, TRIES);
 	}
 	DebugString("[XENOFLORA] generated map: plants=%d colonies=%d lone=%d fields=%d species=%d of %d lines=%d shores(cells=%d colonies=%d) blue fields=%d patches=%d hearts=%d\n",
 		plants, colonies, lone, (int)sizes.size(), (int)kinds.size(), all_kinds, (int)table.size(), (int)shores.size(), by_shore, (int)blue_fields.size(), patches, (int)hearts.size());

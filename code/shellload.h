@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -42,13 +43,16 @@ void Shell_Load_Screen_Briefing(char const * intro, char const * brief, bool gdi
 // briefing loops the last of them and Replay plays them all again.
 void Shell_Load_Screen_Movies(std::vector<std::string> const & watched);
 
+// Retrieves the current mission's briefing image without starting video playback.
+bool Shell_Briefing_Still(std::vector<uint32_t> & pixels, int & width, int & height);
+
 // Is the screen a briefing that stays up after loading?
 bool Shell_Load_Screen_Holds(void);
 
 // Gives the next campaign briefing a way back: a footer button with the label given, which Esc
-// and the right mouse button also press, and a hint of where it leads ("TO CHOOSE ANOTHER
-// MISSION"). It applies to the one briefing and is cleared by passing null.
-void Shell_Load_Screen_Back(char const * label, char const * hint);
+// and the right mouse button also press. It applies to the one briefing and is cleared by
+// passing null.
+void Shell_Load_Screen_Back(char const * label);
 
 // Waits on the briefing for the player to begin the mission, replaying the movie if asked.
 // Returns false when the player went back instead, leaving the mission loaded for the caller

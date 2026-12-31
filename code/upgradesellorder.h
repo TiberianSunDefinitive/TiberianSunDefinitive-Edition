@@ -45,6 +45,8 @@ namespace UpgradeSell {
 	float Hover_Mark(AnimClass const & anim, BuildingClass const & host);
 	float const MARK_LIFT_PX = 6.0f;
 	float const MARK_DIM = 0.45f;
+	// Lifts and dims what shows that animation, picture or model, by its mark. False when it has none.
+	bool Mark(AnimClass const & anim, BuildingClass const & host, int & lift_px, float & opacity);
 
 	// Bench only: holds the mouse, in sell mode, on the middle of the picture of the upgrade of that type on the structure
 	// at cell x,y from frame on, so the mark comes through the same pick as the real mouse.

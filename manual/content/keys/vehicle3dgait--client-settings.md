@@ -4,7 +4,7 @@ scope: client-settings
 see_also: ["Vehicle3D"]
 when_omitted:
   kind: value
-  value: "1"
+  value: "Classic"
 ---
 
-Read from `[Video]` in `sun.ini`: the walk, `0` to `4`, of a 3D machine with a Titan's legs. The Wolverine and the Juggernaut have a walk of their own and ignore it. It changes only what is drawn.
+Read from `[Video]` in `sun.ini`: the walk of a 3D machine with a Titan's legs, `Classic`, `Heavy`, `Stalker`, `March` or `V2Heavy`. `Classic` keeps the original stride with upper-body weight and a stabilised cannon arm. Anything else reads as `Classic`, the numbers earlier builds saved included. The Wolverine and the Juggernaut have a walk of their own and ignore it. It changes only what is drawn.

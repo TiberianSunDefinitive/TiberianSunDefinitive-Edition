@@ -670,14 +670,15 @@ bool SpatialAudio::Impl::Load_Aud(std::string const & key, void const * data)
 /// else here, rather than at full level anywhere on screen.
 /// </summary>
 /// <param name="name">The sound's name in the sound list.</param>
-/// <param name="aud">The sound's .AUD data in memory.</param>
+/// <param name="aud">The sound's .AUD data, or null for a replacement with no stock sound.</param>
 /// <param name="volume">The sound's own volume rating (1 = full).</param>
 /// <param name="priority">The sound's priority rating from the sound list.</param>
 /// <returns>True if the sound was dealt with here (played, or found to be out of earshot or
 /// one too many of the same); false if the caller should play it the old way.</returns>
 bool SpatialAudio::Play_World(char const * name, void const * aud, Coord const & coord, float volume, int priority, char const * context, bool ambient, bool is_explosion)
 {
-	if (!Ready || AudioEngine::Bus_Group(AudioEngine::BUS_WORLD_DRY) == NULL || !P->WorldOn || name == NULL || aud == NULL) return(false);
+	if (!Ready || AudioEngine::Bus_Group(AudioEngine::BUS_WORLD_DRY) == NULL || !P->WorldOn || name == NULL) return(false);
+	if (aud == NULL && !P->WorldSwap.contains(Upper(name))) return(false);
 
 	if (!ambient) {
 		P->CombatActivity = std::min(1.0f, P->CombatActivity + (is_explosion ? 0.25f : 0.08f));
@@ -730,7 +731,7 @@ bool SpatialAudio::Play_World(char const * name, void const * aud, Coord const &
 			if (!p.Samples.empty()) p.Volume = swap->second.first;
 		}
 		if (p.Samples.empty()) {
-			if (!P->Load_Aud(key, aud)) return(false);
+			if (aud == NULL || !P->Load_Aud(key, aud)) return(false);
 			p.Samples.push_back(key);
 		}
 		p.Sample = p.Samples[0];
@@ -1500,6 +1501,8 @@ void SpatialAudio::Apply_Mix_Preset(void)
 	AudioEngine::Set_Comms_Enabled(Options.IsRadioVoiceFilter);
 	bool const xfeed = Options.IsHeadphoneCrossfeed || AudioDsp::Preset_Params(preset).CrossfeedOn;
 	AudioEngine::Set_Headphone_Crossfeed(xfeed);
+	AudioEngine::Set_Classic_Music_Enhance(static_cast<AudioDsp::ClassicMusicMode>(
+		std::clamp(ClassicMusicEnhance, 0, static_cast<int>(AudioDsp::CLASSIC_MUSIC_COUNT) - 1)));
 }
 
 
@@ -1564,6 +1567,41 @@ void SpatialAudio::Set_Master(float level)
 bool SpatialAudio::Has_Profile(char const * profile) const
 {
 	return(Ready && profile != NULL && profile[0] != '\0' && P->ProfileIndex.find(Upper(profile)) != P->ProfileIndex.end());
+}
+
+
+bool SpatialAudio::Profile_Sample(char const * profile, std::string & file, float & volume) const
+{
+	if (!Ready || profile == NULL) return(false);
+	auto found = P->ProfileIndex.find(Upper(profile));
+	if (found == P->ProfileIndex.end()) return(false);
+	Profile const & p = P->Profiles[found->second];
+	file = p.Samples.empty() ? p.Sample : p.Samples.front();
+	volume = p.Volume;
+	return(!file.empty());
+}
+
+
+void SpatialAudio::World_Sound(char const * name, std::string & file, float & level) const
+{
+	file.clear();
+	level = 1.0f;
+	if (!Ready || name == NULL) return;
+	std::string const key = Upper(name);
+	auto swap = P->WorldSwap.find(key);
+	if (swap != P->WorldSwap.end() && !swap->second.second.empty()) {
+		file = swap->second.second.front();
+		level = swap->second.first;
+	}
+	auto tuned = P->WorldSounds.find(key);
+	if (tuned != P->WorldSounds.end()) level *= tuned->second.first;
+}
+
+
+float SpatialAudio::World_Reverb_Send(void) const
+{
+	// The send of the most distant sound, as Update works it out.
+	return(Ready ? 0.85f * P->WorldReverb : 0.0f);
 }
 
 

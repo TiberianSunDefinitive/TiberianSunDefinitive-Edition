@@ -9,6 +9,7 @@
 
 #include "carpath.h"
 #include "bodylean.h"
+#include "wheelturn.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -517,6 +518,30 @@ int main(void)
 		std::printf("  U-turn leg1 min radius %d (len %d), leg2 min radius %d (len %d)\n", min_r1, leg1.Length, min_r2, leg2.Length);
 		Check(in1 && min_r1 >= 90, "U-turn opening semicircle stays in two cells with radius >= 90");
 		Check(in2 && min_r2 >= 75, "U-turn exit leg stays in two cells with radius >= 75");
+	}
+
+	// Wheeled U-turn side-cell trigger guard and intermediate curve trigger gating.
+	{
+		bool side_ok = true;
+		for (int mask = 0; mask < 8; mask++) {
+			bool const has_tag = (mask & 1) != 0;
+			bool const horiz = (mask & 2) != 0;
+			bool const vert = (mask & 4) != 0;
+			bool const expected = !has_tag && !horiz && !vert;
+			side_ok = side_ok && (WheeledTurn::UTurn_Side_Cell_Safe(has_tag, horiz, vert) == expected);
+		}
+		Check(side_ok, "U-turn side cell is safe only without tag or crossing lines");
+
+		bool trig_ok = true;
+		for (int mask = 0; mask < 16; mask++) {
+			bool const changed = (mask & 1) != 0;
+			bool const is_head_to = (mask & 2) != 0;
+			bool const is_origin = (mask & 4) != 0;
+			bool const already_fired = (mask & 8) != 0;
+			bool const expected = changed && !is_head_to && !is_origin && !already_fired;
+			trig_ok = trig_ok && (WheeledTurn::Needs_Intermediate_Cell_Triggers(changed, is_head_to, is_origin, already_fired) == expected);
+		}
+		Check(trig_ok, "Intermediate curve triggers fire only on a new non-origin non-head-to cell");
 	}
 
 	std::printf("\n%d failure(s)\n", Failures);

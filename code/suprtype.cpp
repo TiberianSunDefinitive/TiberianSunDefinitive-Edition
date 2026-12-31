@@ -713,7 +713,7 @@ bool SuperWeaponTypeClass::Is_Raid_Target(TechnoClass const * techno, HouseClass
 	if (techno->RTTI == RTTI_BUILDING && ((BuildingClass const *)techno)->Class->IsInvisibleInGame) {
 		return(false);
 	}
-	if (techno->Cloak == CLOAKED && !Map[techno->Get_Coord().As_Cell()].Is_Sensed(house->HeapID)) {
+	if (techno->Cloak == CLOAKED && !Map[techno->Center_Coord()].Is_Sensed(house->HeapID)) {
 		return(false);
 	}
 	return(aimed || !techno->House->Class->IsMultiplayPassive);

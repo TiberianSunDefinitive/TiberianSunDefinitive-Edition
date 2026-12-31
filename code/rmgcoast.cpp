@@ -585,7 +585,7 @@ void RMG_Turn_Dry_Rivers(void)
 {
 	Tallied = Tally();
 	Shores.clear();
-	if (!RandomMapGen.Has_Coasts() || !RMG_Has_Dry_River_Tiles()) {
+	if (!RandomMapGen.Uses_River_Beds() || !RMG_Has_Dry_River_Tiles()) {
 		return;
 	}
 

@@ -306,22 +306,36 @@ void RMG_Generate_Half_Cliffs(unsigned terrain_seed)
 			RMGHalfCliff::Try_Pick_Curved_Ramps(shape, random);
 		}
 
-		Cell const at = centre - Cell(shape.W / 2, shape.H / 2);
-		std::vector<Site> sites;
+		std::vector<Site> sites(copies);
 		bool good = true;
 		for (int copy = 0; copy < copies && good; copy++) {
-			Site site;
-			RMGSymmetry::Point const point = RMGSymmetry::Transform_Footprint(RMGSymmetry::Point{at.X, at.Y}, shape.W, shape.H, centre_sum, symmetry, copy);
-			site.At = Cell(point.X, point.Y);
-			good = RMGHalfCliff::Make_Plan(site.Plan, RMGHalfCliff::Turned(shape, copy), random, allow_curved);
+			good = RMGHalfCliff::Make_Plan(sites[copy].Plan, RMGHalfCliff::Turned(shape, copy), random, allow_curved);
 			if (good) {
-				Find_Ground(site);
-				good = Is_Site_Open(site, open);
+				Find_Ground(sites[copy]);
 			}
-			for (Site const & other : sites) {
-				good = good && !Do_Sites_Meet(site, other);
+		}
+		if (!good) {
+			continue;
+		}
+
+		// The middle first, then the rings of cells round it, since an uneven outline seldom fits exactly there.
+		good = false;
+		int const reach = organic ? RMGHalfCliff::PLACE_REACH : 0;
+		for (int ring = 0; ring <= reach && !good; ring++) {
+			for (int dy = -ring; dy <= ring && !good; dy++) {
+				for (int dx = -ring; dx <= ring && !good; dx += abs(dy) == ring ? 1 : 2 * ring) {
+					Cell const at = centre - Cell(shape.W / 2 + dx, shape.H / 2 + dy);
+					good = true;
+					for (int copy = 0; copy < copies && good; copy++) {
+						RMGSymmetry::Point const point = RMGSymmetry::Transform_Footprint(RMGSymmetry::Point{at.X, at.Y}, shape.W, shape.H, centre_sum, symmetry, copy);
+						sites[copy].At = Cell(point.X, point.Y);
+						good = Is_Site_Open(sites[copy], open);
+						for (int other = 0; other < copy && good; other++) {
+							good = !Do_Sites_Meet(sites[copy], sites[other]);
+						}
+					}
+				}
 			}
-			sites.push_back(site);
 		}
 		if (good) {
 			for (Site const & site : sites) {

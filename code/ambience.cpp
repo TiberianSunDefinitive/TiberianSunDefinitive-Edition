@@ -49,6 +49,7 @@
 #include "latgensets.h"
 #include "lifesound.h"
 #include "mapgen.h"
+#include "mechprint.h"
 #include "movie.h"
 #include "narrowhigh.h"
 #include "observerzoom.h"
@@ -60,6 +61,7 @@
 #include "simcrowd.h"
 #include "reversemove.h"
 #include "scenario.h"
+#include "shaderfx.h"
 #include "shellscreen.h"
 #include "spatialaudio.h"
 #include "tactical.h"
@@ -165,7 +167,13 @@ struct Track {
 };
 
 struct StepTrack {
+	int Counter = 0;
+	int LeaderId = -1;
+	long JoinedAt = 0;
 	int Phase = -1;					// Which half of the walk cycle it was in.
+	int Landed = -1;				// A walker drawn as a model: the last footfall heard of (MechPrint::Last_Footfall),
+	bool Owed = false;				// a step is due with the next one,
+	bool Accent = false;			// and it has the accent.
 	unsigned long LastCrawl = 0;
 	long Seen = 0;
 	bool Air = false;				// Jumpjet infantry: was airborne when last seen.
@@ -204,7 +212,18 @@ struct Cluster {
 	int Work;						// A harvester on the spot: 1 harvesting, 2 unloading at the refinery, 0 neither.
 };
 
+struct PendingStep {
+	unsigned long Start;
+	unsigned Delay;
+	int Sound;
+	Coord Pos;
+	float Gain, Pitch;
+	bool Accent;
+};
+std::vector<PendingStep> _PendingSteps;
+
 struct Stride {
+	int Cycle;
 	FootClass * Leader;
 	int Sound;						// Index into _Walkers.
 	Coord Pos;
@@ -622,6 +641,7 @@ void Load(void)
 	/*
 	**	[Walkers]: "TYPE=StepProfile,Pitch,Level,AccentProfile".
 	*/
+	_PendingSteps.clear();
 	_Walkers.clear();
 	_WalkByType.clear();
 	_WalkCache.clear();
@@ -769,6 +789,7 @@ void Stop_Extra_Voices(void)
 
 void Silence_All(void)
 {
+	_PendingSteps.clear();
 	Silence(_Engines);
 	Silence(_Grounds);
 	Silence(_Troops);
@@ -791,7 +812,7 @@ void Silence_All(void)
 
 bool Any_Voices(void)
 {
-	return(!_Engines.empty() || !_Grounds.empty() || !_Troops.empty() || !_AirEngines.empty() || !_Columns.empty() || !_Jets.empty() || !_Weather.empty() || !_Base.empty()
+	return(!_PendingSteps.empty() || !_Engines.empty() || !_Grounds.empty() || !_Troops.empty() || !_AirEngines.empty() || !_Columns.empty() || !_Jets.empty() || !_Weather.empty() || !_Base.empty()
 		|| !_Monsters.empty() || !_EnvSounds.empty() || !_EnvLayers.empty() || !_EnvDetails.empty()
 		|| !_CrashLoops.empty() || !_FireVoices.empty() || !_EnvTreeExtra.empty() || _BattleBedHandle != SpatialAudio::INVALID_EMITTER);
 }
@@ -1138,10 +1159,21 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 		*/
 		int const walker = Walker_For(u);
 		if (walker >= 0) {
-			if (under || !under_way || dx > (float)_StepMargin * 2.0f || dy > (float)_StepMargin * 2.0f) continue;
+			if (under || (!under_way && !u->PrimaryFacing.Is_Rotating()) || dx > (float)_StepMargin * 2.0f || dy > (float)_StepMargin * 2.0f) continue;
+			StepTrack & member = _Steps[u];
+			if (frame - member.JoinedAt > 3) {
+				member.LeaderId = -1;
+				member.Owed = member.Accent = true;		// It sets off: its first step is heard.
+				MechPrint::Footfall const * const fall = MechPrint::Last_Footfall(u->ID);
+				member.Landed = (fall != nullptr) ? fall->Count : -1;
+			}
+			member.JoinedAt = frame;
 			bool joined = false;
 			for (Stride & s : strides) {
-				if (s.Sound == walker && s.Pos.Distance_To(at) <= _MergeRadius) {
+				int const radius = _MergeRadius + (member.LeaderId == s.Leader->ID ? _MergeRadius / 6 : 0);
+				if (s.Sound == walker && s.Pos.Distance_To(at) <= radius) {
+					member.LeaderId = s.Leader->ID;
+					member.Phase = -1;
 					s.Count++;
 					if (u->IsSelected) s.Score += 0.5f;
 					joined = true;
@@ -1157,7 +1189,9 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 				s.Count = 1;
 				s.Side = side;
 				s.Score = (on_screen ? 1.0f : 0.0f) + (u->IsSelected ? 2.0f : 0.0f) + (own ? 1.0f : (ally ? 0.5f : 0.0f));
-				s.Phase = ReverseMove::Walk_Frame(u->TotalFramesWalked, cycle) / std::max(cycle / 2, 1);
+				s.Cycle = cycle;
+				s.Phase = ReverseMove::Walk_Frame(u->TotalFramesWalked, cycle);
+				member.LeaderId = u->ID;
 				strides.push_back(s);
 			}
 			continue;
@@ -1318,11 +1352,37 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 		WalkerSound const & def = _Walkers[s.Sound];
 		float const gain = master * s.Side * Group_Gain(s.Count) * def.Gain;
 		StepTrack & step = _Steps[s.Leader];
-		step.Seen = frame;
-		if (step.Phase >= 0 && s.Phase != step.Phase) {
-			Play(def.Step, s.Pos, gain, def.Pitch);
-			if (s.Phase == 0 && !def.Accent.empty()) Play(def.Accent, s.Pos, gain * _AccentLevel, 1.0f);
+		int const counter = s.Leader->TotalFramesWalked;
+		int const delta = counter - step.Counter;
+		auto const put_down = [&](bool accent) {
+			unsigned const hash = unsigned(s.Leader->ID) * 2654435761u;
+			bool const group = s.Count > 1 || strides.size() > 1;
+			float const pitch = group ? 0.96f + 0.08f * float(hash >> 16) / 65535.0f : 1.0f;
+			unsigned const delay = group ? (hash ^ (hash >> 16)) % 66u : 0u;
+			_PendingSteps.push_back({now_ms, delay, s.Sound, s.Pos, gain, pitch, accent});
+		};
+		// The walk counter says how many steps are heard. Of a walker drawn as a model each waits for a foot to come down on the screen.
+		MechPrint::Footfall const * const fall = MechPrint::Last_Footfall(s.Leader->ID);
+		if (step.Phase >= 0 && frame - step.Seen <= 3 && delta != 0 && std::abs(delta) <= s.Cycle / 2) {
+			// Walk every crossed frame once, including reverse and wraps. Frame 14 of 15 is not a third strike.
+			for (int i = 1; i <= std::abs(delta); ++i) {
+				int const phase = ReverseMove::Walk_Frame(step.Counter + (delta > 0 ? i : -i), s.Cycle);
+				if (phase != 0 && phase != s.Cycle / 2) continue;
+				if (fall != nullptr) {
+					step.Owed = true;
+				} else {
+					put_down(phase == 0);
+				}
+			}
 		}
+		if (fall != nullptr && step.Owed && step.Landed >= 0 && fall->Count > step.Landed) {
+			put_down(step.Accent);
+			step.Owed = false;
+			step.Accent = !step.Accent;
+		}
+		step.Landed = (fall != nullptr) ? fall->Count : -1;
+		step.Seen = frame;
+		step.Counter = counter;
 		step.Phase = s.Phase;
 	}
 }
@@ -2114,6 +2174,7 @@ void Scan_Environment(unsigned long now_ms, float master)
 	float cave_total = 0.0f;
 	uint32_t kept_tree_extra = 0u;
 	unsigned tree_slot = 0u;
+	bool const birds = Scen != NULL && Scen->Theater == THEATER_PACIFICNW;
 	auto sustain_tree_extra = [&](unsigned key, char const * prof, Coord const & pos, float g) {
 		if (g <= 0.01f || !Spatial.Has_Profile(prof)) return;
 		if (key < 32u) kept_tree_extra |= (1u << key);
@@ -2158,7 +2219,7 @@ void Scan_Environment(unsigned long now_ms, float master)
 					if (dw.NightTrees > 0.02f) {
 						sustain_tree_extra(tree_slot * 2u, "Env_TreesNight", at, tree_base * dw.NightTrees);
 					}
-					if (dw.DawnBirds > 0.05f) {
+					if (birds && dw.DawnBirds > 0.05f) {
 						sustain_tree_extra(tree_slot * 2u + 1u, "Env_DawnBirds", at, tree_base * dw.DawnBirds * 0.75f * storm_quiet);
 					}
 					++tree_slot;
@@ -2209,7 +2270,7 @@ void Scan_Environment(unsigned long now_ms, float master)
 					Sustain(_EnvDetails, &voice, voice.Kind, "Env_TibRad", at, voice.Ripe, family * voice.Level * zoom_detail * _EnvTibRadLevel, 1.0f);
 				} else if (voice.Kind == EnvSound::KIND_SWAMP || voice.Kind == EnvSound::KIND_MOLD) {
 					Sustain(_EnvDetails, &voice, voice.Kind, "Env_ChemRad", at, 1.0f, family * voice.Level * zoom_detail * _EnvChemRadLevel, 1.0f);
-				} else if (voice.Kind == EnvSound::KIND_SHORE && daytime && voice.Weight >= (float)_EnvSurfCells * 0.75f) {
+				} else if (voice.Kind == EnvSound::KIND_SHORE && birds && daytime && voice.Weight >= (float)_EnvSurfCells * 0.75f) {
 					Sustain(_EnvDetails, &voice, voice.Kind, "Env_Gulls", at, 1.0f, family * voice.Level * zoom_detail * _EnvGullsLevel * storm_quiet, 1.0f);
 				}
 			}
@@ -2317,6 +2378,7 @@ void Play_Events(unsigned long now_ms, float weather_master, float vehicle_maste
 				Play("Train_Horn", h.At, vehicle_master, 1.0f);
 			}
 		} else if (h.Kind == Ambience::EVENT_TRAIN_CROSSING_BELL) {
+			if (!ShaderFX::Rail_Crossing_Has_Guard(cell)) continue;
 			uint64_t const key = RailFX::Pack_Cell_Key(cell.X, cell.Y);
 			if (_RailLimiter.Allow(RailFX::RailEventKind::CrossingBell, key, static_cast<uint64_t>(now_ms))) {
 				Play("Train_CrossingBell", h.At, vehicle_master * 0.90f, 1.0f);
@@ -2483,7 +2545,7 @@ void Update_Low_Power_Audio(bool active, bool paused)
 	}
 	if (_LowPowerLoop != SpatialAudio::INVALID_EMITTER) {
 		Spatial.Move(_LowPowerLoop, centre, 1.0f);
-		Spatial.Set_Mix(_LowPowerLoop, 0.35f * std::clamp(Options.SoundVolume, 0.0f, 1.0f), 1.0f);
+		Spatial.Set_Mix(_LowPowerLoop, 0.21f, 1.0f);	// The ambient bus carries the effects slider.
 	}
 }
 
@@ -2555,6 +2617,7 @@ void Ambience::Reset(void)
 	_Jets.clear();
 	_Tracks.clear();
 	_Steps.clear();
+	_PendingSteps.clear();
 	_TrainTracks.clear();
 	_RailLimiter.Reset();
 	_WaterEntries.clear();
@@ -2599,19 +2662,44 @@ bool Ambience::Is_Lifeform(TechnoClass const * techno)
 }
 
 
-void Ambience::Lifeform_Sound(VocClass & voc, Coord const & at, char const * context)
+static bool Allow_Lifeform_Sound(int sound, Coord const & at, float trim)
 {
 	if (!ScenarioActive || TacticalMap == NULL || Debug_Map
 			|| TacticalRect.Width <= 0 || TacticalRect.Height <= 0) {
-		return;
+		return(false);
 	}
-	float const trim = LifeSound::Lifeform_Trim(Options.EffectsOther);
-	if (trim <= 0.0f || Options.SoundVolume <= 0.0f) return;
-	if (Map.Is_Shrouded_Apparent(at) || Map.Is_Fogged_Apparent(at)) return;
+	if (trim <= 0.0f || Options.SoundVolume <= 0.0f) return(false);
+	if (Map.Is_Shrouded_Apparent(at) || Map.Is_Fogged_Apparent(at)) return(false);
 	float dx, dy;
 	Outside_View(at, dx, dy);
-	if (!LifeSound::Within_Earshot(dx, dy)) return;
-	if (!LifeSound::Allow(_LifeLimiter, (int)voc.Voc_Type(), (int)at.X, (int)at.Y, static_cast<uint32_t>(Wall_Ms()))) return;
+	if (!LifeSound::Within_Earshot(dx, dy)) return(false);
+	return(LifeSound::Allow(_LifeLimiter, sound, (int)at.X, (int)at.Y, static_cast<uint32_t>(Wall_Ms())));
+}
+
+
+bool Ambience::Lifeform_Death(char const * type, Coord const & at)
+{
+	std::string const key = std::string("LifeformDeath@") + type;
+	std::string file;
+	float level;
+	Spatial.World_Sound(key.c_str(), file, level);
+	if (file.empty()) return(false);
+
+	float const trim = LifeSound::Lifeform_Trim(Options.EffectsOther);
+	LifeSound::Limiter const previous = _LifeLimiter;
+	// Keep each type separate from the low-numbered stock sounds in the herd limiter.
+	int const sound = 0x40000000 | int(std::hash<std::string>{}(key) & 0x3fffffff);
+	if (!Allow_Lifeform_Sound(sound, at, trim)) return(true);
+	if (Spatial.Play_World(key.c_str(), nullptr, at, trim, 50)) return(true);
+	_LifeLimiter = previous;
+	return(false);
+}
+
+
+void Ambience::Lifeform_Sound(VocClass & voc, Coord const & at, char const * context)
+{
+	float const trim = LifeSound::Lifeform_Trim(Options.EffectsOther);
+	if (!Allow_Lifeform_Sound((int)voc.Voc_Type(), at, trim)) return;
 	if (!voc.Play_World(at, trim, context, LifeSound::LIFEFORM_BUS_AMBIENT)) {
 		voc.Play_World_Fallback(at, trim);
 	}
@@ -2622,7 +2710,24 @@ void Ambience::Update(void)
 {
 	Bind_Rail_Event_Sink();
 	unsigned long now_ms = Wall_Ms();
-	if (now_ms - _LastScan < 100) return;
+	// Pump at render cadence so delays shorter than a scan remain distinct.
+	auto play_due = [now_ms]() {
+		for (auto it = _PendingSteps.begin(); it != _PendingSteps.end(); ) {
+			unsigned long const age = now_ms - it->Start;
+			if (age < it->Delay) { ++it; continue; }
+			if (age < 200 && it->Sound >= 0 && it->Sound < (int)_Walkers.size()
+					&& Options.IsAmbient && ScenarioActive && PlayerPtr && TacticalMap && !Debug_Map && Spatial.Available()) {
+				WalkerSound const & def = _Walkers[it->Sound];
+				Play(def.Step, it->Pos, it->Gain, def.Pitch * it->Pitch);
+				if (it->Accent && !def.Accent.empty()) Play(def.Accent, it->Pos, it->Gain * _AccentLevel, it->Pitch);
+			}
+			it = _PendingSteps.erase(it);
+		}
+	};
+	if (now_ms - _LastScan < 33) {
+		if (now_ms - _FrameMovedAt <= 400) play_due();
+		return;
+	}
 	_LastScan = now_ms;
 
 	/*
@@ -2665,7 +2770,7 @@ void Ambience::Update(void)
 			it = (frame - it->second.Seen > TICKS_PER_SECOND * 10) ? _Tracks.erase(it) : std::next(it);
 		}
 		for (auto it = _Steps.begin(); it != _Steps.end(); ) {
-			it = (frame - it->second.Seen > TICKS_PER_SECOND * 10) ? _Steps.erase(it) : std::next(it);
+			it = (frame - std::max(it->second.Seen, it->second.JoinedAt) > TICKS_PER_SECOND * 10) ? _Steps.erase(it) : std::next(it);
 		}
 		for (auto it = _TrainTracks.begin(); it != _TrainTracks.end(); ) {
 			it = (frame - it->second.Seen > TICKS_PER_SECOND * 10) ? _TrainTracks.erase(it) : std::next(it);
@@ -2685,6 +2790,7 @@ void Ambience::Update(void)
 
 	Begin(_Columns);
 	Scan_Movers(Units, _Engines, _VehicleVoices, false, frame, now_ms, std::clamp(Options.AmbientVehicles, 0.0f, 1.0f));
+	play_due();
 	if (_AirVoices > 0) Scan_Movers(Aircraft, _AirEngines, _AirVoices, true, frame, now_ms, std::clamp(Options.AmbientAircraft, 0.0f, 1.0f));
 	Sweep(_Columns);
 	if (_StepVoices > 0 || _JetVoices > 0) Scan_Infantry(frame, now_ms, std::clamp(Options.AmbientInfantry, 0.0f, 1.0f));
@@ -2806,10 +2912,13 @@ void Ambience::On_Vehicle_Idle_Move(Coord const & at, bool heavy)
 void Ambience::Note_Visible_Combat(Coord const & at, float weight)
 {
 	Theme.Note_Combat_Event(weight * 0.5f);
-	if (weight >= 0.35f) {
-		GpuBirds::Disturb(at, std::clamp(weight, 0.35f, 1.0f), 6.0f);
-	}
-	if (weight >= 0.25f) {
+	static long last_disturb = -8;
+	long const frame = static_cast<long>(Frame);
+	if (weight >= 0.25f && (frame < last_disturb || frame - last_disturb >= 8)) {
+		last_disturb = frame;
+		if (weight >= 0.35f) {
+			GpuBirds::Disturb(at, std::clamp(weight, 0.35f, 1.0f), 6.0f);
+		}
 		GpuCrowds::Disturb(at, std::clamp(weight, 0.25f, 1.0f), 8.0f);
 	}
 	if (TacticalMap == NULL || !Spatial.Available() || TacticalRect.Width <= 0 || TacticalRect.Height <= 0) return;
@@ -2861,7 +2970,7 @@ void Ambience::Bird_Call(int species, Coord const & at)
 	if (!Spatial.Has_Profile(prof)) {
 		return;
 	}
-	float const gain = std::clamp(Options.AmbientEnvironment * Options.AmbientVolume, 0.0f, 1.0f) * level;
+	float const gain = std::clamp(Options.AmbientEnvironment, 0.0f, 1.0f) * 0.7f * level;	// The ambient bus carries AmbientVolume.
 	float const pitch = 0.94f + 0.12f * Idle_Rand();
 	Play(prof, at, gain, pitch);
 }

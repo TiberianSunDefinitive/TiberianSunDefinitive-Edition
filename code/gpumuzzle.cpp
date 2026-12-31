@@ -14,6 +14,7 @@
 #include "dbgprint.h"
 #include "gpupost.h"
 #include "gpurectclamp.h"
+#include "sceneview.h"
 #include "transientbuf.h"
 
 #include <bgfx/bgfx.h>
@@ -193,7 +194,7 @@ void GpuMuzzle_Submit_World(uint16_t view_id, int origin_x, int origin_y, GpuPos
 	float const params[PARAM_VECS][4] = { { tested ? 1.0f / float(w) : 0.0f, tested ? 1.0f / float(h) : 0.0f, tested ? 1.0f : 0.0f, 0.0f } };
 	for (int i = 0; i < piece_count; ++i) {
 		int sx = 0, sy = 0, sw = 0, sh = 0;
-		if (!Clamp_NonNegative_Scissor(pieces[i].X0, pieces[i].Y0, pieces[i].X1, pieces[i].Y1, sx, sy, sw, sh)) {
+		if (!Scene_Scissor(pieces[i].X0, pieces[i].Y0, pieces[i].X1, pieces[i].Y1, sx, sy, sw, sh)) {
 			continue;
 		}
 		bgfx::setScissor(uint16_t(sx), uint16_t(sy), uint16_t(sw), uint16_t(sh));

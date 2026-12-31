@@ -1,5 +1,5 @@
 ---
-title: Draw the stock repair and power-off icons on buildings
+title: Repair and power-off signs on buildings keep the stock shapes and timing
 category: fix
 release: 26.11.24
 targets:
@@ -8,4 +8,4 @@ targets:
   effect: changed
 ---
 
-The repair wrench over a building being repaired and the power-off sign over a powered-down building are the original game's art again (WRENCH.SHP and POWEROFF.SHP), in every visual mode, with the original frames, palette, animation timing and position. They are drawn at the same whole-pixel scale as other stock sprites at the current zoom, point sampled. The HD redraw of the power-off sign is removed. The wrench over a vehicle being healed by a captured Tech Mech Bay is unchanged.
+The repair wrench over a building being repaired and the power-off sign over a powered-down building keep the place and the timing they had in the original game. With HD unit indicators on they are drawn as filled shapes with a dark edge, sharp at every zoom: an open-ended wrench that pulses, and a bolt behind a red ring with a bar. With HD unit indicators off they are the original art (WRENCH.SHP and POWEROFF.SHP), with its frames and palette, at the same whole-pixel scale as other stock sprites at the current zoom, point sampled.

@@ -31,6 +31,7 @@
 #include "movies.h"
 #include "movieskip.h"
 #include "moviestill.h"
+#include "movieview.h"
 #include "mp4movie.h"
 #include "session.h"
 #include "vector.h"
@@ -119,9 +120,8 @@ void Movie_Log_Set(std::vector<std::string> const & movies)
 
 namespace {
 
-// [Debug] MovieParity=yes draws each frame of a colour mode 4 movie on the GPU as well, unseen,
-// and logs how it compares with the CPU decoder's picture.
-class ParitySink : public VqaRawSink
+// Receives colour mode 4 VQA frames for GPU reconstruction, restoration, and optional parity checks.
+class MovieRawSink : public VqaRawSink
 {
 	public:
 		void On_Raw_Frame(VqaRawFrame const & frame) override
@@ -130,7 +130,7 @@ class ParitySink : public VqaRawSink
 		}
 };
 
-ParitySink _ParitySink;
+MovieRawSink _MovieRawSink;
 bool _ParityActive = false;
 bool _ParityListRun = false;
 bool _AllowSmall = false;
@@ -262,7 +262,7 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 		                 stricmp(name, "STARTUP.VQA") == 0 || stricmp(name, "STARTUP") == 0 ||
 		                 stricmp(name, "FS_TITLE.VQA") == 0 || stricmp(name, "FS_TITLE") == 0 ||
 		                 stricmp(name, "EVA.VQA") == 0 || stricmp(name, "EVA") == 0);
-		if (is_intro && !ConfigINI.Get_Bool("Intro", "PlayIntro", false) && !_ParityListRun) {
+		if (is_intro && Options.SkipIntro && !_ParityListRun) {
 			return;
 		}
 	}
@@ -293,9 +293,10 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 		bool dostretch = (stretch == true && Options.StretchMovies == true);
 
 		if (DSurface::AllowStretchBlits == true && dostretch == true && vqa->InitialRect.Is_Valid()) {
-			vqa->StretchRect = Video_Calculate_FMV_Rect(vqa->InitialRect.Width, vqa->InitialRect.Height, VisibleRect.Width, VisibleRect.Height);
-			DebugString("Stretching movie %dx%d (4:3 DAR) -> %dx%d at (%d, %d)\n",
+			vqa->StretchRect = Video_Calculate_FMV_Rect(vqa->InitialRect.Width, vqa->InitialRect.Height, VisibleRect.Width, VisibleRect.Height, Options.MovieShape);
+			DebugString("Stretching movie %dx%d (%s) -> %dx%d at (%d, %d)\n",
 				vqa->InitialRect.Width, vqa->InitialRect.Height,
+				MovieView::Shape_Name(Options.MovieShape),
 				vqa->StretchRect.Width, vqa->StretchRect.Height,
 				vqa->StretchRect.X, vqa->StretchRect.Y);
 		}
@@ -317,23 +318,43 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 			vqa->VQA->Set_Pause_On_Focus_Loss(false);
 		}
 
-		// The clearest frame is kept as the movie's still, for the mission briefing screen.
-		bool const parity = Movie_Parity_Wanted() && !_ParityActive && vqa->VQA->Get_Desired_Color_Mode() == 4
-			&& GpuMovie_Begin(name, vqa->VQA->Get_VQA_Width(), vqa->VQA->Get_VQA_Height(), true);
-		if (parity) {
-			vqa->VQA->Set_Raw_Sink(&_ParitySink);
+		// Full-screen GPU movie decoding, restoration, and presentation (colour mode 4 raw path
+		// with RGBA fallback for MP4 replacements and legacy VQA modes).
+		bool const is_vqa4 = !vqa->VQA->Is_Mp4() && vqa->VQA->Get_Desired_Color_Mode() == 4;
+		bool const parity = Movie_Parity_Wanted() && !_ParityActive && is_vqa4;
+		bool const gpu_movie = (Video_Movie_Available() || parity)
+			&& GpuMovie_Begin(name, vqa->VQA->Get_VQA_Width(), vqa->VQA->Get_VQA_Height(), parity);
+		if (gpu_movie && is_vqa4) {
+			vqa->VQA->Set_Raw_Sink(&_MovieRawSink);
+		}
+		if (gpu_movie && parity) {
 			_ParityActive = true;
 		}
+		if (gpu_movie) {
+			Caption_Movie_Reset_Overlay();
+			DebugString("[GPU_MOVIE] %s %dx%d -> %dx%d mode=%s filter=%s shape=%s\n",
+				name != NULL ? name : "",
+				vqa->VQA->Get_VQA_Width(), vqa->VQA->Get_VQA_Height(),
+				vqa->StretchRect.Width, vqa->StretchRect.Height,
+				is_vqa4 ? "vqa4" : "fallback",
+				MovieView::Filter_Name(Options.MovieFilter),
+				MovieView::Shape_Name(Options.MovieShape));
+		}
 
+		// The clearest frame is kept as the movie's still, for the mission briefing screen.
 		Movie_Still_Begin(name);
 		Movie_Play(vqa, true, theme, false);
 		Movie_Still_End();
 
-		if (parity) {
-			_ParityActive = false;
+		if (gpu_movie) {
+			Video_Movie_Stop();
+			Caption_Movie_Reset_Overlay();
+			if (parity) {
+				_ParityActive = false;
+			}
 			vqa->VQA->Set_Raw_Sink(NULL);
 			GpuMovie_End();
-			if (Movie_Parity_Exit_Wanted() && !_ParityListRun) {
+			if (parity && Movie_Parity_Exit_Wanted() && !_ParityListRun) {
 				Movie_Parity_Drain();
 				Movie_Parity_Exit();
 			}
@@ -374,7 +395,7 @@ void _Play_Movie(char const * name, ThemeType theme)
 		                 stricmp(name, "STARTUP.VQA") == 0 || stricmp(name, "STARTUP") == 0 ||
 		                 stricmp(name, "FS_TITLE.VQA") == 0 || stricmp(name, "FS_TITLE") == 0 ||
 		                 stricmp(name, "EVA.VQA") == 0 || stricmp(name, "EVA") == 0);
-		if (is_intro && !ConfigINI.Get_Bool("Intro", "PlayIntro", false)) {
+		if (is_intro && Options.SkipIntro) {
 			return;
 		}
 	}
@@ -389,9 +410,24 @@ void _Play_Movie(char const * name, ThemeType theme)
 			DSurface * offscreen = Prepare_Offscreen_Surface(vqa);
 			if (DSurface::AllowStretchBlits == true && vqa->InitialRect.Is_Valid() &&
 			    (VisibleRect.Width != vqa->InitialRect.Width || VisibleRect.Height != vqa->InitialRect.Height)) {
-				vqa->StretchRect = Video_Calculate_FMV_Rect(vqa->InitialRect.Width, vqa->InitialRect.Height, VisibleRect.Width, VisibleRect.Height);
+				vqa->StretchRect = Video_Calculate_FMV_Rect(vqa->InitialRect.Width, vqa->InitialRect.Height, VisibleRect.Width, VisibleRect.Height, Options.MovieShape);
+			}
+			bool const is_vqa4 = !vqa->VQA->Is_Mp4() && vqa->VQA->Get_Desired_Color_Mode() == 4;
+			bool const gpu_movie = Video_Movie_Available()
+				&& GpuMovie_Begin(name, vqa->VQA->Get_VQA_Width(), vqa->VQA->Get_VQA_Height(), false);
+			if (gpu_movie && is_vqa4) {
+				vqa->VQA->Set_Raw_Sink(&_MovieRawSink);
+			}
+			if (gpu_movie) {
+				Caption_Movie_Reset_Overlay();
 			}
 			Movie_Play(vqa, true, theme, true);
+			if (gpu_movie) {
+				Video_Movie_Stop();
+				Caption_Movie_Reset_Overlay();
+				vqa->VQA->Set_Raw_Sink(NULL);
+				GpuMovie_End();
+			}
 			Movie_Destroy(vqa);
 			delete vqa;
 			delete offscreen;

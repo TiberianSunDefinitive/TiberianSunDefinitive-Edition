@@ -72,9 +72,6 @@ class RadioClass : public MissionClass
 		static char const * Messages[RADIO_COUNT];
 #endif
 
-	protected:
-		void Set_Radio_Contact(RadioClass * radio) {Radio = radio;};
-
 	public:
 
 		/*---------------------------------------------------------------------
@@ -91,6 +88,7 @@ class RadioClass : public MissionClass
 		*/
 		bool In_Radio_Contact(void) const {return(Radio != 0);};
 		void Radio_Off(void) {Radio = 0;};
+		void Set_Radio_Contact(RadioClass * radio) {Radio = radio;};
 		TechnoClass * Contact_With_Whom(void) const {return((TechnoClass *)Radio);};
 
 		// Inherited from base class(es).

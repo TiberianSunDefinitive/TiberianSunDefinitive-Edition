@@ -44,3 +44,13 @@ A passenger aircraft removes one passenger from the front of its cargo chain for
 ## Issuing attack orders without ammunition
 
 A player cannot issue an attack order to an aircraft that has no ammunition and is not airborne. This applies to every grounded aircraft, whether or not it is in contact with a helipad or another reload facility. An airborne aircraft with no ammunition still reaches the ordinary player-fire check, as does a grounded aircraft once it holds at least one round; those cases continue to require player control, a primary weapon and freedom from immobilization.
+
+## Fixed-wing air-to-air combat
+
+Under the Definitive rules, a fixed-wing aircraft (`HTOL=yes`) with an anti-air weapon can engage airborne targets as well as ground targets. Ground attack runs keep the ordinary strafing path. Against an airborne enemy, the aircraft stays at cruise speed and altitude, steers for a lead point ahead of the target inside the playable area, and fires when the enemy is within weapon range and the forward cone. An aircraft that gains the tail behind an enemy presses its pursuit instead of breaking off early; on closing head-on or crossing passes, break-off direction and leg length follow the crossing geometry and complementary roles so meeting fighters split into hooks and slashing passes rather than repeating a mirrored loop. Once out of ammunition or without a target, it returns to a free airstrip or holds orbit at cruise altitude if none is available.
+
+An orbiting fixed-wing aircraft on guard only auto-engages enemy aircraft already inside weapon range rather than out to full guard range. Hovering aircraft (Orca Fighter, Orca Bomber, Harpy) are unchanged. In the GPU world view, fixed-wing aircraft in free air are drawn clear of opposing and nearby aircraft and orient their nose along the flight path with matching bank in turns.
+
+## Multi-bay airstrips
+
+The 10x5 GDI Airfield (`GAAIRS`) for Firehawks and Nod Airstrip (`NAAIRS`) for Furies each hold four aircraft on recessed bays beside a shared runway. Returning aircraft enter the landing pattern one at a time, roll down the runway, taxi onto an open bay to reload, and lift back onto the runway in turn when ordered into the air.

@@ -37,6 +37,8 @@ namespace CollapseFX
 	// where the player can see it. Write-only render state; reads no random numbers and changes nothing the
 	// simulation reads.
 	void Building_Removed(BuildingClass const & building);
+	// Is that structure's fall still being shown?
+	bool Is_Falling(BuildingClass const & building);
 	// UnitClass::Take_Damage, as a vehicle/walker without DeathFrames dies (Strength <= 0): plays render-only
 	// archetype physics, turret blow-off, HMEC multi-layer / sprite waist-shear topples, Option 3A smoldering land
 	// husks, elemental warhead deaths, or reactive ice/water/shore/swamp sinking ([Video] VehicleDestruction).
@@ -46,6 +48,7 @@ namespace CollapseFX
 	void Aircraft_Crashing(AircraftClass const & aircraft, WarheadTypeClass const * warhead, TechnoClass const * source = nullptr);
 	void Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeClass const * warhead, TechnoClass const * source = nullptr);
 	void Update_Aircraft_Crash(AircraftClass const & aircraft, Coord const & render_coord, Matrix3D & in_out_matrix);
+	bool Is_Aircraft_Spiraling(AircraftClass const & aircraft);
 	// UnitClass::Per_Cell_Process / MapClass::Break_Ice / UnitClass::AI / Draw_It: render-only tracking and reactive
 	// ice/water/shore/swamp spray, steam, bubbles, ice floes, oil slick, and tilt during live IsSinking.
 	void Note_Live_Sinking(UnitClass const & unit);

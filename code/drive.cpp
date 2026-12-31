@@ -54,6 +54,8 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "backtime.h"
+#include "badlandsfloodruntime.h"
 #include "gamemode.h"
 #include "ion.h"
 #include "weathersurface.h"
@@ -67,6 +69,8 @@
 #include "anim.h"
 #include "astar.h"
 #include "bgfxbackend.h"
+#include "building.h"
+#include "builtype.h"
 #include "cell.h"
 #include "cheats.h"
 #include "chasemomentum.h"
@@ -76,6 +80,7 @@
 #include "reversemove.h"
 #include "foot.h"
 #include "globals.h"
+#include "harvdock.h"
 #include "house.h"
 #include "infantry.h"
 #include "inline.h"
@@ -83,6 +88,7 @@
 #include "overtype.h"
 #include "partsys.h"
 #include "railtraffic.h"
+#include "renderinterp.h"
 #include "rules.h"
 #include "savestream.h"
 #include "terrain.h"
@@ -93,6 +99,8 @@
 #include "wakeanim.h"
 #include "wave.h"
 #include "wheelturn.h"
+#include "building.h"
+#include "builtype.h"
 
 #include "layer.hh"
 #include "tube.hh"
@@ -511,11 +519,14 @@ void DriveLocomotionClass::Replan_Mid_Track(void)
 	Coord const saved_head = HeadToCoord;
 	bool const saved_driving = IsDriving;
 	bool const saved_short = IsOnShortTrack;
+	FacingType saved_path[ARRAY_SIZE(LinkedTo->Path)];
+	std::memcpy(saved_path, LinkedTo->Path, sizeof(saved_path));
 	if (!LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0)) {
 		if (LinkedTo != NULL && LinkedTo->IsActive && TrackNumber != -1 && saved_driving && saved_head != COORD_NONE) {
 			HeadToCoord = saved_head;
 			IsDriving = true;
 			IsOnShortTrack = saved_short;
+			std::memcpy(LinkedTo->Path, saved_path, sizeof(saved_path));
 		}
 	} else if (LinkedTo != NULL && LinkedTo->IsActive && TrackNumber != -1) {
 		IsOnShortTrack = saved_short;
@@ -592,6 +603,12 @@ BOOL DriveLocomotionClass::Is_Angled(void) const
 /// <returns>Returns with the matrix the unit is to be rendered through.</returns>
 Matrix3D STDMETHODCALLTYPE DriveLocomotionClass::Draw_Matrix(int *key)
 {
+	return(Draw_On(Get_Slope_Matrix(), key));
+}
+
+
+Matrix3D DriveLocomotionClass::Draw_On(Matrix3D const & slopemtx, int * key)
+{
 	Matrix3D m;
 
 	if (!Is_Angled()) {
@@ -632,7 +649,6 @@ Matrix3D STDMETHODCALLTYPE DriveLocomotionClass::Draw_Matrix(int *key)
 		}
 
 		Matrix3D basemtx(BASECLASS::Draw_Matrix(key));
-		Matrix3D slopemtx = Get_Slope_Matrix();
 		m = (((m1 * slopemtx) * basemtx) * m2);
 		return(m);
 	}
@@ -644,7 +660,6 @@ Matrix3D STDMETHODCALLTYPE DriveLocomotionClass::Draw_Matrix(int *key)
 	}
 
 	Matrix3D basemtx(BASECLASS::Draw_Matrix(key));
-	Matrix3D slopemtx = Get_Slope_Matrix();
 	m = (slopemtx * basemtx);
 	return(m);
 }
@@ -700,6 +715,11 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 	LocomotorHold hold(this);
 
 	Set_Slope(LinkedTo->Get_Cell_Ptr()->Ramp);
+
+	// It was waiting to back its next step, and the order is gone.
+	if (LinkedTo->IsReverseDriving && TrackNumber == -1 && !Is_Moving()) {
+		LinkedTo->IsReverseDriving = false;
+	}
 
 	/*
 	**	Per-tick destination re-evaluation (ContinuousDestinationCheck):
@@ -788,7 +808,9 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 						**	in a zone that this unit can travel to. If not, then abort
 						**	the navigation target.
 						*/
-						if (LinkedTo->IsLocked && LinkedTo->Mission != MISSION_ENTER && Is_Moving() && !LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
+						bool const evacuating = BadlandsFlood::Is_Stranded(*LinkedTo);
+						if (evacuating && LinkedTo->Path[0] == FACING_NONE) return true;
+						if (!evacuating && LinkedTo->IsLocked && LinkedTo->Mission != MISSION_ENTER && Is_Moving() && !LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
 							Stop_Driver();
 							if (Abandon_Navigation()) {
 								return(false);
@@ -830,10 +852,9 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 	}
 
 	/*
-	**	Modern HD non-sync ground tracks, terrain dust kickup, and heavy diesel exhaust.
+	**	Non-sync terrain dust kickup and heavy diesel exhaust. GroundMarkSystem samples the tracks once per tick.
 	*/
-	if (Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD &&
-	    LinkedTo != NULL && LinkedTo->IsActive && !LinkedTo->IsInLimbo &&
+	if (LinkedTo != NULL && LinkedTo->IsActive && !LinkedTo->IsInLimbo &&
 	    LinkedTo->CurrentTube < 0 && LinkedTo->HeightAGL <= 0 &&
 	    LinkedTo->Considered_Vehicle() &&
 	    GroundMarkSystem::Can_Leave_Marks(LinkedTo)) {
@@ -845,7 +866,11 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 		if (on_solid_ground) {
 			bool actively_driving = IsDriving && TrackNumber != -1 && LinkedTo->Current_Speed() > 0;
 			bool rotating_in_place = LinkedTo->PrimaryFacing.Is_Rotating() && !actively_driving;
-			Dir256 facing = LinkedTo->PrimaryFacing.Current().As_Dir256();
+			// Where it is drawn, which is beside its place while it rolls round instead of turning on the spot.
+			Coord place = LinkedTo->PositionCoord;
+			unsigned short drawn_heading = static_cast<unsigned short>(LinkedTo->PrimaryFacing.Current().As_Int());
+			bool const rolls_round = RenderInterp::Rolled_Aside(LinkedTo, place, drawn_heading);
+			Dir256 facing = rolls_round ? DirType(static_cast<int>(drawn_heading)).As_Dir256() : LinkedTo->PrimaryFacing.Current().As_Dir256();
 			int uid = LinkedTo->Fetch_ID();
 
 			if (actively_driving) {
@@ -858,26 +883,22 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 				                     LinkedTo->PrimaryFacing.Is_Rotating() ||
 				                     (LinkedTo->Speed + 0.04 < TargetSpeed);
 
-				if (!LinkedTo->TClass->IsTrain) {
-					GroundMarkSystem::Add_Track(LinkedTo->PositionCoord, facing, GroundMarkSystem::Track_Gauge(LinkedTo), 900, uid);
-				}
-
 				if (((Frame + uid * 3) % 4) == 0
 				    && !(LinkedTo->RTTI == RTTI_UNIT && AmphibFX::Suppress_Dry_Dust(*static_cast<UnitClass const *>(LinkedTo)))) {
 					// Dust trails the direction of travel, which is the hull's front when it reverses.
 					Dir256 const dust_facing = LinkedTo->IsReverseDriving ? (Dir256)((facing + DIR_S) & 0xFF) : facing;
-					Spawn_Vehicle_Dust(LinkedTo, LinkedTo->PositionCoord, dust_facing, std::max(LinkedTo->Speed, 0.35));
+					Spawn_Vehicle_Dust(LinkedTo, place, dust_facing, std::max(LinkedTo->Speed, 0.35));
 				}
 
 				int exhaust_period = accel_or_turn ? 4 : 7;
 				if (((Frame + uid * 5) % exhaust_period) == 0) {
-					Spawn_Vehicle_Exhaust(LinkedTo, LinkedTo->PositionCoord, facing, accel_or_turn);
+					Spawn_Vehicle_Exhaust(LinkedTo, place, facing, accel_or_turn);
 				}
 			} else if (rotating_in_place) {
 				if (((Frame + uid * 5) % 5) == 0) {
-					Spawn_Vehicle_Exhaust(LinkedTo, LinkedTo->PositionCoord, facing, true);
+					Spawn_Vehicle_Exhaust(LinkedTo, place, facing, true);
 					if (LinkedTo->TClass->Speed == SPEED_TRACK) {
-						Spawn_Vehicle_Dust(LinkedTo, LinkedTo->PositionCoord, facing, 0.35);
+						Spawn_Vehicle_Dust(LinkedTo, place, facing, 0.35);
 					}
 				}
 			}
@@ -1025,7 +1046,7 @@ bool DriveLocomotionClass::Start_Short_Track(int track, Coord const & coord)
 
 bool DriveLocomotionClass::Should_Jump_Tracks(void) const
 {
-	return(LinkedTo->RTTI != RTTI_UNIT || ((UnitClass *)LinkedTo)->Class->IsPassive);
+	return(LinkedTo->RTTI != RTTI_UNIT || LinkedTo->TClass->IsTrain || ((UnitClass *)LinkedTo)->Class->IsPassive);
 }
 
 
@@ -1109,6 +1130,382 @@ bool DriveLocomotionClass::Handle_Pre_Move_Turn(bool &, bool, bool, FacingType &
 bool DriveLocomotionClass::Should_Snap_Turn_Before_Move(DirType body) const
 {
 	return(DIR_MIN < LinkedTo->PrimaryFacing.Current() - body);
+}
+
+
+// A reverse order of the player's goes its own way (FootClass::Decide_Reverse_Step).
+bool DriveLocomotionClass::May_Back_Out(void) const
+{
+	return(LinkedTo->Can_Back_Out() && Can_Back_And_Fill() && !LinkedTo->Is_Reversing());
+}
+
+
+// No bridge, tunnel, wall, fence or veins.
+static bool Is_Plain_Ground(CellClass const & cell)
+{
+	if (cell.IsUnderBridge || cell.Tube != TUBE_NONE) {
+		return(false);
+	}
+	if (cell.Overlay == OVERLAY_NONE) {
+		return(true);
+	}
+	OverlayTypeClass const * const overlay = OverlayTypes[cell.Overlay];
+	return(!overlay->IsWall && !overlay->IsCrushable && !overlay->IsVeins);
+}
+
+
+// Whether that step can be taken now (harvdock.h), from a cell so far from the pad.
+static bool Is_Dock_Step_Open(FootClass const * unit, Cell pad, HarvDock::Spot from, FacingType step)
+{
+	Cell const cell(pad.X + from.X, pad.Y + from.Y);
+	Cell const next = Adjacent_Cell(cell, step);
+	if (!Map.In_Local_Radar(cell) || !Map.In_Local_Radar(next) || !Is_Plain_Ground(Map[next])) {
+		return(false);
+	}
+	return(next == unit->PositionCell || unit->Can_Enter_Cell(&Map[next], step, Map[cell].Height, &Map[cell]) == MOVE_OK);
+}
+
+
+static Cell Dock_Pad(BuildingClass const & dock)
+{
+	return(dock.Get_Cell() + Cell(2, 1));		// As BuildingClass::Receive_Message has it.
+}
+
+
+static HarvDock::Spot Spot_From_Pad(Cell cell, Cell pad)
+{
+	return(HarvDock::Spot{ cell.X - pad.X, cell.Y - pad.Y });
+}
+
+
+// How many cells of the building lie east of its pad.
+static int Dock_Mouth(BuildingClass const & dock)
+{
+	return(std::max(dock.Class->Width() - 3, 0));
+}
+
+
+// The refinery that has told this harvester to come onto its pad.
+BuildingClass const * DriveLocomotionClass::Dock_To_Back_Into(void) const
+{
+	if (LinkedTo->RTTI != RTTI_UNIT || LinkedTo->CurrentMission != MISSION_ENTER || LinkedTo->NavCom == NULL || LinkedTo->NavCom->RTTI != RTTI_CELL
+		|| LinkedTo->RouteQueue.Count() > 0 || Use_Car_Turning() || !May_Back_Out()) {
+		return(NULL);
+	}
+	UnitTypeClass const * const type = static_cast<UnitClass const *>(LinkedTo)->Class;
+	TechnoClass const * const contact = LinkedTo->Contact_With_Whom();
+	if ((!type->IsToHarvest && !type->IsToVeinHarvest) || type->IsAerialHarvester || contact == NULL || contact->RTTI != RTTI_BUILDING) {
+		return(NULL);
+	}
+	BuildingClass const * const dock = static_cast<BuildingClass const *>(contact);
+	if ((!dock->Class->IsDockUnload && !dock->Class->IsWeeder) || static_cast<CellClass const *>(LinkedTo->NavCom)->CellID != Dock_Pad(*dock)) {
+		return(NULL);
+	}
+	return(dock);
+}
+
+
+// Is it to come round in that cell and back onto the pad of its refinery (harvdock.h)? It arrives there with that heading, and path follows.
+bool DriveLocomotionClass::Docks_Backwards(Cell from, int heading16, FacingType const * path, int capacity) const
+{
+	if (path[0] != FACING_W) {
+		return(false);
+	}
+	BuildingClass const * const dock = Dock_To_Back_Into();
+	if (dock == NULL) {
+		return(false);
+	}
+	Cell const pad = Dock_Pad(*dock);
+	return(HarvDock::Backs_From(Spot_From_Pad(from, pad), Dock_Mouth(*dock), heading16, path, capacity,
+		[this, pad](HarvDock::Spot spot, FacingType step) { return(Is_Dock_Step_Open(LinkedTo, pad, spot, step)); }));
+}
+
+
+BackOut::Course DriveLocomotionClass::Choose_Course(void)
+{
+	if (BuildingClass const * const dock = Dock_To_Back_Into()) {
+		int const heading = LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF;
+		Cell const pad = Dock_Pad(*dock);
+		HarvDock::Lay(LinkedTo->Path, ARRAY_SIZE(LinkedTo->Path), Spot_From_Pad(LinkedTo->Get_Cell(), pad), Dock_Mouth(*dock), heading,
+			[this, pad](HarvDock::Spot spot, FacingType step) { return(Is_Dock_Step_Open(LinkedTo, pad, spot, step)); });
+		if (Docks_Backwards(LinkedTo->Get_Cell(), heading, LinkedTo->Path, ARRAY_SIZE(LinkedTo->Path))) {
+			return(BackOut::Course::BACK);
+		}
+	}
+
+	int farthest = BackOut::LONG_WAY;
+	if (LinkedTo->NavCom != NULL && (LinkedTo->NavCom->RTTI == RTTI_UNIT || LinkedTo->NavCom->RTTI == RTTI_INFANTRY)) {
+		// Start_Of_Move cuts the route to something that moves down to its distance, and a swing must not be cut in two.
+		farthest = Lepton_To_Cell((LEPTON)LinkedTo->Distance(DestinationCoord)) - 2;
+	}
+	return(BackOut::Choose(LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF, LinkedTo->Path, ARRAY_SIZE(LinkedTo->Path),
+		May_Arrive_Backwards(LinkedTo->Get_Cell()), farthest,
+		[this](int along, FacingType side) { return(Ground_Beside_Route(along, side)); },
+		[this](void) { return(Can_Come_Round()); },
+		[this](void) { return(Is_Sooner_Back(LinkedTo->Get_Cell(), LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF)); }));
+}
+
+
+bool DriveLocomotionClass::Is_Sooner_Back(Cell from, int heading16) const
+{
+	TechnoTypeClass const * const type = LinkedTo->TClass;
+	BackOut::Pace pace;
+	{
+		// Its speed all out, with everything that makes it faster or slower.
+		double const speed = LinkedTo->Speed;
+		bool const reverse = LinkedTo->IsReverseDriving;
+		LinkedTo->Speed = 1.0;
+		LinkedTo->IsReverseDriving = false;
+		pace.Full = LinkedTo->Current_Speed();
+		LinkedTo->Speed = speed;
+		LinkedTo->IsReverseDriving = reverse;
+		pace.Now = reverse ? 0.0 : speed;
+	}
+	pace.Reverse = Rule->ReverseSpeed;
+	pace.Target = Compute_Move_Target_Speed(Adjacent_Cell(from, LinkedTo->Path[0]).As_Coord());
+	pace.TurnRate = type->ROT;
+	pace.Accelerates = type->IsAccelerates;
+	pace.Acceleration = type->AccelerationFactor;
+	pace.Deceleration = type->DeaccelerationFactor;
+	pace.Slowdown = type->SlowdownDistance;
+	pace.Car = Use_Car_Turning();
+	pace.Dynamics = Rule->IsVehicleDynamics;
+	if (pace.Dynamics) {
+		if (type->Speed == SPEED_WHEEL || pace.Car) {
+			pace.Chassis = type->Weight >= 2.2f ? VehicleDynamics::ChassisKind::HeavyWheeled : VehicleDynamics::ChassisKind::LightWheeled;
+		}
+		Surface_And_Mass_Q8(pace.Grip, pace.Weight);
+	}
+	return(BackOut::Is_Sooner_Back(pace, heading16, LinkedTo->Path, BackOut::Length(LinkedTo->Path, ARRAY_SIZE(LinkedTo->Path)), Comes_Round_On_U_Turn()));
+}
+
+
+// The cell on that side of the one it reaches after so many steps of its route, 0 the one it stands in.
+BackOut::Ground DriveLocomotionClass::Ground_Beside_Route(int along, FacingType side) const
+{
+	Cell cell = LinkedTo->Get_Cell();
+	int height = LinkedTo->Get_Cell_Height();
+	for (int step = 0; step < along; step++) {
+		cell = Adjacent_Cell(cell, LinkedTo->Path[step]);
+		if (!Map.In_Local_Radar(cell)) {
+			return(BackOut::Ground::SHUT);
+		}
+		if (abs(height - Map[cell].Height) < 2) {
+			height = Map[cell].Height;
+		}
+	}
+	BackOut::Ground const ground = Ground_Beside(cell, height, side);
+	if (ground == BackOut::Ground::FREE && along > 0) {
+
+		// Another vehicle with orders that stands beside its way, as in a row of parked ones, needs that cell itself.
+		UnitClass const * const other = Map[Adjacent_Cell(Adjacent_Cell(cell, side), BackOut::Opposite(LinkedTo->Path[along - 1]))].Cell_Unit();
+		if (other != NULL && other != LinkedTo && other->NavCom != NULL) {
+			return(BackOut::Ground::BUSY);
+		}
+	}
+	return(ground);
+}
+
+
+// The next cell on that side of another one.
+BackOut::Ground DriveLocomotionClass::Ground_Beside(Cell cell, int height, FacingType side) const
+{
+	CellClass const * const from = &Map[cell];
+	cell = Adjacent_Cell(cell, side);
+	if (from->IsUnderBridge || from->Tube != TUBE_NONE || !Map.In_Local_Radar(cell)) {
+		return(BackOut::Ground::SHUT);
+	}
+	CellClass * const to = &Map[cell];
+	if (!Is_Plain_Ground(*to) || to->Cell_Building() != NULL) {
+		return(BackOut::Ground::SHUT);
+	}
+	switch (LinkedTo->Can_Enter_Cell(to, side, height, from)) {
+		case MOVE_OK:
+			return(BackOut::Ground::FREE);
+		case MOVE_CLOAK:
+		case MOVE_MOVING_BLOCK:
+			return(BackOut::Ground::BUSY);
+		default:
+			return(BackOut::Ground::SHUT);
+	}
+}
+
+
+// Does the route lead from there to its goal, and is that a mere place, where it may stand with its back first?
+bool DriveLocomotionClass::May_Arrive_Backwards(Cell from) const
+{
+	if (LinkedTo->NavCom == NULL || LinkedTo->NavCom->RTTI != RTTI_CELL || LinkedTo->RouteQueue.Count() > 0
+		|| (LinkedTo->CurrentMission != MISSION_MOVE && LinkedTo->MissionQueue != MISSION_MOVE)) {
+		return(false);
+	}
+	for (int step = 0; step < BackOut::LONG_WAY + 2 && BackOut::Is_Step(LinkedTo->Path[step]); step++) {
+		from = Adjacent_Cell(from, LinkedTo->Path[step]);
+	}
+	return(from == static_cast<CellClass const *>(LinkedTo->NavCom)->CellID);
+}
+
+
+bool DriveLocomotionClass::Can_Come_Round(void)
+{
+	return(Has_Room_To_Turn());
+}
+
+
+// Half a turn takes as long to either side. By itself it goes to the left; a hair less than that goes to the right.
+void DriveLocomotionClass::Turn_Round_To(DirType body)
+{
+	bool const half = (body - LinkedTo->PrimaryFacing.Current()).As_Int() == -0x8000;
+	bool right = half && May_Back_Out() && !Has_Room_On(false) && Has_Room_On(true);
+	if (half && LinkedTo->IsReverseDriving && body == DirType(DIR_E)) {
+		if (BuildingClass const * const dock = Dock_To_Back_Into()) {
+			Cell const pad = Dock_Pad(*dock);
+			int side = 0;
+			HarvDock::Has_Room(Spot_From_Pad(LinkedTo->Get_Cell(), pad), FACING_W,
+				[this, pad](HarvDock::Spot spot, FacingType step) { return(Is_Dock_Step_Open(LinkedTo, pad, spot, step)); }, side);
+			right = side > 0;		// Coming round to the right backward takes it to the south.
+		}
+	}
+	Do_Turn(right ? DirType(body.As_Int() - 1) : body);
+}
+
+
+// The room it has where it stands for half a turn to that side (backout.h).
+bool DriveLocomotionClass::Has_Room_On(bool right) const
+{
+	Cell const here = LinkedTo->Get_Cell();
+	int const height = LinkedTo->Get_Cell_Height();
+	return(BackOut::Has_Room_On(LinkedTo->PrimaryFacing.Current().As_Dir8(), right, LinkedTo->TClass->Speed != SPEED_TRACK,
+		[&](FacingType side) { return(Is_Room_Beside(here, height, side)); }));
+}
+
+
+bool DriveLocomotionClass::Has_Room_To_Turn(void) const
+{
+	return(Has_Room_At(LinkedTo->Get_Cell(), LinkedTo->Get_Cell_Height(), LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF, LinkedTo->Path[0]));
+}
+
+
+// The same for one that stands or arrives there with that heading and goes on in the direction step, to whichever side it turns.
+bool DriveLocomotionClass::Has_Room_At(Cell cell, int height, int heading16, FacingType step) const
+{
+	return(BackOut::Has_Room(heading16, step, LinkedTo->TClass->Speed != SPEED_TRACK, [&](FacingType side) { return(Is_Room_Beside(cell, height, side)); }));
+}
+
+
+/*
+ * Is the next cell on that side room for a vehicle that comes round in its curve? It is only drawn there and books nothing, so all that counts
+ * is what stays: water, rock, a step in the ground, a structure, a wall, a tree, a vehicle that stands. What is on the move gets out of the
+ * way, soldiers do anyway, and of a group that is ordered off together all come round at once: a whole row moves over if the ground at its
+ * end is free. A cloaked enemy does not give itself away.
+ */
+bool DriveLocomotionClass::Is_Room_Beside(Cell cell, int height, FacingType side) const
+{
+	for (int row = 0; row < BackOut::LONG_WAY; row++) {
+		CellClass const * const from = &Map[cell];
+		cell = Adjacent_Cell(cell, side);
+		if (from->IsUnderBridge || from->Tube != TUBE_NONE || !Map.In_Local_Radar(cell)) {
+			return(false);
+		}
+		CellClass const * const to = &Map[cell];
+		int level = height;
+		bool onto_bridge = false;
+		if (to->IsUnderBridge || to->Tube != TUBE_NONE || (to->Overlay != OVERLAY_NONE && OverlayTypes[to->Overlay]->IsCrushable)
+			|| !to->Is_Clear_To_Move(LinkedTo->TClass->Speed, true, true, -1, MZONE_NORMAL, -1, false)
+			|| LinkedTo->Can_Reach(to, side, level, onto_bridge, from) != MOVE_OK) {
+			return(false);
+		}
+		bool leaves = false;
+		for (ObjectClass const * other = to->Cell_Occupier(); other != NULL; other = other->Next) {
+			if (other == LinkedTo || other->RTTI == RTTI_INFANTRY || Is_Ground_Cover(other)) {
+				continue;
+			}
+			if (other->RTTI == RTTI_BUILDING) {
+				BuildingTypeClass const * const type = static_cast<BuildingClass const *>(other)->Class;
+				if (type->IsInvisibleInGame || type->IsLandmine || type->IsLimpetMine) {
+					continue;
+				}
+				return(false);
+			}
+			if (other->RTTI != RTTI_UNIT) {
+				return(false);
+			}
+			UnitClass const * const unit = static_cast<UnitClass const *>(other);
+			bool const is_ally = LinkedTo->House->Is_Ally(unit);
+			if (!unit->IsOccupyingCell || (unit->Cloak == CLOAKED && !is_ally)) {
+				continue;
+			}
+			if (unit->NavCom == NULL || !is_ally) {
+				return(false);
+			}
+			leaves = true;
+		}
+		if (!leaves) {
+			return(true);
+		}
+		height = to->Height;
+	}
+	return(false);
+}
+
+
+// Where the next step is driven in the other gear it comes to a stand at the end of this one, and so does a harvester that backs onto its pad.
+void DriveLocomotionClass::Brake_For_Gear_Change(void)
+{
+	if (IsOnShortTrack || !Is_Normal_Movement_Track(TrackNumber) || HeadToCoord == COORD_NONE) {
+		return;
+	}
+	FacingType const last = Dir_Facing(TrackControl[Effective_Track_Control_Index()].Facing);
+	if (!BackOut::Is_Step(LinkedTo->Path[0])) {
+		if (!LinkedTo->IsReverseDriving || Dock_To_Back_Into() == NULL) {
+			return;
+		}
+	} else if (LinkedTo->IsReverseDriving) {
+		if (BackOut::Backs_On(last, LinkedTo->Path, ARRAY_SIZE(LinkedTo->Path))) {
+			return;
+		}
+	} else if ((!BackOut::Is_Short_Way_Back(last * 0x2000, LinkedTo->Path, ARRAY_SIZE(LinkedTo->Path)) || !May_Arrive_Backwards(HeadToCoord.As_Cell()))
+		&& !Docks_Backwards(HeadToCoord.As_Cell(), last * 0x2000, LinkedTo->Path, ARRAY_SIZE(LinkedTo->Path))) {
+		return;
+	}
+	if (!May_Back_Out()) {
+		return;
+	}
+	if (!LinkedTo->IsReverseDriving && May_Arrive_Backwards(HeadToCoord.As_Cell()) && Has_Room_At(HeadToCoord.As_Cell(), Map[HeadToCoord].Height, last * 0x2000, LinkedTo->Path[0])
+		&& !Is_Sooner_Back(HeadToCoord.As_Cell(), last * 0x2000)) {
+		return;		// It comes round there, and rolls into that.
+	}
+	Coord const left = HeadToCoord - LinkedTo->PositionCoord;
+	double const most = BackOut::Stopping_Speed(std::sqrt(static_cast<double>(left.X) * left.X + static_cast<double>(left.Y) * left.Y));
+	if (LinkedTo->Speed <= most) {
+		return;
+	}
+	LinkedTo->Set_Speed(most);
+	// It rolls the last of the way at a lepton or two a tick: a speed that rounds to nothing would never get there.
+	for (int i = 0; i < 16 && LinkedTo->Current_Speed() <= 1 && LinkedTo->Speed < 1.0; i++) {
+		LinkedTo->Set_Speed(LinkedTo->Speed + 1.0 / std::max(1, LinkedTo->Get_Max_Speed()));
+	}
+}
+
+
+// Behind a friend that goes the same way it goes no faster than that one lets it. before is its share of its top speed in the last tick.
+void DriveLocomotionClass::Keep_Distance(double before)
+{
+	if (IsOnShortTrack || !Is_Normal_Movement_Track(TrackNumber)) {
+		return;
+	}
+	int const now = LinkedTo->Current_Speed();
+	double const full = LinkedTo->Speed;
+	if (now <= 1 || full <= 0.0) {
+		return;
+	}
+	int const speed = LinkedTo->Speed_Behind(HeadToCoord, LinkedTo->Path, static_cast<int>(now * before / full), now);
+	if (speed >= now) {
+		return;
+	}
+	LinkedTo->Set_Speed(full * speed / now);
+	for (int i = 0; i < 16 && LinkedTo->Current_Speed() < speed && LinkedTo->Speed < full; i++) {
+		LinkedTo->Set_Speed(std::min(full, LinkedTo->Speed + 0.25 / std::max(1, LinkedTo->Get_Max_Speed())));
+	}
 }
 
 
@@ -1331,6 +1728,21 @@ void DriveLocomotionClass::Do_Turn(DirType coord)
  *   02/02/1992 JLB : Created.                                                                 *
  *   04/15/1994 JLB : Converted to member function.                                            *
  *=============================================================================================*/
+static bool Cell_Has_Stationary_Train(CellClass const & cell, int height, FootClass const * self)
+{
+	bool const on_bridge = cell.IsUnderBridge && (height == -1 || abs(height - cell.Height) > 1);
+	for (ObjectClass const * occ = cell.Cell_Occupier(on_bridge); occ != NULL; occ = occ->Next) {
+		if (occ == self || occ->RTTI != RTTI_UNIT) continue;
+		UnitClass const * u = static_cast<UnitClass const *>(occ);
+		if (!u->Class->IsTrain) continue;
+		if (u->Locomotion == NULL || !u->Locomotion->Is_Moving()) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
 bool DriveLocomotionClass::While_Moving(bool just_started)
 {
 	assert(LinkedTo->IsActive);
@@ -1342,6 +1754,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 		SpeedAccum = 0;		// Kludge?  No speed should accumulate if movement is on hold.
 		return(false);
 	}
+	double const speed_before = LinkedTo->Speed;
 	if (LinkedTo->TClass->IsAccelerates) {
 		bool not_passive = LinkedTo->RTTI != RTTI_UNIT || !((UnitClass *)LinkedTo)->Class->IsPassive;
 		if (!IsOnShortTrack && DestinationCoord != COORD_NONE && TrackNumber < BACKUP_INTO_REFINERY && not_passive) {
@@ -1354,6 +1767,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 
 			TechnoTypeClass const * tclass = LinkedTo->TClass;
 			int maxspeed = LinkedTo->Get_Max_Speed();
+			bool const backs_in = LinkedTo->IsReverseDriving && Dock_To_Back_Into() != NULL;	// Brake_For_Gear_Change stops it on the pad.
 
 			bool const use_veh_dyn = (Rule != NULL && Rule->IsVehicleDynamics
 				&& LinkedTo->RTTI == RTTI_UNIT && !LinkedTo->IsTethered && !LinkedTo->TClass->IsTrain);
@@ -1402,7 +1816,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 					grade_delta = Map.Get_Height_GL(HeadToCoord) - Map.Get_Height_GL(LinkedTo->PositionCoord);
 				}
 				bool const chasing = (RuleGate::Chase_Momentum() && LinkedTo->Is_Chasing_Mover());
-				bool const stopping_here = !chasing && (distance < 320);
+				bool const stopping_here = !chasing && !backs_in && distance < tclass->SlowdownDistance;
 
 				VehicleDynamics::DriveStepInput din{};
 				din.Chassis = (tclass->Speed == SPEED_WHEEL)
@@ -1415,7 +1829,9 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				din.DownhillRuleQ8 = static_cast<int>(std::lround((tclass->Speed == SPEED_TRACK ? Rule->TrackedDownhill : Rule->WheeledDownhill) * VehicleDynamics::Q8));
 				din.EffectiveWeightQ8 = eff_w_q8;
 				din.SurfaceMuQ8 = mu_q8;
-				din.TrackCapQ8 = track_cap_q8;
+				din.TrackCapQ8 = din.Chassis == VehicleDynamics::ChassisKind::Tracked
+					? track_cap_q8 + (VehicleDynamics::Q8 - track_cap_q8) / 3 : track_cap_q8;
+				din.SlowdownDistance = tclass->SlowdownDistance;
 				din.StopDistLep = stopping_here ? distance : -1;
 				din.IsCrushing = LinkedTo->IsCrushing;
 				din.IsSinking = LinkedTo->IsSinking;
@@ -1425,9 +1841,14 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				// Ensure a moving vehicle never truncates to 0 leptons/tick before reaching cell center.
 				if (LinkedTo->Current_Speed() <= 0 && LinkedTo->Speed < 1.0) {
 					LinkedTo->Set_Speed(std::min(1.0, 1.0 / std::max(1, maxspeed) + 0.01));
+
+					// In reverse gear a slow vehicle's share of that rounds to nothing again, and it would never set off.
+					for (int i = 0; i < 16 && LinkedTo->IsReverseDriving && LinkedTo->Current_Speed() <= 0 && LinkedTo->Speed < 1.0; i++) {
+						LinkedTo->Set_Speed(std::min(1.0, LinkedTo->Speed + 1.0 / std::max(1, maxspeed)));
+					}
 				}
 			} else {
-				if (distance < tclass->SlowdownDistance && !(RuleGate::Chase_Momentum() && LinkedTo->Is_Chasing_Mover())) {
+				if (distance < tclass->SlowdownDistance && !backs_in && !(RuleGate::Chase_Momentum() && LinkedTo->Is_Chasing_Mover())) {
 					forced_speed = true;
 					speed = std::max(_deaccel, speed - maxspeed * tclass->DeaccelerationFactor);
 				} else if (LinkedTo->IsSinking) {
@@ -1460,6 +1881,8 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 	} else {
 		LinkedTo->Set_Speed(TargetSpeed);
 	}
+	Brake_For_Gear_Change();
+	Keep_Distance(speed_before);
 
 	/*
 	**	If enough movement has accumulated so that the unit can
@@ -1676,8 +2099,19 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				**	The unit could "jump tracks". Check to see if the unit should
 				**	do so.
 				*/
-				// No jump onto the next track when the reverse order started or ended on this one: that track starts afresh.
-				if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex && LinkedTo->IsReverseDriving == LinkedTo->Is_Reversing()) {
+				if (!IsOnShortTrack && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex
+					&& LinkedTo->TClass->IsTrain && nextface == FACING_NONE
+					&& DestinationCoord != COORD_NONE && HeadToCoord != COORD_NONE
+					&& HeadToCoord.As_Cell() != DestinationCoord.As_Cell()) {
+					if (LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0)) {
+						nextface = LinkedTo->Path[0];
+						adj = (nextface != FACING_COUNT && nextface != FACING_NONE && Dir_Facing(track->Facing) != nextface);
+					}
+				}
+				// No jump onto the next track when the reverse order started or ended on this one, or a harvester is to come round before its dock:
+				// that track starts afresh.
+				if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex && LinkedTo->IsReverseDriving == LinkedTo->Is_Reversing()
+					&& !Docks_Backwards(HeadToCoord.As_Cell(), Dir_Facing(track->Facing) * 0x2000, LinkedTo->Path, ARRAY_SIZE(LinkedTo->Path))) {
 					TurnTrackType const * newtrack;		// Proposed jump-to track.
 					int	tnum;
 
@@ -1687,8 +2121,24 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 						double oldspeed = LinkedTo->Speed;
 
 						Coord c = Adjacent_Cell(HeadToCoord, nextface);
+						Cell const head_cell = HeadToCoord.As_Cell();
+						CellClass const * const head_ptr = &Map[head_cell];
+						int head_height = head_ptr->Height;
+						if (head_ptr->IsUnderBridge && (LinkedTo->IsOnBridge
+							|| head_ptr->Height == Map[(Coord const &)LinkedTo->PositionCoord].Height - head_ptr->Bridge_Height_Levels()
+							|| (LinkedTo->TClass->IsTrain && head_ptr->Is_Overlay_Elevated_Rail()))) {
+							head_height += head_ptr->Bridge_Height_Levels();
+						}
+						MoveType jump_move = LinkedTo->Can_Enter_Cell(&Map[c.As_Cell()], nextface, head_height, head_ptr);
+						if (LinkedTo->TClass->IsTrain) {
+							if (Cell_Has_Stationary_Train(Map[c.As_Cell()], head_height, LinkedTo)) {
+								jump_move = MOVE_TEMP;
+							} else if (jump_move < MOVE_NO) {
+								jump_move = MOVE_OK;
+							}
+						}
 
-						switch (LinkedTo->Can_Enter_Cell(&Map[c.As_Cell()], nextface, LinkedTo->Get_Cell_Height())) {
+						switch (jump_move) {
 							case MOVE_OK:
 							case MOVE_MOVING_BLOCK:
 								if (!Should_Jump_Tracks() || Map[c.As_Cell()].Tube != TUBE_NONE
@@ -1750,9 +2200,20 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				LinkedTo->IsToPathAroundBlockage = false;
 
 				if (HeadToCoord.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
+					Cell const oldcell = LinkedTo->PositionCoord.As_Cell();
+					Cell const newcell = HeadToCoord.As_Cell();
+					CellClass * const oldcellptr = &Map[oldcell];
+					CellClass * const newcellptr = &Map[newcell];
 					LinkedTo->Mark(MARK_UP);
 					LinkedTo->PositionCoord = HeadToCoord;
 					LinkedTo->HeightAGL = 0;
+					if (newcellptr->IsUnderBridge && (newcellptr->Height == oldcellptr->Height - newcellptr->Bridge_Height_Levels()
+						|| (LinkedTo->TClass->IsTrain && newcellptr->Is_Overlay_Elevated_Rail()))) {
+						LinkedTo->IsOnBridge = true;
+					}
+					if (!newcellptr->IsUnderBridge && oldcellptr->IsUnderBridge) {
+						LinkedTo->IsOnBridge = false;
+					}
 					LinkedTo->Mark(MARK_DOWN);
 				} else {
 					bool down = LinkedTo->IsDown;
@@ -1785,6 +2246,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 					return(false);
 				}
 
+				bool const backed_in = LinkedTo->IsReverseDriving && Dock_To_Back_Into() != NULL;
 				bool arrived = false;
 				if (LinkedTo->NavCom != NULL && LinkedTo->PositionCell == LinkedTo->NavCom->Destination_Coord().As_Cell()) {
 					if (abs(LinkedTo->Destination_Coord().Z - DestinationCoord.Z) < 2 * LEVEL_LEPTON_H) {
@@ -1813,15 +2275,19 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				*/
 				//LinkedTo->Mark(MARK_DOWN);
 				LinkedTo->Per_Cell_Process(PCP_END);
-				// The track is over whatever became of the unit, so a fall from here does not keep the reverse sense.
+				// The track is over whatever became of the unit, so a fall from here does not keep the reverse sense. One that
+				// backs out by itself keeps it for the next start, which decides anew.
 				if (LinkedTo != NULL) {
-					LinkedTo->IsReverseDriving = false;
+					LinkedTo->IsReverseDriving = LinkedTo->IsReverseDriving && Is_Moving() && May_Back_Out();
 				}
 				if (!Is_Still_Owned()) return(true);
 				if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(true);
 				//LinkedTo->Mark(MARK_UP);
 
 				if (arrived) {
+					if (backed_in) {
+						LinkedTo->Shorten_Mission_Timer();		// It need not wait to be told to turn.
+					}
 					LinkedTo->ReverseCell = NULL;
 					LinkedTo->NavCom = NULL;
 					LinkedTo->Path[0] = FACING_NONE;
@@ -1898,6 +2364,10 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 
 	facing = LinkedTo->Path[0];
 
+	// The gear of the last track, or the one in which it has been waiting for this start.
+	bool const was_backing = LinkedTo->IsReverseDriving;
+	LinkedTo->IsReverseDriving = false;
+
 	if (!Is_Moving() && facing == FACING_NONE) {
 		IsTurretLockedDown = false;
 		Stop_Driver();
@@ -1910,6 +2380,15 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 	if (DestinationCoord == COORD_NONE) return(false);
 
 	if (LinkedTo->StunDuration > 0) return(true);
+
+	if (!was_backing) {
+		LinkedTo->Look_For_A_Way_Past(DestinationCoord);
+		if (LinkedTo == NULL || !LinkedTo->IsActive) {
+			stop_processing = true;
+			return(false);
+		}
+		facing = LinkedTo->Path[0];
+	}
 
 	/*
 	**	Reduce the path length if the target is a unit and the
@@ -1954,7 +2433,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 		**	NavCom to null and let the script take care of assigning a new
 		**	navigation target.
 		*/
-		if (LinkedTo->PathDelay != 0) {
+		if (BadlandsFlood::Is_Stranded(*LinkedTo) || LinkedTo->PathDelay != 0) {
 			return(false);
 		}
 		LinkedTo->PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
@@ -2157,6 +2636,38 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 	if (!LinkedTo->Is_Ready_To_Move()) {
 		return(true);
 	}
+
+	// From here on the unit counts as one that backs (FootClass::Travel_Facing), also while it lines up for it or waits for its way to clear.
+	bool backs = false;
+	if (May_Back_Out()) {
+		// Backing already, it does not change gear for the last few steps.
+		bool const backs_on = was_backing && May_Arrive_Backwards(LinkedTo->Get_Cell())
+			&& BackOut::Is_Short_Way_Back(LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF, LinkedTo->Path, ARRAY_SIZE(LinkedTo->Path));
+		BackOut::Course const course = backs_on ? BackOut::Course::BACK : Choose_Course();
+		backs = (course == BackOut::Course::BACK);
+		LinkedTo->IsReverseDriving = backs;
+		if (backs != was_backing) {
+			LinkedTo->Set_Speed(0.0);
+		}
+		if (course == BackOut::Course::WAIT) {
+			// No longer than traffic holds up any other vehicle; then it turns on the spot.
+			if (!LinkedTo->IsToPathAroundBlockage) {
+				LinkedTo->IsToPathAroundBlockage = true;
+				LinkedTo->BlockagePathDelay = Rule->BlockagePathDelay;
+			}
+			if (LinkedTo->BlockagePathDelay != 0) {
+				LinkedTo->Set_Speed(0.0);
+				return(true);
+			}
+		}
+		if (LinkedTo->Path[0] != facing) {
+			facing = LinkedTo->Path[0];
+			if (!BackOut::Is_Step(facing)) {
+				return(true);
+			}
+			dest = Adjacent_Cell(LinkedTo->PositionCoord, facing);
+		}
+	}
 	{
 		bool pre_result = false;
 		if (Handle_Pre_Move_Turn(stop_processing, retry, force_straight, facing, dest, pre_result)) {
@@ -2173,14 +2684,14 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 	**	faces away from the cell it backs into.
 	*/
 	Before_Reverse_Decision();
-	bool const reverse = LinkedTo->Decide_Reverse_Step();
+	bool const reverse = LinkedTo->Decide_Reverse_Step() || backs;
 	DirType const body = reverse ? DirType(ReverseMove::Flip(DirType(facing).Facing)) : DirType(facing);
 	if (Should_Snap_Turn_Before_Move(body)) {
 
 		/*
 		**	Request a change of facing.
 		*/
-		Do_Turn(body);
+		Turn_Round_To(body);
 		return(true);
 
 	} else {
@@ -2201,14 +2712,19 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 		}
 		bool crushable_dest = false;
 		LinkedTo->Mark(MARK_UP);
-		MoveType cando = LinkedTo->Can_Enter_Cell(destptr, facing, cell_height);
+		MoveType cando = LinkedTo->Can_Enter_Cell(destptr, facing, cell_height, &Map[LinkedTo->PositionCell]);
 		LinkedTo->Mark(MARK_DOWN);
 
 		/*
 		 * A train ignores all blockages, and a crusher rolls straight over sandbags.
 		 */
-		if ((cando < MOVE_NO && LinkedTo->TClass->IsTrain)
-			|| ((cando == MOVE_DESTROYABLE || cando == MOVE_FRIENDLY_DESTROYABLE) && LinkedTo->TClass->IsCrusher && destptr->Overlay == OVERLAY_SANDBAG_WALL)) {
+		if (LinkedTo->TClass->IsTrain) {
+			if (Cell_Has_Stationary_Train(*destptr, cell_height, LinkedTo)) {
+				cando = MOVE_TEMP;
+			} else if (cando < MOVE_NO) {
+				cando = MOVE_OK;
+			}
+		} else if ((cando == MOVE_DESTROYABLE || cando == MOVE_FRIENDLY_DESTROYABLE) && LinkedTo->TClass->IsCrusher && destptr->Overlay == OVERLAY_SANDBAG_WALL) {
 			cando = MOVE_OK;
 		}
 
@@ -2285,6 +2801,11 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 				if (!LinkedTo->IsToPathAroundBlockage) {
 					LinkedTo->IsToPathAroundBlockage = true;
 					LinkedTo->BlockagePathDelay = Rule->BlockagePathDelay;
+				}
+
+				// One that backs out lets the traffic behind it clear first: any other way begins at its side.
+				if (backs && LinkedTo->BlockagePathDelay != 0) {
+					return(true);
 				}
 				if (LinkedTo->PathDelay == 0) {
 					bool around_blockage = LinkedTo->IsToPathAroundBlockage && LinkedTo->BlockagePathDelay == 0;
@@ -2363,6 +2884,10 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 		 * the unit is travelling uphill or downhill.
 		 */
 		int height = (abs(cell_height - Map[destcell].Height) < 2) ? Map[destcell].Height : cell_height;
+		CellClass const * const midptr = &Map[destcell];
+		if (LinkedTo->TClass->IsTrain && midptr->Is_Overlay_Elevated_Rail()) {
+			height = midptr->Height + midptr->Bridge_Height_Levels();
+		}
 		double speed = Compute_Move_Target_Speed(dest);
 		// TrackNumber is still the previous track here, or -1 between tracks; both must refresh TargetSpeed.
 		if (TrackNumber < BACKUP_INTO_REFINERY) {
@@ -2413,7 +2938,8 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 			}
 		}
 		if (nextface == FACING_COUNT) nextface = facing;
-		if (nextface == FACING_NONE || force_straight) {
+		if (nextface == FACING_NONE || force_straight || (nextface != facing
+			&& Docks_Backwards(dest.As_Cell(), facing * 0x2000, LinkedTo->Path + 1, ARRAY_SIZE(LinkedTo->Path) - 1))) {
 			nextface = facing;
 		}
 
@@ -2449,9 +2975,13 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 				if (!LinkedTo->IsActive) return(false);
 				dest = Adjacent_Cell(dest, nextface);
 				destcell = dest.As_Cell();
-				nextcando = LinkedTo->Can_Enter_Cell(&Map[destcell], nextface, height);
-				if (nextcando < MOVE_NO && LinkedTo->TClass->IsTrain) {
-					nextcando = MOVE_OK;
+				nextcando = LinkedTo->Can_Enter_Cell(&Map[destcell], nextface, height, midptr);
+				if (LinkedTo->TClass->IsTrain) {
+					if (Cell_Has_Stationary_Train(Map[destcell], height, LinkedTo)) {
+						nextcando = MOVE_TEMP;
+					} else if (nextcando < MOVE_NO) {
+						nextcando = MOVE_OK;
+					}
 				} else if (((nextcando == MOVE_FRIENDLY_DESTROYABLE || nextcando == MOVE_DESTROYABLE) && LinkedTo->TClass->IsCrusher && Map[destcell].Overlay == OVERLAY_SANDBAG_WALL)) {
 					nextcando = MOVE_OK;
 				}
@@ -2498,6 +3028,10 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 								return(true);
 							}
 						}
+					} else {
+						TrackNumber = -1;
+						Stop_Driver();
+						return(false);
 					}
 				}
 
@@ -2850,7 +3384,8 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Will_Jump_Tracks(void)
 		**	The unit could "jump tracks". Check to see if the unit should
 		**	do so.
 		*/
-		if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex) {
+		if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex
+			&& !Docks_Backwards(HeadToCoord.As_Cell(), Dir_Facing(track->Facing) * 0x2000, LinkedTo->Path, ARRAY_SIZE(LinkedTo->Path))) {
 			TurnTrackType const * newtrack;		// Proposed jump-to track.
 			int	tnum;
 

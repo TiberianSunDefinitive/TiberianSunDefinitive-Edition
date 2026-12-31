@@ -16,7 +16,7 @@ class Surface;
 /*
  * Breakable ice presentation and hover feedback (icefxmath.h). Render-only: observes ice crack,
  * break, and refreeze transitions for GPU particle, floe, splash, ripple, light, and shake cues,
- * and renders hover/MovePreview hazard overlays and tooltips for the local player. Never writes
+ * and shows the hazard of the ice under the pointer as text for the local player. Never writes
  * simulation state or consumes simulation random numbers.
  */
 namespace IceFX {
@@ -34,8 +34,6 @@ void Shake(int & dx, int & dy);
 
 // display.cpp Help_Text, for an unshrouded empty cell under the pointer.
 char const * Hover_Help_Text(Cell const & cell);
-// tactical.cpp, beside PavePlan::Draw_Ground: ground diamond risk marks on hover and MovePreview.
-void Draw_Hover_Ground(Surface & composite);
 // tactical.cpp, beside PavePlan::Draw_Hint: concise cursor-adjacent risk tag on dangerous ice.
 void Draw_Hover_Hint(Surface & composite);
 

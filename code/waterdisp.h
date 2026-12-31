@@ -64,6 +64,7 @@ struct Frame
 	bool On = false;				// The picture draws the water treatment and the option is on.
 	double Clock = 0.0;				// Game frames; stands still while the game is paused.
 	int TactW = 0, TactH = 0;
+	int WideW = 0, WideH = 0;		// The view's size when nothing is zoomed.
 	float CornerX = 0.0f, CornerY = 0.0f;	// The view's top left from the map's cell (0, 0) corner, world pixels.
 	uint16_t View = 0;				// First of VIEWS views, before every view that draws water.
 };

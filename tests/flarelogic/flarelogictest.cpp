@@ -111,6 +111,27 @@ void Test_Optics_And_Classification(void)
 	Check(tb_u > 0.80f && tb_n > 0.40f, "Team beacon crown pulses cleanly");
 }
 
+bool Near(FlareLogic::FlareRgb const & c, float r, float g, float b)
+{
+	return std::fabs(c.R - r) < 0.005f && std::fabs(c.G - g) < 0.005f && std::fabs(c.B - b) < 0.005f;
+}
+
+void Test_House_Tint(void)
+{
+	using namespace FlareLogic;
+	Check(Near(House_Flare_Color(255, 0, 0), 1.0f, 0.0f, 0.0f), "Bright house color is kept as it is");
+	Check(Near(House_Flare_Color(0, 0, 51), 0.0f, 0.0f, 0.70f), "Dark house color is lifted in its own hue");
+	Check(Near(House_Flare_Color(100, 50, 0), 0.70f, 0.35f, 0.0f), "Lifting keeps the channel proportions");
+	Check(Near(House_Flare_Color(0, 0, 0), 0.70f, 0.70f, 0.70f), "Black house color burns neutral");
+
+	FlareTint tint;
+	Check(Near(tint.Or(1.0f, 0.14f, 0.10f, 0.5f), 1.0f, 0.14f, 0.10f), "Without a house the stock color stands");
+	tint.IsHouse = true;
+	tint.Color = FlareRgb{0.0f, 0.0f, 1.0f};
+	Check(Near(tint.Or(1.0f, 0.14f, 0.10f), 0.0f, 0.0f, 1.0f), "House color replaces the stock color");
+	Check(Near(tint.Or(1.0f, 0.14f, 0.10f, 0.5f), 0.5f, 0.5f, 1.0f), "White share mixes into the house color");
+}
+
 void Test_Team_Beacon_Art_Integrity(void)
 {
 	TeamBeaconArt::Sprite const & s1 = TeamBeaconArt::For_Scale(1);
@@ -141,6 +162,7 @@ int main(void)
 	Test_Kinds_And_Parsing();
 	Test_Descent_And_Night_Relief();
 	Test_Optics_And_Classification();
+	Test_House_Tint();
 	Test_Team_Beacon_Art_Integrity();
 	if (g_failed == 0) {
 		std::printf("flarelogic: all checks passed\n");

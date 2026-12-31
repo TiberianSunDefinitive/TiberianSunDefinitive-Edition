@@ -103,8 +103,9 @@ class ThemeClass
 		 * is remembered, so Resume() carries on from that very spot instead of starting over
 		 * or picking something else. A "hold" suspension is not resumed by the AI on its own.
 		 */
+		enum class HoldType : unsigned char {NONE, DIALOG, PLAYER};
 		bool Suspended;
-		bool SuspendHold;
+		HoldType SuspendHold;
 		bool LowPowerHold;
 		float SuspendFraction;			// How far through the score it was (0 - 1).
 		int SuspendLevel;				// Volume it was fading in from, or -1 when it was at the score volume.
@@ -142,6 +143,7 @@ class ThemeClass
 		ThemeClass(void);
 
 		ThemeType From_Name(char const * name) const;
+		ThemeType Playlist_Theme(char const * name) const;
 		ThemeType Next_Song(ThemeType index, bool skip = false);
 		ThemeType What_Is_Playing(void) const {return(Score);}
 		bool Is_Allowed(ThemeType index) const;
@@ -168,6 +170,8 @@ class ThemeClass
 		void Stop(bool fade = false);
 		void Suspend(bool hold = false);
 		void Resume(bool force = false);
+		void Toggle_Player_Pause(void);
+		bool Is_Player_Paused(void) const {return(Suspended && SuspendHold == HoldType::PLAYER);}
 		void Set_Low_Power_Hold(bool on);
 		void Clear_Low_Power_Hold(void);
 		bool Is_Low_Power_Hold(void) const {return(LowPowerHold);}
@@ -176,7 +180,14 @@ class ThemeClass
 		void Resume_From_Ion_Storm(ThemeType fallback);
 		bool Is_Suspended(void) const {return(Suspended);}
 		void Set_Shuffle(bool on);
-		void Set_Repeat_Mode(ThemeRepeatType mode) {RepeatMode = mode; ListEnded = false;}
+		void Set_Repeat_Mode(ThemeRepeatType mode)
+		{
+			if (RepeatMode == THEME_REPEAT_ONE && mode != THEME_REPEAT_ONE && Score != THEME_NONE && Pending == Score) {
+				Pending = THEME_PICK_ANOTHER;
+			}
+			RepeatMode = mode;
+			ListEnded = false;
+		}
 		ThemeRepeatType Repeat_Mode(void) const {return(RepeatMode);}
 		bool List_Ended(void) const {return(ListEnded);}
 		bool Is_Shuffle(void) const {return(IsShuffle);}

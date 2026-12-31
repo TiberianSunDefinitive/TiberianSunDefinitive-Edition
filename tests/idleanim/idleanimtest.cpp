@@ -156,16 +156,22 @@ int main(void)
 	big.Lift = 4.0f;
 	big.Walk = true;
 	big.WalkPhase = 1.3f;
-	Check(CANCEL_SECONDS <= 0.15, "a cancel takes at most 150 ms of game time at the nominal rate");
-	Check(Is_Rest(Cancelled(big, CANCEL_SECONDS)) && Is_Rest(Cancelled(big, 1.0)), "a cancelled pose is at rest once the cancel time has passed");
+	Check(CANCEL_MS >= 150.0 && CANCEL_MS <= 250.0, "a cancel takes about 200 ms of real time, at every game speed");
+	Check(Is_Rest(Cancelled(big, CANCEL_MS)) && Is_Rest(Cancelled(big, 1000.0)), "a cancelled pose is at rest once the cancel time has passed");
 	Check(!Cancelled(big, 0.0).Walk && std::fabs(Cancelled(big, 0.0).BodyYaw - Deg(-60.0f)) < 0.001f, "a cancel stops walking and turns back the short way");
 	bool falling = true;
-	for (double since = 0.0; since < CANCEL_SECONDS; since += 0.01) {
-		if (Cancel_Weight(since + 0.01) > Cancel_Weight(since)) {
+	for (double since = 0.0; since < CANCEL_MS; since += 10.0) {
+		if (Cancel_Weight(since + 10.0) > Cancel_Weight(since)) {
 			falling = false;
 		}
 	}
 	Check(falling && Cancel_Weight(0.0) == 1.0f, "the cancel weight falls from one to zero");
+
+	Pose const lies = Grounded(big, Float_Share(0.0f));
+	Check(lies.BodyYaw == 0.0f && lies.Pitch == 0.0f && lies.Forward == 0.0f && lies.TurretYaw == big.TurretYaw, "a hovering craft on the ground moves only its launcher");
+	Check(Float_Share(75.0f) == 1.0f && Grounded(big, 1.0f).Pitch == big.Pitch, "and all of itself on its cushion");
+	Check(Float_Share(30.0f) > 0.0f && Float_Share(30.0f) < 1.0f, "with nothing sudden between");
+	Check(Plays_On_Ground(IDLE_SWEEP) && Plays_On_Ground(IDLE_LIFT) && !Plays_On_Ground(IDLE_PIROUETTE) && !Plays_On_Ground(IDLE_DRIFT), "a turn or a drift is not begun on the ground");
 
 	Pose turret;
 	turret.TurretYaw = 1.0f;
@@ -188,7 +194,7 @@ int main(void)
 	}
 	Check(sweep_left && sweep_right, "a sweep looks out to both sides");
 	Check(Evaluate(IDLE_LIFT, 1.6f, 3).GunPitch > Deg(5.0f) && Evaluate(IDLE_LIFT, 1.6f, 3).TurretYaw == 0.0f, "a lift raises the gun and turns nothing");
-	Check(Cancelled(Evaluate(IDLE_LIFT, 1.6f, 3), 0.0).GunPitch > 0.0f && Is_Rest(Cancelled(Evaluate(IDLE_LIFT, 1.6f, 3), CANCEL_SECONDS)), "a cancelled lift eases back");
+	Check(Cancelled(Evaluate(IDLE_LIFT, 1.6f, 3), 0.0).GunPitch > 0.0f && Is_Rest(Cancelled(Evaluate(IDLE_LIFT, 1.6f, 3), CANCEL_MS)), "a cancelled lift eases back");
 	Check(Can_Play(IDLE_JOG, CAN_WALK) && !Can_Play(IDLE_JOG, CAN_ROTATE) && Can_Play(IDLE_SWAY, 0), "an animation plays only where its parts can be drawn");
 
 	DrawPose walk;

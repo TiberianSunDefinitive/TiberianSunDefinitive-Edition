@@ -197,6 +197,7 @@ class DisplayClass: public MapClass
 		**	a right click cancels, and the right click that gives the selection its order.
 		*/
 		bool Click_Mode_Active(void) const;
+		void Set_Left_Click_Slip_Sq(int dist_sq);
 		void Mouse_Right_Order(Coord const & coord, Cell const & cell, ObjectClass * object, ActionType action, bool wsmall = false);
 		ActionType Action_To_Waypoint_Action(ActionType action, Cell const & cell);
 		void Update_Waypoint_Color(int index);

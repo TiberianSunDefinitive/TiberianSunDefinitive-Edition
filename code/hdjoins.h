@@ -4,6 +4,8 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
+#include <vector>
 #include <map>
 #include <sstream>
 #include <string>
@@ -65,6 +67,15 @@ namespace HdTerrain
 							return false;
 						}
 					}
+					// Index zero is the OPEN center, which can itself have flat joins.
+					if (center.first < -1) {
+						return false;
+					}
+					size_t const index = size_t(int64_t(center.first) + 1);
+					if (index >= next.Centers.size()) {
+						next.Centers.resize(index + 1);
+					}
+					next.Centers[index] = 1;
 					if (!next.Rules[center].emplace(sides, names.at(name)).second) {
 						return false;
 					}
@@ -78,9 +89,18 @@ namespace HdTerrain
 		}
 
 
+		bool Has_Art(int art) const
+		{
+			size_t const index = size_t(int64_t(art) + 1);
+			return index < Centers.size() && Centers[index] != 0;
+		}
+
 		template<typename Neighbour>
 		int Pick(Cut center, Neighbour neighbour) const
 		{
+			if (!Has_Art(center.first)) {
+				return center.first;
+			}
 			auto const rules = Rules.find(center);
 			if (rules == Rules.end()) {
 				return center.first;
@@ -106,6 +126,7 @@ namespace HdTerrain
 		}
 
 	private:
+		std::vector<uint8_t> Centers;
 		std::unordered_set<int> Members;
 		std::map<Cut, std::map<Sides, int>> Rules;
 	};

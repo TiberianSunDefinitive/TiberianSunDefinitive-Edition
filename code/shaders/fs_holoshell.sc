@@ -48,11 +48,11 @@ vec3 K(vec3 c)
 	return mix(c, vec3(c.g, c.r * 0.42, c.r * 0.38), u_hsTime.z);
 }
 
-// Decision 26: the Nod scheme's highlights in CABAL's orange, keyed on the colour's green as K keys the
-// red on it: KH #FF8A2A for the bright and active things, KL #E8501E for the dome's lines (holodome.h).
+// Decision 26: the Nod scheme's highlights in CABAL's amber, keyed on the colour's green as K keys the
+// red on it: KH #FFB238 for the bright and active things, KL #E8501E for the dome's lines (holodome.h).
 vec3 KH(vec3 c)
 {
-	return mix(c, vec3(c.g, c.g * 0.54117647, c.g * 0.16470588), u_hsTime.z);
+	return mix(c, vec3(c.g, c.g * 0.69803922, c.g * 0.21960784), u_hsTime.z);
 }
 
 vec3 KL(vec3 c)
@@ -66,11 +66,13 @@ float ringLine(float r, float target, float widthPx)
 	return 1.0 - smoothstep(0.0, fw * widthPx, abs(r - target));
 }
 
+// "precise": see water_common.sh Wc_Hash. Without it the noise can jump along the edge of a square of its grid.
 float hash21(vec2 p)
 {
-	p = fract(p * vec2(123.34, 456.21));
-	p += dot(p, p + 45.32);
-	return fract(p.x * p.y);
+	precise vec2 q = fract(p * vec2(123.34, 456.21));
+	q += dot(q, q + 45.32);
+	precise float h = fract(q.x * q.y);
+	return h;
 }
 
 float vnoise(vec2 p)
@@ -78,7 +80,10 @@ float vnoise(vec2 p)
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+	precise vec2 ib = i + vec2(1.0, 0.0);
+	precise vec2 ic = i + vec2(0.0, 1.0);
+	precise vec2 id = i + vec2(1.0, 1.0);
+	return mix(mix(hash21(i), hash21(ib), f.x), mix(hash21(ic), hash21(id), f.x), f.y);
 }
 
 // GLSL mod (floor based) whatever the back end.
@@ -574,35 +579,37 @@ void main()
 		}
 		vec3 gdiCol = vec3(1.0, 0.68, 0.075) * shade;
 		vec3 nodCol = vec3(1.0, 0.067, 0.052) * shade;
-		// Match campaign mission contested overlays: GDI = green (0x043C25 / 0x46ED81 / 0x9BFFBD),
-		// Nod = purple/pink (0x7815CB / 0xFF3038 / 0xFF8379), keyed strictly on contesting side (own), never UI theme.
+		// WDT uses the side pressing each front, independently of the menu theme.
 		vec3 gdiConBase = vec3(0.016, 0.235, 0.145);
 		vec3 gdiConStripe = vec3(0.275, 0.929, 0.506);
 		vec3 gdiConEdge = vec3(0.608, 1.0, 0.741);
 		vec3 nodConBase = vec3(0.471, 0.082, 0.796);
 		vec3 nodConStripe = vec3(1.0, 0.188, 0.220);
 		vec3 nodConEdge = vec3(1.0, 0.514, 0.475);
-		float diagCoord = (gl_FragCoord.x + gl_FragCoord.y) / max(k, 0.5);
-		float stripeMix = step(6.0, fmodp(diagCoord, 12.0));
-		vec2 sGridUV = uv * vec2(520.0, 260.0);
-		vec2 sg = abs(fract(sGridUV - 0.5) - 0.5) / max(fwidth(sGridUV), vec2_splat(0.001));
-		float fineScanGrid = 1.0 - min(min(sg.x, sg.y), 1.0);
 		bool con = own >= 3;
 		bool conNod = own == 4;
 		float fW = (id > 0.5 ? 1.0 : 0.0) * (1.0 - uMono);
 		if (fW > 0.04) {
-			vec3 baseInk = con ? mix(conNod ? nodConBase : gdiConBase, conNod ? nodConStripe : gdiConStripe, stripeMix)
-				: (own == 1 ? gdiCol : nodCol);
-			float fillOpacity = con ? mix(0.56, 0.90, edge) : mix(0.28, 0.82, edge);
+			vec3 baseInk = own == 1 ? gdiCol : nodCol;
+			if (con) {
+				// Anchor the two hatch directions to the same longitude/latitude as the territory IDs.
+				// Whole cycles across the date line keep the join invisible. Average subpixel stripes at the limb.
+				vec2 rate = vec2(240.0, conNod ? -120.0 : 120.0);
+				float phase = abs(fract(dot(uv, rate)) - 0.5);
+				float span = abs(dot(uvdx, rate)) + abs(dot(uvdy, rate));
+				float aa = max(0.001, 0.5 * span);
+				float stripe = 1.0 - smoothstep(0.16 - aa, 0.16 + aa, phase);
+				stripe = mix(stripe, 0.32, smoothstep(0.35, 0.85, span));
+				baseInk = mix(conNod ? nodConBase : gdiConBase, conNod ? nodConStripe : gdiConStripe, stripe);
+			}
+			float fillOpacity = con ? mix(0.72, 0.90, edge) : mix(0.28, 0.82, edge);
 			fc = mix(fc, baseInk, fillOpacity * fW);
 			fa = max(fa, mix(fa, 0.82 + 0.14 * edge, fW));
-		}
-		if (id > 0.5 && fW > 0.04) {
 			if (con) fc = mix(fc, conNod ? nodConEdge : gdiConEdge, edge * 0.94 * fW);
 			else fc = mix(fc, own == 1 ? vec3(1.0, 0.68, 0.075) : vec3(1.0, 0.067, 0.052), edge * 0.84 * fW);
 		}
 		float act = hl > 0.9 ? 1.0 : (hl > 0.3 ? 0.45 : 0.0);
-		fc += vec3(1.0, 0.90, 0.52) * (fineScanGrid * 0.13 + edge * 0.86) * act;
+		fc += vec3(1.0, 0.97, 0.92) * edge * 0.86 * act;
 		float sl = 0.5 + 0.5 * cos(gl_FragCoord.y / max(k, 0.5) * 1.5707963);
 		fc *= 1.0 - uScanAlpha * (0.06 + 0.06 * sl);
 		fc += mix(vec3(0.96, 0.72, 0.34), vec3(1.0, 0.65, 0.27), uMapNod) * exp(-max(dz, 0.0) * 65.0) * 0.42;

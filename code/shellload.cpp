@@ -30,6 +30,7 @@
 #include "houstype.h"
 #include "keyboard.h"
 #include "language/language.h"
+#include "mapgen.h"
 #include "modemaps.h"
 #include "netshare.h"
 #include "playercolors.h"
@@ -38,6 +39,7 @@
 #include "theme.h"
 #include "shelldraw.h"
 #include "shellholo.h"
+#include "shellmissions.h"
 #include "shellscreen.h"
 #include "xsurface.h"
 
@@ -53,7 +55,6 @@ namespace {
 
 bool _BriefingNext = false;
 std::string _BackLabel;				// Shell_Load_Screen_Back, for the next briefing.
-std::string _BackHint;
 bool _BriefGDI = true;
 std::string _IntroMovie;
 std::string _BriefMovie;
@@ -81,10 +82,8 @@ bool Watched_Still(std::vector<uint32_t> & pixels, int & width, int & height)
 struct BriefThemeType
 {
 	unsigned Accent;
-	char const * Side;
 	char const * Logo;
 	char const * Title;
-	char const * Source;
 	char const * OrdersCode;
 	char const * Orders;
 	char const * NoOrders;
@@ -94,19 +93,18 @@ struct BriefThemeType
 	char const * TipCode;
 	char const * Tip;
 	char const * Loading;
-	char const * Ready;
 	char const * Begin;
 };
 
 BriefThemeType const _Themes[2] = {
-	{SHELL_AMBER, "GDI", "GDI.PNG", "MISSION BRIEFING", "GDI COMMAND " SHELL_DOT " EVA UPLINK",
+	{SHELL_AMBER, "GDI.PNG", "MISSION BRIEFING",
 		"OBJ", "OBJECTIVES", "NO BRIEFING FOR THIS MISSION", "RECEIVING ORDERS" SHELL_ELLIPSIS,
 		"MAP", "AREA OF OPERATIONS", "TIP", "FIELD MANUAL",
-		"ESTABLISHING BATTLEFIELD CONTROL", "BATTLEFIELD CONTROL ESTABLISHED", "BEGIN MISSION"},
-	{SHELL_RED, "NOD", "NOD.PNG", "MISSION DIRECTIVE", "BROTHERHOOD OF NOD " SHELL_DOT " CABAL RELAY",
+		"ESTABLISHING BATTLEFIELD CONTROL", "BEGIN MISSION"},
+	{SHELL_RED, "NOD.PNG", "MISSION DIRECTIVE",
 		"DIR", "DIRECTIVES", "NO DIRECTIVE FOR THIS MISSION", "AWAITING THE WORD OF KANE" SHELL_ELLIPSIS,
 		"TGT", "TARGET ZONE", "DOC", "TACTICAL DOCTRINE",
-		"OPENING THE LINK TO CABAL", "CABAL LINK ESTABLISHED", "EXECUTE"},
+		"OPENING THE LINK TO CABAL", "EXECUTE"},
 };
 
 
@@ -127,7 +125,7 @@ std::string Shell_Load_Tip(void)
 		"Repair pads and service depots fix vehicles for credits. Damaged units lose speed and firepower.",
 		"Selling a building returns part of its cost. Sell what you no longer need when money is short.",
 		"Hold Ctrl to force-fire at the ground, a bridge or your own units.",
-		"Double-click a unit to select every unit of its type on screen.",
+		"Double-click a selected MCV, transport or occupied building to deploy or unload it.",
 		"Ctrl and a number key make a team; press the number again to select it, twice to center on it.",
 		"Power plants keep defenses running. Low power slows production and shuts down base defenses.",
 		"Walls are cheap. A wall line funnels attackers into your defenses.",
@@ -138,7 +136,7 @@ std::string Shell_Load_Tip(void)
 		"Rocky ground and cliffs block vehicles. Infantry and jump jets go where tanks cannot.",
 		"Deploy the MCV where Tiberium is near and the approaches are few.",
 		"The EMP knocks out vehicles and buildings for a while. Strike when it lands.",
-		"Press the restate key in the mission to read these objectives again.",
+		"Choose Briefing in the mission menu to read these objectives again.",
 	};
 	unsigned seed = GetTickCount() ^ (GetCurrentProcessId() << 8);
 	return(_tips[seed % (sizeof(_tips) / sizeof(_tips[0]))]);
@@ -156,6 +154,8 @@ class LoadScreenClass : public ShellScreenClass
 		void Animate(void);
 		int Wait_Ready(void);
 		void Feed_Stop(void);
+		// A match is loading or paused behind this screen while ScenarioActive is off.
+		virtual bool Allows_Backup(void) const override {return(false);}
 
 		// Shown again during the mission from the game menu: already loaded, and Resume
 		// returns to the battle.
@@ -170,7 +170,6 @@ class LoadScreenClass : public ShellScreenClass
 		// A loaded briefing that can be left for where the player came from: the footer button's
 		// label, what Esc is said to do, and whether the player left that way.
 		std::string BackLabel;
-		std::string BackHint;
 		bool WentBack = false;
 
 		bool const Briefing;
@@ -180,7 +179,7 @@ class LoadScreenClass : public ShellScreenClass
 		virtual bool Modal_Backdrop_Rect(int & x, int & y, int & w, int & h) const override
 		{
 			if (!Restate) return(ShellScreenClass::Modal_Backdrop_Rect(x, y, w, h));
-			return(Design_Rect_To_Backdrop(SHELL_MARGIN - 24.0f, 72.0f, SHELL_CONTENT_W + 48.0f, SHELL_FOOT_Y + SHELL_FOOT_H - 48.0f, x, y, w, h));
+			return(Design_Rect_To_Backdrop(SHELL_MARGIN - 24.0f, 16.0f, SHELL_CONTENT_W + 48.0f, SHELL_DESIGN_HEIGHT - 32.0f, x, y, w, h));
 		}
 		virtual int Click(int id, int, int) override;
 		virtual int Key(int code, int) override;
@@ -195,7 +194,7 @@ class LoadScreenClass : public ShellScreenClass
 		{
 			ShellScreenClass::Holo_Frame(dt);
 			if (Holo_Page() && Briefing && BriefingSpinActive) {
-				HoloShellClass::Get().Add_Spinning_Emblem(15, !GDI, BriefingSpinX, BriefingSpinY, BriefingSpinSize, true, 0.92f);
+				HoloShellClass::Get().Add_Spinning_Emblem(15, !GDI, BriefingSpinX, BriefingSpinY, BriefingSpinSize, false, 0.92f);
 			}
 		}
 
@@ -275,13 +274,22 @@ LoadScreenClass::LoadScreenClass(char const * filename, bool briefing, bool holo
 	LastDraw(0)
 {
 	// The map's own name, where the scenario list knows it; otherwise its file name.
-	char const * slash = strrchr(filename, '\\');
-	std::string file = slash != nullptr ? slash + 1 : filename;
+	std::string file = filename;
+	file.erase(0, file.find_last_of("\\/") + 1);
+	int fallback = -1;
 	for (int index = 0; index < Session.Scenarios.Count(); index++) {
-		if (_stricmp(Session.Scenarios[index]->Get_Filename(), file.c_str()) == 0) {
+		char const * candidate = Session.Scenarios[index]->Get_Filename();
+		if (candidate == nullptr) continue;
+		if (_stricmp(candidate, filename) == 0) {
 			MapName = Shell_From_Ansi(Session.Scenarios[index]->Description());
 			break;
 		}
+		if (fallback < 0 && _stricmp(candidate, file.c_str()) == 0) {
+			fallback = index;
+		}
+	}
+	if (MapName.empty() && fallback >= 0) {
+		MapName = Shell_From_Ansi(Session.Scenarios[fallback]->Description());
 	}
 	if (MapName.empty()) {
 		size_t dot = file.find_last_of('.');
@@ -294,8 +302,10 @@ LoadScreenClass::LoadScreenClass(char const * filename, bool briefing, bool holo
 		default: Mode = "MULTIPLAYER"; break;
 	}
 
+	MapName = Shell_Mission_Name(MapName);
+
 	FileName = file;
-	Read_Preview(file.c_str());
+	Read_Preview(filename);
 
 	if (Briefing) {
 		Tip = Shell_Load_Tip();
@@ -324,7 +334,9 @@ void LoadScreenClass::Present(void)
 void LoadScreenClass::Read_Preview(char const * filename)
 {
 	MapPreviewClass preview;
-	if (Session.Type == GAME_NORMAL || !ModeMaps::Read_Preview(preview, filename, Session.Options.GameMode)) {
+	if (_stricmp(FileName.c_str(), RANDOM_MAP_FILE_NAME) == 0) {
+		preview.Read_PCX_Preview("RandMap.img");
+	} else if (Session.Type == GAME_NORMAL || !ModeMaps::Read_Preview(preview, filename, Session.Options.GameMode)) {
 		preview.Read_INI_Preview(filename);
 	}
 	if (preview.Get_Preview_Surface() == nullptr && Briefing) {
@@ -440,12 +452,7 @@ void LoadScreenClass::Render(ShellCanvasClass & canvas)
 		Render_Briefing(canvas, overall, percent);
 		return;
 	}
-	std::vector<ShellTileType> tiles = {
-		{"MODE", Mode, SHELL_WHITE, SHELL_BLACK},
-		{"LOADED", percent, overall >= 0.999 ? SHELL_GREEN : SHELL_AMBER, SHELL_BLACK, overall >= 0.999 ? SHELL_ICON_ONLINE : SHELL_ICON_BUSY},
-	};
-	std::string code = batch ? _BatchTitle : "LOAD 01 " SHELL_DOT " " + Shell_Upper(MapName.c_str());
-	Header(canvas, "STANDBY", code.c_str(), tiles);
+	Header(canvas, batch ? _BatchTitle.c_str() : Mode.c_str(), nullptr, {});
 
 	float top = SHELL_BODY_Y;
 	float bottom = SHELL_FOOT_Y + SHELL_FOOT_H;
@@ -455,7 +462,7 @@ void LoadScreenClass::Render(ShellCanvasClass & canvas)
 
 	// The battlefield.
 	Panel(canvas, SHELL_MARGIN, top, mapw, maph);
-	float infoh = 120.0f;
+	float infoh = 96.0f;
 	float ax = SHELL_MARGIN + 32.0f;
 	float ay = top + 32.0f;
 	float aw = mapw - 64.0f;
@@ -469,14 +476,13 @@ void LoadScreenClass::Render(ShellCanvasClass & canvas)
 		canvas.Text(ax + aw / 2.0f, ay + ah / 2.0f - 24.0f, "NO PREVIEW FOR THIS MAP", SHELL_FONT_DISPLAY, 30.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.1f);
 	}
 	canvas.Fill(SHELL_MARGIN, top + maph - infoh, mapw, 2.0f, SHELL_RULE);
-	canvas.Text(SHELL_MARGIN + 40.0f, top + maph - infoh + 22.0f, "BATTLEFIELD", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	Marquee(canvas, SHELL_MARGIN + 40.0f, top + maph - infoh + 54.0f, mapw - 80.0f, MapName.c_str(), SHELL_FONT_DISPLAY, 34.0f, SHELL_WHITE, 0.06f);
+	Marquee(canvas, SHELL_MARGIN + 40.0f, top + maph - infoh + 27.0f, mapw - 80.0f, MapName.c_str(), SHELL_FONT_DISPLAY, 34.0f, SHELL_WHITE, 0.06f);
 
 	// The players, each with how far along their machine is in a network game.
 	float px = SHELL_MARGIN + mapw + 24.0f;
 	float pw = SHELL_MARGIN + SHELL_CONTENT_W - px;
 	Panel(canvas, px, top, pw, maph);
-	float y = Panel_Head(canvas, px, top, pw, "PLY", "COMMANDERS", SHELL_WHITE) + 24.0f;
+	float y = Panel_Head(canvas, px, top, pw, "PLY", "PLAYERS", SHELL_WHITE) + 24.0f;
 	bool network = Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH;
 	// More than eight commanders (Sole Survivor) take shorter rows so all of them fit.
 	bool const crowded = Session.Players.Count() > 8;
@@ -511,12 +517,13 @@ void LoadScreenClass::Render(ShellCanvasClass & canvas)
 	float by = top + maph + 24.0f;
 	Panel(canvas, SHELL_MARGIN, by, SHELL_CONTENT_W, barh);
 	std::string stage = batch ? _BatchLine : Stage.empty() ? std::string("ESTABLISHING BATTLEFIELD CONTROL") : Shell_Upper(Stage.c_str());
-	Icon(canvas, overall >= 0.999 ? SHELL_ICON_ONLINE : SHELL_ICON_BUSY, SHELL_MARGIN + 54.0f, by + 46.0f, 16.0f, overall >= 0.999 ? SHELL_GREEN : SHELL_AMBER);
+	unsigned const progress = overall >= 0.999 ? SHELL_GREEN : Shell_Highlight(canvas);
+	Icon(canvas, overall >= 0.999 ? SHELL_ICON_ONLINE : SHELL_ICON_BUSY, SHELL_MARGIN + 54.0f, by + 46.0f, 16.0f, progress);
 	Marquee(canvas, SHELL_MARGIN + 90.0f, by + 30.0f, SHELL_CONTENT_W - 360.0f, stage.c_str(), SHELL_FONT_MONO, 24.0f, SHELL_SOFT, 0.14f);
 	canvas.Text(SHELL_MARGIN + SHELL_CONTENT_W - 32.0f, by + 24.0f, percent, SHELL_FONT_DISPLAY, 34.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 	float track = SHELL_CONTENT_W - 64.0f;
 	canvas.Fill(SHELL_MARGIN + 32.0f, by + barh - 52.0f, track, 16.0f, SHELL_RULE);
-	canvas.Fill(SHELL_MARGIN + 32.0f, by + barh - 52.0f, track * (float)overall, 16.0f, overall >= 0.999 ? SHELL_GREEN : SHELL_AMBER);
+	canvas.Fill(SHELL_MARGIN + 32.0f, by + barh - 52.0f, track * (float)overall, 16.0f, progress);
 
 	// A light runs along the part still to load, to show the loader is alive.
 	if (overall < 0.999) {
@@ -524,7 +531,7 @@ void LoadScreenClass::Render(ShellCanvasClass & canvas)
 		float sweep = std::min(240.0f, rest);
 		float phase = (GetTickCount() % 1400) / 1400.0f;
 		float sx = SHELL_MARGIN + 32.0f + track * (float)overall + (rest - sweep) * phase;
-		canvas.Fill(sx, by + barh - 52.0f, sweep, 16.0f, SHELL_AMBER, 70);
+		canvas.Fill(sx, by + barh - 52.0f, sweep, 16.0f, progress, 70);
 	}
 }
 
@@ -536,6 +543,10 @@ int LoadScreenClass::Key(int code, int)
 	}
 	if (Loaded && code == VK_ESCAPE && !BackLabel.empty()) {
 		return(BRIEF_BACK);
+	}
+	// The briefing restated during the mission resumes it.
+	if (Restate && code == VK_ESCAPE) {
+		return(BRIEF_BEGIN);
 	}
 	return(-1);
 }
@@ -561,7 +572,7 @@ void LoadScreenClass::Refresh_Briefing(void)
 {
 	if (Scen == nullptr) return;
 	if (Scen->Description[0] != '\0') {
-		MapName = Shell_From_Ansi(Scen->Description);
+		MapName = Shell_Mission_Name(Shell_From_Ansi(Scen->Description));
 	}
 
 	if (Objectives.empty()) {
@@ -798,25 +809,16 @@ void LoadScreenClass::Render_Briefing(ShellCanvasClass & canvas, double overall,
 	BriefThemeType const & theme = _Themes[GDI ? 0 : 1];
 	unsigned accent = theme.Accent;
 	if (Restate) {
-		float const fx = SHELL_MARGIN - 24.0f, fy = 72.0f, fw = SHELL_CONTENT_W + 48.0f, fh = SHELL_FOOT_Y + SHELL_FOOT_H - 48.0f;
-		Shell_Modal_Backing(canvas, fx, fy, fw, fh);
-		unsigned const trim = GDI ? 0xFFAD55u : 0xFF371Eu;
-		canvas.Fill(fx, fy, fw, 3.0f, trim);
-		canvas.Fill(fx, fy + fh - 3.0f, fw, 3.0f, trim);
+		Shell_Match_Frame(canvas);
 	}
 
 	char tech[16] = SHELL_EN_DASH;
 	if (TechLevel >= 0) snprintf(tech, sizeof(tech), "%d", TechLevel);
 	std::vector<ShellTileType> tiles = {
-		{"SIDE", theme.Side, accent, SHELL_BLACK},
 		{"TECH LEVEL", tech, SHELL_WHITE, SHELL_BLACK},
 		{"DIFFICULTY", Difficulty.empty() ? std::string(SHELL_EN_DASH) : Difficulty, SHELL_WHITE, SHELL_BLACK},
-		{Loaded ? "STATUS" : "LOADED", Loaded ? std::string("READY") : std::string(percent), Loaded ? SHELL_GREEN : accent, SHELL_BLACK, Loaded ? SHELL_ICON_ONLINE : SHELL_ICON_BUSY},
 	};
-	char number[16];
-	snprintf(number, sizeof(number), "MSN %02d", Scen != nullptr ? std::max(Scen->Scenario, 1) : 1);
-	std::string code = std::string(theme.Side) + " " + number + " " SHELL_DOT " " + Shell_Upper(MapName.c_str());
-	Header(canvas, theme.Title, code.c_str(), tiles);
+	Header(canvas, theme.Title, nullptr, tiles);
 
 	float top = SHELL_BODY_Y;
 	float bottom = SHELL_FOOT_Y - 24.0f;
@@ -841,17 +843,15 @@ void LoadScreenClass::Render_Briefing(ShellCanvasClass & canvas, double overall,
 			for (float j = sy; j < sy + sah; j += 8.0f) canvas.Fill(sx, j, sw, 2.5f, 0x000000u, 40);
 		}
 		canvas.Clear_Clip();
-		canvas.Fill_Linear_Gradient(sx, sy + sah - 210.0f, sw, 210.0f, 0x020506u, 0, 0x020506u, 224, true, 1.25f);
+		// The dark ground of the title, over any lettering in the film.
+		canvas.Fill_Linear_Gradient(sx, sy + sah - 226.0f, sw, 110.0f, 0x020506u, 0, 0x020506u, 224, true, 1.0f);
+		canvas.Fill(sx, sy + sah - 116.0f, sw, 116.0f, 0x020506u, 224);
 	} else {
 		canvas.Fill(sx, sy, sw, sah, SHELL_PANEL);
-		canvas.Text(sx + sw / 2.0f, sy + sah / 2.0f - 60.0f, "NO BRIEFING FOOTAGE", SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_CENTER, 0.16f);
 	}
 
-	// The side's dress: its colour along the top and down the caption, where the feed comes
-	// from, and its emblem in the corner.
+	// The side's dress: its colour along the top and down the caption, and its emblem in the corner.
 	canvas.Fill(sx, sy, sw, 8.0f, accent);
-	canvas.Fill(sx, sy + 8.0f, sw, 64.0f, SHELL_BLACK, 150);
-	canvas.Text(sx + 40.0f, sy + 26.0f, theme.Source, SHELL_FONT_MONO, 20.0f, accent, SHELL_ALIGN_LEFT, 0.16f);
 	if (Shell_Has_Spin_Emblem(!GDI)) {
 		float const side = 200.0f;
 		float const ex = sx + sw - 40.0f - side;
@@ -873,9 +873,8 @@ void LoadScreenClass::Render_Briefing(ShellCanvasClass & canvas, double overall,
 			canvas.Draw_Image(theme.Logo, sx + sw - 40.0f - logow * scale, sy + 104.0f, logow * scale, logoh * scale, 220);
 		}
 	}
-	canvas.Fill(sx, sy + sah - 150.0f, 12.0f, 150.0f, accent);
-	canvas.Text(sx + 40.0f, sy + sah - 132.0f, "OPERATION", SHELL_FONT_MONO, 20.0f, accent, SHELL_ALIGN_LEFT, 0.16f);
-	Marquee(canvas, sx + 40.0f, sy + sah - 92.0f, sw - 80.0f, Shell_Upper(MapName.c_str()).c_str(), SHELL_FONT_DISPLAY, 48.0f, SHELL_WHITE, 0.08f);
+	canvas.Fill(sx, sy + sah - 116.0f, 12.0f, 116.0f, accent);
+	Marquee(canvas, sx + 40.0f, sy + sah - 86.0f, sw - 80.0f, Shell_Upper(MapName.c_str()).c_str(), SHELL_FONT_DISPLAY, 48.0f, SHELL_WHITE, 0.08f);
 
 	// The objectives.
 	float oy = top + sh + 24.0f;
@@ -925,17 +924,17 @@ void LoadScreenClass::Render_Briefing(ShellCanvasClass & canvas, double overall,
 		canvas.Text(rx + 40.0f, tipty + index * 46.0f, tiplines[index].c_str(), SHELL_FONT_BODY, 30.0f, SHELL_SOFT);
 	}
 
-	// Loading, then the go-ahead.
-	// The way back, when there is one, takes the footer's left end like the tour screen's.
-	float const backw = 440.0f;
+	// The way back at the left end, when there is one; how far the loading is between it and the go-ahead.
 	bool const canback = !BackLabel.empty();
-	float const fx = SHELL_MARGIN + (canback ? backw + 24.0f : 0.0f);
-	float bw = SHELL_CONTENT_W - 760.0f - 24.0f - (fx - SHELL_MARGIN);
+	float const beginx = SHELL_MARGIN + SHELL_CONTENT_W - SHELL_MAIN_W;
+	float const replayx = beginx - 24.0f - SHELL_SECOND_W;
 	if (canback) {
-		Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, backw, SHELL_FOOT_H, BackLabel.c_str(), BRIEF_BACK, 0, false, Loaded);
+		Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, SHELL_BACK_W, SHELL_FOOT_H, BackLabel.c_str(), BRIEF_BACK, 0, false, Loaded);
 	}
-	Panel(canvas, fx, SHELL_FOOT_Y, bw, SHELL_FOOT_H);
 	if (!Loaded) {
+		float const fx = SHELL_MARGIN + (canback ? SHELL_BACK_W + 24.0f : 0.0f);
+		float const bw = replayx - 24.0f - fx;
+		Panel(canvas, fx, SHELL_FOOT_Y, bw, SHELL_FOOT_H);
 		std::string stage = Stage.empty() ? std::string(theme.Loading) : Shell_Upper(Stage.c_str());
 		Icon(canvas, SHELL_ICON_BUSY, fx + 50.0f, SHELL_FOOT_Y + 38.0f, 15.0f, accent);
 		Marquee(canvas, fx + 86.0f, SHELL_FOOT_Y + 22.0f, bw - 300.0f, stage.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_SOFT, 0.14f);
@@ -948,18 +947,10 @@ void LoadScreenClass::Render_Briefing(ShellCanvasClass & canvas, double overall,
 		float sweep = std::min(240.0f, rest);
 		float phase = (GetTickCount() % 1400) / 1400.0f;
 		canvas.Fill(fx + 32.0f + track * (float)overall + (rest - sweep) * phase, by, sweep, 12.0f, accent, 70);
-	} else {
-		Icon(canvas, SHELL_ICON_ONLINE, fx + 50.0f, SHELL_FOOT_Y + SHELL_FOOT_H / 2.0f, 15.0f, SHELL_GREEN);
-		std::string ready = Restate ? std::string("MISSION IN PROGRESS " SHELL_DOT " PRESS ENTER TO RESUME") : std::string(theme.Ready) + " " SHELL_DOT " PRESS ENTER WHEN READY";
-		if (canback) {
-			ready += " " SHELL_DOT " ESC " + BackHint;
-		}
-		Marquee(canvas, fx + 86.0f, SHELL_FOOT_Y + 40.0f, bw - 110.0f, ready.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_SOFT, 0.14f);
 	}
-	float bx = SHELL_MARGIN + SHELL_CONTENT_W - 760.0f;
-	bool replay = !_Watched.empty() || !_BriefMovie.empty() || !_IntroMovie.empty();
-	Button(canvas, bx, SHELL_FOOT_Y, 300.0f, SHELL_FOOT_H, "REPLAY", BRIEF_REPLAY, 0, false, Loaded && replay);
-	Button(canvas, bx + 324.0f, SHELL_FOOT_Y, 436.0f, SHELL_FOOT_H, Restate ? "RESUME" : theme.Begin, BRIEF_BEGIN, 0, true, Loaded);
+	bool const replay = !_Watched.empty() || !_BriefMovie.empty() || !_IntroMovie.empty();
+	Button(canvas, replayx, SHELL_FOOT_Y, SHELL_SECOND_W, SHELL_FOOT_H, "REPLAY", BRIEF_REPLAY, 0, false, Loaded && replay);
+	Button(canvas, beginx, SHELL_FOOT_Y, SHELL_MAIN_W, SHELL_FOOT_H, Restate ? "RESUME" : theme.Begin, BRIEF_BEGIN, 0, true, Loaded);
 }
 
 
@@ -970,6 +961,8 @@ std::unique_ptr<LoadScreenClass> Screen;
 
 bool Shell_Load_Screen_Begin(char const * filename)
 {
+	if (ModeMaps::Is_Worker()) return false;
+	ModeMaps::Stop_Worker();
 	Screen.reset();
 	if (filename == nullptr || !Shell_Dialogs_Available() || HiddenSurface->Get_Width() <= 640) {
 		return(false);
@@ -979,10 +972,8 @@ bool Shell_Load_Screen_Begin(char const * filename)
 	Screen.reset(new LoadScreenClass(filename, briefing, briefing || Shell_Holo_Available()));
 	if (briefing) {
 		Screen->BackLabel = _BackLabel;
-		Screen->BackHint = _BackHint;
 	}
 	_BackLabel.clear();
-	_BackHint.clear();
 	double none = 0.0;
 	Screen->Update(&none, 1, nullptr);
 	return(true);
@@ -1017,7 +1008,8 @@ void Shell_Load_Screen_Animate(void)
 
 bool Shell_Load_Screen_Active(void)
 {
-	return(Screen.get() != nullptr);
+	// In the worker, consume progress callbacks without loading the legacy screen art.
+	return(ModeMaps::Is_Worker() || Screen.get() != nullptr);
 }
 
 
@@ -1040,10 +1032,9 @@ void Shell_Load_Screen_Briefing(char const * intro, char const * brief, bool gdi
 }
 
 
-void Shell_Load_Screen_Back(char const * label, char const * hint)
+void Shell_Load_Screen_Back(char const * label)
 {
 	_BackLabel = label != nullptr ? label : "";
-	_BackHint = hint != nullptr ? hint : "";
 }
 
 
@@ -1051,6 +1042,21 @@ void Shell_Load_Screen_Movies(std::vector<std::string> const & watched)
 {
 	_Watched = watched;
 	_WatchedFor = Scen != nullptr ? Scen->ScenarioName : "";
+}
+
+
+bool Shell_Briefing_Still(std::vector<uint32_t> & pixels, int & width, int & height)
+{
+	if (!Scen || Session.Type != GAME_NORMAL) return(false);
+	if (!_WatchedFor.empty() && _stricmp(_WatchedFor.c_str(), Scen->ScenarioName) == 0) {
+		if (Watched_Still(pixels, width, height) || Movie_Still_Get(_BriefMovie.c_str(), pixels, width, height)
+			|| Movie_Still_Get(_IntroMovie.c_str(), pixels, width, height)) return(true);
+	}
+	for (auto movie : {Scen->BriefMovie, Scen->IntroMovie}) {
+		if ((unsigned)movie < (unsigned)Movies.Count() && Movies[movie] &&
+			Movie_Still_Get(Movies[movie], pixels, width, height)) return(true);
+	}
+	return(Shell_Mission_Still(Scen->ScenarioName, pixels, width, height));
 }
 
 
@@ -1143,10 +1149,7 @@ class TransitionScreenClass : public ShellScreenClass
 				canvas.Text(cx, cy + 16.0f, Line.c_str(), SHELL_FONT_MONO, 24.0f, SHELL_SOFT, SHELL_ALIGN_CENTER, 0.22f);
 				return;
 			}
-			std::vector<ShellTileType> tiles = {
-				{"STATUS", "STANDBY", SHELL_AMBER, SHELL_BLACK, SHELL_ICON_BUSY},
-			};
-			Header(canvas, "STANDBY", Line.c_str(), tiles);
+			Header(canvas, "STANDBY", nullptr, {});
 			float cx = SHELL_DESIGN_WIDTH / 2.0f;
 			float cy = SHELL_DESIGN_HEIGHT / 2.0f;
 			Icon(canvas, SHELL_ICON_BUSY, cx, cy - 60.0f, 28.0f, SHELL_AMBER);

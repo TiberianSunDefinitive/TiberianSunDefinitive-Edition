@@ -1,7 +1,11 @@
 add_executable(GpuMeshTest
     "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh_test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/vehicle_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/walkfeet_test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/building_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infantry3d_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tiberium3d_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tibfield_test.cpp"
 )
 
 target_compile_features(GpuMeshTest PRIVATE cxx_std_20)

@@ -39,6 +39,18 @@ namespace GameClock
 		return(ticks / NORMAL_TICK_RATE);
 	}
 
+	/*
+	 * How much of the game time that has passed a movement may use that is not to run faster than the clock on the wall. What a frame leaves
+	 * over is kept for a moment, so uneven frames do not slow the movement down.
+	 */
+	inline double Seen_Step(double & spare, double game_s, double wall_s)
+	{
+		double const have = spare + std::max(wall_s, 0.0);
+		double const taken = std::clamp(game_s, 0.0, have);
+		spare = std::min(have - taken, 0.1);
+		return(taken);
+	}
+
 	inline float Step_Dt(double now_s, double & last_s, bool & init, float max_dt = 0.1f)
 	{
 		if (!init || now_s < last_s) {

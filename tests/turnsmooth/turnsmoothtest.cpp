@@ -115,28 +115,6 @@ void Test_Motion(void)
 	}
 	Check(worst <= MAX_OFFSET_LEPTONS + 1e-9, "sample path never beyond the cap from the line");
 
-	// Caps on heading.
-	unsigned short sim = 0;
-	unsigned short h = Tangent_Heading(sim, Vec{1, 0}, 20.0);
-	Check(h == MAX_HEADING_UNITS, "heading nudge is capped at the limit");
-	h = Tangent_Heading(1000, Vec{0, -1}, 20.0);
-	Check(h == 0 || Angle_Delta(1000, h) >= -MAX_HEADING_UNITS, "heading nudge toward north is within the cap");
-	Check(Tangent_Heading(1000, Vec{0, -1}, 3.0) == 1000, "a short step leaves the facing alone");
-	Check(Tangent_Heading(1000, Vec{0, 0}, 20.0) == 1000, "no tangent leaves the facing alone");
-	// Reverse driving: facing south, travelling north.
-	h = Tangent_Heading(32768, Vec{0, -1}, 20.0);
-	Check(h == 32768, "reverse driving keeps the hull facing");
-	h = Tangent_Heading(32768 + 300, Vec{0, -1}, 20.0);
-	Check(h == 32768 + 300 - 300, "reverse driving is nudged by the flipped tangent");
-	// Across the wrap.
-	h = Tangent_Heading(65530, Vec{0, -1}, 20.0);
-	Check(h == 0 || h == 65535 || h == 1 || h == 6, "heading near the wrap nudges across it");
-	h = Tangent_Heading(65530, Vec{1, -1}, 20.0);
-	Check(Angle_Delta(65530, h) == MAX_HEADING_UNITS, "capped nudge across the wrap");
-	// Half weight at half step.
-	h = Tangent_Heading(0, Vec{1, 0}, (MIN_STEP_LEPTONS + FULL_STEP_LEPTONS) / 2.0);
-	Check(h == MAX_HEADING_UNITS / 2, "weight grows with the step");
-
 	// Diagonal 3-cell corner preservation: diagonal prev/curr permits shared corner cells,
 	// whereas straight edge moves never bleed sideways into unvisited cells.
 	Check(Cell_Allowed(10, 11, 11, 10, 10, 10), "diagonal step preserves spline in upper corner cell");

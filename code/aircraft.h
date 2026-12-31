@@ -114,6 +114,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		UnitClass * Toted_Vehicle(void) const;
 		int Drawn_Lift(void) const;
 		int Clear_Lift(void) const;
+		static bool Load_Shadow(UnitClass const & load, Point2D & pixel, float & rest_x, float & rest_y);
 		static void Clear_Drawn_Lift(void);
 		bool Has_Toted_Vehicle(void) const;
 		bool Is_Low_Loaded_Carryall(void) const;
@@ -132,6 +133,10 @@ class AircraftClass : public FootClass, public IFlyControl
 		virtual bool Can_Player_Fire(void) const override;
 		bool Can_Engage_Air(void) const;
 		bool Engage_Air_Threat(void);
+		bool Is_HTOL_Air_Attack(void) const;
+		bool Is_HTOL_Air_Chasing(void) const;
+		bool Is_HTOL_Air_Breaking_Off(void) const;
+		int Active_Attack_Weapon(void) const { return(ActiveWeapon); }
 		bool Target_Hidden_Unfirable(void) const;
 		bool Fires_While_Moving(void);
 		bool Can_Shoot_In_Motion(void);

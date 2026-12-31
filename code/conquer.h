@@ -176,11 +176,27 @@ unsigned int Disk_Space_Available(void);
 
 void Emergency_Exit(void);
 
+inline constexpr int SCREENSHOT_MESSAGE_ID = 0x5343524E;
+
 bool ScreenCapture_Path_Taken(char const * full_path);
 bool ScreenCapture_Ensure_Directory(char const * full_path);
 bool ScreenCapture_Request_Png(char const * full_path, char const * short_name);
+void ScreenCapture_Trigger(void);
+void ScreenCapture_Trigger_Clean(void);
+void ScreenCapture_Start_Area_Select(void);
+void ScreenCapture_Cancel_Area_Select(void);
+bool ScreenCapture_Is_Area_Selecting(void);
+bool ScreenCapture_Trigger_Area_Rect(int x, int y, int width, int height);
+bool ScreenCapture_Handle_Window_Message(void * hwnd, unsigned int message, uintptr_t wparam, intptr_t lparam);
+bool ScreenCapture_Try_Hotkey(int key);
+unsigned short ScreenCapture_Bound_Key(void);
+bool ScreenCapture_Suppress_Toast(void);
+bool ScreenCapture_Wants_Render(void);
+void ScreenCapture_Flush_Clean_Requests(void);
 void ScreenCapture_Show_Message(bool ok, char const * short_name);
 void ScreenCapture_Service(void);
+std::string ScreenCapture_Folder_Path(void);
+bool ScreenCapture_Open_Folder(void);
 
 void Main_Game(int argc, char * argv[]);
 

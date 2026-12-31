@@ -135,6 +135,7 @@ void DesyncScreenClass::Render(ShellCanvasClass & canvas)
 	bool const compact = View.Players.size() > 8;
 	float const rowh = compact ? listh / (float)View.Players.size() : 80.0f;
 	float const listy = top + 40.0f;
+	Motion_Panel(lx, top, lw, listy + listh - top);
 	canvas.Fill(lx, listy, lw, listh, SHELL_BLACK, 160);
 	float const namesize = compact ? std::min(32.0f, rowh * 0.6f) : 32.0f;
 	float const statesize = compact ? std::min(22.0f, rowh * 0.45f) : 22.0f;
@@ -164,25 +165,12 @@ void DesyncScreenClass::Render(ShellCanvasClass & canvas)
 		canvas.Text(lx + lw - 30.0f, (compact ? ry + (rowh - statesize * 1.25f) / 2.0f : ry + 26.0f), state, SHELL_FONT_MONO, statesize, ink, SHELL_ALIGN_RIGHT, 0.14f);
 	}
 
-	// What happened, where the report is, and what can be done.
+	// What happened and what can be done.
 	float const rx = 1000.0f;
 	float const rw = WIDTH - rx - 60.0f;
 	float y = top;
 	canvas.Text(rx, y, "WHAT HAPPENED", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	y = Paragraph(canvas, rx, y + 40.0f, rw, Shell_Desync_Summary(View), SHELL_WHITE) + 24.0f;
-
-	canvas.Text(rx, y, "SYNC REPORT", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	y += 40.0f;
-	if (View.ReportPath.empty()) {
-		y = Paragraph(canvas, rx, y, rw, "No report file was written for this match.", SHELL_SOFT);
-	} else {
-		y = Paragraph(canvas, rx, y, rw, "A report was saved. Each player's report holds what that machine saw; tools/syncdiff/syncdiff.py compares them and names the first difference.", SHELL_SOFT);
-		for (std::string const & line : Shell_Wrap(canvas, View.ReportPath.c_str(), SHELL_FONT_MONO, 22.0f, rw)) {
-			canvas.Text(rx, y + 4.0f, line.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_AMBER);
-			y += 34.0f;
-		}
-	}
-	y += 24.0f;
 
 	canvas.Text(rx, y, View.Host ? "YOUR CHOICE" : "WHAT HAPPENS NEXT", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	y += 40.0f;
@@ -195,6 +183,7 @@ void DesyncScreenClass::Render(ShellCanvasClass & canvas)
 	// Chat.
 	float const cy = 900.0f;
 	float const cw = WIDTH - 120.0f;
+	Motion_Panel(rx, top, rw, cy - top);
 	canvas.Text(lx, cy, "CHAT", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	float const logy = cy + 36.0f;
 	float const logrow = 40.0f;
@@ -211,14 +200,16 @@ void DesyncScreenClass::Render(ShellCanvasClass & canvas)
 	}
 
 	float const iy = logy + logrow * CHAT_ROWS + 16.0f + 20.0f;
+	Motion_Panel(lx, cy, cw, iy + 76.0f - cy);
 	Shell_Entry_Ground(canvas, lx, iy, cw, 76.0f, true, false);
 	Hit(lx, iy, cw, 76.0f, HIT_CHAT, 0);
 	if (Input.empty()) {
-		canvas.Text(lx + 28.0f, iy + 20.0f, "TYPE A MESSAGE AND PRESS ENTER", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		// Clear of the typing mark.
+		canvas.Text(lx + 44.0f, iy + 20.0f, "TYPE A MESSAGE", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	}
 	float tw = canvas.Text(lx + 28.0f, iy + 18.0f, Shell_From_Ansi(Input.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE);
 	if ((GetTickCount() / 500) % 2 == 0) {
-		canvas.Fill(lx + 32.0f + tw, iy + 16.0f, 3.0f, 44.0f, SHELL_GREEN);
+		canvas.Fill(lx + 32.0f + tw, iy + 16.0f, 3.0f, 44.0f, Shell_Highlight(canvas));
 	}
 
 	// The countdown to an agreed load.
@@ -246,8 +237,8 @@ void DesyncScreenClass::Render(ShellCanvasClass & canvas)
 	if (View.Host) {
 		float cwid = 520.0f;
 		float lwid = 440.0f;
-		Button(canvas, WIDTH - 60.0f - cwid, by, cwid, bh, "CONTINUE", HIT_BUTTON, BUTTON_CONTINUE, false, !View.Counting);
-		Button(canvas, WIDTH - 60.0f - cwid - 24.0f - lwid, by, lwid, bh, "LOAD GAME", HIT_BUTTON, BUTTON_LOAD, true, View.CanLoad && !View.Counting);
+		Button(canvas, WIDTH - 60.0f - lwid - 24.0f - cwid, by, cwid, bh, "CONTINUE", HIT_BUTTON, BUTTON_CONTINUE, false, !View.Counting);
+		Button(canvas, WIDTH - 60.0f - lwid, by, lwid, bh, "LOAD GAME", HIT_BUTTON, BUTTON_LOAD, true, View.CanLoad && !View.Counting);
 	} else {
 		canvas.Text(WIDTH - 60.0f, by + 36.0f, View.Counting ? "LOADING THE SAVED GAME" : "WAITING FOR THE HOST", SHELL_FONT_MONO, 24.0f, SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.14f);
 	}
@@ -318,20 +309,15 @@ DesyncScreenClass * Screen = nullptr;
 std::string Shell_Desync_Summary(ShellDesyncViewType const & view)
 {
 	std::vector<std::string> const names = Out_Of_Step_Names(view);
-	char frame[32];
-	snprintf(frame, sizeof(frame), "%d", view.Frame);
 	std::string text;
 	if (names.empty()) {
-		text = "A player's game no longer matches the others (frame " + std::string(frame) + ").";
+		text = "A player's game no longer matches the others.";
 	} else if (names.size() == 1) {
-		text = Join_Names(names) + "'s game no longer matches the others (frame " + frame + ").";
+		text = Join_Names(names) + "'s game no longer matches the others.";
 	} else {
-		text = "The games of " + Join_Names(names) + " no longer match the others (frame " + frame + ").";
+		text = "The games of " + Join_Names(names) + " no longer match the others.";
 	}
-	if (!view.Diverged.empty()) {
-		text += " It first differed in: " + view.Diverged + ".";
-	}
-	text += " Every machine has to play the same game step for step, so the match cannot go on as it is.";
+	text += " The match cannot go on as it is.";
 	return(text);
 }
 

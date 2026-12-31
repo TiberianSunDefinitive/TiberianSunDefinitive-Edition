@@ -41,6 +41,7 @@
 #include "mainopt.h"
 #include "mapgen.h"
 #include "maptrial.h"
+#include "modemaps.h"
 #include "mplayer.h"
 #include "scenario.h"
 #include "session.h"
@@ -61,6 +62,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cwchar>
+#include <memory>
+#include <string>
 #include <vector>
 
 
@@ -320,6 +324,7 @@ bool MapPreviewClass::Create_Rendered_Preview(int scale)
 
 	for (int ty = 0; ty < world.Height; ty += TILE_H) {
 		for (int tx = 0; tx < world.Width; tx += TILE_W) {
+			if (ModeMaps::Stop_Requested()) return false;
 			int const w = std::min(TILE_W, world.Width - tx);
 			int const h = std::min(TILE_H, world.Height - ty);
 			if (!TacticalMap->Render_Snapshot(Rect(world.X + tx, world.Y + ty, w, h), tile, &scratch_depth, &scratch_alpha)) {
@@ -380,10 +385,11 @@ bool MapPreviewClass::Create_Rendered_Preview(int scale)
 /// </summary>
 void MapPreviewClass::Create_Preview(int scale, bool rendered)
 {
+	if (rendered && ModeMaps::Stop_Requested()) return;
 	CellClass *cptr;
 
 	scale = PreviewScale::Fit_Scale(Map.LocalRect.Width * ISO_TILE_PIXEL_W, Map.LocalRect.Height * ISO_TILE_PIXEL_H, scale);
-	if (rendered && Create_Rendered_Preview(scale)) {
+	if (rendered && (Create_Rendered_Preview(scale) || ModeMaps::Stop_Requested())) {
 		return;
 	}
 	Scale = scale;
@@ -678,6 +684,7 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 /// <returns>bool; Was a preview image stored?</returns>
 bool MapPreviewClass::Write_INI(CCINIClass & ini)
 {
+	if (ModeMaps::Stop_Requested()) return false;
 	static char const * const PREVIEW = "Preview";
 	static char const * const PREVIEWPACK = "PreviewPack";
 
@@ -770,7 +777,7 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 		SurfacePtr->Lock();
 
 		std::vector<Point2D> raw_red_pts;
-		std::vector<unsigned char> black_mask(SurfacePtr->Get_Width() * SurfacePtr->Get_Height(), 0);
+		std::vector<unsigned char> black_mask((size_t)SurfacePtr->Get_Width() * (size_t)SurfacePtr->Get_Height(), 0);
 		for (int y = 0; y < SurfacePtr->Get_Height(); y++) {
 			for (int x = 0; x < SurfacePtr->Get_Width(); x++) {
 				if (uncomp.Get(rgb, sizeof(rgb)) != sizeof(rgb)) {
@@ -798,7 +805,7 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 			int const h = SurfacePtr->Get_Height();
 			auto is_black = [&](int bx, int by) { return(bx >= 0 && by >= 0 && bx < w && by < h && black_mask[by * w + bx] != 0); };
 
-			std::vector<unsigned char> background(w * h, 0);
+			std::vector<unsigned char> background((size_t)w * (size_t)h, 0);
 			std::vector<int> pending;
 			for (int by = 0; by < h; by++) {
 				for (int bx = 0; bx < w; bx++) {
@@ -825,7 +832,7 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 				}
 			}
 
-			std::vector<unsigned char> vein(w * h, 0);
+			std::vector<unsigned char> vein((size_t)w * (size_t)h, 0);
 			for (int by = 0; by < h; by++) {
 				for (int bx = 0; bx < w; bx++) {
 					bool core = true;
@@ -1114,6 +1121,56 @@ bool MapPreviewClass::Read_INI_Preview(char const * filename)
 // Bump this whenever the preview renderer changes so that old cached pictures are rebuilt.
 static int const PREVIEW_CACHE_VERSION = 7;
 
+void ModeMaps::Prune_Previews(void)
+{
+	WIN32_FIND_DATAW found;
+	HANDLE search = FindFirstFileW(L"Cache\\Previews\\*_v*.pvw", &found);
+	if (search != INVALID_HANDLE_VALUE) {
+		do {
+			if (Stop_Requested()) break;
+			if (found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+			std::wstring const name = found.cFileName;
+			size_t const v = name.rfind(L"_v");
+			if (v == std::wstring::npos || v == 0 || v + 6 >= name.size() || !name.ends_with(L".pvw")) continue;
+			size_t const sep = name.rfind(L'_', v - 1);
+			if (sep == std::wstring::npos || sep == 0 || sep + 1 == v) continue;
+			if (name.find_first_not_of(L"0123456789", sep + 1) != v
+				|| name.find_first_not_of(L"0123456789", v + 2) != name.size() - 4) continue;
+			unsigned long const version = std::wcstoul(name.c_str() + v + 2, nullptr, 10);
+			if (version < PREVIEW_CACHE_VERSION) DeleteFileW((L"Cache\\Previews\\" + name).c_str());
+		} while (FindNextFileW(search, &found));
+		FindClose(search);
+	}
+
+	if (Stop_Requested()) return;
+	search = FindFirstFileW(L"Cache\\Previews\\Worker-*", &found);
+	if (search != INVALID_HANDLE_VALUE) {
+		DWORD const self_pid = GetCurrentProcessId();
+		do {
+			if (Stop_Requested()) break;
+			if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+				|| (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) continue;
+			std::wstring const name = found.cFileName;
+			if (name.size() <= 7 || name.find_first_not_of(L"0123456789", 7) != std::wstring::npos) continue;
+			DWORD const pid = std::wcstoul(name.c_str() + 7, nullptr, 10);
+			if (pid == self_pid) continue;
+			HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
+			if (proc != nullptr) {
+				bool const alive = WaitForSingleObject(proc, 0) == WAIT_TIMEOUT;
+				CloseHandle(proc);
+				if (alive) continue;
+			} else if (GetLastError() == ERROR_ACCESS_DENIED) {
+				continue;
+			}
+			std::wstring const dir = L"Cache\\Previews\\" + name;
+			DeleteFileW((dir + L"\\SPAWN.INI").c_str());
+			RemoveDirectoryW(dir.c_str());
+		} while (FindNextFileW(search, &found));
+		FindClose(search);
+	}
+}
+
+
 int MapPreviewClass::Cache_Version(void)
 {
 	return(PREVIEW_CACHE_VERSION);
@@ -1172,6 +1229,30 @@ bool MapPreviewClass::Read_Cache(char const * filename)
 		return(false);
 	}
 	return(Read_Raw(path));
+}
+
+
+bool MapPreviewClass::Set_Still(std::span<uint32_t const> pixels, int width, int height)
+{
+	if (!PreviewScale::Is_Stored_Size(width, height) || pixels.size() != (size_t)width * height) return(false);
+
+	auto image = std::make_unique<DSurface>(width, height);
+	if (image->Bytes_Per_Pixel() != 2) return(false);
+	auto * base = static_cast<uint8_t *>(image->Lock());
+	if (base == nullptr) return(false);
+	for (int y = 0; y < height; ++y) {
+		auto * row = reinterpret_cast<uint16_t *>(base + (size_t)y * image->Stride());
+		for (int x = 0; x < width; ++x) {
+			uint32_t const p = pixels[(size_t)y * width + x];
+			row[x] = (uint16_t)DSurface::Build_Hicolor_Pixel((p >> 16) & 255, (p >> 8) & 255, p & 255);
+		}
+	}
+	image->Unlock();
+	delete SurfacePtr;
+	SurfacePtr = image.release();
+	Scale = PREVIEW_SCALE;
+	for (auto & point : Waypoints) point = {};
+	return(true);
 }
 
 
@@ -1272,19 +1353,20 @@ bool MapPreviewClass::Write_Raw(char const * path) const
 		return(false);
 	}
 
-	FILE * fp = fopen(path, "wb");
+	wchar_t target[MAX_PATH];
+	if (!MultiByteToWideChar(CP_ACP, 0, path, -1, target, MAX_PATH)) return false;
+	std::wstring const tmp = std::wstring(target) + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+	FILE * fp = _wfopen(tmp.c_str(), L"wb");
 	if (fp == NULL) {
 		return(false);
 	}
 
 	int width = SurfacePtr->Get_Width();
 	int height = SurfacePtr->Get_Height();
-	fwrite("OPV1", 4, 1, fp);
-	fwrite(&width, sizeof(width), 1, fp);
-	fwrite(&height, sizeof(height), 1, fp);
-	fwrite(Waypoints, sizeof(Waypoints), 1, fp);
-
-	bool ok = true;
+	bool ok = fwrite("OPV1", 4, 1, fp) == 1
+		&& fwrite(&width, sizeof(width), 1, fp) == 1
+		&& fwrite(&height, sizeof(height), 1, fp) == 1
+		&& fwrite(Waypoints, sizeof(Waypoints), 1, fp) == 1;
 	unsigned char const * base = (unsigned char const *)SurfacePtr->Lock();
 	if (base != NULL) {
 		int stride = SurfacePtr->Stride();
@@ -1298,23 +1380,26 @@ bool MapPreviewClass::Write_Raw(char const * path) const
 	} else {
 		ok = false;
 	}
-	fclose(fp);
-
-	if (!ok) {
-		DeleteFileA(path);
+	if (fclose(fp) != 0) ok = false;
+	// A picker can still have the old thumbnail open for the duration of a read.
+	for (int attempt = 0; ok && attempt < 5 && !ModeMaps::Stop_Requested(); ++attempt) {
+		if (MoveFileExW(tmp.c_str(), target, MOVEFILE_REPLACE_EXISTING)) return true;
+		DWORD const err = GetLastError();
+		if (!ModeMaps::Is_Worker() || (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED)) break;
+		Sleep(10);
 	}
-	return(ok);
+	DeleteFileW(tmp.c_str());
+	return false;
 }
 
 
 /// <summary>
-/// Renders the map that is loaded right now and files the picture in the preview cache.
-/// Call this once a scenario has been read in, so the pickers can show it at full fidelity next time.
+/// Caches the worker's loaded map. Match startup skips the snapshot pass.
 /// </summary>
 /// <param name="filename">The scenario file that was loaded.</param>
 void MapPreviewClass::Cache_Loaded_Map(char const * filename)
 {
-	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+	if (!ModeMaps::Is_Worker() || ModeMaps::Stop_Requested()) {
 		return;
 	}
 	char path[MAX_PATH];
@@ -1360,7 +1445,7 @@ bool MapPreviewClass::Trial_Marker_Path(char const * filename, char * path, int 
 /// </summary>
 bool MapPreviewClass::Render_Missing_Previews(void)
 {
-	if (Session.Type != GAME_SKIRMISH) {
+	if (!ModeMaps::Is_Worker() || Session.Type != GAME_SKIRMISH) {
 		return(true);
 	}
 
@@ -1370,6 +1455,7 @@ bool MapPreviewClass::Render_Missing_Previews(void)
 	*/
 	std::vector<int> missing;
 	for (int index = 0; index < Session.Scenarios.Count(); index++) {
+		if (ModeMaps::Stop_Requested()) return false;
 		char const * filename = Session.Scenarios[index]->Get_Filename();
 		if (filename == NULL || stricmp(filename, RANDOM_MAP_FILE_NAME) == 0 || !CCFileClass(filename).Is_Available()) {
 			continue;
@@ -1397,6 +1483,7 @@ bool MapPreviewClass::Render_Missing_Previews(void)
 	std::vector<int> theaters;
 	theaters.reserve(missing.size());
 	for (int entry : missing) {
+		if (ModeMaps::Stop_Requested()) return false;
 		theaters.push_back(static_cast<int>(Map_File_Theater(Session.Scenarios[entry]->Get_Filename())));
 	}
 	std::vector<size_t> order(missing.size());
@@ -1418,8 +1505,6 @@ bool MapPreviewClass::Render_Missing_Previews(void)
 	for (int index = 0; index < Session.Computers.Count(); index++) saved_computers.push_back(Session.Computers[index]);
 	Session.Players.Clear();
 	Session.Computers.Clear();
-
-	Enter_Play_Display_Mode();
 
 	NodeNameType * human = new NodeNameType;
 	strcpy(human->Name, "Player");
@@ -1445,50 +1530,35 @@ bool MapPreviewClass::Render_Missing_Previews(void)
 	int const old_ai_players = Session.Options.AIPlayers;
 	Session.Options.AIPlayers = 1;
 
-	// A press of Esc from before the batch must not stop it.
-	GetAsyncKeyState(VK_ESCAPE);
-	if (Keyboard != nullptr) Keyboard->Clear();
-
-	auto cancel_requested = []() -> bool {
-		bool cancel = false;
-		if (Keyboard != nullptr) {
-			while (Keyboard->Check() != 0) {
-				if (Keyboard->Get() == KN_ESC) cancel = true;
-			}
-		}
-		if (GameInFocus && !Overlay_Is_Active() && (GetAsyncKeyState(VK_ESCAPE) & 0x8001) != 0) cancel = true;
-		return(cancel);
-	};
-
-	bool const show_batch = Shell_Dialogs_Available();
 	int const total = (int)missing.size();
 	int done = 0;
 	bool canceled = false;
 	for (int entry : missing) {
-		if (cancel_requested()) {
+		if (ModeMaps::Stop_Requested()) {
 			DebugString("Preview batch: stopped after %d of %d\n", done, total);
 			canceled = true;
 			break;
 		}
 		char const * filename = Session.Scenarios[entry]->Get_Filename();
-		if (show_batch) {
-			char count[48];
-			snprintf(count, sizeof(count), "MAP %d OF %d: ", done + 1, total);
-			std::string const line = count + Shell_From_Ansi(Session.Scenarios[entry]->Description()) + " " SHELL_DOT " ESC STOPS; THE REST ARE MADE NEXT TIME";
-			Shell_Load_Screen_Batch("PREPARING MAP PREVIEWS", line.c_str(), (double)done / total, (double)(done + 1) / total);
-		}
 		DebugString("Rendering preview for %s\n", filename);
 		bool cached = false;
 		char marker[MAX_PATH] = "";
 		Trial_Marker_Path(filename, marker, sizeof(marker));
 		MapTrial::Begin(marker);
-		if (Read_Scenario(filename)) {
+		bool const loaded = Read_Scenario(filename);
+		if (loaded) {
 			Cache_Loaded_Map(filename);
 			char cachepath[MAX_PATH];
 			cached = Preview_Cache_Path(filename, cachepath, sizeof(cachepath)) && GetFileAttributesA(cachepath) != INVALID_FILE_ATTRIBUTES;
 		}
 		MapTrial::End(marker);
-		if (!cached) {
+		if (ModeMaps::Stop_Requested()) {
+			canceled = true;
+			break;
+		}
+		if (loaded && !cached) {
+			DebugString("Preview batch: could not publish %s, will retry next time\n", filename);
+		} else if (!loaded) {
 			char failpath[MAX_PATH];
 			if (Preview_Fail_Path(filename, failpath, sizeof(failpath))) {
 				FILE * fail = fopen(failpath, "wb");
@@ -1499,11 +1569,6 @@ bool MapPreviewClass::Render_Missing_Previews(void)
 		}
 		done++;
 	}
-	if (show_batch) {
-		Shell_Load_Screen_Batch(nullptr, nullptr, 0.0, 1.0);
-		Shell_Load_Screen_End();
-	}
-
 	Session.Options.AIPlayers = old_ai_players;
 	Clear_Vector(&Session.Players);
 	Clear_Vector(&Session.Computers);
@@ -1512,7 +1577,6 @@ bool MapPreviewClass::Render_Missing_Previews(void)
 	PlayerPtr = NULL;
 
 	if (Keyboard != nullptr) Keyboard->Clear();
-	Enter_Menu_Display_Mode();
 	return(!canceled);
 }
 
@@ -1616,7 +1680,7 @@ unsigned * MapPreviewClass::Create_Paletted_Preview(int colorcount, int & size)
 	block->Height = surf.Get_Height();
 	*(int *)(block + 1) = colorcount;
 	memcpy((unsigned char *)block + sizeof(Header) + sizeof(int), palette, colorcount << 1);
-	memcpy(((unsigned char *)block) + offset, indexbuf, surf.Get_Width() * surf.Get_Height());
+	memcpy(((unsigned char *)block) + offset, indexbuf, (size_t)surf.Get_Width() * (size_t)surf.Get_Height());
 	delete [] palette;
 	delete [] indexbuf;
 	delete [] counts;

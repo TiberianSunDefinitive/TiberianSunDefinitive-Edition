@@ -2964,6 +2964,24 @@ AnimationRate:
       source: code/terrtype.cpp
       guard: null
     level: TerrainTypeClass
+AnisoMode:
+  key: AnisoMode
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 AnnouncerCaptions:
   key: AnnouncerCaptions
   scopes:
@@ -3035,6 +3053,24 @@ Annoyance:
       source: code/teamtype.cpp
       guard: null
     level: TeamTypeClass
+AntiAliasMode:
+  key: AntiAliasMode
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 AnticipateGates:
   key: AnticipateGates
   scopes:
@@ -4421,24 +4457,6 @@ BlackTile:
       source: code/isotype.cpp
       guard: null
     level: IsometricTileTypeClass
-BlendGround:
-  key: BlendGround
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: 'yes'
-      declared_in: OptionsClass
-      member: BlendGround
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
 BlendedFog:
   key: BlendedFog
   scopes:
@@ -5597,6 +5615,78 @@ BuildingGroupNumberOffset:
       source: code/uicontrol.cpp
       guard: null
     level: UIControlsClass
+BuildingLevelCostPercent:
+  key: BuildingLevelCostPercent
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+BuildingLevelReach:
+  key: BuildingLevelReach
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+BuildingLevelSlopeSpan:
+  key: BuildingLevelSlopeSpan
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+BuildingLevels:
+  key: BuildingLevels
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: RulesClass
+      member: BuildingLevels
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 BuildingModifier:
   key: BuildingModifier
   scopes:
@@ -5863,6 +5953,24 @@ BurrowSpeedModifier:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+BurrowTrail:
+  key: BurrowTrail
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: BurrowTrail
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 Burst:
   key: Burst
   scopes:
@@ -7054,6 +7162,24 @@ Civilian:
       source: code/infatype.cpp
       guard: null
     level: InfantryTypeClass
+ClassicMusicEnhance:
+  key: ClassicMusicEnhance
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Audio
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 ClearTile:
   key: ClearTile
   scopes:
@@ -7374,6 +7500,24 @@ Climb:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+ClipQuality:
+  key: ClipQuality
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Capture
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: loaded_clip_quality
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 CloakDelay:
   key: CloakDelay
   scopes:
@@ -8200,6 +8344,24 @@ Coord:
       source: code/session.cpp
       guard: null
     level: SessionClass
+CopyToClipboard:
+  key: CopyToClipboard
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Capture
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: CaptureOptions
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 Cost:
   key: Cost
   scopes:
@@ -13047,6 +13209,42 @@ Environment:
       source: code/ion.cpp
       guard: null
     level: IonStormClass
+EpicInvites:
+  key: EpicInvites
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: CnCNet
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '0'
+      declared_in: CnCNetSettings
+      member: Settings
+      source: code/shellcncnet.cpp
+      guard: null
+    level: CnCNetSettings
+EpicLobby:
+  key: EpicLobby
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Developer
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: DevOptionsType
+      member: EpicLobby
+      source: code/devoptions.cpp
+      guard: null
+    level: DevOptionsType
 EscortRange:
   key: EscortRange
   scopes:
@@ -15178,9 +15376,9 @@ GameSpeed:
     value_type: integer
     status: generated
     _provenance:
-      default_candidate: '3'
+      default_candidate: null
       declared_in: OptionsClass
-      member: GameSpeed
+      member: null
       source: code/options.cpp
       guard: null
     level: OptionsClass
@@ -16594,7 +16792,7 @@ HdArtwork:
     value_type: boolean
     status: generated
     _provenance:
-      default_candidate: 'no'
+      default_candidate: 'yes'
       declared_in: OptionsClass
       member: HdArtwork
       source: code/options.cpp
@@ -18523,6 +18721,24 @@ Inaccurate:
       source: code/bullettype.cpp
       guard: null
     level: BulletTypeClass
+IncludeGameAudio:
+  key: IncludeGameAudio
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Capture
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: CaptureOptions
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 Incoming:
   key: Incoming
   scopes:
@@ -22732,7 +22948,7 @@ MaximumQueuedObjects:
     value_type: integer
     status: generated
     _provenance:
-      default_candidate: '30'
+      default_candidate: '100'
       declared_in: RulesClass
       member: MaximumQueuedObjects
       source: code/rules.cpp
@@ -23733,6 +23949,42 @@ MovementZone:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+MovieFilter:
+  key: MovieFilter
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+MovieShape:
+  key: MovieShape
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 MovieTime:
   key: MovieTime
   scopes:
@@ -28036,7 +28288,8 @@ RaidSeconds:
 RailPillar:
   key: RailPillar
   scopes:
-  - applies_to: *id010
+  - applies_to:
+    - TerrainType
     file: rules.ini
     section:
       kind: identifier
@@ -28966,6 +29219,24 @@ RepeatMs:
       source: code/unitchatter.cpp
       guard: null
     level: UnitChatter
+ReplayBufferSeconds:
+  key: ReplayBufferSeconds
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Capture
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '0'
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 Report:
   key: Report
   scopes:
@@ -29913,6 +30184,24 @@ Scenario:
       source: code/theme.cpp
       guard: null
     level: ThemeControl
+SceneDensity:
+  key: SceneDensity
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 ScoldSound:
   key: ScoldSound
   scopes:
@@ -31200,6 +31489,24 @@ ShareTurretData:
       source: code/vanimtype.cpp
       guard: null
     level: VoxelAnimTypeClass
+Sharpen3D:
+  key: Sharpen3D
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 ShellTheme:
   key: ShellTheme
   scopes:
@@ -31821,6 +32128,24 @@ SizeLimit:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+SkipIntro:
+  key: SkipIntro
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Options
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: SkipIntro
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 SkipLoginDialog:
   key: SkipLoginDialog
   scopes:
@@ -33184,16 +33509,18 @@ SpecialAnimZAdjust:
   - applies_to: *id004
     file: art.ini
     section:
-      kind: identifier
-      source: object-type
+      kind: image
+      fallback: object-type
     value_type: integer
-    status: generated
+    status: reviewed
     _provenance:
       default_candidate: null
       declared_in: BuildingTypeClass
       member: AnimData[BANIM_SPECIAL_ONE].ZAdjust
       source: code/builtype.cpp
       guard: null
+    note: read first from the Image= art entry; if omitted there, falls back to the building's own art
+      entry before keeping its default
     level: BuildingTypeClass
 SpecialPipIndex:
   key: SpecialPipIndex
@@ -34280,7 +34607,7 @@ StayConnected:
     value_type: integer
     status: generated
     _provenance:
-      default_candidate: '0'
+      default_candidate: '1'
       declared_in: CnCNetSettings
       member: Settings
       source: code/shellcncnet.cpp
@@ -34632,7 +34959,7 @@ StretchMovies:
     value_type: boolean
     status: generated
     _provenance:
-      default_candidate: 'no'
+      default_candidate: 'yes'
       declared_in: OptionsClass
       member: StretchMovies
       source: code/options.cpp
@@ -34807,6 +35134,23 @@ SuperWeapon2:
       default_candidate: none
       declared_in: BuildingTypeClass
       member: SuperWeapon2
+      source: code/builtype.cpp
+      guard: null
+    level: BuildingTypeClass
+SuperWeapon3:
+  key: SuperWeapon3
+  scopes:
+  - applies_to: *id004
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: SuperWeaponType
+    status: generated
+    _provenance:
+      default_candidate: none
+      declared_in: BuildingTypeClass
+      member: SuperWeapon3
       source: code/builtype.cpp
       guard: null
     level: BuildingTypeClass
@@ -37348,6 +37692,24 @@ TouchDown:
       source: code/startdelivery.cpp
       guard: null
     level: StartDelivery
+TrackQuality:
+  key: TrackQuality
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 TrackTunnels:
   key: TrackTunnels
   scopes:
@@ -38479,6 +38841,24 @@ UnitGroupNumberOffset:
       source: code/uicontrol.cpp
       guard: null
     level: UIControlsClass
+UnitIndicatorStyle:
+  key: UnitIndicatorStyle
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Options
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 UnitReload:
   key: UnitReload
   scopes:
@@ -39124,10 +39504,10 @@ Vehicle3DGait:
     section:
       kind: literal
       name: Video
-    value_type: integer
+    value_type: string
     status: generated
     _provenance:
-      default_candidate: null
+      default_candidate: Classic
       declared_in: OptionsClass
       member: null
       source: code/options.cpp
@@ -39492,6 +39872,42 @@ Vehicles:
       source: code/horde.cpp
       guard: null
     level: HordeDefence
+VehiclesBackOut:
+  key: VehiclesBackOut
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: RulesClass
+      member: VehiclesBackOut
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+VehiclesKeepDistance:
+  key: VehiclesKeepDistance
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: RulesClass
+      member: VehiclesKeepDistance
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 VeinAttack:
   key: VeinAttack
   scopes:
@@ -40552,24 +40968,6 @@ VoxelShadowOffset:
       source: code/rules.cpp
       guard: null
     level: RulesClass
-VoxelSupersample:
-  key: VoxelSupersample
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: 'yes'
-      declared_in: OptionsClass
-      member: VoxelSupersample
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
 Wake:
   key: Wake
   scopes:
@@ -41064,24 +41462,6 @@ WaterCliffs:
       source: code/isotype.cpp
       guard: null
     level: IsometricTileTypeClass
-WaterDepth:
-  key: WaterDepth
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: 'no'
-      declared_in: OptionsClass
-      member: WaterDepth
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
 WaterDisplacement:
   key: WaterDisplacement
   scopes:
@@ -42352,6 +42732,24 @@ WorldSharpen:
       source: code/devoptions.cpp
       guard: null
     level: DevOptionsType
+WorldSsaaMode:
+  key: WorldSsaaMode
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 WorstLowPowerBuildRateCoefficient:
   key: WorstLowPowerBuildRateCoefficient
   scopes:

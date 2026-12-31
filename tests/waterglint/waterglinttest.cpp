@@ -84,7 +84,7 @@ static float Mean(Lobe const & lobe, float power, float slope)
 			float const view[3] = { 0.0f, 0.7071f, 0.7071f };
 			float const d = 2.0f * Dot(normal, view);
 			float const refl[3] = { d * normal[0] - view[0], d * normal[1] - view[1], d * normal[2] - view[2] };
-			sum += w * Mirror(lobe, refl, power);
+			sum += static_cast<double>(w) * static_cast<double>(Mirror(lobe, refl, power));
 			weight += w;
 		}
 	}

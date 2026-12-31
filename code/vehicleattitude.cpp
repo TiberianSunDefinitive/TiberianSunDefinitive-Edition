@@ -27,6 +27,7 @@
 #include "unit.h"
 #include "unittype.h"
 #include "vehicledynamics.h"
+#include "walkfeet.h"
 #include "wheelturn.h"
 
 #include <algorithm>
@@ -48,6 +49,8 @@ namespace
 		unsigned short LastFacing16 = 0;
 		double HeldYawDelta16 = 0.0;
 		int LastRamp = 0;
+		GpuMeshPose::WalkClock Legs;	// Of a machine on legs,
+		bool Walks = false;				// and whether its springs have been told that it walks.
 		bool Initialized = false;
 	};
 
@@ -55,7 +58,7 @@ namespace
 
 	bool Attitude_Visuals_Allowed(void)
 	{
-		if (Spawner_Frame_Checksum() || Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999) {
+		if (Spawner_Frame_Checksum()) {
 			return(false);
 		}
 		if (!Options.SmoothTurning) {
@@ -270,6 +273,18 @@ bool VehicleAttitude::Compute_Pose(UnitClass const & unit, Pose & out_pose)
 	in.WindGust01 = IonStormClass::Render_Wind_Storm();
 	in.PhaseSec = now_sec + static_cast<double>(unit.ID & 31) * 0.61;
 
+	// A walker's springs hear only that it sets off or stops, and run on the clock (VehicleDynamics::Note_Walker).
+	if (chassis == VehicleDynamics::ChassisKind::Walker) {
+		GpuMeshPose::WalkMotion motion;
+		RenderInterp::Stride_Motion(&unit, motion);
+		bool const moving = unit.Locomotion != nullptr && unit.Locomotion->Is_Moving() != 0;
+		VehicleDynamics::Note_Walker(entry.State, entry.Walks, moving && (motion.March > 0.0 || (entry.Walks && motion.Turn != 0.0)), in.IsReverse);
+		in.FwdSpeedLep = entry.Walks ? max_speed : 0.0;
+		in.FwdAccelLep = 0.0;
+		in.YawDelta16 = 0.0;
+		dt_sec = static_cast<float>(std::min(entry.Legs.Step(Spawner_Render_Clock_Ms(), now_sec), 100.0) / 1000.0) * VehicleDynamics::WALKER_SPRING_PACE;
+	}
+
 	VehicleDynamics::Step_Suspension(entry.State, in, dt_sec);
 
 	// Deadzone settled micro-oscillations so stationary vehicles keep cached voxel poses.
@@ -284,12 +299,19 @@ bool VehicleAttitude::Compute_Pose(UnitClass const & unit, Pose & out_pose)
 	}
 
 	out_pose.PitchRad = entry.State.PitchRad;
-	out_pose.RollRad = entry.State.RollRad;
+	// The formulas mean a tip to the left by a positive roll; whatever draws the pose turns about the length of the hull, which raises the left side.
+	out_pose.RollRad = -entry.State.RollRad;
 	out_pose.HeaveVox = entry.State.HeaveVox;
 	out_pose.SlipYawRad = entry.State.SlipYawRad;
 	out_pose.BarrelRecoilVox = entry.State.BarrelRecoilVox;
 	out_pose.Active = true;
 	return(true);
+}
+
+
+void VehicleAttitude::Forget(int id)
+{
+	_Entries.erase(id);
 }
 
 

@@ -26,6 +26,7 @@
 #include "motlib.h"
 #include "options.h"
 #include "renderinterp.h"
+#include "scenario.h"
 #include "shaderfx.h"
 #include "tactical.h"
 #include "unit.h"
@@ -238,7 +239,14 @@ namespace {
 			return(Map[cell].Land_Type() == LAND_WATER ? 1.0f : 0.0f);
 		}
 
-		// Smooth bilinear fallback across the four nearest cell centers when WaterDepth is off or CPU-rendered.
+		// Without the depth the ground's own picture tells where the water begins. The green water of the Badlands is not told
+		// from land by its colour, so there the kind of the cells has to do.
+		float const shown = GpuTerrain_Water_Share_At(lepton_x, lepton_y);
+		if (shown >= 0.0f && Scen != nullptr && Scen->Theater != THEATER_BADLANDS) {
+			return(shown);
+		}
+
+		// Smooth bilinear fallback across the four nearest cell centers there and when CPU-rendered.
 		float const fx = static_cast<float>(lepton_x) / static_cast<float>(CELL_LEPTON_W) - 0.5f;
 		float const fy = static_cast<float>(lepton_y) / static_cast<float>(CELL_LEPTON_H) - 0.5f;
 		int const x0 = static_cast<int>(std::floor(fx));
@@ -773,7 +781,7 @@ void AmphibFX::Pose(UnitClass const & unit, IdleAnim::DrawPose & pose, float & o
 		&& unit.HeightAGL < LEVEL_LEPTON_H;
 	use_water_hull = classic_water;
 
-	if (!Is_Amphibious(unit) || Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999) {
+	if (!Is_Amphibious(unit)) {
 		return;
 	}
 
@@ -817,7 +825,7 @@ void AmphibFX::Waterline_Params(
 	out_clip_px = 0.0f;
 	out_clip_on = false;
 	out_wet_sheen = 0.0f;
-	if (!Is_Amphibious(unit) || Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999) {
+	if (!Is_Amphibious(unit)) {
 		return;
 	}
 	(void)where;
@@ -849,9 +857,6 @@ float AmphibFX::Wake_Factor(UnitClass const & unit)
 	if (!Is_Amphibious(unit)) {
 		return(1.0f);
 	}
-	if (Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999) {
-		return(1.0f);
-	}
 	double const now = RenderInterp::Game_Seconds();
 	UnitTrack & tr = Update_Unit(unit, now);
 	return(AmphibFXMath::Wake_Factor(tr.Trans));
@@ -860,7 +865,7 @@ float AmphibFX::Wake_Factor(UnitClass const & unit)
 
 bool AmphibFX::Suppress_Dry_Dust(UnitClass const & unit)
 {
-	if (!Is_Amphibious(unit) || Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999) {
+	if (!Is_Amphibious(unit)) {
 		return(false);
 	}
 	auto const it = _Tracks.find(unit.ID);
@@ -873,7 +878,7 @@ bool AmphibFX::Suppress_Dry_Dust(UnitClass const & unit)
 
 void AmphibFX::Draw_Splashes(float now)
 {
-	if (!GpuCfx_Recording() || TacticalMap == nullptr || Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999) {
+	if (!GpuCfx_Recording() || TacticalMap == nullptr) {
 		return;
 	}
 	float const water_look = std::min(Dev_Look(DEVLOOK_WATER), 1.5f);

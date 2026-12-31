@@ -36,5 +36,6 @@ void Get_Logical_Cursor_Pos(HWND window, POINT & point);
 BOOL Win_Get_Cursor_Pos(POINT * point);
 
 Rect Video_Calculate_FMV_Rect(int movie_width, int movie_height, int screen_width, int screen_height);
+Rect Video_Calculate_FMV_Rect(int movie_width, int movie_height, int screen_width, int screen_height, int shape);
 bool Video_Scale_Smooth(Surface & dest, Rect const & destrect, Surface const & src, Rect const & srcrect);
 

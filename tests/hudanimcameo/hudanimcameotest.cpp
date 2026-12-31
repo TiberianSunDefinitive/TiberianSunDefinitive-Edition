@@ -145,8 +145,8 @@ int main(void)
 			&& gs.find("bgfx::TextureFormat::BC7") != std::string::npos
 			&& gs.find("GpuShell_Submit_Hud_Cameos") != std::string::npos,
 			"gpushell.cpp implements BC7/BC1 DDS cameo pool and submit pass");
-		Check(bg.find("GpuShell_Submit_Hud_Cameos(VIEW_POST_OVERLAYS") != std::string::npos
-			&& bg.find("GpuShell_Submit_Hud_Cameos(VIEW_ZOOM") != std::string::npos,
+		Check(bg.find("GpuShell_Submit_Hud_Cameos(VIEW_WORLD_UI") != std::string::npos
+			&& bg.find("GpuShell_Submit_Hud_Cameos(VIEW_ZOOM_UI") != std::string::npos,
 			"bgfxbackend.cpp submits animated HUD cameos in both normal and zoom views");
 		Check(hud.find("Ensure_Anim_Cameo_Loaded") != std::string::npos
 			&& hud.find("GpuShell_Set_Hud_Cameo_Slot") != std::string::npos

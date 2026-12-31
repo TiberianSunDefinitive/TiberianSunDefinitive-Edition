@@ -9,13 +9,13 @@
 
 #pragma once
 
-class TechnoClass;
-void Observer_Hud_Reset();
-void Observer_Hud_Damage(TechnoClass const * object, bool destroyed);
-int Observer_Inspected_ID();
-
 class HouseClass;
 class ObjectClass;
+class TechnoClass;
+
+void Observer_Hud_Reset();
+void Observer_Hud_Damage(TechnoClass const * object, HouseClass const * attacker, bool destroyed);
+int Observer_Inspected_ID();
 
 
 /*

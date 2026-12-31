@@ -19,10 +19,10 @@
  */
 namespace Contrail
 {
-	static constexpr float LIFE_TICKS = 210.0f;		// 14 seconds at the normal 15 ticks a second, less at faster game speeds.
+	static constexpr float LIFE_TICKS = 150.0f;		// 10 seconds at the normal 15 ticks a second, less at faster game speeds.
 	static constexpr float FORM_TICKS = 2.5f;		// The vapour condenses over this long, just behind the exhaust.
 	static constexpr float HOLD = 0.12f;			// Share of the life before the fade starts.
-	static constexpr float SPREAD_PX = 15.0f;		// Half width gained over a life ...
+	static constexpr float SPREAD_PX = 11.5f;		// Half width gained over a life ...
 	static constexpr float STIR_SPREAD_PX = 5.0f;	// ... and by vapour an aircraft flew through.
 	static constexpr float SPEED_MIN = 10.0f;		// Leptons per tick: no contrail below, full strength from SPEED_FULL.
 	static constexpr float SPEED_FULL = 26.0f;

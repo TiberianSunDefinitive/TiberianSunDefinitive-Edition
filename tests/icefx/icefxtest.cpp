@@ -110,11 +110,6 @@ int main()
 	Check(Cursor_Tag(TileKind::Cracked, HoverRisk::WillBreak) != nullptr, "WillBreak shows cursor tag");
 	Check(Cursor_Tag(TileKind::Cracked, HoverRisk::WeaponBreak) != nullptr, "WeaponBreak shows cursor tag");
 
-	// Mark styles and ReduceFlashes stability.
-	MarkVisual const red_lo = Mark_Style(HoverRisk::WillBreak, 0.0f, true);
-	MarkVisual const red_hi = Mark_Style(HoverRisk::WillBreak, 1.0f, true);
-	Check(red_lo.Cross && red_lo.Red > red_lo.Green && red_lo.FillAlpha == red_hi.FillAlpha, "ReduceFlashes holds WillBreak mark alpha steady");
-
 	// Break cell deduplication (1x1 weapon break vs 2x2 vehicle break).
 	CellXY const weapon_raw[4] = { {10, 20}, {10, 20}, {10, 20}, {10, 20} };
 	CellXY unique_out[4] = {};

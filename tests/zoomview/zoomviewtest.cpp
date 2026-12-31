@@ -229,6 +229,83 @@ int main()
 		Check(inside && std::abs(settled - low) < 1.0e-9, "gliding out from 2x to 1x stays inside the box without a settle jump");
 	}
 
+	// The view drawn on the way between two stops, for each pair of them, as observerzoom.cpp runs the glide.
+	{
+		bool holds = true;
+		bool bounded = true;
+		bool early = true;
+		bool smooth = true;
+		for (int from = 1; from <= 4; from++) {
+			for (int to = 1; to <= 4; to++) {
+				ZoomView::Glide glide;
+				float const goal = float(to);
+				float shown = float(from);
+				float view = shown;
+				float rest = 0.0f;
+				int changes = 0;
+				int finer_at = -1;
+				int still_at = -1;
+				for (int frame = 0; frame < 90; frame++) {
+					float const before = shown;
+					shown = shown == goal ? goal : ZoomView::Glide_To(glide, shown, goal, 1.0 / 60.0);
+					smooth = smooth && (shown != goal || 3400.0 * std::abs(shown / before - 1.0f) < 1.0);
+					rest = shown == goal ? rest + 1.0f / 60.0f : 0.0f;
+					float const next = ZoomView::View_Zoom(view, shown, goal, rest >= 0.15f);
+					changes += next != view ? 1 : 0;
+					view = next;
+					double const drawn = std::ceil(3400.0 / view - 0.001);
+					holds = holds && view >= 1.0f && drawn + 0.001 >= 3400.0 / shown + (shown == goal ? 0.0 : (view > float(from) ? 1.0 : 0.0));
+					if (finer_at < 0 && ZoomView::Density(view) == to) {
+						finer_at = frame;
+					}
+					if (still_at < 0 && shown == goal) {
+						still_at = frame;
+					}
+				}
+				int const half = std::min(from, to) == 1 && from != to ? 1 : 0;
+				bounded = bounded && view == goal && changes <= std::abs(to - from) + (to > from ? 1 : 0) + half;
+				early = early && finer_at >= 0 && (to <= from ? finer_at <= still_at : finer_at + 6 < still_at);
+			}
+		}
+		Check(holds, "the drawn view always holds the part shown, with a pixel of room while it moves");
+		Check(bounded, "at most one resize per stop crossed, the half stop and the closer arrival, ending at the goal");
+		Check(smooth, "the last step travels less than a pixel across the tactical area at 60 Hz");
+		Check(early, "the picture of a closer stop is there before the movement ends");
+	}
+
+	// The odd part of a map pixel is given up when a gesture starts, so its end is a whole pixel already.
+	{
+		bool whole = true;
+		bool small = true;
+		for (int i = 0; i < 200; i++) {
+			ZoomView::Anchor anchor;
+			anchor.Map = 5000.0 + i * 0.37;
+			anchor.Screen = 1.5 + i * 13.0;
+			double const goal = 1.0 + i % 4;
+			double const before = anchor.Map;
+			ZoomView::Rest_On_Pixels(anchor, goal);
+			double const low = ZoomView::Place(anchor, goal, 0.0, 3400.0 / goal, false, 0.0, 0.0);
+			whole = whole && std::abs(low - std::round(low)) < 1.0e-6;
+			small = small && std::abs(anchor.Map - before) <= 0.5 + 1.0e-9;
+		}
+		Check(whole && small, "a gesture ends on whole map pixels and starts at most half of one aside");
+	}
+
+	// A long glide draws the same live view in both directions.
+	for (float shown : { 2.1f, 2.6f, 3.1f, 3.6f }) {
+		Check(ZoomView::View_Zoom(4.0f, shown, 1.0f, false) == std::floor(shown), "going out uses an intermediate stop");
+		Check(ZoomView::View_Zoom(1.0f, shown, 4.0f, false) == std::floor(shown), "going in uses an intermediate stop");
+	}
+
+	// Between 2x and 1x the view stops half way, so the ground keeps two pixels to a map pixel for the first half.
+	Check(ZoomView::View_Zoom(2.0f, 1.9f, 1.0f, false) == 1.5f && ZoomView::Density(1.5f) == 2, "leaving 2x keeps its density");
+	Check(ZoomView::View_Zoom(1.5f, 1.4f, 1.0f, false) == 1.0f && ZoomView::View_Zoom(1.0f, 1.6f, 2.0f, false) == 1.5f, "the half stop is crossed both ways");
+
+	// The models' own pictures: which screens can fill more than the largest texture of the first kind.
+	Check(ZoomView::Can_Outgrow_Tiles(3840, 2160, 6144) && ZoomView::Can_Outgrow_Tiles(3440, 1440, 6144), "a 4K or a wide screen can need the largest texture");
+	Check(!ZoomView::Can_Outgrow_Tiles(2560, 1440, 6144) && !ZoomView::Can_Outgrow_Tiles(1920, 1080, 6144), "a 1440p or a 1080p screen does not");
+	Check(ZoomView::Can_Outgrow_Tiles(30000, 30000, 8192) && !ZoomView::Can_Outgrow_Tiles(0, 0, 6144), "no size overflows");
+
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

@@ -19,7 +19,7 @@ $input v_color0, v_texcoord0, v_texcoord1
  * Modes 3 and 4 draw a frame at the size it was decoded into a window that can be many times smaller
  * (decision 18): where a screen pixel covers more than about one texel, the texels under it are
  * averaged (a grid of bilinear taps across the pixel's footprint), so the picture does not alias.
- * u_slInfo.xy is the texture's size in texels.
+ * u_slInfo.xy is the texture's size in texels. v_texcoord1.y sets the feed brightness.
  */
 SAMPLER2D(s_slTex, 0);
 SAMPLER2D(s_slUv, 1);
@@ -80,7 +80,7 @@ void main()
 		bool yuv = mode > 3.5;
 		vec3 f = feedSample(v_texcoord0, fw, yuv);
 		if (yuv) f = yuvToRgb(f);
-		f *= 0.85;
+		f *= v_texcoord1.y;
 		o = vec4(f, 1.0) * v_color0.a;
 	}
 	if (mode > 4.5 && mode < 5.5) {

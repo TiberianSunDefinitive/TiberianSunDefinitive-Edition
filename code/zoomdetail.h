@@ -45,6 +45,9 @@ struct ZoomDetailSource
 // The camera zoom of the coming frames and the part of the tactical view it shows (tactical pixels); on false: not magnified.
 void ZoomDetail_Set_View(bool on, float zoom, float x, float y, float w, float h);
 
+// True while an animated camera zoom gesture is gliding or settling; skips mask, uploads, and draws until at rest.
+void ZoomDetail_Set_Gliding(bool gliding);
+
 // Starts a frame's list.
 void ZoomDetail_Begin(void);
 
@@ -70,11 +73,15 @@ void ZoomDetail_Set_Source(ZoomDetailSource const * source);	// Null: this prese
 // Is there anything for Submit? The caller then marks the interface's coverage in the scene's alpha.
 bool ZoomDetail_Ready(void);
 
+// Which of the list Submit draws. The models are drawn anew over the magnified battlefield as well, and then the animations of the
+// buildings that are models lie over those: they have no picture of a structure under them.
+enum ZoomDetailPart { ZOOM_DETAIL_UNDER_MODELS, ZOOM_DETAIL_OVER_MODELS };
+
 /// <summary>
-/// Draws the list over the magnified battlefield. src is the top left of the shown part in scene pixels, world the tactical
+/// Draws that part of the list over the magnified battlefield. src is the top left of the shown part in scene pixels, world the tactical
 /// view's top left there, dst the magnified area in screen pixels.
 /// </summary>
-void ZoomDetail_Submit(uint16_t view, uint16_t scene, int scene_w, int scene_h, float src_x, float src_y, float zoom_x, float zoom_y,
+void ZoomDetail_Submit(uint16_t view, ZoomDetailPart part, uint16_t scene, int scene_w, int scene_h, float src_x, float src_y, float zoom_x, float zoom_y,
 	int world_x, int world_y, int dst_x, int dst_y, int dst_w, int dst_h);
 
 // [Debug] ZoomDetailDebug paints the pixels the pass writes magenta; ZoomDetailAB (game frames, 0 off) turns the pass off and

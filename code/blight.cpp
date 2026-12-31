@@ -36,7 +36,6 @@
 #include "maprules.h"
 #include "mouse.h"
 #include "ovrlight.h"
-#include "renderinterp.h"
 #include "rules.h"
 #include "dbgprint.h"
 #include "event.h"
@@ -154,13 +153,12 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 	}
 
 	/*
-	 * In Modern HD the pool is a soft glow drawn with the other ground lights (tactical.cpp); the
-	 * 1999 box ring stays for the classic mode, and in the GPU world view only while its light
-	 * pass is off: with it on, the pass's disc is the one pool (a ring as well drew a second,
-	 * offset pool on raised ground).
+	 * The pool is a soft glow drawn with the other ground lights (tactical.cpp); the box ring
+	 * is drawn in the GPU world view only while its light pass is off: with it on, the pass's
+	 * disc is the one pool (a ring as well drew a second, offset pool on raised ground).
 	 */
 	bool const light_pass = GpuSprite_Skip_Cpu && GpuSprite_Light_Frame();
-	if ((Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD || GpuSprite_Skip_Cpu) && !light_pass) {
+	if (GpuSprite_Skip_Cpu && !light_pass) {
 		spotlight->Draw_It();
 	}
 	delete spotlight;
@@ -168,11 +166,7 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 	Coord here = PositionCoord;
 	Coord there = Owner->Center_Coord();
 	if (light_pass) {
-		// The beam lines end on the light pass's disc: the ground (or bridge deck) under the spot.
-		here.Z = Map.Get_Height_GL(here);
-		if (Map[here].IsUnderBridge && !Map[here].IsBridgeDamaged) {
-			here.Z += BRIDGE_LEPTON_HEIGHT;
-		}
+		here = Pool_Coord();
 	}
 
 	int distance = Distance(there);
@@ -264,13 +258,12 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 			}
 			float const dark = std::max(std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f), IonStormClass::Render_Storm_Darkness() * 0.9f);
 			float const level = 0.08f + 0.92f * std::clamp((dark - 0.05f) / 0.5f, 0.0f, 1.0f);
-			float const phase = static_cast<float>((Owner->Center_Coord().X / 64 + 7 * (Owner->Center_Coord().Y / 64)) % 97);
-			float const clock = static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 1000.0)) + phase;
+			// A negative clock selects the full-precision render time in Fx_Cone.
 			GpuPost_Fx_Cone(GPU_FX_LIGHT, GPU_FX_ADD,
 				static_cast<float>(lamp_px.X - tx) + 0.5f, static_cast<float>(lamp_px.Y - ty) + 0.5f,
 				static_cast<float>(left_px.X - tx) + 0.5f, static_cast<float>(left_px.Y - ty) + 0.5f,
 				static_cast<float>(right_px.X - tx) + 0.5f, static_cast<float>(right_px.Y - ty) + 0.5f,
-				1.0f, 0.97f, 0.88f, BEAM_PEAK * level, clock,
+				1.0f, 0.97f, 0.88f, BEAM_PEAK * level, -1.0f,
 				lamp_depth, depth(zend, left_px), depth(zend, right_px));
 			return;
 		}
@@ -282,6 +275,33 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 			LogicalSurface->Draw_Depth_Glow_Line(LogicalSurface->Get_Rect(), caster_px2, arc2_px, 75 - 6 * stage, zstart, zend);
 		}
 	}
+}
+
+
+/// <summary>
+/// Tells where the middle of the pool lies on the ground, or on the bridge deck above it, for drawing only.
+/// Bilinear sampling at cell centres spreads a cliff transition over one cell, so that the pool and the end of the beam pass a cliff
+/// together and without a jump.
+/// </summary>
+/// <returns>The light's position at the height its pool is drawn at.</returns>
+Coord BuildingLightClass::Pool_Coord(void) const
+{
+	Coord here = PositionCoord;
+	if (here.X < 0 || here.Y < 0 || !Map.In_Radar(here.As_Cell())) {
+		return(here);
+	}
+	auto const height = [&](int x, int y) {
+		Coord p(x, y, here.Z);
+		if (!(x >= 0 && y >= 0 && Map.In_Radar(p.As_Cell()))) p = here;
+		return(Map.Get_Height_GL(p) + ((Map[p].IsUnderBridge && !Map[p].IsBridgeDamaged) ? Map[p].Bridge_Height_Leptons(p) : 0));
+	};
+	int const x = static_cast<int>(std::floor(double(here.X - CELL_LEPTON / 2) / CELL_LEPTON)) * CELL_LEPTON + CELL_LEPTON / 2;
+	int const y = static_cast<int>(std::floor(double(here.Y - CELL_LEPTON / 2) / CELL_LEPTON)) * CELL_LEPTON + CELL_LEPTON / 2;
+	double const u = std::clamp(double(here.X - x) / CELL_LEPTON, 0.0, 1.0);
+	double const v = std::clamp(double(here.Y - y) / CELL_LEPTON, 0.0, 1.0);
+	auto const row = [&](int py) { return((1.0 - u) * height(x, py) + u * height(x + CELL_LEPTON, py)); };
+	here.Z = int(std::lround((1.0 - v) * row(y) + v * row(y + CELL_LEPTON)));
+	return(here);
 }
 
 

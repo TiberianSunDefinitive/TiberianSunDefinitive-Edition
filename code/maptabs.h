@@ -7,35 +7,62 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-// The two tabs above the match setup's map list: the ready-made maps, and the random map with the saved ones. What a
-// switch selects, where the keys go and which seed a new map takes. Map numbers are places in the session's list, -1 for
-// none. Pure: no engine state.
+// Skirmish map selection. Session indices are nonnegative, -1 means no map, and saved seeds start at -2.
 
 #pragma once
 
 #include <algorithm>
+#include <string_view>
 
 namespace MapTabs
 {
 	enum TabType {
 		TAB_MAPS,
-		TAB_RANDOM,
+		TAB_CUSTOM,
 		TAB_COUNT
 	};
 
-	// What the keyboard can be on in the random map tab, above its saved maps: FOCUS_SAVED is the first of those.
+	// The generator, the one-click random action, then saved seeds and downloaded maps.
 	enum FocusType {
 		FOCUS_NONE = -1,
-		FOCUS_SETTINGS,
+		FOCUS_GENERATOR,
 		FOCUS_NEW_MAP,
-		FOCUS_SAVED
+		FOCUS_MAP
 	};
 
-	// The tab a selected map stands on. random is the generated map's number.
-	constexpr int Tab_Of(int map, int random)
+	constexpr int Tab_Of(int map, int random, bool loose)
 	{
-		return(map >= 0 && map == random ? TAB_RANDOM : TAB_MAPS);
+		return(map >= 0 && (map == random || loose) ? TAB_CUSTOM : TAB_MAPS);
 	}
+
+
+	struct PlayerRange
+	{
+		int Low;
+		int High;
+	};
+
+
+	constexpr PlayerRange Random_Players(int playing, int minimum, int limit, int map_limit)
+	{
+		int const high = map_limit > 0 ? std::min(limit, map_limit) : limit;
+		return {std::max({2, playing, minimum}), high};
+	}
+
+
+	// The seat column already shows capacity. Only strip a trailing player range, never part of a title.
+	constexpr std::string_view List_Title(std::string_view name)
+	{
+		auto const start = name.rfind(" (");
+		if (start == name.npos || start == 0 || name.back() != ')') return(name);
+		auto const range = name.substr(start + 2, name.size() - start - 3);
+		auto const dash = range.find('-');
+		if (dash == range.npos || dash < 1 || dash > 2 || range.size() <= dash + 1 || range.size() > dash + 3) return(name);
+		if (range.substr(0, dash).find_first_not_of("0123456789") != range.npos
+			|| range.substr(dash + 1).find_first_not_of("0123456789") != range.npos) return(name);
+		return(name.substr(0, start));
+	}
+
 
 	// Does the mode take this map? offered: it is on the mode's own list, or the mode has none. largest is the mode's limit
 	// on a map's players, 0 for none.
@@ -51,18 +78,13 @@ namespace MapTabs
 		return(listed >= 0 ? listed : taken);
 	}
 
-	// What opening a tab selects. random is the generated map, -1 when none is built or the mode refuses it; last is the map
-	// last chosen on the maps tab, first the first one listed there. The random map tab without a map selects nothing.
-	constexpr int Pick(int tab, int selected, int random, int last, int first)
+	// Each tab remembers its own selection. Visiting Custom must never start a build.
+	constexpr int Pick(int tab, int last_custom, int random, int last_official, int first)
 	{
-		if (tab == TAB_RANDOM) {
-			return(random);
-		}
-		if (selected >= 0 && selected != random) {
-			return(selected);
-		}
-		return(last >= 0 && last != random ? last : first);
+		if (tab == TAB_CUSTOM) return(last_custom >= 0 ? last_custom : random);
+		return(last_official >= 0 ? last_official : first);
 	}
+
 
 	// Does the working file of the generator hold a map this setup can show? It does when the setup was left with the
 	// random map picked, or when the file was built from the settings the setup remembers.
@@ -71,10 +93,10 @@ namespace MapTabs
 		return(file && (remembered || same_settings));
 	}
 
-	// One step up or down from focus, past SETTINGS to nothing and no further than the last saved map.
-	constexpr int Step_Focus(int focus, int step, int saved)
+	// Up from the generator releases keyboard focus. Down stops at the last map.
+	constexpr int Step_Focus(int focus, int step, int rows)
 	{
-		return(std::clamp(focus + step, (int)FOCUS_NONE, FOCUS_SAVED + std::max(saved, 0) - 1));
+		return(std::clamp(focus + step, (int)FOCUS_NONE, FOCUS_MAP + std::max(rows, 0) - 1));
 	}
 
 	// A seed out of the clock, 0 to 65535, that differs from the present one.

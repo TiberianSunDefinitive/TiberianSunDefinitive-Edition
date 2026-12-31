@@ -78,7 +78,7 @@ namespace AtmosFeatures
 		}
 		OptionInfo const & info = Info(option);
 		bool const green = (env == Atmosphere::ENV_TEMPERATE || env == Atmosphere::ENV_PACIFICNW);
-		return (green && info.Temperate) || (env == Atmosphere::ENV_DESERT && info.Desert) || (env == Atmosphere::ENV_TOKYO && info.Urban);
+		return (green && info.Temperate) || ((env == Atmosphere::ENV_DESERT || env == Atmosphere::ENV_BADLANDS) && info.Desert) || (env == Atmosphere::ENV_TOKYO && info.Urban);
 	}
 
 	/// The options in force under an atmosphere mode: none with it off.
@@ -125,8 +125,8 @@ namespace AtmosFeatures
 			static float const desert[3] = {0.80f, 0.64f, 0.44f};
 			static float const coast[3] = {0.66f, 0.76f, 0.72f};
 			static float const tokyo[3] = {0.68f, 0.76f, 0.88f};
-			float const * rgb = (env == ENV_DESERT) ? desert : ((env == ENV_PACIFICNW) ? coast : ((env == ENV_TOKYO) ? tokyo : temperate));
-			float const base_haze = (env == ENV_DESERT) ? HAZE_DESERT : ((env == ENV_TOKYO) ? 0.025f : HAZE_TEMPERATE);
+			float const * rgb = (env == ENV_DESERT || env == ENV_BADLANDS) ? desert : ((env == ENV_PACIFICNW) ? coast : ((env == ENV_TOKYO) ? tokyo : temperate));
+			float const base_haze = (env == ENV_DESERT || env == ENV_BADLANDS) ? HAZE_DESERT : ((env == ENV_TOKYO) ? 0.025f : HAZE_TEMPERATE);
 			float const haze = std::clamp(base_haze * scale * STRENGTH_HAZE, 0.0f, 0.3f);
 			if (s.Fog < haze) {
 				float const share = s.Fog / (s.Fog + haze);
@@ -167,7 +167,7 @@ namespace AtmosFeatures
 		if (!relief && !patches) {
 			return false;
 		}
-		bool const desert = (env == ENV_DESERT);
+		bool const desert = (env == ENV_DESERT || env == ENV_BADLANDS);
 		float const night = std::clamp(day_mix[3], 0.0f, 1.0f);
 		keep = std::clamp(keep, 0.0f, 1.0f);
 		static float const gap_temperate[3] = {1.10f, 1.05f, 0.92f};
@@ -214,7 +214,8 @@ namespace AtmosFeatures
 		return std::clamp(0.5f * mix[0] * STRENGTH_DEW, 0.0f, 1.0f);
 	}
 
-	/// The least dust film on vehicles and structures at an hour: the day's dust.
+	/// The least dust film on vehicles and structures at an hour: subtle clear-day baseline so units
+	/// stay crisp in fair desert weather while active dust storms/gusts carry full accumulation.
 	inline float Dust_Film(unsigned mask, Atmosphere::Env env, float hour)
 	{
 		if (!On(mask, OPT_DUST, env)) {
@@ -222,6 +223,6 @@ namespace AtmosFeatures
 		}
 		float mix[4];
 		Atmosphere::Daypart_Mix(hour, mix);
-		return std::clamp((0.40f * mix[1] + 0.20f * (mix[0] + mix[2])) * STRENGTH_DUST, 0.0f, 1.0f);
+		return std::clamp((0.06f * mix[1] + 0.03f * (mix[0] + mix[2])) * STRENGTH_DUST, 0.0f, 1.0f);
 	}
 }

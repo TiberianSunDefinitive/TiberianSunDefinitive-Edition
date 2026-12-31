@@ -59,6 +59,13 @@ int main(void)
 	Check(Restores_Memory(NEW), "a new house gets its memory back on a load");
 	Check(!Restores_Memory(CLASSIC), "a classic house starts a load with no memory, as 26.12.13 did");
 
+	Check(Restores_Record(CLASSIC, false, true, false, true), "a campaign computer gets back what it has seen");
+	Check(!Restores_Record(CLASSIC, false, true, false, false), "and nothing else");
+	Check(!Restores_Record(CLASSIC, true, true, true, false) && !Restores_Record(CLASSIC, true, true, false, true), "a campaign player's house gets none");
+	Check(Restores_Record(NEW, false, false, false, false) && Restores_Record(NEW, false, false, false, true), "a new skirmish computer gets every record back");
+	Check(!Restores_Record(CLASSIC, false, false, false, true), "a classic skirmish computer gets none");
+	Check(Restores_Record(CLASSIC, true, false, true, false) && !Restores_Record(CLASSIC, true, false, false, true), "a skirmish player gets only a player's own record");
+
 	Facts facts = Skirmish_New();
 	Check(Search_Runs(facts, true) && Defence_Runs(facts, true), "a new skirmish computer runs both");
 	Check(!Search_Runs(facts, false) && Defence_Runs(facts, true), "AINewSearch=no turns only the search off");

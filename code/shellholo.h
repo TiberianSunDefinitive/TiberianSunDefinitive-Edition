@@ -16,16 +16,23 @@
 
 #include "gpushell.h"
 #include "holodome.h"
+#include "savethumb.h"
 #include "shelldraw.h"
 #include "shellskin.h"
+#include "shelltheme.h"
+#include "shelltip.h"
 #include "wdttour.h"
 
 #include <cstdint>
 #include <future>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class ShellScreenClass;
+
+// Additional ShellHitType flag for wheel input handled entirely by the globe layer.
+constexpr int HOLO_HIT_ZOOM = 1 << 8;
 
 // The preview's #stage CSS variables, GDI and Nod (template.html:13-14, 43), as 0xRRGGBB.
 struct HoloPaletteType {
@@ -61,12 +68,6 @@ struct HoloPaletteType {
 	unsigned Signal = 0xB9EAFF;		// MenuStudio luminous focus ink
 	unsigned WashInk = 0x1F8FFF;	// MenuStudio gradient focus wash RGB
 	int WashAlpha = 92;				// MenuStudio wash peak alpha
-};
-
-enum ShellThemeMode {
-	SHELL_THEME_UNASSIGNED = 0,
-	SHELL_THEME_GDI = 1,
-	SHELL_THEME_NOD = 2
 };
 
 // A highlight: the scheme's orange in the Nod scheme, base in the GDI scheme. Besides the highlights it
@@ -154,6 +155,54 @@ class HoloMarqueesClass
 	private:
 		std::vector<HoloMarqueeType> Lines;
 };
+// The logos that turn, in the order of their layers (HOLO_SPIN_GDI on).
+enum HoloSpinType {
+	SPIN_GDI,
+	SPIN_NOD,
+	SPIN_EVA,
+	SPIN_CABAL,
+	SPIN_GDI_FS,	// Firestorm: the gilt Talon
+	SPIN_NOD_FS,	// Firestorm: the red scorpion
+	SPIN_COUNT,
+};
+inline int Holo_Side_Spin(bool nod) {return(nod ? SPIN_NOD : SPIN_GDI);}
+
+// The logos of a page. One turns while its control is pointed at or selected, then finishes its turn and rests facing
+// front. While the page is drawn (Begin to End) a logo is left out of it and kept here; each pass draws it over the
+// page, so a turning logo never has the page drawn again. Outside Begin and End it is drawn still, on the canvas.
+// So it is while the page moves in, so that the logos move with it; they start to turn once it stands.
+class HoloLogosClass
+{
+	public:
+		void Begin(double now);
+		void End(void);
+		// False when the logo has no sheet: the caller draws its own fallback. key tells the page's logos apart.
+		bool Add(ShellCanvasClass & canvas, int key, int kind, float x, float y, float size, bool active, int alpha = 255);
+		// Something drawn over the page here hides the logos taken so far (a tip, an open list, a notice).
+		void Cover(float x, float y, float w, float h) {if (Drawing) Covers.push_back({x, y, w, h, (int)Logos.size()});}
+		// Draws the logos taken so far on the page, facing front, and gives them up: a veil comes over them.
+		void Flush(ShellCanvasClass & canvas);
+		// Each pass: over the page, or over the window whose transform is given.
+		void Pass(void);
+		void Pass_Modal(float scale, float offx, float offy);
+		bool Turning(int key) const;
+		// The page must be drawn again: a logo came to rest, its sheet was still being read, or the page has moved in.
+		bool Page_Due(double now) const;
+	private:
+		struct LogoType {int Key; int Kind; float X, Y, Size; int Alpha;};
+		struct CoverType {float X, Y, W, H; int Count;};
+		struct TurnType {int Key; double Start; double Stop;};	// Stop < 0: still pointed at or selected
+		void Collect(float scale, float offx, float offy, std::vector<HoloDrawType> & out);
+		std::vector<LogoType> Logos;
+		std::vector<CoverType> Covers;
+		std::vector<TurnType> Turns;
+		double Drawn = -10.0;
+		bool Drawing = false;
+		bool Moving = false;
+		bool Baked = false;
+		bool Settled = false;
+		bool Waiting = false;
+};
 // A line whose digits each sit in a cell as wide as the widest digit (hud.cpp Digit_Cell), so a ticking number
 // does not shift; tracking as Text. x is the left, middle or right by align. Returns its width.
 float Holo_Number_Width(ShellCanvasClass & canvas, char const * text, ShellFontType font, float size, float tracking);
@@ -162,10 +211,6 @@ float Holo_Number(ShellCanvasClass & canvas, float x, float y, char const * text
 // A bordered chip (.vchips span, .chip, .hint): returns its width; right-aligned at x when right is set.
 float Holo_Chip(ShellCanvasClass & canvas, float x, float y, char const * text, float size, float padx, float pady, unsigned ink,
 	unsigned border, unsigned fill, int fillalpha, float tracking, bool right);
-// The .legend box (template.html:80-81, 657) standing on bottom at x: holders and the front by lean,
-// counted by state code (count[1..4]); the tour adds the SELECTED key.
-void Holo_Legend(ShellCanvasClass & canvas, HoloPaletteType const & pal, float x, float bottom, int const count[5], bool selected);
-
 // Gemini's marks (holomark.h): the W3N mark in its olive brass with the chisel bevel, and the GDI
 // falcon and Nod scorpion drawn in one ink. HOLO_MARK_W3N_NOD is the W3N mark in the Nod scheme's
 // copper-orange metal (decision 27), same shape and bevel.
@@ -183,6 +228,7 @@ float Holo_Mark_Width(HoloMarkType mark, float h);
 // Draws a mark with its top left at (x, y), h design units high, rasterised at the canvas's device size;
 // rgb is the faction marks' ink. Returns the width drawn.
 float Holo_Draw_Mark(ShellCanvasClass & canvas, HoloMarkType mark, float x, float y, float h, unsigned rgb = 0xFFFFFF, int alpha = 255);
+void Holo_Draw_Epic_Region(ShellCanvasClass & canvas, float x, float y, float radius, int alpha = 255);
 
 // A chip naming a side (decision 25): Gemini's faction mark in the chip's ink, left of the text, one
 // text size high (Gemini's 10 px mark beside its 10 px chip text), as Holo_Chip otherwise.
@@ -207,8 +253,8 @@ enum ShellSchemeSourceType {
 int Shell_Scheme_Side(int tourside);
 // 3-state MenuStudio theme honoring Options.ShellTheme (0 Auto, 1 Unassigned, 2 GDI, 3 Nod).
 ShellThemeMode Shell_Resolve_Theme(int tourside);
-// Pure helper (unit-testable) taking explicit option value instead of reading global Options.
-ShellThemeMode Shell_Resolve_Theme_Option(int option_value, int tourside);
+// In-match windows follow the local side in Auto, including direct launches without a front end.
+ShellThemeMode Shell_Match_Theme(void);
 // WDT locks the theme to the active tour faction when a side is chosen (2=GDI, 3/5=Nod).
 ShellThemeMode Wdt_Locked_Theme(int tour_side, int fallback_option);
 
@@ -250,16 +296,72 @@ enum HoloViewMode {
 };
 
 struct HoloArchiveItemType {
+	std::string File;
 	std::string Title;
 	std::string Kind;
-	std::string Side;
-	std::string Slot;
 	std::string Date;
-	std::vector<uint32_t> Thumb;
-	int ThumbW = 0;
-	int ThumbH = 0;
 	std::string Hex;
+	SaveArtType Art;
+	int Layer = -1;
+	int Width = 0;
+	int Height = 0;
 };
+
+namespace HoloArchive {
+	// Hit targets stay at the landing positions while the pictures travel.
+	enum { MAIN_CARD, NEXT_CARD, PREV_CARD };
+	inline constexpr int VISIBLE = 3;
+	inline constexpr HoloRectType Cards[VISIBLE] = {
+		{1984, 726, 1340, 516},
+		{2960, 1510, 406, 207},
+		{1736, 350, 406, 207}
+	};
+	inline constexpr int Step[VISIBLE] = {0, 1, -1};
+
+	inline int Index(int selected, int count, int card)
+	{
+		return((selected + count + Step[card]) % count);
+	}
+
+	inline int Hit(float x, float y, int count)
+	{
+		for (int card = 0; card < count && card < VISIBLE; ++card) {
+			auto const & r = Cards[card];
+			if (x >= r.X && x < r.X + r.W && y >= r.Y && y < r.Y + r.H) return(card);
+		}
+		return(-1);
+	}
+
+	struct Image {
+		uint32_t const * Pixels = nullptr;
+		int Width = 0;
+		int Height = 0;
+	};
+
+	struct Focus {
+		int Index = -1;
+		SaveMediaType Media;
+		bool ShowingMap = false;
+		int Frame = -1;
+		std::vector<std::string> Highlights;
+		int UploadedFrame = -1;
+		bool UploadedMap = false;
+
+		// The enlarged view keeps the exact image shown when it was opened.
+		Image Current(int index) const
+		{
+			if (index != Index) return {};
+			if (ShowingMap) return {Media.Map.data(), Media.MapWidth, Media.MapHeight};
+			if (Frame >= 0) return {Media.Frames[Frame].data(), Media.Width, Media.Height};
+			return {};
+		}
+	};
+
+	// Both the holotable and in-game dialog use the same carousel path.
+	HoloRectType Position(HoloRectType const * slots, int card, int count, float offset, float & opacity);
+	HoloRectType Crop(HoloRectType const & rect, int width, int height, double seconds);
+	std::string Hex_Sample(std::vector<uint32_t> const & pixels);
+}
 
 struct HoloSkirmishPreviewType {
 	std::string MapName;
@@ -294,12 +396,12 @@ struct HoloHudType {
 	bool Neutral = false;
 	int Spot = -1;			// the menu's spotlit front territory: hot reticle and callout
 	int Selected = -1;		// the tour's selection: hot reticle
-	int Leader = -1;		// the tour: the territory the INFO panel shows, joined to it by a line
+
 	// The tour's #tip at the cursor (design units): a territory under the mouse, -1 none.
 	int Tip = -1;
 	double TipX = 0.0, TipY = 0.0;
-	std::string TipHead;
-	std::string TipName;
+	std::string_view TipHead;
+	std::string_view TipName;
 	unsigned TipRgb = 0xF4F6F5;
 	// MenuStudio campaign overlay on the globe.
 	std::string CampaignStage;
@@ -332,6 +434,7 @@ struct HoloHudType {
 	HoloOrderCalloutType Order;
 	HoloRectType * OutOrderHit = nullptr;
 	bool HideOrbits = false;
+	bool ShowRelayRegions = false;
 	float HudOpacity = 1.0f;
 };
 
@@ -365,7 +468,7 @@ class HoloShellClass
 		// Seconds since the program started, matches and other screens included (the QUIT row's SESSION tile).
 		static double Session(void);
 		// Advances the clock for this pass and returns the step, at most 0.1 s (the preview's dt).
-		double Tick(void);
+		double Tick(double media_time = -1.0);
 		// Test only (HoloShot): holds the clock at t; each Tick then steps exactly 1/60 s.
 		void Freeze(double t);
 		// Test only (HoloShot): the pointer a frozen clock leans the lattice towards (-1..1 over the frame);
@@ -383,8 +486,6 @@ class HoloShellClass
 		bool Can_Reuse_Page(int width, int height, void const * owner) const;
 		ShellCanvasClass & Reuse_Page(int width, int height, float scale, float offx, float offy);
 		void Commit_Page_Rects(HoloRectType const * rects, int count);
-		// The next page belongs to another screen (menu <-> tour): it crossfades .4 s (.screen, template.html:22).
-		void Screen_Change(void) {ScreenFade = true;}
 
 		// True once after the GPU lost its textures (or before the first page): every layer must be sent again.
 		bool Layers_Lost(void);
@@ -400,9 +501,14 @@ class HoloShellClass
 		void Drop_Sprite(int slot) {if (slot >= 0 && slot < HOLO_SPRITE_COUNT) SpriteValid[slot] = false;}
 		// Device pixels per design unit in this pass's frame.
 		float Frame_Scale(void) const {return(Frame.Scale > 0.0f ? Frame.Scale : 1.0f);}
+		float Frame_X(void) const {return(Frame.OffX);}
+		float Frame_Y(void) const {return(Frame.OffY);}
+		void Add_Device_Draw(HoloDrawType draw);	// its rectangle in device pixels
 
 		// Starts this pass's frame: backdrop, transform, time. The screen then adds its dome and draws.
 		HoloFrameType & Begin_Frame(float scale, float offx, float offy);
+		// The whole screen in design units: the page, and on a screen of another shape the bands beside it.
+		HoloRectType Screen_Rect(void) const;
 		void Add_Page(void);
 		void Add_Draw(HoloDrawType const & draw);
 		void Add_Fill(float x, float y, float w, float h, uint32_t argb, float opacity = 1.0f);
@@ -422,7 +528,10 @@ class HoloShellClass
 		void Set_Under(void (*pass)(void *), void * context) {UnderPass = pass; UnderContext = context;}
 		void Get_Under(void (*&pass)(void *), void *& context) const {pass = UnderPass; context = UnderContext;}
 		bool Can_Modal(void) const;
-		void Set_Modal(bool on) {Modal = on;}
+		void Set_Modal(bool on) {Modal = on; if (!on) ModalLogos.clear();}
+		// The window's logos, drawn over it; their rectangles are in device pixels.
+		void Set_Modal_Logos(std::vector<HoloDrawType> const & logos) {ModalLogos = logos;}
+		void Set_Modal_Panels(HoloAnim::Panels const & parts, unsigned fill) {ModalParts = parts; ModalFill = fill;}
 		void Run_Under(void);
 
 		// The globe. Start_Globe builds the rasters on a worker thread the first time; until they
@@ -435,6 +544,8 @@ class HoloShellClass
 		void Set_Highlight(int selected, int hot);
 		// Eases the dome towards a layout (design units) and, in monochrome, drifts it (template.html:758-762).
 		void Step_Globe(double dt, HoloDome::LayoutType const & target, bool mono, bool nod, bool hold_aim = false, bool neutral = false);
+		ShellTip::MapLabels const & Hud_Labels() const {return HudLabels;}
+		bool Globe_Settled() const;
 		void Aim(double lat, double lon) {TLat = lat; TLon = lon;}
 		// MenuStudio view crossfades (earth / tour / relays / chip / archive / skirmish).
 		void Set_View_Mode(HoloViewMode mode);
@@ -447,15 +558,17 @@ class HoloShellClass
 		// Shared MenuStudio dimmed backdrop for subpages (Earth, Relays, Chip).
 		void Fill_Studio_Backdrop(double dt, HoloViewMode mode, ShellThemeMode theme, float dim = 0.50f);
 		// MenuStudio archive (Saves) & skirmish viewfinder row previews.
-		void Draw_Archive_View(std::vector<HoloArchiveItemType> const & items, int active_index, ShellThemeMode theme, float opacity = 1.0f);
+		void Draw_Archive_View(std::vector<HoloArchiveItemType> const & items, int active_index, int hover, ShellThemeMode theme,
+			float opacity, HoloAnim::ArchiveTurn const & turn, HoloArchive::Focus * focus = nullptr);
 		void Draw_Skirmish_Preview(HoloSkirmishPreviewType const & preview, ShellThemeMode theme, float opacity = 1.0f);
 		void Draw_Skirmish_Scrim(float opacity);
 		// Animated 3D metallic flame title wordmark (falls back to static TITLE_CAST.PNG or false if missing).
 		bool Add_Title_Wordmark(float x, float y, float w, bool animated);
 		// Field-worn 3D spinning faction medallion (FieldHUD spec: 120 frames, 30 fps, opposite spin).
-		bool Add_Spinning_Emblem(int slot, bool nod, float x, float y, float size, bool animate = true, float opacity = 1.0f);
-		// Kind: 0 = GDI, 1 = Nod, 2 = EVA (Shell\EVA_SPIN.PNG).
-		bool Add_Spinning_Emblem_Kind(int slot, int kind, float x, float y, float size, bool animate = true, float opacity = 1.0f);
+		bool Add_Spinning_Emblem(int slot, bool nod, float x, float y, float size, bool animate = false, float opacity = 1.0f);
+		// A logo (HoloSpinType) after so many seconds of turning, for the caller to place.
+		bool Spin_Draw(int kind, double seconds, HoloDrawType & draw);
+		void Put_Logos_On_Page(void);	// for the copy of a page that moves out
 		// The mouse in design units: the lattice leans towards it (Gemini's bgMouse; ignored while frozen).
 		void Set_Pointer(double x, double y);
 		// A drag on the globe (design units; template.html:726): longitude follows x, latitude y, at once.
@@ -468,21 +581,29 @@ class HoloShellClass
 		// The scheme last set: the main menu's (decision 17), which the flat pages drawn on the holotable wear.
 		bool Scheme_Nod(void) const {return(SchemeNod);}
 		ShellThemeMode Scheme_Theme(void) const {return(SchemeTheme);}
+		// Keep the profile's Auto choice even while an explicit scheme is selected.
+		void Set_Tour_Side(int side) {TourSide = side;}
+		int Tour_Side(void) const {return(TourSide);}
 		// The lattice backdrop alone (a flat page on the holotable): page colour, drift, streaks, pulses; no dome.
 		// dt: the pass's step, which eases the lattice's lean towards the mouse as the dome's passes do.
 		void Fill_Backdrop(double dt);
-		// A change between screens that do not share the dome (the menu and a flat page): the frame on screen now is
-		// presented once more and copied whole; the next screen's passes draw that copy over everything, fading out
-		// over .4 s (the menu's .screen ease) on the holotable's clock. Take_Cover does nothing when the holotable is
-		// not on screen or a cover was taken since the last Start_Cover; Start_Cover starts the fade of the copy taken.
-		void Take_Cover(void);
+		// Snapshot the outgoing frame before its textures are reused by the next screen.
+		HoloLayoutType & Navigation_Layout(void) {return Frame.Layout;}
+		void Set_Navigation_Origin(float x, float y, float w, float h) {PendingOrigin = {x, y, w, h};}
+		HoloRectType Take_Cover(HoloAnim::Navigation motion = HoloAnim::Navigation::Forward,
+			HoloAnim::Panel destination = {}, float dim = 0.0f);
 		void Start_Cover(void);
 		bool Cover_Active(void) const;
+		// The page itself moves; under a window that opens or closes it stands.
+		bool Page_Moving(void) const {return(Cover_Active() && CoverMotion != HoloAnim::Navigation::OpenDialog && CoverMotion != HoloAnim::Navigation::CloseDialog);}
+		bool Changing_Tab(void) const {return HoloAnim::Direction(CoverMotion) != 0;}
 		HoloDome::DomeType const & Dome(void) const {return(Globe);}
 		HoloDome::RectType const & Clip(void) const {return(GlobeClip);}
 		double Mono(void) const {return(MonoMix);}
+		// The globe in one colour at once, for a page that shows no territories.
+		void Snap_Mono(void) {MonoMix = 1.0;}
 		// Puts the backdrop, ground, dome, corona and pulses into this pass's frame; beam = slot or -1.
-		void Fill_Globe(int beam, float dim = 1.0f, bool map_nod = false, bool map_neutral = false, bool use_map_theme = false);
+		void Fill_Globe(int beam, float dim = 1.0f, bool map_nod = false, bool map_neutral = false, bool use_map_theme = false, bool territories = true);
 		// Draws the dome's HUD (layer L4) for this pass and adds it to the frame.
 		void Draw_Hud(HoloHudType const & hud);
 
@@ -506,22 +627,32 @@ class HoloShellClass
 		double PageStart;
 		double PageLength;
 		unsigned Generation;
-		bool ScreenFade;
 
 		ShellCanvasClass Sprite;
 		HoloRectType SpriteRect[HOLO_SPRITE_COUNT];
 		bool SpriteValid[HOLO_SPRITE_COUNT];
 
 		HoloFrameType Frame;
-		double EntryStart;		// the first holotable present after a 16-bit one
+		double EntryStart;
+		bool HandedOver = false;
 		bool SchemeNod = false;
 		ShellThemeMode SchemeTheme = SHELL_THEME_UNASSIGNED;
-		bool CoverTaken = false;	// a copy of the frame waits for its fade
+		int TourSide = 0;
+		HoloAnim::Navigation CoverMotion = HoloAnim::Navigation::Forward;
+		HoloRectType PendingOrigin;
+		HoloRectType CoverOrigin;
+		HoloLayoutType CoverLayout;
+		HoloAnim::Panel CoverDestination;
+		float CoverDim = 0.0f;
+		bool CoverTaken = false;
+		float CoverFrom = 0.0f;
 		double CoverStart = -10.0;
 		void (*UnderPass)(void *);
 		void * UnderContext;
 		bool InUnder;
 		bool Modal;
+		HoloAnim::Panels ModalParts;
+		unsigned ModalFill = 0;
 
 		std::future<HoloGlobeDataType *> GlobeJob;
 		bool GlobeStarted;
@@ -556,12 +687,28 @@ class HoloShellClass
 		std::vector<HoloDome::PulseType> Pulses;
 		HoloDome::StreakTrackType Streaks[HoloDome::LATTICE_STREAKS];
 		ShellCanvasClass Hud;
+		struct GlobeLabel {
+			std::string Name;
+			unsigned Ink;
+			bool Orbit;
+			bool operator==(GlobeLabel const &) const = default;
+		};
+		std::vector<GlobeLabel> GlobeLabels;
+		std::vector<HoloDrawType> GlobeLabelDraws;
+		float GlobeLabelScale = 0.0f;
 		ShellCanvasClass CampaignStageCanvas;
 		std::string CampaignStageKey;
 		unsigned CampaignStageGen = 0;
-		double CampaignStageLastClock = -10.0;
 		HoloRectType CampaignStageRect = {};
-		double HudLastUploadClock = -10.0;
+		// Slots 8-14 are menu tiles/cards, 15-16 emblems, 17-23 marquees.
+		static constexpr int TOUR_TIP_SLOT = 7;
+		ShellTip::MapLabels HudLabels;
+		int TipRegion = -1;
+		bool TipIsLine = false;		// The name on one line at the foot of the globe, with no room beside the mouse.
+		bool Front_Under(ShellTip::Box const & box, int except) const;
+		unsigned TipColor = 0;
+		std::string TipHeading, TipTitle;
+		std::string OrderLabelKey;
 		std::string HudLastInteractKey;
 		std::string HudLastPoseKey;
 		HoloRectType HudLastArea = {};
@@ -595,35 +742,29 @@ class HoloShellClass
 		ShellCanvasClass ChipBoard;
 		ShellCanvasClass ChipOverlay;
 		ShellCanvasClass ArchiveCanvas;
-		double ArchiveAnimStart = 0.0;
-		int ArchiveLastIndex = -1;
-		int ArchivePrevIndex = -1;
-		std::string ArchiveLastKey;
-		HoloArchiveItemType ArchivePrevItem;
-		struct ArchiveThumbCacheType { std::string Key; int W = 0; int H = 0; unsigned Gen = 0; };
-		ArchiveThumbCacheType ArchiveThumbs[4];
-		double ArchiveOverlayTime = -10.0;
-		double ArchiveOverlayClock = -10.0;
-		int ArchiveOverlayTheme = -1;
-		int ArchiveOverlayHexTick = -1;
 		std::string ArchiveOverlayKey;
+		float ArchiveOverlayScale = 0.0f;
 		unsigned ArchiveOverlayGen = 0;
-		int ArchiveOverlayW = 0;
-		int ArchiveOverlayH = 0;
+		float ArchiveTitleOverflow = 0.0f;
+		double ArchiveTitleStart = 0.0;
+		int ArchiveTitleStep = 0;
 		ShellCanvasClass WordmarkCanvas;
 		int WordmarkFrame = -999;
 		unsigned WordmarkGen = 0;
 		struct SpinCacheType { int Nod = -1; int Frame = -1; unsigned Gen = 0; };
 		SpinCacheType SpinCache[HOLO_SPRITE_COUNT];
-		unsigned SpinAtlasGen[3] = {0, 0, 0};
+		unsigned SpinAtlasGen[SPIN_COUNT] = {};
+		std::vector<HoloDrawType> ModalLogos;
 		void Ensure_Chip_Board(ShellThemeMode theme);
 };
 
 // Shared 3D field-worn spinning faction medallion helpers (Shell\EMBLEM_{GDI,NOD}_SPIN.PNG, Shell\EVA_SPIN.PNG).
 // Flat / unfocused callers pass animate=false for frame 0; live holotable passes call Add_Spinning_Emblem.
 bool Shell_Has_Spin_Emblem(bool nod);
-bool Shell_Has_Spin_Eva(void);
+bool Shell_Has_Spin(int kind);
+bool Shell_Spin_Pending(int kind);	// its sheet is still being read by the start-up worker
 bool Shell_Get_Spin_Frame(bool nod, int frame, uint32_t const *& out_px, int & out_cell);
+bool Shell_Draw_Spin(ShellCanvasClass & canvas, int kind, float x, float y, float size, int alpha = 255);	// facing front
 bool Shell_Draw_Spin_Emblem(ShellCanvasClass & canvas, bool nod, float x, float y, float size, double clock_sec = 0.0, bool animate = false, int alpha = 255);
 
 void Shell_Holo_Release(void);
@@ -635,6 +776,8 @@ void Shell_Holo_Hand_Over(void);
 // holotable states there and the game exits. HoloShotClock= is the clock each still is taken at (default 12 s).
 char const * Holo_Shot_Folder(void);
 double Holo_Shot_Clock(void);
+// Test only: [Benchmark] HoloShotSet=previews records the option previews in a match (previewfilm.h).
+bool Holo_Shot_Previews(void);
 // Test only: [Benchmark] HoloShotSet=r3 shoots only round 3's stills (queue/w2/holoshell-2500-r3.md).
 bool Holo_Shot_Round3(void);
 // Test only: [Benchmark] HoloShotSet=r4 shoots only round 4's stills (queue/w2/holoshell-2500-r4.md).
@@ -648,6 +791,9 @@ bool Holo_Shot_Pages(void);
 // Test only: [Benchmark] HoloShotSet=p2a: the backdrop under the interface (P1) and the online pages, part 2 group A
 // (queue/w2/holopages-2520.md).
 bool Holo_Shot_Pages_A(void);
+bool Holo_Shot_Multiplayer(void);
+bool Holo_Shot_Archive(void);
+bool Holo_Shot_Logos(void);
 // Test only: [Benchmark] HoloShotSet=p2b: the top bar (P5) and the campaign pages, part 2 group B
 // (queue/w2/holopages-2520.md).
 bool Holo_Shot_Pages_B(void);
@@ -665,6 +811,9 @@ bool Holo_Shot_Hdr(void);
 // Test only: [Benchmark] HoloShotSet=options (queue/w2/wave-3600.md, options-3607): every page of Options on the
 // holotable at the run's own size, then the options saved as leaving the screen saves them.
 bool Holo_Shot_Options(void);
+// Test only: [Benchmark] HoloShotSet=optprev, or hudtrial with a HudTrialTag that starts with optprev: the Options
+// pages with their preview pictures, on the holotable or over the match.
+bool Holo_Shot_Options_Preview(void);
 // Test only: [Benchmark] HoloShotSet=unbox (queue/w2/wave-3600.md, unbox-3608): Options, Skirmish and the campaign page
 // with their hovered, open and claimed states.
 bool Holo_Shot_Open(void);
@@ -673,6 +822,7 @@ bool Holo_Shot_Back(void);
 // skirmish setup on the holotable, START is clicked through Step, and Holo_Shot_Match_Tick (each pass of the game's
 // main loop) takes the first game frame and the 60th, then ends the run.
 bool Holo_Shot_Match(void);
+bool Holo_Shot_Live_Play(void);
 void Holo_Shot_Match_Tick(void);
 // Test only: [Benchmark] HoloShotSet=s3001 (queue/w2/wave-3000.md, shellstyle-3001) in a -SPAWN campaign run: the briefing
 // (while loading and when ready) and the operations map take stills of themselves and go on by themselves, and

@@ -39,6 +39,8 @@ class SaveManagerClass
 		bool Request_Multiplayer_Save(char const * descr, bool quiet);
 		bool Request_Player_Save(void);
 		void Post_Save_Notice(int text);
+		// A loaded save without its map picture, as after a cloud restore, gets one drawn from the battlefield.
+		void Restore_Thumbnail(char const * file_name);
 
 		void Reset_Multiplayer_Save_State(void);
 		void Disable_Multiplayer_Saving(void);
@@ -71,6 +73,7 @@ class SaveManagerClass
 		bool SpawnCopyPending = false;
 		std::string PendingSaveFileName;
 		std::string PendingSaveDescription;
+		std::string PendingThumbnail;
 		bool QuickSaveRequested = false;
 		bool QuickLoadInProgress = false;
 		QuickSaveTieClass QuickSaveTie;

@@ -10,6 +10,7 @@
 #include "gpushell.h"
 
 #include "dbgprint.h"
+#include "gpupost.h"
 #include "hudanimcameo.h"
 #include "transientbuf.h"
 
@@ -37,12 +38,21 @@
 #include "dxbc/vs_glow.sc.bin.h"
 #include "dxil/vs_glow.sc.bin.h"
 #include "spirv/vs_glow.sc.bin.h"
+#include "dxbc/fs_weather.sc.bin.h"
+#include "dxil/fs_weather.sc.bin.h"
+#include "spirv/fs_weather.sc.bin.h"
 #include "dxbc/fs_holoshell.sc.bin.h"
 #include "dxil/fs_holoshell.sc.bin.h"
 #include "spirv/fs_holoshell.sc.bin.h"
 #include "dxbc/fs_shell_layer.sc.bin.h"
 #include "dxil/fs_shell_layer.sc.bin.h"
 #include "spirv/fs_shell_layer.sc.bin.h"
+#if __has_include(<dxbc/fs_shell_glass.sc.bin.h>) && __has_include(<dxil/fs_shell_glass.sc.bin.h>) && __has_include(<spirv/fs_shell_glass.sc.bin.h>)
+#define OPENTS_GPU_GLASS 1
+#include "dxbc/fs_shell_glass.sc.bin.h"
+#include "dxil/fs_shell_glass.sc.bin.h"
+#include "spirv/fs_shell_glass.sc.bin.h"
+#endif
 #endif
 
 namespace {
@@ -80,6 +90,11 @@ unsigned _Generation = 0;
 bgfx::VertexLayout _Layout;
 bgfx::ProgramHandle _DomeProg = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle _LayerProg = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle _GlassProg = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _GlassBounds = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle _IndicatorProg = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _IndicatorDepth = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _IndicatorTransform = BGFX_INVALID_HANDLE;
 
 enum {
 	U_FRAME, U_TIME, U_DOME, U_CLIP, U_APEX, U_INV0, U_INV1, U_INV2, U_GROUND, U_PAGE, U_LATTICE,
@@ -112,7 +127,9 @@ struct HudCameoSlot {
 	bool Active = false;
 	std::string Stem;
 	int X = 0, Y = 0, W = 0, H = 0;
-	uint32_t PhaseOffsetMs = 0;
+	HoloAnim::Panel Crop;
+	bool Animate = false;
+	uint64_t AnimStartMs = 0;
 	bgfx::TextureHandle OverlayTex = BGFX_INVALID_HANDLE;
 	int OverlayTexW = 0, OverlayTexH = 0;
 	int OverlayW = 0, OverlayH = 0;
@@ -159,13 +176,28 @@ int _CaptureH = 0;
 std::vector<uint32_t> _CapturePixels;
 bool _ExitValid = false;
 bool _IngameModalActive = false;
+std::chrono::steady_clock::time_point _ModalStart;
+struct ModalTransition {
+	ModalLayoutType Current;
+	ModalLayoutType Previous;
+	HoloAnim::Navigation Motion = HoloAnim::Navigation::None;
+	HoloAnim::Panel Next{0, 0, 0, 0};
+	bool Closing = false;
+	bool Parent = false;
+};
+ModalTransition _Modal;
 bool _HudSuperActive = false;
 int _HudSuperX = 0, _HudSuperY = 0, _HudSuperW = 0, _HudSuperH = 0;
-bgfx::TextureHandle _CoverTex = BGFX_INVALID_HANDLE;	// BLIT_DST: a copy of the screen before, faded out over the next
+bgfx::TextureHandle _CoverTex = BGFX_INVALID_HANDLE;
+bgfx::TextureHandle _BackdropTex = BGFX_INVALID_HANDLE;
+bgfx::TextureHandle _LiveTex = BGFX_INVALID_HANDLE;
 int _CoverW = 0;
 int _CoverH = 0;
 bool _CoverWanted = false;
 bool _CoverReady = false;
+bool _LiveReady = false;
+bool _CoverPage = false;
+bool _LivePage = false;
 std::chrono::steady_clock::time_point _ExitStart;
 double _ExitLength = 0.0;
 
@@ -227,6 +259,8 @@ void Destroy_Cameo_Resources(void)
 	for (HudCameoSlot & s : _HudCameoSlots) {
 		Destroy(s.OverlayTex);
 		s.Active = false;
+		s.Animate = false;
+		s.AnimStartMs = 0;
 		s.Stem.clear();
 		s.OverlayTexW = s.OverlayTexH = 0;
 		s.OverlayW = s.OverlayH = 0;
@@ -237,6 +271,9 @@ void Destroy_Cameo_Resources(void)
 
 void Destroy_Textures(void)
 {
+	_HudSuperActive = false;
+	_IngameModalActive = false;
+	_Modal = {};
 	for (LayerTex & layer : _Layers) {
 		Destroy_Layer(layer);
 	}
@@ -389,16 +426,9 @@ void Set_Rgb(int index, uint32_t rgb, float w)
 }
 
 
-bool Quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, float t0, float t1,
-	float r, float g, float b, float a)
+bool Quad(Vertex const (&quad)[4])
 {
 	if (TransientBuf::Avail_Vertices(4, _Layout) < 4 || TransientBuf::Avail_Indices(6) < 6) return(false);
-	Vertex const quad[4] = {
-		{x0, y0, u0, v0, t0, t1, 0, 0, r, g, b, a},
-		{x1, y0, u1, v0, t0, t1, 0, 0, r, g, b, a},
-		{x1, y1, u1, v1, t0, t1, 0, 0, r, g, b, a},
-		{x0, y1, u0, v1, t0, t1, 0, 0, r, g, b, a},
-	};
 	bgfx::TransientVertexBuffer tvb;
 	bgfx::TransientIndexBuffer tib;
 	bgfx::allocTransientVertexBuffer(&tvb, 4, _Layout);
@@ -410,6 +440,19 @@ bool Quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, 
 	bgfx::setVertexBuffer(0, &tvb);
 	bgfx::setIndexBuffer(&tib);
 	return(true);
+}
+
+
+bool Quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, float t0, float t1,
+	float r, float g, float b, float a)
+{
+	Vertex const quad[4] = {
+		{x0, y0, u0, v0, t0, t1, 0, 0, r, g, b, a},
+		{x1, y0, u1, v0, t0, t1, 0, 0, r, g, b, a},
+		{x1, y1, u1, v1, t0, t1, 0, 0, r, g, b, a},
+		{x0, y1, u0, v1, t0, t1, 0, 0, r, g, b, a},
+	};
+	return(Quad(quad));
 }
 
 } // namespace
@@ -451,6 +494,15 @@ bool GpuShell_Init(void)
 		_LayerSampler = bgfx::createUniform("s_slTex", bgfx::UniformType::Sampler);
 		_UvSampler = bgfx::createUniform("s_slUv", bgfx::UniformType::Sampler);
 		_LayerInfoUniform = bgfx::createUniform("u_slInfo", bgfx::UniformType::Vec4);
+#if defined(OPENTS_GPU_GLASS)
+		_GlassProg = Make_Program(vs(), Load_Shader(fs_shell_glass_dxbc, sizeof(fs_shell_glass_dxbc), fs_shell_glass_dxil,
+			sizeof(fs_shell_glass_dxil), fs_shell_glass_spv, sizeof(fs_shell_glass_spv)));
+		if (bgfx::isValid(_GlassProg)) _GlassBounds = bgfx::createUniform("u_sgBounds", bgfx::UniformType::Vec4, 2);
+#endif
+		_IndicatorProg = Make_Program(vs(), Load_Shader(fs_weather_dxbc, sizeof(fs_weather_dxbc), fs_weather_dxil,
+			sizeof(fs_weather_dxil), fs_weather_spv, sizeof(fs_weather_spv)));
+		_IndicatorDepth = bgfx::createUniform("s_wxDepth", bgfx::UniformType::Sampler);
+		_IndicatorTransform = bgfx::createUniform("u_wxDepth", bgfx::UniformType::Vec4);
 		Restore_Globe();
 		_Ready = true;
 	} else {
@@ -473,6 +525,8 @@ void GpuShell_Shutdown(void)
 	Destroy(_CaptureTex);
 	Destroy(_ExitTex);
 	Destroy(_CoverTex);
+	Destroy(_BackdropTex);
+	Destroy(_LiveTex);
 	_CoverW = _CoverH = 0;
 	_CoverWanted = false;
 	_CoverReady = false;
@@ -493,6 +547,11 @@ void GpuShell_Shutdown(void)
 	Destroy(_LayerSampler);
 	Destroy(_UvSampler);
 	Destroy(_LayerInfoUniform);
+	Destroy(_GlassProg);
+	Destroy(_GlassBounds);
+	Destroy(_IndicatorProg);
+	Destroy(_IndicatorDepth);
+	Destroy(_IndicatorTransform);
 	_Initialized = false;
 	_Ready = false;
 	_Armed = false;
@@ -629,6 +688,10 @@ void GpuShell_Upload_Nv12(int layer, uint8_t const * planes, int width, int heig
 		l.Width = width;
 		l.Height = height;
 		l.Kind = LAYER_NV12;
+		if (!bgfx::isValid(l.Tex) || !bgfx::isValid(l.Uv)) {
+			Destroy_Layer(l);
+			return;
+		}
 	}
 	l.Bt709 = bt709;
 	l.Full = fullrange;
@@ -752,6 +815,8 @@ void GpuShell_Release(void)
 	_Sat.shrink_to_fit();
 	_BaseW = _BaseH = _IdsW = _IdsH = _SatW = _SatH = 0;
 	Destroy(_CoverTex);
+	Destroy(_BackdropTex);
+	Destroy(_LiveTex);
 	_CoverW = _CoverH = 0;
 	_CoverWanted = false;
 	_CoverReady = false;
@@ -778,6 +843,361 @@ void Submit_Cover(uint16_t view, bgfx::TextureHandle tex, float opacity, int fra
 	bgfx::setTexture(1, _UvSampler, _WhiteTex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
 	bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
 	bgfx::submit(view, _LayerProg);
+}
+
+
+using Panel = HoloAnim::Panel;
+
+
+struct GlassPass {
+	uint16_t View;
+	float W, H;
+	bool Flip;
+	bool Vertical;
+	bool Overlay = false;
+
+	void Ground(Panel box, unsigned colour, float opacity = 1.0f, float brightness = 1.0f) const
+	{
+		if (box.W <= 0 || box.H <= 0 || opacity <= 0) return;
+		float const a = brightness * opacity / 255.0f;
+		if (!Quad(std::round(box.X * W), std::round(box.Y * H), std::round((box.X + box.W) * W), std::round((box.Y + box.H) * H),
+			0, 0, 1, 1, 1, 0, ((colour >> 16) & 255) * a, ((colour >> 8) & 255) * a, (colour & 255) * a, opacity)) return;
+		float const info[4] = {1, 1, 0, 0};
+		bgfx::setUniform(_LayerInfoUniform, info);
+		bgfx::setTexture(0, _LayerSampler, _WhiteTex);
+		bgfx::setTexture(1, _UvSampler, _WhiteTex);
+		bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+		bgfx::submit(View, _LayerProg);
+	}
+
+	void Draw(Panel box, Panel sample, bgfx::TextureHandle content, float tilt, float opacity, float brightness = 1.0f,
+		Panel clip = {}) const
+	{
+		float const x = std::max(box.X, clip.X);
+		float const y = std::max(box.Y, clip.Y);
+		float const right = std::min(box.X + box.W, clip.X + clip.W);
+		float const bottom = std::min(box.Y + box.H, clip.Y + clip.H);
+		if (opacity <= 0 || right <= x || bottom <= y || sample.W <= 0 || sample.H <= 0) return;
+		bool const page = Overlay || (content.idx == _CoverTex.idx && _CoverPage) || (content.idx == _LiveTex.idx && _LivePage);
+		if (!Quad(x * W, y * H, right * W, bottom * H, x, y, right, bottom, page ? 1.0f : 0.0f, tilt, Vertical ? 1.0f : 0.0f, 1, 1, opacity)) return;
+		float const rects[2][4] = {{box.X, box.Y, box.W, box.H}, {sample.X, sample.Y, sample.W, sample.H}};
+		float const info[4] = {W, H, Flip && !page ? -1.0f : 1.0f, brightness};
+		bgfx::setUniform(_GlassBounds, rects, 2);
+		bgfx::setUniform(_LayerInfoUniform, info);
+		bgfx::setTexture(0, _LayerSampler, content, BGFX_SAMPLER_UVW_CLAMP);
+		bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+		bgfx::submit(View, _GlassProg);
+	}
+
+	void Still(Panel bounds, bgfx::TextureHandle content, float opacity = 1.0f, float brightness = 1.0f) const
+	{
+		// Snap to the same pixel edges as the page layer.
+		float const x = std::round(bounds.X * W) / W;
+		float const y = std::round(bounds.Y * H) / H;
+		Panel const box = {x, y, std::round((bounds.X + bounds.W) * W) / W - x, std::round((bounds.Y + bounds.H) * H) / H - y};
+		Draw(box, box, content, 0, opacity, brightness);
+	}
+
+	void Sheet(Panel box, Panel sample, bgfx::TextureHandle content, float tilt, float opacity, Panel clip = {}) const
+	{
+		if (box.W * W < 1 || box.H * H < 1 || sample.W <= 0 || sample.H <= 0 || opacity <= 0) return;
+		Draw(box, HoloAnim::Fit(sample, box), content, tilt, opacity, 1.0f, clip);
+	}
+
+	void Group(Panel space, Panel sample, bgfx::TextureHandle content, float offset) const
+	{
+		Panel const box = HoloAnim::Slide(space, sample, offset, Vertical);
+		Draw(box, sample, content, offset, 1, 1, space);
+	}
+
+
+	void Carousel(Panel box, Panel previous, Panel next, float t, float direction) const
+	{
+		auto card = [&](Panel sample, float offset, bgfx::TextureHandle front) {
+			Panel const c = HoloAnim::Carousel(offset, Vertical);
+			Panel const p = {box.X + c.X * box.W, box.Y + c.Y * box.H, c.W * box.W, c.H * box.H};
+			Sheet(p, sample, front, offset, 1.0f, box);
+		};
+		card(previous, -direction * t, _CoverTex);
+		card(next, direction * (1.0f - t), _LiveTex);
+	}
+
+	void Outside(Panel target, Panel hole, bgfx::TextureHandle content, float opacity = 1.0f) const
+	{
+		HoloAnim::Panels mask;
+		mask.Add(hole);
+		mask.Outside(target, [&](Panel p) {Still(p, content, opacity);});
+	}
+
+	void Preview(Panel compact, Panel full, bgfx::TextureHandle archive, bgfx::TextureHandle enlarged, float progress) const
+	{
+		// Keep the archive behind the moving image until it covers the enlarged viewport.
+		Still({}, archive);
+		// The two footers have different controls in the same positions.
+		if (progress > 0.85f) Outside({}, full, enlarged);
+		Sheet(HoloAnim::Grow(compact, full, progress), full, enlarged, 0, 1);
+	}
+
+	void Assemble(Panel target, Panel origin, HoloAnim::Panels const & parts, bgfx::TextureHandle content, float phase, unsigned fill = 0) const
+	{
+		float const t = HoloAnim::Travel(phase);
+		if (origin.W <= 0 || origin.H <= 0) {
+			origin = HoloAnim::Grow({target.X + target.W * 0.5f, target.Y + target.H * 0.5f, 0, 0}, target, 0.78f);
+		}
+		float const tilt = 2.4f * t * (1.0f - t);
+		if (!parts.Count) {
+			Sheet(HoloAnim::Grow(origin, target, t), target, content, tilt, HoloAnim::Travel(phase * 3.2f));
+			return;
+		}
+
+		// The frame reaches its destination first. Each pane settles towards the edge nearest the button.
+		float const open = HoloAnim::Travel(phase * 1.6f);
+		Panel const frame = HoloAnim::Grow(origin, target, open);
+		Panel const crop = HoloAnim::Fit(target, frame);
+		auto project = [&](Panel rect) {
+			return Panel{frame.X + (rect.X - crop.X) * frame.W / crop.W, frame.Y + (rect.Y - crop.Y) * frame.H / crop.H,
+				rect.W * frame.W / crop.W, rect.H * frame.H / crop.H};
+		};
+		if (fill) Ground(frame, fill, open);
+		parts.Outside(target, [&](Panel p) {Draw(project(p), p, content, 0, open, 1, frame);});
+		for (int i = 0; i < parts.Count; i++) {
+			Panel const p = parts.Items[i];
+			Panel const box = HoloAnim::Dock(p, origin, phase);
+			float const sign = p.X + p.W * 0.5f > origin.X + origin.W * 0.5f ? -1.0f : 1.0f;
+			Sheet(project(box), p, content, sign * tilt, HoloAnim::Travel(phase * 2.5f), HoloAnim::Intersection(frame, project(p)));
+		}
+	}
+
+	void Resize_Group(Panel a, Panel b, Panel moving, bgfx::TextureHandle previous, bgfx::TextureHandle current,
+		float local, float direction) const
+	{
+		if (a.W > 0) Group(moving, a, previous, b.W > 0 ? -direction * local : 0);
+		if (b.W > 0) Group(moving, b, current, a.W > 0 ? direction * (1.0f - local) : 0);
+	}
+
+	void Exchange(HoloAnim::Panels const & before, HoloAnim::Panels const & after, bgfx::TextureHandle previous,
+		bgfx::TextureHandle current, float phase, HoloAnim::Navigation motion) const
+	{
+		if (!before.Count || !after.Count) return;
+		float const direction = (float)HoloAnim::Direction(motion);
+		if (HoloAnim::Shared_Columns(before, after)) {
+			HoloAnim::Reflow(before, after, phase, motion, [&](Panel a, Panel b, Panel moving, float local) {
+				Resize_Group(a, b, moving, previous, current, local, direction);
+			});
+			return;
+		}
+		// Unrelated layouts move on the same track so the two sets of panes cannot overlap.
+		Panel bounds = before.Items[0];
+		for (int i = 1; i < before.Count; i++) bounds = HoloAnim::Union(bounds, before.Items[i]);
+		for (int i = 0; i < after.Count; i++) bounds = HoloAnim::Union(bounds, after.Items[i]);
+		auto panes = [&](HoloAnim::Panels const & parts, bgfx::TextureHandle content, float offset) {
+			for (int i = 0; i < parts.Count; i++) {
+				Panel const p = parts.Items[i];
+				Panel box = p;
+				if (Vertical) box.Y += offset * bounds.H;
+				else box.X += offset * bounds.W;
+				Draw(box, p, content, offset, 1, 1, bounds);
+			}
+		};
+		float const t = HoloAnim::Travel(phase);
+		panes(before, previous, -direction * t);
+		panes(after, current, direction * (1.0f - t));
+	}
+};
+
+
+// Blits precede the draws in each view, so each copy excludes the layers about to be drawn.
+bool Copy_Layer(bgfx::TextureHandle & tex, uint16_t view, uint16_t scene, int width, int height)
+{
+	if (!bgfx::isValid(tex)) {
+		tex = bgfx::createTexture2D((uint16_t)width, (uint16_t)height, false, 1, bgfx::TextureFormat::BGRA8,
+			BGFX_TEXTURE_BLIT_DST | BGFX_SAMPLER_UVW_CLAMP);
+	}
+	if (!bgfx::isValid(tex)) return false;
+	bgfx::blit(view, tex, 0, 0, bgfx::TextureHandle{scene}, 0, 0, (uint16_t)width, (uint16_t)height);
+	return true;
+}
+
+
+// Prefer the transparent page unless the control also contains video, sprites or a modal.
+uint16_t Navigation_Source(HoloFrameType const & f, uint16_t scene, int width, int height, bool & page)
+{
+	page = false;
+	if (f.Layout.Deck.W <= 0 && f.Layout.Sidebar.W <= 0) return scene;
+	if (f.Motion == HoloAnim::Navigation::OpenDialog || f.Motion == HoloAnim::Navigation::CloseDialog) return scene;
+	if (f.PageStart < 0 || f.PageStart >= f.DrawCount || f.Draws[f.DrawCount - 1].Layer == HOLO_MODAL) return scene;
+	auto const & draw = f.Draws[f.PageStart];
+	if (draw.Kind != HOLO_DRAW_TEXTURE || (draw.Layer != HOLO_PAGE_A && draw.Layer != HOLO_PAGE_B)) return scene;
+	auto const & layer = _Layers[draw.Layer];
+	if (!bgfx::isValid(layer.Tex) || layer.Width != width || layer.Height != height) return scene;
+	page = true;
+	return layer.Tex.idx;
+}
+
+
+
+void Submit_Navigation(uint16_t view, uint16_t scene, HoloFrameType const & frame, int width, int height, bool flip)
+{
+	using Motion = HoloAnim::Navigation;
+	uint16_t const source = Navigation_Source(frame, scene, width, height, _LivePage);
+	_LiveReady = Copy_Layer(_LiveTex, view, source, width, height);
+	if (!_LiveReady) return;
+
+	GlassPass const pass = {view, (float)width, (float)height, flip, HoloAnim::Vertical(frame.Motion)};
+	auto area = [&](HoloRectType r) -> Panel {
+		return {(frame.OffX + r.X * frame.Scale) / width, (frame.OffY + r.Y * frame.Scale) / height,
+			r.W * frame.Scale / width, r.H * frame.Scale / height};
+	};
+	auto const & old = frame.PreviousLayout;
+	auto const & now = frame.Layout;
+	float const direction = (float)HoloAnim::Direction(frame.Motion);
+	bool const tabs = direction != 0.0f;
+	bool const popup = tabs && (old.Popup.W > 0) != (now.Popup.W > 0);
+	bool const dialog = popup || frame.Motion == Motion::OpenDialog || frame.Motion == Motion::CloseDialog;
+	bool const back = frame.Motion == Motion::Back || frame.Motion == Motion::CloseDialog || (popup && old.Popup.W > 0);
+	bool const deck = !tabs && !dialog && old.Deck.W > 0 && now.Deck.W > 0;
+	auto const & child = back ? old : now;
+	auto const & parent = back ? now : old;
+	auto const face = back ? _CoverTex : _LiveTex;
+	auto const base = back ? _LiveTex : _CoverTex;
+	float const phase = back ? frame.Cover : 1.0f - frame.Cover;
+	float const t = HoloAnim::Travel(phase);
+
+	if (tabs && old.Expanded != now.Expanded) {
+		// Match the expanded image to the current save, including after browsing in the enlarged view.
+		if (old.Preview.W > 0 && now.Preview.W > 0) {
+			if (now.Expanded) pass.Preview(area(old.Preview), area(now.Preview), base, face, t);
+			else pass.Preview(area(now.Preview), area(old.Preview), face, base, 1.0f - t);
+		}
+		return;
+	}
+
+	if (tabs && !popup) {
+		Panel const slot = frame.Destination;
+		if (old.Popup.W > 0 && now.Popup.W > 0 && (old.Popup.W != now.Popup.W || old.Popup.H != now.Popup.H)) {
+			Panel const box = HoloAnim::Grow(area(old.Popup), area(now.Popup), t);
+			Panel const target = area(now.Popup);
+			pass.Outside(target, box, base);
+			pass.Sheet(box, t < 0.5f ? area(old.Popup) : target, t < 0.5f ? base : face, direction * (t - 0.5f) * t * (1.0f - t), 1.0f);
+			return;
+		}
+		if (!_CoverPage || !_LivePage || old.Sidebar.W <= 0 || now.Sidebar.W <= 0 ||
+			slot.X < area(now.Sidebar).X + area(now.Sidebar).W) {
+			auto const from = old.Parts.Within(slot);
+			auto const to = now.Parts.Within(slot);
+			if (from.Count && to.Count) {
+				auto clear = [&](HoloAnim::Panels const & parts) {
+					for (int i = 0; i < parts.Count; i++) {
+						if (now.ModalFill) pass.Ground(parts.Items[i], now.ModalFill);
+						else pass.Still(parts.Items[i], _BackdropTex, 1, 1.0f - now.Shade);
+					}
+				};
+				clear(from);
+				clear(to);
+				pass.Exchange(from, to, base, face, phase, frame.Motion);
+				return;
+			}
+			pass.Still(slot, _BackdropTex);
+			pass.Carousel(slot, slot, slot, t, direction);
+			return;
+		}
+		pass.Still(slot, _BackdropTex);
+		// Interpolate the actual group boundaries. Missing rows open below their neighbours.
+		for (int col = 0; col < 2; ++col) {
+			float const local = HoloAnim::Stack_Progress(phase, frame.Motion, col);
+			float oldBottom = slot.Y, newBottom = slot.Y;
+			for (int row = 0; row < HoloLayoutType::Rows; ++row) {
+				auto const a = area(old.Groups[col][row]);
+				auto const b = area(now.Groups[col][row]);
+				if (a.W <= 0 && b.W <= 0) continue;
+				Panel const from = a.W > 0 ? a : HoloAnim::Collapse(b, oldBottom);
+				Panel const to = b.W > 0 ? b : HoloAnim::Collapse(a, newBottom);
+				oldBottom = from.Y + from.H;
+				newBottom = to.Y + to.H;
+				Panel const moving = HoloAnim::Grow(from, to, local);
+				pass.Resize_Group(a, b, moving, base, face, local, direction);
+			}
+		}
+		return;
+	}
+
+	Panel const body = area({160.0f, 340.0f, 3520.0f, 1576.0f});
+	bool const groups = !dialog && !deck && child.Sidebar.W > 0;
+	Panel const target = deck ? area(child.Deck) : popup ? area(child.Popup) : dialog ? frame.Destination
+		: groups ? area(child.Sidebar) : body;
+	auto const & anchor = popup ? child.PopupOrigin : frame.Origin;
+	Panel const origin = anchor.W > 0 && anchor.H > 0 ? area(anchor)
+		: HoloAnim::Grow({target.X + target.W * 0.5f, target.Y + target.H * 0.5f, 0, 0}, target, dialog ? 0.78f : 0.88f);
+	if (deck) {
+		Panel const stage = HoloAnim::Union(area(parent.Deck), target);
+		Panel const reveal = HoloAnim::Menu_Reveal(stage, origin, t);
+		pass.Still(stage, _BackdropTex);
+		pass.Outside(stage, reveal, base);
+		pass.Still(reveal, face);
+		return;
+	}
+	if (!groups && !dialog && child.Parts.Count) {
+		auto const parts = child.Parts.Within(area({160.0f, 320.0f, 3520.0f, 1596.0f}));
+		if (parts.Count) {
+			if (!back) {
+				for (int i = 0; i < parts.Count; i++) pass.Still(parts.Items[i], _BackdropTex);
+				if (parent.Deck.W > 0) pass.Still(area(parent.Deck), base, 1.0f - HoloAnim::Travel(phase * 2.2f));
+			}
+			for (int i = 0; i < parts.Count; i++) {
+				Panel const p = parts.Items[i];
+				Panel const box = HoloAnim::Dock(p, origin, phase);
+				float const sign = p.X + p.W * 0.5f > origin.X + origin.W * 0.5f ? -1.0f : 1.0f;
+				pass.Sheet(box, p, face, sign * 2.4f * t * (1.0f - t), HoloAnim::Travel(phase * 2.2f), p);
+			}
+			return;
+		}
+	}
+	if (dialog) {
+		// On close the live parent is already in place. On open match the surrounding dimmer.
+		if (!back) {
+			float const keep = 1.0f - (popup ? now.Shade : frame.Dim);
+			if (_CoverPage) pass.Still(target, _BackdropTex, 1.0f, keep);
+			pass.Still(target, base, 1.0f, keep);
+		}
+		if (popup && child.Lifted.W > 0) {
+			// A control shared with the popup must not peek through the old page as the window moves.
+			float const opacity = HoloAnim::Travel(phase * 2.5f);
+			pass.Still(area(child.Lifted), _BackdropTex, opacity, back ? 1.0f : 1.0f - child.Shade);
+		}
+		pass.Assemble(target, origin, child.Parts.Within(target), face, phase, child.ModalFill);
+		return;
+	} else {
+		Panel const stage = parent.Deck.W > 0 ? HoloAnim::Union(area(parent.Deck), body) : body;
+		pass.Still(stage, _BackdropTex);
+		pass.Still(parent.Deck.W > 0 ? area(parent.Deck) : body, base, 1.0f - HoloAnim::Travel(phase * 2.2f));
+	}
+	float const dock = groups ? HoloAnim::Travel(phase / 0.72f) : t;
+	Panel const moving = HoloAnim::Grow(origin, target, dock);
+	if (groups && child.Count > 0 && child.Count <= HoloLayoutType::MaxItems) {
+		// The options sidebar opens from the selected button.
+		float const centre = origin.Y + 0.5f * origin.H;
+		float const ink = HoloAnim::Travel((dock - 0.23f) * 2.2f);
+		for (int i = 0; i < child.Count; ++i) {
+			Panel const item = area(child.Items[i]);
+			Panel const row = {moving.X, std::lerp(centre, item.Y, dock), moving.W, item.H * dock};
+			pass.Sheet(row, item, face, 2.2f * dock * (1.0f - dock), ink);
+		}
+	} else {
+		pass.Sheet(moving, target, face, 2.4f * dock * (1.0f - dock), HoloAnim::Travel(phase * 3.2f));
+	}
+	if (!groups) return;
+
+	for (int col = 0; col < 2; ++col) {
+		for (int row = 0; row < HoloLayoutType::Rows; ++row) {
+			Panel const panel = area(child.Groups[col][row]);
+			if (panel.W <= 0) continue;
+			float const delay = 0.23f + col * 0.075f + row * 0.035f;
+			float const u = HoloAnim::Travel((phase - delay) / (1.0f - delay));
+			Panel const box = panel.X >= target.X + target.W ? HoloAnim::Unfold(panel, moving, u)
+				: HoloAnim::Grow(HoloAnim::Collapse(panel, moving.Y + moving.H), panel, u);
+			pass.Sheet(box, panel, face, -2.0f * u * (1.0f - u), HoloAnim::Travel(u * 1.8f));
+		}
+	}
 }
 
 
@@ -809,13 +1229,15 @@ void Submit_Capture(uint16_t blitview, uint16_t scene, int framewidth, int frame
 	_CaptureFrame = bgfx::readTexture(_CaptureTex, _CapturePixels.data());
 }
 
-// Takes the copy GpuShell_Request_Cover asked for, from the finished scene, in blitview.
+// Keep the outgoing surface until the transition completes.
 void Submit_Cover_Copy(uint16_t blitview, uint16_t scene, int framewidth, int frameheight)
 {
 	_CoverWanted = false;
 	if (scene == bgfx::kInvalidHandle) return;
 	if (!bgfx::isValid(_CoverTex) || _CoverW != framewidth || _CoverH != frameheight) {
 		Destroy(_CoverTex);
+		Destroy(_BackdropTex);
+		Destroy(_LiveTex);
 		_CoverTex = bgfx::createTexture2D((uint16_t)framewidth, (uint16_t)frameheight, false, 1, bgfx::TextureFormat::BGRA8,
 			BGFX_TEXTURE_BLIT_DST | BGFX_SAMPLER_UVW_CLAMP);
 		_CoverW = framewidth;
@@ -829,9 +1251,20 @@ void Submit_Cover_Copy(uint16_t blitview, uint16_t scene, int framewidth, int fr
 } // namespace
 
 
+bool GpuShell_Reverse_Cover(void)
+{
+	if (!_CoverReady || !_LiveReady) return false;
+	std::swap(_LiveTex, _CoverTex);
+	std::swap(_LivePage, _CoverPage);
+	_LiveReady = false;
+	return true;
+}
+
+
 void GpuShell_Request_Cover(void)
 {
 	_CoverWanted = _Ready;
+	_LiveReady = false;
 	_CoverReady = false;
 }
 
@@ -878,17 +1311,59 @@ bool GpuShell_Fading(void)
 }
 
 
-void GpuShell_Set_Ingame_Modal(uint32_t const * pixels, int width, int height)
+void GpuShell_Set_Ingame_Modal(uint32_t const * pixels, int width, int height, ModalLayoutType & layout,
+	HoloAnim::Navigation motion, bool animate)
 {
+	using Motion = HoloAnim::Navigation;
 	if (!_Ready || pixels == nullptr || width <= 0 || height <= 0) return;
+	auto & live = _Layers[HOLO_INGAME_MODAL];
+	auto & previous = _Layers[HOLO_INGAME_PREVIOUS];
+	bool const linked = _IngameModalActive && live.Width == width && live.Height == height && bgfx::isValid(live.Tex);
+	auto const now = std::chrono::steady_clock::now();
+	if (!animate || !bgfx::isValid(_GlassProg) || !bgfx::isValid(_GlassBounds)) {
+		_Modal = {};
+	} else if (motion != Motion::None) {
+		// The game dispatches Pause and Settings consecutively, while Save and confirmations nest.
+		bool const handoff = linked && _Modal.Closing && now - _ModalStart < std::chrono::seconds(1);
+		if (handoff && layout.Root && !_Modal.Current.Root && _Modal.Current.Origin.W > 0) {
+			motion = Motion::CloseDialog;
+		} else if (handoff && _Modal.Next.W > 0) {
+			layout.Origin = _Modal.Next;
+		}
+		_Modal.Parent = linked && (!_Modal.Closing || (handoff && (_Modal.Next.W > 0 || motion == Motion::CloseDialog)));
+		if (_Modal.Parent) {
+			std::swap(previous, live);
+			_Modal.Previous = _Modal.Current;
+		}
+		_Modal.Motion = _Modal.Parent || motion == Motion::OpenDialog ? motion : Motion::None;
+		_Modal.Closing = false;
+		_Modal.Next = {0, 0, 0, 0};
+		_ModalStart = now;
+	}
+	_Modal.Current = layout;
 	GpuShell_Upload(HOLO_INGAME_MODAL, pixels, width, height);
 	_IngameModalActive = true;
 }
 
 
+void GpuShell_Dismiss_Ingame_Modal(HoloAnim::Panel next, bool animate)
+{
+	if (!animate || !_IngameModalActive || !bgfx::isValid(_GlassProg)) {
+		GpuShell_Clear_Ingame_Modal();
+		return;
+	}
+	_Modal.Closing = true;
+	_Modal.Next = next;
+	_Modal.Motion = HoloAnim::Navigation::CloseDialog;
+	_ModalStart = std::chrono::steady_clock::now();
+}
+
+
 void GpuShell_Clear_Ingame_Modal(void)
 {
+	_Modal = {};
 	_IngameModalActive = false;
+	Destroy_Layer(_Layers[HOLO_INGAME_PREVIOUS]);
 }
 
 
@@ -933,8 +1408,60 @@ bool GpuShell_Hud_Super_Active(void)
 }
 
 
+bool GpuShell_Indicators_Ready(void)
+{
+	return _Ready && bgfx::isValid(_IndicatorProg) && bgfx::isValid(_WhiteTex)
+		&& bgfx::isValid(_IndicatorDepth) && bgfx::isValid(_IndicatorTransform);
+}
+
+
+void GpuShell_Submit_Indicators(uint16_t view, GpuWeatherVertex const * vertices, int quads,
+	int x, int y, int width, int height, uint16_t depth, float const * depth_transform)
+{
+	if (!GpuShell_Indicators_Ready() || (_Armed && _Frame.Active)
+		|| vertices == nullptr || quads <= 0 || depth_transform == nullptr) return;
+	if (x < 0) {
+		width += x;
+		x = 0;
+	}
+	if (y < 0) {
+		height += y;
+		y = 0;
+	}
+	if (width <= 0 || height <= 0) return;
+	static_assert(sizeof(GpuWeatherVertex) == sizeof(Vertex));
+	bgfx::TextureHandle const texture = {depth};
+	while (quads > 0) {
+		int const want = std::min(quads, TransientBuf::MAX_QUADS_PER_BATCH);
+		int const count = (int)std::min(TransientBuf::Avail_Vertices(want * 4u, _Layout) / 4u,
+			TransientBuf::Avail_Indices(want * 6u) / 6u);
+		if (count <= 0) break;
+		bgfx::TransientVertexBuffer vb;
+		bgfx::TransientIndexBuffer ib;
+		bgfx::allocTransientVertexBuffer(&vb, count * 4u, _Layout);
+		bgfx::allocTransientIndexBuffer(&ib, count * 6u);
+		if (!TransientBuf::Granted(vb, ib, count, 4u, 6u, _Layout.getStride())) break;
+		std::memcpy(vb.data, vertices, (size_t)count * 4 * sizeof(Vertex));
+		auto * out = reinterpret_cast<uint16_t *>(ib.data);
+		for (int i = 0; i < count; ++i) {
+			for (int corner : {0, 1, 2, 0, 2, 3}) *out++ = uint16_t(i * 4 + corner);
+		}
+		bgfx::setScissor(uint16_t(x), uint16_t(y), uint16_t(width), uint16_t(height));
+		bgfx::setVertexBuffer(0, &vb);
+		bgfx::setIndexBuffer(&ib);
+		bgfx::setTexture(0, _IndicatorDepth, bgfx::isValid(texture) ? texture : _WhiteTex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
+		bgfx::setUniform(_IndicatorTransform, depth_transform);
+		bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+		bgfx::submit(view, _IndicatorProg);
+		vertices += count * 4;
+		quads -= count;
+	}
+}
+
+
 void GpuShell_Submit_Hud_Super(uint16_t view, int framewidth, int frameheight)
 {
+	if (_Armed && _Frame.Active) return;
 	if (!_Ready || framewidth <= 0 || frameheight <= 0) return;
 	LayerTex const & l = _Layers[HOLO_HUD_SUPER];
 	if (!_HudSuperActive || !bgfx::isValid(l.Tex) || l.Width <= 0 || l.Height <= 0 || _HudSuperW <= 0 || _HudSuperH <= 0) return;
@@ -1037,8 +1564,15 @@ bool GpuShell_Has_Cameo_Dds(char const * stem)
 }
 
 
+static uint64_t Cameo_Time_Ms(void)
+{
+	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now() - _HudCameoEpoch).count());
+}
+
+
 void GpuShell_Set_Hud_Cameo_Slot(int slot, char const * stem, int x, int y, int width, int height,
-	uint32_t phase_offset_ms, uint32_t const * overlay_pixels, int overlay_stride, int overlay_w, int overlay_h)
+	bool animate, uint32_t const * overlay_pixels, int overlay_stride, int overlay_w, int overlay_h, HoloAnim::Panel crop)
 {
 	if (!_Ready || slot < 0 || slot >= GPUSHELL_HUD_CAMEO_SLOTS) return;
 	if (stem == nullptr || stem[0] == '\0' || width <= 0 || height <= 0) {
@@ -1046,12 +1580,16 @@ void GpuShell_Set_Hud_Cameo_Slot(int slot, char const * stem, int x, int y, int 
 		return;
 	}
 	HudCameoSlot & s = _HudCameoSlots[slot];
+	if (animate && (!s.Animate || s.Stem != stem)) {
+		s.AnimStartMs = Cameo_Time_Ms();
+	}
+	s.Animate = animate;
 	s.Stem = stem;
+	s.Crop = crop;
 	s.X = x;
 	s.Y = y;
 	s.W = width;
 	s.H = height;
-	s.PhaseOffsetMs = phase_offset_ms;
 	s.OverlayW = 0;
 	s.OverlayH = 0;
 
@@ -1087,6 +1625,8 @@ void GpuShell_Clear_Hud_Cameo_Slot(int slot)
 {
 	if (slot < 0 || slot >= GPUSHELL_HUD_CAMEO_SLOTS) return;
 	_HudCameoSlots[slot].Active = false;
+	_HudCameoSlots[slot].Animate = false;
+	_HudCameoSlots[slot].AnimStartMs = 0;
 	_HudCameoSlots[slot].Stem.clear();
 	_HudCameoSlots[slot].OverlayW = 0;
 	_HudCameoSlots[slot].OverlayH = 0;
@@ -1113,9 +1653,7 @@ void GpuShell_Submit_Hud_Cameos(uint16_t view, int framewidth, int frameheight)
 	if (!_Ready || !_HudCameosVisible || (_Armed && _Frame.Active) || framewidth <= 0 || frameheight <= 0) {
 		return;
 	}
-	uint64_t const now_ms = static_cast<uint64_t>(
-		std::chrono::duration_cast<std::chrono::milliseconds>(
-			std::chrono::steady_clock::now() - _HudCameoEpoch).count());
+	uint64_t const now_ms = Cameo_Time_Ms();
 
 	uint64_t const blend = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
 		| BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
@@ -1129,9 +1667,18 @@ void GpuShell_Submit_Hud_Cameos(uint16_t view, int framewidth, int frameheight)
 		CameoAtlasTex & atlas = it->second;
 		atlas.LastUsed = ++_CameoClockSeq;
 		bool const ping_pong = (atlas.Meta.Flags & HudAnimCameo::FLAG_PINGPONG) != 0u;
-		int const frame = HudAnimCameo::Frame_Index(now_ms + s.PhaseOffsetMs, atlas.Meta.FrameCount, atlas.Meta.Fps, ping_pong);
+		int const frame = s.Animate ? HudAnimCameo::Frame_Index(now_ms - s.AnimStartMs, atlas.Meta.FrameCount, atlas.Meta.Fps, ping_pong) : 0;
 		float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
 		HudAnimCameo::Frame_Uv(frame, atlas.Meta.Cols, atlas.Meta.Rows, atlas.Meta.Width, atlas.Meta.Height, u0, v0, u1, v1);
+		auto const & crop = s.Crop;
+		if (crop.W < 1.0f || crop.H < 1.0f) {
+			float const left = std::lerp(u0, u1, crop.X);
+			float const top = std::lerp(v0, v1, crop.Y);
+			u1 = std::lerp(u0, u1, crop.X + crop.W);
+			v1 = std::lerp(v0, v1, crop.Y + crop.H);
+			u0 = left;
+			v0 = top;
+		}
 
 		float const x0 = static_cast<float>(s.X);
 		float const y0 = static_cast<float>(s.Y);
@@ -1167,9 +1714,67 @@ void GpuShell_Submit_Hud_Cameos(uint16_t view, int framewidth, int frameheight)
 
 void GpuShell_Submit_Ingame_Modal(uint16_t view, int framewidth, int frameheight)
 {
+	using Motion = HoloAnim::Navigation;
+	if (_Armed && _Frame.Active) return;
 	if (!_Ready || framewidth <= 0 || frameheight <= 0) return;
-	if (!_IngameModalActive || !bgfx::isValid(_Layers[HOLO_INGAME_MODAL].Tex)) return;
-	if (Quad(0.0f, 0.0f, (float)framewidth, (float)frameheight, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1, 1, 1, 1)) {
+	auto const live = _Layers[HOLO_INGAME_MODAL].Tex;
+	if (!_IngameModalActive || !bgfx::isValid(live)) return;
+	auto const motion = _Modal.Motion;
+	if (motion != Motion::None) {
+		double const elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - _ModalStart).count();
+		float const phase = (float)HoloAnim::Progress(elapsed, 0, HoloAnim::Duration(motion));
+		float const t = HoloAnim::Travel(phase);
+		GlassPass const pass = {view, (float)framewidth, (float)frameheight, false, HoloAnim::Vertical(motion), true};
+		auto const & now = _Modal.Current;
+		auto const & old = _Modal.Previous;
+		auto const previous = _Layers[HOLO_INGAME_PREVIOUS].Tex;
+		if (_Modal.Closing) {
+			if (phase >= 1.0f) {
+				GpuShell_Clear_Ingame_Modal();
+			} else {
+				pass.Assemble(now.Window, now.Origin, now.Parts.Within(now.Window), live, 1.0f - phase, now.Fill);
+			}
+			return;
+		}
+		if (phase >= 1.0f) {
+			_Modal.Motion = Motion::None;
+			Destroy_Layer(_Layers[HOLO_INGAME_PREVIOUS]);
+		} else if (motion == Motion::OpenDialog || motion == Motion::CloseDialog) {
+			bool const back = motion == Motion::CloseDialog;
+			auto const & child = back ? old : now;
+			float const progress = back ? 1.0f - phase : phase;
+			if (_Modal.Parent) {
+				pass.Still({}, back ? live : previous, 1.0f - HoloAnim::Travel(progress * 1.7f));
+			}
+			pass.Assemble(child.Window, child.Origin, child.Parts.Within(child.Window), back ? previous : live, progress, child.Fill);
+			return;
+		} else if (old.Expanded != now.Expanded && old.Preview.W > 0 && now.Preview.W > 0) {
+			if (now.Expanded) pass.Preview(old.Preview, now.Preview, previous, live, t);
+			else pass.Preview(now.Preview, old.Preview, live, previous, 1.0f - t);
+			return;
+		} else if ((old.Popup.W > 0) != (now.Popup.W > 0)) {
+			bool const back = old.Popup.W > 0;
+			auto const & child = back ? old : now;
+			float const progress = back ? 1.0f - phase : phase;
+			float const keep = 1.0f - 0.66f * HoloAnim::Travel(progress);
+			pass.Still({}, back ? live : previous, 1.0f, keep);
+			pass.Ground(child.Lifted, child.Fill, HoloAnim::Travel(progress * 2.5f), keep);
+			pass.Assemble(child.Popup, child.PopupOrigin, child.Parts.Within(child.Popup), back ? previous : live, progress, child.Fill);
+			return;
+		} else {
+			Panel const region = HoloAnim::Intersection(now.Region, now.Window);
+			auto from = old.Parts.Within(region);
+			auto to = now.Parts.Within(region);
+			if (!from.Count) from.Add(region);
+			if (!to.Count) to.Add(region);
+			to.Outside({}, [&](Panel p) {pass.Still(p, live);});
+			for (int i = 0; i < from.Count; i++) pass.Ground(from.Items[i], now.Fill);
+			for (int i = 0; i < to.Count; i++) pass.Ground(to.Items[i], now.Fill);
+			pass.Exchange(from, to, previous, live, phase, motion);
+			return;
+		}
+	}
+	if (Quad(0, 0, (float)framewidth, (float)frameheight, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1)) {
 		float const info[4] = {(float)_Layers[HOLO_INGAME_MODAL].Width, (float)_Layers[HOLO_INGAME_MODAL].Height, 0.0f, 0.0f};
 		bgfx::setUniform(_LayerInfoUniform, info);
 		bgfx::setTexture(0, _LayerSampler, _Layers[HOLO_INGAME_MODAL].Tex, BGFX_SAMPLER_UVW_CLAMP);
@@ -1180,7 +1785,7 @@ void GpuShell_Submit_Ingame_Modal(uint16_t view, int framewidth, int frameheight
 }
 
 
-void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t frametex, int framewidth, int frameheight)
+void GpuShell_Submit(uint16_t view, uint16_t pageview, uint16_t navview, uint16_t blitview, uint16_t scene, uint16_t frametex, int framewidth, int frameheight)
 {
 	if (!_Ready || framewidth <= 0 || frameheight <= 0) return;
 	bool const flip = bgfx::getCaps()->originBottomLeft;
@@ -1202,8 +1807,8 @@ void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t 
 	float const fh = (float)frameheight;
 	uint64_t const blend = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
 
-	// The backdrop pass covers the frame: whatever the frame texture held is hidden.
-	if (Quad(0.0f, 0.0f, (float)framewidth, fh, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1)) {
+	// The backdrop or the opaque movie covers the full frame.
+	if (f.DrawBackdrop && Quad(0.0f, 0.0f, (float)framewidth, fh, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1)) {
 		Set_Vec(U_FRAME, fh, k, f.OffX, f.OffY);
 		Set_Vec(U_TIME, f.Time, f.Mono, f.Nod, f.Azimuth);
 		Set_Vec(U_DOME, f.OffX + f.CX * k, fh - (f.OffY + f.CY * k), f.R * k, f.DomeOn ? 1.0f : 0.0f);
@@ -1244,7 +1849,14 @@ void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t 
 		bgfx::submit(view, _DomeProg);
 	}
 
+	bool const navigate = f.Cover > 0.0f && _CoverReady && _CoverW == framewidth && _CoverH == frameheight &&
+		scene != bgfx::kInvalidHandle && bgfx::isValid(_GlassProg) && bgfx::isValid(_GlassBounds);
+	bool backdrop = false;
 	for (int i = 0; i < f.DrawCount; i++) {
+		if (navigate && i == f.PageStart) {
+			view = pageview;
+			backdrop = Copy_Layer(_BackdropTex, pageview, scene, framewidth, frameheight);
+		}
 		HoloDrawType const & d = f.Draws[i];
 		float const x0 = f.OffX + d.Rect.X * f.Scale;
 		float const y0 = f.OffY + d.Rect.Y * f.Scale;
@@ -1324,7 +1936,8 @@ void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t 
 		} else {
 			mode = 2.0f;
 		}
-		if (!Quad(std::round(x0), std::round(y0), std::round(x1), std::round(y1), qu0, qv0, qu1, qv1, mode, d.Rect.H * 0.5f, r, g, b, a)) break;
+		float const param = d.Kind == HOLO_DRAW_FEED ? (d.Layer == HOLO_STARTUP ? 1.0f : 0.85f) : d.Rect.H * 0.5f;
+		if (!Quad(std::round(x0), std::round(y0), std::round(x1), std::round(y1), qu0, qv0, qu1, qv1, mode, param, r, g, b, a)) break;
 		bgfx::setUniform(_LayerInfoUniform, info);
 		bgfx::setTexture(0, _LayerSampler, tex, (uint32_t)sampler);
 		bgfx::setTexture(1, _UvSampler, uv, (uint32_t)sampler);
@@ -1333,19 +1946,19 @@ void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t 
 	}
 
 	// The holotable screen before, going (HoloShellClass::Take_Cover).
-	if (f.Cover > 0.0f && _CoverReady && _CoverW == framewidth && _CoverH == frameheight) {
-		Submit_Cover(view, _CoverTex, f.Cover, framewidth, frameheight, flip);
+	if (backdrop) {
+		Submit_Navigation(navview, scene, f, framewidth, frameheight, flip);
 	}
 
 	// The fade in: the 16-bit frame shown before this holotable screen, going.
 	if (f.Entry > 0.0f && frametex != bgfx::kInvalidHandle) {
-		Submit_Cover(view, bgfx::TextureHandle{frametex}, f.Entry, framewidth, frameheight, false);
+		Submit_Cover(navview, bgfx::TextureHandle{frametex}, f.Entry, framewidth, frameheight, false);
 	}
 
 	if (_CaptureWanted) {
 		Submit_Capture(blitview, scene, framewidth, frameheight);
 	}
 	if (_CoverWanted) {
-		Submit_Cover_Copy(blitview, scene, framewidth, frameheight);
+		Submit_Cover_Copy(blitview, Navigation_Source(f, scene, framewidth, frameheight, _CoverPage), framewidth, frameheight);
 	}
 }

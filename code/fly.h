@@ -74,6 +74,7 @@ class FlyLocomotionClass : public LocomotionClass
 		virtual boolean STDMETHODCALLTYPE Process(void) override;
 		virtual Matrix3D STDMETHODCALLTYPE Draw_Matrix(int *key) override;
 		virtual Point2D STDMETHODCALLTYPE Draw_Point(void) override;
+		bool Drawn_Down(float & pixels) const;
 		virtual Point2D STDMETHODCALLTYPE Shadow_Point(void) override;
 		virtual Matrix3D STDMETHODCALLTYPE Shadow_Matrix(int *key) override;
 		virtual void STDMETHODCALLTYPE Do_Turn(DirType coord) override;
@@ -125,8 +126,16 @@ class FlyLocomotionClass : public LocomotionClass
 		void Begin_Airstrip_Approach(BuildingClass * strip);
 		void Begin_HTOL_Orbit(Coord const & anchor);
 		void Clear_HTOL_Orbit(void);
+		void Begin_HTOL_Air_Breakoff(Coord const & point);
+		Coord const & HTOL_Anchor(void) const { return(HTOLAnchor); }
+		bool HTOL_Is_Air_Combat(void) const;
 		void Step_HTOL_Navigation(void);
 		bool Process_HTOL_Landing(void);
+		bool HTOL_Runway_In_Use(Coord const & runway, bool departing) const;
+		bool Process_HTOL_Taxi(void);
+		bool HTOL_Is_Rolling_On_Runway(void) const;
+		bool HTOL_Is_Waiting_At_Bay(void) const;
+		bool HTOL_Is_Taxiing(void) const;
 
 	private:
 		/*

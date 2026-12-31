@@ -169,6 +169,17 @@ unsigned short WWKeyboardClass::Check(void) const
 }
 
 
+bool WWKeyboardClass::Next_Mouse_Point(int & x, int & y) const
+{
+	if (!Is_Mouse_Key(Check())) {
+		return(false);
+	}
+	x = Buffer[(Head + 1) % ARRAY_SIZE(Buffer)];
+	y = Buffer[(Head + 2) % ARRAY_SIZE(Buffer)];
+	return(true);
+}
+
+
 /***********************************************************************************************
  * WWKeyboardClass::Get -- Logic to get a metakey from the buffer                              *
  *                                                                                             *

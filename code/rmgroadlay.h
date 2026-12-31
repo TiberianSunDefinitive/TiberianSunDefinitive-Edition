@@ -16,6 +16,8 @@
 
 #include <vector>
 
+namespace RMGTravel { struct Travel; }
+
 // Roads for the passes of the random map generator (rmgroads.cpp): what one may begin and end with, looking for its way
 // over the map, and laying it. The rules are in rmgroads.h.
 //
@@ -53,6 +55,7 @@ namespace RMGRoads
 		Cell At;
 		unsigned Open = 0;
 		bool IsSlope = false;
+		Size Extent = {};
 		bool IsAtBridge = false;		// a piece at an elevated bridge
 	};
 
@@ -83,11 +86,16 @@ namespace RMGRoads
 		std::vector<Gate> To;
 		std::vector<Cell> KeepOff;		// cells it may not touch
 		std::vector<Cell> Liked;		// where there are any, it runs over these as far as it can
+		std::vector<Cell> ByCliff;		// cells it may use although a cliff stands right beside them
 		int Least = 4;				// how long it may be, in cells from end to end
 		int Most = 60;
+		bool AlongCliffs = false;		// allow level ground inside the building setback with a clear verge
 		bool MayLeave = false;		// it may run on beyond the edge of the playable map
 		bool AllowWaterBridges = false;		// allow cardinal 2..8-cell water crossings with timber bridges
 	};
+
+	// Try buildings, bridge heads and real departures across the edge if there is no road nearby.
+	bool Plan_To_Anchor(Order & order, Cell const & center, int reach, RMGTravel::Travel const & travel, Plan & plan);
 
 	bool Plan_Road(Order const & order, Plan & plan);
 

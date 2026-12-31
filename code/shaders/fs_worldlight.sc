@@ -2,6 +2,7 @@ $input v_color0, v_texcoord0, v_texcoord1
 
 #include <bgfx_shader.sh>
 #include "water_common.sh"
+#include "viewgrid.sh"
 
 #ifdef WORLDLIGHT_SOFT_ONLY
 #ifndef WORLDLIGHT_NO_FACE
@@ -907,10 +908,13 @@ vec3 Vox_Unit_Flares(vec2 at, float first, float count)
 
 void main()
 {
-	vec2 at = floor(gl_FragCoord.xy) - u_wlView.xy;
-	if (at.x < 0.0 || at.y < 0.0 || at.x >= u_wlView.z || at.y >= u_wlView.w) {
+	vec2 px_at = Grid_Px(gl_FragCoord.xy) - u_wlView.xy;
+	if (px_at.x < 0.0 || px_at.y < 0.0 || px_at.x >= u_wlView.z || px_at.y >= u_wlView.w) {
 		discard;
 	}
+	vec2 at = px_at - 0.5;			// Map pixels from pixel centres, between them where the scene is finer than the map.
+	vec2 cell = Grid_Cell(at);		// The map pixel: what the depth keys and the sprites' boxes count in.
+	bool fine = Grid_Density() > 1.5;
 	vec2 uv = (at + 0.5) / u_wlView.zw;
 	float depth = texture2DLod(s_wlDepth, uv, 0.0).r;
 	if (depth >= 0.9999995) {
@@ -962,7 +966,7 @@ void main()
 		bool vehicle = vid > 4.5 && vid < 5.5;
 		if (vehicle && flash < 0.5) {
 			float lift = (vg.g * 256.0 + vg.b - 32768.0) / 64.0;
-			float vrow = ground_row - lift * 0.25 - u_wlVox[0].w;
+			float vrow = (fine ? 32768.25 + u_wlProj.z - depth * 65535.0 + at.y - cell.y : ground_row) - lift * 0.25 - u_wlVox[0].w;
 			float va = (vrow + 0.5 + u_wlProj.y) * (256.0 / 12.0);
 			vec3 vp = vec3((va + b) * 0.5, (va - b) * 0.5, (vrow - at.y) / u_wlProj.w);
 			vec3 vkeep = Vox_Keep(vp, vg.r, floor(v_texcoord1.x + 0.5), floor(v_texcoord1.y + 0.5), u_wlOcc.w, 1.0, 0.0);
@@ -1006,6 +1010,7 @@ void main()
 	bool anim_px = false;		// A building animation's texel over a depth key that is not its own (GpuMaterialLook::MAT_BLD_ANIM).
 	bool deck_px = false;		// A bridge deck's raised-ground texel where the depth is still the deck's (fs_gpusprite.sc).
 	float self_lit = 0.0;		// How far a crystal of a Tiberium field at night keeps to its own light (fs_gpusprite.sc).
+	bool mesh_px = false;		// A 3D building's texel: its key runs on between whole numbers.
 	bool still_px = false;		// Still water, a bog, a pool or a puddle (fs_gputerrain.sc): no waves, only the rain's rings.
 	if (u_wlMat[0].x > 0.5 && mark <= 0.0) {
 		vec4 gb = floor(texture2DLod(s_wlGeom, uv, 0.0) * 255.0 + 0.5);
@@ -1044,6 +1049,7 @@ void main()
 		} else if (mid > 4.5 && mid < 5.5) {
 			// Real-time 3D building mesh (gpumesh.cpp): alpha is MESH_MATERIAL + 2 * over (161..191), world_color.a is 0.
 			mat_id = 2.0;
+			mesh_px = true;
 			mat_ao = floor(gb.b / 16.0) / 15.0;
 			mat_spec = (gb.b - 16.0 * floor(gb.b / 16.0)) / 15.0;
 			mat_n = nxy.x * vec3(1.0, 0.0, 0.0) + nxy.y * vec3(0.0, -u_wlVox[2].y, u_wlVox[2].x) + nz * vec3(0.0, u_wlVox[2].x, u_wlVox[2].y);
@@ -1057,6 +1063,15 @@ void main()
 			mat_ao = min(gb.a - 224.0, 15.0) / 15.0;
 			mat_decal = 1.0;
 		}
+	}
+	if (fine && (mat_id < 1.5 || mesh_px)) {
+		/*
+		 * A key holds its whole map row. The ground and a 3D model run on inside it: without the part of the row a light's
+		 * fall-off would go down them in steps of a map row. An upright sprite has one key over all its rows and needs none.
+		 */
+		ground_row = (mesh_px ? 32768.25 + u_wlProj.z - depth * 65535.0 : ground_row) + at.y - cell.y;
+		a = (ground_row + 0.5 + u_wlProj.y) * (256.0 / 12.0);
+		wp = vec3((a + b) * 0.5, (a - b) * 0.5, (ground_row - at.y) / u_wlProj.w);
 	}
 
 	float first = floor(v_texcoord1.x + 0.5);
@@ -1236,6 +1251,7 @@ void main()
 	 * values), as before v22.
 	 */
 	float bown = -1.0;
+	vec4 owner_hit = vec4(0.0, 0.0, 0.0, -1.0);
 	vec4 bown4 = vec4(0.0, 0.0, 0.0, 0.0);
 	vec4 bown5 = vec4(0.0, 0.0, 0.0, 0.0);
 	vec4 bvals_l = vec4(0.0, 0.0, 0.0, 0.0);
@@ -1269,7 +1285,7 @@ void main()
 			}
 			if (ident && !(bown_hit && bown_key)) {
 				vec4 r4 = Data_At(rb + 4.0);
-				bool by_key = zkeys && r4.x > 0.5 && abs(key - (r4.x - ZShape_At((at.y - r4.z) * u_wlZShape.x + at.x - r4.y))) < 0.5;
+				bool by_key = zkeys && r4.x > 0.5 && abs(key - (r4.x - ZShape_At((cell.y - r4.z) * u_wlZShape.x + cell.x - r4.y))) < 0.5;
 				bool by_box = !by_key && !bown_key && abs(r4.x) < 0.5;
 				if (by_key || by_box) {
 					vec4 r2 = Data_At(rb + 2.0);
@@ -1278,14 +1294,16 @@ void main()
 					 * Inside its screen box, and not a key that reads as flat ground on its base: a bib, the yard's
 					 * apron or bare ground meets a body's keys by chance on thin lines and keeps the flat test.
 					 */
-					if (at.x >= r2.y && at.x <= r2.z && at.y >= r2.w && at.y <= r3.z && smoothstep(u_wlLook.x, u_wlLook.y, wp.z - r2.x) > 0.5) {
+					if (cell.x >= r2.y && cell.x <= r2.z && cell.y >= r2.w && cell.y <= r3.z && smoothstep(u_wlLook.x, u_wlLook.y, wp.z - r2.x) > 0.5) {
 						vec4 r5 = Data_At(rb + 5.0);
 						// Two bodies can write the same key at a pixel: the one whose body box its view ray meets wins.
-						bool hit = Ray_Box(b, osz0, osper, r5, r2.x, r2.x + r4.w).w > -0.5;
+						vec4 box_hit = Ray_Box(b, osz0, osper, r5, r2.x, r2.x + r4.w);
+						bool hit = box_hit.w > -0.5;
 						if (by_key ? (hit || !bown_key) : (hit && bown < -0.5)) {
 							bown = bi;
 							bown4 = r4;
 							bown5 = r5;
+							owner_hit = box_hit;
 							bown_hit = hit;
 							bown_key = by_key;
 						}
@@ -1316,7 +1334,7 @@ void main()
 				vec4 r2 = Data_At(rb + 2.0);
 				vec4 r3 = Data_At(rb + 3.0);
 				float gap = r1.z + 64.0 - pdep;
-				if (at.x >= r2.y && at.x <= r2.z && at.y >= r2.w && at.y <= r3.z && gap > 0.0 && gap < abest) {
+				if (cell.x >= r2.y && cell.x <= r2.z && cell.y >= r2.w && cell.y <= r3.z && gap > 0.0 && gap < abest) {
 					abest = gap;
 					asel = bi;
 				}
@@ -1482,10 +1500,11 @@ void main()
 		bool lamp_light = fract(floor(flags / 16.0) * 0.5) > 0.25;
 		bool lamp_key = lamp_light && fract(floor(flags / 32.0) * 0.5) > 0.25;
 		bool panel = fract(floor(flags / 64.0) * 0.5) > 0.25;
-		bool soft = fract(floor(flags / 128.0) * 0.5) > 0.25;
+		bool soft = flash < 0.5 && fract(floor(flags / 128.0) * 0.5) > 0.25;
 		vec2 soft_g = vec2(0.0, 0.0);	// A soft light's smooth ground point, from its centre.
 		bool own_falloff = fract(floor(flags / 256.0) * 0.5) > 0.25;
 		bool diffuse = kind < 0.5 && fract(floor(flags / 512.0) * 0.5) > 0.25;
+		bool blast = flash > 0.5 && kind < 0.5 && !panel && !diffuse;
 		bool own_body = kind < 0.5 && fract(floor(flags / 1024.0) * 0.5) > 0.25;
 		bool by_side = panel && u_wlMat[5].w > 0.5 && (abs(mat_id - 2.0) < 0.5 || abs(mat_id - 4.0) < 0.5);
 
@@ -1512,8 +1531,9 @@ void main()
 				w *= (1.0 - u_wlLamp[1].x * (1.0 - mat_ao)) * bbody;
 			}
 		} else if (kind < 0.5) {
-			vec3 eval_p = smooth_p;
-			if (!soft) {
+			bool cast_blast = blast && shadows > 0.5 && fract(floor(flags * 0.25) * 0.5) > 0.25;
+			vec3 eval_p = (cast_blast && owner_hit.w > -0.5) ? owner_hit.xyz : smooth_p;
+			if (!soft && !blast) {
 				float plane_z = panel ? (shadows > 0.5 ? Ground_Height(t0.xy - t3.xy * 40.0) : t0.z - 140.0) : t0.z;
 				float flat_w = (mark > 0.0) ? 0.0 : ((mat_id > 0.5) ? ((mat_id < 1.5) ? 1.0 : flat_l) : (1.0 - bbody));
 				float dz = smooth_p.z - plane_z;
@@ -1583,6 +1603,14 @@ void main()
 				d.z *= t2.x;
 				float q = dot(d, d) / (reach * reach);
 				w = (q < 1.0) ? (1.0 - q) * (1.0 - q) : 0.0;
+				if (blast && w > 0.0) {
+					w /= 1.0 + 3.0 * q;
+					if (mark <= 0.0 && mat_id < 1.5) {
+						vec3 dl = vec3(t0.xy, max(t2.y, t0.z + 48.0)) - eval_p;
+						vec3 lg = vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z) / max(length(dl), 1.0);
+						w *= 0.16 + 0.84 * Mat_Wrap(mat_id > 0.5 ? dot(mat_n, lg) : lg.z);
+					}
+				}
 				if (spot_style && !lamp_light && !own_falloff && q < 1.0) {
 					w = Spot_Profile(sqrt(q));
 				}
@@ -1593,9 +1621,18 @@ void main()
 			if (deck_up > 0.0 && !soft) {
 				w *= 1.0 - deck_up * smoothstep(56.0, 160.0, wp.z - max(t0.z, t2.y));
 			}
+			if (blast && mark > 0.0 && t3.z > 0.0) {
+				// Marked pixels (units) hold no depth of their own: the old glow's screen ellipse.
+				float rx = t3.z;
+				float ry = max(1.0, floor(rx * 0.5));
+				vec2 s = at - t3.xy;
+				float qs = (s.x * s.x) / (rx * rx) + (s.y * s.y) / (ry * ry);
+				float ws = (qs < 1.0) ? (1.0 - qs) * (1.0 - qs) : 0.0;
+				w = mix(w, ws / (1.0 + 3.0 * qs), mark);
+			}
 			if (shadows > 0.5 && w > u_wlShad2.y && fract(floor(flags * 0.25) * 0.5) > 0.25 && t3.w < 0.999) {
 				float shad = panel ? mix(0.18, 1.0, Shadow_Map_Soft(by_side ? side_p : smooth_p, vec3(t0.xy, t2.y), t2.z, false, 1.85))
-					: Shadow(smooth_p, vec3(t0.xy, t2.y), t2.z);
+					: (cast_blast ? Shadow_Map_Soft(eval_p, vec3(t0.xy, t2.y), t2.z, false, 1.45) : Shadow(smooth_p, vec3(t0.xy, t2.y), t2.z));
 				float self_skip = (panel && mat_id > 1.5 && mat_id < 2.5) ? max(max(bvals_l.w, bbody), bflat_l * bbox_l) : 0.0;
 				w *= mix(shad, 1.0, max(t3.w, self_skip));	// t3.w: share left out (none by day).
 			}
@@ -1634,15 +1671,6 @@ void main()
 				w_own *= 1.0 - u_wlLamp[1].x * (1.0 - mat_ao);
 				w_own += u_wlLamp[0].w * mat_em * (1.0 - qo);
 				own_k = bbody;
-			}
-			if (flash > 0.5 && t3.z > 0.0 && !diffuse) {
-				// Marked pixels (units) hold no depth of their own: the old glow's screen ellipse.
-				float rx = t3.z;
-				float ry = max(1.0, floor(rx * 0.5));
-				vec2 s = at - t3.xy;
-				float qs = (s.x * s.x) / (rx * rx) + (s.y * s.y) / (ry * ry);
-				float ws = (qs < 1.0) ? (1.0 - qs) * (1.0 - qs) : 0.0;
-				w = mix(w, ws, mark);
 			}
 		} else if (kind < 2.5) {
 			bool mat_on = u_wlMat[0].x > 0.5;
@@ -1971,7 +1999,7 @@ void main()
 		 * for lights with a source point (POINT, DISC from its lamp, POOL from its lamp; not
 		 * flares, which are screen-space lamp glows). On top of the building side and height.
 		 */
-		if (mat_id > 0.5 && w > 0.0 && kind < 2.5 && !disc_body && !own_body) {
+		if (mat_id > 0.5 && w > 0.0 && kind < 2.5 && !disc_body && !own_body && !(blast && mat_id < 1.5)) {
 			vec3 ls = diffuse ? vec3(t0.xy, t2.y) : t0.xyz;
 			if (kind > 1.5) {
 				ls = t2.xyz;

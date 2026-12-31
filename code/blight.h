@@ -61,6 +61,7 @@ class BuildingLightClass : public ObjectClass
 		void Set_Behavior_Type(LightBehaviorType type);
 		int Detection_Radius(void) const;
 		int Sweep_Stage(void) const;
+		Coord Pool_Coord(void) const;
 
 	public:
 		/*

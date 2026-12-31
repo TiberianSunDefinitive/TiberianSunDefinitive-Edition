@@ -51,6 +51,23 @@ static inline uint16_t Pack_565_Pixel(uint8_t r, uint8_t g, uint8_t b)
 	return static_cast<uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
 }
 
+static float Building_Cloak_Fade(BuildingClass const & b, bool & out_fading)
+{
+	float const behind = 1.0f - RenderInterp::Alpha();
+	float level = (b.Cloak == CLOAKED && b.TranslucencyLevel <= 0)
+		? 15.0f
+		: static_cast<float>(b.TranslucencyLevel);
+	bool const cloaking = (b.Cloak == CLOAKING && b.TranslucencyLevel < 15);
+	bool const uncloaking = (b.Cloak == UNCLOAKING && b.TranslucencyLevel > 0);
+	out_fading = cloaking || uncloaking || (b.Cloak == UNCLOAKED && b.TranslucencyLevel > 0 && b.TranslucencyLevel < 15);
+	if (cloaking) {
+		level -= behind;
+	} else if (uncloaking) {
+		level += behind;
+	}
+	return std::clamp(level / 15.0f, 0.0f, 1.0f);
+}
+
 /// <summary>
 /// Initializes the modern stealth cloaking engine and resets wave phase timers.
 /// </summary>
@@ -65,7 +82,7 @@ void StealthEngineClass::Init(void)
 /// </summary>
 bool StealthEngineClass::Is_Modern_HD(void)
 {
-	return(Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD);
+	return(true);
 }
 
 /// <summary>
@@ -206,6 +223,39 @@ OpticalCamouflageParams StealthEngineClass::Evaluate_Camouflage(TechnoClass cons
 		(viewer_house != NULL && techno->House != NULL &&
 		 (techno->House == viewer_house || viewer_house->Is_Ally(techno->House)));
 
+	if (techno->RTTI == RTTI_BUILDING) {
+		BuildingClass const & b = static_cast<BuildingClass const &>(*techno);
+		if (b.Cloak == UNCLOAKED && b.TranslucencyLevel <= 0) {
+			params.Alpha = 1.0f;
+			params.DistortionStrength = 0.0f;
+			params.ChromaticAberration = 0.0f;
+			params.EnergySweepProgress = 0.0f;
+			return(params);
+		}
+		bool fading = false;
+		float const t = Building_Cloak_Fade(b, fading);
+		float const e = t * t * (3.0f - 2.0f * t);
+		float const wave = fading ? std::sin(t * 3.14159265f) : 0.0f;
+		params.EnergySweepProgress = fading ? t : 0.0f;
+		if (params.IsFriendly) {
+			params.Alpha = 1.0f - 0.55f * t;
+			params.DistortionStrength = (t > 0.001f) ? std::max(0.005f, GpuCloakLook::BUILDING_STRENGTH * e + 0.055f * wave) : 0.0f;
+			params.ChromaticAberration = 0.060f * e + 0.095f * wave;
+		} else {
+			params.IsRevealed = Is_Unit_Revealed(techno, viewer_house);
+			if (params.IsRevealed) {
+				params.Alpha = 1.0f - 0.65f * t;
+				params.DistortionStrength = (t > 0.001f) ? std::max(0.004f, 0.045f * e + 0.045f * wave) : 0.0f;
+				params.ChromaticAberration = 0.075f * e + 0.080f * wave;
+			} else {
+				params.Alpha = 1.0f - t;
+				params.DistortionStrength = 0.035f * (1.0f - t);
+				params.ChromaticAberration = (0.055f + 0.095f * wave) * (1.0f - t);
+			}
+		}
+		return(params);
+	}
+
 	if (techno->Cloak == UNCLOAKED) {
 		params.Alpha = 1.0f;
 		params.DistortionStrength = 0.0f;
@@ -230,7 +280,7 @@ OpticalCamouflageParams StealthEngineClass::Evaluate_Camouflage(TechnoClass cons
 			params.IsRevealed = Is_Unit_Revealed(techno, viewer_house);
 			if (params.IsRevealed) {
 				params.DistortionStrength = 0.05f;
-				params.Alpha = 0.4f * (1.0f - t);
+				params.Alpha = 1.0f - (t * 0.65f);
 			} else {
 				params.DistortionStrength = 0.035f * (1.0f - t);
 				params.Alpha = 1.0f - t;
@@ -255,7 +305,7 @@ OpticalCamouflageParams StealthEngineClass::Evaluate_Camouflage(TechnoClass cons
 		} else {
 			params.IsRevealed = Is_Unit_Revealed(techno, viewer_house);
 			params.DistortionStrength = params.IsRevealed ? 0.05f : (0.035f * t);
-			params.Alpha = t;
+			params.Alpha = params.IsRevealed ? (0.35f + (t * 0.65f)) : t;
 		}
 		return(params);
 	}
@@ -309,6 +359,28 @@ void Scene_Values(OpticalCamouflageParams const & params, float (&out)[4])
 
 void StealthEngineClass::Model_Look(TechnoClass const & object, GpuMeshInstance & inst)
 {
+	if (object.RTTI == RTTI_BUILDING) {
+		BuildingClass const & b = static_cast<BuildingClass const &>(object);
+		if (b.Cloak == UNCLOAKED && b.TranslucencyLevel <= 0) {
+			return;
+		}
+		bool fading = false;
+		float const t = Building_Cloak_Fade(b, fading);
+		inst.Card = (t > 0.001f);
+		if (!inst.Card) {
+			return;
+		}
+		OpticalCamouflageParams const params = Evaluate_Camouflage(&object, PlayerPtr);
+		inst.Share = params.Alpha;
+		Coord const center = b.Center_Coord();
+		if (!object.Is_Cloak_Visible_To_Local_Player() && (Map.Is_Shrouded_Apparent(center) || Map.Is_Fogged_Apparent(center))) {
+			return;
+		}
+		if (params.IsModernHD && Is_Modern_HD() && !Is_Unseen(params)) {
+			Scene_Values(params, inst.Shimmer);
+		}
+		return;
+	}
 	if (object.Cloak == UNCLOAKED) {
 		return;
 	}

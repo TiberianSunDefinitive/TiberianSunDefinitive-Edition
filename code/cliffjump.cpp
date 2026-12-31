@@ -125,6 +125,12 @@ void CliffJump::Clear(void)
 }
 
 
+std::function<void()> CliffJump::Keep(void)
+{
+	return(Keep_State(_Jumpers));
+}
+
+
 bool CliffJump::Click(InfantryClass * infantry, Cell const & cell)
 {
 	Check_Frame();

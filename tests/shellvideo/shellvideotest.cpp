@@ -1,4 +1,5 @@
 #include "shellvideo.h"
+#include "savethumb.h"
 
 #include <windows.h>
 #include <mfapi.h>
@@ -89,6 +90,75 @@ static void Test_Lifecycle_Play_Stop(void)
 }
 
 
+static void Test_Save_Still(void)
+{
+	CHECK(Shell_Still_Frame(1, 42, 0) == 0);
+	CHECK(Shell_Still_Frame(1000, 0, 0) == 100);
+	CHECK(Shell_Still_Frame(1000, 799, 0) == 899);
+	for (uint32_t seed : {0u, 42u, 799u, 0xFFFFFFFFu}) {
+		int const initial = Shell_Still_Frame(300, seed, 0);
+		int const retry = Shell_Still_Frame(300, seed, 1);
+		int const last = Shell_Still_Frame(300, seed, 2);
+		CHECK(initial >= 30 && initial < 270 && initial == Shell_Still_Frame(300, seed, 0));
+		CHECK(initial != retry && retry != last && initial != last);
+	}
+	CHECK(Shell_Still_Pixel(0xF800, true) == 0xFFFF0000u);
+	CHECK(Shell_Still_Pixel(0x03E0, false) == 0xFF00FF00u);
+	CHECK(Shell_Still_Pixel(0x001F, true) == 0xFF0000FFu);
+	for (bool rgb555 : {true, false}) {
+		std::vector<uint16_t> frame(64u * 36u, 0);
+		CHECK(Shell_Frame_Is_Dull_16(frame.data(), 64, 64, 36, rgb555));
+		for (size_t i = 0; i < frame.size() / 2; ++i) frame[i] = rgb555 ? 0x7FFF : 0xFFFF;
+		CHECK(!Shell_Frame_Is_Dull_16(frame.data(), 64, 64, 36, rgb555));
+	}
+}
+
+
+static void Test_Save_Loop(void)
+{
+	CHECK(ShellMovieLoopType::Frame_Limit(0, 480) == 0);
+	CHECK(ShellMovieLoopType::Frame_Limit(640, -1) == 0);
+	CHECK(ShellMovieLoopType::Frame_Limit(1281, 960) == 0);
+	CHECK(ShellMovieLoopType::Frame_Limit(640, 400) == 24);
+	CHECK(ShellMovieLoopType::Frame_Limit(1280, 960) == 5);
+
+	struct Reader final : ShellMovieLoopType::Reader
+	{
+		bool Advance(ShellMovieLoopType & loop) override
+		{
+			loop.Frames.push_back({(uint32_t)loop.Frames.size()});
+			return(loop.Frames.size() < 3);
+		}
+	};
+
+	SaveMediaType media;
+	CHECK(media.Frame_Index(4.0) == 0);
+	media.Fps = 15;
+	media.Frames.push_back({0});
+	media.Decoder = std::make_unique<Reader>();
+	CHECK(media.Frame_Index(4.0) == 0);
+	media.Advance();
+	CHECK(media.Frame_Index(0.2) == 1);
+	CHECK(media.Decoder != nullptr);
+	media.Advance();
+	CHECK(media.Decoder == nullptr);
+	CHECK(media.Frame_Index(-1.0) == 0);
+	CHECK(media.Frame_Index(0.05) == 0);
+	CHECK(media.Frame_Index(0.1) == 1);
+	CHECK(media.Frame_Index(0.15) == 2);
+	CHECK(media.Frame_Index(0.2) == 0);
+	media.Advance();
+	CHECK(media.Frames.size() == 3);
+
+	media.Decoder = std::make_unique<Reader>();
+	media.Map.push_back(0xFF123456u);
+	media = {};
+	CHECK(media.Decoder == nullptr);
+	CHECK(media.Frames.empty() && media.Map.empty());
+	CHECK(media.Fps == 0);
+}
+
+
 static void Test_Frame_Dull_Check(void)
 {
 	CHECK(Shell_Frame_Is_Dull(nullptr, 64, 36));
@@ -173,6 +243,8 @@ int main(void)
 	Test_Configure_Reader_Attributes();
 	Test_Lifecycle_Play_Stop();
 	Test_Frame_Dull_Check();
+	Test_Save_Still();
+	Test_Save_Loop();
 	Test_Nv12();
 	if (_Failures != 0) {
 		std::printf("%d failure(s)\n", _Failures);

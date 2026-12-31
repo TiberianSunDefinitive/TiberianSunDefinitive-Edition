@@ -512,6 +512,54 @@ constexpr int Advance_Loop_Waypoint(int current_wp, int loco_idx, std::array<int
 }
 
 
+constexpr int Next_Loop_Waypoint_Target(int loco_idx, int wp_node_idx, int loop_len, bool forward, int stride = MAINLINE_WAYPOINT_STRIDE)
+{
+	if (loop_len <= 0 || stride <= 0) {
+		return(wp_node_idx);
+	}
+	int const dist = Corridor_Forward_Distance(loco_idx, wp_node_idx, loop_len, true, forward);
+	if (dist <= 0 || dist <= stride) {
+		return(wp_node_idx);
+	}
+	int const step = forward ? stride : -stride;
+	return(((loco_idx + step) % loop_len + loop_len) % loop_len);
+}
+
+
+constexpr int Clamp_Feed_Target_Node(int target_node_idx, int car_slot, bool forward, int entry_inner_idx, int exit_inner_idx, int corridor_len)
+{
+	if (corridor_len <= 0) {
+		return(0);
+	}
+	int const step = forward ? 1 : -1;
+	int const raw = target_node_idx - car_slot * step;
+	int const lo = std::clamp(entry_inner_idx, 0, corridor_len - 1);
+	int const hi = std::clamp(exit_inner_idx, lo, corridor_len - 1);
+	return(std::clamp(raw, lo, hi));
+}
+
+
+constexpr bool Should_Defer_Mid_Curve_Replan(bool is_on_curve_track, bool has_navcom, int remaining_cells, int min_safe_cells = 3)
+{
+	return(is_on_curve_track && has_navcom && remaining_cells > min_safe_cells);
+}
+
+
+constexpr bool Should_Delete_Exiting_Car(Point car_cell, Point exit_outer_cell, bool has_navcom, bool in_local_radar, bool in_radar)
+{
+	if (!in_radar) {
+		return(true);
+	}
+	if (car_cell == exit_outer_cell) {
+		return(true);
+	}
+	if (!has_navcom && !in_local_radar) {
+		return(true);
+	}
+	return(false);
+}
+
+
 constexpr CollisionAction Evaluate_Collision(CollisionPolicy policy, ObstacleProbe const & probe)
 {
 	if (!probe.HasOccupier || probe.IsOwnCar || probe.IsGroundCover || probe.IsSpared) {

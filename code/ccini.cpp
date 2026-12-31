@@ -894,7 +894,8 @@ static struct
 	{ "5x2", BSIZE_52 },
 	{ "6x2", BSIZE_62 },
 	{ "7x2", BSIZE_72 },
-	{ "2x7", BSIZE_27 }
+	{ "2x7", BSIZE_27 },
+	{ "10x5", BSIZE_105 }
 };
 
 
@@ -2034,12 +2035,8 @@ TypeList<RGBClass> CCINIClass::Get_RGBClass_List(const char * section, const cha
 			RGBClass c(0,0,0);
 			bool valid = true;
 
-			if (token && *token) {
-				if (*token == '(') token++;
-				c.Set_Red(atoi(token));
-			} else {
-				valid = false;
-			}
+			if (*token == '(') token++;
+			c.Set_Red(atoi(token));
 
 			token = strtok(NULL, ",");
 			if (token && *token) {

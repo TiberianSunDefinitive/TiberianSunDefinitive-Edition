@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include "_rect.h"
 #include "plantmotion.h"
 
 class TerrainTypeClass;
@@ -26,8 +27,10 @@ class UnitClass;
 class InfantryClass;
 class BuildingClass;
 class ObjectClass;
+class OverlayTypeClass;
 class ShapeSet;
 class Cell;
+class Point2D;
 
 /*
  * 1. Foliage. A vegetation terrain object's sprite is sheared about its foot: the foot of the
@@ -88,16 +91,12 @@ struct GpuWaterfallLook
 };
 
 /*
- * The crystals of a Tiberium field on true-colour pictures at night (fs_gpusprite.sc Fx_Painted_Crystal): at most as bright as by day, their
- * facets as far apart, and spared most of the light the field lays over the ground round them. The bounds are brightnesses of the art.
+ * The crystals of a Tiberium field on true-colour pictures at night (fs_gpusprite.sc Fx_Painted_Crystal): they shine, and are spared most of the
+ * light the field lays over the ground round them.
  */
 struct GpuCrystalLook
 {
-	static constexpr float SOIL = 0.45f;		// What the soil round a crystal keeps of its brightness at full night,
-	static constexpr float DEEP = 0.96f;		// what its dark facets keep,
-	static constexpr float FACET = 0.86f;		// and what its light ones do.
-	static constexpr float FACET_FROM = 0.20f;	// A facet is dark up to here
-	static constexpr float FACET_TO = 0.62f;	// and light from here on.
+	static constexpr float SOIL = 0.45f;		// What the soil round a crystal keeps of its brightness at full night.
 	static constexpr float RIM = 0.80f;			// How far a pale rim takes the Tiberium's colour.
 	static constexpr float SPARED = 0.95f;		// The share of the light pass and of the haze a crystal is spared.
 };
@@ -217,6 +216,15 @@ bool SpriteFx_Waterfall_Frames(ShapeSet const & shapes, int first, int last, int
 bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zadjust, int brightness, int ramp, int vein_data = -1);
 bool SpriteFx_Tag_Veinhole(VeinholeMonsterClass const & monster);
 
+// The last pose parameters of a drawn patch, shared with its withdrawing copy.
+struct SpriteFxVeinPhase
+{
+	float Extra = 0.0f;		// Additional game seconds accumulated by agitation.
+	float Flow = 0.0f;
+	float Agitation = 0.0f;
+	float Wither = 0.0f;
+};
+
 // A vein cell the simulation has just removed, still on screen: drawn once more, withering, for a moment.
 struct SpriteFxVeinGhost
 {
@@ -226,6 +234,9 @@ struct SpriteFxVeinGhost
 	int ZAdjust, Brightness, Ramp;
 	float Progress;		// 0 .. 1 through its end.
 	float Wither;		// The old picture of a changed cell: the patch's wither then; a removed cell: -1 (it withers out).
+	int Feed;			// The crossing where the model started.
+	float Growth;		// The last visible length, including a partly grown tip.
+	SpriteFxVeinPhase Phase;
 };
 // Most fading vein pictures alive and drawn at once: a far zoom over a big patch changing many cells keeps them all.
 constexpr int SPRITEFX_VEIN_GHOSTS_MAX = 2048;
@@ -362,9 +373,20 @@ void SpriteFx_Crate_Appear(Cell const & cell);
 void SpriteFx_Crate_Disappear(CellClass const & cell);
 void SpriteFx_Crate_Capture(CellClass const & cell, int overlay_type, int overlay_data);
 void SpriteFx_Crate_Clear(void);
-bool SpriteFx_Tag_Crate(CellClass const & cell);
+struct CrateModelLook
+{
+	bool IsActive = false;
+	float Shown = 1.0f;		// The share of the model that has appeared.
+	float Light = 1.0f;
+	float Rise = 0.0f;		// Pixels it has gone up.
+	float Size = 1.0f;
+};
+bool SpriteFx_Tag_Crate(CellClass const & cell, CrateModelLook * look = nullptr);
 bool SpriteFx_Tag_Crate_Shadow(CellClass const & cell);
 void SpriteFx_Draw_Crate_Ghosts(void);
+/// Draws the model of a crate of that type which is no longer on the cell (cell.cpp). False when its picture is to be drawn.
+bool Draw_Crate_Ghost_Mesh(CellClass const & cell, OverlayTypeClass const & type, CrateModelLook const & look, Point2D const & point, Rect const & clip, int depth);
 
 // 13. City screens & neon signage under Ion events or EMP (signinterference.h): GPU static noise / ballast flicker.
-bool SpriteFx_Tag_Sign_Interference(AnimClass const & anim, BuildingClass const * owner);
+// Tells its figures (p1 to p3 of GPU_FX_SIGN_FX); false when nothing disturbs the sign.
+bool SpriteFx_Sign_Interference(AnimClass const & anim, BuildingClass const * owner, float & mode, float & packed, float & seed);

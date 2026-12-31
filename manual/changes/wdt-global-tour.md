@@ -19,6 +19,6 @@ the later theatres start from their opening front.
 On the tour screen `F1` to `F12` turn the globe to the theatres in table order, `Page Up` and `Page Down` step to the
 previous and next theatre, and changing theatre scrolls the front list to that theatre's contested territories. When
 the theatre cards do not all fit, only the theatre in view shows its counts and the others show their key, name and
-strip. The battleground dispatch lists the fronts of the theatre in view first. Battlefield previews are made for the
-contested territories and the theatre in view; a held territory elsewhere gets its preview when the mouse is over it.
+strip. The battleground dispatch lists the fronts of the theatre in view first. Battlefield previews are made in the
+background for every territory, the contested ones first.
 The main menu's tour view counts theatres instead of continents.

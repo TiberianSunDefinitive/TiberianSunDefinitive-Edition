@@ -20,7 +20,6 @@
 #include "_xmouse.h"
 #include "accessoptions.h"
 #include "beacon.h"
-#include "buildgrid.h"
 #include "buildplan.h"
 #include "cell.h"
 #include "dialog.h"
@@ -30,6 +29,7 @@
 #include "globals.h"
 #include "goptions.h"
 #include "gpucfx.h"
+#include "cfxfragment.h"
 #include "gpupost.h"
 #include "gputerrain.h"
 #include "house.h"
@@ -39,12 +39,12 @@
 #include "isotype.hh"
 #include "keyboard.h"
 #include "mouse.h"
-#include "moveprev.h"
 #include "observerzoom.h"
 #include "paveplan.h"
 #include "renderinterp.h"
 #include "rules.h"
 #include "scenario.h"
+#include "shaderfx.h"
 #include "scheme.h"
 #include "surface.h"
 #include "tactical.h"
@@ -60,7 +60,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <vector>
 
 namespace {
 
@@ -320,7 +319,7 @@ void Emit_Crack_FX(CrackEvent const & ev, float age, float now, float reduce)
 	float sx = 0.0f;
 	float sy = 0.0f;
 	Project(ground, sx, sy);
-	float const gdepth = Ground_Depth(ground, 1.2f);
+	float const gdepth = Ground_Depth(ground, 3.0f);
 	float const web_a = IM::Crack_Web_Alpha(age);
 
 	// 1. Radiating deep-water fracture web snapping outward across the cracked diamond.
@@ -405,7 +404,7 @@ void Emit_Crack_FX(CrackEvent const & ev, float age, float now, float reduce)
 			chip.B = 0.96f;
 			chip.A = 0.88f * fade;
 			chip.P[2] = 0.0f;
-			GpuCfx_Box(chip, cx + 0.5f, cy + 0.5f, rad, rad * 0.65f, Depth(ground, 8.0f + lift));
+			Cfx_Fragment(chip, cx + 0.5f, cy + 0.5f, Depth(ground, 8.0f + lift), rad, rad * 0.65f, chip.Seed * 6.28f + u * 4.0f, u * 8.0f, true);
 		}
 		// Fine frosty powder spray.
 		GpuCfxShape spray;
@@ -435,29 +434,9 @@ void Emit_Break_Cell_FX(Coord const & at, uint32_t seed, float age, float now, f
 	float sx = 0.0f;
 	float sy = 0.0f;
 	Project(ground, sx, sy);
-	float const gdepth = Ground_Depth(ground, 1.0f);
+	float const gdepth = Ground_Depth(ground, 3.0f);
 
-	// 1. Upright freezing water splash plume erupting as the ice sheet collapses.
-	if (age < 1.05f) {
-		float const u = std::clamp(age / 1.05f, 0.0f, 1.0f);
-		GpuCfxShape plume;
-		plume.List = GPU_CFX_WORLD;
-		plume.Blend = GPU_CFX_ALPHA;
-		plume.Kind = GPU_CFX_SPLASH;
-		plume.Seed = IM::Hash01(seed, 301u);
-		plume.Age = u;
-		plume.Time = now;
-		plume.R = 0.76f;
-		plume.G = 0.91f;
-		plume.B = 1.00f;
-		plume.A = 0.88f;
-		plume.P[0] = 1.0f;
-		plume.P[2] = 0.0f;
-		plume.Upright = true;
-		GpuCfx_Upright(plume, sx + 0.5f, sy + 2.0f, 22.0f, 38.0f, Depth(ground, 10.0f));
-	}
-
-	// 2. Surface foam and shock trough expanding across the opened freezing water.
+	// Surface foam and shock trough expanding across the opened freezing water.
 	if (age < 2.2f) {
 		float const u = std::clamp(age / 2.2f, 0.0f, 1.0f);
 		GpuCfxShape foam;
@@ -467,28 +446,30 @@ void Emit_Break_Cell_FX(Coord const & at, uint32_t seed, float age, float now, f
 		foam.Seed = IM::Hash01(seed, 311u);
 		foam.Age = u;
 		foam.Time = now;
-		foam.R = 0.84f;
-		foam.G = 0.95f;
-		foam.B = 1.00f;
+		float const light = ShaderFX::Water_Light();
+		foam.R = 0.84f * light;
+		foam.G = 0.95f * light;
+		foam.B = light;
 		foam.A = 0.76f;
+		foam.P[1] = light;
 		foam.P[2] = 1.0f;
 		foam.P[3] = 0.14f;
 		float const fr = 18.0f + 22.0f * std::sqrt(u);
 		GpuCfx_Box(foam, sx + 0.5f, sy + 0.5f, fr, fr * 0.54f, gdepth);
 	}
 
-	// 3. Ballistic shattering ice chunks flying outward from the rupture (matte frosty chunks, no glowing core).
+	// Ballistic shattering ice chunks flying outward from the rupture (matte frosty chunks, no glowing core).
 	if (age < 0.95f) {
 		float const u = std::clamp(age / 0.95f, 0.0f, 1.0f);
 		float const fade = 1.0f - std::clamp((u - 0.58f) / 0.42f, 0.0f, 1.0f);
-		for (int i = 0; i < 6; ++i) {
-			float const ang = (6.2831853f * static_cast<float>(i) / 6.0f) + IM::Hash01(seed, 330u + i) * 0.65f;
+		for (int i = 0; i < 3; ++i) {
+			float const ang = 6.2831853f * IM::Hash01(seed, 330u + i);
 			float const spd = 20.0f + 24.0f * IM::Hash01(seed, 340u + i);
 			float const peak = 20.0f + 20.0f * IM::Hash01(seed, 350u + i);
 			float const lift = peak * (u * (1.0f - u) * 4.0f);
 			float const cx = sx + std::cos(ang) * spd * u;
 			float const cy = sy + std::sin(ang) * spd * 0.54f * u - lift;
-			float const rad = 2.8f + 2.4f * IM::Hash01(seed, 360u + i);
+			float const rad = 1.7f + 1.85f * IM::Hash01(seed, 360u + i);
 			GpuCfxShape chunk;
 			chunk.List = GPU_CFX_WORLD;
 			chunk.Blend = GPU_CFX_ALPHA;
@@ -500,39 +481,24 @@ void Emit_Break_Cell_FX(Coord const & at, uint32_t seed, float age, float now, f
 			chunk.G = 0.87f;
 			chunk.B = 0.95f;
 			chunk.A = 0.92f * fade;
-			chunk.P[2] = 0.0f;
-			GpuCfx_Box(chunk, cx + 0.5f, cy + 0.5f, rad, rad * 0.65f, Depth(ground, 10.0f + lift));
+			Cfx_Fragment(chunk, cx + 0.5f, cy + 0.5f, Depth(ground, 10.0f + lift), rad, rad * 0.64f, ang + u * 4.2f, u * 9.0f + ang, true);
 		}
 	}
 
-	// 4. Floating angular broken ice floes drifting radially and bobbing in the freezing hole.
+	// Put the surface fragments underneath every jet, including those from neighbouring cells.
 	float const floe_a = IM::Break_Floe_Alpha(age);
-	if (floe_a > 0.01f) {
-		float const spread = IM::Break_Floe_Spread(age);
-		for (int i = 0; i < 5; ++i) {
-			float const ang = (6.2831853f * static_cast<float>(i) / 5.0f) + IM::Hash01(seed, 410u + i) * 0.55f;
-			float const dist = 9.0f + 19.0f * spread + 5.0f * IM::Hash01(seed, 420u + i);
-			float const bob = 1.4f * std::sin(3.1f * age + static_cast<float>(i) * 1.3f);
-			float const fx = sx + std::cos(ang) * dist;
-			float const fy = sy + std::sin(ang) * dist * 0.54f - bob;
-			float const rad = 4.0f + 2.8f * IM::Hash01(seed, 430u + i);
-			GpuCfxShape floe;
-			floe.List = GPU_CFX_WORLD;
-			floe.Blend = GPU_CFX_ALPHA;
-			floe.Kind = GPU_CFX_SOIL;
-			floe.Seed = IM::Hash01(seed, 440u + i);
-			floe.Age = std::clamp(age / IL::BREAK_DURATION_S, 0.0f, 1.0f);
-			floe.Time = now;
-			floe.R = 0.74f;
-			floe.G = 0.90f;
-			floe.B = 0.99f;
-			floe.A = 0.84f * floe_a;
-			floe.P[2] = 0.0f;
-			GpuCfx_Box(floe, fx + 0.5f, fy + 0.5f, rad, rad * 0.56f, Depth(ground, 3.0f + std::sin(ang) * 1.5f));
+	if (floe_a > 0.01f && GpuTerrain_Cell_Is_Water(Map[ground.As_Cell()])) {
+		int const count = IM::Hash01(seed, 400u) < 0.42f ? 2 : 1;
+		for (int i = 0; i < count; ++i) {
+			Cfx_Floe(sx + 0.5f, sy + 0.5f, gdepth, age, IM::Break_Floe_Spread(age), floe_a,
+				IM::Hash01(seed, 410u + i), IM::Hash01(seed, 430u + i));
 		}
 	}
+	if (age < 1.05f) {
+		ShaderFX::Water_Splash(seed, ground, 0.9f, age / 1.05f, now);
+	}
 
-	// 5. Cold mist puff rising from the exposed freezing water.
+	// Cold mist puff rising from the exposed freezing water.
 	if (age < 2.6f) {
 		float const u = std::clamp(age / 2.6f, 0.0f, 1.0f);
 		float east = 1.0f;
@@ -585,7 +551,7 @@ void Emit_Refreeze_FX(RefreezeEvent const & ev, float age, float now, float redu
 	ring.P[2] = 0.80f;
 	ring.P[3] = 0.14f;
 	float const rad = 26.0f - 14.0f * u;
-	GpuCfx_Box(ring, sx + 0.5f, sy + 0.5f, rad, rad * 0.52f, Ground_Depth(ground, 1.0f));
+	GpuCfx_Box(ring, sx + 0.5f, sy + 0.5f, rad, rad * 0.52f, Ground_Depth(ground, 3.0f));
 }
 
 }	// namespace
@@ -780,117 +746,8 @@ char const * IceFX::Hover_Help_Text(Cell const & cell)
 	return IM::Tooltip_Text(tile, risk);
 }
 
-void IceFX::Draw_Hover_Ground(Surface & composite)
-{
-	if (Scen == nullptr || Scen->Theater != THEATER_SNOW || Rule == nullptr || PlayerPtr == nullptr || PlayerPtr->IsObserver || Debug_Map) {
-		return;
-	}
-	bool const reduce = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
-	float const pulse = 0.5f + 0.5f * std::sin(static_cast<float>(RenderInterp::Wall_Seconds()) * 5.2f);
-	std::vector<BuildGridMark> marks;
-
-	// 1. Highlight risky ice destination cells while a group MovePreview is active.
-	if (MovePreview::Plan const * plan = MovePreview::Active_Plan()) {
-		marks.reserve(plan->Orders.size());
-		for (MovePreview::Order const & order : plan->Orders) {
-			if (order.Unit == nullptr || order.Unit->RTTI != RTTI_UNIT || order.Shown == CELL_NONE) {
-				continue;
-			}
-			UnitClass const * unit = static_cast<UnitClass const *>(order.Unit);
-			if (unit->Class == nullptr || unit->Class->Weight < Rule->IceCrackingWeight) {
-				continue;
-			}
-			IM::TileKind const tile = Classify_Cell(order.Shown);
-			if (tile != IM::TileKind::Intact && tile != IM::TileKind::Cracked) {
-				continue;
-			}
-			if (Cell_Has_Bridge(order.Shown)) {
-				continue;
-			}
-			IM::HoverRisk const risk = (tile == IM::TileKind::Cracked || unit->Class->Weight >= Rule->IceBreakingWeight)
-				? IM::HoverRisk::WillBreak
-				: IM::HoverRisk::WillCrack;
-			IM::MarkVisual const vis = IM::Mark_Style(risk, pulse, reduce);
-			BuildGridMark m;
-			m.X = order.Shown.X;
-			m.Y = order.Shown.Y;
-			m.Red = vis.Red;
-			m.Green = vis.Green;
-			m.Blue = vis.Blue;
-			m.Cross = vis.Cross;
-			m.FillAlpha = vis.FillAlpha;
-			m.EdgeAlpha = vis.EdgeAlpha;
-			m.Level = -1;
-			marks.push_back(m);
-		}
-		if (!marks.empty()) {
-			BuildGrid_Draw_Marks(composite, marks.data(), static_cast<int>(marks.size()));
-		}
-		return;
-	}
-
-	// 2. Highlight hovered ice cell and nearby cracked hazard cells when heavy vehicles or Ctrl-attack are active.
-	Cell hovered;
-	IM::TileKind tile = IM::TileKind::None;
-	IM::HoverRisk risk = IM::HoverRisk::None;
-	Point2D view_mouse;
-	if (!Resolve_Hovered_Ice(hovered, tile, risk, view_mouse)) {
-		return;
-	}
-	if (!IM::Is_Active_Risk(risk) && risk != IM::HoverRisk::CrackedNeutral) {
-		return;
-	}
-
-	IM::MarkVisual const primary = IM::Mark_Style(risk, pulse, reduce);
-	BuildGridMark hm;
-	hm.X = hovered.X;
-	hm.Y = hovered.Y;
-	hm.Red = primary.Red;
-	hm.Green = primary.Green;
-	hm.Blue = primary.Blue;
-	hm.Cross = primary.Cross;
-	hm.FillAlpha = primary.FillAlpha;
-	hm.EdgeAlpha = primary.EdgeAlpha;
-	hm.Level = -1;
-	marks.push_back(hm);
-
-	if (IM::Is_Active_Risk(risk)) {
-		IM::MarkVisual const near_vis = IM::Nearby_Cracked_Style(pulse, reduce);
-		for (int dy = -2; dy <= 2; ++dy) {
-			for (int dx = -2; dx <= 2; ++dx) {
-				if (dx == 0 && dy == 0) {
-					continue;
-				}
-				Cell const nb(hovered.X + dx, hovered.Y + dy);
-				if (!Map.In_Local_Radar(nb, true) || !Map[nb].IsMapped || Cell_Has_Bridge(nb)) {
-					continue;
-				}
-				if (Classify_Cell(nb) != IM::TileKind::Cracked) {
-					continue;
-				}
-				BuildGridMark nm;
-				nm.X = nb.X;
-				nm.Y = nb.Y;
-				nm.Red = near_vis.Red;
-				nm.Green = near_vis.Green;
-				nm.Blue = near_vis.Blue;
-				nm.Cross = near_vis.Cross;
-				nm.FillAlpha = near_vis.FillAlpha;
-				nm.EdgeAlpha = near_vis.EdgeAlpha;
-				nm.Level = -1;
-				marks.push_back(nm);
-			}
-		}
-	}
-
-	BuildGrid_Draw_Marks(composite, marks.data(), static_cast<int>(marks.size()));
-}
-
 void IceFX::Draw_Hover_Hint(Surface & composite)
 {
-	if (MovePreview::Showing()) {
-		return;
-	}
 	Cell hovered;
 	IM::TileKind tile = IM::TileKind::None;
 	IM::HoverRisk risk = IM::HoverRisk::None;

@@ -23,15 +23,16 @@ struct MatchResultType
 	bool Observer = false;				// The local seat watches; it has no verdict.
 	bool LocalWon = false;				// A playing seat that is still undefeated.
 	std::vector<int> Winners;			// Heap IDs of the undefeated playing houses, in house order.
-	std::string Headline;				// "Player wins", "Player and Bob win" or "Draw".
+	std::string Headline;				// "Player wins", "Player and Bob win", "The horde wins" or "Draw".
 };
 
 /// Reads the result from the houses as they stand now.
 void Match_Result(MatchResultType & result);
 
 /// Tells the local seat how the match ended: an observer gets a banner naming the winners,
-/// a winning player the victory banner and line. Safe to call more than once for one ending.
-void Match_Announce_End(void);
+/// a winning player the victory banner and line. Safe to call more than once for one ending. A
+/// player whose own fall ended the match keeps the banner of the defeat.
+void Match_Announce_End(bool local_fell);
 
 /// The line the local seat hears for its own win or loss: the King of the Hill line when the hill
 /// was won by holding it, else VOX_YOU_ARE_VICTORIOUS or VOX_YOU_HAVE_LOST. The choice holds for the

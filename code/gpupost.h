@@ -25,6 +25,7 @@ struct GpuHazeSource {
 	int AbsY;
 	int Species;
 	int Weight;
+	int16_t LiftPx = 0;
 };
 
 struct GpuHazeParams {
@@ -41,6 +42,7 @@ struct GpuHazeParams {
 	float Night;		// Night level 0 (day) .. 1 (full night), for day/night mist balance.
 	float WindX;		// Match-constant wind drift axis in screen space (unit: +right, +down).
 	float WindY;
+	float DepthBias = 0.0f;
 };
 
 struct GpuPostRect {
@@ -121,8 +123,12 @@ bool GpuPost_Get_World_Scale_Hqx_Lut(int factor, uint16_t * texture_idx);
 void GpuPost_Set_Overlay_Coverage(bool on);
 // The sharp bilinear present program (vs_shroud / fs_present_sharp, drawn by bgfxbackend.cpp).
 bool GpuPost_Get_Present_Sharp_Program(uint16_t * program_idx);
+// The line round selected units (vs_shroud / fs_unitoutline, drawn by bgfxbackend.cpp Submit_Unit_Outline).
+bool GpuPost_Get_Unit_Outline_Program(uint16_t * program_idx);
 // The HDR10 encode program (vs_shroud / fs_present_hdr10, drawn by bgfxbackend.cpp).
 bool GpuPost_Get_Present_Hdr10_Program(uint16_t * program_idx);
+// Video clip packed NV12 downscale program (vs_shroud / fs_clip_nv12, drawn by bgfxbackend.cpp).
+bool GpuPost_Get_Clip_Nv12_Program(uint16_t * program_idx);
 // HDR10 output: the CPU overlay drawn by GpuPost_Submit_Overlay writes its coverage into the scene's alpha.
 void GpuPost_Set_Interface_Alpha(bool on);
 // HDR10 with highlights raised (bgfxbackend.cpp): GpuPost_Submit_Weather holds the lightning flashes back (the storm
@@ -140,6 +146,8 @@ bool GpuPost_Get_Weather_Rect(int * x, int * y, int * w, int * h);
 // (frame pixels, top-left origin). Grade: once per present, before the glows. Weather: once
 // per present, after the clouds and before the shroud; it also counts the data's freshness down.
 void GpuPost_Submit_Grade(uint16_t view_id, GpuPostRect const * pieces, int piece_count);
+// What the grade multiplies the world's picture with now, never near 0: something that glows divides its colour by it and keeps its own.
+void GpuPost_World_Grade(float (&grade)[3]);
 void GpuPost_Submit_Weather(uint16_t view_id, GpuPostRect const * pieces, int piece_count);
 
 /*
@@ -206,13 +214,13 @@ void GpuPost_Submit_Overlay(uint16_t view_id, int origin_x, int origin_y, uint16
  * GROUND and WORLD lists are tested by the hardware (against the world target's depth); the
  * LIGHT list is tested in its shader against the same depth (the depth-shaded lines).
  */
-enum {
+enum GpuPostFxList {
 	GPU_FX_GROUND = 0,
 	GPU_FX_WORLD = 1,
 	GPU_FX_LIGHT = 2,
 	GPU_FX_LISTS = 3
 };
-enum {
+enum GpuPostFxBlend {
 	GPU_FX_ALPHA = 0,
 	GPU_FX_SCREEN = 1,
 	GPU_FX_ADD = 2,
@@ -250,6 +258,11 @@ void GpuPost_Fx_Pixel(int list, int blend, int x, int y, float r, float g, float
 // A run of whole pixels [x0, x1) on row y in view pixels, flat colour (per-pixel CPU blends
 // handed over a run of equal colour and opacity at a time: the rotor discs, aircraft.cpp).
 void GpuPost_Fx_Span(int list, int blend, int x0, int x1, int y, float r, float g, float b, float a, float z = GPU_FX_NO_DEPTH);
+// Arbitrary 4-corner flat-colour quad in view pixels (corners in quad order: triangles 0-1-2, 0-2-3).
+void GpuPost_Fx_Quad(GpuPostFxList list, GpuPostFxBlend blend, float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, float r, float g, float b, float a, float z = GPU_FX_NO_DEPTH);
+// Mitered ground track ribbon quad (fs_worldfx.sc kind 8): four corners with per-corner depth,
+// cross-strip u (-1..1 + AA pad), along-strip v (0..1), packed join/snow flags, and per-corner sun across.
+void GpuPost_Fx_Ribbon(int list, int blend, float const (&x)[4], float const (&y)[4], float const (&u)[4], float const (&v)[4], float flags, float const (&sun_ac)[4], float const (&z)[4], float r, float g, float b, float a);
 
 /*
  * Effects drawn through the CPU's own 8-bit maps, handed over once as an R8 atlas (rows packed,
@@ -269,9 +282,8 @@ void GpuPost_Fx_Set_Map(int map, int width, int height, unsigned char const * pi
 void GpuPost_Fx_Map_Gain(int list, int map, float x, float y, float w, float h, float u0, float v0);
 void GpuPost_Fx_Map_Displace(int map, float x, float y, float w, float h, float u0, float v0, float z_top, float z_bottom);
 
-// Only called by bgfx renderer translation units. World: after the sprites, into the view the
-// sprite pass drew this present (nothing when it drew none). Light: like the overlay, every present.
-void GpuPost_Submit_World_Fx(void);
+// After the sprites. Combat effects can read the finished depth before the material pass.
+void GpuPost_Submit_World_Fx(uint16_t effects_view);
 void GpuPost_Submit_Light_Fx(uint16_t view_id, int origin_x, int origin_y, GpuPostRect const * pieces, int piece_count, float brightness = 1.0f);
 
 /*
@@ -439,7 +451,8 @@ struct GpuAtmosphere
 	float WetContrast = 0.0f;				// 0..1 = subtle wet-asphalt dark-mid contrast depth during rain/wet nights.
 };
 void GpuPost_Fx_Scene_Atmosphere(GpuAtmosphere const & atmosphere);
-// Updates the 256x16 RGBA8 3D colour-grading LUT strip (colorlut.h) for fs_worldfx_scene.sc when cache_key changes.
+// Updates the 256x16 RGBA8 LUT strip (colorlut.h) when cache_key changes. RGB holds the dry
+// grade and alpha the dry fraction, so only ground receives wet-asphalt darkening.
 void GpuPost_Fx_Scene_Color_Lut(uint8_t const * rgba256x16, int cache_key);
 // The Mutated environment's moving light for this frame, in the layout of fs_worldfx_scene.sc u_fxMutant (mutatedlook.h).
 // Call after GpuPost_Fx_Scene_Atmosphere; a first value of 0 draws nothing.
@@ -455,7 +468,8 @@ void GpuPost_Fx_Scene_Map_Clip(bool on, int x0, int y0, int x1, int y1);
 
 // Only called by bgfx renderer translation units: the quarter-res mutant field prepass view,
 // the scene target view, the world target's top left in frame pixels, the world depth texture,
-// the world pieces.
+// the world pieces. Scene FX reads the current world alpha and material target directly,
+// independently of the later haze pass.
 void GpuPost_Set_Scene_Source(uint16_t tex_idx, int width = 0, int height = 0);
 void GpuPost_Submit_Scene_Fx(uint16_t mutant_view_id, uint16_t view_id, int origin_x, int origin_y, uint16_t depth_tex_idx, GpuPostRect const * pieces, int piece_count);
 
@@ -469,8 +483,8 @@ void GpuPost_Submit_Scene_Fx(uint16_t mutant_view_id, uint16_t view_id, int orig
 bool GpuPost_Ui_Restore_Available(void);
 void GpuPost_Submit_Ui_Restore(uint16_t view_id, uint16_t frame_tex_idx, uint16_t mask_tex_idx, int frame_w, int frame_h, GpuPostRect const * rects, int rect_count, GpuPostRect const * pieces, int piece_count);
 
-// The world's G-buffer and the frame's part it covers, for the next GpuPost_Submit; an invalid handle for none.
-void GpuPost_Set_Haze_World(uint16_t geom_tex_idx, int x, int y, int w, int h);
+// The world's G-buffer, world depth target, and the frame's part it covers, for the next GpuPost_Submit; an invalid handle for none.
+void GpuPost_Set_Haze_World(uint16_t geom_tex_idx, int x, int y, int w, int h, uint16_t depth_tex_idx = 0xFFFFu, float depth_bias = 0.0f);
 
 // Only called by bgfx renderer translation units.
 void GpuPost_Submit(
@@ -479,5 +493,25 @@ void GpuPost_Submit(
 	uint16_t scene_fb_idx,
 	int frame_w,
 	int frame_h,
+	GpuPostRect const * pieces,
+	int piece_count);
+
+// 3D Anti-Aliasing & FidelityFX CAS world pass (aa3d.h, shaders/fs_aa_fxaa.sc,
+// shaders/fs_aa_smaa_edge.sc, shaders/fs_aa_smaa_blend.sc).
+// Runs on the finished 3D world target strictly before 2D HUD composition, honoring
+// the target's alpha mask (alpha >= 0.5/255.0 => UI pixel untouched).
+bool GpuPost_AA3D_Available(int aa_mode, int sharpen_3d);
+void GpuPost_AA3D_Release_Targets(void);
+bool GpuPost_Submit_AA3D(
+	uint16_t copy_view_id,
+	uint16_t edge_view_id,
+	uint16_t resolve_view_id,
+	uint16_t copy_prog_idx,
+	uint16_t target_fb_idx,
+	uint16_t target_tex_idx,
+	int target_w,
+	int target_h,
+	int aa_mode,
+	int sharpen_3d,
 	GpuPostRect const * pieces,
 	int piece_count);

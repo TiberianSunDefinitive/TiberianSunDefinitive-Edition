@@ -66,6 +66,9 @@ int main(void)
 		"mainloop.cpp gates unfocused network rendering on visible non-minimized window");
 	Check(winstub.find("if (GameInFocus && !Spawner_Frame_Checksum() && !Overlay_Is_Active())") != std::string::npos,
 		"winstub.cpp gates WM_MOUSEWHEEL on GameInFocus");
+	Check(mainloop.find("Scen->ElapsedTimer.Stop();") != std::string::npos
+		&& mainloop.find("Scen->ElapsedTimer.Start();") != std::string::npos,
+		"mainloop.cpp pauses and resumes ElapsedTimer around solo focus loss");
 
 	if (Failures != 0) {
 		std::printf("%d check(s) failed\n", Failures);

@@ -65,8 +65,8 @@ void Test_Clamp_Batch_Count(void)
 	Check(ProdBatch::Clamp_Batch_Count(0) == 0, "clamp 0 returns 0");
 	Check(ProdBatch::Clamp_Batch_Count(-5) == 0, "clamp negative returns 0");
 	Check(ProdBatch::Clamp_Batch_Count(5) == 5, "clamp 5 returns 5");
-	Check(ProdBatch::Clamp_Batch_Count(64) == 64, "clamp at cap returns 64");
-	Check(ProdBatch::Clamp_Batch_Count(500) == 64, "clamp above cap returns 64");
+	Check(ProdBatch::Clamp_Batch_Count(128) == 128, "clamp at cap returns 128");
+	Check(ProdBatch::Clamp_Batch_Count(500) == 128, "clamp above cap returns 128");
 	Check(ProdBatch::Clamp_Batch_Count(10, 0) == 0, "clamp with zero cap returns 0");
 }
 
@@ -93,6 +93,8 @@ void Test_Right_Click_Decisions(void)
 	Check(d.Action == A::ABANDON_BATCH && d.Count == 3 && !d.All, "active unit with 3 queued Ctrl -> batch 3");
 	d = ProdBatch::Resolve_Right_Click(false, true, true, 8, 9, true, true);
 	Check(d.Action == A::ABANDON_ALL && d.Count == 9 && d.All, "active unit with queue Shift+Ctrl -> all 9");
+	d = ProdBatch::Resolve_Right_Click(false, true, true, 100, 101, true, false);
+	Check(d.Action == A::ABANDON_ALL && d.Count == 101 && d.All, "active unit with 100 queued Shift -> all 101");
 
 	// Active factory held/suspended or completed.
 	d = ProdBatch::Resolve_Right_Click(false, true, false, 0, 1, false, false);
@@ -107,8 +109,8 @@ void Test_Right_Click_Decisions(void)
 	Check(d.Action == A::ABANDON_ALL && d.Count == 8 && d.All, "held 8 total Shift+Ctrl -> all 8");
 	d = ProdBatch::Resolve_Right_Click(false, true, false, 0, 0, false, true);
 	Check(d.Action == A::ABANDON_BATCH && d.Count == 1 && !d.All, "held zero total Ctrl clamps floor to 1");
-	d = ProdBatch::Resolve_Right_Click(false, true, false, 0, 120, true, false);
-	Check(d.Action == A::ABANDON_ALL && d.Count == ProdBatch::MAX_OUTLIST_BATCH && d.All, "huge Shift batch caps at MAX_OUTLIST_BATCH");
+	d = ProdBatch::Resolve_Right_Click(false, true, false, 199, 200, true, false);
+	Check(d.Action == A::ABANDON_ALL && d.Count == 128 && d.All, "held 200 total Shift -> capped at 128");
 
 	// Active building type with queued copies.
 	d = ProdBatch::Resolve_Right_Click(true, true, true, 7, 8, false, false);

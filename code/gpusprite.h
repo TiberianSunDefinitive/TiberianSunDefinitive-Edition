@@ -29,6 +29,7 @@ class Blitter;
 class ConvertClass;
 class ShapeSet;
 class Surface;
+namespace tc32 { struct TcFrameRT; struct TcLight; class TcSprite; }
 
 // True while shapes should be recorded. Set once a frame by GpuSprite_Begin_Frame.
 extern bool GpuSprite_Active;
@@ -237,6 +238,10 @@ void GpuSprite_Set_Emissive(float level, bool lamp = false);
 void GpuSprite_Set_Dark_Lamps(bool dark);
 // While on, world records made are a building's animation (anim.cpp): the material pass gives their texels MAT_BLD_ANIM.
 void GpuSprite_Set_Building_Anim(bool on);
+// While on, world records made are a building's sign panel that SignSheet takes (anim.cpp): ask side threads for 2x stand-ins, never build 2x/4x synchronously on the drawing thread.
+void GpuSprite_Set_Sign_Defer(bool on, int next_frame = -1);
+// While on, world records made are a sign panel held off by SignSheet's room hold (anim.cpp): pace 2x/4x through the side threads, never all at once.
+void GpuSprite_Set_Sign_Paced(bool on);
 
 /*
  * Sun shading (docs/gpu_material_maps.md section 14). Render-only, light frames in true colour only.
@@ -306,6 +311,8 @@ void GpuSprite_Clear_Block(void);
 void GpuSprite_Set_Shadow_Lift(float leptons);
 // The painted shadows of TC32 art made until it is set to 0 stretch away from the foot of what throws them, the middle of their canvas, by this share.
 void GpuSprite_Set_Shadow_Pull(float share);
+// The records made until it is set to false show the flames of a burning tree (GpuSprite_Set_Damage) and nothing else: its body is a mesh.
+void GpuSprite_Set_Flames_Only(bool on);
 // The records made until it is set to a frame below 0 show their true-colour frame turning into that one of the same art, by a share of
 // 0 .. 1: an exact cross-fade in one draw, for frames of one crop. Without one the frame stays as it is.
 void GpuSprite_Set_Frame_Mix(int next, float share);
@@ -426,7 +433,7 @@ void GpuSprite_Set_Fx(int kind, float p0, float p1, float p2);
 void GpuSprite_Clear_Fx(void);
 bool GpuSprite_Fx_Frame_Is_Set(void);
 void GpuSprite_Set_Fx_Frame(float const * values);
-static constexpr int GPU_FX_FRAME_FLOATS = 60;		// u_spriteFx[15]
+static constexpr int GPU_FX_FRAME_FLOATS = 56;		// u_spriteFx[14]
 
 /*
  * Show hidden objects (docs/gpu_hidden_objects.md, Options.ShowHiddenObjects). Render-only, GPU
@@ -496,7 +503,8 @@ bool GpuSprite_Get_Ui_Texture(uint16_t * tex_idx, int * width, int * height);
  * mirror row is set, each opaque record made without a depth of its own is drawn a second time upside
  * down about that row (tactical pixels: the ground row under the object) into a target of the world's
  * size, in the view the backend names. The texture is valid while the last submitted frame drew copies.
- * Render-only.
+ * The bridges that are models (gpumesh.h GpuMesh_Submit_Mirror) stand in it too, under the copies; depth is
+ * then theirs and the target as fine as the world's, else depth is invalid. Render-only.
  */
 void GpuSprite_Set_Mirror(bool on, int row);
 bool GpuSprite_Mirror_Open(void);		// Is a row set for the records being made now?
@@ -505,6 +513,27 @@ void GpuSprite_Set_Copy_Only(bool on);
 // While on, world records go into that target alone and as they are: pictures of what still water shows of a thing.
 void GpuSprite_Set_Mirror_Only(bool on);
 void GpuSprite_Set_Mirror_View(uint16_t view_mirror);
+
+/*
+ * The line round selected units (UnitIndicatorStyle 3). While a colour is set, the solid images and the 3D models drawn are one
+ * selected unit; each call that sets one starts the next unit, drawn later = in front. Their flat shapes go into a mask of their own
+ * (rgb the colour, a the unit's place in the order), from which bgfxbackend.cpp draws the line. Presentation only.
+ */
+void GpuSprite_Set_Select_Outline(unsigned rgb);
+bool GpuSprite_Select_Overflow(void);			// The unit just drawn is past the last place and got no line.
+void GpuSprite_End_Select_Outline(void);
+int GpuSprite_Select_Outline(float rgb[3]);		// The place of the unit being drawn, 0 none.
+void GpuSprite_Set_Select_View(uint16_t view_select);
+struct GpuSelectTile { int32_t Box[4]; };
+struct GpuSelectMask
+{
+	uint16_t Texture;
+	int TactW, TactH;				// The view it shows, tactical pixels.
+	int Scale;						// Mask texels per tactical pixel.
+	GpuSelectTile const * Tiles;	// Rectangles (tactical pixels, none overlapping) with every pixel a line can reach.
+	int TileCount;
+};
+bool GpuSprite_Get_Select_Mask(GpuSelectMask & mask);
 
 /*
  * The fliers' depth. An aircraft or a soldier in the air writes no depth into the world, so that nothing else changes its order for
@@ -526,7 +555,7 @@ void GpuSprite_Set_Air_View(uint16_t view_air);
  */
 void GpuSprite_Set_Warp(float const * screen8, float const * local8);
 void GpuSprite_Clear_Warp(void);
-bool GpuSprite_Get_Mirror_Texture(uint16_t * tex_idx);
+bool GpuSprite_Get_Mirror_Texture(uint16_t * tex_idx, uint16_t * depth_idx = nullptr);
 
 bool GpuSprite_Init(void);
 void GpuSprite_Shutdown(void);
@@ -535,8 +564,21 @@ bool GpuSprite_Is_Available(void);
 // Drops the colour tables (theater change, relight, drawers freed).
 void GpuSprite_Invalidate(void);
 
+// BuildingTypeClass::Fetch_Z_Data biased a new copy of BUILDNGZ.SHP: the depths placed from the old one are read again.
+void GpuSprite_Invalidate_Building_Z(void);
+
 // Starts a frame's recording. Call before the tactical passes.
 void GpuSprite_Begin_Frame(void);
+
+// Bytes sent to the sprite pages since the start of the game.
+uint64_t GpuSprite_Page_Bytes(void);
+
+// Gives back the true-colour art of theatres that the map does not build on, with all that is known of it. Begin_Frame does it; a new map does it
+// before its own art is asked for ahead, which would be dropped with it otherwise.
+void GpuSprite_Take_Theater(void);
+
+// A map is loaded: the first picture of it also makes ready what a zoom would draw (Warm_Up).
+void GpuSprite_Match_Begins(void);
 
 // One Draw_Shape call. x and y are the frame's top left relative to the window, after the
 // centre and frame-offset adjustments. flags are the final ShapeFlags_Type bits. The z-shape
@@ -552,6 +594,11 @@ void GpuSprite_Set_Twin_Log(bool on);
 // The Draw_Shape just recorded was drawn from its true-colour TC32 sidecar instead of the
 // 8-bit frame. base_x/base_y are the position Tc32_Try_Draw_Shape was given.
 void GpuSprite_Record_Tc32(ShapeSet const * shapefile, int shapenum, int base_x, int base_y, Rect const & window);
+
+// The same with the true-colour art Draw_Shape already resolved (Tc32_Resolve_Shape): its sprite, the frame at scale 1
+// and the drawer's lighting, none null. Asks the registry nothing again.
+void GpuSprite_Record_Tc32_Resolved(ShapeSet const * shapefile, int shapenum, int base_x, int base_y, Rect const & window,
+                                    tc32::TcSprite const * sprite, tc32::TcFrameRT const * frame, tc32::TcLight const * light);
 
 // One Bit_Blit of an 8-bit block (voxel sprites and voxel shadows through Blit_Block, or a
 // direct Bit_Blit). The arguments are Bit_Blit's own; the blitter is matched back to the

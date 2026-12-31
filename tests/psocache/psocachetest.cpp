@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include "psocache.h"
+#include "recordpack.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -339,8 +340,51 @@ static void Test_Old_Scopes_Pruned(void)
 	fs::remove_all(root, ec);
 }
 
+// The pipelines a new installation starts with come out as they went in, and nothing comes out of damaged ones.
+void Test_Record_Pack(void)
+{
+	struct Record { uint32_t A[80]; uint8_t B[7]; };
+	std::vector<Record> records(5);
+	for (size_t i = 0; i < records.size(); i++) {
+		std::memset(&records[i], 0, sizeof(Record));
+		records[i].A[3] = (uint32_t)i * 77u;
+		records[i].A[79] = 0xFFFFFFFFu - (uint32_t)i;
+		records[i].B[i] = 9;
+	}
+	std::memset(&records[4], 0xA5, sizeof(Record));
+
+	std::vector<uint8_t> const packed = RecordPack::Pack(7u, records);
+	std::vector<Record> const back = RecordPack::Unpack<Record>(7u, packed.data(), packed.size(), 100u);
+	CHECK(back.size() == records.size() && std::memcmp(back.data(), records.data(), records.size() * sizeof(Record)) == 0);
+	CHECK(packed.size() < records.size() * sizeof(Record));
+	CHECK(RecordPack::Unpack<Record>(8u, packed.data(), packed.size(), 100u).empty());
+	CHECK(RecordPack::Unpack<Record>(7u, packed.data(), packed.size(), 4u).empty());
+	CHECK(RecordPack::Unpack<uint32_t>(7u, packed.data(), packed.size(), 100u).empty());
+	CHECK(RecordPack::Unpack<Record>(7u, packed.data(), packed.size(), 100u).size() == 5);
+
+	int taken = 0;
+	for (size_t i = 0; i < packed.size(); i++) {
+		std::vector<uint8_t> bad(packed);
+		bad[i] ^= 0x10;
+		taken += RecordPack::Unpack<Record>(7u, bad.data(), bad.size(), 100u).empty() ? 0 : 1;
+		taken += RecordPack::Unpack<Record>(7u, packed.data(), i, 100u).empty() ? 0 : 1;
+	}
+	CHECK(taken == 0);
+
+	// A right checksum over wrong counts.
+	std::vector<uint8_t> forged(packed);
+	forged[sizeof(RecordPack::Head)] = 0;
+	forged[sizeof(RecordPack::Head) + 1] = 0;
+	RecordPack::Head head;
+	std::memcpy(&head, forged.data(), sizeof(head));
+	head.Sum = RecordPack::Checksum(forged.data() + sizeof(head), forged.size() - sizeof(head));
+	std::memcpy(forged.data(), &head, sizeof(head));
+	CHECK(RecordPack::Unpack<Record>(7u, forged.data(), forged.size(), 100u).empty());
+}
+
 int main(void)
 {
+	Test_Record_Pack();
 	Test_Lazy_Dir_And_Round_Trip();
 	Test_Old_Scopes_Pruned();
 	Test_Scope_Isolation();

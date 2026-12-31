@@ -37,6 +37,7 @@
 #include "dbgprint.h"
 #include "deployedvehicle.h"
 #include "findmake.h"
+#include "gamemode.h"
 #include "globals.h"
 #include "houstype.h"
 #include "ilocos.h"
@@ -675,12 +676,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		}
 		CollateralDamageCoefficient = ini.Get_Float(Name(), "CollateralDamageCoefficient", CollateralDamageCoefficient);
 
-		if (strcmp(Name(), "GAFSDF") == 0 || strcmp(Name(), "GAWALL") == 0 || strcmp(Name(), "NAWALL") == 0) {
+		if (&ini == RuleINI && !Rulesets::Is_Definitive() && (strcmp(Name(), "GAFSDF") == 0 || strcmp(Name(), "GAWALL") == 0 || strcmp(Name(), "NAWALL") == 0)) {
 			ThreatRange = (CELL_LEPTON*5); /// 1280
 		}
 
 		IsExploding = ini.Get_Bool(Name(), "Explodes", IsExploding);
-		if (stricmp(Name(), "E2") == 0) {
+		if (&ini == RuleINI && !Rulesets::Is_Definitive() && stricmp(Name(), "E2") == 0) {
 			IsExploding = true;
 		}
 
@@ -772,7 +773,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		VeteranSight = ini.Get_Int(Name(), "VeteranSight", VeteranSight);
 		EliteSight = ini.Get_Int(Name(), "EliteSight", EliteSight);
 		Cost = ini.Get_Int(Name(), "Cost", Cost);
-		if (strcmp(Name(), "GAFSDF") == 0 || strcmp(Name(), "GAWALL") == 0 || strcmp(Name(), "NAWALL") == 0) {
+		if (&ini == RuleINI && !Rulesets::Is_Definitive() && (strcmp(Name(), "GAFSDF") == 0 || strcmp(Name(), "GAWALL") == 0 || strcmp(Name(), "NAWALL") == 0)) {
 			Cost = 250;
 		}
 		MaxAmmo = ini.Get_Int(Name(), "Ammo", MaxAmmo);

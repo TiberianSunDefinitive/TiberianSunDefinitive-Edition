@@ -401,7 +401,8 @@ namespace
 						edit.SeenStealth++;
 					}
 					if (btype->IsNukeSilo || btype->IsEMPulseCannon
-						|| Is_Major_Superweapon(btype->SuperWeapon) || Is_Major_Superweapon(btype->SuperWeapon2)) {
+						|| Is_Major_Superweapon(btype->SuperWeapon) || Is_Major_Superweapon(btype->SuperWeapon2)
+						|| Is_Major_Superweapon(btype->SuperWeapon3)) {
 						if (edit.FirstSuperweaponFrame < 0) {
 							edit.FirstSuperweaponFrame = Frame;
 						}

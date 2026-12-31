@@ -29,6 +29,7 @@
 
 #include "dbgprint.h"
 #include "gamedirs.h"
+#include "modemaps.h"
 
 #include <algorithm>
 #include <cctype>
@@ -217,7 +218,7 @@ void Log_Load(void)
 
 void Ensure_Indexed(void)
 {
-	if (_Indexed) return;
+	if (_Indexed || ModeMaps::Is_Worker()) return;
 	_Indexed = true;
 	char exe[MAX_PATH] = {};
 	DWORD const n = GetModuleFileNameA(NULL, exe, MAX_PATH);
@@ -421,6 +422,33 @@ bool GpuMaterial_Find_Frame(void const * shp_memory, int frame, GpuMaterialFrame
 		return false;		// Memory reused for other art since: no material.
 	}
 	return Frame_Of(entry, frame, out);
+}
+
+
+bool GpuMaterial_Has_Frame(void const * shp_memory, int frame, uint64_t * key_out)
+{
+	if (key_out != nullptr) *key_out = 0;
+	if (shp_memory == nullptr || _Seen.empty()) return false;
+	auto it = _Seen.find(shp_memory);
+	if (it == _Seen.end() || it->second.Entry < 0) return false;
+	int const entry = it->second.Entry;
+	PackEntry const & pe = _Entries[size_t(entry)];
+	if (pe.Raw == 0 || pe.Category == GpuMaterialLook::MAT_NONE) return false;
+	short const * hdr = static_cast<short const *>(shp_memory);
+	if (hdr[1] != short(pe.CanvasW) || hdr[2] != short(pe.CanvasH) || hdr[3] != short(pe.Frames)
+		|| frame < 0 || frame >= int(pe.Frames)) {
+		return false;
+	}
+	auto dec = _Decoded.find(entry);
+	if (dec != _Decoded.end()) {
+		if (frame >= int(dec->second.Frames.size())) return false;
+		DecodedFrame const & fr = dec->second.Frames[size_t(frame)];
+		if (fr.W <= 0 || fr.H <= 0) return false;
+	}
+	if (key_out != nullptr) {
+		*key_out = (uint64_t(uint32_t(entry) + 1u) << 32) | uint64_t(uint32_t(frame));
+	}
+	return true;
 }
 
 

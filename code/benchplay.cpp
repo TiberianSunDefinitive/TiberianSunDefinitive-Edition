@@ -10,6 +10,7 @@
 #include "always.h"
 
 #include "benchplay.h"
+#include "memstats.h"
 
 #include "_map.h"
 #include "_rules.h"
@@ -919,6 +920,7 @@ void Benchplay_Configure(INIClass const & ini)
 	_WatchKilled = 0;
 	_WatchEscaped = 0;
 	_WatchEntered = 0;
+	MemStats::Card_Limit = int64_t(std::max(0, ini.Get_Int("Benchmark", "CardMB", 0))) << 20;
 	_LogEvery = std::max(0, ini.Get_Int("Benchmark", "PlayLog", 0));
 	_AirLogEvery = std::max(0, ini.Get_Int("Benchmark", "AirLog", 0));
 	_DefLog = ini.Get_Bool("Benchmark", "DefLog", false);
@@ -2340,6 +2342,7 @@ void Benchplay_Log_Memory(char const * when)
 		DebugString("BENCH memory when=%s frame=%d working=%uMB peak_working=%uMB commit=%uMB peak_commit=%uMB\n", when, (int)Frame,
 			(unsigned)(memory.WorkingSetSize >> 20), (unsigned)(memory.PeakWorkingSetSize >> 20),
 			(unsigned)(memory.PagefileUsage >> 20), (unsigned)(memory.PeakPagefileUsage >> 20));
+		DebugString("BENCH mem frame=%d when=%s %s\n", (int)Frame, when, MemStats::Line().c_str());
 	}
 }
 

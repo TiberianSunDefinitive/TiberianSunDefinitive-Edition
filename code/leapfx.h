@@ -13,6 +13,11 @@
 
 class UnitClass;
 
+namespace CliffLeap
+{
+	struct Flight;
+}
+
 namespace IdleAnim
 {
 	struct DrawPose;
@@ -30,15 +35,21 @@ namespace LeapFXMath
  */
 namespace LeapFX
 {
-	// The leap's timeline this tick: ticks done, lead ticks on the ground (run-up or crouch) and ticks in the air.
-	void Progress(UnitClass const & unit, bool spring, int tick, int lead, int air);
+	// The leap this tick: ticks done, its timeline and its two ends.
+	void Progress(UnitClass const & unit, bool spring, int tick, CliffLeap::Flight const & flight, Coord const & from, Coord const & to);
 	// The vehicle leaves the ground at 'at'.
 	void Takeoff(UnitClass const & unit, bool spring, Coord const & at);
 	// It comes down at 'at' after falling fall_leptons from the top of its arc.
 	void Landed(UnitClass const & unit, bool spring, Coord const & at, int fall_leptons);
 
-	// Adds the leap's body motion to a voxel vehicle's idle pose.
+	// Adds the leap's body motion to an idle pose; a machine that walks stays upright in the air.
 	void Pose(UnitClass const & unit, IdleAnim::DrawPose & pose);
+	// The same for a vehicle's hull, which points along its way through the air: one tilt from the run-up through the fall into the bump.
+	void Hull_Pose(UnitClass const & unit, IdleAnim::DrawPose & pose);
+	// Does Hull_Pose have this unit's tilt? The leap's locomotor and the one after it then draw it level.
+	bool Tilts(UnitClass const & unit);
+	// The height of the ground a unit comes down on, while it is drawn in the air; false where it is not.
+	bool Falls_To(UnitClass const & unit, int & ground);
 	// Height to draw a sprite body at, about its feet; 1 when no leap moves it.
 	float Sprite_Height(UnitClass const & unit);
 	// Share of a cliff's shade on the ground below that reaches the unit; 1 when it is not leaping.

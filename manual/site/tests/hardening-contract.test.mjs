@@ -67,7 +67,7 @@ test('the gate builds the site once and keeps the checks that need no build out 
 	assert.match(checks, /unittest", "discover"/, 'the Python tests must stay in the gate');
 	assert.match(checks, /glob\("test_\*\.py"\)/, 'every Python test module must be discovered');
 	for (const command of ['check:render', 'check:search', 'check:links', 'check:docs']) {
-		assert.match(checks, new RegExp(command.replace(':', ':')), `${command} must stay in the gate`);
+		assert.match(checks, new RegExp(command), `${command} must stay in the gate`);
 	}
 
 	const scripts = JSON.parse(readRepositoryFile('manual/site/package.json')).scripts;

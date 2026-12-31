@@ -190,7 +190,7 @@ namespace UpgradeSell {
 			}
 		} else {
 			// An older plug: the plugs above it move down one socket and are shown coming down into it.
-			bool const super = type.SuperWeapon != SUPER_NONE || type.SuperWeapon2 != SUPER_NONE;
+			bool const super = type.SuperWeapon != SUPER_NONE || type.SuperWeapon2 != SUPER_NONE || type.SuperWeapon3 != SUPER_NONE;
 			if (type.IsThreatNode && host.House->Is_Threat_Node_Host(&host)) {
 				host.House->Threat_Node_Lost(false);
 			}
@@ -349,6 +349,16 @@ namespace UpgradeSell {
 		}
 		// At least a little from the first frame on, so the mark never blinks off in the trough of the pulse.
 		return(marked ? 0.25f + 0.75f * (Pulse((float)RenderInterp::Wall_Seconds(), 1.2f, 1.0f) - 1.0f) : 0.0f);
+	}
+
+
+	bool Mark(AnimClass const & anim, BuildingClass const & host, int & lift_px, float & opacity)
+	{
+		float const mark = Hover_Mark(anim, host);
+		if (mark <= 0.0f) return(false);
+		lift_px += (int)(MARK_LIFT_PX * mark + 0.5f);
+		opacity = std::min(opacity, 1.0f - MARK_DIM * mark);
+		return(true);
 	}
 
 

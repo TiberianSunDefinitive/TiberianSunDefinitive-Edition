@@ -687,8 +687,8 @@ bool Selection::Select_Territory(Territory * territory)
 	sprintf(dest, Fetch_String(TXT_WDT_FORMAT_TWO_LINES), MousedTerritory->Name, MousedTerritory->Description);
 	if (description != NULL) {
 		unsigned int len = strlen(dest);
-		if ((int)(256 - len) > 0) {
-			strncat(dest, buffer, 256 - len);
+		if (len + 1 < sizeof(dest)) {
+			strncat(dest, buffer, sizeof(dest) - len - 1);
 		}
 	}
 	Set_Text(dest, 0);
@@ -1121,7 +1121,7 @@ bool WDT_Commit_Territory(int index)
 	Session.Options.CoachMode = false;
 	Session.Options.AITakeover = true;
 	// A tour battle runs at the player's own speed setting, as a campaign mission does.
-	Session.Options.GameSpeed = std::clamp(Options.GameSpeed, 0, 6);
+	Session.Options.GameSpeed = std::clamp(Options_Own_Game_Speed(), 0, 6);
 
 	WDTTerritoryRulesView const rules = WDT_Territory_Rules(index);
 	Session.Options.AllowMCV = rules.AllowMCV;
@@ -1174,7 +1174,7 @@ void Selection::Start(void)
 {
 	OwnerDraw::Capture_Mouse();
 	if (ThemeName != NULL) {
-		Theme.Play_Song(Theme.From_Name(ThemeName));
+		Theme.Play_Song(Theme.Playlist_Theme(ThemeName));
 		Theme.Set_Repeat_Mode(THEME_REPEAT_ONE);
 	}
 	Hide_Mouse();
@@ -1390,8 +1390,9 @@ void WorldDominationTour::Write_Map_INI(char const * map_name, char const * pcx1
 		sprintf(idx1, "%02d", ti);
 		ti++;
 		sprintf(idx2, "%02d", ti);
-		strncpy(section, map_name, 255u);
-		strncat(section, idx1, 255u);
+		strncpy(section, map_name, sizeof(section) - 1);
+		section[sizeof(section) - 1] = '\0';
+		strncat(section, idx1, sizeof(section) - strlen(section) - 1);
 		ini.Put_String(map_name, string, section);
 		ini.Put_Point(section, "Origin", *piter);
 		ini.Put_String(section, "Name", string);

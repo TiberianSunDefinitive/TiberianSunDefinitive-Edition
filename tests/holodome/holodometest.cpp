@@ -66,7 +66,10 @@ static void Test_Layout(void)
 	// The limb's top on the logo band's bottom (126 CSS), its left inside the right column (775.5 CSS).
 	CHECK(Near(m.CY - m.R, 252.0, 1e-9) && Near(m.CX - m.R, 1551.0, 1e-9) && m.CX - m.R > m.Hit.X);
 	HoloDome::LayoutType t1 = HoloDome::Layout_Tour(1.0);
-	CHECK(Near(t1.CX, 1400.0, 1e-9) && Near(t1.R, 880.0, 1e-9) && Near(t1.CY, 1244.0, 1e-9));
+	CHECK(Near(t1.CX, 1638.0, 1e-9) && Near(t1.R, 880.0, 1e-9) && Near(t1.CY, 1244.0, 1e-9));
+	CHECK(t1.Clip.Y == 340.0 && t1.Clip.H == 1560.0);
+	HoloDome::LayoutType const ops = HoloDome::Layout_Operations(1.0);
+	CHECK(Near(ops.CX, 1400.0, 1e-9) && Near(ops.CY, t1.CY, 1e-9) && ops.Clip.Y == 340.0 && ops.Clip.H == 1576.0);
 	HoloDome::LayoutType t2 = HoloDome::Layout_Tour(2.4);
 	CHECK(Near(t2.R, 2112.0, 1e-9) && Near(t2.CY, 1687.8564, 1e-3));
 	CHECK(t1.Ground && t1.Hit.X == t1.Clip.X && t1.Hit.W == t1.Clip.W && t1.Hit.H == t1.Clip.H);
@@ -265,9 +268,9 @@ static void Test_Colours(void)
 	CHECK(HoloDome::Aces_Srgb_Hex(0xF4F6F5) == 0xE0E1E0u);   // 224,225,224
 	CHECK(HoloDome::Aces_Srgb(0.28, 0.56, 0.42) == 0xACCCBEu); // 172,204,190
 	CHECK(HoloDome::Nod_Derive(0x74BC94) == ((0xBCu << 16) | (48u << 8) | 44u));
-	// Decision 26: the orange keeps the green's level as the red, in #FF8A2A's proportions.
-	CHECK(HoloDome::Hot_Derive(0x00FF00) == 0xFF8A2Au);
-	CHECK(HoloDome::Hot_Derive(0x74BC94) == ((0xBCu << 16) | ((0xBCu * 0x8Au / 0xFFu) << 8) | (0xBCu * 0x2Au / 0xFFu)));
+	// Decision 26: the orange keeps the green's level as the red, in #FFB238's proportions.
+	CHECK(HoloDome::Hot_Derive(0x00FF00) == 0xFFB238u);
+	CHECK(HoloDome::Hot_Derive(0x74BC94) == ((0xBCu << 16) | ((0xBCu * 0xB2u / 0xFFu) << 8) | (0xBCu * 0x38u / 0xFFu)));
 	CHECK(HoloDome::Orange_Derive(0x00E800, HoloDome::LINE_ORANGE) == 0xE8501Eu);
 	unsigned const teal_orbits[2] = {HoloDome::Aces_Srgb_Hex(0x6EBC90), HoloDome::Aces_Srgb_Hex(0x5CA37A)};
 	CHECK(HoloDome::Globe_Orbit_Rgb(0, false, teal_orbits) == HoloDome::GDI_GLOBE_ORBIT);
@@ -277,7 +280,7 @@ static void Test_Colours(void)
 	CHECK(HoloDome::Globe_Plumb_Rgb(false, teal_orbits[0]) == HoloDome::GDI_GLOBE_ORBIT);
 	CHECK(HoloDome::Globe_Plumb_Rgb(true, teal_orbits[0]) == HoloDome::Nod_Derive(teal_orbits[0]));
 	CHECK(HoloDome::Globe_Bar_Rgb(false, 0x00F5C8) == HoloDome::GDI_GLOBE_BAR);
-	CHECK(HoloDome::Globe_Bar_Rgb(true, 0x00F5C8) == 0x00F5C8u);
+	CHECK(HoloDome::Globe_Bar_Rgb(true, 0x00F5C8) == HoloDome::Hot_Derive(0x00F5C8u));
 	CHECK(HoloDome::Globe_Sat_Rgb(false, 0xF4F6F5) == HoloDome::GDI_GLOBE_SAT);
 	CHECK(HoloDome::Globe_Sat_Rgb(true, 0xF4F6F5) == 0xF4F6F5u);
 	CHECK(HoloDome::Globe_Label_Rgb(false, 0xE8F0F4) == HoloDome::GDI_GLOBE_LABEL);

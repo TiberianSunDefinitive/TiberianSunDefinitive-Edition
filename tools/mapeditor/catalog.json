@@ -1,0 +1,5379 @@
+{
+  "events": [
+    {
+      "id": 0,
+      "name": "No event",
+      "help": "Never happens.",
+      "code": 0,
+      "params": [],
+      "dead": true
+    },
+    {
+      "id": 1,
+      "name": "Entered by house",
+      "help": "Happens when a unit of the chosen house enters the attached cell or building.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House whose unit must enter.",
+          "anyHouse": true,
+          "anyHuman": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Spied upon",
+      "help": "Unused event that never happens.",
+      "code": 0,
+      "params": [],
+      "dead": true
+    },
+    {
+      "id": 3,
+      "name": "Thieved by house",
+      "help": "Unused event that never happens.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House that steals funds."
+        }
+      ],
+      "dead": true
+    },
+    {
+      "id": 4,
+      "name": "Discovered by player",
+      "help": "Happens when the player uncovers the attached object or cell from shroud.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 5,
+      "name": "House discovered",
+      "help": "Happens once the chosen house has been revealed from shroud.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House to uncover."
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Attacked by any house",
+      "help": "Happens when the attached object takes combat damage from an enemy.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 7,
+      "name": "Destroyed by any house",
+      "help": "Happens when the attached object is destroyed in combat.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 8,
+      "name": "Any event",
+      "help": "Always true whenever checked.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 9,
+      "name": "All units destroyed",
+      "help": "Happens when the chosen house has no vehicles or infantry left.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House whose units must be gone."
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "All buildings destroyed",
+      "help": "Happens when the chosen house has no buildings left.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House whose buildings must be gone."
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "Everything destroyed",
+      "help": "Happens when the chosen house has no buildings, vehicles, or infantry left.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House that must be wiped out."
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "Credits at least",
+      "help": "Happens when the trigger house has at least this many credits.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "credits",
+          "label": "Credits",
+          "help": "Minimum credits required."
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "Elapsed time",
+      "help": "Happens after this many seconds pass on the trigger timer.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "seconds",
+          "label": "Delay",
+          "help": "Time to wait before triggering."
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "name": "Mission timer expired",
+      "help": "Happens when the mission countdown timer reaches zero.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 15,
+      "name": "Buildings lost",
+      "help": "Happens when the trigger house has lost at least this many buildings.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Count",
+          "help": "Minimum buildings lost."
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "name": "Units lost",
+      "help": "Happens when the trigger house has lost at least this many units.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Count",
+          "help": "Minimum units lost."
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "No factories left",
+      "help": "Happens when the trigger house has no standing production buildings left.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 18,
+      "name": "Civilians evacuated",
+      "help": "Unused event that never happens.",
+      "code": 0,
+      "params": [],
+      "dead": true
+    },
+    {
+      "id": 19,
+      "name": "Building built",
+      "help": "Happens when the trigger house finishes building this structure.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "building",
+          "label": "Building",
+          "help": "Building type to construct."
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "Vehicle built",
+      "help": "Happens when the trigger house finishes building this vehicle.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "unit",
+          "label": "Vehicle",
+          "help": "Vehicle type to build."
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "Infantry built",
+      "help": "Happens when the trigger house finishes training this infantry.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "infantry",
+          "label": "Infantry",
+          "help": "Infantry type to train."
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "name": "Aircraft built",
+      "help": "Happens when the trigger house finishes building this aircraft.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "aircraft",
+          "label": "Aircraft",
+          "help": "Aircraft type to build."
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "name": "Team leaves map",
+      "help": "Happens when the chosen team leaves the map.",
+      "code": 1,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "team",
+          "label": "Team",
+          "help": "Team that must leave the map."
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "name": "Zone entered by house",
+      "help": "Happens when a unit of the chosen house enters the same area as the attached cell.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House whose unit must enter.",
+          "anyHouse": true,
+          "anyHuman": true
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "name": "Crosses horizontal line",
+      "help": "Happens when a unit of the chosen house reaches the attached cell's row.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House whose unit crosses the row.",
+          "anyHouse": true,
+          "anyHuman": true
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "name": "Crosses vertical line",
+      "help": "Happens when a unit of the chosen house reaches the attached cell's column.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House whose unit crosses the column.",
+          "anyHouse": true,
+          "anyHuman": true
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "name": "Global is set",
+      "help": "Happens while the chosen global variable is set.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to check."
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "name": "Global is clear",
+      "help": "Happens while the chosen global variable is clear.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to check."
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "name": "Destroyed (not entered)",
+      "help": "Happens when the attached object is destroyed by anything other than infiltration.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 30,
+      "name": "Low power",
+      "help": "Happens while the chosen house does not have enough power.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House to check for low power."
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "name": "Bridge destroyed",
+      "help": "Happens when the bridge over the attached cell is destroyed.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 32,
+      "name": "Building exists",
+      "help": "Happens while the trigger house owns at least one building of this type.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "building",
+          "label": "Building",
+          "help": "Building type to look for."
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "name": "Selected by player",
+      "help": "Happens when the player selects the attached object.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 34,
+      "name": "Comes near waypoint",
+      "help": "Happens when the attached object moves within 5 cells of the waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Waypoint to approach."
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "name": "Enemy in spotlight",
+      "help": "Happens when an enemy enters the attached building's spotlight.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 36,
+      "name": "Local is set",
+      "help": "Happens while the chosen local variable is set.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to check."
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "name": "Local is clear",
+      "help": "Happens while the chosen local variable is clear.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to check."
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "name": "First damaged (combat)",
+      "help": "Happens the first time the attached object takes combat damage.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 39,
+      "name": "Half health (combat)",
+      "help": "Happens when combat damage brings the attached object to yellow health.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 40,
+      "name": "Quarter health (combat)",
+      "help": "Happens when combat damage brings the attached object to red health.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 41,
+      "name": "First damaged (any)",
+      "help": "Happens the first time the attached object takes damage from any cause.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 42,
+      "name": "Half health (any)",
+      "help": "Happens when damage from any cause brings the attached object to yellow health.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 43,
+      "name": "Quarter health (any)",
+      "help": "Happens when damage from any cause brings the attached object to red health.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 44,
+      "name": "Attacked by house",
+      "help": "Happens when a unit of the chosen house attacks the attached object.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "Attacking house."
+        }
+      ]
+    },
+    {
+      "id": 45,
+      "name": "Ambient light at most",
+      "help": "Happens while the map's ambient light is at or below this level.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Level",
+          "help": "Light level from 0 to 100."
+        }
+      ]
+    },
+    {
+      "id": 46,
+      "name": "Ambient light at least",
+      "help": "Happens while the map's ambient light is at or above this level.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Level",
+          "help": "Light level from 0 to 100."
+        }
+      ]
+    },
+    {
+      "id": 47,
+      "name": "Scenario time elapsed",
+      "help": "Happens once the match has run for at least this many seconds.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "seconds",
+          "label": "Time",
+          "help": "Elapsed match time."
+        }
+      ]
+    },
+    {
+      "id": 48,
+      "name": "Destroyed by anything",
+      "help": "Happens when the attached object is destroyed for any reason.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 49,
+      "name": "Unit picks up crate",
+      "help": "Happens when the attached unit picks up a crate.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 50,
+      "name": "Any crate picked up",
+      "help": "Happens whenever any unit picks up a crate.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 51,
+      "name": "Random delay",
+      "help": "Happens after a random time between half and one and a half times the delay.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "seconds",
+          "label": "Base delay",
+          "help": "Center of the random delay."
+        }
+      ]
+    },
+    {
+      "id": 52,
+      "name": "Credits at most",
+      "help": "Happens when the trigger house has at most this many credits.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "credits",
+          "label": "Credits",
+          "help": "Maximum credits allowed."
+        }
+      ]
+    },
+    {
+      "id": 53,
+      "name": "Paralyzed",
+      "help": "Happens when the attached object is disabled by an EMP pulse or web.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 54,
+      "name": "Enemy in spotlight (repeat)",
+      "help": "Happens each time an enemy is inside the attached building's spotlight.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 55,
+      "name": "Limped",
+      "help": "Happens when a limpet drone attaches to the attached unit.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 56,
+      "name": "Global compares to number",
+      "help": "Happens while the comparison between a global variable and a number holds.",
+      "code": 4,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Comparison",
+          "help": "How to compare the two values.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Greater than"
+            },
+            {
+              "value": 1,
+              "label": "Less than"
+            },
+            {
+              "value": 2,
+              "label": "Equals"
+            },
+            {
+              "value": 3,
+              "label": "Not equal"
+            },
+            {
+              "value": 4,
+              "label": "At least"
+            },
+            {
+              "value": 5,
+              "label": "At most"
+            },
+            {
+              "value": 6,
+              "label": "Shares bits with"
+            },
+            {
+              "value": 7,
+              "label": "Either has bits"
+            },
+            {
+              "value": 8,
+              "label": "Differs in bits"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "number",
+          "label": "Number",
+          "help": "Number to compare against."
+        }
+      ]
+    },
+    {
+      "id": 57,
+      "name": "Global compares to global",
+      "help": "Happens while the comparison between two global variables holds.",
+      "code": 4,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "First global variable."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Comparison",
+          "help": "How to compare the two values.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Greater than"
+            },
+            {
+              "value": 1,
+              "label": "Less than"
+            },
+            {
+              "value": 2,
+              "label": "Equals"
+            },
+            {
+              "value": 3,
+              "label": "Not equal"
+            },
+            {
+              "value": 4,
+              "label": "At least"
+            },
+            {
+              "value": 5,
+              "label": "At most"
+            },
+            {
+              "value": 6,
+              "label": "Shares bits with"
+            },
+            {
+              "value": 7,
+              "label": "Either has bits"
+            },
+            {
+              "value": 8,
+              "label": "Differs in bits"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "globalVariable",
+          "label": "Other global",
+          "help": "Second global variable."
+        }
+      ]
+    },
+    {
+      "id": 58,
+      "name": "Global compares to local",
+      "help": "Happens while the comparison between a global and a local variable holds.",
+      "code": 4,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Comparison",
+          "help": "How to compare the two values.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Greater than"
+            },
+            {
+              "value": 1,
+              "label": "Less than"
+            },
+            {
+              "value": 2,
+              "label": "Equals"
+            },
+            {
+              "value": 3,
+              "label": "Not equal"
+            },
+            {
+              "value": 4,
+              "label": "At least"
+            },
+            {
+              "value": 5,
+              "label": "At most"
+            },
+            {
+              "value": 6,
+              "label": "Shares bits with"
+            },
+            {
+              "value": 7,
+              "label": "Either has bits"
+            },
+            {
+              "value": 8,
+              "label": "Differs in bits"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to compare against."
+        }
+      ]
+    },
+    {
+      "id": 59,
+      "name": "Global equals number",
+      "help": "Happens while a global variable equals the given number.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "number",
+          "label": "Number",
+          "help": "Number to match."
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "name": "Global equals global",
+      "help": "Happens while two global variables have the same value.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "First global variable."
+        },
+        {
+          "slot": 3,
+          "kind": "globalVariable",
+          "label": "Other global",
+          "help": "Second global variable."
+        }
+      ]
+    },
+    {
+      "id": 61,
+      "name": "Global equals local",
+      "help": "Happens while a global variable and a local variable have the same value.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to match."
+        }
+      ]
+    },
+    {
+      "id": 62,
+      "name": "Global above number",
+      "help": "Happens while a global variable is greater than the given number.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "number",
+          "label": "Number",
+          "help": "Number it must exceed."
+        }
+      ]
+    },
+    {
+      "id": 63,
+      "name": "Global above global",
+      "help": "Happens while the first global variable is greater than the second.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "First global variable."
+        },
+        {
+          "slot": 3,
+          "kind": "globalVariable",
+          "label": "Other global",
+          "help": "Second global variable."
+        }
+      ]
+    },
+    {
+      "id": 64,
+      "name": "Global above local",
+      "help": "Happens while a global variable is greater than a local variable.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to compare against."
+        }
+      ]
+    },
+    {
+      "id": 65,
+      "name": "Global below number",
+      "help": "Happens while a global variable is less than the given number.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "number",
+          "label": "Number",
+          "help": "Number it must stay below."
+        }
+      ]
+    },
+    {
+      "id": 66,
+      "name": "Global below global",
+      "help": "Happens while the first global variable is less than the second.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "First global variable."
+        },
+        {
+          "slot": 3,
+          "kind": "globalVariable",
+          "label": "Other global",
+          "help": "Second global variable."
+        }
+      ]
+    },
+    {
+      "id": 67,
+      "name": "Global below local",
+      "help": "Happens while a global variable is less than a local variable.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to compare against."
+        }
+      ]
+    },
+    {
+      "id": 68,
+      "name": "Local compares to number",
+      "help": "Happens while the comparison between a local variable and a number holds.",
+      "code": 4,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Comparison",
+          "help": "How to compare the two values.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Greater than"
+            },
+            {
+              "value": 1,
+              "label": "Less than"
+            },
+            {
+              "value": 2,
+              "label": "Equals"
+            },
+            {
+              "value": 3,
+              "label": "Not equal"
+            },
+            {
+              "value": 4,
+              "label": "At least"
+            },
+            {
+              "value": 5,
+              "label": "At most"
+            },
+            {
+              "value": 6,
+              "label": "Shares bits with"
+            },
+            {
+              "value": 7,
+              "label": "Either has bits"
+            },
+            {
+              "value": 8,
+              "label": "Differs in bits"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "number",
+          "label": "Number",
+          "help": "Number to compare against."
+        }
+      ]
+    },
+    {
+      "id": 69,
+      "name": "Local compares to global",
+      "help": "Happens while the comparison between a local and a global variable holds.",
+      "code": 4,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Comparison",
+          "help": "How to compare the two values.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Greater than"
+            },
+            {
+              "value": 1,
+              "label": "Less than"
+            },
+            {
+              "value": 2,
+              "label": "Equals"
+            },
+            {
+              "value": 3,
+              "label": "Not equal"
+            },
+            {
+              "value": 4,
+              "label": "At least"
+            },
+            {
+              "value": 5,
+              "label": "At most"
+            },
+            {
+              "value": 6,
+              "label": "Shares bits with"
+            },
+            {
+              "value": 7,
+              "label": "Either has bits"
+            },
+            {
+              "value": 8,
+              "label": "Differs in bits"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to compare against."
+        }
+      ]
+    },
+    {
+      "id": 70,
+      "name": "Local compares to local",
+      "help": "Happens while the comparison between two local variables holds.",
+      "code": 4,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "First local variable."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Comparison",
+          "help": "How to compare the two values.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Greater than"
+            },
+            {
+              "value": 1,
+              "label": "Less than"
+            },
+            {
+              "value": 2,
+              "label": "Equals"
+            },
+            {
+              "value": 3,
+              "label": "Not equal"
+            },
+            {
+              "value": 4,
+              "label": "At least"
+            },
+            {
+              "value": 5,
+              "label": "At most"
+            },
+            {
+              "value": 6,
+              "label": "Shares bits with"
+            },
+            {
+              "value": 7,
+              "label": "Either has bits"
+            },
+            {
+              "value": 8,
+              "label": "Differs in bits"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "localVariable",
+          "label": "Other local",
+          "help": "Second local variable."
+        }
+      ]
+    },
+    {
+      "id": 71,
+      "name": "Local equals number",
+      "help": "Happens while a local variable equals the given number.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "number",
+          "label": "Number",
+          "help": "Number to match."
+        }
+      ]
+    },
+    {
+      "id": 72,
+      "name": "Local equals global",
+      "help": "Happens while a local variable and a global variable have the same value.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to match."
+        }
+      ]
+    },
+    {
+      "id": 73,
+      "name": "Local equals local",
+      "help": "Happens while two local variables have the same value.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "First local variable."
+        },
+        {
+          "slot": 3,
+          "kind": "localVariable",
+          "label": "Other local",
+          "help": "Second local variable."
+        }
+      ]
+    },
+    {
+      "id": 74,
+      "name": "Local above number",
+      "help": "Happens while a local variable is greater than the given number.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "number",
+          "label": "Number",
+          "help": "Number it must exceed."
+        }
+      ]
+    },
+    {
+      "id": 75,
+      "name": "Local above global",
+      "help": "Happens while a local variable is greater than a global variable.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to compare against."
+        }
+      ]
+    },
+    {
+      "id": 76,
+      "name": "Local above local",
+      "help": "Happens while the first local variable is greater than the second.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "First local variable."
+        },
+        {
+          "slot": 3,
+          "kind": "localVariable",
+          "label": "Other local",
+          "help": "Second local variable."
+        }
+      ]
+    },
+    {
+      "id": 77,
+      "name": "Local below number",
+      "help": "Happens while a local variable is less than the given number.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "number",
+          "label": "Number",
+          "help": "Number it must stay below."
+        }
+      ]
+    },
+    {
+      "id": 78,
+      "name": "Local below global",
+      "help": "Happens while a local variable is less than a global variable.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to test."
+        },
+        {
+          "slot": 3,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to compare against."
+        }
+      ]
+    },
+    {
+      "id": 79,
+      "name": "Local below local",
+      "help": "Happens while the first local variable is less than the second.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "First local variable."
+        },
+        {
+          "slot": 3,
+          "kind": "localVariable",
+          "label": "Other local",
+          "help": "Second local variable."
+        }
+      ]
+    },
+    {
+      "id": 80,
+      "name": "Building does not exist",
+      "help": "Happens while the trigger house owns no buildings of this type.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "building",
+          "label": "Building",
+          "help": "Building type that must be absent."
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "id": 0,
+      "name": "No action",
+      "help": "Does nothing.",
+      "code": 0,
+      "params": [],
+      "dead": true
+    },
+    {
+      "id": 1,
+      "name": "Winner is",
+      "help": "Declares the chosen house the winner and ends the mission.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "Winning house."
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Loser is",
+      "help": "Declares the chosen house defeated and ends the mission.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "Losing house."
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Begin production",
+      "help": "Starts factory production for the chosen computer house.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "Computer house to start."
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Create team",
+      "help": "Forms a team from existing recruitable units without spawning new ones.",
+      "code": 1,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "team",
+          "label": "Team",
+          "help": "Team to assemble."
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Destroy team",
+      "help": "Disbands all active copies of the team while leaving its units alive.",
+      "code": 1,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "team",
+          "label": "Team",
+          "help": "Team to disband."
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "All to hunt",
+      "help": "Sends every unit of the chosen house out to hunt enemies.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House whose units hunt."
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "Reinforcements",
+      "help": "Sends the chosen team onto the map from its own starting point.",
+      "code": 1,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "team",
+          "label": "Team",
+          "help": "Reinforcement team to send."
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "Drop zone flare",
+      "help": "Drops a signal flare at the chosen waypoint without lifting shroud.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Where the flare appears."
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "Fire sale",
+      "help": "Makes the chosen house sell all its buildings and attack with everything.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House to sell off."
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "Play movie",
+      "help": "Pauses the battle and plays a full-screen movie.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "movie",
+          "label": "Movie",
+          "help": "Movie to play."
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "Show text",
+      "help": "Shows a message on screen with optional color and duration.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "text",
+          "label": "Text",
+          "help": "Message text to show."
+        },
+        {
+          "slot": 3,
+          "kind": "colour",
+          "label": "Color",
+          "help": "Optional message color.",
+          "optional": true
+        },
+        {
+          "slot": 4,
+          "kind": "seconds",
+          "label": "Duration",
+          "help": "Optional time the message stays on screen.",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "Destroy trigger",
+      "help": "Permanently deletes the chosen trigger so it can no longer run.",
+      "code": 2,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "trigger",
+          "label": "Trigger",
+          "help": "Trigger to delete."
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "Autocreate begins",
+      "help": "Allows the chosen computer house to build automatic attack teams.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "Computer house to alert."
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "name": "Change house",
+      "help": "Gives attached objects to the chosen house.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "New owner of the objects."
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "name": "Allow win",
+      "help": "Holds back victory until the tag carrying this action is destroyed.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 16,
+      "name": "Reveal entire map",
+      "help": "Reveals the whole battlefield to the player.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "choice",
+          "label": "Mode",
+          "help": "Whether fog of war is lifted too.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Reveal shroud and fog"
+            },
+            {
+              "value": 1,
+              "label": "Reveal shroud only"
+            }
+          ],
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "Reveal around waypoint",
+      "help": "Lifts shroud in a circle around the chosen waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Center of the revealed area."
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "name": "Reveal zone",
+      "help": "Reveals the entire ground area connected to the chosen waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Waypoint inside the area to reveal."
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "name": "Play sound",
+      "help": "Plays a sound effect everywhere on the map.",
+      "code": 6,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "sound",
+          "label": "Sound",
+          "help": "Sound effect to play."
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "Play music",
+      "help": "Queues a music track to play next.",
+      "code": 7,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "theme",
+          "label": "Music",
+          "help": "Music track to play."
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "Play speech",
+      "help": "Plays an EVA voice announcement.",
+      "code": 5,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "speech",
+          "label": "Speech",
+          "help": "EVA line to speak."
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "name": "Force trigger",
+      "help": "Runs the chosen trigger right away, skipping its events.",
+      "code": 2,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "trigger",
+          "label": "Trigger",
+          "help": "Trigger to run."
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "name": "Start mission timer",
+      "help": "Starts the mission countdown timer and announces it.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 24,
+      "name": "Stop mission timer",
+      "help": "Stops the mission countdown timer and announces it.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 25,
+      "name": "Extend mission timer",
+      "help": "Adds seconds to the mission countdown timer.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "seconds",
+          "label": "Seconds",
+          "help": "Time to add."
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "name": "Shorten mission timer",
+      "help": "Subtracts seconds from the mission countdown timer.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "seconds",
+          "label": "Seconds",
+          "help": "Time to subtract."
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "name": "Set mission timer",
+      "help": "Sets the mission countdown timer and starts it running.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "seconds",
+          "label": "Seconds",
+          "help": "Starting time on the clock."
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "name": "Set global",
+      "help": "Turns the chosen global variable on.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to set."
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "name": "Clear global",
+      "help": "Turns the chosen global variable off.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to clear."
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "name": "Auto base building",
+      "help": "Turns automatic base expansion on or off for the trigger house.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "yesno",
+          "label": "Enable",
+          "help": "Whether automatic base building is on."
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "name": "Grow shroud",
+      "help": "Moves map shroud inward by one cell.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 32,
+      "name": "Destroy attached",
+      "help": "Blows up every attached object and damages bridges on attached cells.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 33,
+      "name": "Grant one-shot superweapon",
+      "help": "Gives the trigger house a single-use superweapon.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "superweapon",
+          "label": "Superweapon",
+          "help": "Superweapon to grant."
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "name": "Grant repeating superweapon",
+      "help": "Permanently gives the trigger house a recharging superweapon.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "superweapon",
+          "label": "Superweapon",
+          "help": "Superweapon to grant."
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "name": "Set preferred target",
+      "help": "Chooses what kind of targets the trigger house prefers to attack.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "choice",
+          "label": "Targets",
+          "help": "Target category to favor.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "None"
+            },
+            {
+              "value": 1,
+              "label": "Anything"
+            },
+            {
+              "value": 2,
+              "label": "Buildings"
+            },
+            {
+              "value": 3,
+              "label": "Harvesters and refineries"
+            },
+            {
+              "value": 4,
+              "label": "Infantry"
+            },
+            {
+              "value": 5,
+              "label": "Vehicles"
+            },
+            {
+              "value": 6,
+              "label": "Factories"
+            },
+            {
+              "value": 7,
+              "label": "Base defenses"
+            },
+            {
+              "value": 8,
+              "label": "Base threats"
+            },
+            {
+              "value": 9,
+              "label": "Power plants"
+            },
+            {
+              "value": 10,
+              "label": "Harvesters"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "name": "All change house",
+      "help": "Transfers every unit and building of the trigger house to another house.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House receiving the forces."
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "name": "Make ally",
+      "help": "Forms a mutual alliance between the trigger house and the chosen house.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House to ally with."
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "name": "Make enemy",
+      "help": "Declares war both ways between the trigger house and the chosen house.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House to turn hostile."
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "name": "Change radar zoom",
+      "help": "Unused action that does nothing.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Zoom",
+          "help": "Unused zoom level."
+        }
+      ],
+      "dead": true
+    },
+    {
+      "id": 40,
+      "name": "Resize playable area",
+      "help": "Changes the playable map border to the given rectangle.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 3,
+          "kind": "number",
+          "label": "Left",
+          "help": "Left column of the playable area."
+        },
+        {
+          "slot": 4,
+          "kind": "number",
+          "label": "Top",
+          "help": "Top row of the playable area."
+        },
+        {
+          "slot": 5,
+          "kind": "number",
+          "label": "Width",
+          "help": "Width in cells."
+        },
+        {
+          "slot": 6,
+          "kind": "number",
+          "label": "Height",
+          "help": "Height in cells."
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "name": "Play animation",
+      "help": "Plays a visual animation at the chosen waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "animation",
+          "label": "Animation",
+          "help": "Animation to play."
+        },
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Where to play it."
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "name": "Weapon explosion",
+      "help": "Detonates the chosen weapon's blast at the waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "weapon",
+          "label": "Weapon",
+          "help": "Weapon whose blast fires."
+        },
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Where the blast hits."
+        }
+      ]
+    },
+    {
+      "id": 43,
+      "name": "Meteor impact",
+      "help": "Drops a meteor at the waypoint and announces a meteor storm.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "voxelAnim",
+          "label": "Meteor",
+          "help": "Meteor effect to spawn."
+        },
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Impact waypoint."
+        }
+      ]
+    },
+    {
+      "id": 44,
+      "name": "Start ion storm",
+      "help": "Starts an ion storm lasting this many seconds.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "seconds",
+          "label": "Duration",
+          "help": "How long the storm lasts."
+        }
+      ]
+    },
+    {
+      "id": 45,
+      "name": "Stop ion storm",
+      "help": "Ends an active ion storm.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 46,
+      "name": "Lock player input",
+      "help": "Locks out player controls during a scripted sequence.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 47,
+      "name": "Unlock player input",
+      "help": "Gives control back to the player.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 48,
+      "name": "Center camera",
+      "help": "Scrolls the camera to the chosen waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "choice",
+          "label": "Speed",
+          "help": "How fast the camera scrolls.",
+          "choices": [
+            {
+              "value": -1,
+              "label": "Instant"
+            },
+            {
+              "value": 0,
+              "label": "Very slow"
+            },
+            {
+              "value": 1,
+              "label": "Slow"
+            },
+            {
+              "value": 2,
+              "label": "Medium"
+            },
+            {
+              "value": 3,
+              "label": "Fast"
+            },
+            {
+              "value": 4,
+              "label": "Very fast"
+            }
+          ]
+        },
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Where to center the view."
+        }
+      ]
+    },
+    {
+      "id": 49,
+      "name": "Zoom camera in",
+      "help": "Zooms the camera in close and locks player input.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 50,
+      "name": "Zoom camera out",
+      "help": "Returns the camera to normal zoom and restores control.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 51,
+      "name": "Reshroud entire map",
+      "help": "Covers the whole map with shroud again.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 52,
+      "name": "Spotlight behavior",
+      "help": "Changes how attached spotlights sweep or track.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "choice",
+          "label": "Behavior",
+          "help": "Spotlight motion pattern.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Off"
+            },
+            {
+              "value": 1,
+              "label": "Sweep"
+            },
+            {
+              "value": 2,
+              "label": "Circle"
+            },
+            {
+              "value": 3,
+              "label": "Follow"
+            },
+            {
+              "value": 4,
+              "label": "Hold"
+            },
+            {
+              "value": 5,
+              "label": "Sweep north"
+            },
+            {
+              "value": 6,
+              "label": "Sweep east"
+            },
+            {
+              "value": 7,
+              "label": "Sweep south"
+            },
+            {
+              "value": 8,
+              "label": "Sweep west"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 53,
+      "name": "Enable trigger",
+      "help": "Turns the chosen trigger on.",
+      "code": 2,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "trigger",
+          "label": "Trigger",
+          "help": "Trigger to enable."
+        }
+      ]
+    },
+    {
+      "id": 54,
+      "name": "Disable trigger",
+      "help": "Turns the chosen trigger off.",
+      "code": 2,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "trigger",
+          "label": "Trigger",
+          "help": "Trigger to disable."
+        }
+      ]
+    },
+    {
+      "id": 55,
+      "name": "Create radar alert",
+      "help": "Shows a radar ping at the chosen waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "choice",
+          "label": "Alert",
+          "help": "Kind of radar ping.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Combat"
+            },
+            {
+              "value": 1,
+              "label": "Non-combat"
+            },
+            {
+              "value": 2,
+              "label": "Drop zone"
+            },
+            {
+              "value": 3,
+              "label": "Base attacked"
+            },
+            {
+              "value": 4,
+              "label": "Harvester attacked"
+            },
+            {
+              "value": 5,
+              "label": "Enemy sensed"
+            }
+          ]
+        },
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Where the ping appears."
+        }
+      ]
+    },
+    {
+      "id": 56,
+      "name": "Set local",
+      "help": "Turns the chosen local variable on.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to set."
+        }
+      ]
+    },
+    {
+      "id": 57,
+      "name": "Clear local",
+      "help": "Turns the chosen local variable off.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to clear."
+        }
+      ]
+    },
+    {
+      "id": 58,
+      "name": "Meteor shower",
+      "help": "Rains meteors around the waypoint and announces a meteor storm.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "choice",
+          "label": "Intensity",
+          "help": "How many meteors fall.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Light"
+            },
+            {
+              "value": 1,
+              "label": "Medium"
+            },
+            {
+              "value": 2,
+              "label": "Heavy"
+            },
+            {
+              "value": 3,
+              "label": "Extreme"
+            }
+          ]
+        },
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Center of the shower."
+        }
+      ]
+    },
+    {
+      "id": 59,
+      "name": "Reduce Tiberium",
+      "help": "Shrinks Tiberium patches around the chosen waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Center of the cleared area."
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "name": "Sell attached buildings",
+      "help": "Sells every active attached building.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 61,
+      "name": "Power off attached",
+      "help": "Shuts down power on every active attached building.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 62,
+      "name": "Power on attached",
+      "help": "Restores power to every active attached building.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 63,
+      "name": "Explosion damage",
+      "help": "Triggers explosive damage around the waypoint and damages bridges there.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Center of the blasts."
+        }
+      ]
+    },
+    {
+      "id": 64,
+      "name": "Small light flash",
+      "help": "Flashes a small burst of light at the waypoint without dealing damage.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Where the light flashes."
+        }
+      ]
+    },
+    {
+      "id": 65,
+      "name": "Medium light flash",
+      "help": "Flashes a medium burst of light at the waypoint without dealing damage.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Where the light flashes."
+        }
+      ]
+    },
+    {
+      "id": 66,
+      "name": "Large light flash",
+      "help": "Flashes a bright burst of light at the waypoint without dealing damage.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Where the light flashes."
+        }
+      ]
+    },
+    {
+      "id": 67,
+      "name": "Announce win",
+      "help": "Declares player victory right away.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 68,
+      "name": "Announce lose",
+      "help": "Declares player defeat right away.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 69,
+      "name": "End scenario now",
+      "help": "Ends the scenario immediately.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 70,
+      "name": "Destroy tag",
+      "help": "Deletes the chosen tag and detaches it from every object and cell.",
+      "code": 3,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "tag",
+          "label": "Tag",
+          "help": "Tag to delete."
+        }
+      ]
+    },
+    {
+      "id": 71,
+      "name": "Ambient fade step",
+      "help": "Sets how far ambient light moves on each fade step.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "floatBits",
+          "label": "Step",
+          "help": "Change in light per step."
+        }
+      ]
+    },
+    {
+      "id": 72,
+      "name": "Ambient fade rate",
+      "help": "Sets how often ambient light steps toward its target.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "floatBits",
+          "label": "Rate",
+          "help": "Minutes between fade steps."
+        }
+      ]
+    },
+    {
+      "id": 73,
+      "name": "Set ambient light",
+      "help": "Starts fading the map's ambient light to the chosen level.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Level",
+          "help": "Target light level from 0 to 100."
+        }
+      ]
+    },
+    {
+      "id": 74,
+      "name": "Begin AI triggers",
+      "help": "Turns AI build triggers on for the chosen house.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "Computer house to enable."
+        }
+      ]
+    },
+    {
+      "id": 75,
+      "name": "Stop AI triggers",
+      "help": "Turns AI build triggers off for the chosen house.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "Computer house to pause."
+        }
+      ]
+    },
+    {
+      "id": 76,
+      "name": "AI trigger team ratio",
+      "help": "Sets the chance percentage that the trigger house picks AI trigger teams.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Percent",
+          "help": "Chance from 0 to 100."
+        }
+      ]
+    },
+    {
+      "id": 77,
+      "name": "Team aircraft ratio",
+      "help": "Sets the share of aircraft the trigger house reserves for teams.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Percent",
+          "help": "Share from 0 to 100."
+        }
+      ]
+    },
+    {
+      "id": 78,
+      "name": "Team infantry ratio",
+      "help": "Sets the share of infantry the trigger house reserves for teams.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Percent",
+          "help": "Share from 0 to 100."
+        }
+      ]
+    },
+    {
+      "id": 79,
+      "name": "Team vehicle ratio",
+      "help": "Sets the share of vehicles the trigger house reserves for teams.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Percent",
+          "help": "Share from 0 to 100."
+        }
+      ]
+    },
+    {
+      "id": 80,
+      "name": "Reinforcements at waypoint",
+      "help": "Sends the chosen team as reinforcements arriving at the waypoint.",
+      "code": 1,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "team",
+          "label": "Team",
+          "help": "Reinforcement team to send."
+        },
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Arrival waypoint."
+        }
+      ]
+    },
+    {
+      "id": 81,
+      "name": "Wake up attached",
+      "help": "Wakes attached sleeping or harmless units into guard mode.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 82,
+      "name": "Wake up enemy sleepers",
+      "help": "Wakes all sleeping units belonging to other houses into guard mode.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 83,
+      "name": "Wake up own harmless",
+      "help": "Wakes all harmless units of the trigger house into guard mode.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 84,
+      "name": "Wake up group",
+      "help": "Wakes all sleeping or harmless units in the chosen group into guard mode.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Group",
+          "help": "Group number to wake."
+        }
+      ]
+    },
+    {
+      "id": 85,
+      "name": "Set vein growth",
+      "help": "Turns vein spread on or off across the map.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "yesno",
+          "label": "Enable",
+          "help": "Whether veins spread."
+        }
+      ]
+    },
+    {
+      "id": 86,
+      "name": "Set Tiberium growth",
+      "help": "Turns Tiberium growth on or off across the map.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "yesno",
+          "label": "Enable",
+          "help": "Whether Tiberium grows."
+        }
+      ]
+    },
+    {
+      "id": 87,
+      "name": "Set ice growth",
+      "help": "Turns ice regrowth on or off across the map.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "yesno",
+          "label": "Enable",
+          "help": "Whether cracked ice freezes back."
+        }
+      ]
+    },
+    {
+      "id": 88,
+      "name": "Create particle effect",
+      "help": "Spawns a particle effect at ground level at the waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "particle",
+          "label": "Particles",
+          "help": "Particle effect to spawn."
+        },
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Where to spawn it."
+        }
+      ]
+    },
+    {
+      "id": 89,
+      "name": "Remove particle effects",
+      "help": "Removes all active particle effects on the waypoint's cell.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Cell to clear."
+        }
+      ]
+    },
+    {
+      "id": 90,
+      "name": "Lightning strike",
+      "help": "Calls down a single ion storm lightning bolt at the waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Strike waypoint."
+        }
+      ]
+    },
+    {
+      "id": 91,
+      "name": "Attached go berserk",
+      "help": "Makes every attached infantry unit go berserk.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 92,
+      "name": "Activate Firestorm",
+      "help": "Turns on the trigger house's Firestorm defense if it is off.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 93,
+      "name": "Deactivate Firestorm",
+      "help": "Turns off the trigger house's Firestorm defense if it is on.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 94,
+      "name": "Ion cannon strike",
+      "help": "Fires an Ion Cannon blast at the chosen waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Target waypoint."
+        }
+      ]
+    },
+    {
+      "id": 95,
+      "name": "Cluster missile strike",
+      "help": "Launches a cluster missile from the nearest map edge to the waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Target waypoint."
+        }
+      ]
+    },
+    {
+      "id": 96,
+      "name": "Chemical missile strike",
+      "help": "Launches a chemical missile from the nearest map edge to the waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Target waypoint."
+        }
+      ]
+    },
+    {
+      "id": 97,
+      "name": "Toggle train cargo crate",
+      "help": "Flips whether destroyed cargo trains drop a crate.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 98,
+      "name": "Play sound at random spot",
+      "help": "Plays a sound effect at a randomly picked waypoint.",
+      "code": 6,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "sound",
+          "label": "Sound",
+          "help": "Sound effect to play."
+        }
+      ]
+    },
+    {
+      "id": 99,
+      "name": "Play sound at waypoint",
+      "help": "Plays a positional sound effect at the chosen waypoint.",
+      "code": 6,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "sound",
+          "label": "Sound",
+          "help": "Sound effect to play."
+        },
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Where the sound plays."
+        }
+      ]
+    },
+    {
+      "id": 100,
+      "name": "Play in-game movie",
+      "help": "Plays a short transmission movie without pausing the battle.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "movie",
+          "label": "Movie",
+          "help": "Transmission movie to play."
+        }
+      ]
+    },
+    {
+      "id": 101,
+      "name": "Flash team",
+      "help": "Highlights every member of the chosen team by flashing them.",
+      "code": 4,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "team",
+          "label": "Team",
+          "help": "Team to flash."
+        },
+        {
+          "slot": 7,
+          "kind": "frames",
+          "label": "Duration",
+          "help": "How long the team flashes."
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "name": "Disable EVA speech",
+      "help": "Mutes EVA voice announcements.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 103,
+      "name": "Enable EVA speech",
+      "help": "Restores EVA voice announcements.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 104,
+      "name": "Set group",
+      "help": "Assigns the triggering unit or building to the chosen group number.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "number",
+          "label": "Group",
+          "help": "Group number to assign."
+        }
+      ]
+    },
+    {
+      "id": 105,
+      "name": "Talk bubble",
+      "help": "Shows or clears a speech bubble above a member of the chosen team.",
+      "code": 4,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "team",
+          "label": "Team",
+          "help": "Team to mark, or none to clear.",
+          "optional": true
+        },
+        {
+          "slot": 7,
+          "kind": "choice",
+          "label": "Bubble",
+          "help": "Bubble icon to show.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "None"
+            },
+            {
+              "value": 1,
+              "label": "Speech"
+            },
+            {
+              "value": 2,
+              "label": "Question"
+            },
+            {
+              "value": 3,
+              "label": "Exclamation"
+            }
+          ],
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": 106,
+      "name": "Give credits",
+      "help": "Adds or subtracts credits for the chosen house.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House whose credits change."
+        },
+        {
+          "slot": 3,
+          "kind": "credits",
+          "label": "Credits",
+          "help": "Amount to add, or negative to remove."
+        }
+      ]
+    },
+    {
+      "id": 107,
+      "name": "Enable short game",
+      "help": "Turns short game on so houses lose once all buildings are gone.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 108,
+      "name": "Disable short game",
+      "help": "Turns short game off so houses fight until every unit is gone.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 109,
+      "name": "Create building",
+      "help": "Places a building for the chosen house at the waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "Owner of the new building."
+        },
+        {
+          "slot": 3,
+          "kind": "building",
+          "label": "Building",
+          "help": "Building type to place."
+        },
+        {
+          "slot": 4,
+          "kind": "yesno",
+          "label": "Force",
+          "help": "Skip buildup and ignore ground checks."
+        },
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Where to place the building."
+        }
+      ]
+    },
+    {
+      "id": 110,
+      "name": "Destroy all of house",
+      "help": "Destroys everything the chosen house owns and defeats it.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House to eliminate."
+        }
+      ]
+    },
+    {
+      "id": 111,
+      "name": "Promote attached to elite",
+      "help": "Promotes every attached unit and building to elite rank.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 112,
+      "name": "Enable ally reveal",
+      "help": "Lets allied houses share the terrain they uncover.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 113,
+      "name": "Disable ally reveal",
+      "help": "Stops allied houses from sharing uncovered terrain.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 114,
+      "name": "Create autosave",
+      "help": "Saves the game automatically right away.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 115,
+      "name": "Delete attached",
+      "help": "Removes attached units and buildings silently without explosions.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 116,
+      "name": "All assign mission",
+      "help": "Orders every unit of the trigger house onto the chosen mission.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "choice",
+          "label": "Mission",
+          "help": "Mission to assign.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Sleep"
+            },
+            {
+              "value": 1,
+              "label": "Attack"
+            },
+            {
+              "value": 2,
+              "label": "Move"
+            },
+            {
+              "value": 3,
+              "label": "Queue move"
+            },
+            {
+              "value": 4,
+              "label": "Retreat"
+            },
+            {
+              "value": 5,
+              "label": "Guard"
+            },
+            {
+              "value": 6,
+              "label": "Sticky"
+            },
+            {
+              "value": 7,
+              "label": "Enter"
+            },
+            {
+              "value": 8,
+              "label": "Capture"
+            },
+            {
+              "value": 9,
+              "label": "Harvest"
+            },
+            {
+              "value": 10,
+              "label": "Area guard"
+            },
+            {
+              "value": 11,
+              "label": "Return"
+            },
+            {
+              "value": 12,
+              "label": "Stop"
+            },
+            {
+              "value": 13,
+              "label": "Ambush"
+            },
+            {
+              "value": 14,
+              "label": "Hunt"
+            },
+            {
+              "value": 15,
+              "label": "Unload"
+            },
+            {
+              "value": 16,
+              "label": "Sabotage"
+            },
+            {
+              "value": 17,
+              "label": "Construction"
+            },
+            {
+              "value": 18,
+              "label": "Deconstruction"
+            },
+            {
+              "value": 19,
+              "label": "Repair"
+            },
+            {
+              "value": 20,
+              "label": "Rescue"
+            },
+            {
+              "value": 21,
+              "label": "Missile"
+            },
+            {
+              "value": 22,
+              "label": "Harmless"
+            },
+            {
+              "value": 23,
+              "label": "Open"
+            },
+            {
+              "value": 24,
+              "label": "Patrol"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 117,
+      "name": "Make ally (one-way)",
+      "help": "Makes the trigger house friendly toward the chosen house only.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House to treat as ally."
+        }
+      ]
+    },
+    {
+      "id": 118,
+      "name": "Make enemy (one-way)",
+      "help": "Makes the trigger house hostile toward the chosen house.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "house",
+          "label": "House",
+          "help": "House to declare war on."
+        }
+      ]
+    },
+    {
+      "id": 119,
+      "name": "Change global by number",
+      "help": "Updates a global variable using an operation and a number.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to change."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Operation",
+          "help": "Calculation to apply.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Set to"
+            },
+            {
+              "value": 1,
+              "label": "Add"
+            },
+            {
+              "value": 2,
+              "label": "Subtract"
+            },
+            {
+              "value": 3,
+              "label": "Multiply by"
+            },
+            {
+              "value": 4,
+              "label": "Divide by"
+            },
+            {
+              "value": 5,
+              "label": "Remainder of"
+            },
+            {
+              "value": 6,
+              "label": "Negate"
+            },
+            {
+              "value": 7,
+              "label": "Shift left"
+            },
+            {
+              "value": 8,
+              "label": "Shift right"
+            },
+            {
+              "value": 9,
+              "label": "Invert bits"
+            },
+            {
+              "value": 10,
+              "label": "Toggle bits"
+            },
+            {
+              "value": 11,
+              "label": "Set bits"
+            },
+            {
+              "value": 12,
+              "label": "Mask bits"
+            },
+            {
+              "value": 13,
+              "label": "Maximum of"
+            },
+            {
+              "value": 14,
+              "label": "Minimum of"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "number",
+          "label": "Number",
+          "help": "Number used in the calculation."
+        }
+      ]
+    },
+    {
+      "id": 120,
+      "name": "Change global by global",
+      "help": "Updates a global variable using another global variable.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to change."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Operation",
+          "help": "Calculation to apply.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Set to"
+            },
+            {
+              "value": 1,
+              "label": "Add"
+            },
+            {
+              "value": 2,
+              "label": "Subtract"
+            },
+            {
+              "value": 3,
+              "label": "Multiply by"
+            },
+            {
+              "value": 4,
+              "label": "Divide by"
+            },
+            {
+              "value": 5,
+              "label": "Remainder of"
+            },
+            {
+              "value": 6,
+              "label": "Negate"
+            },
+            {
+              "value": 7,
+              "label": "Shift left"
+            },
+            {
+              "value": 8,
+              "label": "Shift right"
+            },
+            {
+              "value": 9,
+              "label": "Invert bits"
+            },
+            {
+              "value": 10,
+              "label": "Toggle bits"
+            },
+            {
+              "value": 11,
+              "label": "Set bits"
+            },
+            {
+              "value": 12,
+              "label": "Mask bits"
+            },
+            {
+              "value": 13,
+              "label": "Maximum of"
+            },
+            {
+              "value": 14,
+              "label": "Minimum of"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "globalVariable",
+          "label": "Other global",
+          "help": "Global variable used in the calculation."
+        }
+      ]
+    },
+    {
+      "id": 121,
+      "name": "Change global by local",
+      "help": "Updates a global variable using a local variable.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to change."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Operation",
+          "help": "Calculation to apply.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Set to"
+            },
+            {
+              "value": 1,
+              "label": "Add"
+            },
+            {
+              "value": 2,
+              "label": "Subtract"
+            },
+            {
+              "value": 3,
+              "label": "Multiply by"
+            },
+            {
+              "value": 4,
+              "label": "Divide by"
+            },
+            {
+              "value": 5,
+              "label": "Remainder of"
+            },
+            {
+              "value": 6,
+              "label": "Negate"
+            },
+            {
+              "value": 7,
+              "label": "Shift left"
+            },
+            {
+              "value": 8,
+              "label": "Shift right"
+            },
+            {
+              "value": 9,
+              "label": "Invert bits"
+            },
+            {
+              "value": 10,
+              "label": "Toggle bits"
+            },
+            {
+              "value": 11,
+              "label": "Set bits"
+            },
+            {
+              "value": 12,
+              "label": "Mask bits"
+            },
+            {
+              "value": 13,
+              "label": "Maximum of"
+            },
+            {
+              "value": 14,
+              "label": "Minimum of"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable used in the calculation."
+        }
+      ]
+    },
+    {
+      "id": 122,
+      "name": "Increment global",
+      "help": "Adds 1 to the chosen global variable.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to raise."
+        }
+      ]
+    },
+    {
+      "id": 123,
+      "name": "Decrement global",
+      "help": "Subtracts 1 from the chosen global variable.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to lower."
+        }
+      ]
+    },
+    {
+      "id": 124,
+      "name": "Change local by number",
+      "help": "Updates a local variable using an operation and a number.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to change."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Operation",
+          "help": "Calculation to apply.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Set to"
+            },
+            {
+              "value": 1,
+              "label": "Add"
+            },
+            {
+              "value": 2,
+              "label": "Subtract"
+            },
+            {
+              "value": 3,
+              "label": "Multiply by"
+            },
+            {
+              "value": 4,
+              "label": "Divide by"
+            },
+            {
+              "value": 5,
+              "label": "Remainder of"
+            },
+            {
+              "value": 6,
+              "label": "Negate"
+            },
+            {
+              "value": 7,
+              "label": "Shift left"
+            },
+            {
+              "value": 8,
+              "label": "Shift right"
+            },
+            {
+              "value": 9,
+              "label": "Invert bits"
+            },
+            {
+              "value": 10,
+              "label": "Toggle bits"
+            },
+            {
+              "value": 11,
+              "label": "Set bits"
+            },
+            {
+              "value": 12,
+              "label": "Mask bits"
+            },
+            {
+              "value": 13,
+              "label": "Maximum of"
+            },
+            {
+              "value": 14,
+              "label": "Minimum of"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "number",
+          "label": "Number",
+          "help": "Number used in the calculation."
+        }
+      ]
+    },
+    {
+      "id": 125,
+      "name": "Change local by global",
+      "help": "Updates a local variable using a global variable.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to change."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Operation",
+          "help": "Calculation to apply.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Set to"
+            },
+            {
+              "value": 1,
+              "label": "Add"
+            },
+            {
+              "value": 2,
+              "label": "Subtract"
+            },
+            {
+              "value": 3,
+              "label": "Multiply by"
+            },
+            {
+              "value": 4,
+              "label": "Divide by"
+            },
+            {
+              "value": 5,
+              "label": "Remainder of"
+            },
+            {
+              "value": 6,
+              "label": "Negate"
+            },
+            {
+              "value": 7,
+              "label": "Shift left"
+            },
+            {
+              "value": 8,
+              "label": "Shift right"
+            },
+            {
+              "value": 9,
+              "label": "Invert bits"
+            },
+            {
+              "value": 10,
+              "label": "Toggle bits"
+            },
+            {
+              "value": 11,
+              "label": "Set bits"
+            },
+            {
+              "value": 12,
+              "label": "Mask bits"
+            },
+            {
+              "value": 13,
+              "label": "Maximum of"
+            },
+            {
+              "value": 14,
+              "label": "Minimum of"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable used in the calculation."
+        }
+      ]
+    },
+    {
+      "id": 126,
+      "name": "Change local by local",
+      "help": "Updates a local variable using another local variable.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to change."
+        },
+        {
+          "slot": 3,
+          "kind": "choice",
+          "label": "Operation",
+          "help": "Calculation to apply.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Set to"
+            },
+            {
+              "value": 1,
+              "label": "Add"
+            },
+            {
+              "value": 2,
+              "label": "Subtract"
+            },
+            {
+              "value": 3,
+              "label": "Multiply by"
+            },
+            {
+              "value": 4,
+              "label": "Divide by"
+            },
+            {
+              "value": 5,
+              "label": "Remainder of"
+            },
+            {
+              "value": 6,
+              "label": "Negate"
+            },
+            {
+              "value": 7,
+              "label": "Shift left"
+            },
+            {
+              "value": 8,
+              "label": "Shift right"
+            },
+            {
+              "value": 9,
+              "label": "Invert bits"
+            },
+            {
+              "value": 10,
+              "label": "Toggle bits"
+            },
+            {
+              "value": 11,
+              "label": "Set bits"
+            },
+            {
+              "value": 12,
+              "label": "Mask bits"
+            },
+            {
+              "value": 13,
+              "label": "Maximum of"
+            },
+            {
+              "value": 14,
+              "label": "Minimum of"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "kind": "localVariable",
+          "label": "Other local",
+          "help": "Local variable used in the calculation."
+        }
+      ]
+    },
+    {
+      "id": 127,
+      "name": "Increment local",
+      "help": "Adds 1 to the chosen local variable.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to raise."
+        }
+      ]
+    },
+    {
+      "id": 128,
+      "name": "Decrement local",
+      "help": "Subtracts 1 from the chosen local variable.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to lower."
+        }
+      ]
+    },
+    {
+      "id": 129,
+      "name": "Random global",
+      "help": "Sets a global variable to a random whole number in the chosen range.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to set."
+        },
+        {
+          "slot": 3,
+          "kind": "number",
+          "label": "Lowest",
+          "help": "Lowest possible number."
+        },
+        {
+          "slot": 4,
+          "kind": "number",
+          "label": "Highest",
+          "help": "Highest possible number."
+        }
+      ]
+    },
+    {
+      "id": 130,
+      "name": "Random local",
+      "help": "Sets a local variable to a random whole number in the chosen range.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to set."
+        },
+        {
+          "slot": 3,
+          "kind": "number",
+          "label": "Lowest",
+          "help": "Lowest possible number."
+        },
+        {
+          "slot": 4,
+          "kind": "number",
+          "label": "Highest",
+          "help": "Highest possible number."
+        }
+      ]
+    },
+    {
+      "id": 131,
+      "name": "Show global value",
+      "help": "Displays the chosen global variable's number on screen.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to display."
+        }
+      ]
+    },
+    {
+      "id": 132,
+      "name": "Show local value",
+      "help": "Displays the chosen local variable's number on screen.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to display."
+        }
+      ]
+    },
+    {
+      "id": 133,
+      "name": "Show banner text",
+      "help": "Displays a persistent banner message that updates with live variable values.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "text",
+          "label": "Text",
+          "help": "Message text or template."
+        },
+        {
+          "slot": 3,
+          "kind": "colour",
+          "label": "Color",
+          "help": "Optional banner color.",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": 134,
+      "name": "Hide banner text",
+      "help": "Clears the persistent banner message from the screen.",
+      "code": 0,
+      "params": []
+    },
+    {
+      "id": 135,
+      "name": "Adjust house bonus",
+      "help": "Raises or lowers one of the trigger house's combat or build bonuses.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "choice",
+          "label": "Bonus",
+          "help": "House stat to adjust.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Firepower"
+            },
+            {
+              "value": 1,
+              "label": "Armor"
+            },
+            {
+              "value": 2,
+              "label": "Ground speed"
+            },
+            {
+              "value": 3,
+              "label": "Air speed"
+            },
+            {
+              "value": 4,
+              "label": "Rate of fire"
+            },
+            {
+              "value": 5,
+              "label": "Cost"
+            },
+            {
+              "value": 6,
+              "label": "Build time"
+            }
+          ]
+        },
+        {
+          "slot": 3,
+          "kind": "number",
+          "label": "Percent",
+          "help": "Percentage points to add or subtract."
+        }
+      ]
+    },
+    {
+      "id": 136,
+      "name": "Apply Iron Curtain",
+      "help": "Makes attached objects and the triggering object briefly invulnerable.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "yesno",
+          "label": "Force",
+          "help": "Skip the building, power, and recharge checks."
+        }
+      ]
+    },
+    {
+      "id": 137,
+      "name": "Stop sounds at waypoint",
+      "help": "Stops trigger sounds playing at the chosen waypoint.",
+      "code": 0,
+      "params": [
+        {
+          "slot": 7,
+          "kind": "waypointLetter",
+          "label": "Waypoint",
+          "help": "Waypoint whose sounds stop."
+        }
+      ]
+    },
+    {
+      "id": 138,
+      "name": "Attach sound",
+      "help": "Plays a sound effect that follows every attached object.",
+      "code": 6,
+      "params": [
+        {
+          "slot": 2,
+          "kind": "sound",
+          "label": "Sound",
+          "help": "Sound effect to attach."
+        }
+      ]
+    },
+    {
+      "id": 139,
+      "name": "Detach sound",
+      "help": "Stops trigger sounds attached to this trigger's objects.",
+      "code": 0,
+      "params": []
+    }
+  ],
+  "scriptActions": [
+    {
+      "id": 0,
+      "name": "Attack target type",
+      "help": "Finds and attacks the biggest threat in the chosen target category.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "choice",
+          "label": "Targets",
+          "help": "Target category to attack.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "None"
+            },
+            {
+              "value": 1,
+              "label": "Anything"
+            },
+            {
+              "value": 2,
+              "label": "Buildings"
+            },
+            {
+              "value": 3,
+              "label": "Harvesters and refineries"
+            },
+            {
+              "value": 4,
+              "label": "Infantry"
+            },
+            {
+              "value": 5,
+              "label": "Vehicles"
+            },
+            {
+              "value": 6,
+              "label": "Factories"
+            },
+            {
+              "value": 7,
+              "label": "Base defenses"
+            },
+            {
+              "value": 8,
+              "label": "Base threats"
+            },
+            {
+              "value": 9,
+              "label": "Power plants"
+            },
+            {
+              "value": 10,
+              "label": "Harvesters"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "Attack waypoint",
+      "help": "Orders the team to attack the target or bridge at the waypoint.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Target waypoint."
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Go berserk",
+      "help": "Makes every member of the team go berserk.",
+      "params": []
+    },
+    {
+      "id": 3,
+      "name": "Move to waypoint",
+      "help": "Moves the team to the chosen waypoint.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Destination waypoint."
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Move to cell",
+      "help": "Moves the team to a specific map cell.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "cell",
+          "label": "Cell",
+          "help": "Destination cell coordinates."
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Guard area",
+      "help": "Holds and guards the team's position for this many seconds.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "seconds",
+          "label": "Duration",
+          "help": "How long to guard."
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Jump to line",
+      "help": "Jumps to another numbered step in this script.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "number",
+          "label": "Line",
+          "help": "Step number to jump to, starting at 1."
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "Player wins",
+      "help": "Declares player victory.",
+      "params": []
+    },
+    {
+      "id": 8,
+      "name": "Unload transports",
+      "help": "Unloads team transports and decides which units stay in the team.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "choice",
+          "label": "Unload",
+          "help": "Who stays in the team after unloading.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Keep transports and units"
+            },
+            {
+              "value": 1,
+              "label": "Keep transports, drop units"
+            },
+            {
+              "value": 2,
+              "label": "Drop transports, keep units"
+            },
+            {
+              "value": 3,
+              "label": "Drop transports and units"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "Deploy",
+      "help": "Orders deployable vehicles in the team to deploy.",
+      "params": []
+    },
+    {
+      "id": 10,
+      "name": "Follow friendlies",
+      "help": "Follows the nearest friendly unit and helps it fight.",
+      "params": []
+    },
+    {
+      "id": 11,
+      "name": "Assign mission",
+      "help": "Gives every member of the team the chosen mission.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "choice",
+          "label": "Mission",
+          "help": "Mission to assign.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Sleep"
+            },
+            {
+              "value": 1,
+              "label": "Attack"
+            },
+            {
+              "value": 2,
+              "label": "Move"
+            },
+            {
+              "value": 3,
+              "label": "Queue move"
+            },
+            {
+              "value": 4,
+              "label": "Retreat"
+            },
+            {
+              "value": 5,
+              "label": "Guard"
+            },
+            {
+              "value": 6,
+              "label": "Sticky"
+            },
+            {
+              "value": 7,
+              "label": "Enter"
+            },
+            {
+              "value": 8,
+              "label": "Capture"
+            },
+            {
+              "value": 9,
+              "label": "Harvest"
+            },
+            {
+              "value": 10,
+              "label": "Area guard"
+            },
+            {
+              "value": 11,
+              "label": "Return"
+            },
+            {
+              "value": 12,
+              "label": "Stop"
+            },
+            {
+              "value": 13,
+              "label": "Ambush"
+            },
+            {
+              "value": 14,
+              "label": "Hunt"
+            },
+            {
+              "value": 15,
+              "label": "Unload"
+            },
+            {
+              "value": 16,
+              "label": "Sabotage"
+            },
+            {
+              "value": 17,
+              "label": "Construction"
+            },
+            {
+              "value": 18,
+              "label": "Deconstruction"
+            },
+            {
+              "value": 19,
+              "label": "Repair"
+            },
+            {
+              "value": 20,
+              "label": "Rescue"
+            },
+            {
+              "value": 21,
+              "label": "Missile"
+            },
+            {
+              "value": 22,
+              "label": "Harmless"
+            },
+            {
+              "value": 23,
+              "label": "Open"
+            },
+            {
+              "value": 24,
+              "label": "Patrol"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "Set global",
+      "help": "Turns the chosen global variable on.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to set."
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "Play idle animation",
+      "help": "Plays an idle animation on infantry in the team.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "choice",
+          "label": "Animation",
+          "help": "Which idle animation to play.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "Idle 1"
+            },
+            {
+              "value": 1,
+              "label": "Idle 2"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "name": "Load into transport",
+      "help": "Orders passengers in the team to board the team's transports.",
+      "params": []
+    },
+    {
+      "id": 15,
+      "name": "Attack object at waypoint",
+      "help": "Attacks the object standing at the waypoint, waiting if none is there.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Waypoint holding the target."
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "name": "Patrol to waypoint",
+      "help": "Moves toward the waypoint while engaging enemies along the way.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "waypoint",
+          "label": "Waypoint",
+          "help": "Patrol destination."
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "Change script",
+      "help": "Switches the team onto a different script.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "script",
+          "label": "Script",
+          "help": "New script for the team."
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "name": "Change team",
+      "help": "Transfers all members into a different team.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "team",
+          "label": "Team",
+          "help": "New team to join."
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "name": "Panic",
+      "help": "Makes infantry in the team panic and take cover.",
+      "params": []
+    },
+    {
+      "id": 20,
+      "name": "Change house",
+      "help": "Transfers every member of the team to the chosen house.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "house",
+          "label": "House",
+          "help": "New owner of the team."
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "Scatter",
+      "help": "Orders every team member to move to an adjacent cell.",
+      "params": []
+    },
+    {
+      "id": 22,
+      "name": "Move to shroud",
+      "help": "Moves the team toward the nearest unexplored cell.",
+      "params": []
+    },
+    {
+      "id": 23,
+      "name": "Player loses",
+      "help": "Declares player defeat.",
+      "params": []
+    },
+    {
+      "id": 24,
+      "name": "Play speech",
+      "help": "Plays an EVA voice announcement.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "speech",
+          "label": "Speech",
+          "help": "EVA line to speak."
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "name": "Play sound",
+      "help": "Plays a sound effect everywhere on the map.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "sound",
+          "label": "Sound",
+          "help": "Sound effect to play."
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "name": "Play movie",
+      "help": "Pauses the battle and plays a full-screen movie.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "movie",
+          "label": "Movie",
+          "help": "Movie to play."
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "name": "Play music",
+      "help": "Queues a music track to play next.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "theme",
+          "label": "Music",
+          "help": "Music track to play."
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "name": "Reduce Tiberium",
+      "help": "Shrinks Tiberium around each member of the team.",
+      "params": []
+    },
+    {
+      "id": 29,
+      "name": "Begin production",
+      "help": "Starts factory production for the team's owning house.",
+      "params": []
+    },
+    {
+      "id": 30,
+      "name": "Fire sale",
+      "help": "Makes the team's owning house sell all its buildings and attack.",
+      "params": []
+    },
+    {
+      "id": 31,
+      "name": "Self-destruct",
+      "help": "Blows up every member of the team.",
+      "params": []
+    },
+    {
+      "id": 32,
+      "name": "Start ion storm",
+      "help": "Starts an ion storm for this duration.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "frames",
+          "label": "Duration",
+          "help": "How long the ion storm lasts."
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "name": "Stop ion storm",
+      "help": "Ends an active ion storm.",
+      "params": []
+    },
+    {
+      "id": 34,
+      "name": "Center camera on team",
+      "help": "Scrolls the camera to the team's position.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "choice",
+          "label": "Speed",
+          "help": "How fast the camera scrolls.",
+          "choices": [
+            {
+              "value": -1,
+              "label": "Instant"
+            },
+            {
+              "value": 0,
+              "label": "Very slow"
+            },
+            {
+              "value": 1,
+              "label": "Slow"
+            },
+            {
+              "value": 2,
+              "label": "Medium"
+            },
+            {
+              "value": 3,
+              "label": "Fast"
+            },
+            {
+              "value": 4,
+              "label": "Very fast"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "name": "Reshroud map",
+      "help": "Covers the whole map with shroud again.",
+      "params": []
+    },
+    {
+      "id": 36,
+      "name": "Reveal map",
+      "help": "Reveals the whole battlefield to the player.",
+      "params": []
+    },
+    {
+      "id": 37,
+      "name": "Delete team members",
+      "help": "Removes every member of the team silently without explosions.",
+      "params": []
+    },
+    {
+      "id": 38,
+      "name": "Clear global",
+      "help": "Turns the chosen global variable off.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "globalVariable",
+          "label": "Global",
+          "help": "Global variable to clear."
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "name": "Set local",
+      "help": "Turns the chosen local variable on.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to set."
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "name": "Clear local",
+      "help": "Turns the chosen local variable off.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "localVariable",
+          "label": "Local",
+          "help": "Local variable to clear."
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "name": "Stop panic",
+      "help": "Calms panicked infantry in the team.",
+      "params": []
+    },
+    {
+      "id": 42,
+      "name": "Force facing",
+      "help": "Turns stationary team members to face the chosen direction.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "choice",
+          "label": "Facing",
+          "help": "Compass direction to face.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "North"
+            },
+            {
+              "value": 1,
+              "label": "North-east"
+            },
+            {
+              "value": 2,
+              "label": "East"
+            },
+            {
+              "value": 3,
+              "label": "South-east"
+            },
+            {
+              "value": 4,
+              "label": "South"
+            },
+            {
+              "value": 5,
+              "label": "South-west"
+            },
+            {
+              "value": 6,
+              "label": "West"
+            },
+            {
+              "value": 7,
+              "label": "North-west"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 43,
+      "name": "Wait until loaded",
+      "help": "Waits on this step until every transport in the team is full.",
+      "params": []
+    },
+    {
+      "id": 44,
+      "name": "Show truck empty",
+      "help": "Swaps loaded cargo trucks in the team to their empty look.",
+      "params": []
+    },
+    {
+      "id": 45,
+      "name": "Show truck loaded",
+      "help": "Swaps empty cargo trucks in the team to their loaded look.",
+      "params": []
+    },
+    {
+      "id": 46,
+      "name": "Attack enemy building",
+      "help": "Picks an enemy building of the chosen type and attacks it.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "packedBuildingProperty",
+          "label": "Building",
+          "help": "Building type and which one to pick."
+        }
+      ]
+    },
+    {
+      "id": 47,
+      "name": "Move to enemy building",
+      "help": "Picks an enemy building of the chosen type and moves beside it.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "packedBuildingProperty",
+          "label": "Building",
+          "help": "Building type and which one to pick."
+        }
+      ]
+    },
+    {
+      "id": 48,
+      "name": "Scout enemy bases",
+      "help": "Sends the team to visit each unscouted enemy base.",
+      "params": []
+    },
+    {
+      "id": 49,
+      "name": "Record AI success",
+      "help": "Marks this AI team as successful so the computer favors it more.",
+      "params": []
+    },
+    {
+      "id": 50,
+      "name": "Flash team",
+      "help": "Highlights every member of the team by flashing them.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "frames",
+          "label": "Duration",
+          "help": "How long the team flashes."
+        }
+      ]
+    },
+    {
+      "id": 51,
+      "name": "Play animation on team",
+      "help": "Plays an animation over every member of the team.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "packedAnimLoops",
+          "label": "Animation",
+          "help": "Animation and how many times it repeats."
+        }
+      ]
+    },
+    {
+      "id": 52,
+      "name": "Show talk bubble",
+      "help": "Shows or clears a speech bubble above the first member of the team.",
+      "params": [
+        {
+          "slot": 1,
+          "kind": "choice",
+          "label": "Bubble",
+          "help": "Bubble icon to show.",
+          "choices": [
+            {
+              "value": 0,
+              "label": "None"
+            },
+            {
+              "value": 1,
+              "label": "Speech"
+            },
+            {
+              "value": 2,
+              "label": "Question"
+            },
+            {
+              "value": 3,
+              "label": "Exclamation"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "teamFields": [
+    {
+      "key": "House",
+      "label": "House",
+      "help": "House that owns this team.",
+      "kind": "houseName",
+      "default": ""
+    },
+    {
+      "key": "TaskForce",
+      "label": "Task force",
+      "help": "Units that make up this team.",
+      "kind": "taskForce",
+      "default": ""
+    },
+    {
+      "key": "Script",
+      "label": "Script",
+      "help": "Orders this team follows once formed.",
+      "kind": "script",
+      "default": ""
+    },
+    {
+      "key": "Tag",
+      "label": "Tag",
+      "help": "Tag attached to units in this team.",
+      "kind": "tag",
+      "default": ""
+    },
+    {
+      "key": "Waypoint",
+      "label": "Waypoint",
+      "help": "Starting waypoint for this team.",
+      "kind": "waypointLetter",
+      "default": ""
+    },
+    {
+      "key": "VeteranLevel",
+      "label": "Veterancy",
+      "help": "Starting rank of units created for this team.",
+      "kind": "choice",
+      "default": "1",
+      "choices": [
+        {
+          "value": 0,
+          "label": "Untrained"
+        },
+        {
+          "value": 1,
+          "label": "Regular"
+        },
+        {
+          "value": 2,
+          "label": "Veteran"
+        },
+        {
+          "value": 3,
+          "label": "Elite"
+        }
+      ]
+    },
+    {
+      "key": "Priority",
+      "label": "Priority",
+      "help": "Recruiting priority compared to other teams.",
+      "kind": "number",
+      "default": "7"
+    },
+    {
+      "key": "Max",
+      "label": "Max active",
+      "help": "Maximum copies of this team active at once.",
+      "kind": "number",
+      "default": "0"
+    },
+    {
+      "key": "Group",
+      "label": "Group",
+      "help": "Unit group number used when recruiting members.",
+      "kind": "number",
+      "default": "-1"
+    },
+    {
+      "key": "SkirmishGroup",
+      "label": "Skirmish group",
+      "help": "Recruiting group used in skirmish instead of the main group.",
+      "kind": "number",
+      "default": "-1"
+    },
+    {
+      "key": "TechLevel",
+      "label": "Tech level",
+      "help": "Unused setting kept for compatibility.",
+      "kind": "number",
+      "default": "0",
+      "unused": true
+    },
+    {
+      "key": "Loadable",
+      "label": "Loadable",
+      "help": "Team can load into transports.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "Full",
+      "label": "Start full",
+      "help": "Transports and harvesters arrive already loaded.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "Annoyance",
+      "label": "Annoyance",
+      "help": "Team breaks off and falls back when attacked.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "GuardSlower",
+      "label": "Guard slower",
+      "help": "Faster members stay back to protect slower ones.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "Recruiter",
+      "label": "Recruiter",
+      "help": "Team can pull units from lower-priority teams.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "Autocreate",
+      "label": "Autocreate",
+      "help": "Computer builds this team automatically once alerted.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "Prebuild",
+      "label": "Prebuild",
+      "help": "Computer builds units for this team ahead of time.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "Reinforce",
+      "label": "Reinforce",
+      "help": "Lost members are replaced while the team is active.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "Droppod",
+      "label": "Drop pod",
+      "help": "Reinforcements arrive by orbital drop pod.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "Whiner",
+      "label": "Whiner",
+      "help": "Computer house responds when this team is attacked.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "Suicide",
+      "label": "Suicide",
+      "help": "Team presses on and ignores enemies attacking it.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "Aggressive",
+      "label": "Aggressive",
+      "help": "Team attacks nearby enemies instead of holding back.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "OnTransOnly",
+      "label": "Tag transports",
+      "help": "Attaches the team's tag only to transports, not passengers.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "AvoidThreats",
+      "label": "Avoid threats",
+      "help": "Team routes around enemy defenses where possible.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "IonImmune",
+      "label": "Ion immune",
+      "help": "Members ignore ion storm lightning and interference.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "IsBaseDefense",
+      "label": "Base defense",
+      "help": "Counts this team as a base defense team.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "OnlyTargetHouseEnemy",
+      "label": "Target house enemy",
+      "help": "Team only targets the house's chosen enemy.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "TransportsReturnOnUnload",
+      "label": "Transports return",
+      "help": "Transports leave the map after unloading passengers.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "AreTeamMembersRecruitable",
+      "label": "Recruitable",
+      "help": "Other teams may recruit members away from this team.",
+      "kind": "yesno",
+      "default": "yes"
+    },
+    {
+      "key": "LooseRecruit",
+      "label": "Loose recruit",
+      "help": "Unused setting kept for compatibility.",
+      "kind": "yesno",
+      "default": "no",
+      "unused": true
+    }
+  ],
+  "houseFields": [
+    {
+      "key": "Color",
+      "label": "Color",
+      "help": "Color scheme for this house's units and buildings.",
+      "kind": "colourName",
+      "default": ""
+    },
+    {
+      "key": "Side",
+      "label": "Side",
+      "help": "Faction that sets technology and voice for this house.",
+      "kind": "choiceName",
+      "default": "",
+      "choices": [
+        {
+          "value": 0,
+          "label": "GDI",
+          "key": "GDI"
+        },
+        {
+          "value": 1,
+          "label": "Nod",
+          "key": "Nod"
+        },
+        {
+          "value": 2,
+          "label": "Civilian",
+          "key": "Civilian"
+        },
+        {
+          "value": 3,
+          "label": "Mutant",
+          "key": "Mutant"
+        }
+      ]
+    },
+    {
+      "key": "ActsLike",
+      "label": "Acts like",
+      "help": "House whose side and build tree this house follows.",
+      "kind": "house",
+      "default": "-1",
+      "choices": [
+        {
+          "value": -1,
+          "label": "Own house"
+        }
+      ]
+    },
+    {
+      "key": "Edge",
+      "label": "Map edge",
+      "help": "Map edge where reinforcements arrive for this house.",
+      "kind": "choiceName",
+      "default": "North",
+      "choices": [
+        {
+          "value": 0,
+          "label": "North",
+          "key": "North"
+        },
+        {
+          "value": 1,
+          "label": "East",
+          "key": "East"
+        },
+        {
+          "value": 2,
+          "label": "South",
+          "key": "South"
+        },
+        {
+          "value": 3,
+          "label": "West",
+          "key": "West"
+        },
+        {
+          "value": 4,
+          "label": "Air",
+          "key": "Air"
+        }
+      ]
+    },
+    {
+      "key": "Credits",
+      "label": "Credits (x100)",
+      "help": "Starting money, in hundreds of credits.",
+      "kind": "number",
+      "default": "0"
+    },
+    {
+      "key": "TechLevel",
+      "label": "Tech level",
+      "help": "Highest technology level this house can build.",
+      "kind": "number",
+      "default": ""
+    },
+    {
+      "key": "IQ",
+      "label": "IQ",
+      "help": "Computer intelligence level, from 0 to 5.",
+      "kind": "number",
+      "default": "0",
+      "lowest": 0,
+      "highest": 5
+    },
+    {
+      "key": "PlayerControl",
+      "label": "Player control",
+      "help": "Human player controls this house.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "Allies",
+      "label": "Allies",
+      "help": "Houses this house treats as friendly.",
+      "kind": "houseNames",
+      "default": ""
+    },
+    {
+      "key": "RatioAITriggerTeam",
+      "label": "AI trigger ratio",
+      "help": "Chance percentage to pick an AI trigger team.",
+      "kind": "number",
+      "default": "100",
+      "lowest": 0,
+      "highest": 100
+    },
+    {
+      "key": "RatioTeamAircraft",
+      "label": "Aircraft ratio",
+      "help": "Percentage of aircraft reserved for teams.",
+      "kind": "number",
+      "default": "75",
+      "lowest": 0,
+      "highest": 100
+    },
+    {
+      "key": "RatioTeamInfantry",
+      "label": "Infantry ratio",
+      "help": "Percentage of infantry reserved for teams.",
+      "kind": "number",
+      "default": "75",
+      "lowest": 0,
+      "highest": 100
+    },
+    {
+      "key": "RatioTeamUnits",
+      "label": "Vehicle ratio",
+      "help": "Percentage of vehicles reserved for teams.",
+      "kind": "number",
+      "default": "75",
+      "lowest": 0,
+      "highest": 100
+    },
+    {
+      "key": "PercentBuilt",
+      "label": "Percent built",
+      "help": "Unused base setting kept for compatibility.",
+      "kind": "number",
+      "default": "0",
+      "lowest": 0,
+      "highest": 100,
+      "unused": true
+    },
+    {
+      "key": "Firepower",
+      "label": "Firepower",
+      "help": "Weapon damage multiplier for this house.",
+      "kind": "name",
+      "default": "1.0"
+    },
+    {
+      "key": "Armor",
+      "label": "Armor",
+      "help": "Armor durability multiplier for this house.",
+      "kind": "name",
+      "default": "1.0"
+    },
+    {
+      "key": "Groundspeed",
+      "label": "Ground speed",
+      "help": "Movement speed multiplier for ground units.",
+      "kind": "name",
+      "default": "1.0"
+    },
+    {
+      "key": "Airspeed",
+      "label": "Air speed",
+      "help": "Movement speed multiplier for aircraft.",
+      "kind": "name",
+      "default": "1.0"
+    },
+    {
+      "key": "ROF",
+      "label": "Rate of fire",
+      "help": "Reload time multiplier for weapons of this house.",
+      "kind": "name",
+      "default": "1.0"
+    },
+    {
+      "key": "Cost",
+      "label": "Cost",
+      "help": "Production cost multiplier for this house.",
+      "kind": "name",
+      "default": "1.0"
+    },
+    {
+      "key": "BuildTime",
+      "label": "Build time",
+      "help": "Production time multiplier for this house.",
+      "kind": "name",
+      "default": "1.0"
+    },
+    {
+      "key": "Multiplay",
+      "label": "Multiplayer",
+      "help": "Allows players to pick this house in skirmish and multiplayer.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "MultiplayPassive",
+      "label": "Passive",
+      "help": "Treats this house as neutral and passive in skirmish and multiplayer.",
+      "kind": "yesno",
+      "default": "no"
+    },
+    {
+      "key": "WallOwner",
+      "label": "Owns walls",
+      "help": "Walls placed by this house keep its ownership.",
+      "kind": "yesno",
+      "default": "yes"
+    },
+    {
+      "key": "SmartAI",
+      "label": "Smart AI",
+      "help": "Unused setting kept for compatibility.",
+      "kind": "yesno",
+      "default": "no",
+      "unused": true
+    },
+    {
+      "key": "Prefix",
+      "label": "Prefix",
+      "help": "Unused single-letter house prefix.",
+      "kind": "name",
+      "default": "A",
+      "unused": true
+    },
+    {
+      "key": "Suffix",
+      "label": "Suffix",
+      "help": "Short label shown after this house in reports.",
+      "kind": "name",
+      "default": ""
+    }
+  ],
+  "aiConditions": [
+    {
+      "value": -1,
+      "label": "Always"
+    },
+    {
+      "value": 0,
+      "label": "Enemy owns"
+    },
+    {
+      "value": 1,
+      "label": "House owns"
+    },
+    {
+      "value": 2,
+      "label": "Enemy power yellow"
+    },
+    {
+      "value": 3,
+      "label": "Enemy power red"
+    },
+    {
+      "value": 4,
+      "label": "Enemy credits"
+    }
+  ],
+  "aiCompares": [
+    {
+      "value": 0,
+      "label": "Less than"
+    },
+    {
+      "value": 1,
+      "label": "At most"
+    },
+    {
+      "value": 2,
+      "label": "Equals"
+    },
+    {
+      "value": 3,
+      "label": "At least"
+    },
+    {
+      "value": 4,
+      "label": "Greater than"
+    },
+    {
+      "value": 5,
+      "label": "Not equal"
+    }
+  ],
+  "aiSides": [
+    {
+      "value": 0,
+      "label": "All sides"
+    },
+    {
+      "value": 1,
+      "label": "GDI"
+    },
+    {
+      "value": 2,
+      "label": "Nod"
+    }
+  ],
+  "repeats": [
+    {
+      "value": 0,
+      "label": "Once"
+    },
+    {
+      "value": 1,
+      "label": "Once all finish"
+    },
+    {
+      "value": 2,
+      "label": "Repeating"
+    }
+  ]
+}

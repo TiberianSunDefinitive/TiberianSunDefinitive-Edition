@@ -11,6 +11,7 @@
 
 #include "_rect.h"
 #include "coord.h"
+#include "keepstate.h"
 #include "simcrowdmath.h"
 
 class BuildingClass;
@@ -39,6 +40,8 @@ namespace SimCrowd {
 	void Init(void);
 	void Tick(void);
 	void Serialize(SaveStreamClass & stream);
+	void Post_Load(void);					// Once every object is back: the walking grid and the shelters' zones.
+	std::function<void()> Keep(void);		// Everything as it is now (keepstate.h).
 	unsigned CRC(void);
 
 	/// Synced interactivity hooks (called from combat.cpp, techno.cpp, wave.cpp, building.cpp).
@@ -47,6 +50,7 @@ namespace SimCrowd {
 	void On_Sonic_Cell(Coord const & coord, int strength, TechnoClass * source, WarheadTypeClass const * warhead);
 	void On_Building_Destroyed(BuildingClass const * building, TechnoClass * source);
 	void On_Building_Garrisoned(BuildingClass const * building, TechnoClass * occupier);
+	void On_Civilian_Attacked(Coord const & where, TechnoClass * attacker, bool fatal);
 
 	/// Presentation-only spatial audio sink (wired from ambience.cpp).
 	void Set_Event_Sink(void (*sink)(EventKind, Coord const &));
@@ -65,15 +69,24 @@ namespace SimCrowd {
 	bool Is_Active(void);
 	int Live_Count(void);
 	int Active_Crew_Count(void);
+	bool Is_Anybody_In_Cell(Cell const & cell);
 	int Live_Count_In_View(void);
 	int Total_Casualties(void);
 	int Recent_Incidents_Within(uint32_t window_frames);
 	SimCrowdMath::HouseCollateral House_Stats(int house_index);
 	int Recent_Incident_Count(void);
 	SimCrowdMath::SimIncident const * Recent_Incident(int index);
+	bool Recent_Incident_Attacker(int index, int & out_rtti, int32_t & out_id);
+	bool Is_Incident_Escalation_Consumed(int index);
+	void Consume_Incident_Escalation(int index);
+	void Consume_Latest_Incident_Escalation(int house_idx);
+	void Answer_Deaths_Near(Coord const & scene, int radius_leptons);
+	int Gather_Live_Ground_Coords(int32_t * out_xy_leptons, int max_count);
 
 	/// Presentation passes (called from tactical.cpp and shaderfx.cpp, strictly render-only).
 	void Draw_Sprites(Rect const & cliprect);
+	/// Asks for the 3D models of the people that this map's crowd is made of. For the end of a map's loading.
+	void Preload_Models(void);
 	void Render_Accessories(void);
 	void Draw_Hover_Hint(Surface & composite);
 

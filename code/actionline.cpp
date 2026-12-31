@@ -11,6 +11,7 @@
 
 #include "actionline.h"
 #include "actiondash.h"
+#include "actionspot.h"
 
 #include <algorithm>
 #include <cmath>
@@ -30,9 +31,11 @@
 #include "mouse.h"
 #include "point.h"
 #include "rect.h"
+#include "spawner.h"
 #include "surface.h"
 #include "tactical.h"
 #include "uicontrol.h"
+#include "unitind.h"
 #include "video.h"
 #include "win.h"
 #include "xsurface.h"
@@ -91,11 +94,48 @@ struct PixelFormat
 // wide line at a whole-number position covers whole pixels and a diagonal fades smoothly
 // into the ground instead of stepping. Dashes follow the same pattern as before: the
 // pattern index advances one per step along the longer axis from the start of the line.
-void Draw_Smooth_Run(Surface & surface, Point2D start, Point2D end, float y_center, float width, unsigned color, bool dashed, bool pattern[], int offset, int alpha)
+void Draw_Smooth_Run(Surface & surface, ActionSpot from, ActionSpot to, float y_center, float width, unsigned color, bool dashed, bool pattern[], int offset, float slide, int alpha)
 {
-	if (!Clip_Line_To_Rect(start, end, TacticalRect)) return;
-
 	static PixelFormat const format;
+
+	/*
+	 * GPU world view: emit crisp post-zoom anti-aliased vector streaks via UnitInd_Line
+	 * (records into the post-zoom indicator pass when zoomed, falls back to GpuPost overlay
+	 * when unzoomed) so target/action lines stay razor-sharp at every camera zoom level.
+	 */
+	if (GpuSprite_Skip_Cpu && &surface == CompositeSurface) {
+		float cut = 0.0f;
+		float const whole = std::max(std::fabs(to.X - from.X), std::fabs(to.Y - from.Y));
+		if (!ActionLineMath::Clip(from, to, (float)TacticalRect.Width, (float)TacticalRect.Height, cut)) return;
+		float const dx = to.X - from.X;
+		float const dy = to.Y - from.Y;
+		float const reach = std::max(std::fabs(dx), std::fabs(dy));
+		if (reach < 0.001f) return;
+		float const r = (float)format.Get(color, 0) / 255.0f;
+		float const g = (float)format.Get(color, 1) / 255.0f;
+		float const b = (float)format.Get(color, 2) / 255.0f;
+		float const a = (float)alpha / 256.0f;
+		float const gpu_half = width * 0.5f * UnitInd_Scale();
+		if (!dashed) {
+			UnitInd_Line(from.X, from.Y + y_center, to.X, to.Y + y_center, gpu_half, r, g, b, a);
+			return;
+		}
+		int const steps = (int)std::ceil(reach);
+		float const step = (float)steps / reach;
+		ActionLineMath::Skip_Dashes(offset, slide, cut * whole);
+		ActionDash::Runs(steps, pattern, offset, [&](float t0, float t1) {
+			t0 = std::min(t0 * step, 1.0f);
+			t1 = std::min(t1 * step, 1.0f);
+			if (t1 > t0) {
+				UnitInd_Line(from.X + dx * t0, from.Y + dy * t0 + y_center, from.X + dx * t1, from.Y + dy * t1 + y_center, gpu_half, r, g, b, a);
+			}
+		}, slide);
+		return;
+	}
+
+	Point2D start((int)std::floor(from.X) + TacticalRect.X, (int)std::floor(from.Y) + TacticalRect.Y);
+	Point2D end((int)std::floor(to.X) + TacticalRect.X, (int)std::floor(to.Y) + TacticalRect.Y);
+	if (!Clip_Line_To_Rect(start, end, TacticalRect)) return;
 
 	float x0 = (float)start.X + 0.5f;
 	float y0 = (float)start.Y + 0.5f + y_center;
@@ -110,28 +150,6 @@ void Draw_Smooth_Run(Surface & surface, Point2D start, Point2D end, float y_cent
 	bool const steep = std::fabs(dy) > std::fabs(dx);
 	int const steps = (int)std::max(std::fabs(dx), std::fabs(dy));
 	int const reach = (int)std::ceil(half + 1.0f);
-
-	/*
-	 * GPU world view, slice 2: the composite holds no ground to blend the coverage into, so the
-	 * line (or each dash: a run of pattern steps, one pixel along the major axis each) goes to
-	 * the GPU overlay as an anti-aliased streak with the same coverage rule, over the world.
-	 */
-	if (GpuSprite_Skip_Cpu && &surface == CompositeSurface) {
-		float const r = (float)format.Get(color, 0) / 255.0f;
-		float const g = (float)format.Get(color, 1) / 255.0f;
-		float const b = (float)format.Get(color, 2) / 255.0f;
-		float const ox = (float)TacticalRect.X;
-		float const oy = (float)TacticalRect.Y;
-		float const a = (float)alpha / 256.0f;
-		if (!dashed || steps <= 0) {
-			GpuPost_Add_Overlay_Line(x0 - ox, y0 - oy, x1 - ox, y1 - oy, half, r, g, b, a, GPU_WEATHER_ALPHA);
-			return;
-		}
-		ActionDash::Runs(steps, pattern, offset, [&](float t0, float t1) {
-			GpuPost_Add_Overlay_Line(x0 + dx * t0 - ox, y0 + dy * t0 - oy, x0 + dx * t1 - ox, y0 + dy * t1 - oy, half, r, g, b, a, GPU_WEATHER_ALPHA);
-		});
-		return;
-	}
 
 	Rect const area = TacticalRect;
 	int const bpp = 2;
@@ -197,14 +215,22 @@ Coord Action_Line_Coord(AbstractClass const * target)
 }
 
 
+ActionSpot Action_Line_Spot(AbstractClass const * target)
+{
+	return(Action_Spot_Middle(target, Action_Line_Coord(target)));
+}
+
+
 void Draw_Action_Line_Segment(Surface & surface, Coord const & start, Coord const & end, UILineStyleType const & style, int point_size, int dash_length, int dash_rate, int alpha)
 {
-	Point2D start_point;
-	Point2D end_point;
-	TacticalMap->Coord_To_Pixel(start, start_point);
-	TacticalMap->Coord_To_Pixel(end, end_point);
-	start_point += Point2D(TacticalRect.X, TacticalRect.Y);
-	end_point += Point2D(TacticalRect.X, TacticalRect.Y);
+	Draw_Action_Line_Segment(surface, Action_Spot(start), Action_Spot(end), style, point_size, dash_length, dash_rate, alpha);
+}
+
+
+void Draw_Action_Line_Segment(Surface & surface, ActionSpot const & start, ActionSpot const & end, UILineStyleType const & style, int point_size, int dash_length, int dash_rate, int alpha)
+{
+	Point2D const start_point((int)std::floor(start.X) + TacticalRect.X, (int)std::floor(start.Y) + TacticalRect.Y);
+	Point2D const end_point((int)std::floor(end.X) + TacticalRect.X, (int)std::floor(end.Y) + TacticalRect.Y);
 
 	// Interface: the weather grade must not reach the line or its end squares (video.h scopes).
 	Video_Ui_Scope_Line(start_point.X, start_point.Y, end_point.X, end_point.Y, 8);
@@ -216,19 +242,48 @@ void Draw_Action_Line_Segment(Surface & surface, Coord const & start, Coord cons
 	for (int index = 0; index < PATTERN_LENGTH; index++) {
 		pattern[index] = ((index / dash_length) & 1) == 0;
 	}
-	int offset = (dash_rate > 0) ? ((-(int)timeGetTime() / dash_rate) & (PATTERN_LENGTH - 1)) : (7 * Frame % PATTERN_LENGTH);
+	int offset = 7 * Frame % PATTERN_LENGTH;
+	float slide = 0.0f;
+	if (dash_rate > 0) {
+		unsigned const now = (unsigned)Spawner_Render_Clock_Ms();
+		offset = (int)((0u - now / (unsigned)dash_rate) & (PATTERN_LENGTH - 1));
+		slide = (float)(now % (unsigned)dash_rate) / (float)dash_rate;
+	}
 
 	// A thick line is two rows; its shadow sits below both.
 	int rows = style.IsThick ? 2 : 1;
 	float const center = (rows - 1) * 0.5f;
 	if (style.IsDropShadow) {
-		Draw_Smooth_Run(surface, start_point, end_point, rows + center, (float)rows, drop_color, style.IsDashed, pattern, offset, alpha);
+		Draw_Smooth_Run(surface, start, end, rows + center, (float)rows, drop_color, style.IsDashed, pattern, offset, slide, alpha);
 	}
-	Draw_Smooth_Run(surface, start_point, end_point, center, (float)rows, color, style.IsDashed, pattern, offset, alpha);
+	Draw_Smooth_Run(surface, start, end, center, (float)rows, color, style.IsDashed, pattern, offset, slide, alpha);
 
 	// The squares come from the unclipped ends, so an end beyond the view draws nothing
 	// rather than sticking to its edge.
 	int size = style.IsThick ? 4 : point_size;
+	if (GpuSprite_Skip_Cpu && &surface == CompositeSurface) {
+		static PixelFormat const format;
+		float const r = (float)format.Get(color, 0) / 255.0f;
+		float const g = (float)format.Get(color, 1) / 255.0f;
+		float const b = (float)format.Get(color, 2) / 255.0f;
+		float const dr = (float)format.Get(drop_color, 0) / 255.0f;
+		float const dg = (float)format.Get(drop_color, 1) / 255.0f;
+		float const db = (float)format.Get(drop_color, 2) / 255.0f;
+		float const a = (float)alpha / 256.0f;
+		float const s = UnitInd_Scale();
+		auto in_view = [&](ActionSpot const & at) -> bool {
+			return at.X >= 0.0f && at.X < (float)TacticalRect.Width && at.Y >= 0.0f && at.Y < (float)TacticalRect.Height;
+		};
+		float const half_sq = std::max(1.0f, (float)size * 0.5f) * s;
+		if (style.IsDropShadow) {
+			float const drop_half = half_sq + (style.IsThick ? 1.5f : 1.0f) * s;
+			if (in_view(start)) UnitInd_Marker(start.X, start.Y, drop_half, dr, dg, db, a * 0.9f);
+			if (in_view(end)) UnitInd_Marker(end.X, end.Y, drop_half, dr, dg, db, a * 0.9f);
+		}
+		if (in_view(start)) UnitInd_Marker(start.X, start.Y, half_sq, r, g, b, a);
+		if (in_view(end)) UnitInd_Marker(end.X, end.Y, half_sq, r, g, b, a);
+		return;
+	}
 	Point2D corner = style.IsThick ? Point2D(-2, -2) : Point2D(-1, -1);
 	if (style.IsDropShadow) {
 		int drop_size = size + (style.IsThick ? 3 : 2);

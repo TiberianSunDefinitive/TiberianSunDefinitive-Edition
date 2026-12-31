@@ -852,15 +852,16 @@ bool Transcode_One(fs::path const & in_path, fs::path const & out_path, fs::path
 
 	GpuMeshFormat::Header out_hdr = lay.Hdr;
 	out_hdr.Version = GpuMeshFormat::VERSION_2;
-	out_hdr.Flags = (lay.Hdr.Flags & (GpuMeshFormat::FLAG_DETAIL | GpuMeshFormat::FLAG_TRACK))
+	out_hdr.Flags = (lay.Hdr.Flags & (GpuMeshFormat::FLAG_DETAIL | GpuMeshFormat::FLAG_TRACK | GpuMeshFormat::FLAG_SKIN))
 		| GpuMeshFormat::FLAG_PREMIPPED
 		| (has_night ? GpuMeshFormat::FLAG_NIGHT : 0u)
 		| (uint32_t(GpuMeshFormat::TEXFMT_BC7) << GpuMeshFormat::TEXFMT_SHIFT);
 
 	size_t const geo_bytes = lay.AlbedoOffset - GpuMeshFormat::HEADER_BYTES;
 	size_t const way_bytes = (lay.TrackOffset != 0u) ? size_t(lay.Hdr.VertexCount) * GpuMeshFormat::WAY_BYTES : 0u;
+	size_t const skin_bytes = (lay.SkinOffset != 0u) ? size_t(lay.Hdr.VertexCount) * GpuMeshFormat::SKIN_BYTES : 0u;
 	size_t const total_maps = size_t(num_maps) + (has_night ? 1u : 0u);
-	size_t const bc7_total = GpuMeshFormat::HEADER_BYTES + geo_bytes + bc7_chains[0].size() * total_maps + way_bytes;
+	size_t const bc7_total = GpuMeshFormat::HEADER_BYTES + geo_bytes + bc7_chains[0].size() * total_maps + way_bytes + skin_bytes;
 	std::vector<uint8_t> out_blob;
 	out_blob.reserve(bc7_total);
 	out_blob.insert(out_blob.end(), reinterpret_cast<uint8_t const *>(&out_hdr), reinterpret_cast<uint8_t const *>(&out_hdr) + sizeof(out_hdr));
@@ -873,6 +874,9 @@ bool Transcode_One(fs::path const & in_path, fs::path const & out_path, fs::path
 	}
 	if (way_bytes > 0u) {
 		out_blob.insert(out_blob.end(), raw.begin() + std::ptrdiff_t(lay.TrackOffset), raw.begin() + std::ptrdiff_t(lay.TrackOffset + way_bytes));
+	}
+	if (skin_bytes > 0u) {
+		out_blob.insert(out_blob.end(), raw.begin() + std::ptrdiff_t(lay.SkinOffset), raw.begin() + std::ptrdiff_t(lay.SkinOffset + skin_bytes));
 	}
 
 	if (verify) {

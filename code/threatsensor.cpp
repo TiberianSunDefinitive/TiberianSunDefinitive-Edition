@@ -17,6 +17,7 @@
 #include "_tactica.h"
 #include "_uicontrol.h"
 #include "actionline.h"
+#include "actionspot.h"
 #include "building.h"
 #include "builtype.h"
 #include "coord.h"
@@ -200,7 +201,7 @@ bool Is_Enemy_Attacker(TechnoClass const * techno)
 	if (techno->TarCom == NULL || techno->IsInLimbo || techno->Strength <= 0) {
 		return(false);
 	}
-	return(Is_Hostile_House(techno->House));
+	return(Is_Hostile_House(techno->House) && !techno->Is_Radar_Jammed());
 }
 
 
@@ -213,7 +214,7 @@ AbstractClass const * Ordered_Destination(TechnoClass const * techno)
 	if (techno->RTTI != RTTI_UNIT && techno->RTTI != RTTI_INFANTRY && techno->RTTI != RTTI_AIRCRAFT) {
 		return(NULL);
 	}
-	if (techno->IsInLimbo || techno->Strength <= 0 || !Is_Hostile_House(techno->House)) {
+	if (techno->IsInLimbo || techno->Strength <= 0 || !Is_Hostile_House(techno->House) || techno->Is_Radar_Jammed()) {
 		return(NULL);
 	}
 	FootClass const * foot = static_cast<FootClass const *>(techno);
@@ -526,7 +527,7 @@ void Draw_Approach(ThreatEntry const (&threats)[THREAT_MAX_LINES], int count, in
 		style.IsDashed = true;
 		Coord const start = threat.Attacker->Center_Coord();
 		if (Distance(start, threat.Destination) >= CELL_LEPTON_W) {
-			Draw_Action_Line_Segment(*CompositeSurface, start, Fanned_End(start, threat.Destination, threat.Rank), style, 1, APPROACH_DASH_LENGTH, APPROACH_DASH_MS, APPROACH_LINE_ALPHA);
+			Draw_Action_Line_Segment(*CompositeSurface, Action_Spot_Middle(threat.Attacker, start), Action_Spot(Fanned_End(start, threat.Destination, threat.Rank)), style, 1, APPROACH_DASH_LENGTH, APPROACH_DASH_MS, APPROACH_LINE_ALPHA);
 		}
 	}
 
@@ -578,7 +579,7 @@ void ThreatSensor_Draw_Lines(void)
 			style.IsDashed = true;
 			Coord const start = threat.Attacker->Turret_Coord();
 			Coord const end = Fanned_End(start, Action_Line_Coord(threat.Target), threat.Rank);
-			Draw_Action_Line_Segment(*CompositeSurface, start, end, style, 3, THREAT_DASH_LENGTH, THREAT_DASH_MS, THREAT_LINE_ALPHA);
+			Draw_Action_Line_Segment(*CompositeSurface, Action_Spot_Middle(threat.Attacker, start), Action_Spot(end), style, 3, THREAT_DASH_LENGTH, THREAT_DASH_MS, THREAT_LINE_ALPHA);
 			continue;
 		}
 

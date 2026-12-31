@@ -9,12 +9,55 @@
 
 #pragma once
 
+#include "diff.hh"
+
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <string>
 #include <utility>
 #include <vector>
+
+// The faction and AI level belong to the whole cycle. A saved side predates the SideConfirmed
+// flag on some tours, including those imported from WDTHist.ini.
+struct WDTTourSetupType
+{
+	int CycleID;
+	int Side;
+	int Difficulty;
+};
+
+
+inline int WDT_Tour_Side(int side)
+{
+	// Legacy faction variants used the same GDI/Nod teams as the announcer and tour results.
+	if (side == 2 || side == 4) return(2);
+	if (side == 3 || side == 5) return(3);
+	return(0);
+}
+
+
+inline WDTTourSetupType WDT_Stored_Tour_Setup(int cycle, int side, int difficulty)
+{
+	int const level = difficulty < DIFF_EASY ? DIFF_EASY : difficulty > DIFF_HARD ? DIFF_HARD : difficulty;
+	return WDTTourSetupType{cycle > 0 ? cycle : 0, cycle > 0 ? WDT_Tour_Side(side) : 0, level};
+}
+
+
+// Validate both choices before touching the record. Older restarts already reserved their
+// next cycle with Side=0. Completing that setup must not increment it a second time.
+inline bool WDT_Choose_Tour_Setup(WDTTourSetupType & setup, int side, int difficulty, bool restart)
+{
+	if ((side != 2 && side != 3) || difficulty < DIFF_EASY || difficulty > DIFF_HARD) return(false);
+	if (setup.Side != 0 && !restart) return(false);
+	if (restart && setup.CycleID == INT_MAX) return(false);
+	setup.CycleID = restart ? setup.CycleID + 1 : (setup.CycleID > 0 ? setup.CycleID : 1);
+	setup.Side = side;
+	setup.Difficulty = difficulty;
+	return(true);
+}
+
 
 // One theatre of the World Domination Tour.
 struct WDTTheatreType

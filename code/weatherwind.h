@@ -94,14 +94,18 @@ inline int Frontal_Offset(int sys_type)
 	}
 }
 
-inline int Heading_Frontal(int base, unsigned seed, int frame, int period, int sys_type, int prev_sys_type, int ramp_t)
+inline int Frontal_Shift(int sys_type, int prev_sys_type, int ramp_t)
 {
-	int const h = Heading(base, seed, frame, period);
 	int const t = std::clamp(ramp_t, 0, 1024);
 	int const o0 = Frontal_Offset(prev_sys_type);
 	int const o1 = Frontal_Offset(sys_type);
-	int const shift = o0 + ((o1 - o0) * t) / 1024;
-	return (((h + shift) % 8192) + 8192) % 8192;
+	return o0 + ((o1 - o0) * t) / 1024;
+}
+
+inline int Heading_Frontal(int base, unsigned seed, int frame, int period, int sys_type, int prev_sys_type, int ramp_t)
+{
+	int const h = Heading(base, seed, frame, period);
+	return (((h + Frontal_Shift(sys_type, prev_sys_type, ramp_t)) % 8192) + 8192) % 8192;
 }
 
 inline char const * Force_Label(int speed_0_1024)

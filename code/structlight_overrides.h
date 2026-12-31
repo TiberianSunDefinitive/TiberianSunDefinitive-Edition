@@ -10,33 +10,20 @@
 #pragma once
 
 /*
- * The exceptions to the structure light detector (structlightrules.h, docs/structure_lights.md). Everything else is
- * found from the art: lamp-block and white pixels, and house colour pixels that flash over an animation's loop.
- * Every entry names a case the detector cannot decide from pixels. Measured with tools/lightscan/structure_light_survey.py.
+ * The exceptions to the light of the structures' own pictures (structlightrules.h, structlights.cpp). Every entry names a case the pictures
+ * do not tell.
  */
 
 /*
- * Overlay animations lit in house colour ramp steps that never reach the flash test's bright end (the ramp is all
- * dark steps): the animation type name and the darkest ramp index (16 brightest .. 31 darkest) that counts as light.
+ * The lit boards of the Tokyo main terminal (TKTERM), the ground station (TKSTNG) and the traction substation (TKTRAC). '#' is a digit.
  */
-static StructureGlowOverlay const StructureGlowOverlays[] = {
-	{ "NTPYRA_A", 31 },		// Nod Pyramid: chevrons pulsing on dark ramp steps only (25..31).
-	{ "NTPYRA_AD", 31 },
-};
-
-/*
- * Overlay animations whose house colour pixels change frame to frame but are paint, shading or machinery, not a light:
- * the flash test is not applied to them (white and lamp block pixels still count).
- */
-static char const * const StructureNoFlashOverlays[] = {
-	"GADEPT_C1",		// Service Depot machinery in house colour.
-	"GADEPT_C2",
-	"GADEPT_D",			// Service Depot repair pad: the red rim of the oval.
-	"GADEPT_DD",
-	"GATECH_A",			// GDI Tech Center dome: shimmering red glass paint.
-	"GATECH_AD",
-	"GAPILE_CD",		// Damaged Barracks: red burn noise.
-	"GACNST_D",			// Construction Yard production crane, painted house colour.
+static char const * const StructureBoardAnims[] = {
+	"TKAN_TS#",
+	"TKAN_TE#",
+	"TKAN_RS#",
+	"TKAN_RE#",
+	"TKAN_TRAC",
+	"TKAN_TRAE",
 };
 
 /*

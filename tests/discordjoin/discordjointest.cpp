@@ -11,6 +11,8 @@
 // parsing, and the pipe link against a scripted transport.
 
 #include "discordjoin.h"
+#include "cncnetinvite.h"
+#include "p2pinvite.h"
 
 #include <cstdio>
 #include <algorithm>
@@ -44,6 +46,55 @@ SecretType Sample(char kind = KIND_CNCNET)
 	s.Build = 0x80000123u;
 	s.Rules = 0xCAFEF00Du;
 	return(s);
+}
+
+
+void Test_Room_Invite(void)
+{
+	auto secret = Sample();
+	std::string const channel = "#cncnet-ts-game1234567";
+	auto code = CnCNetInvite::Make(secret, "Host", channel);
+	auto ticket = CnCNetInvite::Parse(code);
+	Check(ticket && code.size() <= 128 && code.find("Host") == code.npos, "room ticket without player name");
+	if (!ticket) return;
+	Check(ticket->Matches("Host", channel) && !ticket->Matches("Other", channel) &&
+		!ticket->Matches("Host", "#cncnet-ts-game1234568"), "host and room must both match");
+	Check(!CnCNetInvite::Parse(Format_Secret(secret)) && !CnCNetInvite::Parse(code + " ") &&
+		!CnCNetInvite::Parse(code.substr(0, 57) + "x" + code.substr(58)), "malformed and old room tickets refused");
+	PartyType party{true, ticket->Party_Id(), 3, 8, code};
+	Check(Valid_Social_Party(party) && Party_Json(party).empty(), "room code never goes in the desktop profile");
+	party.Max = 3;
+	Check(!Valid_Social_Party(party), "full room rejected");
+	JoinMachine m;
+	m.Set_Local(secret.Build, secret.Rules);
+	Check(m.On_Invitation("3:9", "3", party.Id, 400) && m.Is_CnCNet() && m.Request_Secret(410), "review CnCNet invitation");
+	auto other = CnCNetInvite::Make(secret, "Other", channel);
+	Check(!m.On_Join_Event(other, 420, party.Id), "mismatched party refused");
+	Check(m.On_Join_Event(code, 430, party.Id) && m.Accept_Offer(440) && m.Is_CnCNet(), "approve room ticket");
+	Check(m.Take_Private_Invite(450).empty() && m.Take_CnCNet_Invite(460) == code &&
+		m.Take_CnCNet_Invite(470).empty(), "one use in CnCNet only");
+	Check(m.On_Join_Event(code, 3000) && !m.Accept_Offer(123000), "stale room offer expires");
+	m.Set_Local(secret.Build + 1, secret.Rules);
+	Check(m.On_Join_Event(code, 130000) && m.Stage() == JoinStage::Refused, "incompatible room refused");
+
+	DiscordJoin::TokenType nonce = {};
+	nonce.Bytes[0] = 17;
+	auto request = CnCNetInvite::Request(*ticket, "Guest", nonce);
+	nonce.Bytes[1] = 5;
+	auto answer = CnCNetInvite::Answer(*ticket, "Guest", request, "PrivatePass", nonce);
+	Check(!answer.empty() && answer.find("PrivatePass") == answer.npos &&
+		CnCNetInvite::Read_Answer(*ticket, "Guest", request, answer) == "PrivatePass", "passworded room opens without typing");
+	auto open = CnCNetInvite::Answer(*ticket, "Guest", request, "", nonce);
+	Check(CnCNetInvite::Read_Answer(*ticket, "Guest", request, open) == "", "open rooms confirm location");
+	Check(CnCNetInvite::Answer(*ticket, "Other", request, "PrivatePass", nonce).empty() &&
+		CnCNetInvite::Answer(*ticket, "Guest", request, "key\r\nJOIN #x", nonce).empty(), "wrong nick and invalid key refused");
+	Check(!CnCNetInvite::Read_Answer(*ticket, "Guest", CnCNetInvite::Request(*ticket, "Guest", nonce), answer),
+		"reply cannot be replayed against a new request");
+	request[0] = 'z';
+	Check(CnCNetInvite::Answer(*ticket, "Guest", request, "", nonce).empty(), "malformed proof refused");
+	if (!answer.empty()) answer.back() = answer.back() == '0' ? '1' : '0';
+	request[0] = '1';
+	Check(!CnCNetInvite::Read_Answer(*ticket, "Guest", request, answer), "tampered password refused");
 }
 
 
@@ -108,76 +159,75 @@ void Test_Table(void)
 }
 
 
+P2P::InviteType Private_Sample(void)
+{
+	P2P::InviteType invite;
+	invite.HostKey.fill(27);
+	invite.Secret.fill(42);
+	invite.Build = 0x80000123u;
+	invite.Rules = 0xCAFEF00Du;
+	invite.ServerIds = {1, 2, 4, 7, 18};
+	return(invite);
+}
+
+
 void Test_Join_Machine(void)
 {
 	JoinMachine m;
-	m.Set_Local(0x80000123u, 0xCAFEF00Du);
-	SecretType s = Sample();
-	uint64_t t = 10000;
-	Check(m.On_Join_Event(Format_Secret(s), t) && m.Stage() == JoinStage::Offer, "valid event gives an offer");
-	Check(!m.On_Join_Event(Format_Secret(s), t + 500) && m.Dropped() == 1, "a quick second event is dropped");
-	m.Lobby_Ready(KIND_CNCNET, true, false, t + 10);
-	Check(m.Stage() == JoinStage::Offer, "nothing moves without the player's click");
-	m.Confirm();
-	Check(m.Stage() == JoinStage::Offer, "confirm without a room does nothing");
-	m.Accept_Offer(t + 3000);
-	Check(m.Stage() == JoinStage::Opening, "click opens the lobby");
-	m.Lobby_Ready(KIND_CNCNET, false, false, t + 3100);
-	Check(m.Stage() == JoinStage::Opening, "waits while the lobby is not online");
-	m.Lobby_Ready(KIND_CNCNET, true, false, t + 4000);
-	Check(m.Stage() == JoinStage::Searching, "online lobby starts the search");
-	Check(!m.On_Join_Event(Format_Secret(Sample()), t + 9000) && m.Stage() == JoinStage::Searching, "events are ignored mid search");
-	m.Room_Found(true, "", t + 5000);
-	Check(m.Stage() == JoinStage::Ask, "found room asks");
-	m.Confirm();
-	Check(m.Stage() == JoinStage::Joining, "click on join joins");
-	m.Joined();
-	Check(m.Stage() == JoinStage::None, "done");
+	auto invite = Private_Sample();
+	auto const ticket = P2P::Format_Invite(invite, P2P::InviteKind::EPIC);
+	auto const party = Private_Party(ticket, invite.Build, invite.Rules);
+	m.Set_Local(invite.Build, invite.Rules);
+	Check(party.Active && ticket.size() <= 128 && party.Id.starts_with("tse-"), "private two-player party");
+	Check(!m.On_Join_Event(Format_Secret(Sample()), 1) && !m.On_Join_Event(Format_Secret(Sample(KIND_LAN)), 2),
+		"room tickets are only for separate matchmaking");
+	auto direct = P2P::Format_Invite(invite);
+	Check(!m.On_Join_Event(direct, 3), "direct invite rejected by both Discord paths");
+	direct[4] = 'E';
+	Check(!m.On_Join_Event(direct, 4) && !m.On_Join_Event(ticket + "A", 5), "relabelled and malformed invites rejected");
+	auto bad = invite;
+	bad.ServerIds = {254};
+	Check(!m.On_Join_Event(P2P::Format_Invite(bad, P2P::InviteKind::EPIC), 6), "no known note server");
+	bad = invite;
+	bad.HostKey.fill(0);
+	Check(!m.On_Join_Event(P2P::Format_Invite(bad, P2P::InviteKind::EPIC), 7), "empty host key refused");
+	bad = invite;
+	bad.Secret.fill(0);
+	Check(!m.On_Join_Event(P2P::Format_Invite(bad, P2P::InviteKind::EPIC), 8), "empty room secret refused");
+	Check(m.Stage() == JoinStage::None, "no invalid invite routes anywhere");
+	Check(m.On_Join_Event(ticket, 10000) && m.Stage() == JoinStage::Offer, "desktop Join offers private test");
+	Check(m.Take_Private_Invite(10001).empty(), "ticket unavailable before explicit click");
+	Check(!m.On_Join_Event(ticket, 10500), "duplicate event ignored");
+	Check(m.Accept_Offer(11000) && m.Stage() == JoinStage::Opening, "explicit click opens private screen");
+	Check(!m.On_Join_Event(ticket, 13500), "offer cannot change during handoff");
+	Check(m.Take_Private_Invite(14000) == ticket && m.Take_Private_Invite(14001).empty(), "ticket consumed exactly once");
+	Check(m.On_Join_Event(ticket, 20000) && !m.Accept_Offer(140000), "expired offer cannot be accepted");
+	Check(m.On_Join_Event(ticket, 150000) && m.Accept_Offer(150001) && m.Take_Private_Invite(270001).empty(),
+		"opening does not extend expiry");
+	m.Set_Local(0, invite.Rules);
+	Check(m.On_Join_Event(ticket, 300000) && m.Stage() == JoinStage::Refused && !m.Accept_Offer(300001), "other build refused");
+	m.Set_Local(invite.Build, 0);
+	Check(m.On_Join_Event(ticket, 310000) && m.Stage() == JoinStage::Refused, "other rules refused");
+	m.Tick(430000);
+	Check(m.Stage() == JoinStage::None, "refusal expires");
+	m.Set_Local(invite.Build, invite.Rules);
 
-	Check(m.On_Join_Event(Format_Secret(s), t + 20000), "new offer after done");
-	m.Accept_Offer(t + 20100);
-	m.Lobby_Ready(KIND_CNCNET, true, false, t + 20200);
-	m.Tick(t + 20200 + 31000);
-	Check(m.Stage() == JoinStage::Searching, "the search outlasts the time between two adverts of a room");
-	m.Tick(t + 20200 + 46000);
-	Check(m.Stage() == JoinStage::Failed, "search times out");
+	Check(!m.On_Invitation("5:1", "6", party.Id, 440000), "wrong sender refused");
+	Check(!m.On_Invitation("5:1", "5", "tsp-000000000000000000000000", 440000), "old party refused");
+	Check(m.On_Invitation("5:1", "5", party.Id, 440000) && m.Stage() == JoinStage::Invitation, "Social invitation waits");
+	Check(!m.Accept_Offer(440001) && m.Take_Private_Invite(440002).empty(), "metadata alone cannot start Private Play");
+	Check(!m.On_Join_Event(ticket, 440003, party.Id), "unsolicited Social callback refused");
+	Check(m.Request_Secret(440004) && m.Stage() == JoinStage::Resolving && m.Invite_Key() == "5:1", "review requests exact invitation");
+	bad = invite;
+	bad.Secret[0] = 55;
+	auto const other = P2P::Format_Invite(bad, P2P::InviteKind::EPIC);
+	Check(!m.On_Join_Event(other, 440005, party.Id) && !m.On_Join_Event(other, 440006), "another party cannot substitute its ticket");
+	Check(m.On_Join_Event(ticket, 440007, party.Id) && m.Stage() == JoinStage::Offer, "matching Social callback offers relay");
 	m.Cancel();
-
-	SecretType other = Sample();
-	other.Build = 1;
-	Check(m.On_Join_Event(Format_Secret(other), t + 60000) && m.Stage() == JoinStage::Refused && !m.Message().empty(), "other build is refused with a message");
-	m.Cancel();
-	other = Sample();
-	other.Rules = 1;
-	Check(m.On_Join_Event(Format_Secret(other), t + 70000) && m.Stage() == JoinStage::Refused, "other rules are refused");
-	m.Accept_Offer(t + 70100);
-	Check(m.Stage() == JoinStage::Refused, "a refused invitation cannot be taken");
-	m.Tick(t + 70000 + 130000);
-	Check(m.Stage() == JoinStage::None, "a refused invitation lapses");
-	m.Cancel();
-
-	Check(!m.On_Join_Event("hello", t + 80000) && m.Stage() == JoinStage::None, "bad secret is dropped");
-	Check(m.On_Join_Event(Format_Secret(Sample(KIND_LAN)), t + 90000), "LAN offer");
-	m.Accept_Offer(t + 90100);
-	m.Lobby_Ready(KIND_CNCNET, true, false, t + 90200);
-	Check(m.Stage() == JoinStage::Failed, "wrong lobby kind fails");
-	m.Cancel();
-
-	Check(m.On_Join_Event(Format_Secret(s), t + 100000), "offer again");
-	m.Accept_Offer(t + 100100);
-	m.Lobby_Ready(KIND_CNCNET, true, true, t + 100200);
-	Check(m.Stage() == JoinStage::Failed, "already in a room fails");
-	m.Cancel();
-
-	Check(m.On_Join_Event(Format_Secret(s), t + 110000), "offer for stale test");
-	m.Tick(t + 110000 + 130000);
-	Check(m.Stage() == JoinStage::None, "stale offer lapses");
-
-	Check(m.On_Join_Event(Format_Secret(s), t + 300000), "offer for full room");
-	m.Accept_Offer(t + 300100);
-	m.Lobby_Ready(KIND_CNCNET, true, false, t + 300200);
-	m.Room_Found(false, "FULL", t + 300300);
-	Check(m.Stage() == JoinStage::Failed && m.Message().find("FULL") != std::string::npos, "full room fails with the reason");
+	Check(m.Take_Private_Invite(440009).empty() && !m.On_Join_Event(ticket, 450000, party.Id), "cancel clears ticket and late reply");
+	Check(m.On_Invitation("5:2", "5", party.Id, 460000) && m.Request_Secret(460001), "new invitation starts");
+	m.Tick(490001);
+	Check(m.Stage() == JoinStage::Refused && !m.On_Join_Event(ticket, 490002, party.Id), "stalled bridge fails closed");
 }
 
 
@@ -292,30 +342,24 @@ void Test_Frames(void)
 
 void Test_Activity(void)
 {
-	PartyType party;
-	party.Active = true;
-	party.Id = "tsp-0123456789abcdef01234567";
-	party.Size = 2;
-	party.Max = 4;
-	SecretType s = Sample();
-	party.Secret = Format_Secret(s);
-	std::string json = Activity_Json(true, "Hosting", "2 of 4", 1700000000, party);
-	Check(json.find("\"party\":{\"id\":\"tsp-0123456789abcdef01234567\",\"size\":[2,4]}") != std::string::npos, "party in the activity");
-	Check(json.find("\"secrets\":{\"join\":\"" + party.Secret + "\"}") != std::string::npos, "secret in the activity");
+	auto const invite = Private_Sample();
+	auto const ticket = P2P::Format_Invite(invite, P2P::InviteKind::EPIC);
+	auto party = Private_Party(ticket, invite.Build, invite.Rules);
+	std::string json = Activity_Json(true, "Hosting", "Private Play", 1700000000, party);
+	Check(json.find("\"party\":{\"id\":\"" + party.Id + "\",\"size\":[1,2],\"privacy\":0}") != std::string::npos, "private IPC party");
+	Check(json.find("\"secrets\":{\"join\":\"" + party.Secret + "\"}") != std::string::npos, "Epic ticket in activity");
 	Check(Activity_Json(false, "", "", 0, party) == "null", "cleared activity is null");
-	party.Size = 4;
-	Check(Activity_Json(true, "x", "", 0, party).find("secrets") == std::string::npos, "full room shows no secret");
+	Check(!Private_Party(ticket, invite.Build + 1, invite.Rules).Active, "wrong build cannot be shared");
 	party.Size = 2;
-	party.Secret = "10.0.0.5:1234";
-	Check(Activity_Json(true, "x", "", 0, party).find("party") == std::string::npos, "a secret of the wrong format blocks the party");
-	party.Secret.clear();
-	party.Id = "bad id";
-	Check(Party_Json(party).empty(), "bad party id refused");
-	party.Id = "tsp-ok";
-	party.Max = 99;
-	Check(Party_Json(party).empty(), "oversize party refused");
-	party.Max = 1;
-	Check(Party_Json(party).empty(), "size above max refused");
+	Check(Party_Json(party).empty(), "full room has no join secret");
+	party.Size = 1;
+	party.Secret = Format_Secret(Sample());
+	Check(Party_Json(party).empty(), "room invite cannot be published");
+	party.Secret = P2P::Format_Invite(invite);
+	Check(Party_Json(party).empty(), "direct invite cannot be published");
+	party.Secret = ticket;
+	party.Id[5] = 'x';
+	Check(Party_Json(party).empty(), "party ID must match the ticket");
 	Check(Reply_Json(true, "12", 3).find("SEND_ACTIVITY_JOIN_INVITE") != std::string::npos && Reply_Json(false, "12", 3).find("CLOSE_ACTIVITY_JOIN_REQUEST") != std::string::npos, "reply commands");
 }
 
@@ -395,6 +439,7 @@ void Test_Link(void)
 int main(void)
 {
 	Test_Secret();
+	Test_Room_Invite();
 	Test_Table();
 	Test_Join_Machine();
 	Test_Requests();

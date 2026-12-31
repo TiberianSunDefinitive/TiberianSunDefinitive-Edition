@@ -9,20 +9,36 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
 /*
  * Pure scheduling and residency policies for the real-time GPU 3D mesh loader:
- * visible-first pending load selection and LRU VRAM eviction. Unit-tested standalone.
+ * visible-first pending load selection, speculative unseen-model cap, card-pressure
+ * budget hysteresis, and tiered LRU VRAM eviction. Unit-tested standalone.
  */
 namespace GpuMeshCache {
+
+inline constexpr size_t SPECULATIVE_BUDGET_BYTES = size_t(256) << 20;
+inline constexpr size_t SPECULATIVE_SPARE_MARGIN = size_t(24) << 20;	// Stop queueing new SPARE loads when close to cap so nothing churns.
+inline constexpr size_t MIN_PRESSURE_BUDGET_BYTES = size_t(128) << 20;
+inline constexpr int64_t CARD_FREE_MIN_BYTES = int64_t(512) << 20;
+inline constexpr int64_t CARD_HYSTERESIS_MIN_BYTES = int64_t(256) << 20;
+inline constexpr int64_t COMPACT_MAPS_BUDGET_BYTES = int64_t(12) << 30;	// <= 12 GB DXGI budget drops mip 0 of 2048 aux maps.
+inline constexpr int64_t LARGE_CARD_BUDGET_BYTES = int64_t(13) << 30;	// >= 16 GB card (~13.5..15.2 GB DXGI budget) preloads whole map.
+inline constexpr unsigned PRESSURE_SETTLE_FRAMES = 4u;
+inline constexpr unsigned PRESSURE_RESET_RELEASE_FRAMES = 8u;
+inline constexpr unsigned PRESSURE_RELEASE_FRAMES = 450u;		// Free VRAM must stay >= high_free for this many pictures before SPARE resumes.
+inline constexpr unsigned SPECULATIVE_AHEAD_AGE_FRAMES = 1800u;	// Idle never-drawn AHEAD models age out so Has_Spare() recovers.
 
 struct PendingMeta
 {
 	unsigned LastRequestedPicture = 0u;
 	unsigned RequestHits = 0u;
 	uint64_t EnqueueSeq = 0u;
+	bool Urgent = false;
+	bool IsSpare = false;
 };
 
 inline int Pick_Next_Load(PendingMeta const * metas, size_t count)
@@ -34,6 +50,14 @@ inline int Pick_Next_Load(PendingMeta const * metas, size_t count)
 	for (size_t i = 1; i < count; ++i) {
 		PendingMeta const & a = metas[i];
 		PendingMeta const & b = metas[size_t(best)];
+		if (a.Urgent != b.Urgent) {
+			if (a.Urgent) best = int(i);
+			continue;
+		}
+		if (a.IsSpare != b.IsSpare) {
+			if (!a.IsSpare) best = int(i);
+			continue;
+		}
 		if (a.LastRequestedPicture > b.LastRequestedPicture
 			|| (a.LastRequestedPicture == b.LastRequestedPicture && a.RequestHits > b.RequestHits)
 			|| (a.LastRequestedPicture == b.LastRequestedPicture && a.RequestHits == b.RequestHits && a.EnqueueSeq < b.EnqueueSeq)) {
@@ -49,20 +73,95 @@ struct ResidentMeta
 	size_t VramBytes = 0u;
 	bool Valid = false;
 	bool Pinned = false;
+	bool NeverDrawn = false;
+	bool Speculative = false;
+	bool IsSpare = false;
 };
 
-inline int Pick_Lru_Victim(ResidentMeta const * metas, size_t count, unsigned current_picture, unsigned idle_grace_frames)
+inline int Evict_Tier(ResidentMeta const & m)
+{
+	if (m.NeverDrawn && m.Speculative) return 2;
+	if (m.NeverDrawn) return 1;
+	return 0;
+}
+
+// Tiered LRU eviction: speculative never-drawn models go first, then other never-drawn models, then drawn models.
+inline int Pick_Evict_Victim(ResidentMeta const * metas, size_t count, unsigned current_picture,
+	unsigned drawn_grace, unsigned unseen_grace, unsigned speculative_grace)
 {
 	if (metas == nullptr || count == 0u) {
 		return -1;
 	}
 	int best = -1;
+	int best_tier = -1;
 	for (size_t i = 0; i < count; ++i) {
 		ResidentMeta const & m = metas[i];
 		if (!m.Valid || m.Pinned || current_picture < m.LastUsedPicture) {
 			continue;
 		}
-		if (current_picture - m.LastUsedPicture < idle_grace_frames) {
+		int const tier = Evict_Tier(m);
+		unsigned const grace = (tier == 2) ? speculative_grace : ((tier == 1) ? unseen_grace : drawn_grace);
+		if (current_picture - m.LastUsedPicture < grace) {
+			continue;
+		}
+		if (best < 0 || tier > best_tier || (tier == best_tier && m.LastUsedPicture < metas[size_t(best)].LastUsedPicture)) {
+			best = int(i);
+			best_tier = tier;
+		}
+	}
+	return best;
+}
+
+inline int Pick_Lru_Victim(ResidentMeta const * metas, size_t count, unsigned current_picture, unsigned idle_grace_frames)
+{
+	return Pick_Evict_Victim(metas, count, current_picture, idle_grace_frames, idle_grace_frames, idle_grace_frames);
+}
+
+// Two-pass victim selection for the 256 MB unseen speculative share:
+// pass 0 evicts stale SPARE models first; pass 1 evicts stale never-drawn AHEAD models if no SPARE victim remains.
+inline int Pick_Speculative_Victim(ResidentMeta const * metas, size_t count, unsigned current_picture, unsigned grace)
+{
+	if (metas == nullptr || count == 0u) {
+		return -1;
+	}
+	for (int pass = 0; pass < 2; ++pass) {
+		bool const want_spare = (pass == 0);
+		int best = -1;
+		for (size_t i = 0; i < count; ++i) {
+			ResidentMeta const & m = metas[i];
+			if (!m.Valid || m.Pinned || !m.NeverDrawn || !m.Speculative || m.IsSpare != want_spare) {
+				continue;
+			}
+			if (current_picture < m.LastUsedPicture || current_picture - m.LastUsedPicture < grace) {
+				continue;
+			}
+			if (best < 0 || m.LastUsedPicture < metas[size_t(best)].LastUsedPicture) {
+				best = int(i);
+			}
+		}
+		if (best >= 0) {
+			return best;
+		}
+	}
+	return -1;
+}
+
+// Ages out never-drawn AHEAD models (IsSpare == false) unrequested for age_frames while the share sits at or above cap - margin.
+// SPARE models are deliberately excluded because SPARE requests do not refresh LastUsedPicture.
+inline int Pick_Aged_Ahead_Victim(ResidentMeta const * metas, size_t count, unsigned current_picture,
+	size_t speculative_bytes, size_t speculative_cap, size_t speculative_margin,
+	unsigned age_frames = SPECULATIVE_AHEAD_AGE_FRAMES)
+{
+	if (metas == nullptr || count == 0u || speculative_bytes + speculative_margin < speculative_cap) {
+		return -1;
+	}
+	int best = -1;
+	for (size_t i = 0; i < count; ++i) {
+		ResidentMeta const & m = metas[i];
+		if (!m.Valid || m.Pinned || !m.NeverDrawn || !m.Speculative || m.IsSpare) {
+			continue;
+		}
+		if (current_picture < m.LastUsedPicture || current_picture - m.LastUsedPicture < age_frames) {
 			continue;
 		}
 		if (best < 0 || m.LastUsedPicture < metas[size_t(best)].LastUsedPicture) {
@@ -70,6 +169,148 @@ inline int Pick_Lru_Victim(ResidentMeta const * metas, size_t count, unsigned cu
 		}
 	}
 	return best;
+}
+
+// Target byte ceiling for Evict_Lru_If_Needed:
+// Visible (NOW) and wreck loads (incoming != 0 && allow_base_budget) evict only down to base_budget - incoming;
+// end-of-picture idle calls and AHEAD loads follow the active (possibly pressure-lowered) budget.
+inline constexpr size_t Evict_Target_Bytes(size_t active_budget, size_t base_budget, size_t incoming, bool allow_base_budget)
+{
+	size_t const budget = (incoming != 0u && allow_base_budget) ? std::max(active_budget, base_budget) : active_budget;
+	return (budget > incoming) ? (budget - incoming) : 0u;
+}
+
+inline constexpr bool Compact_Aux_Maps_For_Budget(int64_t card_max_bytes)
+{
+	return card_max_bytes > 0 && card_max_bytes <= COMPACT_MAPS_BUDGET_BYTES;
+}
+
+inline constexpr bool Has_Large_Card_Budget(int64_t card_max_bytes)
+{
+	return card_max_bytes >= LARGE_CARD_BUDGET_BYTES;
+}
+
+inline constexpr bool Has_Spare_Room(size_t waiting, size_t spare_waiting_limit,
+	size_t total_vram, size_t spare_headroom, size_t vram_budget,
+	size_t speculative_unseen_bytes, size_t speculative_cap, bool card_pressure,
+	size_t speculative_margin = 0u)
+{
+	return !card_pressure
+		&& waiting < spare_waiting_limit
+		&& total_vram + spare_headroom <= vram_budget
+		&& speculative_unseen_bytes + speculative_margin < speculative_cap;
+}
+
+struct PressureState
+{
+	bool Active = false;
+	size_t Limit = 0u;
+	size_t ReleasedInFlight = 0u;
+	unsigned LastAdjustPicture = 0u;
+	unsigned LastBelowHighPicture = 0u;
+	unsigned LastReleasePicture = 0u;
+	int64_t LastCardUsed = 0;
+};
+
+inline void Note_Pressure_Release(PressureState & state, unsigned picture, size_t bytes)
+{
+	if (state.Active && bytes != 0u) {
+		state.ReleasedInFlight += bytes;
+		state.LastReleasePicture = picture;
+	}
+}
+
+inline int64_t Low_Free_Watermark(int64_t card_max)
+{
+	return std::max(CARD_FREE_MIN_BYTES, card_max / 8);
+}
+
+inline int64_t High_Free_Watermark(int64_t card_max)
+{
+	int64_t const low = Low_Free_Watermark(card_max);
+	return low + std::max(CARD_HYSTERESIS_MIN_BYTES, low / 2);
+}
+
+// Adjusts the model VRAM budget when the card has less than an eighth (at least 512 MB) free,
+// with settled growth bounded to current_models + (free - low)/2 and a sustained high-free hold
+// before clearing Active (and re-enabling SPARE loads), so heap-sized target steps cannot oscillate.
+inline size_t Update_Pressure_Budget(PressureState & state, unsigned picture,
+	int64_t card_max, int64_t card_used, size_t base_budget, size_t current_models_bytes)
+{
+	if (card_max <= 0 || card_used < 0) {
+		state.Active = false;
+		state.Limit = 0u;
+		state.ReleasedInFlight = 0u;
+		state.LastBelowHighPicture = picture;
+		return base_budget;
+	}
+	int64_t const free_bytes = std::max<int64_t>(0, card_max - card_used);
+	int64_t const low_free = Low_Free_Watermark(card_max);
+	int64_t const high_free = High_Free_Watermark(card_max);
+	int64_t const gap = high_free - low_free;
+
+	if (free_bytes < high_free) {
+		state.LastBelowHighPicture = picture;
+	}
+
+	// Drain in-flight release credit only as card_used actually falls (ignore upward heap steps), or once D3D12 retirement has settled.
+	if (card_used < state.LastCardUsed) {
+		size_t const dropped = size_t(state.LastCardUsed - card_used);
+		state.ReleasedInFlight = (state.ReleasedInFlight > dropped) ? (state.ReleasedInFlight - dropped) : 0u;
+	}
+	state.LastCardUsed = card_used;
+	unsigned const release_ref = std::max(state.LastAdjustPicture, state.LastReleasePicture);
+	if (picture >= release_ref && picture - release_ref >= PRESSURE_RESET_RELEASE_FRAMES) {
+		state.ReleasedInFlight = 0u;
+	}
+
+	if (!state.Active) {
+		if (free_bytes >= low_free) {
+			return base_budget;
+		}
+		int64_t const deficit = (low_free + gap / 2) - free_bytes;
+		int64_t const target = int64_t(current_models_bytes) - deficit;
+		state.Active = true;
+		state.Limit = size_t(std::clamp<int64_t>(target, int64_t(MIN_PRESSURE_BUDGET_BYTES), int64_t(base_budget)));
+		state.LastAdjustPicture = picture;
+		state.LastBelowHighPicture = picture;
+		state.LastReleasePicture = picture;
+		state.LastCardUsed = card_used;
+		state.ReleasedInFlight = 0u;
+		return state.Limit;
+	}
+
+	if (free_bytes >= high_free) {
+		if (picture >= state.LastBelowHighPicture && picture - state.LastBelowHighPicture >= PRESSURE_RELEASE_FRAMES) {
+			state.Active = false;
+			state.Limit = 0u;
+			state.ReleasedInFlight = 0u;
+			return base_budget;
+		}
+		if (picture >= state.LastAdjustPicture && picture - state.LastAdjustPicture >= PRESSURE_SETTLE_FRAMES) {
+			int64_t const headroom = (free_bytes - low_free) / 2;
+			size_t const grown = size_t(std::clamp<int64_t>(int64_t(current_models_bytes) + headroom,
+				int64_t(MIN_PRESSURE_BUDGET_BYTES), int64_t(base_budget)));
+			state.Limit = grown;
+			state.LastAdjustPicture = picture;
+		}
+		return std::min(state.Limit, base_budget);
+	}
+
+	if (free_bytes < low_free && picture >= state.LastAdjustPicture && picture - state.LastAdjustPicture >= PRESSURE_SETTLE_FRAMES) {
+		int64_t const effective_free = free_bytes + int64_t(state.ReleasedInFlight);
+		if (effective_free < low_free) {
+			int64_t const deficit = (low_free + gap / 2) - effective_free;
+			int64_t const target = int64_t(current_models_bytes) - deficit;
+			size_t const next = size_t(std::clamp<int64_t>(target, int64_t(MIN_PRESSURE_BUDGET_BYTES), int64_t(base_budget)));
+			if (next < state.Limit) {
+				state.Limit = next;
+			}
+			state.LastAdjustPicture = picture;
+			state.LastCardUsed = card_used;
+		}
+	}
+	return std::min(state.Limit, base_budget);
 }
 
 }	// namespace GpuMeshCache

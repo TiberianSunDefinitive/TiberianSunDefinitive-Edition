@@ -166,7 +166,7 @@ inline int Fx_Rand_Int(int lo, int hi)
 
 bool Fx_Enabled(void)
 {
-	return(Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999 && TacticalMap != NULL);
+	return(TacticalMap != NULL);
 }
 
 
@@ -465,7 +465,7 @@ void Fx_Damage_Emitters(void)
 		bool const stunned = t->StunDuration > 0;
 		if (ratio > yellow && !stunned) continue;
 
-		Coord const center = t->Center_Coord();
+		Coord const center = t->Center_Coord() + RenderInterp::Aside_Of(t);
 		if (!Fx_On_Screen(center) || !Fx_Cell_Visible(center)) continue;
 
 		bool const building = (t->RTTI == RTTI_BUILDING);
@@ -1012,9 +1012,6 @@ void CombatFX::Render(Surface & composite, Rect const & tactical_rect)
 		GroundMarkSystem::Render_Ground_Marks(tactical_rect);
 		IonBlastClass::Draw_All();
 		GroundMarkSystem::Render_Particles(tactical_rect);
-		if (Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) {
-			SpotLightClass::Draw_All();
-		}
 		LogicalSurface = saved_logical;
 	}
 

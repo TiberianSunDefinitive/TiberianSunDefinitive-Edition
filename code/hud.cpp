@@ -70,11 +70,17 @@
 #include "dsurface.h"
 #include "factory.h"
 #include "foot.h"
+#include "formtext.h"
 #include "_command.h"
 #include "command.h"
 #include "gadget.h"
 #include "gamewindow.h"
 #include "globals.h"
+#include "liveplay.h"
+#include "liveplayground.h"
+#include "liveplayobjects.h"
+#include "liveplayview.h"
+#include "mapsession.h"
 #include "goptions.h"
 #include "house.h"
 #include "vidscale.h"
@@ -87,6 +93,7 @@
 #include "hudhead.h"
 #include "hudicons.h"
 #include "hudskin.h"
+#include "hudmotion.h"
 #include "hudsuperpack.h"
 #include "shellskin.h"
 #include "netlatency.h"
@@ -103,10 +110,15 @@
 #include "mixfile.h"
 #include "movie.h"
 #include "movies.h"
+#include "cmdstats.h"
+#include "observerbattle.h"
+#include "observercamera.h"
+#include "observercompare.h"
 #include "observerview.h"
 #include "observerzoom.h"
 #include "ownrdraw.h"
 #include "passengerroster.h"
+#include "buildlevelplan.h"
 #include "paveplan.h"
 #include "pcx.h"
 #include "queue.h"
@@ -174,6 +186,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <windows.h>
@@ -199,10 +212,13 @@ float const HUD_CARD_GAP = 6.0f;
 float const HUD_CARD_TOP = 4.0f;		// Space above the cameo inside a card.
 float const HUD_CARD_BAR = 8.0f;		// The progress bar along the card's foot, clear of the cameo.
 float const HUD_CARD_CAPTION = 28.0f;	// The name line under the cameo, present only with sidebar text on.
+float const HUD_CARD_CAPTION_SMALL = 34.0f;	// The name line on a small display, where the names are drawn larger.
+int const HUD_SMALL_LINES = 900;	// Displays with fewer lines than this are small.
 int const HUD_QUEUE = 6;
 int const HUD_MODES = 4;		// Repair, Sell, Power, Move. The fifth defined, Options, is in the command bar.
 int const HUD_MODES_DEFINED = 5;
-int const HUD_TABS = 4;
+int const HUD_BUILD_TABS = 4;
+int const HUD_TABS = 6;			// Four build tabs plus the map editor's Ground and Features tabs (shown only while held).
 unsigned const HUD_TIP_DELAY = 350;			// Milliseconds the mouse rests before a tooltip shows.
 
 /// <summary>
@@ -220,7 +236,6 @@ int const HUD_DISABLED_ALPHA = HudSkin::DISABLED_ALPHA;	// The muted grey at thi
 unsigned const HUD_OBSERVER_GREY = 0xA7ACB3;		// A spectator's own accent: no house colour.
 unsigned const HUD_OBSERVER_GREY_TEXT = 0xCACDD2;
 int const HUD_WATCH_HOUSES = MAX_PLAYERS;	// Houses a spectator's list and switcher show: every player.
-int const HUD_WATCH_ONE_ROW = 8;		// The switcher holds this many houses in one row, more in two.
 int const HUD_SCORE_TEAMS = MAX_PLAYERS;	// Teams a mode's score table and strip rank: every one.
 
 enum HudPieceType {
@@ -235,9 +250,14 @@ enum HudPieceType {
 	PIECE_CARD = PIECE_TAB + HUD_TABS,
 	PIECE_QUEUE = PIECE_CARD + HUD_CARDS,
 	PIECE_PAGER = PIECE_QUEUE + HUD_QUEUE,
-	PIECE_HOUSELIST,		// A spectator watching no house: the houses to pick from, in place of the build controls.
-	PIECE_HOUSEBAR,			// A spectator watching a house: the switcher, in place of the mode buttons.
+	PIECE_HOUSELIST,		// A spectator watching no house: the houses to pick from or the comparison, in place of the build controls.
+	PIECE_HOUSEBAR,			// A spectator: everybody and each house, in place of the mode buttons.
 	PIECE_ACTIVITY,
+	PIECE_TEAMS,			// A spectator's comparison: by player or by team.
+	PIECE_SIDES,			// The map editor's row of sides above its units (liveplayview.h).
+	PIECE_SEARCH,			// The map editor's sidebar search field.
+	PIECE_VIEW_TOGGLE,		// The map editor's pictures/list view switch beside search.
+	PIECE_EDITOR_GRID,		// The map editor's grid area container (used in list view and search results).
 	PIECE_QTAB,				// The build queue tabs above the grid (buildqueue.h), laid out only with that rule on.
 
 	PIECE_COUNT = PIECE_QTAB + BuildQueue::MAX
@@ -259,7 +279,8 @@ enum HudCardStateType {
 	CARD_READY,
 	CARD_BUSY,
 	CARD_LOCK,
-	CARD_CHARGING
+	CARD_CHARGING,
+	CARD_HELD				// The unit the map editor has in hand.
 };
 
 struct HudPieceStruct
@@ -285,6 +306,9 @@ struct HudCardStruct
 	FactoryClass * Factory;
 	char Name[64];
 	char Badge[24];
+	char SubId[24];			// Look-alike internal ID shown only when a tab has entries sharing name and picture.
+	int SearchIndex;		// Index into LivePlay search results when searching, else -1.
+	bool GroupBreak;		// True on the first row of a new group in List view (subtle top divider, no heading).
 	int Queue;			// 1 + the build queue a queue strip card comes from when that queue is not selected, else 0.
 	int Rank;			// Veterancy rank overlay: 0 none, 1 veteran, 2 elite.
 };
@@ -369,9 +393,13 @@ char const * const _ModeHelp[HUD_MODES_DEFINED] = {
 };
 int const _ModeGlyph[HUD_MODES_DEFINED] = {GLYPH_REPAIR, GLYPH_SELL, GLYPH_POWER, GLYPH_WAY, GLYPH_GEAR};
 
-char const * const _TabNames[HUD_TABS] = {"Structures", "Defences", "Infantry", "Vehicles and aircraft"};
-char const * const _TabCommands[HUD_TABS] = {"SidebarTab1", "SidebarTab2", "SidebarTab3", "SidebarTab4"};
-int const _TabGlyph[HUD_TABS] = {GLYPH_TAB_STRUCTURES, GLYPH_TAB_DEFENCES, GLYPH_TAB_INFANTRY, GLYPH_TAB_VEHICLES};
+// The map editor's tools, which take the places of the mode buttons while time is held.
+LivePlay::Action const _ToolActions[HUD_MODES] = {LivePlay::Action::MOVE, LivePlay::Action::COPY, LivePlay::Action::REMOVE, LivePlay::Action::UNDO};
+char const * const _ToolNames[HUD_MODES] = {"MOVE", "COPY", "REMOVE", "UNDO"};
+
+char const * const _TabNames[HUD_TABS] = {"Structures", "Defences", "Infantry", "Vehicles and aircraft", "Ground", "Features"};
+char const * const _TabCommands[HUD_TABS] = {"SidebarTab1", "SidebarTab2", "SidebarTab3", "SidebarTab4", NULL, NULL};
+int const _TabGlyph[HUD_TABS] = {GLYPH_TAB_STRUCTURES, GLYPH_TAB_DEFENCES, GLYPH_TAB_INFANTRY, GLYPH_TAB_VEHICLES, GLYPH_TAB_STRUCTURES, GLYPH_TAB_STRUCTURES};
 
 
 /// <summary>
@@ -383,6 +411,12 @@ int const _TabGlyph[HUD_TABS] = {GLYPH_TAB_STRUCTURES, GLYPH_TAB_DEFENCES, GLYPH
 void Tx_Dim(void);
 void Emit_Hud_Popup_Plate(int x, int y, int width, int height);
 void Emit_Hud_Popup_Disc(float cx, float cy, float radius, float hole, bool half);
+
+
+bool Hud_Instant(void)
+{
+	return(AccessOptions.ReduceFlashes != ACCESS_FLASHES_FULL || Spawner_Frame_Checksum());
+}
 
 
 class HudOverlayClass : public GadgetClass
@@ -428,7 +462,8 @@ class HudOverlayClass : public GadgetClass
 					Emit_Hud_Popup_Plate(X, Y, Width, Height);
 				}
 				if (!SkipBlit) {
-					CompositeSurface->Blit_From(Rect(X, Y, Width, Height), *Image, Rect(0, 0, Width, Height), keyed);
+					Rect const source = Source.Is_Valid() ? Source : Rect(0, 0, Width, Height);
+					CompositeSurface->Blit_From(Rect(X, Y, Width, Height), *Image, source, keyed);
 					for (int edge = 0; edge < EdgeCount; edge++) {
 						CompositeSurface->Fill_Rect(Edges[edge], EdgeColor);
 					}
@@ -439,6 +474,18 @@ class HudOverlayClass : public GadgetClass
 
 		// Does it take mouse presses (a panel), rather than only show a picture (a readout)?
 		bool Takes_Clicks(void) const {return(!IsDisabled && Flags != 0);}
+
+		void Present(Rect const & area, int width, int height)
+		{
+			X = area.X;
+			Y = area.Y;
+			Width = area.Width;
+			Height = area.Height;
+			Source = HudMotion::Sample_Area(area, width, height);
+			IsArmed = true;
+		}
+
+		Rect Source{0, 0, 0, 0};
 
 		DSurface * Image;
 		bool IsArmed;
@@ -501,6 +548,31 @@ int _Rows = 3;				// Card rows the strip holds at the current display, set by Hu
 bool _IsLaidOut = false;
 bool _LaidHouseColour = false;	// The HUD colours option the HUD was laid out (and so painted) with: a change repaints it all.
 bool _HeadSpectator = false;	// Was the head laid out for a spectator (OBS and the watched house) or for a player (the clock alone)?
+bool _LaidPalette = false;		// Was the sidebar laid out for the map editor (liveplayview.h) or for building?
+bool _LaidGround = false;		// Was the map editor sidebar laid out for the Ground tab?
+bool _LaidFeatures = false;		// Was the map editor sidebar laid out for the Features tab?
+int _LaidSides = 0;				// How many sides (or ground/feature kinds) the editor's row was laid out for.
+bool _LaidEditorGrid = false;	// True while the editor sidebar is painted via PIECE_EDITOR_GRID (list view or search results).
+int _EditorSlots = 0;			// Number of active item slots in _Cards for the current editor page.
+float _EditorGridTop = 732.0f;
+float _EditorCardH = 124.0f;
+float _EditorCardPitch = 130.0f;
+bool _EditorArtPending = false;
+float _SearchScrollX = 0.0f;
+std::uint64_t _SearchBlinkRev = 0;
+unsigned _SearchBlinkAt = 0;
+unsigned _SearchClickAt = 0;
+int _SearchClickX = 0;
+int _SearchClickY = 0;
+
+struct EditorLookAlikeCacheStruct
+{
+	int HouseId = -1;
+	int Theater = -1;
+	size_t Count = 0;
+	std::unordered_set<std::uint64_t> Ids;
+};
+EditorLookAlikeCacheStruct _EditorLookAlikes[4];
 
 ShellCanvasClass * _Canvas = nullptr;
 ShellCanvasClass * _Over = nullptr;
@@ -521,8 +593,9 @@ std::unordered_map<std::string, HudCameoStruct> _CameosByName;
 
 int _Hover = -1;
 bool _QueueRow = false;			// The layout has a row of build queue tabs (RuleGate::Build_Queues).
-int _QueueRows = 0;				// How many rows of build queue tabs the layout reserves; the tabs wrap, six to a row.
-int const HUD_QTAB_COLS = 6;
+int _QueueRows = 0;				// How many rows of build queue tabs the layout reserves; the tabs wrap, three to a row.
+int const HUD_QTAB_COLS = 3;		// The queue tabs stand on the card columns, each in the place of its queue's number.
+bool _StripPaged = false;		// The layout has the grid's pager, which leaves the production strip one row.
 int _HoverPart = 0;				// For the pager: -1 previous, +1 next.
 unsigned _HoverSince = 0;
 bool _IsPushAll = true;
@@ -603,6 +676,7 @@ int _SelMinus = 0;
 TechnoTypeClass const * _SelType = NULL;	// Most numerous selected TechnoTypeClass for the D9 cameo well.
 int _SelRank = 0;							// Shared veterancy rank of selected objects matching _SelType.
 HudUnitStatus::BadgeList _SelStatus;		// Active unit status badges for the selected infantry/vehicles.
+bool _SelRepairing = false;					// Any selected building is currently repairing.
 char _GridChip[HUD_CARDS][12];		// The key chip of each card in the grid, empty for none.
 int _GridCode[HUD_CARDS];
 int _TipPlus = 0;
@@ -613,6 +687,7 @@ bool _BarHasOrders = false;			// Were the order mode buttons laid out (Definitiv
 bool Wheel_Taunt_Is_Open(void);			// The arch is open on the Taunts or the Chat button, which is then lit.
 bool Wheel_Chat_Is_Open(void);
 bool Wheel_Give_Is_Open(void);
+Rect Bar_Button_Rect(int index);
 bool Give_Available(void);
 bool Quick_Chat_Available(void);
 float const HUD_POWER_CAUTION = 0.9f;		// Drain at or above this share of the output turns the power box to caution.
@@ -622,6 +697,8 @@ float const HUD_POWER_CAUTION = 0.9f;		// Drain at or above this share of the ou
 **	objects' own group numbers a few times a second; nothing about them is kept in the game.
 */
 int const HUD_TEAMS = 9;
+int const HUD_CAMEO_SLOT_TEAM = HUD_CAMEO_SLOT_SEL + 1;
+static_assert(HUD_CAMEO_SLOT_TEAM + HUD_TEAMS <= GPUSHELL_HUD_CAMEO_SLOTS, "HUD cameo GPU slot table too small");
 float const HUD_TEAM_WIDTH = 88.0f;
 struct HudTeamStruct
 {
@@ -639,8 +716,31 @@ int _TeamFrame = -1000;
 int _TeamClick = -1;
 unsigned _TeamClickAt = 0;
 
+/*
+**	The map editor's bottom bar (while LivePlay::Palette_Shown()): shares the bar's place, plates
+**	and height, with Options gear, selection/tool/cell well, and data-driven option buttons or
+**	working unit order buttons.
+*/
+int const BAR_EDITOR_OPT_BASE = BAR_COUNT + HUD_TEAMS + 64;
+int const HUD_EDITOR_OPT_MAX = 24;
+static_assert(BAR_EDITOR_OPT_BASE + HUD_EDITOR_OPT_MAX < 1000, "editor option hits must stay below HUD_SUPER_HIT");
+static_assert(LAND_CLEAR == 0 && LAND_ROAD == 1 && LAND_WATER == 2 && LAND_ROCK == 3
+	&& LAND_WALL == 4 && LAND_TIBERIUM == 5 && LAND_BEACH == 6 && LAND_ROUGH == 7
+	&& LAND_ICE == 8 && LAND_RAILROAD == 9 && LAND_TUNNEL == 10 && LAND_WEEDS == 11,
+	"LivePlay::Ground_Kind_Name must match LandType order");
+bool _BarIsEditor = false;
+LivePlay::BarOption _EditorOpts[HUD_EDITOR_OPT_MAX];
+HudPieceStruct _EditorOptPieces[HUD_EDITOR_OPT_MAX];
+int _EditorOptCount = 0;
+bool _EditorBarShowWords = true;
+unsigned long long _EditorBarLayoutKey = 0;
+int _EditorCellX = -1;
+int _EditorCellY = -1;
+
 bool _ScoreIsOn = false;
 unsigned _ScoreAt = 0;
+int _ScoreWidth = 0;
+int _ScoreHeight = 0;
 bool _ScoreIsScrolling = false;		// A side's name on the score card is too long and scrolls.
 bool _BannerIsOn = false;
 bool _BannerIsWon = false;
@@ -648,6 +748,8 @@ bool _BannerIsDrawn = false;
 bool _BannerIsResult = false;		// A spectator's result: named winners, no victory or defeat.
 int _BannerWinner = -1;			// Heap ID of the house whose colour and emblem the result takes.
 char _BannerText[96];
+unsigned _BannerSince = 0;			// When the banner came up, in milliseconds.
+unsigned const HUD_BANNER_MS = 5000;	// How long a beaten player who watches on has it.
 
 HudOverlayClass _TimerGadget;
 HudOverlayClass _TipGadget;
@@ -668,6 +770,9 @@ HudOverlayClass _BarGadget;
 HudOverlayClass _ScoreGadget;
 HudOverlayClass _BannerGadget;
 HudOverlayClass _LogGadget;
+HudMotion::Motion _LogMotion;
+HudMotion::Motion _ScoreMotion;
+HudMotion::Motion _BayMotion;
 HudClickClass _SuperGadget;
 HudClickClass _CmdGadget;			// The selection command panel.
 
@@ -675,9 +780,9 @@ HudClickClass _CmdGadget;			// The selection command panel.
 **	The selection commands: what the current selection can be told to do. Stop, Guard,
 **	Scatter and Deploy are the command bar's buttons, and Repair, Sell and Power the
 **	sidebar's, so they get no button of their own; the context keys of the last three act
-**	only while such a selection is current and show as chips on those sidebar buttons. The
-**	panel, a row of buttons above the bar at the right, holds only what has no other button:
-**	Harvest and Primary, and only while the selection can do them.
+**	only while such a selection is current and show as chips on those sidebar buttons. Harvest
+**	works by its key and by a click on Tiberium. The panel, a row of buttons above the bar at
+**	the right, holds only Primary, and only while the selection can do it.
 */
 enum {
 	CMD_STOP,
@@ -775,12 +880,15 @@ unsigned long long _RosterKey = 0;
 DSurface * _RosterImage = nullptr;
 
 int const HUD_SQUAD_HIT = 3000;		// Added to PIECE_COUNT to name a #squad selected-unit tile under the mouse.
+int const HUD_EDIT_HIT = 4000;		// Added to PIECE_COUNT to name a button of the map editor's bar (LivePlay::Action).
 int const HUD_SQUAD_MAX = 14;
 HudClickClass _SquadGadget;
 ObjectClass * _SquadUnits[HUD_SQUAD_MAX] = {};
 Rect _SquadRects[HUD_SQUAD_MAX];
 int _SquadShownCount = 0;
 unsigned long long _SquadKey = 0;
+int const HUD_CAMEO_SLOT_SQUAD = HUD_CAMEO_SLOT_TEAM + HUD_TEAMS;
+static_assert(HUD_CAMEO_SLOT_SQUAD + HUD_SQUAD_MAX <= GPUSHELL_HUD_CAMEO_SLOTS, "HUD cameo GPU slot table too small");
 DSurface * _SquadImage = nullptr;
 
 std::unordered_map<std::string, bool> _StemArtCache;
@@ -1145,6 +1253,9 @@ ShellSkin::SkinType const * Hud_Skin(void)
 			scheme.Gdi = pal.Gdi;
 			scheme.Red = pal.Red;
 			scheme.Green = pal.Green;
+			scheme.Signal = pal.Signal;
+			scheme.WashInk = pal.WashInk;
+			scheme.WashAlpha = pal.WashAlpha;
 			skins[nod] = HudSkin::Build(scheme);
 		}
 		// Neutral achromatic grey palette for observers (no GDI teal or Nod crimson tint).
@@ -1162,9 +1273,25 @@ ShellSkin::SkinType const * Hud_Skin(void)
 		obs.Gdi = HUD_OBSERVER_GREY;
 		obs.Red = base.Red;
 		obs.Green = base.Green;
+		obs.Signal = HUD_OBSERVER_GREY_TEXT;
+		obs.WashInk = HUD_OBSERVER_GREY;
 		skins[2] = HudSkin::Build(obs);
 	}
 	return(&skins[Observer_View_Spectating() ? 2 : (Player_Is_Nod() ? 1 : 0)]);
+}
+
+
+// A house colour belongs to the current player and must stay out of the shared side skins.
+ShellFocusPaletteType Hud_Focus_Palette(void)
+{
+	ShellFocusPaletteType focus;
+	if (Accent_Is_House() && PlayerPtr != nullptr && !Observer_View_Spectating()) {
+		focus.Holo = true;
+		focus.Signal = Accent_Text();
+		focus.WashInk = Accent();
+		focus.WashAlpha = Hud_Skin()->WashAlpha;
+	}
+	return(focus);
 }
 
 
@@ -1178,7 +1305,6 @@ void Upper(char * text)
 }
 
 
-unsigned const HUD_SHEET_FRAME = SHELL_RULE;
 float const HUD_TAB_ICON = 46.0f;		// Larger sculpted pillow-embossed category tab silhouette inside 95u tabs.
 unsigned const HUD_SHEET_TILE = SHELL_GRID;
 unsigned const HUD_SHEET_GREY = SHELL_MUTED;
@@ -1512,6 +1638,13 @@ std::string Ellipsis(ShellCanvasClass & canvas, char const * text, ShellFontType
 		}
 	}
 	return(line);
+}
+
+
+// The title under a cameo (hudcardname.h) at the one size its layout has.
+std::string Cameo_Title(ShellCanvasClass & canvas, char const * name, ShellFontType font, float size, float room)
+{
+	return(HudCardName::Title(name, [&](char const * text) {return(canvas.Measure(text, font, size) <= room);}));
 }
 
 
@@ -2333,7 +2466,10 @@ void Draw_Status_Badges(ShellCanvasClass & canvas, HudUnitStatus::BadgeList cons
 		float const by = bottom_y - badge_size;
 		canvas.Fill(bx, by, badge_size, badge_size, 0x07090Cu, 232);
 		canvas.Fill(bx + border_w, by + border_w, badge_size - border_w * 2.0f, 1.5f, 0xFFFFFFu, 36);
-		Draw_Studio_Icon(canvas, slot, bx + pad, by + pad, icon_sz, true, false, 255, 0xFFFFFFFFu, true);
+		if (!Draw_Studio_Icon(canvas, slot, bx + pad, by + pad, icon_sz, true, false, 255, 0xFFFFFFFFu, true)
+			&& kind == HudUnitStatus::STATUS_HEALING) {
+			Draw_Glyph(canvas, GLYPH_REPAIR, bx + pad, by + pad, icon_sz, HudUnitStatus::Accent_Rgb(kind), 0x07090Cu);
+		}
 		canvas.Frame(bx, by, badge_size, badge_size, border_w, HudUnitStatus::Accent_Rgb(kind), 225);
 	}
 }
@@ -2540,6 +2676,256 @@ HudCameoStruct const * Fetch_Cameo(char const * stem, ShapeSet const * shape)
 HudCameoStruct const * Fetch_Cameo(ShapeSet const * shape)
 {
 	return(Fetch_Cameo(nullptr, shape));
+}
+
+
+bool Is_Placeholder_Cameo_Stem(std::string const & stem)
+{
+	return(stem.empty() || _stricmp(stem.c_str(), "XXICON") == 0);
+}
+
+
+bool Resolve_Editor_Techno_Key(TechnoTypeClass const * type, HouseClass const * house, bool force_sprite,
+	std::string & out_stem, ShapeSet const * & out_shape, bool & out_needs_render)
+{
+	out_stem.clear();
+	out_shape = nullptr;
+	out_needs_render = false;
+	if (type == NULL) return(false);
+
+	if (!force_sprite) {
+		std::string stem = Cameo_Stem_For_House(type, house);
+		ShapeSet const * const shape = Sidebar_Cameo_For_House(type, house);
+		ShapeSet const * const xxicon = static_cast<ShapeSet const *>(MixFileClass::Retrieve_Or_Loose("XXICON.SHP"));
+		bool const real_stem = !Is_Placeholder_Cameo_Stem(stem);
+		bool const has_real = (real_stem && Stem_Has_Art(stem))
+			|| (shape != nullptr && shape != xxicon && (real_stem || stem.empty()));
+		if (has_real) {
+			out_stem = std::move(stem);
+			out_shape = (shape != xxicon) ? shape : nullptr;
+			return(true);
+		}
+
+		TechnoTypeClass const * const eff = type->Effective_Cameo_Type();
+		char const * const probes[2] = {eff->Graphic_Name(), eff->Name()};
+		for (char const * base : probes) {
+			if (base == nullptr || base[0] == '\0') continue;
+			std::string const cand = Hud_Normalize_Cameo_Stem((std::string(base) + "ICON").c_str());
+			if (!Is_Placeholder_Cameo_Stem(cand) && Stem_Has_Art(cand)) {
+				out_stem = cand;
+				out_shape = nullptr;
+				return(true);
+			}
+		}
+	}
+
+	int const theater = (Scen != NULL) ? int(Scen->Theater) : 0;
+	int const scheme_key = (type->IsRemappable && house != NULL) ? house->Scheme : -1;
+	char key[64];
+	snprintf(key, sizeof(key), "OBJ_%d_%d_%d_%d", theater, int(type->RTTI), type->Fetch_Heap_ID(), scheme_key);
+	out_stem = key;
+	out_shape = nullptr;
+	out_needs_render = true;
+	return(true);
+}
+
+
+void Resolve_Editor_Techno_Cameo(TechnoTypeClass const * type, HouseClass const * house,
+	std::string & out_stem, ShapeSet const * & out_shape, bool force_sprite = false)
+{
+	bool needs_render = false;
+	if (!Resolve_Editor_Techno_Key(type, house, force_sprite, out_stem, out_shape, needs_render)) return;
+	if (needs_render && _CameosByName.find(out_stem) == _CameosByName.end()) {
+		HudCameoStruct entry{};
+		entry.Used = Spawner_Render_Clock_Ms();
+		std::vector<uint32_t> pixels;
+		if (LivePlay::Objects::Render_Techno_Fallback_Art(type, house, 128, 96, pixels)) {
+			Build_Bitmap_Cameo_Entry(pixels, 128, 96, 64, 48, entry);
+		}
+		_CameosByName.emplace(out_stem, std::move(entry));
+	}
+}
+
+
+std::uint64_t Editor_Techno_Int_Key(TechnoTypeClass const * type)
+{
+	return((static_cast<std::uint64_t>(static_cast<unsigned>(type->RTTI)) << 32)
+		| static_cast<std::uint32_t>(type->Fetch_Heap_ID()));
+}
+
+
+int Editor_Tab_For_Techno(TechnoTypeClass const * type)
+{
+	if (type == NULL) return(-1);
+	if (type->RTTI == RTTI_BUILDINGTYPE) {
+		return(SidebarClass::Is_Defense_Building(type->Fetch_Heap_ID()) ? LivePlay::DEFENCES_TAB : LivePlay::STRUCTURES_TAB);
+	}
+	if (type->RTTI == RTTI_INFANTRYTYPE) return(LivePlay::INFANTRY_TAB);
+	if (type->RTTI == RTTI_UNITTYPE || type->RTTI == RTTI_AIRCRAFTTYPE) return(LivePlay::VEHICLE_TAB);
+	return(-1);
+}
+
+
+std::string Normal_Techno_Picture_Key(TechnoTypeClass const * type, HouseClass const * house)
+{
+	if (type == NULL) return(std::string());
+	std::string const stem = Cameo_Stem_For_House(type, house);
+	ShapeSet const * const shape = Sidebar_Cameo_For_House(type, house);
+	ShapeSet const * const xxicon = static_cast<ShapeSet const *>(MixFileClass::Retrieve_Or_Loose("XXICON.SHP"));
+	bool const real_stem = !Is_Placeholder_Cameo_Stem(stem);
+	if (real_stem && Stem_Has_Art(stem)) {
+		return("STEM:" + stem);
+	}
+	if (shape != nullptr && shape != xxicon && (real_stem || stem.empty())) {
+		char buf[32];
+		snprintf(buf, sizeof(buf), "SHP:%llX", (unsigned long long)(uintptr_t)shape);
+		return(buf);
+	}
+	TechnoTypeClass const * const eff = type->Effective_Cameo_Type();
+	char const * const probes[2] = {eff->Graphic_Name(), eff->Name()};
+	for (char const * base : probes) {
+		if (base == nullptr || base[0] == '\0') continue;
+		std::string const cand = Hud_Normalize_Cameo_Stem((std::string(base) + "ICON").c_str());
+		if (!Is_Placeholder_Cameo_Stem(cand) && Stem_Has_Art(cand)) {
+			return("STEM:" + cand);
+		}
+	}
+	if (void const * const img = type->Get_Image_Data()) {
+		char buf[32];
+		snprintf(buf, sizeof(buf), "IMG:%llX", (unsigned long long)(uintptr_t)img);
+		return(buf);
+	}
+	if (type->Voxel.VoxLib != nullptr) {
+		char buf[32];
+		snprintf(buf, sizeof(buf), "VXL:%llX", (unsigned long long)(uintptr_t)type->Voxel.VoxLib);
+		return(buf);
+	}
+	return(std::string());
+}
+
+
+bool Is_Editor_Look_Alike(int tab, TechnoTypeClass const * type, HouseClass const * house)
+{
+	if (tab < 0 || tab >= 4 || type == NULL) return(false);
+	int const house_id = (house != NULL) ? int(house->HeapID) : -1;
+	int const theater = (Scen != NULL) ? int(Scen->Theater) : 0;
+	EditorLookAlikeCacheStruct & cache = _EditorLookAlikes[tab];
+	if (cache.HouseId != house_id || cache.Theater != theater || cache.Count == 0) {
+		std::vector<TechnoTypeClass const *> const entries = LivePlay::Tab_Techno_Entries(tab);
+		std::unordered_map<std::string, int> name_counts;
+		name_counts.reserve(entries.size());
+		for (TechnoTypeClass const * t : entries) {
+			if (t && t->Full_Name() && t->Full_Name()[0]) {
+				++name_counts[LivePlay::Lower_Ascii_Copy(t->Full_Name())];
+			}
+		}
+		std::vector<LivePlay::LookAlikeKey> keys;
+		keys.reserve(entries.size());
+		for (TechnoTypeClass const * t : entries) {
+			char const * const fn = (t && t->Full_Name()) ? t->Full_Name() : "";
+			std::string pic;
+			if (fn[0] && name_counts[LivePlay::Lower_Ascii_Copy(fn)] > 1) {
+				pic = Normal_Techno_Picture_Key(t, house);
+			}
+			keys.push_back({fn, std::move(pic)});
+		}
+		std::vector<bool> const flags = LivePlay::Find_Look_Alikes(keys);
+		cache.Ids.clear();
+		for (size_t i = 0; i < entries.size(); ++i) {
+			if (flags[i] && entries[i] != nullptr) {
+				cache.Ids.insert(Editor_Techno_Int_Key(entries[i]));
+			}
+		}
+		cache.HouseId = house_id;
+		cache.Theater = theater;
+		cache.Count = entries.size();
+	}
+	return(cache.Ids.find(Editor_Techno_Int_Key(type)) != cache.Ids.end());
+}
+
+
+// Resolves and caches a Ground, Feature, or Techno thumbnail under a per-frame budget so tab opens never stall.
+bool Ensure_Editor_Ground_Art(LivePlay::Ground::CardInfo const & info, int theater, char * out_stem, size_t stem_size, int & art_budget)
+{
+	snprintf(out_stem, stem_size, "GRND_%d_%d_%d_%d_%d", theater, int(info.Kind), info.ChoiceId, info.Tile, info.Overlay);
+	if (_CameosByName.find(out_stem) != _CameosByName.end()) return(true);
+	if (art_budget <= 0) {
+		out_stem[0] = '\0';
+		_EditorArtPending = true;
+		return(false);
+	}
+	--art_budget;
+	HudCameoStruct entry{};
+	entry.Used = Spawner_Render_Clock_Ms();
+	std::vector<uint32_t> pixels;
+	if (LivePlay::Ground::Render_Card_Art(info, 128, 96, pixels)) {
+		Build_Bitmap_Cameo_Entry(pixels, 128, 96, 64, 48, entry);
+	}
+	_CameosByName.emplace(out_stem, std::move(entry));
+	return(true);
+}
+
+
+bool Ensure_Editor_Feature_Art(LivePlay::Objects::CardInfo const & info, int theater, char * out_stem, size_t stem_size, int & art_budget)
+{
+	snprintf(out_stem, stem_size, "FEAT_%d_%d_%d", theater, int(info.Kind), info.ChoiceId);
+	if (_CameosByName.find(out_stem) != _CameosByName.end()) return(true);
+	if (art_budget <= 0) {
+		out_stem[0] = '\0';
+		_EditorArtPending = true;
+		return(false);
+	}
+	--art_budget;
+	HudCameoStruct entry{};
+	entry.Used = Spawner_Render_Clock_Ms();
+	std::vector<uint32_t> pixels;
+	if (LivePlay::Objects::Render_Card_Art(info, 128, 96, pixels)) {
+		Build_Bitmap_Cameo_Entry(pixels, 128, 96, 64, 48, entry);
+	}
+	_CameosByName.emplace(out_stem, std::move(entry));
+	return(true);
+}
+
+
+bool Ensure_Editor_Techno_Art(TechnoTypeClass const * type, HouseClass const * house, bool force_sprite,
+	char * out_stem, size_t stem_size, ShapeSet const * & out_shape, int & art_budget)
+{
+	out_stem[0] = '\0';
+	out_shape = nullptr;
+	std::string ed_stem;
+	ShapeSet const * ed_shape = nullptr;
+	bool needs_render = false;
+	if (!Resolve_Editor_Techno_Key(type, house, force_sprite, ed_stem, ed_shape, needs_render)) return(false);
+
+	bool cached = false;
+	if (!ed_stem.empty()) {
+		cached = (_CameosByName.find(ed_stem) != _CameosByName.end());
+	} else if (ed_shape != nullptr) {
+		cached = (_Cameos.find(ed_shape) != _Cameos.end());
+	} else {
+		cached = true;
+	}
+	if (!cached) {
+		if (art_budget <= 0) {
+			_EditorArtPending = true;
+			return(false);
+		}
+		--art_budget;
+		if (needs_render) {
+			HudCameoStruct entry{};
+			entry.Used = Spawner_Render_Clock_Ms();
+			std::vector<uint32_t> pixels;
+			if (LivePlay::Objects::Render_Techno_Fallback_Art(type, house, 128, 96, pixels)) {
+				Build_Bitmap_Cameo_Entry(pixels, 128, 96, 64, 48, entry);
+			}
+			_CameosByName.emplace(ed_stem, std::move(entry));
+		} else {
+			(void)Fetch_Cameo(ed_stem.c_str(), ed_shape);
+		}
+	}
+	strncpy(out_stem, ed_stem.c_str(), stem_size - 1);
+	out_shape = ed_shape;
+	return(true);
 }
 
 
@@ -2765,6 +3151,9 @@ unsigned long long Card_Key(HudCardStruct const & card)
 	key = Hash_Text(key, card.Stem);
 	key = Hash_Text(key, card.Badge);
 	key = Hash_Text(key, card.Name);
+	key = Hash_Text(key, card.SubId);
+	key = Hash_Add(key, (unsigned)(card.SearchIndex + 2));
+	key = Hash_Add(key, card.GroupBreak ? 1u : 0u);
 	key = Hash_Add(key, (unsigned)card.Queue);
 	key = Hash_Add(key, (unsigned)card.Rank);
 	return(key);
@@ -2807,16 +3196,16 @@ void Assign_Grid_Keys(void)
 }
 
 
-/// <summary>
-/// What the sidebar shows for the local player: 0 for a player's own sidebar, 1 for a
-/// spectator watching no house, 2 for a spectator watching one (observerview.h).
-/// </summary>
+bool Comparing_Houses();
+
+
+// 0 is player mode, 1 shares the roster and comparison surface, 2 watches one house.
 int Spectate_Mode(void)
 {
 	if (!Observer_View_Spectating()) {
 		return(0);
 	}
-	return((Observer_View_House() != NULL) ? 2 : 1);
+	return(!Comparing_Houses() && Observer_View_House() != nullptr ? 2 : 1);
 }
 
 
@@ -2928,12 +3317,174 @@ void Gather_Watched(HouseClass * house)
 }
 
 
+void Set_Piece(int index, float x, float y, float w, float h);
+
+/// <summary>
+/// Fills the build grid with the units the map editor offers, in the colour of the side they are for. Nothing is
+/// queued, and the cameo buttons are closed: a click is the editor's.
+/// </summary>
+void Gather_Palette(void)
+{
+	using M = LivePlay::SidebarCatalogMetrics;
+	Assign_Grid_Keys();
+	_EditorArtPending = false;
+	int art_budget = 6;		// Spread uncached card thumbnail rendering/decoding across frames so tab opens stay responsive.
+
+	float const gridtop = _EditorGridTop;
+	float const avail_h = std::max(160.0f, M::GRID_BOTTOM - gridtop);
+	LivePlay::Search_Layout_Fit(avail_h);
+	bool const search_active = LivePlay::Search_Active();
+	bool const list_view = LivePlay::Palette_List_View();
+	int const theater = (Scen != NULL) ? int(Scen->Theater) : 0;
+
+	for (int slot = 0; slot < HUD_CARDS; slot++) {
+		memset(&_Cards[slot], 0, sizeof(_Cards[slot]));
+		_Cards[slot].SearchIndex = -1;
+		SidebarClass::StripClass::SelectButton[slot % HUD_COLUMNS][slot / HUD_COLUMNS].Set_Size(0, 0);
+	}
+	for (int slot = 0; slot < HUD_QUEUE; slot++) {
+		memset(&_Queue[slot], 0, sizeof(_Queue[slot]));
+	}
+
+	auto fill_techno_card = [&](HudCardStruct & card, int tab, TechnoTypeClass const * type, int side, bool allow_group_break) {
+		if (type == NULL || side < 0 || side >= Houses.Count() || Houses[side] == NULL) return;
+		card.State = !LivePlay::Can(LivePlay::Action::CARD) ? CARD_LOCK : (LivePlay::Palette_In_Hand(type) ? CARD_HELD : CARD_IDLE);
+		card.Type = type->RTTI;
+		card.ID = type->Fetch_Heap_ID();
+		card.Cost = type->Cost_Of(Houses[side]);
+		card.GroupBreak = allow_group_break;
+		bool const look_alike = Is_Editor_Look_Alike(tab, type, Houses[side]);
+		ShapeSet const * ed_shape = nullptr;
+		Ensure_Editor_Techno_Art(type, Houses[side], look_alike, card.Stem, sizeof(card.Stem), ed_shape, art_budget);
+		card.Cameo = ed_shape;
+		strncpy(card.Name, type->Full_Name(), sizeof(card.Name) - 1);
+		if (look_alike && type->Name() != nullptr) {
+			strncpy(card.SubId, type->Name(), sizeof(card.SubId) - 1);
+		}
+		if (card.State == CARD_HELD) strcpy(card.Badge, "PLACING");
+	};
+
+	if (search_active) {
+		std::vector<LivePlay::SearchItemSlot> const & items = LivePlay::Search_Page_Items();
+		_EditorSlots = std::min((int)items.size(), HUD_CARDS);
+		bool const can_edit_ground = LivePlay::Can_Edit_Map_Text();
+		int const side = LivePlay::Palette_Side();
+		for (int slot = 0; slot < HUD_CARDS; slot++) {
+			if (slot >= _EditorSlots) {
+				Set_Piece(PIECE_CARD + slot, 0.0f, 0.0f, 0.0f, 0.0f);
+				continue;
+			}
+			LivePlay::SearchItemSlot const & it = items[size_t(slot)];
+			if (list_view) {
+				Set_Piece(PIECE_CARD + slot, M::LEFT, gridtop + it.Y, M::INNER, it.H);
+			} else {
+				Set_Piece(PIECE_CARD + slot, M::LEFT + it.Col * (M::CARD_W + M::CARD_COL_GAP), gridtop + it.Y, M::CARD_W, it.H);
+			}
+			HudCardStruct & card = _Cards[slot];
+			card.SearchIndex = it.ItemIndex;
+			int const tab = LivePlay::Search_Item_Tab(it.ItemIndex);
+			if (tab == LivePlay::GROUND_TAB) {
+				LivePlay::Ground::CardInfo info;
+				if (!LivePlay::Search_Item_Ground(it.ItemIndex, can_edit_ground, info, list_view)) continue;
+				card.State = !info.Enabled ? CARD_LOCK : (info.Active ? CARD_HELD : CARD_IDLE);
+				card.Type = RTTI_NONE;
+				card.ID = slot;
+				Ensure_Editor_Ground_Art(info, theater, card.Stem, sizeof(card.Stem), art_budget);
+				strncpy(card.Name, info.Name.c_str(), sizeof(card.Name) - 1);
+				if (card.State == CARD_HELD) strcpy(card.Badge, "PLACING");
+			} else if (tab == LivePlay::FEATURES_TAB) {
+				LivePlay::Objects::CardInfo info;
+				if (!LivePlay::Search_Item_Feature(it.ItemIndex, can_edit_ground, info)) continue;
+				card.State = !info.Enabled ? CARD_LOCK : (info.Active ? CARD_HELD : CARD_IDLE);
+				card.Type = RTTI_NONE;
+				card.ID = slot;
+				Ensure_Editor_Feature_Art(info, theater, card.Stem, sizeof(card.Stem), art_budget);
+				strncpy(card.Name, info.Name.c_str(), sizeof(card.Name) - 1);
+				if (card.State == CARD_HELD) strcpy(card.Badge, "PLACING");
+			} else {
+				TechnoTypeClass const * const type = LivePlay::Search_Item_Techno(it.ItemIndex);
+				fill_techno_card(card, tab, type, side, false);
+			}
+		}
+		return;
+	}
+
+	int places = 0;
+	if (list_view) {
+		int const list_rows = std::clamp((int)floorf((avail_h + M::LIST_ROW_GAP) / (M::LIST_ROW_H + M::LIST_ROW_GAP)), 1, HUD_CARDS);
+		places = list_rows;
+		for (int slot = 0; slot < HUD_CARDS; slot++) {
+			if (slot < list_rows) {
+				Set_Piece(PIECE_CARD + slot, M::LEFT, gridtop + slot * (M::LIST_ROW_H + M::LIST_ROW_GAP), M::INNER, M::LIST_ROW_H);
+			} else {
+				Set_Piece(PIECE_CARD + slot, 0.0f, 0.0f, 0.0f, 0.0f);
+			}
+		}
+	} else {
+		places = std::min(_Rows * HUD_COLUMNS, HUD_CARDS);
+		for (int slot = 0; slot < HUD_CARDS; slot++) {
+			int const row = slot / HUD_COLUMNS;
+			if (row < _Rows) {
+				Set_Piece(PIECE_CARD + slot, M::LEFT + (slot % HUD_COLUMNS) * (M::CARD_W + M::CARD_COL_GAP), gridtop + row * _EditorCardPitch, M::CARD_W, _EditorCardH);
+			} else {
+				Set_Piece(PIECE_CARD + slot, 0.0f, 0.0f, 0.0f, 0.0f);
+			}
+		}
+	}
+	_EditorSlots = places;
+	LivePlay::Palette_Fit(places);
+
+	if (LivePlay::Palette_Tab() == LivePlay::GROUND_TAB) {
+		bool const can_edit = LivePlay::Can(LivePlay::Action::CARD);
+		for (int slot = 0; slot < places; slot++) {
+			HudCardStruct & card = _Cards[slot];
+			LivePlay::Ground::CardInfo info;
+			if (!LivePlay::Ground::Card_At(slot, can_edit, info, list_view)) continue;
+			card.State = !info.Enabled ? CARD_LOCK : (info.Active ? CARD_HELD : CARD_IDLE);
+			card.Type = RTTI_NONE;
+			card.ID = slot;
+			Ensure_Editor_Ground_Art(info, theater, card.Stem, sizeof(card.Stem), art_budget);
+			strncpy(card.Name, info.Name.c_str(), sizeof(card.Name) - 1);
+			if (card.State == CARD_HELD) strcpy(card.Badge, "PLACING");
+		}
+		return;
+	}
+	if (LivePlay::Palette_Tab() == LivePlay::FEATURES_TAB) {
+		bool const can_edit = LivePlay::Can(LivePlay::Action::CARD);
+		for (int slot = 0; slot < places; slot++) {
+			HudCardStruct & card = _Cards[slot];
+			LivePlay::Objects::CardInfo info;
+			if (!LivePlay::Objects::Card_At(slot, can_edit, info)) continue;
+			card.State = !info.Enabled ? CARD_LOCK : (info.Active ? CARD_HELD : CARD_IDLE);
+			card.Type = RTTI_NONE;
+			card.ID = slot;
+			Ensure_Editor_Feature_Art(info, theater, card.Stem, sizeof(card.Stem), art_budget);
+			strncpy(card.Name, info.Name.c_str(), sizeof(card.Name) - 1);
+			if (card.State == CARD_HELD) strcpy(card.Badge, "PLACING");
+		}
+		return;
+	}
+	int const side = LivePlay::Palette_Side();
+	int const tab = LivePlay::Palette_Tab();
+	for (int slot = 0; slot < places; slot++) {
+		TechnoTypeClass const * type = (side >= 0) ? LivePlay::Palette_Type(slot) : NULL;
+		if (type == NULL) continue;
+		bool const gbreak = list_view && slot > 0 && LivePlay::Palette_List_Group_Break(slot);
+		fill_techno_card(_Cards[slot], tab, type, side, gbreak);
+	}
+}
+
+
 /// <summary>
 /// Gathers the active tab's visible cards and the production queue from the sidebar's lists.
 /// </summary>
 void Gather(void)
 {
 	_LastGather = Frame;
+	if (_LaidPalette) {
+		Gather_Palette();
+		return;
+	}
 	int const spectate = Spectate_Mode();
 	if (spectate != 0) {
 		Gather_Watched((spectate == 2) ? Observer_View_House() : NULL);
@@ -3003,24 +3554,25 @@ void Gather(void)
 					}
 				}
 			}
-		}
-	}
 
-	// With several build queues, the item at the head of each queue that is not selected follows.
-	if (Map.IsSidebarActive && PlayerPtr != NULL && PlayerPtr->Has_Build_Queues()) {
-		for (int slot = 0; slot < BuildQueue::SLOT_COUNT && count < HUD_QUEUE; slot++) {
-			int const kind = BuildQueue::Kind_Of_Slot(slot);
-			for (int queue = 0; queue < BuildQueue::Limit_Of(kind) && count < HUD_QUEUE; queue++) {
-				if (queue == PlayerPtr->Build_Queue_Selected(kind)) continue;
-				FactoryClass * factory = PlayerPtr->Build_Queue_Factory(slot, queue);
-				if (factory == NULL || factory->Get_Object() == NULL) continue;
-				TechnoTypeClass const * type = factory->Get_Object()->TClass;
-				Gather_Item(_Queue[count], type->RTTI, type->Fetch_Heap_ID(), factory);
-				int const total = factory->Total(type);
-				_Queue[count].Count = (total > 1) ? total : 0;
-				_Queue[count].Queue = queue + 1;
-				if (_Queue[count].State != CARD_EMPTY) {
-					count++;
+			// With several build queues, the item at the head of each queue that is not selected is work
+			// in progress too, and comes before the types still waiting.
+			if (pass == 0 && PlayerPtr->Has_Build_Queues()) {
+				for (int slot = 0; slot < BuildQueue::SLOT_COUNT && count < HUD_QUEUE; slot++) {
+					int const kind = BuildQueue::Kind_Of_Slot(slot);
+					for (int queue = 0; queue < BuildQueue::Limit_Of(kind) && count < HUD_QUEUE; queue++) {
+						if (queue == PlayerPtr->Build_Queue_Selected(kind)) continue;
+						FactoryClass * factory = PlayerPtr->Build_Queue_Factory(slot, queue);
+						if (factory == NULL || factory->Get_Object() == NULL) continue;
+						TechnoTypeClass const * type = factory->Get_Object()->TClass;
+						Gather_Item(_Queue[count], type->RTTI, type->Fetch_Heap_ID(), factory);
+						int const total = factory->Total(type);
+						_Queue[count].Count = (total > 1) ? total : 0;
+						_Queue[count].Queue = queue + 1;
+						if (_Queue[count].State != CARD_EMPTY) {
+							count++;
+						}
+					}
 				}
 			}
 		}
@@ -3121,6 +3673,15 @@ void Draw_Clock_Glyph(float cx, float cy, int kind, unsigned ground, unsigned rg
 			_Canvas->Ellipse(cx + 4.0f, cy - 2.0f, 6.0f, 6.0f, ground);
 		}
 	}
+}
+
+
+/// <summary>
+/// The wind's direction on the screen in eighths of a turn from straight up; map north points to the upper right.
+/// </summary>
+int Wind_Screen_Direction()
+{
+	return (IonStormClass::Sim_Wind_Direction() + 1) & 7;
 }
 
 
@@ -3308,8 +3869,8 @@ void Clip_Funds_Piece(HudPieceStruct const & piece, FieldHudProfile profile)
 
 
 /// <summary>
-/// The sidebar head of a spectator: the eye and OBS in grey, and while a house is watched, its
-/// name in its colour under a smaller OBS; a computer's head also says so, with how it plays.
+/// The sidebar head of a spectator: the eye and OBS in grey, or the watched house's emblem and its name in its
+/// colour.
 /// </summary>
 void Paint_Brand_Spectator(HudPieceStruct & piece, char const * name, char const * play, unsigned colour, HouseClass const * watched)
 {
@@ -3332,36 +3893,30 @@ void Paint_Brand_Spectator(HudPieceStruct & piece, char const * name, char const
 		float const sz = Fit_Size(*_Canvas, label, SHELL_FONT_DISPLAY, 22.0f, 14.0f, piece.W - (text_x - piece.X) - 8.0f, 0.10f);
 		_Canvas->Text(text_x, piece.Y + (piece.H - sz) * 0.5f - 1.0f, label, SHELL_FONT_DISPLAY, sz, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.10f);
 	} else {
-		bool const computer = *play != '\0';
 		float const room = piece.W - (text_x - piece.X) - 24.0f;
-		if (computer) {
-			_Canvas->Text(text_x, piece.Y + 3.0f, "OBS", SHELL_FONT_HUD_LABEL, 12.0f, HUD_OBSERVER_GREY_TEXT, SHELL_ALIGN_LEFT, 0.12f);
-		}
-		_Canvas->Fill(text_x, piece.Y + (computer ? 20.0f : (piece.H - 10.0f) * 0.5f), 10.0f, 10.0f, colour);
-		if (computer && _Canvas->Measure(name, SHELL_FONT_DISPLAY, 14.0f) > room) {
+		_Canvas->Fill(text_x, piece.Y + (piece.H - 10.0f) * 0.5f, 10.0f, 10.0f, colour);
+		if (*play != '\0' && _Canvas->Measure(name, SHELL_FONT_DISPLAY, 14.0f) > room) {
 			name = Commander_Surname(name);
 		}
 		float size = Fit_Size(*_Canvas, name, SHELL_FONT_DISPLAY, 18.0f, 11.0f, room);
 		std::string shown = Ellipsis(*_Canvas, name, SHELL_FONT_DISPLAY, size, room);
-		_Canvas->Text(text_x + 16.0f, piece.Y + (computer ? 16.0f : (piece.H - size) * 0.5f - 1.0f), shown.c_str(), SHELL_FONT_DISPLAY, size, colour);
+		_Canvas->Text(text_x + 16.0f, piece.Y + (piece.H - size) * 0.5f - 1.0f, shown.c_str(), SHELL_FONT_DISPLAY, size, colour);
 	}
 	End_Piece(piece);
 }
 
 
 /// <summary>
-/// A readout with nothing to read: a spectator's credits or power while no house is watched.
+/// A spectator's credits and power rows while no house is watched: how many players are still in the match.
 /// </summary>
-void Paint_Overview(HudPieceStruct & piece, char const * label, int value)
+void Paint_Alive(HudPieceStruct & piece, int alive, int count)
 {
 	FieldHudProfile const profile = Field_Hud_Profile(Field_Hud_House());
 	FieldHudTokens const & tk = Field_Hud_Tokens(profile);
 	Clip_Funds_Piece(piece, profile);
 	Draw_Instrument_Well(*_Canvas, tk, piece.X, piece.Y, piece.W, piece.H, 0.0f);
-	float const lsz = std::min(18.0f, piece.H * 0.45f);
-	float const vsz = std::min(26.0f, piece.H * 0.62f);
-	_Canvas->Text(piece.X + 12.0f, piece.Y + (piece.H - lsz) * 0.5f, label, SHELL_FONT_HUD_LABEL, lsz, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.14f);
-	_Canvas->Text(piece.X + piece.W - 12.0f, piece.Y + (piece.H - vsz) * 0.5f - 1.0f, std::to_string(value).c_str(), SHELL_FONT_HUD_NUM, vsz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+	std::string const text = std::to_string(alive) + " / " + std::to_string(count) + " ALIVE";
+	_Canvas->Text(piece.X + piece.W * 0.5f, piece.Y + (piece.H - 30.0f) * 0.5f, text.c_str(), SHELL_FONT_HUD_NUM, 30.0f, SHELL_WHITE, SHELL_ALIGN_CENTER);
 	End_Piece(piece);
 }
 
@@ -4153,6 +4708,12 @@ void Paint_Radar_Offline(HudPieceStruct & piece, unsigned phase, unsigned now, R
 		static int _RadarPlatePulse = -1;
 		static int _RadarPlateW = 0;
 		static int _RadarPlateH = 0;
+		static std::vector<uint32_t> _RadarGround;		// The canvas before and after the plate was drawn on it.
+		static std::vector<uint32_t> _RadarFace;
+		static std::vector<uint32_t> _RadarGlass;		// The face under its scanlines and shading, without the emblem.
+		static bool _RadarSpins = false;				// The turning emblem is there; its stand-in may reach farther.
+		static int _RadarGroundAt = -1;
+		static void const * _RadarGroundSkin = nullptr;
 		int const plate_w = std::max(1, (int)std::ceil(piece.W * _Scale));
 		int const plate_h = std::max(1, (int)std::ceil(piece.H * _Scale));
 		int const pulse_q = (int)std::lround(pulse_dim * 64.0f);
@@ -4193,15 +4754,98 @@ void Paint_Radar_Offline(HudPieceStruct & piece, unsigned phase, unsigned now, R
 				_RadarPlate.Draw_Radar_Surround_Svg(cx, cy, surr_u, house_rgb, rim_rgb);
 			}
 			_RadarPlate.Sync();
+			_RadarGround.clear();
 		}
-		_Canvas->Draw_Pixels(_RadarPlate.Get_Pixels(), plate_w, plate_h, piece.X, piece.Y, piece.W, piece.H, 255, false, false);
+		// The plate lies the same under every step of the emblem: over the same ground, what came of drawing it is laid back.
+		int const face_x = std::max(area.X - 1, 0);
+		int const face_y = std::max(area.Y - 1, 0);
+		int const face_w = std::min(area.X + area.Width + 1, _Canvas->Get_Width()) - face_x;
+		int const face_h = std::min(area.Y + area.Height + 1, _Canvas->Get_Height()) - face_y;
+		size_t const face_size = (face_w > 0 && face_h > 0) ? (size_t)face_w * face_h : 0u;
+		auto const canvas_row = [&](int row) { return(_Canvas->Get_Pixels() + (size_t)(face_y + row) * _Canvas->Get_Width() + face_x); };
+		bool laid = face_size != 0u && _RadarGround.size() == face_size && _RadarGroundAt == face_x + face_y * 65536 && _RadarGroundSkin == _Canvas->Get_Skin();
+		for (int row = 0; laid && row < face_h; row++) {
+			laid = memcmp(canvas_row(row), &_RadarGround[(size_t)row * face_w], (size_t)face_w * sizeof(uint32_t)) == 0;
+		}
+
+		// Faint CRT scanlines + recessed glass vignette.
+		auto const scanlines = [&](int first, int last, float x, float width) {
+			int line = 0;
+			for (float sy = piece.Y; sy < piece.Y + piece.H && line < last; sy += 3.0f, line++) {
+				if (line >= first) {
+					_Canvas->Fill(x, sy + 2.0f, width, 1.0f, 0x000000u, 22);
+				}
+			}
+		};
+		auto const glass = [&](void) {
+			_Canvas->Sync();
+			scanlines(0, INT_MAX, piece.X, piece.W);
+			_Canvas->Fill_Linear_Gradient(piece.X, piece.Y, piece.W, 24.0f, 0x020304u, 150, 0x020304u, 0, true, 1.0f);
+			_Canvas->Fill_Linear_Gradient(piece.X, piece.Y + piece.H - 22.0f, piece.W, 22.0f, 0x020304u, 0, 0x020304u, 140, true, 1.0f);
+		};
+
+		/*
+		**	The emblem turns in the middle of it, clear of the shading at the edges: the glass is laid back too, and only
+		**	from the scanline above the emblem to the one below it is it drawn anew.
+		*/
+		float const seal_sz = dia * 1.1f;	// 222u matching .seal width: calc(var(--diameter)*1.1)
+		float const room = 4.0f;
+		int const line_top = (int)floorf((piece.H * 0.5f - seal_sz * 0.5f - room) / 3.0f);
+		int const line_bottom = (int)ceilf((piece.H * 0.5f + seal_sz * 0.5f + room) / 3.0f);
+		auto const line_row = [&](int line) {
+			float sy = piece.Y;
+			for (int at = 0; at < line; at++) {
+				sy += 3.0f;
+			}
+			return((int)floorf((sy + 2.0f) * _Scale + 0.5f) - face_y);
+		};
+		int const seal_left = (int)((cx - seal_sz * 0.5f - room) * _Scale) - face_x;
+		int const seal_right = (int)((cx + seal_sz * 0.5f + room) * _Scale) - face_x;
+		bool const is_clear = profile != FHUD_NEUTRAL && !outage && !jammed && seal_left > 0 && seal_right < face_w
+			&& line_top * 3.0f > 25.0f && (line_bottom + 1) * 3.0f < piece.H - 23.0f;
+		bool const is_glazed = laid && is_clear && _RadarSpins && _RadarGlass.size() == face_size;
+		if (laid) {
+			std::vector<uint32_t> const & face = is_glazed ? _RadarGlass : _RadarFace;
+			for (int row = 0; row < face_h; row++) {
+				memcpy(canvas_row(row), &face[(size_t)row * face_w], (size_t)face_w * sizeof(uint32_t));
+			}
+			if (is_glazed) {
+				for (int row = line_row(line_top); row < line_row(line_bottom); row++) {
+					memcpy(canvas_row(row) + seal_left, &_RadarFace[(size_t)row * face_w + seal_left], (size_t)(seal_right - seal_left) * sizeof(uint32_t));
+				}
+			}
+		} else {
+			_RadarGround.resize(face_size);
+			_RadarFace.resize(face_size);
+			_RadarGroundAt = face_x + face_y * 65536;
+			_RadarGroundSkin = _Canvas->Get_Skin();
+			for (int row = 0; row < face_h && face_size != 0u; row++) {
+				memcpy(&_RadarGround[(size_t)row * face_w], canvas_row(row), (size_t)face_w * sizeof(uint32_t));
+			}
+			_Canvas->Draw_Pixels(_RadarPlate.Get_Pixels(), plate_w, plate_h, piece.X, piece.Y, piece.W, piece.H, 255, false, false);
+			_Canvas->Sync();
+			for (int row = 0; row < face_h && face_size != 0u; row++) {
+				memcpy(&_RadarFace[(size_t)row * face_w], canvas_row(row), (size_t)face_w * sizeof(uint32_t));
+			}
+			_RadarGlass.clear();
+			if (is_clear && face_size != 0u) {
+				_RadarGlass.resize(face_size);
+				glass();
+				_Canvas->Sync();
+				for (int row = 0; row < face_h; row++) {
+					memcpy(&_RadarGlass[(size_t)row * face_w], canvas_row(row), (size_t)face_w * sizeof(uint32_t));
+					memcpy(canvas_row(row), &_RadarFace[(size_t)row * face_w], (size_t)face_w * sizeof(uint32_t));
+				}
+			}
+		}
 
 		// Live 3D field-worn spinning medallion for GDI / Nod (Neutral/Observer has NO emblem).
 		if (profile != FHUD_NEUTRAL) {
 			bool const nod = (profile == FHUD_NOD);
-			float const seal_sz = dia * 1.1f;	// 222u matching .seal width: calc(var(--diameter)*1.1)
 			if (!outage && !jammed && Shell_Draw_Spin_Emblem(*_Canvas, nod, cx - seal_sz * 0.5f, cy - seal_sz * 0.5f, seal_sz, (double)now * 0.001, animate, 255)) {
+				_RadarSpins = true;
 			} else {
+				_RadarSpins = false;
 				int const step = animate ? (int)((now / 33u) % 120u) : 0;
 				int const frame = nod ? ((120 - step) % 120) : step;
 				char const * const sheet = nod ? "EMBLEM_NOD_SPIN.PNG" : "EMBLEM_GDI_SPIN.PNG";
@@ -4218,17 +4862,193 @@ void Paint_Radar_Offline(HudPieceStruct & piece, unsigned phase, unsigned now, R
 			Draw_Radar_Receiver_Noise(*_Canvas, area, phase, now, jammed, 0.0f);
 		}
 
-		// Faint CRT scanlines + recessed glass vignette.
-		_Canvas->Sync();
-		for (float sy = piece.Y; sy < piece.Y + piece.H; sy += 3.0f) {
-			_Canvas->Fill(piece.X, sy + 2.0f, piece.W, 1.0f, 0x000000u, 22);
+		if (is_glazed) {
+			_Canvas->Sync();
+			scanlines(line_top, line_bottom, ((float)(face_x + seal_left)) / _Scale, (float)(seal_right - seal_left) / _Scale);
+		} else {
+			glass();
 		}
-		_Canvas->Fill_Linear_Gradient(piece.X, piece.Y, piece.W, 24.0f, 0x020304u, 150, 0x020304u, 0, true, 1.0f);
-		_Canvas->Fill_Linear_Gradient(piece.X, piece.Y + piece.H - 22.0f, piece.W, 22.0f, 0x020304u, 0, 0x020304u, 140, true, 1.0f);
 		(void)cause;
 		(void)grid_col;
 	}
 	End_Piece(piece);
+}
+
+
+/// <summary>
+/// Draws the vector sign of one of the map editor's sidebar tools (0 Move, 1 Copy, 2 Remove, 3 Undo).
+/// </summary>
+void Draw_Tool_Sign(ShellCanvasClass & canvas, int tool, float left, float top_base, float size, unsigned ink, int alpha)
+{
+	float const unit = size / 24.0f;
+	for (int pass = 0; pass < 2; pass++) {
+		float const top = top_base + (pass == 0 ? 1.5f : 0.0f);
+		unsigned const rgb = (pass == 0) ? 0x000000u : ink;
+		auto stroke = [&](std::initializer_list<float> points, bool closed = false) {
+			std::vector<float> xy(points);
+			for (size_t at = 0; at < xy.size(); at++) {
+				xy[at] = xy[at] * unit + ((at & 1) ? top : left);
+			}
+			canvas.Polyline(xy.data(), (int)xy.size() / 2, 2.3f * unit, rgb, alpha, closed, true);
+		};
+		switch (tool) {
+			case 0:		// Move: a cross of arrows.
+				stroke({12, 2, 12, 22});
+				stroke({2, 12, 22, 12});
+				stroke({9, 5, 12, 2, 15, 5});
+				stroke({9, 19, 12, 22, 15, 19});
+				stroke({5, 9, 2, 12, 5, 15});
+				stroke({19, 9, 22, 12, 19, 15});
+				break;
+			case 1:		// Copy: a sheet before another.
+				stroke({3, 8, 16, 8, 16, 21, 3, 21}, true);
+				stroke({8, 4, 8, 3, 21, 3, 21, 16, 20, 16});
+				break;
+			case 2:		// Remove.
+				stroke({5, 5, 19, 19});
+				stroke({19, 5, 5, 19});
+				break;
+			default:	// Undo: an arrow that turns back.
+				stroke({8, 4, 3, 9, 8, 14});
+				stroke({3, 9, 15, 9});
+				canvas.Arc(left + 15.0f * unit, top + 14.5f * unit, 5.5f * unit, 5.5f * unit, -90.0f, 180.0f, 2.3f * unit, rgb, alpha);
+				stroke({15, 20, 9, 20});
+				break;
+		}
+	}
+}
+
+
+/// <summary>
+/// Draws the sign and the name of one of the map editor's tools on a mode button.
+/// </summary>
+void Draw_Tool_Face(ShellCanvasClass & canvas, int tool, float x, float y, float w, unsigned ink, int alpha)
+{
+	float const size = 27.0f;
+	Draw_Tool_Sign(canvas, tool, x + (w - size) * 0.5f, y + 5.0f, size, ink, alpha);
+	canvas.Text(x + w * 0.5f, y + 33.0f, _ToolNames[tool], SHELL_FONT_HUD_LABEL, 18.0f, ink, SHELL_ALIGN_CENTER, 0.04f, alpha);
+}
+
+
+/// <summary>
+/// Draws the sign of an editor bottom-bar option in the same stroke style as Draw_Tool_Sign.
+/// </summary>
+void Draw_Bar_Option_Sign(ShellCanvasClass & canvas, LivePlay::BarSign sign, float left, float top_base, float size, unsigned ink, int alpha)
+{
+	if (sign == LivePlay::BarSign::NONE) return;
+	float const unit = size / 24.0f;
+	for (int pass = 0; pass < 2; pass++) {
+		float const top = top_base + (pass == 0 ? 1.5f : 0.0f);
+		unsigned const rgb = (pass == 0) ? 0x000000u : ink;
+		auto stroke = [&](std::initializer_list<float> points, bool closed = false) {
+			std::vector<float> xy(points);
+			for (size_t at = 0; at < xy.size(); at++) {
+				xy[at] = xy[at] * unit + ((at & 1) ? top : left);
+			}
+			canvas.Polyline(xy.data(), (int)xy.size() / 2, 2.2f * unit, rgb, alpha, closed, true);
+		};
+		auto fill_poly = [&](std::initializer_list<float> points, int fa) {
+			std::vector<float> xy(points);
+			for (size_t at = 0; at < xy.size(); at++) {
+				xy[at] = xy[at] * unit + ((at & 1) ? top : left);
+			}
+			canvas.Polygon_Any(xy.data(), (int)xy.size() / 2, rgb, fa);
+		};
+		switch (sign) {
+			case LivePlay::BarSign::FILL:		// Filled diamond inside an isometric border.
+				stroke({12, 3, 22, 12, 12, 21, 2, 12}, true);
+				fill_poly({12, 7, 17, 12, 12, 17, 7, 12}, pass == 0 ? (alpha * 110) / 255 : (alpha * 220) / 255);
+				break;
+			case LivePlay::BarSign::PIECE:		// Tile-set grid with one highlighted piece.
+				stroke({3, 3, 10, 3, 10, 10, 3, 10}, true);
+				stroke({14, 3, 21, 3, 21, 10, 14, 10}, true);
+				stroke({3, 14, 10, 14, 10, 21, 3, 21}, true);
+				fill_poly({14, 14, 21, 14, 21, 21, 14, 21}, pass == 0 ? (alpha * 110) / 255 : (alpha * 220) / 255);
+				break;
+			case LivePlay::BarSign::FLIP:		// Divider line with opposing left/right arrows.
+				stroke({12, 3, 12, 21});
+				stroke({3, 12, 9, 12});
+				stroke({6, 8, 3, 12, 6, 16});
+				stroke({15, 12, 21, 12});
+				stroke({18, 8, 21, 12, 18, 16});
+				break;
+			case LivePlay::BarSign::VARIANT:	// Two opposing cycle arcs.
+				canvas.Arc(left + 12.0f * unit, top + 12.0f * unit, 7.5f * unit, 7.5f * unit, -150.0f, 130.0f, 2.2f * unit, rgb, alpha);
+				stroke({16, 4, 19, 7, 15, 9});
+				canvas.Arc(left + 12.0f * unit, top + 12.0f * unit, 7.5f * unit, 7.5f * unit, 30.0f, 130.0f, 2.2f * unit, rgb, alpha);
+				stroke({8, 20, 5, 17, 9, 15});
+				break;
+			case LivePlay::BarSign::FORM:		// Ramp profile with form step chevron.
+				stroke({2, 19, 8, 19, 16, 8, 22, 8});
+				stroke({7, 6, 11, 6, 11, 10});
+				break;
+			case LivePlay::BarSign::HUTS:		// Small repair hut silhouette.
+				stroke({3, 12, 12, 4, 21, 12});
+				stroke({6, 12, 6, 20, 18, 20, 18, 12});
+				stroke({10, 20, 10, 15, 14, 15, 14, 20});
+				break;
+			case LivePlay::BarSign::BOTH_WAYS:	// Double-headed arrow.
+				stroke({3, 12, 21, 12});
+				stroke({8, 7, 3, 12, 8, 17});
+				stroke({16, 7, 21, 12, 16, 17});
+				break;
+			case LivePlay::BarSign::ONE_WAY:	// One-way arrow from a stop bar.
+				stroke({4, 7, 4, 17});
+				stroke({4, 12, 20, 12});
+				stroke({15, 7, 20, 12, 15, 17});
+				break;
+			case LivePlay::BarSign::RAISE:		// Upward arrow above ground line.
+				stroke({4, 20, 20, 20});
+				stroke({12, 16, 12, 4});
+				stroke({7, 9, 12, 4, 17, 9});
+				break;
+			case LivePlay::BarSign::LOWER:		// Downward arrow toward ground line.
+				stroke({4, 20, 20, 20});
+				stroke({12, 4, 12, 16});
+				stroke({7, 11, 12, 16, 17, 11});
+				break;
+			case LivePlay::BarSign::SIDE:		// Flag / pennant on mast.
+				stroke({6, 20, 6, 4});
+				stroke({6, 5, 19, 8.5f, 6, 13});
+				fill_poly({6, 5, 19, 8.5f, 6, 13}, pass == 0 ? (alpha * 90) / 255 : (alpha * 190) / 255);
+				break;
+			case LivePlay::BarSign::FACING:		// Compass ring with directional needle.
+				canvas.Arc(left + 12.0f * unit, top + 12.0f * unit, 8.0f * unit, 8.0f * unit, 0.0f, 360.0f, 1.9f * unit, rgb, alpha);
+				stroke({9, 15, 16, 8});
+				stroke({11.5f, 8, 16, 8, 16, 12.5f});
+				break;
+			case LivePlay::BarSign::HEALTH:		// Medical / strength cross.
+				stroke({12, 4, 12, 20});
+				stroke({4, 12, 20, 12});
+				fill_poly({10, 5, 14, 5, 14, 10, 19, 10, 19, 14, 14, 14, 14, 19, 10, 19, 10, 14, 5, 14, 5, 10, 10, 10},
+					pass == 0 ? (alpha * 85) / 255 : (alpha * 180) / 255);
+				break;
+			case LivePlay::BarSign::RANK:		// Double veterancy chevrons.
+				stroke({5, 11, 12, 5, 19, 11});
+				stroke({5, 18, 12, 12, 19, 18});
+				break;
+			case LivePlay::BarSign::MORE:		// Three horizontal dots for full properties page.
+				fill_poly({4, 10, 8, 10, 8, 14, 4, 14}, alpha);
+				fill_poly({10, 10, 14, 10, 14, 14, 10, 14}, alpha);
+				fill_poly({16, 10, 20, 10, 20, 14, 16, 14}, alpha);
+				break;
+			case LivePlay::BarSign::DENSITY:	// Tiberium crystal cluster.
+				fill_poly({12, 4, 15, 9, 12, 14, 9, 9}, alpha);
+				fill_poly({6, 11, 9, 15, 6, 19, 3, 15}, pass == 0 ? (alpha * 110) / 255 : (alpha * 220) / 255);
+				fill_poly({18, 11, 21, 15, 18, 19, 15, 15}, pass == 0 ? (alpha * 110) / 255 : (alpha * 220) / 255);
+				break;
+			case LivePlay::BarSign::BASE_PLAN:	// Blueprint corner brackets with inner cross.
+				stroke({4, 9, 4, 4, 9, 4});
+				stroke({15, 4, 20, 4, 20, 9});
+				stroke({20, 15, 20, 20, 15, 20});
+				stroke({9, 20, 4, 20, 4, 15});
+				stroke({9, 12, 15, 12});
+				stroke({12, 9, 12, 15});
+				break;
+			default:
+				break;
+		}
+	}
 }
 
 
@@ -4282,6 +5102,11 @@ void Paint_Mode(HudPieceStruct & piece, int mode, bool on, bool enabled, bool ho
 	}
 	unsigned ink = !enabled ? 0x6E7673u : (on ? tk.Lit : 0xDCDFD8u);
 	int const ia = enabled ? ((on || hover) ? 255 : 242) : HUD_DISABLED_ALPHA;
+	if (_LaidPalette) {
+		Draw_Tool_Face(*_Canvas, mode, kx, ky, kw, ink, ia);
+		End_Piece(piece);
+		return;
+	}
 	int const sicon = (mode == MODE_WAYPOINT) ? SICON_WAY : Studio_Icon_For_Glyph(_ModeGlyph[mode]);
 	float const isz = std::min(kw - 10.0f, kh - 10.0f) * 0.78f;
 	float const ix = kx + (kw - isz) * 0.5f;
@@ -4474,6 +5299,28 @@ float Pillow_Tab_Sdf(int tab, float x, float y)
 			d = Pillow_Sdf_Smooth_Union(d, std::min(d_arm_l, d_arm_r), 0.75f);
 			d = Pillow_Sdf_Smooth_Union(d, std::min(d_leg_l, d_leg_r), 0.9f);
 			return std::min(d, d_head);
+		}
+		case 4: {
+			// Sculpted terrain ridge and foreground terrace silhouette for the Ground tab.
+			static float const ridge[] = {
+				4.5f, 38.0f, 15.0f, 17.5f, 22.0f, 25.5f, 30.5f, 12.5f, 43.5f, 38.0f
+			};
+			float const d_ridge = Pillow_Sd_Poly(x, y, ridge, 5) - 0.55f;
+			float const d_base = Pillow_Sd_Round_Box(x, y, 24.0f, 38.2f, 19.8f, 2.6f, 1.1f);
+			return Pillow_Sdf_Smooth_Union(d_ridge, d_base, 0.5f);
+		}
+		case 5: {
+			// Sculpted pine tree silhouette for the Features tab (trees, Tiberium, walls, overlays, smudges, starts).
+			static float const tier1[] = {24.0f, 5.2f, 33.8f, 18.0f, 14.2f, 18.0f};
+			static float const tier2[] = {24.0f, 13.5f, 37.6f, 27.6f, 10.4f, 27.6f};
+			static float const tier3[] = {24.0f, 22.0f, 40.5f, 35.8f,  7.5f, 35.8f};
+			float const d1 = Pillow_Sd_Poly(x, y, tier1, 3) - 0.65f;
+			float const d2 = Pillow_Sd_Poly(x, y, tier2, 3) - 0.65f;
+			float const d3 = Pillow_Sd_Poly(x, y, tier3, 3) - 0.65f;
+			float const d_trunk = Pillow_Sd_Round_Box(x, y, 24.0f, 39.2f, 3.2f, 4.2f, 0.8f);
+			float d = Pillow_Sdf_Smooth_Union(d1, d2, 0.6f);
+			d = Pillow_Sdf_Smooth_Union(d, d3, 0.6f);
+			return Pillow_Sdf_Smooth_Union(d, d_trunk, 0.4f);
 		}
 		default: {
 			// Side-profile tank silhouette with filleted turret, rounded-end barrel, and sloped track lozenge.
@@ -4706,22 +5553,25 @@ void Draw_Pillow_Tab_Icon(ShellCanvasClass & canvas, int tab, float x, float y, 
 }
 
 
-void Paint_Tab(HudPieceStruct & piece, int tab, bool active, bool flash, bool ready, bool hover)
+/// <summary>
+/// Paints a folder tab: the plate, its lit and hover looks and its key. What stands on the plate is drawn by `face`,
+/// which is given the plate's top and height.
+/// </summary>
+template<typename Face>
+void Paint_Tab_Plate(HudPieceStruct const & piece, int slot, bool active, bool flash, bool ready, bool hover, std::string const & chip, Face face)
 {
 	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
-	Begin_Piece(piece, 0x080909u);
 	_Canvas->Tile_Image("HUD_METAL_GRAIN.PNG", piece.X, piece.Y, piece.W, piece.H, 384.0f, 384.0f, 180);
-	float const rise = active ? 3.0f : 11.0f;
+	float const rise = active ? 3.0f : std::min(11.0f, piece.H * 11.0f / 82.0f);
 	float const bot_pad = active ? 0.0f : 3.0f;
 	float const right = piece.X + piece.W;
 	float const ty = piece.Y + rise;
 	float const th = piece.H - rise - bot_pad;
-	Draw_Keycap_Slice(*_Canvas, tk.Atlas, tab, piece.X, ty, piece.W, th, true, 255);
-	float const ix = piece.X + (piece.W - HUD_TAB_ICON) / 2.0f;
-	float const iy = ty + (th - HUD_TAB_ICON) / 2.0f;
+	Draw_Keycap_Slice(*_Canvas, tk.Atlas, slot, piece.X, ty, piece.W, th, true, 255);
 	if (active) {
+		float const glow = std::min({HUD_TAB_ICON, piece.W, th});
 		_Canvas->Fill_Linear_Gradient(piece.X, ty, piece.W, th, tk.Active, 92, tk.Drawer, 232, true, 1.0f);
-		_Canvas->Fill_Radial_Gradient(ix + HUD_TAB_ICON * 0.5f, iy + HUD_TAB_ICON * 0.5f, HUD_TAB_ICON * 0.95f, HUD_TAB_ICON * 0.85f, tk.Active, 78, 28, 0.55f, 0);
+		_Canvas->Fill_Radial_Gradient(piece.X + piece.W * 0.5f, ty + th * 0.5f, glow * 0.95f, glow * 0.85f, tk.Active, 78, 28, 0.55f, 0);
 	} else {
 		_Canvas->Fill_Linear_Gradient(piece.X, ty, piece.W, th, 0x090909u, 36, 0x0D0D0Du, 184, true, 1.0f);
 		if (hover || flash) {
@@ -4742,7 +5592,7 @@ void Paint_Tab(HudPieceStruct & piece, int tab, bool active, bool flash, bool re
 		_Canvas->Polygon_Any(lit_bar, 4, tk.Lit);
 		_Canvas->Polygon_Any(act_bar, 4, tk.Active, 210);
 	}
-	Draw_Pillow_Tab_Icon(*_Canvas, tab, ix, iy, HUD_TAB_ICON, active, hover, flash, tk);
+	face(ty, th);
 	float const shoulder[] = {piece.X, ty + 0.6f, right - 7.0f, ty + 0.6f, right - 0.6f, ty + 7.0f};
 	_Canvas->Polyline(shoulder, 3, 1.2f, active ? tk.Lit : 0x8A918Eu, active ? 225 : 85);
 	_Canvas->Line(right - 0.6f, ty + 7.0f, right - 0.6f, piece.Y + piece.H, 1.2f, 0x050607u, 180);
@@ -4751,14 +5601,46 @@ void Paint_Tab(HudPieceStruct & piece, int tab, bool active, bool flash, bool re
 		_Canvas->Ellipse(right - 12.0f, piece.Y + piece.H - (active ? 14.0f : 16.0f), 6.5f, 6.5f, 0xECB463u, 90);
 		_Canvas->Ellipse(right - 12.0f, piece.Y + piece.H - (active ? 14.0f : 16.0f), 4.0f, 4.0f, ready ? tk.Lit : 0xECB463u);
 	}
-	if (Options.ShowKeyHints) {
-		std::string chip = Command_Key(Find_Command(_TabCommands[tab]));
-		if (!chip.empty() && chip.size() <= 4) {
-			float chipw = std::max(26.0f, _Canvas->Measure(chip.c_str(), SHELL_FONT_HUD_NUM, 16.0f) + 10.0f);
-			_Canvas->Fill(piece.X + 6.0f, ty + 6.0f, chipw, 22.0f, 0x050607u, 200);
-			_Canvas->Text(piece.X + 6.0f + chipw * 0.5f, ty + 7.5f, chip.c_str(), SHELL_FONT_HUD_NUM, 16.0f, active ? tk.Lit : 0xECEEF0u, SHELL_ALIGN_CENTER);
-		}
+	if (!chip.empty() && chip.size() <= 4) {
+		float chipw = std::max(26.0f, _Canvas->Measure(chip.c_str(), SHELL_FONT_HUD_NUM, 16.0f) + 10.0f);
+		_Canvas->Fill(piece.X + 6.0f, ty + 6.0f, chipw, 22.0f, 0x050607u, 200);
+		_Canvas->Text(piece.X + 6.0f + chipw * 0.5f, ty + 7.5f, chip.c_str(), SHELL_FONT_HUD_NUM, 16.0f, active ? tk.Lit : 0xECEEF0u, SHELL_ALIGN_CENTER);
 	}
+}
+
+
+void Paint_Tab(HudPieceStruct & piece, int tab, bool active, bool flash, bool ready, bool hover, bool closed = false)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	std::string const chip = (Options.ShowKeyHints && _TabCommands[tab] != NULL) ? Command_Key(Find_Command(_TabCommands[tab])) : std::string();
+	float top = piece.Y;
+	float height = piece.H;
+	Begin_Piece(piece, 0x080909u);
+	Paint_Tab_Plate(piece, tab, active, flash, ready, hover, chip, [&](float ty, float th) {
+		float const icon_sz = std::min(HUD_TAB_ICON, std::min(piece.W - 8.0f, th - 8.0f));
+		Draw_Pillow_Tab_Icon(*_Canvas, tab, piece.X + (piece.W - icon_sz) / 2.0f, ty + (th - icon_sz) / 2.0f, icon_sz, active, hover, flash, tk);
+		top = ty;
+		height = th;
+	});
+	if (closed) {
+		_Canvas->Fill(piece.X, top, piece.W, height, 0x0A0B0Au, 170);
+	}
+	End_Piece(piece);
+}
+
+
+/// <summary>
+/// A tab with a word on it: what a spectator's list or comparison shows.
+/// </summary>
+void Paint_Word_Tab(HudPieceStruct & piece, int slot, char const * word, std::string const & chip, bool active, bool hover)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	Begin_Piece(piece, 0x080909u);
+	Paint_Tab_Plate(piece, slot, active, false, false, hover, chip, [&](float ty, float th) {
+		float const size = Fit_Size(*_Canvas, word, SHELL_FONT_HUD_LABEL, 22.0f, 14.0f, piece.W - 12.0f);
+		unsigned const ink = active ? tk.Lit : (hover ? 0xF3F5EDu : 0xD0D3CCu);
+		_Canvas->Text(piece.X + piece.W * 0.5f, ty + (th - size) * 0.5f + (chip.empty() ? 0.0f : 6.0f), word, SHELL_FONT_HUD_LABEL, size, ink, SHELL_ALIGN_CENTER);
+	});
 	End_Piece(piece);
 }
 
@@ -4806,10 +5688,14 @@ void Paint_Card_Cameo_Overlays(ShellCanvasClass & canvas, HudPieceStruct const &
 	// Top-right queue count in Barlow Semi Condensed SemiBold (--lit).
 	char text[32];
 	if (card.Count > 0) {
-		sprintf(text, "x%d", card.Count);
+		snprintf(text, sizeof(text), "x%d", card.Count);
 		float const cw = canvas.Measure(text, SHELL_FONT_HUD_LABEL, 16.0f) + 8.0f;
-		canvas.Fill(piece.X + piece.W - cw - 2.0f, piece.Y + 2.0f, cw, 20.0f, 0x050708u, 210);
-		canvas.Text(piece.X + piece.W - 6.0f, piece.Y + 3.0f, text, SHELL_FONT_HUD_LABEL, 16.0f, tk.Lit, SHELL_ALIGN_RIGHT);
+		bool const wide = card.Count >= 100;
+		bool const status = !progress && card.State != CARD_READY && card.Badge[0] && !strchr(card.Badge, '%');
+		float const right = wide ? cameoleft + cameow - 3.0f : piece.X + piece.W - 2.0f;
+		float const top = wide ? (status ? piece.Y + 24.0f : cameotop + 1.0f) : piece.Y + 2.0f;
+		canvas.Fill(right - cw, top, cw, 20.0f, 0x050708u, 210);
+		canvas.Text(right - 4.0f, top + 1.0f, text, SHELL_FONT_HUD_LABEL, 16.0f, tk.Lit, SHELL_ALIGN_RIGHT);
 	}
 
 	// Centered large build counter / READY overlay.
@@ -4844,29 +5730,39 @@ void Paint_Card_Cameo_Overlays(ShellCanvasClass & canvas, HudPieceStruct const &
 		float const rank_shift = (card.Rank > 0) ? (std::clamp(cameoh * 0.28f, 18.0f, 34.0f) + 6.0f) : 0.0f;
 		float const bsz = Fit_Size(canvas, card.Badge, SHELL_FONT_HUD_LABEL, 15.0f, 12.0f, std::max(24.0f, piece.W - 18.0f - rank_shift), 0.04f);
 		float const bw = canvas.Measure(card.Badge, SHELL_FONT_HUD_LABEL, bsz, 0.04f) + 10.0f;
-		canvas.Fill(piece.X + 2.0f + rank_shift, piece.Y + 2.0f, bw, 20.0f, 0x050708u, 215);
-		canvas.Text(piece.X + 7.0f + rank_shift, piece.Y + 3.0f, card.Badge, SHELL_FONT_HUD_LABEL, bsz, badgeink, SHELL_ALIGN_LEFT, 0.04f);
+		float const rim = (card.State == CARD_HELD) ? 6.0f : 0.0f;		// The frame around it would cut the letters.
+		canvas.Fill(piece.X + 2.0f + rank_shift, piece.Y + 2.0f, bw, 20.0f + rim, 0x050708u, 215);
+		canvas.Text(piece.X + 7.0f + rank_shift, piece.Y + 3.0f + rim, card.Badge, SHELL_FONT_HUD_LABEL, bsz, badgeink, SHELL_ALIGN_LEFT, 0.04f);
 	}
 	if (card.Rank > 0) {
 		Draw_Cameo_Rank(canvas, card.Rank, cameoleft, cameotop, cameow, cameoh, false, off && !progress);
 	}
 	if (card.State == CARD_READY) {
 		canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 2.5f, (pulse >= 3) ? SHELL_WHITE : tk.Accent);
+	} else if (card.State == CARD_HELD) {
+		canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 3.0f, tk.Accent);
 	} else if (hover && !off) {
 		canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, Hud_Hover_Outline_Color());
 	}
 	if (Options.ShowKeyHints && slot >= 0 && slot < HUD_CARDS && _GridChip[slot][0] != '\0' && !off) {
 		float const hint = 18.0f;
-		canvas.Fill(piece.X + 3.0f, cameobottom - hint - 4.0f, hint, hint, 0x050708u, 210);
-		canvas.Text(piece.X + 3.0f + hint * 0.5f, cameobottom - hint - 3.0f, _GridChip[slot], SHELL_FONT_HUD_NUM, 13.0f, 0xF3F5EDu, SHELL_ALIGN_CENTER);
+		float const lift = (card.SubId[0] != '\0') ? 10.0f : 0.0f;
+		canvas.Fill(piece.X + 3.0f, cameobottom - hint - 4.0f - lift, hint, hint, 0x050708u, 210);
+		canvas.Text(piece.X + 3.0f + hint * 0.5f, cameobottom - hint - 3.0f - lift, _GridChip[slot], SHELL_FONT_HUD_NUM, 13.0f, 0xF3F5EDu, SHELL_ALIGN_CENTER);
 	}
 }
 
 
-void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, int pulse)
+// The map editor offers units the player may never have seen in a sidebar, so there every card has its name.
+bool Cards_Have_Names(void)
+{
+	return(Map.IsCameoText || _LaidPalette);
+}
+
+
+void Paint_Card_Body(HudPieceStruct const & piece, HudCardStruct const & card, bool hover, int pulse, int slot, bool allow_gpu_anim)
 {
 	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
-	int const slot = (int)(&piece - &_Pieces[PIECE_CARD]);
 	if (card.State == CARD_EMPTY) {
 		if (slot >= 0 && slot < HUD_CARDS) {
 			GpuShell_Clear_Hud_Cameo_Slot(slot);
@@ -4874,7 +5770,6 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 		_Canvas->Set_Transform(_Scale, 0.0f, 0.0f);
 		_Canvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
 		Draw_Drawer_Slice(*_Canvas, tk, piece.X, piece.Y, piece.W, piece.H);
-		End_Piece(piece);
 		return;
 	}
 
@@ -4902,6 +5797,8 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 	float const cameotop = dy / _Scale;
 	float const cameobottom = cameotop + cameoh;
 	float const texttop = cameobottom + 2.0f;
+	int const cw_px = std::max(1, (int)lroundf(cameow * _Scale));
+	int const ch_px = std::max(1, (int)lroundf(cameoh * _Scale));
 	if (cameo != nullptr) {
 		bool const dimmed = (off && !progress) || (card.State == CARD_HOLD);
 		Draw_Cameo(*_Canvas, *cameo, dimmed, cameoleft, cameotop, cameow, cameoh);
@@ -4909,41 +5806,39 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 
 	Paint_Card_Cameo_Overlays(*_Canvas, piece, card, tk, cameoleft, cameotop, cameow, cameoh, cameobottom, off, progress, percent, hover, pulse, slot);
 
-	// Left-aligned 1-line unit name in Barlow Semi Condensed SemiBold.
+	// Left-aligned 1-line unit name in Barlow Semi Condensed SemiBold (plus small ID underneath for look-alike entries only).
 	unsigned const ink = off ? tk.Dim : 0xF3F5EDu;
-	float const inner = piece.W - 10.0f;
-	if (Map.IsCameoText) {
+	if (Cards_Have_Names()) {
 		ShellCanvasClass & canvas = *_Canvas;
-		char const * caption = card.Name;
-		if (card.Type == RTTI_INFANTRYTYPE || card.Type == RTTI_UNITTYPE) {
-			static constexpr std::pair<char const *, char const *> names[] = {
-				{"E1", "LIGHT INF"}, {"E2", "DISC THROWER"}, {"JUMPJET", "JUMPJET"}, {"GHOST", "GHOST"},
-				{"APC", "APC"}, {"LPST", "SENSOR"}, {"MCV", "MCV"}, {"SMECH", "WOLVERINE"},
-				{"MMCH", "TITAN"}, {"HVR", "HOVER MLRS"}, {"SONIC", "DISRUPTOR"}, {"HMEC", "MAMMOTH II"},
-				{"JUGG", "JUGGERNAUT"}, {"LIMPET", "LIMPET"}, {"E3", "ROCKET INF"}, {"WEEDGUY", "CHEM SPRAY"},
-				{"CHAMSPY", "SPY"}, {"SAPC", "SUB APC"}, {"NLPST", "SENSOR"}, {"REPAIR", "REPAIR VEH"},
-				{"NMCV", "MCV"}, {"BGGY", "BUGGY"}, {"BIKE", "CYCLE"}, {"TTNK", "TICK TANK"},
-				{"REAPER", "REAPER"}, {"SUBTANK", "DEVIL'S TONGUE"}, {"STNK", "STEALTH TANK"}, {"ART2", "ARTILLERY"}
-			};
-			if (auto type = Fetch_Techno_Type(card.Type, card.ID)) {
-				for (auto [id, label] : names) {
-					if (strcmp(type->Name(), id) == 0) caption = label;
-				}
-			}
+		bool const lowres = _Height < HUD_SMALL_LINES;
+		if (card.SubId[0] != '\0') {
+			canvas.Fill_Linear_Gradient(piece.X + 1.0f, cameobottom - 18.0f, piece.W - 2.0f, 18.0f, 0x050708u, 0, 0x050708u, 225, true, 1.0f);
+			canvas.Fill(piece.X + 1.0f, cameobottom, piece.W - 2.0f, std::max(1.0f, piece.Y + piece.H - cameobottom - 1.0f), 0x050708u, 225);
+			float const inner = piece.W - 10.0f;
+			float const nsz = 15.0f;
+			std::string const shown = Cameo_Title(canvas, card.Name, SHELL_FONT_HUD_LABEL, nsz, inner);
+			float const isz = Fit_Size(canvas, card.SubId, SHELL_FONT_HUD_NUM, 13.0f, 10.0f, inner);
+			std::string const id_shown = Ellipsis(canvas, card.SubId, SHELL_FONT_HUD_NUM, isz, inner);
+			canvas.Set_Clip(piece.X + 4.0f, cameobottom - 14.0f, inner + 2.0f, piece.Y + piece.H - (cameobottom - 14.0f));
+			canvas.Text(piece.X + 5.0f, cameobottom - 10.0f, shown.c_str(), SHELL_FONT_HUD_LABEL, nsz, ink, SHELL_ALIGN_LEFT);
+			canvas.Text(piece.X + 5.0f, cameobottom + 9.0f, id_shown.c_str(), SHELL_FONT_HUD_NUM, isz, off ? tk.Dim : 0xA7ACB3u, SHELL_ALIGN_LEFT);
+			canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+		} else {
+			float const nsz = lowres ? 18.0f : 16.0f;
+			float const margin = lowres ? 3.0f : 4.0f;
+			float const room = piece.W - 2.0f * margin;
+			std::string const shown = Cameo_Title(canvas, card.Name, SHELL_FONT_HUD_LABEL, nsz, room);
+			canvas.Set_Clip(piece.X + margin, texttop - 2.0f, room, lowres ? 32.0f : 26.0f);
+			canvas.Text(piece.X + margin, texttop + ((lowres ? 26.0f : 20.0f) - nsz) * 0.5f, shown.c_str(), SHELL_FONT_HUD_LABEL, nsz, ink, SHELL_ALIGN_LEFT);
+			canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
 		}
-		float const nsz = Fit_Size(canvas, caption, SHELL_FONT_HUD_LABEL, 16.0f, 11.5f, inner);
-		std::string const shown = Ellipsis(canvas, caption, SHELL_FONT_HUD_LABEL, nsz, inner);
-		canvas.Set_Clip(piece.X + 4.0f, texttop - 2.0f, inner + 2.0f, 26.0f);
-		canvas.Text(piece.X + 5.0f, texttop + (20.0f - nsz) * 0.5f, shown.c_str(), SHELL_FONT_HUD_LABEL, nsz, ink, SHELL_ALIGN_LEFT);
-		canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
 	}
 
 	// Register GPU BC7/BC1 DDS animated cameo + cached premultiplied badge overlay for active cards.
 	if (slot >= 0 && slot < HUD_CARDS) {
-		bool const anim_eligible = (!off && card.State != CARD_HOLD && GpuShell_Ready());
+		bool const anim_eligible = allow_gpu_anim && card.SubId[0] == '\0'
+			&& (!off && card.State != CARD_HOLD && card.Type != RTTI_NONE && GpuShell_Ready());
 		std::string const anim_stem = anim_eligible ? Lookup_Cameo_Stem(card.Stem, card.Cameo) : std::string();
-		int const cw_px = std::max(1, (int)lroundf(cameow * _Scale));
-		int const ch_px = std::max(1, (int)lroundf(cameoh * _Scale));
 		if (anim_eligible && Ensure_Anim_Cameo_Loaded(anim_stem) && Ensure_Cameo_Overlay_Canvas(cw_px, ch_px)) {
 			_CameoOvCanvas->Clear_Transparent();
 			_CameoOvCanvas->Set_Transform(_Scale, -(float)dx, -(float)dy);
@@ -4951,12 +5846,277 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 			Paint_Card_Cameo_Overlays(*_CameoOvCanvas, piece, card, tk, cameoleft, cameotop, cameow, cameoh, cameobottom, off, progress, percent, hover, pulse, slot);
 			_CameoOvCanvas->Sync();
 			GpuShell_Set_Hud_Cameo_Slot(slot, anim_stem.c_str(), SidebarRect.X + dx, dy, cw_px, ch_px,
-				static_cast<uint32_t>(slot) * 230u, _CameoOvCanvas->Get_Pixels(), _CameoOvCanvas->Get_Width(), cw_px, ch_px);
+				hover, _CameoOvCanvas->Get_Pixels(), _CameoOvCanvas->Get_Width(), cw_px, ch_px);
 		} else {
 			GpuShell_Clear_Hud_Cameo_Slot(slot);
 		}
 	}
+}
+
+
+void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, int pulse)
+{
+	int const slot = (int)(&piece - &_Pieces[PIECE_CARD]);
+	Paint_Card_Body(piece, card, hover, pulse, slot, true);
 	End_Piece(piece);
+}
+
+
+void Paint_List_Row(HudPieceStruct const & piece, HudCardStruct const & card, bool hover)
+{
+	if (card.State == CARD_EMPTY || piece.W <= 0.0f || piece.H <= 0.0f) return;
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	ShellCanvasClass & canvas = *_Canvas;
+	bool const off = (card.State == CARD_LOCK || card.State == CARD_BUSY);
+	bool const held = (card.State == CARD_HELD);
+
+	canvas.Set_Clip(piece.X, piece.Y - 2.0f, piece.W, piece.H + 2.0f);
+	if (card.GroupBreak) {
+		canvas.Fill(piece.X + 4.0f, piece.Y - 1.5f, piece.W - 8.0f, 1.5f, tk.Edge, 140);
+	}
+	canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+	canvas.Fill(piece.X, piece.Y, piece.W, piece.H, 0x060809u, off ? 165 : 135);
+	if (held) {
+		canvas.Fill(piece.X, piece.Y, piece.W, piece.H, tk.Active, 52);
+	} else if (hover && !off) {
+		canvas.Fill(piece.X, piece.Y, piece.W, piece.H, 0xFFFFFFu, 18);
+	}
+
+	float const thumb_w = 48.0f;
+	float const thumb_h = 36.0f;
+	float const thumb_x = piece.X + 4.0f;
+	float const thumb_y = piece.Y + floorf((piece.H - thumb_h) * 0.5f + 0.5f);
+	canvas.Fill(thumb_x, thumb_y, thumb_w, thumb_h, 0x040607u, 220);
+	if (HudCameoStruct const * cameo = Fetch_Cameo(card.Stem, card.Cameo)) {
+		Draw_Cameo(canvas, *cameo, off, thumb_x, thumb_y, thumb_w, thumb_h);
+	}
+	canvas.Frame(thumb_x, thumb_y, thumb_w, thumb_h, 1.0f, 0x020304u, 200);
+
+	float badge_reserve = 0.0f;
+	if (held && card.Badge[0] != '\0') {
+		float const bsz = 14.0f;
+		float const bw = canvas.Measure(card.Badge, SHELL_FONT_HUD_LABEL, bsz, 0.04f) + 12.0f;
+		float const bh = 22.0f;
+		float const bx = piece.X + piece.W - bw - 6.0f;
+		float const by = piece.Y + (piece.H - bh) * 0.5f;
+		canvas.Fill(bx, by, bw, bh, 0x050708u, 220);
+		canvas.Text(bx + 6.0f, by + 2.5f, card.Badge, SHELL_FONT_HUD_LABEL, bsz, tk.Accent, SHELL_ALIGN_LEFT, 0.04f);
+		badge_reserve = bw + 10.0f;
+	}
+
+	float const tx = thumb_x + thumb_w + 10.0f;
+	float const tr = piece.X + piece.W - 8.0f - badge_reserve;
+	float const avail_w = std::max(24.0f, tr - tx);
+	float const nsz = 21.0f;
+	float const ny = piece.Y + (piece.H - nsz * 1.15f) * 0.5f;
+	unsigned const ink = off ? tk.Dim : 0xF3F5EDu;
+
+	if (card.SubId[0] != '\0') {
+		float const isz = 15.0f;
+		float const id_w = canvas.Measure(card.SubId, SHELL_FONT_HUD_NUM, isz);
+		float const id_gap = 8.0f;
+		float const name_budget = std::max(24.0f, avail_w - id_gap - id_w);
+		std::string const shown = Cameo_Title(canvas, card.Name, SHELL_FONT_HUD_LABEL, nsz, name_budget);
+		float const name_w = canvas.Measure(shown.c_str(), SHELL_FONT_HUD_LABEL, nsz);
+		canvas.Text(tx, ny, shown.c_str(), SHELL_FONT_HUD_LABEL, nsz, ink, SHELL_ALIGN_LEFT);
+		float const iy = piece.Y + (piece.H - isz * 1.15f) * 0.5f + 1.5f;
+		canvas.Text(tx + name_w + id_gap, iy, card.SubId, SHELL_FONT_HUD_NUM, isz, off ? tk.Dim : 0x9CA4A1u, SHELL_ALIGN_LEFT);
+	} else {
+		std::string const shown = Cameo_Title(canvas, card.Name, SHELL_FONT_HUD_LABEL, nsz, avail_w);
+		canvas.Text(tx, ny, shown.c_str(), SHELL_FONT_HUD_LABEL, nsz, ink, SHELL_ALIGN_LEFT);
+	}
+
+	if (held) {
+		canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 2.5f, tk.Accent);
+	} else if (hover && !off) {
+		canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, Hud_Hover_Outline_Color());
+	} else {
+		canvas.Fill(piece.X, piece.Y + piece.H - 1.0f, piece.W, 1.0f, 0xFFFFFFu, 18);
+	}
+}
+
+
+void Paint_Search_Heading(float x, float y, float w, float h, int tab, bool is_open_tab)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	ShellCanvasClass & canvas = *_Canvas;
+	canvas.Set_Clip(x, y, w, h);
+	canvas.Fill(x, y, w, h, 0x070A0Bu, 200);
+	canvas.Fill(x, y + 3.0f, 3.0f, h - 6.0f, is_open_tab ? tk.Lit : tk.Edge, 220);
+	canvas.Fill(x, y + h - 1.0f, w, 1.0f, tk.Edge, 90);
+	char const * const label = (tab >= 0 && tab < HUD_TABS) ? _TabNames[tab] : "";
+	float const sz = Fit_Size(canvas, label, SHELL_FONT_HUD_LABEL, 18.0f, 13.0f, w - 18.0f);
+	canvas.Text(x + 10.0f, y + (h - sz * 1.15f) * 0.5f, label, SHELL_FONT_HUD_LABEL, sz, is_open_tab ? tk.Lit : tk.Dial, SHELL_ALIGN_LEFT);
+}
+
+
+void Paint_Editor_Grid(HudPieceStruct & grid, bool search_active, bool list_view, bool input_locked)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	for (int slot = 0; slot < HUD_CARDS; ++slot) {
+		GpuShell_Clear_Hud_Cameo_Slot(slot);
+	}
+	_Canvas->Set_Transform(_Scale, 0.0f, 0.0f);
+	_Canvas->Set_Clip(grid.X, grid.Y, grid.W, grid.H);
+	Draw_Drawer_Slice(*_Canvas, tk, grid.X, grid.Y, grid.W, grid.H);
+
+	if (search_active) {
+		std::vector<LivePlay::SearchHeadingSlot> const & headings = LivePlay::Search_Page_Headings();
+		int const open_tab = LivePlay::Palette_Tab();
+		for (LivePlay::SearchHeadingSlot const & h : headings) {
+			Paint_Search_Heading(grid.X, grid.Y + h.Y, grid.W, h.H, h.Tab, h.Tab == open_tab);
+		}
+		if (_EditorSlots == 0) {
+			_Canvas->Set_Clip(grid.X, grid.Y, grid.W, grid.H);
+			_Canvas->Text(grid.X + grid.W * 0.5f, grid.Y + 34.0f, "No matches.", SHELL_FONT_HUD_BODY, 22.0f, tk.Dim, SHELL_ALIGN_CENTER);
+		}
+	}
+
+	for (int slot = 0; slot < _EditorSlots && slot < HUD_CARDS; ++slot) {
+		HudCardStruct const & card = _Cards[slot];
+		if (card.State == CARD_EMPTY) continue;
+		HudPieceStruct const & piece = _Pieces[PIECE_CARD + slot];
+		if (piece.W <= 0.0f || piece.H <= 0.0f) continue;
+		bool const off = (card.State == CARD_LOCK || card.State == CARD_BUSY);
+		bool const hover = SidebarHover::Should_Draw_Card_Outline(SidebarHover::ItemState{
+			_Hover == PIECE_CARD + slot,
+			true,
+			off,
+			input_locked,
+			false
+		});
+		if (list_view) {
+			Paint_List_Row(piece, card, hover);
+		} else {
+			Paint_Card_Body(piece, card, hover, 0, slot, false);
+		}
+	}
+	_Canvas->Set_Clip(grid.X, grid.Y, grid.W, grid.H);
+	End_Piece(grid);
+}
+
+
+void Paint_Search_Bar(HudPieceStruct & piece, bool focused, int hover_part, bool caret_on)
+{
+	using M = LivePlay::SidebarCatalogMetrics;
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	ShellCanvasClass & canvas = *_Canvas;
+	canvas.Set_Transform(_Scale, 0.0f, 0.0f);
+	canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+	canvas.Fill(piece.X, piece.Y, piece.W, piece.H, 0x050708u, 255);
+	canvas.Fill(piece.X, piece.Y, piece.W, 2.0f, 0x000000u, 210);
+	canvas.Fill(piece.X, piece.Y + piece.H - 1.0f, piece.W, 1.0f, 0xFFFFFFu, 24);
+	unsigned const frame_col = focused ? tk.Lit : (hover_part > 0 ? SHELL_WHITE : tk.Edge);
+	canvas.Frame(piece.X, piece.Y, piece.W, piece.H, focused ? 2.0f : 1.5f, frame_col, focused || hover_part > 0 ? 255 : 185);
+
+	std::string const & text = LivePlay::Search_Text();
+	bool const has_text = !text.empty();
+	float const pad_l = 12.0f;
+	float const clear_w = has_text ? M::CLEAR_W : 0.0f;
+	float const pad_r = has_text ? 4.0f : 10.0f;
+	float const tx = piece.X + pad_l;
+	float const room = std::max(16.0f, piece.W - pad_l - pad_r - clear_w);
+	float const sz = 24.0f;
+	float const ty = piece.Y + piece.H * 0.5f - sz * 0.56f;
+
+	float const full_w = text.empty() ? 0.0f : canvas.Measure(text.c_str(), SHELL_FONT_BODY, sz);
+	size_t const caret_pos = LivePlay::Search_Caret_Pos();
+	float const caret_x = (caret_pos == 0 || text.empty())
+		? 0.0f
+		: canvas.Measure(text.substr(0, std::min(caret_pos, text.size())).c_str(), SHELL_FONT_BODY, sz);
+	if (full_w <= room) {
+		_SearchScrollX = 0.0f;
+	} else if (focused) {
+		if (caret_x - _SearchScrollX < 0.0f) _SearchScrollX = std::max(0.0f, caret_x - 20.0f);
+		if (caret_x - _SearchScrollX > room - 4.0f) _SearchScrollX = caret_x - (room - 4.0f);
+		_SearchScrollX = std::clamp(_SearchScrollX, 0.0f, std::max(0.0f, full_w - room + 6.0f));
+	} else {
+		_SearchScrollX = 0.0f;
+	}
+
+	canvas.Set_Clip(tx - 2.0f, piece.Y + 4.0f, room + 4.0f, piece.H - 8.0f);
+	if (focused && LivePlay::Search_Has_Selection()) {
+		size_t const a = std::min(LivePlay::Search_Selection_Start(), text.size());
+		size_t const b = std::min(LivePlay::Search_Selection_End(), text.size());
+		float const sx0 = (a == 0) ? 0.0f : canvas.Measure(text.substr(0, a).c_str(), SHELL_FONT_BODY, sz);
+		float const sx1 = canvas.Measure(text.substr(0, b).c_str(), SHELL_FONT_BODY, sz);
+		canvas.Fill(tx + sx0 - _SearchScrollX, piece.Y + 10.0f, std::max(2.0f, sx1 - sx0), piece.H - 20.0f, tk.Lit, 85);
+	}
+	if (has_text) {
+		canvas.Text(tx - _SearchScrollX, ty, text.c_str(), SHELL_FONT_BODY, sz, 0xF3F5EDu);
+	} else {
+		canvas.Text(tx, ty, "Search", SHELL_FONT_BODY, sz, 0x7E8784u);
+	}
+	if (focused && caret_on) {
+		canvas.Fill(tx + caret_x - _SearchScrollX, piece.Y + 12.0f, 3.0f, piece.H - 24.0f, tk.Lit);
+	}
+
+	canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+	if (has_text) {
+		float const cx = piece.X + piece.W - M::CLEAR_W * 0.5f;
+		float const cy = piece.Y + piece.H * 0.5f;
+		float const r = 8.0f;
+		unsigned const xcol = (hover_part == 2) ? SHELL_WHITE : 0xA7ACB3u;
+		float const d1[] = {cx - r, cy - r, cx + r, cy + r};
+		float const d2[] = {cx + r, cy - r, cx - r, cy + r};
+		canvas.Polyline(d1, 2, 2.4f, xcol);
+		canvas.Polyline(d2, 2, 2.4f, xcol);
+	}
+	End_Piece(piece);
+}
+
+
+void Paint_View_Toggle(HudPieceStruct & piece, bool list_on, bool hover)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	ShellCanvasClass & canvas = *_Canvas;
+	canvas.Set_Transform(_Scale, 0.0f, 0.0f);
+	canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+	canvas.Fill(piece.X, piece.Y, piece.W, piece.H, 0x050708u, 255);
+	canvas.Tile_Image("HUD_METAL_GRAIN.PNG", piece.X, piece.Y, piece.W, piece.H, 384.0f, 384.0f, 160);
+	Draw_Keycap_Slice(canvas, tk.Atlas, 1, piece.X + 1.0f, piece.Y + 1.0f, piece.W - 2.0f, piece.H - 2.0f, false, 235);
+	if (list_on) {
+		canvas.Fill_Linear_Gradient(piece.X + 1.0f, piece.Y + 1.0f, piece.W - 2.0f, piece.H - 2.0f, tk.Active, 88, tk.Drawer, 160, true, 1.0f);
+		canvas.Fill(piece.X, piece.Y + piece.H - 4.0f, piece.W, 4.0f, tk.Lit);
+	} else {
+		canvas.Fill_Linear_Gradient(piece.X + 1.0f, piece.Y + 1.0f, piece.W - 2.0f, piece.H - 2.0f, 0x080A0Bu, 95, 0x0E1112u, 175, true, 1.0f);
+	}
+	if (hover) {
+		canvas.Fill(piece.X + 1.0f, piece.Y + 1.0f, piece.W - 2.0f, piece.H - 2.0f, 0xFFFFFFu, 26);
+	}
+	canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, hover ? SHELL_WHITE : (list_on ? tk.Lit : tk.Edge), hover || list_on ? 255 : 185);
+
+	// 3-row list pictogram: crisp bullet + bar rows matching the sidebar's geometry.
+	unsigned const ink = list_on ? tk.Lit : (hover ? SHELL_WHITE : 0xD0D3CCu);
+	float const ix = piece.X + 15.0f;
+	float const iy = piece.Y + 17.0f;
+	for (int row = 0; row < 3; ++row) {
+		float const ry = iy + row * 12.0f;
+		canvas.Fill(ix, ry, 6.0f, 5.0f, ink);
+		canvas.Fill(ix + 10.0f, ry, 24.0f, 5.0f, ink);
+	}
+	End_Piece(piece);
+}
+
+
+size_t Search_Hit_Caret(float click_x)
+{
+	std::string const & text = LivePlay::Search_Text();
+	if (text.empty() || _Canvas == nullptr) return(0);
+	float const tx = _Pieces[PIECE_SEARCH].X + 12.0f;
+	float const rel = click_x - tx + _SearchScrollX;
+	if (rel <= 0.0f) return(0);
+	float const sz = 24.0f;
+	size_t pos = 0;
+	float prev_w = 0.0f;
+	while (pos < text.size()) {
+		size_t const next = FormTextClass::Next_Char(text, pos);
+		float const w = _Canvas->Measure(text.substr(0, next).c_str(), SHELL_FONT_BODY, sz);
+		if (rel < (prev_w + w) * 0.5f) return(pos);
+		prev_w = w;
+		pos = next;
+	}
+	return(text.size());
 }
 
 
@@ -4971,12 +6131,6 @@ void Paint_Queue_Cameo_Overlays(ShellCanvasClass & canvas, HudPieceStruct const 
 		}
 	}
 	char text[16];
-	if (item.Count > 1) {
-		sprintf(text, "%d", item.Count);
-		float const countw = canvas.Measure(text, SHELL_FONT_HUD_LABEL, 14.0f) + 6.0f;
-		canvas.Fill(piece.X + piece.W - countw - 1.0f, piece.Y + 1.0f, countw, 17.0f, 0x050708u, 220);
-		Number(canvas, piece.X + piece.W - 4.0f, piece.Y + 1.5f, text, SHELL_FONT_HUD_LABEL, 14.0f, tk.Lit, SHELL_ALIGN_RIGHT);
-	}
 	if (item.Queue > 0) {
 		sprintf(text, "%d", item.Queue);
 		canvas.Fill(piece.X + 1.0f, piece.Y + 1.0f, 15.0f, 17.0f, 0x050708u, 220);
@@ -4984,12 +6138,9 @@ void Paint_Queue_Cameo_Overlays(ShellCanvasClass & canvas, HudPieceStruct const 
 	}
 	if (item.Rank > 0) {
 		float const rx = piece.X + ((item.Queue > 0) ? 17.0f : 0.0f);
-		Draw_Cameo_Rank(canvas, item.Rank, rx, piece.Y, piece.W - (rx - piece.X), piece.H, false, item.State == CARD_HOLD);
+		Draw_Cameo_Rank(canvas, item.Rank, rx, piece.Y, cameoleft + width - rx, piece.H, false, item.State == CARD_HOLD);
 	}
 	if (progress || item.State == CARD_READY) {
-		float const scrim_h = 22.0f;
-		float const scrim_y = cameotop + (height - scrim_h) * 0.5f;
-		canvas.Fill(cameoleft, scrim_y, width, scrim_h, 0x050708u, 200);
 		if (item.State == CARD_HOLD) {
 			canvas.Fill(piece.X + 3.0f, piece.Y + 3.0f, 2.5f, 9.0f, tk.Accent);
 			canvas.Fill(piece.X + 7.0f, piece.Y + 3.0f, 2.5f, 9.0f, tk.Accent);
@@ -5000,10 +6151,19 @@ void Paint_Queue_Cameo_Overlays(ShellCanvasClass & canvas, HudPieceStruct const 
 			sprintf(text, "%d%%", percent);
 		}
 		unsigned const qcol = (item.State == CARD_HOLD || item.State == CARD_READY) ? tk.Accent : tk.Lit;
-		float const qcx = piece.X + piece.W * 0.5f;
-		float const qy = scrim_y + 1.0f;
-		Number(canvas, qcx + 1.0f, qy + 1.5f, text, SHELL_FONT_HUD_NUM, 19.0f, 0x000000u, SHELL_ALIGN_CENTER, 230);
-		Number(canvas, qcx, qy, text, SHELL_FONT_HUD_NUM, 19.0f, qcol, SHELL_ALIGN_CENTER);
+		float const qcx = (cameoleft + width + piece.X + piece.W) * 0.5f;		// Beside the picture.
+		float const qy = piece.Y + (piece.H - 23.0f) * 0.5f - 1.0f;
+		Number(canvas, qcx, qy, text, SHELL_FONT_HUD_NUM, 23.0f, qcol, SHELL_ALIGN_CENTER);
+	}
+	if (item.Count > 1) {
+		snprintf(text, sizeof(text), "%d", item.Count);
+		bool const wide = item.Count >= 100;
+		float const size = wide ? 12.0f : 14.0f;
+		float const countw = Number_Width(canvas, text, SHELL_FONT_HUD_LABEL, size) + 6.0f;
+		float const right = wide ? cameoleft + width - 1.0f : piece.X + piece.W - 1.0f;
+		float const top = wide ? cameotop + height - 13.0f : piece.Y + 1.0f;
+		canvas.Fill(right - countw, top, countw, wide ? 13.0f : 17.0f, 0x050708u, 220);
+		Number(canvas, right - 3.0f, top + (wide ? -0.5f : 0.5f), text, SHELL_FONT_HUD_LABEL, size, tk.Lit, SHELL_ALIGN_RIGHT);
 	}
 	if (item.State == CARD_READY || hover) {
 		canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, item.State == CARD_READY ? tk.Accent : SHELL_WHITE);
@@ -5017,6 +6177,11 @@ void Paint_Queue(HudPieceStruct & piece, HudCardStruct const & item, bool hover)
 	int const qslot = (int)(&piece - &_Pieces[PIECE_QUEUE]);
 	_Canvas->Set_Transform(_Scale, 0.0f, 0.0f);
 	_Canvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+	if (piece.W <= 0.0f) {
+		GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_QUEUE + qslot);
+		piece.IsValid = true;
+		return;
+	}
 	if (item.State == CARD_EMPTY) {
 		if (qslot >= 0 && qslot < HUD_QUEUE) {
 			GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_QUEUE + qslot);
@@ -5031,11 +6196,11 @@ void Paint_Queue(HudPieceStruct & piece, HudCardStruct const & item, bool hover)
 	_Canvas->Fill(piece.X, piece.Y, piece.W, piece.H, 0x060809u, 235);
 	int const percent = (item.State == CARD_READY) ? 100 : ((item.State == CARD_BUILDING || item.State == CARD_HOLD) ? std::clamp(item.Stage * 100 / FactoryClass::STEP_COUNT, 0, 100) : 0);
 	bool const progress = (item.State == CARD_BUILDING || item.State == CARD_HOLD);
-	float const width = std::min(54.0f, piece.W - 4.0f);
-	float const height = std::min(46.0f, piece.H - 6.0f);
+	float const width = std::min(74.0f, piece.W - 4.0f);
+	float const height = std::min(56.0f, piece.H - 4.0f);
 	Rect const device = Piece_Rect(piece);
-	int const dx = device.X + (int)floorf((device.Width - width * _Scale) * 0.5f);
-	int const dy = device.Y + (int)floorf(3.0f * _Scale + 0.5f);
+	int const dx = device.X + (int)floorf(2.0f * _Scale + 0.5f);
+	int const dy = device.Y + (int)floorf(2.0f * _Scale + 0.5f);
 	float const cameoleft = dx / _Scale;
 	float const cameotop = dy / _Scale;
 
@@ -5057,7 +6222,7 @@ void Paint_Queue(HudPieceStruct & piece, HudCardStruct const & item, bool hover)
 			Paint_Queue_Cameo_Overlays(*_CameoOvCanvas, piece, item, tk, cameoleft, cameotop, width, height, progress, percent, hover);
 			_CameoOvCanvas->Sync();
 			GpuShell_Set_Hud_Cameo_Slot(HUD_CAMEO_SLOT_QUEUE + qslot, anim_stem.c_str(), SidebarRect.X + dx, dy, cw_px, ch_px,
-				static_cast<uint32_t>(HUD_CAMEO_SLOT_QUEUE + qslot) * 230u, _CameoOvCanvas->Get_Pixels(), _CameoOvCanvas->Get_Width(), cw_px, ch_px);
+				hover, _CameoOvCanvas->Get_Pixels(), _CameoOvCanvas->Get_Width(), cw_px, ch_px);
 		} else {
 			GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_QUEUE + qslot);
 		}
@@ -5090,13 +6255,6 @@ int Tab_Queue_List(int tab, int * list)
 		}
 	}
 	return(count);
-}
-
-
-int Tab_Queue_Count(int tab)
-{
-	int list[BuildQueue::MAX];
-	return(Tab_Queue_List(tab, list));
 }
 
 
@@ -5144,20 +6302,22 @@ BuildingClass * Tab_Queue_Building(int tab, int queue)
 }
 
 
-// The rows of queue tabs the sidebar reserves: enough for the tab with the most queues, none while every tab has a single queue.
+// The rows of queue tabs the sidebar reserves: enough for the highest queue number on a tab with several queues,
+// none while every tab has a single queue.
 int Queue_Rows_Wanted(void)
 {
-	if (!RuleGate::Build_Queues()) {
+	if (!RuleGate::Build_Queues() || LivePlay::Palette_Shown()) {
 		return(0);
 	}
-	int most = 1;
-	for (int tab = 0; tab < HUD_TABS; tab++) {
-		most = std::max(most, Tab_Queue_Count(tab));
+	int places = 0;
+	for (int tab = 0; tab < HUD_BUILD_TABS; tab++) {
+		int list[BuildQueue::MAX];
+		int const count = Tab_Queue_List(tab, list);
+		if (count > 1) {
+			places = std::max(places, list[count - 1] + 1);
+		}
 	}
-	if (most <= 1) {
-		return(0);
-	}
-	return(std::clamp((most + HUD_QTAB_COLS - 1) / HUD_QTAB_COLS, 1, BuildQueue::MAX / HUD_QTAB_COLS));
+	return((places + HUD_QTAB_COLS - 1) / HUD_QTAB_COLS);
 }
 
 
@@ -5298,12 +6458,12 @@ void Paint_Queue_Tab(HudPieceStruct & piece, int number, bool shown, bool active
 		char text[8];
 		sprintf(text, "%d", number);
 		// Slight recessed shadow when inactive, illuminated lit numeral when active.
-		Number(*_Canvas, piece.X + piece.W * 0.5f, piece.Y + (active ? 3.5f : 2.5f), text, SHELL_FONT_HUD_NUM, 19.0f, active ? 0x030507u : 0x000000u, SHELL_ALIGN_CENTER);
-		Number(*_Canvas, piece.X + piece.W * 0.5f, piece.Y + 3.0f, text, SHELL_FONT_HUD_NUM, 19.0f, active ? tk.Lit : (hover ? 0xF3F5EDu : 0x9CA4A1u), SHELL_ALIGN_CENTER);
+		Number(*_Canvas, piece.X + piece.W * 0.5f, piece.Y + (active ? 6.5f : 5.5f), text, SHELL_FONT_HUD_NUM, 30.0f, active ? 0x030507u : 0x000000u, SHELL_ALIGN_CENTER);
+		Number(*_Canvas, piece.X + piece.W * 0.5f, piece.Y + 6.0f, text, SHELL_FONT_HUD_NUM, 30.0f, active ? tk.Lit : (hover ? 0xF3F5EDu : 0x9CA4A1u), SHELL_ALIGN_CENTER);
 		if (percent > 0) {
-			float const bw = piece.W - 6.0f;
-			_Canvas->Fill(piece.X + 3.0f, piece.Y + piece.H - 5.0f, bw, 3.5f, 0x040607u, 220);
-			Draw_Segment_Track(*_Canvas, piece.X + 3.0f, piece.Y + piece.H - 5.0f, bw, 3.5f, 10, percent / 100.0f, 0.0f, ready ? 0xFFFFFFu : (active ? tk.Lit : tk.Accent), ready ? 0xFFFFFFu : tk.Accent, 0x262C2Bu);
+			float const bw = piece.W - 8.0f;
+			_Canvas->Fill(piece.X + 4.0f, piece.Y + piece.H - 7.0f, bw, 5.0f, 0x040607u, 220);
+			Draw_Segment_Track(*_Canvas, piece.X + 4.0f, piece.Y + piece.H - 7.0f, bw, 5.0f, 10, percent / 100.0f, 0.0f, ready ? 0xFFFFFFu : (active ? tk.Lit : tk.Accent), ready ? 0xFFFFFFu : tk.Accent, 0x262C2Bu);
 		}
 	}
 	End_Piece(piece);
@@ -5348,16 +6508,12 @@ struct HudWatchRowStruct
 	bool IsCurrent;
 };
 
-float const HUD_WATCH_TOP = 72.0f;			// The first row of the house list, below its heading.
-float const HUD_WATCH_ROW = 64.0f;
-float const HUD_WATCH_PITCH = 72.0f;
-float const HUD_WATCH_GAP = 6.0f;			// Between the switcher's cells.
+float const HUD_WATCH_GAP = ObserverCompare::GAP;	// Between the switcher's cells.
 
 
 /*
-**	The house switcher's cells: the eye (the way back to no house) at the left, as tall as the
-**	piece, then one cell per house. Up to eight houses sit in one row; more fill two rows of
-**	half height beside the eye, so sixteen keep cells wide enough for their names.
+**	The house switcher's cells: the eye (everybody) at the left, as tall as the piece, then one cell per house.
+**	Up to eight houses sit in one row; more fill two rows beside the eye.
 */
 struct HouseBarLayoutStruct
 {
@@ -5369,15 +6525,15 @@ struct HouseBarLayoutStruct
 HouseBarLayoutStruct House_Bar_Layout(HudPieceStruct const & piece, int count)
 {
 	HouseBarLayoutStruct layout;
-	int const rows = (count > HUD_WATCH_ONE_ROW) ? 2 : 1;
+	int const rows = (count > ObserverCompare::BAR_ONE_ROW) ? 2 : 1;
 	layout.PerRow = (count + rows - 1) / rows;
 	int const cells = layout.PerRow + 1;
-	layout.CellW = std::min(84.0f, (piece.W - HUD_WATCH_GAP * (cells - 1)) / cells);
+	layout.CellW = (piece.W - HUD_WATCH_GAP * (cells - 1)) / cells;
 	layout.CellH = (rows == 1) ? piece.H : (piece.H - HUD_WATCH_GAP) / 2.0f;
 	return(layout);
 }
 
-// Where the switcher's cell of house `index` starts.
+// Where the switcher's cell `index` starts.
 float House_Bar_X(HudPieceStruct const & piece, HouseBarLayoutStruct const & layout, int index)
 {
 	return(piece.X + (index % layout.PerRow + 1) * (layout.CellW + HUD_WATCH_GAP));
@@ -5397,6 +6553,8 @@ struct ObserverEvent
 	Coord Position;
 	bool Located;
 	int Count;
+	ObserverBattle::Battle Fight;
+	unsigned Serial = 0;
 };
 
 struct ObserverStats
@@ -5405,10 +6563,39 @@ struct ObserverStats
 	int Value[4] = {};
 	int Units = 0;
 	int PowerLoss = -1;
+	long long Destroyed = 0;
+	long long Lost = 0;
 	bool Out = false;
-	unsigned Harvest[HUD_INCOME_RING] = {};
-	int Seconds[HUD_INCOME_RING] = {};
-	int LastSecond = -1;
+	ObserverCompare::History History;
+};
+
+struct ObserverItem
+{
+	TechnoTypeClass const * Type;
+	int Slot;
+	int Count;
+	int Progress;
+	char const * Status;
+	int Line;
+};
+
+struct ObserverSide
+{
+	int Army = 0;
+	int Bank = 0;
+	int Income = 0;
+	int Spending = 0;
+	int Harvesters = 0;
+	long long Destroyed = 0;
+	long long Lost = 0;
+	int Power = 0;
+	int Low = 0;
+	int Units = 0;
+	int APM = 0;
+	int Humans = 0;
+	int Members = 0;
+	int Alive = 0;
+	std::vector<ObserverItem> Items;
 };
 
 struct ObserverPanel
@@ -5416,18 +6603,27 @@ struct ObserverPanel
 	ObserverStats Stats[HUD_WATCH_HOUSES];
 	int Count = 0;
 	int Alive = 0;
+	int Players = 0;
 	int Metric = 0;
 	int Sample = -100;
 	int Offset = 0;
 	int Filter = -1;
 	int Revision = 0;
-	int Timer = 0;
 	std::vector<std::string> Timers;
 	int Focus = -1;
 	std::string Inspect;
 	std::vector<ObserverEvent> Events;
-	Point2D Back;
-	bool HasBack = false;
+	std::vector<Point2D> RadarPixels;
+	ObserverCompare::Pins<HUD_WATCH_HOUSES> Pins;
+	ObserverSide Side[2];
+	bool Compare = false;
+	ObserverCompare::View View = ObserverCompare::OVERVIEW;
+	int Page = 0;
+	int Pages = 1;
+	int RosterClick = -1;
+	unsigned ClickTime = 0;
+	Point2D ClickAt;
+	unsigned Serial = 0;
 	int CivicAlertSeen = 0;
 	uint32_t RiotDispatchesSeen = 0u;
 	uint32_t StationsDestroyedSeen = 0u;
@@ -5435,48 +6631,115 @@ struct ObserverPanel
 };
 
 ObserverPanel _Observer;
-enum ObserverButton { OBS_ALL, OBS_PREV, OBS_NEXT, OBS_INFO, OBS_OLDER, OBS_LIVE, OBS_NEWER, OBS_BACK, OBS_COUNT };
+ObserverCompare::Layout _ObserverLayout;
+unsigned long long _ObserverLaid = 0;	// What the layout was made for (Observer_Layout_Key).
+
+enum ObserverButton {
+	OBS_ALL, OBS_PREV, OBS_NEXT, OBS_COMPARE, OBS_BASE, OBS_FOLLOW,
+	OBS_INFO, OBS_OLDER, OBS_LIVE, OBS_NEWER, OBS_FIGHT, OBS_BACK, OBS_COUNT
+};
+
+struct ObserverButtonDef
+{
+	char const * Label;		// None for the eye and the readout.
+	char const * Title;
+	char const * Key;
+};
+
+ObserverButtonDef const _ObserverDefs[OBS_COUNT] = {
+	{nullptr, "All players", "0"},
+	{"< PREV", "Previous player", "["},
+	{"NEXT >", "Next player", "]"},
+	{"COMPARE", "Compare players", "C"},
+	{"BASE", "Go to the base", "B"},
+	{"FOLLOW", "Follow the selected unit", "F"},
+	{nullptr, "", ""},
+	{"< OLDER", "Older event", ""},
+	{"LIVE", "Latest event", ""},
+	{"NEWER >", "Newer event", ""},
+	{"FIGHT", "Go to the biggest fight", "SPACE"},
+	{"BACK", "Go back to the last view", "BACKSPACE"},
+};
+
+int const HUD_OBSERVER_BAR = BAR_COUNT + HUD_TEAMS;	// Added to a spectator's bar button, after the bar's own and the teams.
+static_assert(BAR_EDITOR_OPT_BASE >= HUD_OBSERVER_BAR + OBS_COUNT, "editor option hits must not overlap observer bar hits");
 HudPieceStruct _ObserverButtons[OBS_COUNT];
 
-void Observer_Event(HouseClass const * house, std::string const & text, Coord const * where = nullptr)
+bool Comparing_Houses()
+{
+	return _Observer.Compare;
+}
+
+
+int Observer_Slot(HouseClass const * house)
+{
+	for (int i = 0; i < _Observer.Count; ++i) {
+		if (_Observer.Stats[i].House == house) return i;
+	}
+	return -1;
+}
+
+
+bool Observer_Matches(ObserverEvent const & event)
+{
+	int const filter = _Observer.Filter;
+	if (filter == -1 || event.Slot < 0) return true;
+	if (filter == -2) return _Observer.Pins.Side(event.Slot) >= 0 || _Observer.Pins.Side(event.Fight.Second) >= 0;
+	return event.Slot == filter || event.Fight.Includes(filter);
+}
+
+
+int Observer_Index(int offset)
+{
+	for (int i = 0; i < (int)_Observer.Events.size(); ++i) {
+		if (Observer_Matches(_Observer.Events[i]) && offset-- == 0) return i;
+	}
+	return -1;
+}
+
+
+void Observer_Publish(ObserverEvent event, int previous = -1)
 {
 	auto & panel = _Observer;
-	int slot = -1;
-	if (house != nullptr) {
-		for (int i = 0; i < panel.Count; ++i) {
-			if (panel.Stats[i].House == house) {
-				slot = i;
-				break;
-			}
-		}
-		if (slot < 0) return;
-	}
 	auto & events = panel.Events;
-	if (where) {
-		for (auto & event : events) {
-			if (Frame - event.Tick > 5 * TICKS_PER_SECOND) break;
-			if (event.Slot != slot || event.Text != text || !event.Located) continue;
-			int dx = (event.Position.X - where->X) / 256;
-			int dy = (event.Position.Y - where->Y) / 256;
-			if (dx * dx + dy * dy > 36) continue;
-			if (text != "FIGHTING") {
-				++event.Count;
-				++panel.Revision;
-			}
-			return;
-		}
-	}
-	events.insert(events.begin(), {slot, Frame, Scen ? int(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0, text, where ? *where : Coord(0, 0, 0), where != nullptr, 1});
+	int const held = panel.Offset > 0 ? Observer_Index(panel.Offset) : -1;
+	unsigned const serial = held >= 0 ? events[held].Serial : 0;
+	if (previous >= 0) events.erase(events.begin() + previous);
+	else event.Serial = ++panel.Serial;
+	event.Seconds = Scen ? int(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0;
+	events.insert(events.begin(), std::move(event));
 	if (events.size() > 100) events.pop_back();
-	if (panel.Offset > 0 && (panel.Filter < 0 || panel.Filter == slot || slot < 0)) {
-		int count = 0;
+	if (panel.Offset > 0) {
+		int offset = 0;
 		for (auto const & entry : events) {
-			if (panel.Filter < 0 || entry.Slot == panel.Filter || entry.Slot < 0) ++count;
+			if (!Observer_Matches(entry)) continue;
+			panel.Offset = offset++;
+			if (entry.Serial == serial) break;
 		}
-		panel.Offset = std::min(panel.Offset + 1, std::max(0, count - 1));
+		if (!offset) panel.Offset = 0;
 	}
 	++panel.Revision;
 }
+
+
+void Observer_Event(HouseClass const * house, std::string const & text, Coord const * where = nullptr)
+{
+	int const slot = house ? Observer_Slot(house) : -1;
+	if (house && slot < 0) return;
+	if (where) {
+		for (auto & event : _Observer.Events) {
+			if (Frame - event.Tick > 5 * TICKS_PER_SECOND || event.Slot != slot || event.Text != text || !event.Located) continue;
+			int const dx = (event.Position.X - where->X) / 256;
+			int const dy = (event.Position.Y - where->Y) / 256;
+			if (dx * dx + dy * dy > 36) continue;
+			++event.Count;
+			++_Observer.Revision;
+			return;
+		}
+	}
+	Observer_Publish({slot, int(Frame), 0, text, where ? *where : Coord(0, 0, 0), where != nullptr, 1, {}});
+}
+
 
 bool Observer_Harvester(TechnoClass const * object)
 {
@@ -5484,6 +6747,133 @@ bool Observer_Harvester(TechnoClass const * object)
 	auto const & type = static_cast<UnitClass const *>(object)->Class;
 	return type->IsToHarvest || type->IsToVeinHarvest;
 }
+
+void Observer_Report(TechnoClass const * object, HouseClass const * attacker, bool destroyed)
+{
+	int const from = Observer_Slot(attacker);
+	int const to = Observer_Slot(object->House);
+	if (from < 0 || to < 0 || from == to) return;
+	using ObserverBattle::Target;
+	Target kind = Observer_Harvester(object) ? Target::HARVESTER : Target::UNIT;
+	if (object->Fetch_RTTI() == RTTI_BUILDING) {
+		auto const * type = static_cast<BuildingClass const *>(object)->Class;
+		kind = type->IsConstructionYard || type->IsRefinery || type->IsWeaponsFactory || type->IsTechBuilding
+			? Target::KEY_STRUCTURE : Target::STRUCTURE;
+	}
+	Coord const where = object->Center_Coord();
+	ObserverBattle::Hit const hit{from, to, int(Frame), where.X / 256, where.Y / 256, kind, destroyed,
+		destroyed ? object->TClass->Cost_Of(object->House) : 0, destroyed ? object->TClass->Full_Name() : nullptr};
+	if (destroyed) {
+		_Observer.Stats[from].Destroyed += std::max(hit.Cost, 0);
+		_Observer.Stats[to].Lost += std::max(hit.Cost, 0);
+	}
+	auto & events = _Observer.Events;
+	for (int i = 0; i < (int)events.size(); ++i) {
+		auto & event = events[i];
+		if (Frame - event.Tick > (ObserverBattle::MERGE_SECONDS + 1) * TICKS_PER_SECOND) break;
+		auto & fight = event.Fight;
+		if (!fight.Can_Merge(hit, TICKS_PER_SECOND)) continue;
+		fight.Add(hit);
+		event.Position = where;
+		if (!destroyed && event.Text == fight.Label() && Frame - event.Tick < TICKS_PER_SECOND) return;
+		event.Text = fight.Label();
+		event.Tick = Frame;
+		if (i == 0) {
+			event.Seconds = Scen ? int(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0;
+			++_Observer.Revision;
+		} else {
+			Observer_Publish(std::move(event), i);
+		}
+		return;
+	}
+	ObserverBattle::Battle fight;
+	fight.Add(hit);
+	Observer_Publish({from, int(Frame), 0, fight.Label(), where, true, 1, std::move(fight)});
+}
+
+
+void Add_Observer_Unit(std::vector<ObserverItem> & items, TechnoTypeClass const * type, int slot)
+{
+	for (auto & item : items) {
+		if (item.Type == type) {
+			++item.Count;
+			return;
+		}
+	}
+	items.push_back({type, slot, 1, -1, "", 0});
+}
+
+
+void Observer_Production()
+{
+	int line[2] = {};
+	for (int f = 0; f < Factories.Count(); ++f) {
+		auto * factory = Factories[f];
+		if (!factory || !factory->Has_Production_Target()) continue;
+		int const slot = Observer_Slot(factory->Get_House());
+		int const side = _Observer.Pins.Side(slot);
+		if (side < 0 || _Observer.Stats[slot].Out) continue;
+		int const number = ++line[side];
+		auto & items = _Observer.Side[side].Items;
+		if (auto const * current = factory->Get_Object()) {
+			int const percent = std::clamp(factory->Completion() * 100 / FactoryClass::STEP_COUNT, 0, 100);
+			char const * state = factory->Has_Completed() ? "READY" : !factory->Is_Building() ? "HOLD" : "";
+			items.push_back({current->Techno_Type_Class(), slot, 1, percent, state, number});
+		}
+		for (int i = 0; i < factory->Pending_Count(); ++i) {
+			auto const * type = factory->Waiting_Type(i);
+			if (!type) break;
+			if (!items.empty() && items.back().Line == number && items.back().Progress < 0 && items.back().Type == type) {
+				++items.back().Count;
+			} else {
+				items.push_back({type, slot, 1, -1, "QUEUE", number});
+			}
+		}
+	}
+}
+
+
+void Observer_Compare_Sample()
+{
+	auto & panel = _Observer;
+	for (int i = 0; i < panel.Count; ++i) {
+		int const index = panel.Pins.Side(i);
+		if (index < 0) continue;
+		auto & side = panel.Side[index];
+		auto const & stat = panel.Stats[i];
+		auto * house = stat.House;
+		++side.Members;
+		side.Destroyed += stat.Destroyed;
+		side.Lost += stat.Lost;
+		if (house->IsHuman) {
+			side.APM += CommandStats::Average_APM(house);
+			++side.Humans;
+		}
+		if (stat.Out) continue;
+		++side.Alive;
+		side.Army += stat.Value[0];
+		side.Bank += house->Own_Money();
+		side.Harvesters += stat.Value[3];
+		side.Units += stat.Units;
+		side.Power += house->Power - house->Drain;
+		side.Low += house->Power < house->Drain;
+		for (auto pair : {std::pair{&side.Income, stat.History.Income}, std::pair{&side.Spending, stat.History.Spending}}) {
+			*pair.first = *pair.first < 0 || pair.second < 0 ? -1 : *pair.first + pair.second;
+		}
+	}
+	if (panel.View == ObserverCompare::PRODUCTION) Observer_Production();
+	panel.Pages = 1;
+	for (auto & side : panel.Side) {
+		if (panel.View == ObserverCompare::ARMY) {
+			std::stable_sort(side.Items.begin(), side.Items.end(), [](auto const & a, auto const & b) {
+				return a.Count > b.Count;
+			});
+		}
+		panel.Pages = std::max(panel.Pages, (int(side.Items.size()) + ObserverCompare::PAGE_SIZE - 1) / ObserverCompare::PAGE_SIZE);
+	}
+	panel.Page = std::clamp(panel.Page, 0, panel.Pages - 1);
+}
+
 
 void Observer_Sample()
 {
@@ -5493,6 +6883,7 @@ void Observer_Sample()
 	HouseClass * houses[HUD_WATCH_HOUSES];
 	panel.Count = Observer_View_Houses(houses, HUD_WATCH_HOUSES);
 	panel.Alive = 0;
+	panel.Players = (PlayerPtr != NULL && !PlayerPtr->IsObserver) ? 1 : 0;	// one who was beaten and stayed counts
 	panel.Focus = -1;
 	panel.Inspect.clear();
 	for (int i = 0; i < panel.Count; ++i) {
@@ -5506,7 +6897,10 @@ void Observer_Sample()
 		if (house == Observer_View_House()) panel.Focus = i;
 		if (!stat.Out && house->IsDefeated) Observer_Event(house, "ELIMINATED");
 		stat.Out = house->IsDefeated;
-		if (!stat.Out) ++panel.Alive;
+		if (!Horde::Is_Horde(house)) {
+			++panel.Players;
+			if (!stat.Out) ++panel.Alive;
+		}
 		if (house->Drain > house->Power) {
 			if (stat.PowerLoss == -1) stat.PowerLoss = Frame;
 			if (stat.PowerLoss >= 0 && Frame - stat.PowerLoss >= 3 * TICKS_PER_SECOND) {
@@ -5519,21 +6913,21 @@ void Observer_Sample()
 		}
 		stat.Value[0] = stat.Value[3] = stat.Units = 0;
 		stat.Value[1] = house->Available_Money();
-		int second = Frame / TICKS_PER_SECOND;
-		if (stat.LastSecond != second) {
-			stat.LastSecond = second;
-			int last = second % HUD_INCOME_RING;
-			stat.Harvest[last] = house->HarvestedCredits;
-			stat.Seconds[last] = second + 1;
-			stat.Value[2] = -1;
-			for (int age = 60; age >= 5; --age) {
-				int first = (last + HUD_INCOME_RING - age) % HUD_INCOME_RING;
-				if (second >= age && stat.Seconds[first] == second - age + 1) {
-					long long gain = (long long)stat.Harvest[last] - stat.Harvest[first];
-					stat.Value[2] = int(std::max(0LL, gain) * 60 / age);
-					break;
-				}
-			}
+	}
+	panel.Pins.Refresh(panel.Count, [&](int i, int j) {
+		return Shell_Score_Same_Team((int)houses[i]->HeapID, (int)houses[j]->HeapID);
+	});
+	if (panel.Compare && !panel.Pins.Select(-1)) {
+		panel.Compare = false;
+		panel.Filter = -1;
+		panel.Offset = 0;
+	}
+	if (panel.Compare) {
+		for (auto & side : panel.Side) {
+			ObserverSide fresh;
+			fresh.Items.swap(side.Items);
+			fresh.Items.clear();
+			side = std::move(fresh);
 		}
 	}
 	for (int n = 0; n < Technos.Count(); ++n) {
@@ -5551,11 +6945,25 @@ void Observer_Sample()
 			if (Observer_Harvester(object)) ++stat.Value[3];
 			else if (object->Get_Primary_Weapon()) {
 				++stat.Units;
-				stat.Value[0] += object->Techno_Type_Class()->Cost_Of(object->House);
+				auto const * type = object->Techno_Type_Class();
+				stat.Value[0] += type->Cost_Of(object->House);
+				if (panel.Compare && !stat.Out && panel.View == ObserverCompare::ARMY) {
+					int const side = panel.Pins.Side(i);
+					if (side >= 0) {
+						auto & items = panel.Side[side].Items;
+						Add_Observer_Unit(items, type, i);
+					}
+				}
 			}
 			break;
 		}
 	}
+	for (int i = 0; i < panel.Count; ++i) {
+		auto & stat = panel.Stats[i];
+		stat.History.Record(Frame / TICKS_PER_SECOND, houses[i]->HarvestedCredits, houses[i]->CreditsSpent, stat.Value[0]);
+		stat.Value[2] = stat.History.Income;
+	}
+	if (panel.Compare) Observer_Compare_Sample();
 	if (RoadTraffic::Is_Active()) {
 		int const alert = static_cast<int>(RoadTraffic::Civic_Alert_Level());
 		if (alert > panel.CivicAlertSeen) {
@@ -5594,11 +7002,79 @@ void Observer_Sample()
 	}
 }
 
-float House_List_Pitch(HudPieceStruct const & piece, int count)
+/// <summary>
+/// What a spectator's sidebar is laid out for: it is laid out again when this changes.
+/// </summary>
+unsigned long long Observer_Layout_Key()
 {
-	float const room = piece.H - HUD_WATCH_TOP - 16.0f;
-	if (count > 0 && count <= 8) return 126;
-	return(count > 0 ? std::min(HUD_WATCH_PITCH, room / count) : HUD_WATCH_PITCH);
+	auto const & pins = _Observer.Pins;
+	unsigned long long key = Hash_Add(1469598103934665603ULL, (unsigned)Spectate_Mode());
+	key = Hash_Add(Hash_Add(key, _Observer.Compare), _Observer.Compare && _Observer.View != ObserverCompare::OVERVIEW && _Observer.Pages > 1);
+	key = Hash_Add(Hash_Add(key, pins.CanGroup), _Observer.Timers.size());
+	for (int place = 0; place < pins.Count; ++place) key = Hash_Add(key, pins.Order[place] * 2 + pins.Break(place));
+	return(key);
+}
+
+
+/// <summary>
+/// Works out a spectator's sidebar below the radar for the view in hand.
+/// </summary>
+void Observer_Arrange()
+{
+	auto const & pins = _Observer.Pins;
+	int breaks = 0;
+	for (int place = 0; place < pins.Count; ++place) breaks += pins.Break(place);
+	auto const face = Spectate_Mode() == 2 ? ObserverCompare::PLAYER : _Observer.Compare ? ObserverCompare::COMPARE : ObserverCompare::LIST;
+	_ObserverLayout = ObserverCompare::Arrange(face, pins.Count, breaks, int(_Observer.Timers.size()), pins.CanGroup);
+	_ObserverLaid = Observer_Layout_Key();
+}
+
+
+/// <summary>
+/// Places the pieces only a spectator has, and the tabs and readouts that stand elsewhere than a player's.
+/// </summary>
+void Observer_Place(float left, float inner)
+{
+	auto const & at = _ObserverLayout;
+	auto const & panel = _Observer;
+	bool const watching = Spectate_Mode() == 2;
+	bool const items = panel.Compare && panel.View != ObserverCompare::OVERVIEW && panel.Pages > 1;
+	int const tabs = panel.Compare && !watching ? 3 : HUD_BUILD_TABS;
+	for (int tab = 0; tab < HUD_TABS; ++tab) {
+		Set_Piece(PIECE_TAB + tab, left + tab * inner / tabs, at.Tabs, tab < tabs ? inner / tabs : 0.0f, ObserverCompare::TAB_HEIGHT);
+	}
+	Set_Piece(PIECE_HOUSEBAR, left, ObserverCompare::BAR_TOP, inner, at.BarHeight);
+	Set_Piece(PIECE_ACTIVITY, left, at.Activity, inner, at.ActivityFoot - at.Activity);
+	Set_Piece(PIECE_TEAMS, 0.0f, 0.0f, 0.0f, 0.0f);
+	if (watching) return;
+	Set_Piece(PIECE_CREDITS, left, 58.0f, inner, 83.0f);
+	Set_Piece(PIECE_POWER, 0.0f, 0.0f, 0.0f, 0.0f);
+	Set_Piece(PIECE_PAGER, 0.0f, 0.0f, 0.0f, 0.0f);
+	if (!panel.Compare) {
+		Set_Piece(PIECE_HOUSELIST, left, at.Body, inner, std::max(0, at.Activity - ObserverCompare::GAP - at.Body));
+		return;
+	}
+	Set_Piece(PIECE_HOUSELIST, left, at.Body, inner, items ? ObserverCompare::PAGER_TOP - 2 : ObserverCompare::COMPARE_FOOT);
+	if (items) Set_Piece(PIECE_PAGER, left, at.Body + ObserverCompare::PAGER_TOP, inner, ObserverCompare::PAGER_HEIGHT);
+	if (panel.Pins.CanGroup) {
+		Set_Piece(PIECE_TEAMS, left, at.Body + ObserverCompare::COMPARE_FOOT + ObserverCompare::GAP, inner, ObserverCompare::PAGER_HEIGHT);
+	}
+}
+
+
+// Where the list's player at this place of the order starts.
+float Watch_Row_Y(int place)
+{
+	int gaps = 0;
+	for (int i = 1; i <= place; ++i) gaps += _Observer.Pins.Break(i);
+	return(_Pieces[PIECE_HOUSELIST].Y + place * _ObserverLayout.Pitch + gaps * ObserverCompare::TEAM_GAP);
+}
+
+
+// Where the activity list's event starts, counted from the newest shown; the heading is one above the first.
+float Activity_Row_Y(int row)
+{
+	return(_Pieces[PIECE_ACTIVITY].Y + _ObserverLayout.Timers * ObserverCompare::TIMER + ObserverCompare::HEADING + row * ObserverCompare::EVENT);
 }
 
 
@@ -5606,85 +7082,301 @@ void Paint_House_List(HudPieceStruct & piece, HudWatchRowStruct const * rows, in
 {
 	Begin_Piece(piece, SHELL_PANEL);
 	auto & panel = _Observer;
-	char const * labels[] = {"ARMY", "CR", "+/MIN", "HARV"};
-	float width = piece.W / 4;
-	for (int i = 0; i < 4; ++i) {
-		float x = piece.X + width * i;
-		bool on = panel.Metric == i;
-		_Canvas->Fill(x, piece.Y, width - 4, 60, on ? HUD_OBSERVER_GREY_TEXT : SHELL_PANEL2);
-		_Canvas->Text(x + width / 2, piece.Y + 16, labels[i], SHELL_FONT_HUD_LABEL, 22, on ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_CENTER);
-	}
 	int peak = 1;
 	for (int i = 0; i < count; ++i) {
 		if (!rows[i].IsDefeated) peak = std::max(peak, panel.Stats[i].Value[panel.Metric]);
 	}
-	float pitch = House_List_Pitch(piece, count);
-	for (int i = 0; i < count; ++i) {
-		auto & row = rows[i];
-		float x = piece.X, y = piece.Y + HUD_WATCH_TOP + i * pitch;
-		int value = panel.Stats[i].Value[panel.Metric];
+	// The lines of text close up as the rows get lower.
+	bool const three = _ObserverLayout.Lines == 3;
+	float const high = _ObserverLayout.Pitch - ObserverCompare::ROW_GAP;
+	float const spare = three ? (_ObserverLayout.Pitch - 110) / 16.0f : (_ObserverLayout.Pitch - 63) / 47.0f;
+	float const first = three ? 8 + 7 * spare : 2 + 10 * spare;
+	float const second = three ? 42 + 12 * spare : 28 + 26 * spare;
+	float const third = 68 + 15 * spare;
+	for (int place = 0; place < count; ++place) {
+		int const slot = panel.Pins.Order[place];
+		if (slot >= count) continue;
+		auto & row = rows[slot];
+		auto & stat = panel.Stats[slot];
+		float x = piece.X, y = Watch_Row_Y(place);
+		int value = stat.Value[panel.Metric];
 		auto ink = row.IsDefeated ? SHELL_MUTED : SHELL_WHITE;
-		_Canvas->Fill(x, y, piece.W, pitch - 8, SHELL_PANEL2);
-		_Canvas->Fill(x, y, 7, pitch - 8, row.Colour);
-		_Canvas->Text(x + 16, y + 16, std::to_string(i + 1).c_str(), SHELL_FONT_HUD_NUM, 22, ink);
-		auto name = Ellipsis(*_Canvas, row.Name, SHELL_FONT_BODY_BOLD, 23, 174);
-		_Canvas->Text(x + 54, y + 15, name.c_str(), SHELL_FONT_BODY_BOLD, 23, ink);
-		_Canvas->Text(x + 236, y + 18, row.IsNod ? "NOD" : "GDI", SHELL_FONT_HUD_LABEL, 18, SHELL_SOFT);
+		_Canvas->Fill(x, y, piece.W, high, SHELL_PANEL2);
+		_Canvas->Fill(x, y, 7, high, row.Colour);
+		_Canvas->Text(x + 16, y + first + 1, std::to_string(slot + 1).c_str(), SHELL_FONT_HUD_NUM, 22, ink);
 		std::string label = row.IsDefeated ? "OUT" : value < 0 ? "--" : std::to_string(value);
-		_Canvas->Text(x + piece.W - 10, y + 16, label.c_str(), SHELL_FONT_HUD_NUM, Fit_Size(*_Canvas, label.c_str(), SHELL_FONT_HUD_NUM, 22, 14, 110), ink, SHELL_ALIGN_RIGHT);
-		if (!row.IsDefeated && value > 0) _Canvas->Fill(x, y + pitch - 12, piece.W * value / peak, 4, row.Colour);
-		if (count <= 8 && !row.IsDefeated) {
-			auto & stat = panel.Stats[i];
-			char extra[96];
-			snprintf(extra, sizeof(extra), "%d CR     %d HARV     %d UNITS", stat.Value[1], stat.Value[3], stat.Units);
-			_Canvas->Text(x + 16, y + 54, extra, SHELL_FONT_HUD_LABEL, Fit_Size(*_Canvas, extra, SHELL_FONT_HUD_LABEL, 19, 12, 380), SHELL_SOFT);
-			bool low = stat.House && stat.House->Power < stat.House->Drain;
-			snprintf(extra, sizeof(extra), "%s    %s", low ? "LOW POWER" : "POWER OK", row.Play);
-			auto state = Ellipsis(*_Canvas, extra, SHELL_FONT_HUD_LABEL, 17, 380);
-			_Canvas->Text(x + 16, y + 83, state.c_str(), SHELL_FONT_HUD_LABEL, 17, low ? SHELL_AMBER : SHELL_MUTED);
+		float const size = Fit_Size(*_Canvas, label.c_str(), SHELL_FONT_HUD_NUM, 22, 14, 110);
+		float const room = piece.W - 76 - _Canvas->Measure(label.c_str(), SHELL_FONT_HUD_NUM, size);
+		auto name = Ellipsis(*_Canvas, row.Name, SHELL_FONT_BODY_BOLD, 23, room);
+		_Canvas->Text(x + 54, y + first, name.c_str(), SHELL_FONT_BODY_BOLD, 23, ink);
+		_Canvas->Text(x + piece.W - 10, y + first + 1, label.c_str(), SHELL_FONT_HUD_NUM, size, ink, SHELL_ALIGN_RIGHT);
+		if (!row.IsDefeated && value > 0) _Canvas->Fill(x, y + high - 4, piece.W * value / peak, 4, row.Colour);
+		_Canvas->Text(x + 16, y + second, row.IsNod ? "NOD" : "GDI", SHELL_FONT_HUD_LABEL, 19, row.IsDefeated ? SHELL_MUTED : SHELL_SOFT);
+		if (!row.IsDefeated) {
+			std::string const figures[] = {std::to_string(stat.Value[1]) + " CR", std::to_string(stat.Value[3]) + " HARV", std::to_string(stat.Units) + " UNITS"};
+			float const columns[] = {70, 186, 276, piece.W};
+			float fit = 19;
+			for (int i = 0; i < 3; ++i) fit = Fit_Size(*_Canvas, figures[i].c_str(), SHELL_FONT_HUD_LABEL, fit, 12, columns[i + 1] - columns[i] - 8);
+			for (int i = 0; i < 3; ++i) _Canvas->Text(x + columns[i], y + second, figures[i].c_str(), SHELL_FONT_HUD_LABEL, fit, SHELL_SOFT);
+			if (three) {
+				bool low = stat.House && stat.House->Power < stat.House->Drain;
+				std::string const state = Ellipsis(*_Canvas, (std::string(low ? "LOW POWER" : "POWER OK") + "    " + row.Play).c_str(), SHELL_FONT_HUD_LABEL, 17, piece.W - 24);
+				_Canvas->Text(x + 16, y + third, state.c_str(), SHELL_FONT_HUD_LABEL, 17, low ? SHELL_AMBER : SHELL_MUTED);
+			}
 		}
-		if (hover == i) _Canvas->Frame(x, y, piece.W, pitch - 8, 2, SHELL_WHITE);
+		if (hover == slot) _Canvas->Frame(x, y, piece.W, high, 2, SHELL_WHITE);
 	}
 	End_Piece(piece);
 }
 
-int Observer_Index(int offset)
+enum ComparePart
 {
-	for (int i = 0; i < (int)_Observer.Events.size(); ++i) {
-		if (_Observer.Filter >= 0 && _Observer.Events[i].Slot >= 0 && _Observer.Events[i].Slot != _Observer.Filter) continue;
-		if (offset-- == 0) return i;
+	COMPARE_NONE, COMPARE_LEFT, COMPARE_RIGHT, COMPARE_ITEM
+};
+
+
+int Compare_Hit(HudPieceStruct const & piece, float x, float y)
+{
+	x -= piece.X;
+	y -= piece.Y;
+	int const side = x < piece.W * 0.5f ? 0 : 1;
+	if (y < 106) return COMPARE_LEFT + side;
+	int const row = int(y - ObserverCompare::ITEMS_TOP) / ObserverCompare::ITEM;
+	if (_Observer.View != ObserverCompare::OVERVIEW && y >= ObserverCompare::ITEMS_TOP && row < ObserverCompare::PAGE_SIZE) {
+		return COMPARE_ITEM + row * 2 + side;
 	}
-	return -1;
+	return COMPARE_NONE;
 }
+
+
+// Where the row under the pointer starts in a spectator's list, comparison or activity, for its hover box.
+float Observer_Row_Y(int index, int part)
+{
+	float const top = _Pieces[index].Y;
+	if (index == PIECE_ACTIVITY) return(part < 0 ? top + (-1 - part) * ObserverCompare::TIMER : part ? Activity_Row_Y(part - 1) : Activity_Row_Y(0) - ObserverCompare::HEADING);
+	if (!_Observer.Compare) return(part > 0 ? Watch_Row_Y(_Observer.Pins.Place(part - 1)) : top);
+	return(part >= COMPARE_ITEM ? top + ObserverCompare::ITEMS_TOP + (part - COMPARE_ITEM) / 2 * ObserverCompare::ITEM : top);
+}
+
+
+unsigned long long Observer_Compare_Key(unsigned long long key)
+{
+	auto const & panel = _Observer;
+	key = Hash_Add(Hash_Add(key, panel.Page), panel.View);
+	key = Hash_Add(Hash_Add(key, panel.Pins.CanGroup), panel.Pins.Teams);
+	for (int i = 0; i < 2; ++i) {
+		auto const & side = panel.Side[i];
+		key = Hash_Add(Hash_Add(key, panel.Pins.Slot[i]), panel.Pins.Key(panel.Pins.Slot[i]));
+		for (int value : {side.Members, side.Alive, side.Units}) key = Hash_Add(key, value);
+		if (panel.View == ObserverCompare::OVERVIEW) {
+			key = Hash_Add(key, panel.Sample / TICKS_PER_SECOND);
+			key = Hash_Add(Hash_Add(key, side.Destroyed), side.Lost);
+			for (int value : {side.Army, side.Bank, side.Income, side.Spending, side.Harvesters, side.Low, side.Power, side.APM, side.Humans}) {
+				key = Hash_Add(key, value);
+			}
+		} else {
+			key = Hash_Add(key, side.Items.size());
+			int const first = panel.Page * ObserverCompare::PAGE_SIZE;
+			for (int j = first; j < first + ObserverCompare::PAGE_SIZE && j < int(side.Items.size()); ++j) {
+				auto const & item = side.Items[j];
+				key = Hash_Add(key, (uintptr_t)item.Type);
+				for (int value : {item.Slot, item.Count, item.Line, item.Progress}) key = Hash_Add(key, value);
+				key = Hash_Text(key, item.Status);
+			}
+		}
+	}
+	return key;
+}
+
+
+void Paint_Observer_Trend(float x, float y, float width)
+{
+	auto & panel = _Observer;
+	auto & canvas = *_Canvas;
+	int const second = Frame / TICKS_PER_SECOND;
+	int const span = std::min(second, ObserverCompare::WINDOW);
+	int peak = 1;
+	int values[2][ObserverCompare::WINDOW + 1] = {};
+	for (int i = 0; i < panel.Count; ++i) {
+		int const side = panel.Pins.Side(i);
+		if (side < 0) continue;
+		for (int t = 0; t <= span; ++t) {
+			int const value = panel.Stats[i].History.Value(second - span + t);
+			int & sample = values[side][t];
+			sample = sample < 0 || value < 0 ? -1 : sample + value;
+			peak = std::max(peak, sample);
+		}
+	}
+	canvas.Text(x + 10, y, "ARMY VALUE", SHELL_FONT_HUD_LABEL, 22, SHELL_SOFT);
+	std::string const period = "LAST " + std::to_string(span) + " S";
+	canvas.Text(x + width - 10, y, period.c_str(), SHELL_FONT_HUD_LABEL, 20, SHELL_MUTED, SHELL_ALIGN_RIGHT);
+	x += 10;
+	y += 42;
+	width -= 20;
+	for (int row = 0; row <= 3; ++row) canvas.Fill(x, y + row * 48, width, 2, SHELL_RULE);
+	for (int side = 0; side < 2; ++side) {
+		unsigned const ink = House_Accent(panel.Stats[panel.Pins.Slot[side]].House);
+		auto const & line = values[side];
+		for (int t = 1; t <= span; ++t) {
+			if (line[t - 1] < 0 || line[t] < 0) continue;
+			canvas.Line(x + width * (t - 1) / span, y + 144 - 144.0f * line[t - 1] / peak,
+				x + width * t / span, y + 144 - 144.0f * line[t] / peak, 4, ink);
+		}
+	}
+}
+
+
+void Paint_Observer_Overview(HudPieceStruct const & piece, unsigned const (&inks)[2])
+{
+	auto & canvas = *_Canvas;
+	float const mid = piece.X + piece.W * 0.5f;
+	auto const & a = _Observer.Side[0];
+	auto const & b = _Observer.Side[1];
+	float y = piece.Y + 124;
+	auto metric = [&](char const * label, long long left, long long right, bool signed_value = false) {
+		canvas.Fill(piece.X, y, piece.W, 58, SHELL_PANEL2);
+		canvas.Text(mid, y + 12, label, SHELL_FONT_HUD_LABEL, 21, SHELL_SOFT, SHELL_ALIGN_CENTER);
+		long long const peak = std::max({1LL, left, right});
+		for (int side = 0; side < 2; ++side) {
+			long long const value = side ? right : left;
+			std::string const text = value < 0 && !signed_value ? "--" : std::to_string(value);
+			float const size = Fit_Size(canvas, text.c_str(), SHELL_FONT_HUD_NUM, 26, 15, 108);
+			canvas.Text(side ? piece.X + piece.W - 9 : piece.X + 9, y + (46 - size) / 2, text.c_str(),
+				SHELL_FONT_HUD_NUM, size, signed_value && value < 0 ? SHELL_AMBER : SHELL_WHITE, side ? SHELL_ALIGN_RIGHT : SHELL_ALIGN_LEFT);
+			float const w = piece.W * 0.5f - 4;
+			float const length = value > 0 ? w * value / peak : 0;
+			canvas.Fill(side ? mid + 4 : piece.X, y + 48, w, 6, SHELL_RULE);
+			if (length > 0) canvas.Fill(side ? mid + 4 : mid - 4 - length, y + 48, length, 6, inks[side]);
+		}
+		y += 66;
+	};
+	metric("ARMY VALUE", a.Army, b.Army);
+	metric("COMBAT UNITS", a.Units, b.Units);
+	metric("KILLS (CR)", a.Destroyed, b.Destroyed);
+	metric("LOSSES (CR)", a.Lost, b.Lost);
+	metric("CREDITS", a.Bank, b.Bank);
+	metric("INCOME / MIN", a.Income, b.Income);
+	metric("SPENT / MIN", a.Spending, b.Spending);
+	metric("HARVESTERS", a.Harvesters, b.Harvesters);
+	if (_Observer.Pins.Teams) metric("LOW POWER", a.Low, b.Low);
+	else metric("POWER NET", a.Power, b.Power, true);
+	metric("CMD APM", a.Humans ? a.APM : -1, b.Humans ? b.APM : -1);
+	Paint_Observer_Trend(piece.X, y + 10, piece.W);
+}
+
+
+void Paint_Observer_Items(HudPieceStruct const & piece, int side, unsigned ink, int hover)
+{
+	auto & canvas = *_Canvas;
+	auto const & panel = _Observer;
+	auto const & data = panel.Side[side];
+	bool const army = panel.View == ObserverCompare::ARMY;
+	float const width = piece.W * 0.5f - 4;
+	float const x = piece.X + side * (width + 8);
+	int const count = army ? data.Units : int(data.Items.size());
+	std::string const label = std::to_string(count) + (army ? (count == 1 ? " UNIT" : " UNITS") : (count == 1 ? " ENTRY" : " ENTRIES"));
+	canvas.Text(x + width / 2, piece.Y + 114, label.c_str(), SHELL_FONT_HUD_LABEL, 21, SHELL_SOFT, SHELL_ALIGN_CENTER);
+	int const first = panel.Page * ObserverCompare::PAGE_SIZE;
+	if (first >= int(data.Items.size())) {
+		canvas.Text(x + width / 2, piece.Y + 182, first ? "--" : army ? "NO UNITS" : "IDLE", SHELL_FONT_HUD_LABEL, 22, SHELL_MUTED, SHELL_ALIGN_CENTER);
+	}
+	for (int row = 0; row < ObserverCompare::PAGE_SIZE && first + row < int(data.Items.size()); ++row) {
+		auto const & item = data.Items[first + row];
+		float const y = piece.Y + ObserverCompare::ITEMS_TOP + row * ObserverCompare::ITEM;
+		canvas.Fill(x, y, width, 94, SHELL_PANEL2);
+		auto const * house = panel.Stats[item.Slot].House;
+		auto const * cameo = Fetch_Cameo(Cameo_Stem_For_House(item.Type, house).c_str(), Sidebar_Cameo_For_House(item.Type, house));
+		if (cameo) Draw_Cameo(canvas, *cameo, false, x + 5, y + 6, 68, 51);
+		std::string amount = army ? "x" + std::to_string(item.Count) : item.Status;
+		if (!army) {
+			std::string const queue = (panel.Pins.Teams ? "P" + std::to_string(item.Slot + 1) + " " : "") + "Q" + std::to_string(item.Line);
+			canvas.Text(x + 80, y + 4, queue.c_str(), SHELL_FONT_HUD_LABEL, 17, SHELL_MUTED);
+			if (amount.empty()) amount = std::to_string(item.Progress) + "%";
+			else if (item.Count > 1) amount += " x" + std::to_string(item.Count);
+		}
+		float const size = Fit_Size(canvas, amount.c_str(), SHELL_FONT_HUD_NUM, army ? 28 : 21, 14, width - 85);
+		canvas.Text(x + 80, y + (army ? 14 : 26), amount.c_str(), SHELL_FONT_HUD_NUM, size, item.Progress < 0 && !army ? SHELL_SOFT : ink);
+		auto const title = Cameo_Title(canvas, item.Type->Full_Name(), SHELL_FONT_BODY_BOLD, 21, width - 10);
+		canvas.Text(x + 5, y + 59, title.c_str(), SHELL_FONT_BODY_BOLD, 21, SHELL_WHITE);
+		if (item.Progress > 0) canvas.Fill(x, y + 89, width * item.Progress / 100, 5, ink);
+		if (hover == COMPARE_ITEM + row * 2 + side) canvas.Frame(x, y, width, 94, 2, SHELL_WHITE);
+	}
+}
+
+
+void Paint_Observer_Compare(HudPieceStruct & piece, HudWatchRowStruct const * rows, int hover)
+{
+	auto const & panel = _Observer;
+	auto & canvas = *_Canvas;
+	Begin_Piece(piece, SHELL_PANEL);
+	float const x = piece.X, y = piece.Y, width = piece.W;
+	unsigned inks[2];
+	for (int side = 0; side < 2; ++side) {
+		int const slot = panel.Pins.Slot[side];
+		auto const & row = rows[slot];
+		auto const & data = panel.Side[side];
+		inks[side] = row.Colour;
+		float const w = width / 2 - 4;
+		float const left = x + side * (w + 8);
+		canvas.Fill(left, y, w, 106, SHELL_PANEL2);
+		canvas.Fill(left, y, w, 6, row.Colour);
+		std::string id = "P" + std::to_string(slot + 1) + (row.IsNod ? "   NOD" : "   GDI");
+		if (panel.Pins.Teams) {
+			int team = 1;
+			for (int i = 0; i < panel.Pins.Key(slot); ++i) {
+				if (panel.Pins.Key(i) == i) ++team;
+			}
+			id = "TEAM  " + std::to_string(team);
+		}
+		if (!data.Alive) id += "   OUT";
+		canvas.Text(left + 8, y + 18, id.c_str(), SHELL_FONT_HUD_LABEL, 21, row.Colour);
+		canvas.Text(left + w - 8, y + 18, ">", SHELL_FONT_HUD_LABEL, 21, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+		std::string name = panel.Pins.Teams ? std::to_string(data.Alive) + " / " + std::to_string(data.Members) + " ALIVE" : row.Name;
+		float const size = Fit_Size(canvas, name.c_str(), SHELL_FONT_BODY_BOLD, 23.0f, 17.0f, w - 16);
+		name = Ellipsis(canvas, name.c_str(), SHELL_FONT_BODY_BOLD, size, w - 16);
+		canvas.Text(left + 8, y + 54 + (23.0f - size) * 0.5f, name.c_str(), SHELL_FONT_BODY_BOLD, size, SHELL_WHITE);
+		if (hover == COMPARE_LEFT + side) canvas.Frame(left, y, w, 106, 2, SHELL_WHITE);
+	}
+	if (panel.View == ObserverCompare::OVERVIEW) {
+		Paint_Observer_Overview(piece, inks);
+	} else {
+		for (int side = 0; side < 2; ++side) Paint_Observer_Items(piece, side, inks[side], hover);
+	}
+	End_Piece(piece);
+}
+
 
 void Paint_Activity(HudPieceStruct & piece)
 {
 	Begin_Piece(piece, SHELL_PANEL);
-	_Canvas->Text(piece.X + 6, piece.Y + 8, "ACTIVITY", SHELL_FONT_HUD_LABEL, 22, SHELL_SOFT);
-	_Canvas->Text(piece.X + piece.W - 8, piece.Y + 8, _Observer.Filter < 0 ? "ALL" : "WATCHED", SHELL_FONT_HUD_LABEL, 22, SHELL_WHITE, SHELL_ALIGN_RIGHT);
-	int lines = 3;
-	if (!_Observer.Timers.empty()) {
-		lines = 2;
-		auto & timers = _Observer.Timers;
-		auto text = timers[_Observer.Timer % timers.size()];
-		if (timers.size() > 1) text += "  >";
-		auto label = Ellipsis(*_Canvas, text.c_str(), SHELL_FONT_HUD_LABEL, 21, piece.W - 16);
-		_Canvas->Fill(piece.X, piece.Y + 194, piece.W, 66, SHELL_PANEL2);
-		_Canvas->Text(piece.X + 8, piece.Y + 214, label.c_str(), SHELL_FONT_HUD_LABEL, 21, SHELL_AMBER);
+	for (int i = 0; i < _ObserverLayout.Timers && i < int(_Observer.Timers.size()); ++i) {
+		float const y = piece.Y + i * ObserverCompare::TIMER;
+		auto label = Ellipsis(*_Canvas, _Observer.Timers[i].c_str(), SHELL_FONT_HUD_LABEL, 21, piece.W - 16);
+		_Canvas->Fill(piece.X, y, piece.W, ObserverCompare::TIMER - ObserverCompare::GAP, SHELL_PANEL2);
+		_Canvas->Text(piece.X + 8, y + 6, label.c_str(), SHELL_FONT_HUD_LABEL, 21, SHELL_AMBER);
 	}
+	float const top = Activity_Row_Y(0);
+	_Canvas->Text(piece.X + 6, top - 42, "ACTIVITY", SHELL_FONT_HUD_LABEL, 22, SHELL_SOFT);
+	_Canvas->Text(piece.X + piece.W - 8, top - 42, _Observer.Filter == -2 ? "PINNED" : _Observer.Filter < 0 ? "ALL" : "WATCHED", SHELL_FONT_HUD_LABEL, 22, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 	if (Observer_Index(_Observer.Offset) < 0) {
-		_Canvas->Text(piece.X + 6, piece.Y + 60, "NO RECENT EVENTS", SHELL_FONT_HUD_LABEL, 19, SHELL_MUTED);
+		_Canvas->Text(piece.X + 6, top + 10, "NO RECENT EVENTS", SHELL_FONT_HUD_LABEL, 19, SHELL_MUTED);
 	}
-	for (int i = 0; i < lines; ++i) {
+	for (int i = 0; i < _ObserverLayout.Events; ++i) {
 		int index = Observer_Index(_Observer.Offset + i);
 		if (index < 0) break;
 		auto & event = _Observer.Events[index];
 		if (event.Slot >= _Observer.Count) continue;
-		float x = piece.X, y = piece.Y + 50 + i * 72;
+		float x = piece.X, y = Activity_Row_Y(i);
 		_Canvas->Fill(x, y, piece.W, 66, SHELL_PANEL2);
 		char label[96];
 		int seconds = event.Seconds;
-		if (event.Slot < 0) {
+		auto const & fight = event.Fight;
+		if (fight.First >= 0) {
+			_Canvas->Fill(x, y, 7, 66, House_Accent(_Observer.Stats[fight.First].House));
+			_Canvas->Fill(x + piece.W - 7, y, 7, 66, House_Accent(_Observer.Stats[fight.Second].House));
+			snprintf(label, sizeof(label), "%02d:%02d  P%d vs P%d   %d / %d CR LOST", seconds / 60, seconds % 60,
+				fight.First + 1, fight.Second + 1, fight.Left.Credits, fight.Right.Credits);
+		} else if (event.Slot < 0) {
 			_Canvas->Fill(x, y, 7, 66, SHELL_AMBER);
 			snprintf(label, sizeof(label), "%02d:%02d  CITY", seconds / 60, seconds % 60);
 		} else {
@@ -5692,8 +7384,9 @@ void Paint_Activity(HudPieceStruct & piece)
 			_Canvas->Fill(x, y, 7, 66, House_Accent(house));
 			snprintf(label, sizeof(label), "%02d:%02d  P%d  %s", seconds / 60, seconds % 60, event.Slot + 1, (char const *)house->IniName);
 		}
-		auto title = Ellipsis(*_Canvas, label, SHELL_FONT_HUD_LABEL, 20, piece.W - 28);
-		_Canvas->Text(x + 16, y + 3, title.c_str(), SHELL_FONT_HUD_LABEL, 20, SHELL_SOFT);
+		float const size = Fit_Size(*_Canvas, label, SHELL_FONT_HUD_LABEL, 20, 15, piece.W - 32);
+		auto title = Ellipsis(*_Canvas, label, SHELL_FONT_HUD_LABEL, size, piece.W - 32);
+		_Canvas->Text(x + 16, y + 3, title.c_str(), SHELL_FONT_HUD_LABEL, size, SHELL_SOFT);
 		std::string line = (event.Located ? "> " : "") + event.Text;
 		if (event.Count > 1) line += " x" + std::to_string(event.Count);
 		auto shown = Ellipsis(*_Canvas, line.c_str(), SHELL_FONT_BODY_BOLD, 23, piece.W - 24);
@@ -5703,36 +7396,43 @@ void Paint_Activity(HudPieceStruct & piece)
 }
 
 /// <summary>
-/// The switcher a spectator watching a house sees in place of the mode buttons: the eye, which
-/// goes back to no house, then a cell per house; the watched one is filled with its colour.
+/// The players' row a spectator sees in place of the mode buttons, in the look of the tabs below it: the eye for
+/// everybody, then a tab per house in its colour. Lit are the watched house, both sides of a comparison, or the eye.
 /// </summary>
 /// <param name="hover">0 for the eye, 1 on for a house, -1 for none.</param>
 void Paint_House_Bar(HudPieceStruct & piece, HudWatchRowStruct const * rows, int count, int hover)
 {
-	Begin_Piece(piece, SHELL_PANEL);
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	Begin_Piece(piece, 0x080909u);
 	HouseBarLayoutStruct const layout = House_Bar_Layout(piece, count);
-	float const cellw = layout.CellW;
-	float const cellh = layout.CellH;
-	float const strip = (cellh < piece.H) ? 5.0f : 8.0f;
-	float const eye = std::min(cellw, piece.H) * 0.6f;
-	_Canvas->Frame(piece.X, piece.Y, cellw, piece.H, 2.0f, (hover == 0) ? SHELL_WHITE : HUD_SHEET_FRAME);
-	Draw_Glyph(*_Canvas, GLYPH_EYE, piece.X + (cellw - eye) / 2.0f, piece.Y + (piece.H - eye) / 2.0f, eye, HUD_OBSERVER_GREY, SHELL_PANEL);
-	for (int index = 0; index < count; index++) {
-		HudWatchRowStruct const & row = rows[index];
-		float const x = House_Bar_X(piece, layout, index);
-		float const y = House_Bar_Y(piece, layout, index);
-		char abbrev[4] = {};
-		snprintf(abbrev, sizeof(abbrev), "%d", index + 1);
-		if (row.IsCurrent) {
-			_Canvas->Fill(x, y, cellw, cellh, HUD_OBSERVER_GREY_TEXT);
-		} else {
-			_Canvas->Fill(x, y, cellw, cellh, SHELL_PANEL2);
-			_Canvas->Fill(x, y + cellh - strip, cellw, strip, row.Colour, row.IsDefeated ? 110 : 255);
-		}
-		float size = Fit_Size(*_Canvas, abbrev, SHELL_FONT_HUD_NUM, std::min(20.0f, (cellh - strip) * 0.6f), 11.0f, cellw - 8.0f);
-		unsigned ink = row.IsCurrent ? SHELL_BLACK : (row.IsDefeated ? SHELL_MUTED : SHELL_WHITE);
-		_Canvas->Text(x + cellw / 2.0f, y + (cellh - strip - size * 1.2f) * 0.5f, abbrev, SHELL_FONT_HUD_NUM, size, ink, SHELL_ALIGN_CENTER);
-		_Canvas->Frame(x, y, cellw, cellh, 2.0f, (row.IsCurrent || hover == index + 1) ? SHELL_WHITE : HUD_SHEET_FRAME);
+	std::string const nokey;
+	auto ink = [&](bool lit, bool under) { return(lit ? tk.Lit : (under ? 0xF3F5EDu : 0xD0D3CCu)); };
+
+	HudPieceStruct cell = {piece.X, piece.Y, layout.CellW, piece.H};
+	bool const all = Spectate_Mode() == 1 && !_Observer.Compare;
+	_Canvas->Set_Clip(cell.X, cell.Y, cell.W, cell.H);
+	Paint_Tab_Plate(cell, 0, all, false, false, hover == 0, nokey, [&](float ty, float th) {
+		float const eye = std::min({HUD_TAB_ICON, cell.W - 8.0f, th - 8.0f});
+		Draw_Glyph(*_Canvas, GLYPH_EYE, cell.X + (cell.W - eye) * 0.5f, ty + (th - eye) * 0.5f, eye, ink(all, hover == 0), all ? Blend_Rgb(tk.Drawer, tk.Active, 0.35f) : 0x202323u);
+	});
+
+	cell.H = layout.CellH;
+	for (int place = 0; place < count; ++place) {
+		int const slot = _Observer.Pins.Order[place];
+		if (slot >= count) continue;
+		HudWatchRowStruct const & row = rows[slot];
+		bool const lit = _Observer.Compare ? _Observer.Pins.Side(slot) >= 0 : row.IsCurrent;
+		cell.X = House_Bar_X(piece, layout, place);
+		cell.Y = House_Bar_Y(piece, layout, place);
+		_Canvas->Set_Clip(cell.X, cell.Y, cell.W, cell.H);
+		Paint_Tab_Plate(cell, place, lit, false, false, hover == slot + 1, nokey, [&](float ty, float th) {
+			float const strip = 6.0f;
+			std::string const number = std::to_string(slot + 1);
+			float const size = Fit_Size(*_Canvas, number.c_str(), SHELL_FONT_HUD_NUM, std::min(28.0f, (th - strip) * 0.7f), 11.0f, cell.W - 8.0f);
+			_Canvas->Text(cell.X + cell.W * 0.5f, ty + (th - strip - size * 1.2f) * 0.5f, number.c_str(), SHELL_FONT_HUD_NUM, size,
+				row.IsDefeated ? SHELL_MUTED : ink(lit, hover == slot + 1), SHELL_ALIGN_CENTER);
+			_Canvas->Fill(cell.X + 3.0f, ty + th - strip - 1.0f, cell.W - 6.0f, strip, row.Colour, row.IsDefeated ? 110 : 255);
+		});
 	}
 	End_Piece(piece);
 }
@@ -5794,6 +7494,127 @@ unsigned long long Watch_Rows_Key(HudWatchRowStruct const * rows, int count)
 		key = Hash_Add(key, (rows[index].IsNod ? 1u : 0u) | (rows[index].IsDefeated ? 2u : 0u) | (rows[index].IsCurrent ? 4u : 0u));
 	}
 	return(Hash_Add(key, (unsigned)count));
+}
+
+
+float const HUD_SIDE_GAP = 4.0f;
+int const HUD_SIDE_ONE_ROW = 4;
+int const HUD_SIDE_MISSION_ROW = 4;		// A mission's houses go by their names, not by a commander's.
+
+/*
+**	The map editor's row of sides: one tab for each house still in the battle, in several lines when there are many.
+*/
+struct SideRowStruct
+{
+	int Count;
+	int PerRow;
+	int Rows;
+	float CellW;
+	float CellH;
+};
+
+SideRowStruct Side_Row(int count)
+{
+	SideRowStruct row;
+	row.Count = count;
+	if (Session.Type == GAME_NORMAL && count > HUD_SIDE_MISSION_ROW) {
+		row.PerRow = HUD_SIDE_MISSION_ROW;
+		row.Rows = (count + row.PerRow - 1) / row.PerRow;
+	} else {
+		row.Rows = (count > HUD_SIDE_ONE_ROW) ? 2 : 1;
+		row.PerRow = std::max(1, (count + row.Rows - 1) / row.Rows);
+	}
+	row.CellW = (HUD_DESIGN_WIDTH - 60.0f - HUD_SIDE_GAP * (row.PerRow - 1)) / row.PerRow;
+	row.CellH = (row.Rows == 1) ? 60.0f : 46.0f;
+	return(row);
+}
+
+float Side_Row_Height(SideRowStruct const & row)
+{
+	return(row.Rows * (row.CellH + HUD_SIDE_GAP) - HUD_SIDE_GAP);
+}
+
+HudPieceStruct Side_Cell(SideRowStruct const & row, int index)
+{
+	HudPieceStruct cell = _Pieces[PIECE_SIDES];
+	cell.X += (index % row.PerRow) * (row.CellW + HUD_SIDE_GAP);
+	cell.Y += (index / row.PerRow) * (row.CellH + HUD_SIDE_GAP);
+	cell.W = row.CellW;
+	cell.H = row.CellH;
+	return(cell);
+}
+
+std::string Side_Name(HouseClass const * house)
+{
+	char name[48];
+	bool const passive = (house != NULL && house->Class != NULL && house->Class->IsMultiplayPassive);
+	snprintf(name, sizeof(name), "%s", (house == PlayerPtr) ? "YOU"
+		: (Session.Type == GAME_NORMAL || passive) ? house->Class->Name() : Commander_Surname((char const *)house->IniName));
+	Upper(name);
+	return(name);
+}
+
+// In the look of the tabs above it: a tab per house in its color, the chosen one lit.
+void Paint_Sides(HudPieceStruct & piece, std::vector<int> const & sides, int chosen, int hover)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	Begin_Piece(piece, 0x080909u);
+	SideRowStruct const row = Side_Row((int)sides.size());
+	for (int index = 0; index < row.Count; index++) {
+		HouseClass const * const house = Houses[sides[index]];
+		HudPieceStruct const cell = Side_Cell(row, index);
+		bool const on = (sides[index] == chosen);
+		_Canvas->Set_Clip(cell.X, cell.Y, cell.W, cell.H);
+		Paint_Tab_Plate(cell, index, on, false, false, hover == index, std::string(), [&](float ty, float th) {
+			float const strip = 6.0f;
+			float const room = cell.W - 12.0f;
+			std::string label = Side_Name(house);
+			if (house != PlayerPtr && _Canvas->Measure(label.c_str(), SHELL_FONT_HUD_LABEL, 16.0f) > room) {
+				if (label == "NEUTRAL") label = "NEUT";
+				else if (label == "SPECIAL") label = "SPEC";
+			}
+			if (house != PlayerPtr && _Canvas->Measure(label.c_str(), SHELL_FONT_HUD_LABEL, 16.0f) > room) {
+				label = std::to_string(index + 1);
+			}
+			float const size = Fit_Size(*_Canvas, label.c_str(), SHELL_FONT_HUD_LABEL, 22.0f, 14.0f, room);
+			unsigned const ink = on ? tk.Lit : (hover == index ? 0xF3F5EDu : 0xD0D3CCu);
+			_Canvas->Text(cell.X + cell.W * 0.5f, ty + (th - strip - size * 1.2f) * 0.5f, label.c_str(), SHELL_FONT_HUD_LABEL, size, ink, SHELL_ALIGN_CENTER);
+			_Canvas->Fill(cell.X + 3.0f, ty + th - strip - 1.0f, cell.W - 6.0f, strip, House_Accent(house));
+		});
+	}
+	End_Piece(piece);
+}
+
+
+SideRowStruct Kind_Row(int count)
+{
+	SideRowStruct row;
+	row.Count = std::max(1, count);
+	row.Rows = LivePlay::Kind_Row_Count(row.Count);
+	row.PerRow = LivePlay::Kind_Per_Row(row.Count);
+	row.CellW = (HUD_DESIGN_WIDTH - 60.0f - HUD_SIDE_GAP * (row.PerRow - 1)) / row.PerRow;
+	row.CellH = (row.Rows == 1) ? 60.0f : 46.0f;
+	return(row);
+}
+
+void Paint_Editor_Kinds(HudPieceStruct & piece, int count, int chosen, int hover, char const * (*label_fn)(int))
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	Begin_Piece(piece, 0x080909u);
+	SideRowStruct const row = Kind_Row(count);
+	for (int index = 0; index < count; index++) {
+		HudPieceStruct const cell = Side_Cell(row, index);
+		bool const on = (index == chosen);
+		_Canvas->Set_Clip(cell.X, cell.Y, cell.W, cell.H);
+		Paint_Tab_Plate(cell, index, on, false, false, hover == index, std::string(), [&](float ty, float th) {
+			char const * const label = label_fn(index);
+			float const room = cell.W - 8.0f;
+			float const size = Fit_Size(*_Canvas, label, SHELL_FONT_HUD_LABEL, 19.0f, 12.0f, room);
+			unsigned const ink = on ? tk.Lit : (hover == index ? 0xF3F5EDu : 0xD0D3CCu);
+			_Canvas->Text(cell.X + cell.W * 0.5f, ty + (th - size * 1.2f) * 0.5f, label, SHELL_FONT_HUD_LABEL, size, ink, SHELL_ALIGN_CENTER);
+		});
+	}
+	End_Piece(piece);
 }
 
 
@@ -5926,6 +7747,11 @@ int Net_Flow_Per_Minute(HouseClass const * house)
 bool Piece_Shown(int index, int spectate)
 {
 	if (index == PIECE_ACTIVITY) return spectate != 0;
+	if (index == PIECE_SIDES) return _LaidPalette;
+	if (index == PIECE_SEARCH || index == PIECE_VIEW_TOGGLE) return _LaidPalette && spectate == 0;
+	if (index == PIECE_EDITOR_GRID) return false;
+	if (index >= PIECE_QUEUE && index < PIECE_QUEUE + HUD_QUEUE) return !_LaidPalette && spectate != 1;
+	if (index == PIECE_TAB + LivePlay::GROUND_TAB || index == PIECE_TAB + LivePlay::FEATURES_TAB) return _LaidPalette && spectate == 0;
 	if (index >= PIECE_QTAB) {
 		return(spectate == 0 && _QueueRow);
 	}
@@ -5936,13 +7762,14 @@ bool Piece_Shown(int index, int spectate)
 		return(false);
 	}
 	if (spectate == 1) {
-		return(index < PIECE_MODE || index == PIECE_HOUSELIST);
+		return(index < PIECE_CARD || index >= PIECE_PAGER);
 	}
 	return(index != PIECE_HOUSELIST);
 }
 
 
 int Page_Count(void);
+int Below_Editor_Bar(int top);
 
 /// <summary>
 /// Finds the piece under a point of the screen.
@@ -5961,16 +7788,16 @@ int Hit_Test(Point2D const & xy, int & part)
 		if (!Piece_Shown(index, spectate)) continue;
 		if (x >= piece.X && x < piece.X + piece.W && y >= piece.Y && y < piece.Y + piece.H) {
 			if (index == PIECE_ACTIVITY) {
-				part = y < piece.Y + 50 ? 0 : 1 + int((y - piece.Y - 50) / 72);
+				float const heading = Activity_Row_Y(0) - ObserverCompare::HEADING;
+				if (y < heading) part = -1 - int((y - piece.Y) / ObserverCompare::TIMER);
+				else if (y >= Activity_Row_Y(0)) part = 1 + int((y - Activity_Row_Y(0)) / ObserverCompare::EVENT);
+				if (part > _ObserverLayout.Events) return -1;
+			} else if (index == PIECE_HOUSELIST && _Observer.Compare) {
+				part = Compare_Hit(piece, x, y);
 			} else if (index == PIECE_HOUSELIST) {
-				if (y < piece.Y + 60) part = -1 - int((x - piece.X) * 4 / piece.W);
-				HouseClass * houses[HUD_WATCH_HOUSES];
-				int const count = Observer_View_Houses(houses, HUD_WATCH_HOUSES);
-				float const pitch = House_List_Pitch(piece, count);
-				float const rowh = HUD_WATCH_ROW - (HUD_WATCH_PITCH - pitch);
-				int const row = (int)floorf((y - piece.Y - HUD_WATCH_TOP) / pitch);
-				if (y >= piece.Y + HUD_WATCH_TOP && row < count && y < piece.Y + HUD_WATCH_TOP + row * pitch + rowh) {
-					part = row + 1;
+				for (int place = 0; place < _Observer.Pins.Count; ++place) {
+					float const top = Watch_Row_Y(place);
+					if (y >= top && y < top + _ObserverLayout.Pitch - ObserverCompare::ROW_GAP) part = _Observer.Pins.Order[place] + 1;
 				}
 			} else if (index == PIECE_HOUSEBAR) {
 				HouseClass * houses[HUD_WATCH_HOUSES];
@@ -5983,17 +7810,29 @@ int Hit_Test(Point2D const & xy, int & part)
 				if (cell == 0 && x < piece.X + layout.CellW) {
 					part = 1;
 				} else if (cell > 0 && cell <= layout.PerRow && inside) {
-					int const house = line * layout.PerRow + cell - 1;
-					if (house < count) {
-						part = house + 2;
+					int const place = line * layout.PerRow + cell - 1;
+					if (place < count) {
+						part = _Observer.Pins.Order[place] + 2;
 					}
 				}
+			} else if (index == PIECE_SIDES) {
+				SideRowStruct const row = (_LaidGround || _LaidFeatures) ? Kind_Row(_LaidSides) : Side_Row(_LaidSides);
+				for (int side = 0; side < row.Count; side++) {
+					HudPieceStruct const cell = Side_Cell(row, side);
+					if (x >= cell.X && x < cell.X + cell.W && y >= cell.Y && y < cell.Y + cell.H) part = side + 1;
+				}
+			} else if (index == PIECE_SEARCH) {
+				bool const on_clear = !LivePlay::Search_Text().empty()
+					&& x >= piece.X + piece.W - LivePlay::SidebarCatalogMetrics::CLEAR_W;
+				part = on_clear ? 2 : 1;
+			} else if (index == PIECE_VIEW_TOGGLE) {
+				part = 1;
 			} else if (index == PIECE_CLOCK) {
 				if (x < _ClockSplitX) {
 					part = 1;
 				}
 			} else if (index == PIECE_PAGER) {
-				if ((spectate ? _WatchPages : Page_Count()) <= 1) {
+				if ((spectate == 1 ? _Observer.Pages : spectate ? _WatchPages : Page_Count()) <= 1) {
 					return(-1);
 				}
 				if (x < piece.X + 96.0f) {
@@ -6037,15 +7876,48 @@ bool Mode_Is_Enabled(int mode)
 }
 
 
+// Is the tool the one in the map editor's hand?
+bool Tool_Is_On(int tool)
+{
+	if (_LaidGround) {
+		return((tool == 1 && LivePlay::Ground::Is_Copy_Active()) || (tool == 2 && LivePlay::Ground::Is_Remove_Active()));
+	}
+	if (_LaidFeatures && tool == 2 && LivePlay::Objects::Is_Remove_Active()) {
+		return(true);
+	}
+	LivePlay::Tool const hand = LivePlay::Tool_In_Hand();
+	return((tool == 0 && hand == LivePlay::Tool::MOVE) || (tool == 1 && hand == LivePlay::Tool::COPY) || (tool == 2 && hand == LivePlay::Tool::REMOVE));
+}
+
+
+int Shown_Tab(void)
+{
+	return(_LaidPalette ? LivePlay::Palette_Tab() : Map.ActiveTab);
+}
+
+
 int Page_Count(void)
 {
+	if (_LaidPalette) {
+		return(LivePlay::Palette_Pages());
+	}
 	return(std::max(1, (Map.Tab_Row_Count() + _Rows - 1) / _Rows));
 }
 
 
 int Page_Number(void)
 {
+	if (_LaidPalette) {
+		return(LivePlay::Palette_Page() + 1);
+	}
 	return(std::min(Page_Count(), (Map.Column[0].TopIndex + _Rows - 1) / _Rows + 1));
+}
+
+
+// Does the build grid have more than one page, the player's own or a watched house's?
+bool Strip_Paged(void)
+{
+	return(_LaidPalette || (Spectate_Mode() != 0 ? _WatchPages : Page_Count()) > 1);
 }
 
 
@@ -6054,6 +7926,14 @@ int Page_Number(void)
 /// </summary>
 bool Turn_Page(bool up)
 {
+	if (_LaidPalette) {
+		int const page = LivePlay::Palette_Page() + (up ? -1 : 1);
+		if (page < 0 || page >= LivePlay::Palette_Pages()) {
+			return(false);
+		}
+		LivePlay::Want({LivePlay::Action::PAGE, up ? -1 : 1});
+		return(true);
+	}
 	int rows = Map.Tab_Row_Count();
 	int top = Map.Column[0].TopIndex;
 	int target = up ? std::max(0, top - _Rows) : top + _Rows;
@@ -6178,7 +8058,7 @@ void Update_Timer(void)
 	}
 
 	_TimerGadget.X = Tactical_Screen_Rect().X + (Tactical_Screen_Rect().Width - width) / 2;
-	_TimerGadget.Y = Tactical_Screen_Rect().Y + (int)(28.0f * _Scale);
+	_TimerGadget.Y = Below_Editor_Bar(Tactical_Screen_Rect().Y + (int)(28.0f * _Scale));
 	_TimerGadget.Width = width;
 	_TimerGadget.Height = height;
 	_TimerGadget.IsArmed = true;
@@ -6380,6 +8260,97 @@ bool Bar_Is_Enabled(int index)
 
 
 /// <summary>
+/// Paints the command bar's metal casing, top sill, recessed group wells and inter-group dividers.
+/// Shared unchanged between the battle bar and the editor's bottom bar.
+/// </summary>
+void Paint_Bar_Backdrop(float designw, float designh, float top, float high, std::vector<std::pair<float, float>> const & tabs, bool show_latency)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	_BarCanvas->Reset_Transform();
+	_BarCanvas->Clear_Clip();
+	_BarCanvas->Clear(0x0A0B0Au);
+	_BarCanvas->Set_Transform(_Scale, 0.0f, 0.0f);
+	// FieldHUD oxidized metal grain casing + faction wash + continuous baked top sill trim.
+	_BarCanvas->Tile_Image("HUD_METAL_GRAIN.PNG", 0.0f, 0.0f, designw, designh, 384.0f, 384.0f, 255);
+	_BarCanvas->Fill(0.0f, 0.0f, designw, designh, tk.CasingTint, tk.CasingAlpha);
+	_BarCanvas->Fill_Linear_Gradient(0.0f, 0.0f, designw, 24.0f, 0x000000u, 155, 0x000000u, 0, true, 1.0f);
+	_BarCanvas->Fill_Linear_Gradient(0.0f, designh - 20.0f, designw, 20.0f, 0x000000u, 0, 0x000000u, 130, true, 1.0f);
+	Draw_Panel_Sill(*_BarCanvas, tk.Atlas, 0.0f, 0.0f, designw, 10.0f);
+	_BarCanvas->Fill(0.0f, designh - 2.0f, designw, 2.0f, tk.Edge, 220);
+	for (size_t ti = 0; ti < tabs.size(); ti++) {
+		std::pair<float, float> const & tab = tabs[ti];
+		float const bx = tab.first - 4.0f;
+		float const bw = (tab.second - tab.first) + 8.0f;
+		Draw_Instrument_Well(*_BarCanvas, tk, bx, top - 2.0f, bw, high + 4.0f, 0.0f);
+		if (show_latency && ti == 1 && Net_Latency_Active() && !_HeadSpectator) {
+			NetLatencyRowType lat;
+			Net_Latency_Row(PlayerPtr, lat);
+			int const bars = LatencyView::Bars_For(lat.Band);
+			unsigned const ccol = (bars >= 3) ? 0x71F473u : ((bars == 2) ? 0xFFBB4Fu : 0xFF6852u);
+			Draw_Segment_Track(*_BarCanvas, tab.second - 34.0f, top + (high - 14.0f) * 0.5f, 30.0f, 14.0f, 4, bars / 4.0f, 0.0f, ccol, ccol, 0x34403Eu);
+		}
+		if (ti > 0) {
+			float const gx = (tabs[ti - 1].second + tab.first) * 0.5f;
+			_BarCanvas->Fill(gx - 1.0f, 18.0f, 2.0f, designh - 32.0f, 0x000000u, 145);
+			_BarCanvas->Fill(gx + 1.0f, 18.0f, 1.0f, designh - 32.0f, 0xDDC59Au, 52);
+		}
+	}
+	_BarCanvas->Sync();
+	Copy_Canvas(*_BarCanvas, 0, 0, _BarWidth, _BarHeight, *_BarGadget.Image, 0, 0);
+	_BarDirty = true;
+}
+
+
+/// <summary>
+/// Lays out the editor's bottom bar from pure item specifications and repaints its plates.
+/// </summary>
+void Bar_Layout_Editor(std::vector<LivePlay::EditorBarItemSpec> const & specs, int opt_count, int const * order_bars, int order_count)
+{
+	if (_BarHeight <= 0 || _BarWidth <= 0 || _BarCanvas == nullptr || _BarGadget.Image == nullptr) {
+		return;
+	}
+	float const designw = floorf(_BarWidth / _Scale);
+	float const designh = floorf(_BarHeight / _Scale);
+	LivePlay::EditorBarLayout const layout = LivePlay::Layout_Editor_Bar(designw, specs);
+	_EditorBarShowWords = layout.ShowWords;
+
+	for (int index = 0; index < BAR_COUNT; index++) {
+		_BarPieces[index] = {};
+	}
+	for (int team = 0; team < HUD_TEAMS; team++) {
+		_TeamPieces[team] = {};
+		GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_TEAM + team);
+	}
+	for (int i = 0; i < HUD_EDITOR_OPT_MAX; i++) {
+		_EditorOptPieces[i] = {};
+	}
+
+	_BarPieces[BAR_OPTIONS] = {layout.Options.X, layout.Options.Y, layout.Options.W, layout.Options.H, 0, false};
+	_BarPieces[BAR_SELECTION] = {layout.Selection.X, layout.Selection.Y, layout.Selection.W, layout.Selection.H, 0, false};
+
+	_EditorOptCount = std::clamp(opt_count, 0, HUD_EDITOR_OPT_MAX);
+	int const placed_opts = std::min(_EditorOptCount, (int)layout.Items.size());
+	_EditorOptCount = placed_opts;
+	for (int i = 0; i < placed_opts; i++) {
+		LivePlay::BarBox const & b = layout.Items[(size_t)i];
+		_EditorOptPieces[i] = {b.X, b.Y, b.W, b.H, 0, false};
+	}
+	if (order_bars != nullptr && order_count > 0) {
+		int const avail = std::max(0, (int)layout.Items.size() - placed_opts);
+		int const placed_orders = std::min(order_count, avail);
+		for (int i = 0; i < placed_orders; i++) {
+			int const bar = order_bars[i];
+			if (bar < 0 || bar >= BAR_COUNT) continue;
+			LivePlay::BarBox const & b = layout.Items[(size_t)(placed_opts + i)];
+			_BarPieces[bar] = {b.X, b.Y, b.W, b.H, 0, false};
+		}
+	}
+
+	Paint_Bar_Backdrop(designw, designh, 12.0f, 72.0f, layout.Groups, false);
+}
+
+
+/// <summary>
 /// Lays the command bar out across the bottom of the battlefield and paints its backdrop.
 /// </summary>
 void Bar_Layout(void)
@@ -6403,6 +8374,18 @@ void Bar_Layout(void)
 		_BarGadget.Image = new DSurface(_BarWidth, _BarHeight);
 	}
 
+	_BarHasOrders = Order_Modes_Available();
+	_BarIsEditor = _LaidPalette && !_HeadSpectator;
+	_EditorBarLayoutKey = 0;
+	if (_BarIsEditor) {
+		Bar_Layout_Editor({}, 0, nullptr, 0);
+		return;
+	}
+	_EditorOptCount = 0;
+	for (int i = 0; i < HUD_EDITOR_OPT_MAX; i++) {
+		_EditorOptPieces[i] = {};
+	}
+
 	/*
 	**	Functional groups, each drawn as a tab standing on the bottom edge, 40 u apart with no rules between:
 	**	Options | System & comm | Selection + SelectType | Commands | Move modes | Segmented Stances | Toggles | flex void | Right-anchored Teams.
@@ -6415,7 +8398,6 @@ void Bar_Layout(void)
 	float const designw = floorf(_BarWidth / _Scale);
 	float const designh = floorf(_BarHeight / _Scale);
 	float widths[BAR_COUNT];
-	_BarHasOrders = Order_Modes_Available();
 	for (int index = 0; index < BAR_COUNT; index++) {
 		if (index == BAR_SELECTION) {
 			widths[index] = selw;
@@ -6510,14 +8492,47 @@ void Bar_Layout(void)
 		close_group();
 	}
 
+	float const gapw = 6.0f;
+	float const right_limit = designw - 24.0f;
+	float const least_cell = 36.0f;
+
+	// Where the control groups do not fit even at their least width (4:3 and 5:4 screens), the buttons and the
+	// selection readout left of them narrow just enough. Gaps keep their size.
+	float const excess = last_right + groupgap + least_cell * HUD_TEAMS + gapw * (HUD_TEAMS - 1) - right_limit;
+	if (excess > 0.0f) {
+		float sum = 0.0f;
+		for (HudPieceStruct const & piece : _BarPieces) sum += piece.W;
+		float const factor = BarFit::Shrink_Factor(sum, excess);
+		float xs[BAR_COUNT];
+		float cuts[BAR_COUNT];
+		for (int i = 0; i < BAR_COUNT; i++) {
+			xs[i] = _BarPieces[i].X;
+			cuts[i] = _BarPieces[i].W - floorf(_BarPieces[i].W * factor);
+		}
+		auto moved = [&](float at) {
+			float result = at;
+			for (int i = 0; i < BAR_COUNT; i++) {
+				if (cuts[i] > 0.0f && xs[i] < at) result -= cuts[i];
+			}
+			return(result);
+		};
+		for (int i = 0; i < BAR_COUNT; i++) {
+			if (_BarPieces[i].W <= 0.0f) continue;
+			_BarPieces[i].X = moved(xs[i]);
+			_BarPieces[i].W -= cuts[i];
+		}
+		for (auto & tab : tabs) {
+			tab = std::make_pair(moved(tab.first), moved(tab.second));
+		}
+		last_right = moved(last_right);
+	}
+
 	float const left_end = last_right;
 
 	// Right-anchored Control Groups 1..9 at the right edge.
 	{
-		float const gapw = 6.0f;
-		float const right_limit = designw - 24.0f;
 		float const room = std::max(0.0f, right_limit - (left_end + groupgap));
-		float const cell = BarFit::Team_Cell(room, HUD_TEAMS, gapw, 36.0f, HUD_TEAM_WIDTH);
+		float const cell = BarFit::Team_Cell(room, HUD_TEAMS, gapw, least_cell, HUD_TEAM_WIDTH);
 		float const rowwidth = cell * HUD_TEAMS + gapw * (HUD_TEAMS - 1);
 		float tx = BarFit::Teams_Left(left_end, right_limit, rowwidth);
 		tabs.push_back(std::make_pair(tx, tx + rowwidth));
@@ -6540,48 +8555,18 @@ void Bar_Layout(void)
 		place_btn(BAR_OPTIONS, btngap);
 		place_btn(BAR_CHAT, btngap);
 		end_group();
-		float const unit = std::min(184.0f, (designw - x - 180) / 9);
+		// The eye is square; the readout in the middle takes what the ten buttons with a word leave.
+		float const room = designw - x - high - 8 * btngap - 3 * groupgap - 24;
+		float const unit = floorf(std::min(std::clamp((room - 740) / 10, 120.0f, 184.0f), (room - 300) / 10));
 		for (int i = 0; i < OBS_COUNT; ++i) {
-			float w = i == OBS_INFO ? designw - x - 4 * (unit + btngap) - groupgap - 24 : unit;
+			float w = i == OBS_ALL ? high : i == OBS_INFO ? room - 10 * unit : unit;
 			_ObserverButtons[i] = {x, top, w, high, 0, false};
 			last_right = x + w;
 			x = last_right + btngap;
-			if (i == OBS_NEXT || i == OBS_INFO || i == OBS_BACK) end_group();
+			if (i == OBS_FOLLOW || i == OBS_INFO || i == OBS_NEWER || i == OBS_BACK) end_group();
 		}
 	}
-	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
-	_BarCanvas->Reset_Transform();
-	_BarCanvas->Clear_Clip();
-	_BarCanvas->Clear(0x0A0B0Au);
-	_BarCanvas->Set_Transform(_Scale, 0.0f, 0.0f);
-	// FieldHUD oxidized metal grain casing + faction wash + continuous baked top sill trim.
-	_BarCanvas->Tile_Image("HUD_METAL_GRAIN.PNG", 0.0f, 0.0f, designw, designh, 384.0f, 384.0f, 255);
-	_BarCanvas->Fill(0.0f, 0.0f, designw, designh, tk.CasingTint, tk.CasingAlpha);
-	_BarCanvas->Fill_Linear_Gradient(0.0f, 0.0f, designw, 24.0f, 0x000000u, 155, 0x000000u, 0, true, 1.0f);
-	_BarCanvas->Fill_Linear_Gradient(0.0f, designh - 20.0f, designw, 20.0f, 0x000000u, 0, 0x000000u, 130, true, 1.0f);
-	Draw_Panel_Sill(*_BarCanvas, tk.Atlas, 0.0f, 0.0f, designw, 10.0f);
-	_BarCanvas->Fill(0.0f, designh - 2.0f, designw, 2.0f, tk.Edge, 220);
-	for (size_t ti = 0; ti < tabs.size(); ti++) {
-		std::pair<float, float> const & tab = tabs[ti];
-		float const bx = tab.first - 4.0f;
-		float const bw = (tab.second - tab.first) + 8.0f;
-		Draw_Instrument_Well(*_BarCanvas, tk, bx, top - 2.0f, bw, high + 4.0f, 0.0f);
-		if (ti == 1 && Net_Latency_Active() && !_HeadSpectator) {
-			NetLatencyRowType lat;
-			Net_Latency_Row(PlayerPtr, lat);
-			int const bars = LatencyView::Bars_For(lat.Band);
-			unsigned const ccol = (bars >= 3) ? 0x71F473u : ((bars == 2) ? 0xFFBB4Fu : 0xFF6852u);
-			Draw_Segment_Track(*_BarCanvas, tab.second - 34.0f, top + (high - 14.0f) * 0.5f, 30.0f, 14.0f, 4, bars / 4.0f, 0.0f, ccol, ccol, 0x34403Eu);
-		}
-		if (ti > 0) {
-			float const gx = (tabs[ti - 1].second + tab.first) * 0.5f;
-			_BarCanvas->Fill(gx - 1.0f, 18.0f, 2.0f, designh - 32.0f, 0x000000u, 145);
-			_BarCanvas->Fill(gx + 1.0f, 18.0f, 1.0f, designh - 32.0f, 0xDDC59Au, 52);
-		}
-	}
-	_BarCanvas->Sync();
-	Copy_Canvas(*_BarCanvas, 0, 0, _BarWidth, _BarHeight, *_BarGadget.Image, 0, 0);
-	_BarDirty = true;
+	Paint_Bar_Backdrop(designw, designh, top, high, tabs, true);
 }
 
 
@@ -6741,7 +8726,18 @@ void Paint_Bar_Selection(void)
 		cameo = Fetch_Cameo(state_stems[si].c_str(), nullptr);
 	}
 	if (cameo == nullptr && _SelType != NULL) {
-		cameo = Fetch_Cameo(base_stem.c_str(), sel_shape);
+		if (LivePlay::Active()) {
+			HouseClass const * const sel_house = (CurrentObject.Count() > 0 && CurrentObject[0] != nullptr)
+				? CurrentObject[0]->Owner_HouseClass()
+				: PlayerPtr;
+			std::string ed_stem;
+			ShapeSet const * ed_shape = nullptr;
+			bool const look_alike = Is_Editor_Look_Alike(Editor_Tab_For_Techno(_SelType), _SelType, sel_house);
+			Resolve_Editor_Techno_Cameo(_SelType, sel_house, ed_stem, ed_shape, look_alike);
+			cameo = Fetch_Cameo(ed_stem.c_str(), ed_shape);
+		} else {
+			cameo = Fetch_Cameo(base_stem.c_str(), sel_shape);
+		}
 	}
 	if (cameo != nullptr) {
 		Draw_Cameo(*_BarCanvas, *cameo, false, piece.X + 2.0f, piece.Y + 1.0f, wellw - 2.0f, piece.H - 2.0f);
@@ -6749,14 +8745,28 @@ void Paint_Bar_Selection(void)
 			Draw_Cameo_Rank(*_BarCanvas, _SelRank, piece.X + 2.0f, piece.Y + 1.0f, wellw - 2.0f, piece.H - 2.0f);
 		}
 	}
+	auto draw_repair_badge = [&](ShellCanvasClass & canvas) {
+		if (!_SelRepairing || _SelStatus.Count >= HudUnitStatus::MAX_BADGES) return;
+		float const bsz = 24.0f;
+		float const gap = 3.0f;
+		float const bw_edge = 1.35f;
+		float const pad = std::max(2.0f, bsz * 0.14f);
+		float const bx = (piece.X + wellw - 3.0f) - bsz - _SelStatus.Count * (bsz + gap);
+		float const by = (piece.Y + piece.H - 3.0f) - bsz;
+		canvas.Fill(bx, by, bsz, bsz, 0x07090Cu, 232);
+		canvas.Fill(bx + bw_edge, by + bw_edge, bsz - bw_edge * 2.0f, 1.5f, 0xFFFFFFu, 36);
+		Draw_Glyph(canvas, GLYPH_REPAIR, bx + pad, by + pad, bsz - pad * 2.0f, 0xF1B238u, 0x07090Cu);
+		canvas.Frame(bx, by, bsz, bsz, bw_edge, 0xF1B238u, 225);
+	};
 	if (_SelStatus.Count > 0) {
 		Draw_Status_Badges(*_BarCanvas, _SelStatus, piece.X + wellw - 3.0f, piece.Y + piece.H - 3.0f, 24.0f, 3.0f, 1.35f);
 	}
+	draw_repair_badge(*_BarCanvas);
 	_BarCanvas->Fill(piece.X, piece.Y, 4.0f, piece.H, tk.Edge);
 	_BarCanvas->Fill(piece.X + wellw, piece.Y, 2.0f, piece.H, 0xFFFFFFu, 28);
 
-	// Register GPU DDS animated cameo for the D9 selection well: prefers live state variant (<STEM>_ATK/_PRONE/_MOVE/_HOLD/_HEAL/_HARV),
-	// falling back seamlessly to the unit's default animated cameo.
+	// Register GPU DDS animated cameo for the D9 selection well: animates on unit/group selection
+	// (prefers live state variant <STEM>_ATK/_PRONE/_MOVE/_HOLD/_HEAL/_HARV, falling back to default).
 	{
 		std::string anim_stem;
 		if (_SelType != NULL && GpuShell_Ready()) {
@@ -6785,11 +8795,12 @@ void Paint_Bar_Selection(void)
 			if (_SelStatus.Count > 0) {
 				Draw_Status_Badges(*_CameoOvCanvas, _SelStatus, piece.X + wellw - 3.0f, piece.Y + piece.H - 3.0f, 24.0f, 3.0f, 1.35f);
 			}
+			draw_repair_badge(*_CameoOvCanvas);
 			_CameoOvCanvas->Fill(piece.X, piece.Y, 4.0f, piece.H, tk.Edge);
 			_CameoOvCanvas->Sync();
 			int const sx_off = (!Options.IsSidebarOnRight && SidebarSurface != nullptr) ? SidebarSurface->Get_Width() : 0;
 			GpuShell_Set_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SEL, anim_stem.c_str(), sx_off + _BarGadget.X + bx, _BarGadget.Y + by, bw, bh,
-				90u, _CameoOvCanvas->Get_Pixels(), _CameoOvCanvas->Get_Width(), bw, bh);
+				true, _CameoOvCanvas->Get_Pixels(), _CameoOvCanvas->Get_Width(), bw, bh);
 		} else {
 			GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SEL);
 		}
@@ -6798,10 +8809,13 @@ void Paint_Bar_Selection(void)
 	char text[32];
 	float const left = piece.X + wellw + 12.0f;
 	float countw = Number_Width(*_BarCanvas, "x000", SHELL_FONT_HUD_NUM, 26.0f);
-	float right = piece.X + piece.W - 12.0f - countw - 12.0f;
-	sprintf(text, "x%d", _SelCount);
-	Number(*_BarCanvas, piece.X + piece.W - 12.0f, piece.Y + 19.0f, text, SHELL_FONT_HUD_NUM, 26.0f, tk.Accent, SHELL_ALIGN_RIGHT);
-	_BarCanvas->Fill(right + 6.0f, piece.Y + 10.0f, 1.5f, piece.H - 20.0f, 0xFFFFFFu, 26);
+	float right = piece.X + piece.W - 12.0f;
+	if (_SelCount > 1) {		// A single unit needs no count.
+		right -= countw + 12.0f;
+		sprintf(text, "x%d", _SelCount);
+		Number(*_BarCanvas, piece.X + piece.W - 12.0f, piece.Y + 19.0f, text, SHELL_FONT_HUD_NUM, 26.0f, tk.Accent, SHELL_ALIGN_RIGHT);
+		_BarCanvas->Fill(right + 6.0f, piece.Y + 10.0f, 1.5f, piece.H - 20.0f, 0xFFFFFFu, 26);
+	}
 
 	float room = right - left;
 	float size = Fit_Size(*_BarCanvas, _SelName, SHELL_FONT_HUD_LABEL, 24.0f, 16.0f, room);
@@ -6936,6 +8950,7 @@ void Paint_Team(int team, bool hover, bool flash)
 	_BarCanvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
 	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
 	if (entry.Count <= 0) {
+		GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_TEAM + team);
 		_BarCanvas->Fill(piece.X, piece.Y, piece.W, piece.H, 0x060908u, 115);
 		char label[8];
 		sprintf(label, "%d", team + 1);
@@ -6944,41 +8959,80 @@ void Paint_Team(int team, bool hover, bool flash)
 		Bar_End_Piece(piece);
 		return;
 	}
-	// Unified occupied team tab (hud.css:342-350): full-bleed cameo (grayscale unselected), top-left Oxanium digit, bottom-right xN, --lit active bar.
+	// Unified occupied team tab (hud.css:342-350): full-bleed cameo (grayscale static frame 0 unselected,
+	// animated GPU DDS cameo when selected), top-left Oxanium digit, bottom-right xN, --lit active bar.
 	_BarCanvas->Fill(piece.X, piece.Y, piece.W, piece.H, entry.IsSelected ? tk.InstTop : 0x090B0Cu, 235);
-	HudCameoStruct const * cameo = (entry.Type != NULL) ? Fetch_Cameo(Cameo_Stem_For_Player(entry.Type).c_str(), Sidebar_Cameo_For_Player(entry.Type)) : nullptr;
-	if (cameo != nullptr && piece.W >= 48.0f) {
+	std::string const team_stem = (entry.Type != NULL) ? Cameo_Stem_For_Player(entry.Type) : std::string();
+	ShapeSet const * const team_shape = (entry.Type != NULL) ? Sidebar_Cameo_For_Player(entry.Type) : nullptr;
+	HudCameoStruct const * cameo = (entry.Type != NULL) ? Fetch_Cameo(team_stem.c_str(), team_shape) : nullptr;
+	bool const has_cameo_area = (piece.W >= 48.0f);
+	if (cameo != nullptr && has_cameo_area) {
 		if (entry.IsSelected) {
 			Draw_Cameo(*_BarCanvas, *cameo, false, piece.X, piece.Y, piece.W, piece.H);
 		} else {
 			Draw_Cameo_Grayscale(*_BarCanvas, *cameo, piece.X, piece.Y, piece.W, piece.H);
 		}
-		_BarCanvas->Fill_Linear_Gradient(piece.X, piece.Y, piece.W, piece.H, 0x000000u, 130, 0x000000u, 165, true, 1.0f);
-		if (entry.Rank > 0) {
-			Draw_Cameo_Rank(*_BarCanvas, entry.Rank, piece.X, piece.Y, piece.W, piece.H, true, !entry.IsSelected);
+	}
+	auto paint_team_overlays = [&](ShellCanvasClass & canvas, bool include_scrim) {
+		if (include_scrim) {
+			canvas.Fill_Linear_Gradient(piece.X, piece.Y, piece.W, piece.H, 0x000000u, 130, 0x000000u, 165, true, 1.0f);
+			if (entry.Rank > 0) {
+				Draw_Cameo_Rank(canvas, entry.Rank, piece.X, piece.Y, piece.W, piece.H, true, !entry.IsSelected);
+			}
 		}
+		if (entry.IsSelected) {
+			canvas.Fill(piece.X, piece.Y, piece.W, piece.H, tk.Active, 46);
+		}
+		char text[16];
+		sprintf(text, "%d", team + 1);
+		canvas.Fill(piece.X + 2.0f, piece.Y + 2.0f, 20.0f, 20.0f, 0x040707u, 195);
+		Number(canvas, piece.X + 12.0f, piece.Y + 2.0f, text, SHELL_FONT_HUD_NUM, 16.0f, entry.IsSelected ? tk.Lit : 0xF3F5EDu, SHELL_ALIGN_CENTER);
+		sprintf(text, "x%d", entry.Count);
+		float const chipw = canvas.Measure(text, SHELL_FONT_HUD_NUM, 14.0f) + 6.0f;
+		canvas.Fill(piece.X + piece.W - chipw - 2.0f, piece.Y + piece.H - 22.0f, chipw, 17.0f, 0x040707u, 200);
+		canvas.Text(piece.X + piece.W - 5.0f, piece.Y + piece.H - 22.0f, text, SHELL_FONT_HUD_NUM, 14.0f, entry.IsSelected ? tk.Accent : 0xDAD7CFu, SHELL_ALIGN_RIGHT);
+		if (flash) {
+			canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, SHELL_RED);
+		} else if (entry.IsSelected) {
+			canvas.Fill(piece.X, piece.Y + piece.H - 4.0f, piece.W, 4.0f, tk.Lit);
+			canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, tk.Lit, 195);
+		} else if (hover) {
+			canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, SHELL_WHITE);
+		}
+		bool const framed = flash || entry.IsSelected || hover;
+		unsigned const notch_col = flash ? SHELL_RED : (entry.IsSelected ? tk.Lit : SHELL_WHITE);
+		float const cut = 5.0f;
+		float const right = piece.X + piece.W;
+		float const triangle[6] = {right - cut, piece.Y, right, piece.Y, right, piece.Y + cut};
+		canvas.Polygon_Any(triangle, 3, 0x0A0B0Au);
+		if (framed) {
+			canvas.Line(right - cut, piece.Y + 0.5f, right - 0.5f, piece.Y + cut, 1.0f, notch_col, 145);
+		}
+	};
+	paint_team_overlays(*_BarCanvas, cameo != nullptr && has_cameo_area);
+
+	// Bottom bar squad/team tabs animate ONLY when that group is selected (static frame 0 grayscale when unselected).
+	if (entry.IsSelected && entry.Type != NULL && has_cameo_area && _BarGadget.Width > 0 && GpuShell_Ready()) {
+		std::string const anim_stem = Lookup_Cameo_Stem(team_stem.c_str(), team_shape);
+		int const bx = (int)floorf(piece.X * _Scale);
+		int const by = (int)floorf(piece.Y * _Scale);
+		int const bw = std::max(1, (int)lroundf(piece.W * _Scale));
+		int const bh = std::max(1, (int)lroundf(piece.H * _Scale));
+		if (!anim_stem.empty() && Ensure_Anim_Cameo_Loaded(anim_stem) && Ensure_Cameo_Overlay_Canvas(bw, bh)) {
+			_CameoOvCanvas->Clear_Transparent();
+			_CameoOvCanvas->Set_Transform(_Scale, -(float)bx, -(float)by);
+			_CameoOvCanvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+			paint_team_overlays(*_CameoOvCanvas, true);
+			_CameoOvCanvas->Sync();
+			int const sx_off = (!Options.IsSidebarOnRight && SidebarSurface != nullptr) ? SidebarSurface->Get_Width() : 0;
+			GpuShell_Set_Hud_Cameo_Slot(HUD_CAMEO_SLOT_TEAM + team, anim_stem.c_str(), sx_off + _BarGadget.X + bx, _BarGadget.Y + by, bw, bh,
+				true, _CameoOvCanvas->Get_Pixels(), _CameoOvCanvas->Get_Width(), bw, bh);
+		} else {
+			GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_TEAM + team);
+		}
+	} else {
+		GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_TEAM + team);
 	}
-	if (entry.IsSelected) {
-		_BarCanvas->Fill(piece.X, piece.Y, piece.W, piece.H, tk.Active, 46);
-	}
-	char text[16];
-	sprintf(text, "%d", team + 1);
-	_BarCanvas->Fill(piece.X + 2.0f, piece.Y + 2.0f, 20.0f, 20.0f, 0x040707u, 195);
-	Number(*_BarCanvas, piece.X + 12.0f, piece.Y + 2.0f, text, SHELL_FONT_HUD_NUM, 16.0f, entry.IsSelected ? tk.Lit : 0xF3F5EDu, SHELL_ALIGN_CENTER);
-	sprintf(text, "x%d", entry.Count);
-	float const chipw = _BarCanvas->Measure(text, SHELL_FONT_HUD_NUM, 14.0f) + 6.0f;
-	_BarCanvas->Fill(piece.X + piece.W - chipw - 2.0f, piece.Y + piece.H - 22.0f, chipw, 17.0f, 0x040707u, 200);
-	_BarCanvas->Text(piece.X + piece.W - 5.0f, piece.Y + piece.H - 22.0f, text, SHELL_FONT_HUD_NUM, 14.0f, entry.IsSelected ? tk.Accent : 0xDAD7CFu, SHELL_ALIGN_RIGHT);
-	// Subtle active bottom bar or under-attack flash rim.
-	if (flash) {
-		_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, SHELL_RED);
-	} else if (entry.IsSelected) {
-		_BarCanvas->Fill(piece.X, piece.Y + piece.H - 4.0f, piece.W, 4.0f, tk.Lit);
-		_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, tk.Lit, 195);
-	} else if (hover) {
-		_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, SHELL_WHITE);
-	}
-	Bar_Notch(piece, flash || entry.IsSelected || hover, flash ? SHELL_RED : (entry.IsSelected ? tk.Lit : SHELL_WHITE));
 	Bar_End_Piece(piece);
 }
 
@@ -7028,40 +9082,202 @@ char const * Bar_Reason(int bar)
 }
 
 
-void Observer_Click(float x)
+void Observer_Refresh()
 {
 	auto & panel = _Observer;
-	for (int i = 0; i < OBS_COUNT; ++i) {
-		auto const & button = _ObserverButtons[i];
-		if (x < button.X || x >= button.X + button.W) continue;
-		switch (i) {
-			case OBS_ALL: Observer_View_Watch(nullptr); break;
-			case OBS_PREV:
-			case OBS_NEXT: {
-				int next = panel.Focus;
-				if (next < 0 && i == OBS_PREV) next = 0;
-				for (int j = 0; j < panel.Count; ++j) {
-					next = (next + panel.Count + (i == OBS_PREV ? -1 : 1)) % panel.Count;
-					if (!panel.Stats[next].Out) {
-						Observer_View_Watch(panel.Stats[next].House);
-						break;
-					}
-				}
-				break;
-			}
-			case OBS_OLDER:
-				if (Observer_Index(panel.Offset + 1) >= 0) ++panel.Offset;
-				break;
-			case OBS_LIVE: panel.Offset = 0; break;
-			case OBS_NEWER: panel.Offset = std::max(0, panel.Offset - 1); break;
-			case OBS_BACK:
-				if (panel.HasBack && TacticalMap) TacticalMap->Set_Tactical_Position(panel.Back);
-				panel.HasBack = false;
-				break;
+	panel.Sample = -100;
+	panel.Page = 0;
+	panel.Filter = -1;
+	panel.Offset = 0;
+	++panel.Revision;
+}
+
+
+void Observer_Compare(bool enable)
+{
+	auto & panel = _Observer;
+	if (enable && !panel.Pins.Select(Observer_Slot(Observer_View_House()))) return;
+	panel.Compare = enable;
+	if (enable) panel.View = ObserverCompare::OVERVIEW;
+	Observer_Refresh();
+}
+
+
+void Observer_View_Tab(ObserverCompare::View view)
+{
+	_Observer.View = view;
+	_Observer.Sample = -100;
+	_Observer.Page = 0;
+}
+
+
+void Observer_Group()
+{
+	auto & pins = _Observer.Pins;
+	if (!pins.CanGroup) return;
+	pins.Teams = !pins.Teams;
+	pins.Select(-1);
+	Observer_Refresh();
+}
+
+
+void Observer_Select(int slot)
+{
+	if (slot >= _Observer.Count) return;
+	HouseClass * house = slot >= 0 ? _Observer.Stats[slot].House : nullptr;
+	bool const center = house && house == Observer_View_House() && !_Observer.Compare;
+	Observer_Compare(false);
+	Observer_View_Watch(house);
+	if (center) Observer_Camera_Base(house);
+}
+
+
+int Observer_Best_Fight()
+{
+	int best = -1;
+	int priority = 0;
+	for (int i = 0; i < (int)_Observer.Events.size(); ++i) {
+		auto const & event = _Observer.Events[i];
+		if (!Observer_Matches(event)) continue;
+		int const value = event.Fight.Priority(Frame, TICKS_PER_SECOND);
+		if (value > priority) {
+			best = i;
+			priority = value;
 		}
-		return;
+	}
+	return best;
+}
+
+
+void Observer_Jump(int index)
+{
+	if (index < 0 || index >= (int)_Observer.Events.size()) return;
+	auto const & event = _Observer.Events[index];
+	if (!event.Located || !Observer_Camera_Center(event.Position)) return;
+	_Observer.Offset = 0;
+	for (int i = 0; i < index; ++i) {
+		if (Observer_Matches(_Observer.Events[i])) ++_Observer.Offset;
 	}
 }
+
+
+void Observer_Action(int button)
+{
+	auto & panel = _Observer;
+	switch (button) {
+		case OBS_ALL: Observer_Select(-1); break;
+		case OBS_COMPARE: Observer_Compare(!panel.Compare); break;
+		case OBS_BASE: Observer_Camera_Base(Observer_View_House()); break;
+		case OBS_FOLLOW:
+			if (Observer_Camera_Following()) Observer_Camera_Stop();
+			else Observer_Camera_Follow();
+			break;
+		case OBS_FIGHT: Observer_Jump(Observer_Best_Fight()); break;
+		case OBS_PREV:
+		case OBS_NEXT: {
+			int next = panel.Pins.Place(panel.Focus);
+			if (next < 0 && button == OBS_PREV) next = 0;
+			for (int j = 0; j < panel.Count; ++j) {
+				next = (next + panel.Count + (button == OBS_PREV ? -1 : 1)) % panel.Count;
+				int const slot = panel.Pins.Order[next];
+				if (!panel.Stats[slot].Out) {
+					Observer_Select(slot);
+					break;
+				}
+			}
+			break;
+		}
+		case OBS_OLDER:
+			if (Observer_Index(panel.Offset + 1) >= 0) ++panel.Offset;
+			break;
+		case OBS_LIVE: panel.Offset = 0; break;
+		case OBS_NEWER: panel.Offset = std::max(0, panel.Offset - 1); break;
+		case OBS_BACK: Observer_Camera_Back(); break;
+	}
+}
+
+
+void Observer_Metric(int metric)
+{
+	_Observer.Metric = metric;
+}
+
+
+bool Observer_Key(KeyNumType input)
+{
+	if (input == KN_NONE || (input & (KN_RLSE_BIT | KN_CTRL_BIT | KN_ALT_BIT | KN_BUTTON))) return false;
+	int const code = input & 0xFF;
+	bool const shift = (input & KN_SHIFT_BIT) != 0;
+	if (code >= KN_1 && code <= (shift ? KN_7 : KN_9)) {
+		Observer_Select(code - KN_1 + (shift ? 9 : 0));
+		return true;
+	}
+	if (shift) return false;
+	switch (code) {
+		case KN_ESC:
+			if (!_Observer.Compare && !Observer_View_House()) return false;
+			[[fallthrough]];
+		case KN_0: Observer_Action(OBS_ALL); break;
+		case KN_C: Observer_Action(OBS_COMPARE); break;
+		case KN_B: Observer_Action(OBS_BASE); break;
+		case KN_F: Observer_Action(OBS_FOLLOW); break;
+		case KN_SPACE: Observer_Action(OBS_FIGHT); break;
+		case KN_BACKSPACE:
+			if (!Observer_Camera_Has_Back()) return false;
+			Observer_Action(OBS_BACK);
+			break;
+		case KN_LBRACKET: Observer_Action(OBS_PREV); break;
+		case KN_RBRACKET: Observer_Action(OBS_NEXT); break;
+		case KN_T:
+			if (!_Observer.Compare) return false;
+			Observer_Group();
+			break;
+		case KN_O:
+		case KN_A:
+		case KN_P:
+			if (!_Observer.Compare) return false;
+			Observer_View_Tab(code == KN_A ? ObserverCompare::ARMY : code == KN_P ? ObserverCompare::PRODUCTION : ObserverCompare::OVERVIEW);
+			break;
+		default: return false;
+	}
+	return true;
+}
+
+
+/// <summary>
+/// Paints a spectator's button with the command bar's hover look and key (Paint_Bar_Button); one without a label is
+/// the eye.
+/// </summary>
+void Paint_Observer_Button(ShellCanvasClass & canvas, HudPieceStruct const & piece, int slot, char const * label, char const * key, bool active, bool dim, bool hover)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	float const x = piece.X + 1.0f, y = piece.Y + 2.0f, w = piece.W - 2.0f, h = piece.H - 4.0f;
+	hover = hover && !dim;
+	unsigned const ink = active ? tk.Lit : (dim ? tk.Dim : (hover ? 0xF4F6F2u : 0xD0D3CCu));
+	canvas.Set_Transform(_Scale, 0, 0);
+	canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+	Draw_Instrument_Well(canvas, tk, piece.X - 4.0f, piece.Y - 2.0f, piece.W + 8.0f, piece.H + 4.0f);
+	Draw_Keycap_Slice(canvas, tk.Atlas, slot, x, y, w, h, false, dim ? 140 : 255);
+	if (active) canvas.Fill(x, y, w, h, tk.Active, 78);
+	else if (hover) canvas.Fill(x, y, w, h, 0xFFFFFFu, 30);
+	if (label) {
+		float const size = Fit_Size(canvas, label, SHELL_FONT_HUD_LABEL, 22, 16, piece.W - 14);
+		auto const shown = Ellipsis(canvas, label, SHELL_FONT_HUD_LABEL, size, piece.W - 14);
+		canvas.Text(piece.X + piece.W * 0.5f, piece.Y + (piece.H - size) * 0.5f, shown.c_str(), SHELL_FONT_HUD_LABEL, size, ink, SHELL_ALIGN_CENTER);
+	} else {
+		Draw_Icon(canvas, GLYPH_EYE, piece.X, piece.Y, piece.W, piece.H, ink, 0x16191Au, 0.56f);
+	}
+	if (active) canvas.Fill(x, y + h - 4.0f, w, 4.0f, tk.Lit);
+	std::string const chip = Options.ShowKeyHints ? key : "";
+	if (!chip.empty() && chip.size() <= 3) {
+		float const inset = BarFit::ButtonCut + 4.0f;
+		float const chipw = canvas.Measure(chip.c_str(), SHELL_FONT_HUD_NUM, 15.0f) + 8.0f;
+		canvas.Fill(piece.X + piece.W - chipw - inset, piece.Y + 4.0f, chipw, 20.0f, 0x050607u, 205);
+		canvas.Text(piece.X + piece.W - chipw / 2.0f - inset, piece.Y + 5.0f, chip.c_str(), SHELL_FONT_HUD_NUM, 15.0f, dim ? SHELL_MUTED : tk.Accent, SHELL_ALIGN_CENTER);
+	}
+	if (hover) canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, active ? tk.Lit : SHELL_WHITE);
+}
+
 
 void Paint_Observer_Bar()
 {
@@ -7076,47 +9292,552 @@ void Paint_Observer_Bar()
 		}
 	}
 	auto & panel = _Observer;
-	std::string info = "ALL HOUSES";
-	if (panel.Focus >= 0) {
+	// The watched player keeps the first line; with nobody watched, a fight takes both.
+	bool const watching = panel.Focus >= 0 && !panel.Compare;
+	std::string info;
+	if (watching) {
 		auto & stat = panel.Stats[panel.Focus];
 		info = "P" + std::to_string(panel.Focus + 1) + "  " + (char const *)stat.House->IniName + "    ";
 		info += panel.Inspect.empty() ? std::to_string(stat.Units) + " UNITS    " + std::to_string(stat.Value[3]) + " HARV" : panel.Inspect;
 	}
 	int latest = Observer_Index(panel.Offset);
+	std::string detail;
 	if (latest >= 0) {
-		auto & event = panel.Events[latest];
-		info += (event.Slot < 0)
-			? ("      /      CITY  " + event.Text)
-			: ("      /      P" + std::to_string(event.Slot + 1) + "  " + event.Text);
+		auto const & event = panel.Events[latest];
+		auto const & fight = event.Fight;
+		if (fight.First >= 0 && watching) {
+			detail = "P" + std::to_string(fight.First + 1) + " vs P" + std::to_string(fight.Second + 1) + "   " + event.Text;
+		} else if (fight.First >= 0) {
+			auto loss = [&](int slot, ObserverBattle::Loss const & lost) {
+				return "P" + std::to_string(slot + 1) + "  " + (char const *)panel.Stats[slot].House->IniName
+					+ "   " + std::to_string(lost.Count) + " LOST   " + std::to_string(lost.Credits) + " CR"
+					+ (lost.Name.empty() ? "" : "  (" + lost.Name + ")");
+			};
+			info = event.Text + "     " + loss(fight.First, fight.Left);
+			detail = loss(fight.Second, fight.Right);
+		} else {
+			(watching ? detail : info) = (event.Slot < 0 ? "CITY  " : "P" + std::to_string(event.Slot + 1) + "  ") + event.Text;
+		}
 	}
 	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
-	char const * labels[] = {"OVERVIEW", "< PREV", "NEXT >", info.c_str(), "< OLDER", "LIVE", "NEWER >", "BACK"};
+	int const best = Observer_Best_Fight();
 	for (int i = 0; i < OBS_COUNT; ++i) {
 		auto & piece = _ObserverButtons[i];
-		bool active = (i == OBS_ALL && panel.Focus < 0) || (i == OBS_LIVE && !panel.Offset);
-		bool dim = (i == OBS_BACK && !panel.HasBack) || (i == OBS_NEWER && !panel.Offset) || (i == OBS_OLDER && Observer_Index(panel.Offset + 1) < 0);
-		auto key = Hash_Text(active + 2 * dim, labels[i]);
+		bool active = (i == OBS_ALL && panel.Focus < 0 && !panel.Compare) || (i == OBS_LIVE && !panel.Offset)
+			|| (i == OBS_COMPARE && panel.Compare) || (i == OBS_FOLLOW && Observer_Camera_Following());
+		bool dim = (i == OBS_BACK && !Observer_Camera_Has_Back()) || (i == OBS_NEWER && !panel.Offset) || (i == OBS_OLDER && Observer_Index(panel.Offset + 1) < 0)
+			|| (i == OBS_COMPARE && panel.Count < 2) || (i == OBS_FIGHT && best < 0)
+			|| (i == OBS_BASE && panel.Focus < 0) || (i == OBS_FOLLOW && !Observer_Camera_Can_Follow());
+		bool const hover = _Hover == PIECE_COUNT + HUD_OBSERVER_BAR + i;
+		unsigned long long key = active + 2 * dim + 4 * hover + 8 * Options.ShowKeyHints;
+		if (i == OBS_INFO) key = Hash_Text(Hash_Text(key, info.c_str()), detail.c_str());
 		if (piece.IsValid && piece.Key == key) continue;
 		piece.Key = key;
 		auto & canvas = *_BarCanvas;
+		if (i != OBS_INFO) {
+			Paint_Observer_Button(canvas, piece, i, _ObserverDefs[i].Label, _ObserverDefs[i].Key, active, dim, hover);
+			Bar_Notch(piece, hover && !dim, active ? tk.Lit : 0);
+			Bar_End_Piece(piece);
+			continue;
+		}
 		canvas.Set_Transform(_Scale, 0, 0);
 		canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
-		if (i == OBS_INFO) {
-			Draw_Instrument_Well(canvas, tk, piece.X, piece.Y, piece.W, piece.H, 0.0f);
-		} else {
-			Draw_Keycap_Slice(canvas, tk.Atlas, i, piece.X + 1.0f, piece.Y + 2.0f, piece.W - 2.0f, piece.H - 4.0f, false, dim ? 140 : 255);
-			if (active) {
-				canvas.Fill(piece.X + 1.0f, piece.Y + 2.0f, piece.W - 2.0f, piece.H - 4.0f, tk.Active, 78);
-				canvas.Fill(piece.X, piece.Y + piece.H - 4.0f, piece.W, 4.0f, tk.Lit);
-			}
+		Draw_Instrument_Well(canvas, tk, piece.X, piece.Y, piece.W, piece.H, 0.0f);
+		float const size = Fit_Size(canvas, info.c_str(), SHELL_FONT_HUD_MED, 22, 16, piece.W - 14);
+		auto shown = Ellipsis(canvas, info.c_str(), SHELL_FONT_HUD_MED, size, piece.W - 14);
+		bool const two = !detail.empty();
+		canvas.Text(piece.X + piece.W * 0.5f, piece.Y + (two ? 8 : (piece.H - size) * 0.5f), shown.c_str(), SHELL_FONT_HUD_MED, size, 0xF3F5EDu, SHELL_ALIGN_CENTER);
+		if (two) {
+			auto second = Ellipsis(canvas, detail.c_str(), SHELL_FONT_HUD_MED, 21, piece.W - 14);
+			canvas.Text(piece.X + piece.W * 0.5f, piece.Y + 39, second.c_str(), SHELL_FONT_HUD_MED, 21, SHELL_SOFT, SHELL_ALIGN_CENTER);
 		}
-		ShellFontType const font = (i == OBS_INFO) ? SHELL_FONT_HUD_MED : SHELL_FONT_HUD_LABEL;
-		auto shown = Ellipsis(canvas, labels[i], font, 20.0f, piece.W - 14.0f);
-		canvas.Text(piece.X + piece.W * 0.5f, piece.Y + (piece.H - 22.0f) * 0.5f, shown.c_str(), font, 20.0f, active ? tk.Lit : (dim ? tk.Dim : 0xF3F5EDu), SHELL_ALIGN_CENTER);
 		Bar_Notch(piece, false, 0);
 		Bar_End_Piece(piece);
 	}
 }
+
+/// <summary>
+/// Paints one data-driven option button on the editor's bottom bar. Brush sizes take the look of
+/// control-group numbers; tool options take the sign-and-word look of Move/Copy, dropping words
+/// first when the screen is narrow, and lighting up as the bar lights a held order.
+/// </summary>
+void Paint_Editor_Bar_Option(int index, bool hover)
+{
+	if (index < 0 || index >= _EditorOptCount) return;
+	HudPieceStruct & piece = _EditorOptPieces[index];
+	if (piece.W <= 0.0f) {
+		piece.IsValid = true;
+		return;
+	}
+	LivePlay::BarOption const & opt = _EditorOpts[index];
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	bool const on = opt.Active;
+	bool const enabled = opt.Enabled;
+	int const ink_alpha = enabled ? 255 : 95;
+	unsigned const ink = !enabled ? 0x7A7E7Cu : (on ? tk.Lit : (hover ? 0xF4F6F2u : 0xD0D3CCu));
+
+	_BarCanvas->Set_Transform(_Scale, 0.0f, 0.0f);
+	_BarCanvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+
+	if (opt.Kind == LivePlay::BarKind::NUMBER) {
+		_BarCanvas->Fill(piece.X, piece.Y, piece.W, piece.H, on ? tk.InstTop : 0x060908u, on ? 235 : 165);
+		if (on) {
+			_BarCanvas->Fill(piece.X, piece.Y, piece.W, piece.H, tk.Active, 46);
+		} else if (hover && enabled) {
+			_BarCanvas->Fill(piece.X, piece.Y, piece.W, piece.H, 0xFFFFFFu, 24);
+		}
+		float const nsz = on ? 24.0f : 22.0f;
+		Number(*_BarCanvas, piece.X + piece.W * 0.5f, piece.Y + (piece.H - nsz) * 0.5f - 1.0f, opt.Word.c_str(), SHELL_FONT_HUD_NUM, nsz, ink, SHELL_ALIGN_CENTER);
+		if (on) {
+			_BarCanvas->Fill(piece.X, piece.Y + piece.H - 4.0f, piece.W, 4.0f, tk.Lit);
+			_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, tk.Lit, 195);
+		} else if (hover && enabled) {
+			_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, SHELL_WHITE);
+		} else {
+			_BarCanvas->Fill(piece.X + piece.W * 0.24f, piece.Y + piece.H - 2.0f, piece.W * 0.52f, 1.5f, tk.Edge, 185);
+		}
+		Bar_Notch(piece, on || (hover && enabled), on ? tk.Lit : SHELL_WHITE);
+		Bar_End_Piece(piece);
+		return;
+	}
+
+	float const inset_top = on ? 4.0f : 2.0f;
+	Draw_Keycap_Slice(*_BarCanvas, tk.Atlas, index, piece.X + 1.0f, piece.Y + inset_top, piece.W - 2.0f, piece.H - inset_top - 2.0f, false, enabled ? 255 : 135);
+	_BarCanvas->Fill_Linear_Gradient(piece.X + 1.0f, piece.Y + inset_top, piece.W - 2.0f, piece.H - inset_top - 2.0f,
+		on ? tk.Active : 0x080A0Au, on ? 72 : 45, on ? tk.Active : 0x06070Au, on ? 115 : 108, true, 1.0f);
+	if (hover && enabled && !on) {
+		_BarCanvas->Fill(piece.X + 1.0f, piece.Y + inset_top, piece.W - 2.0f, piece.H - inset_top - 2.0f, 0xFFFFFFu, 30);
+	}
+	float const yoff = on ? 2.0f : 0.0f;
+	bool const has_sign = opt.Sign != LivePlay::BarSign::NONE;
+	if (_EditorBarShowWords && !opt.Word.empty()) {
+		if (has_sign) {
+			float const ssz = 26.0f;
+			Draw_Bar_Option_Sign(*_BarCanvas, opt.Sign, piece.X + (piece.W - ssz) * 0.5f, piece.Y + 7.0f + yoff, ssz, ink, ink_alpha);
+			float const fsz = Fit_Size(*_BarCanvas, opt.Word.c_str(), SHELL_FONT_HUD_LABEL, 18.0f, 13.0f, piece.W - 10.0f);
+			std::string const shown = Ellipsis(*_BarCanvas, opt.Word.c_str(), SHELL_FONT_HUD_LABEL, fsz, piece.W - 10.0f);
+			_BarCanvas->Text(piece.X + piece.W * 0.5f, piece.Y + 38.0f + yoff, shown.c_str(), SHELL_FONT_HUD_LABEL, fsz, ink, SHELL_ALIGN_CENTER, 0.04f, ink_alpha);
+		} else {
+			float const fsz = Fit_Size(*_BarCanvas, opt.Word.c_str(), SHELL_FONT_HUD_LABEL, 20.0f, 14.0f, piece.W - 12.0f);
+			std::string const shown = Ellipsis(*_BarCanvas, opt.Word.c_str(), SHELL_FONT_HUD_LABEL, fsz, piece.W - 12.0f);
+			_BarCanvas->Text(piece.X + piece.W * 0.5f, piece.Y + (piece.H - fsz) * 0.5f - 2.0f + yoff, shown.c_str(), SHELL_FONT_HUD_LABEL, fsz, ink, SHELL_ALIGN_CENTER, 0.04f, ink_alpha);
+		}
+	} else if (has_sign) {
+		float const ssz = std::min(piece.W - 14.0f, 34.0f);
+		Draw_Bar_Option_Sign(*_BarCanvas, opt.Sign, piece.X + (piece.W - ssz) * 0.5f, piece.Y + (piece.H - 4.0f - ssz) * 0.5f + yoff, ssz, ink, ink_alpha);
+	} else if (!opt.Word.empty()) {
+		float const fsz = Fit_Size(*_BarCanvas, opt.Word.c_str(), SHELL_FONT_HUD_LABEL, 18.0f, 13.0f, piece.W - 8.0f);
+		std::string const shown = Ellipsis(*_BarCanvas, opt.Word.c_str(), SHELL_FONT_HUD_LABEL, fsz, piece.W - 8.0f);
+		_BarCanvas->Text(piece.X + piece.W * 0.5f, piece.Y + (piece.H - fsz) * 0.5f - 2.0f + yoff, shown.c_str(), SHELL_FONT_HUD_LABEL, fsz, ink, SHELL_ALIGN_CENTER, 0.04f, ink_alpha);
+	}
+	if (on) {
+		_BarCanvas->Fill(piece.X, piece.Y + piece.H - 4.0f, piece.W, 4.0f, tk.Lit);
+	}
+	if (on || (hover && enabled)) {
+		_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, on ? tk.Lit : SHELL_WHITE);
+	}
+	Bar_Notch(piece, on || (hover && enabled), on ? tk.Lit : SHELL_WHITE);
+	Bar_End_Piece(piece);
+}
+
+
+/// <summary>
+/// Paints the editor's selection well when a tool is in hand: picture on the left, name and
+/// plain short state below on the right.
+/// </summary>
+void Paint_Editor_Bar_Tool(HudCameoStruct const * cameo, int tool_sign, bool pick_crosshair, std::string const & name, std::string const & detail)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	HudPieceStruct & piece = _BarPieces[BAR_SELECTION];
+	GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SEL);
+	_SelIsScrolling = false;
+	if (piece.W <= 0.0f) {
+		piece.IsValid = true;
+		return;
+	}
+	_BarCanvas->Set_Transform(_Scale, 0.0f, 0.0f);
+	_BarCanvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+	Draw_Instrument_Well(*_BarCanvas, tk, piece.X, piece.Y, piece.W, piece.H, 0.0f);
+
+	float const wellw = std::min(96.0f, piece.W * 0.36f);
+	_BarCanvas->Fill(piece.X, piece.Y, wellw, piece.H, 0x050607u, 220);
+	if (cameo != nullptr) {
+		Draw_Cameo(*_BarCanvas, *cameo, false, piece.X + 2.0f, piece.Y + 1.0f, wellw - 2.0f, piece.H - 2.0f);
+	} else if (tool_sign >= 0) {
+		float const ssz = 34.0f;
+		Draw_Tool_Sign(*_BarCanvas, tool_sign, piece.X + (wellw - ssz) * 0.5f, piece.Y + (piece.H - ssz) * 0.5f, ssz, 0xDCDFD8u, 255);
+	} else if (pick_crosshair) {
+		float const cx = piece.X + wellw * 0.5f;
+		float const cy = piece.Y + piece.H * 0.5f;
+		_BarCanvas->Line(cx - 14.0f, cy, cx - 5.0f, cy, 2.2f, 0xDCDFD8u);
+		_BarCanvas->Line(cx + 5.0f, cy, cx + 14.0f, cy, 2.2f, 0xDCDFD8u);
+		_BarCanvas->Line(cx, cy - 14.0f, cx, cy - 5.0f, 2.2f, 0xDCDFD8u);
+		_BarCanvas->Line(cx, cy + 5.0f, cx, cy + 14.0f, 2.2f, 0xDCDFD8u);
+		_BarCanvas->Frame(cx - 2.0f, cy - 2.0f, 4.0f, 4.0f, 1.5f, tk.Lit);
+	}
+	_BarCanvas->Fill(piece.X, piece.Y, 4.0f, piece.H, tk.Edge);
+	_BarCanvas->Fill(piece.X + wellw, piece.Y, 2.0f, piece.H, 0xFFFFFFu, 28);
+
+	float const left = piece.X + wellw + 12.0f;
+	float const room = std::max(0.0f, piece.X + piece.W - 12.0f - left);
+	if (room > 20.0f) {
+		float const size = Fit_Size(*_BarCanvas, name.c_str(), SHELL_FONT_HUD_LABEL, 24.0f, 16.0f, room);
+		std::string const shown = Ellipsis(*_BarCanvas, name.c_str(), SHELL_FONT_HUD_LABEL, size, room);
+		float const nametop = detail.empty() ? piece.Y + (piece.H - size) * 0.5f - 2.0f : piece.Y + 8.0f + (24.0f - size) * 0.5f;
+		_BarCanvas->Text(left, nametop, shown.c_str(), SHELL_FONT_HUD_LABEL, size, SHELL_WHITE);
+		if (!detail.empty()) {
+			float const dsz = Fit_Size(*_BarCanvas, detail.c_str(), SHELL_FONT_HUD_LABEL, 18.0f, 14.0f, room);
+			std::string const dshown = Ellipsis(*_BarCanvas, detail.c_str(), SHELL_FONT_HUD_LABEL, dsz, room);
+			_BarCanvas->Text(left, piece.Y + 40.0f, dshown.c_str(), SHELL_FONT_HUD_LABEL, dsz, 0xC7CCBFu);
+		}
+	}
+	Bar_End_Piece(piece);
+}
+
+
+/// <summary>
+/// Paints the editor's selection well when neither a tool nor a unit selection is active:
+/// the cell under the pointer ("Cell X, Y"), its height and kind of ground.
+/// </summary>
+void Paint_Editor_Bar_Cell(bool valid, int cx, int cy, int height, int land_type, bool bridge)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	HudPieceStruct & piece = _BarPieces[BAR_SELECTION];
+	GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SEL);
+	_SelIsScrolling = false;
+	if (piece.W <= 0.0f) {
+		piece.IsValid = true;
+		return;
+	}
+	_BarCanvas->Set_Transform(_Scale, 0.0f, 0.0f);
+	_BarCanvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+	Draw_Instrument_Well(*_BarCanvas, tk, piece.X, piece.Y, piece.W, piece.H, 0.0f);
+	if (valid) {
+		_BarCanvas->Fill(piece.X, piece.Y, 4.0f, piece.H, tk.Edge);
+		float const left = piece.X + 16.0f;
+		float const room = std::max(0.0f, piece.W - 28.0f);
+		std::string const line1 = LivePlay::Format_Cell_Label(cx, cy);
+		char line2[64];
+		snprintf(line2, sizeof(line2), "Height %d  " SHELL_DOT "  %s", height, LivePlay::Ground_Kind_Name(land_type, bridge));
+		float const s1 = Fit_Size(*_BarCanvas, line1.c_str(), SHELL_FONT_HUD_LABEL, 24.0f, 16.0f, room);
+		float const s2 = Fit_Size(*_BarCanvas, line2, SHELL_FONT_HUD_LABEL, 19.0f, 14.0f, room);
+		_BarCanvas->Text(left, piece.Y + 8.0f + (24.0f - s1) * 0.5f, line1.c_str(), SHELL_FONT_HUD_LABEL, s1, SHELL_WHITE);
+		_BarCanvas->Text(left, piece.Y + 40.0f, line2, SHELL_FONT_HUD_LABEL, s2, 0xC7CCBFu);
+	}
+	Bar_End_Piece(piece);
+}
+
+
+/// <summary>
+/// Which battle order buttons actually work on the current selection while time is held.
+/// Dead or disabled buttons are left out rather than shown greyed.
+/// </summary>
+bool Editor_Order_Works(int index, bool has_player_techno, bool has_player_move, bool has_player_fire)
+{
+	if (!Bar_Is_Enabled(index)) return(false);
+	switch (index) {
+		case BAR_SELECTTYPE: return(has_player_techno);
+		case BAR_STOP:
+		case BAR_DEPLOY: return(has_player_move || has_player_fire);
+		case BAR_SCATTER: return(has_player_move);
+		case BAR_GUARD: return(_BarHasOrders ? true : has_player_move);
+		default: return(true);
+	}
+}
+
+
+void Update_Editor_Bar(void)
+{
+	unsigned long long const seed = 1469598103934665603ULL;
+	bool const using_tool = LivePlay::Using_Tool();
+	std::vector<LivePlay::BarOption> opts;
+	int order_bars[BAR_COUNT];
+	int order_groups[BAR_COUNT];
+	bool order_joined[BAR_COUNT];
+	int order_count = 0;
+	int zone3_mode = 0;
+
+	if (using_tool) {
+		opts = LivePlay::Editor_Bar_Options();
+		if (opts.size() > (size_t)HUD_EDITOR_OPT_MAX) opts.resize((size_t)HUD_EDITOR_OPT_MAX);
+		if (!opts.empty()) zone3_mode = 1;
+	} else if (_SelCount > 0) {
+		opts = LivePlay::Editor_Bar_Options();
+		if (opts.size() > (size_t)HUD_EDITOR_OPT_MAX) opts.resize((size_t)HUD_EDITOR_OPT_MAX);
+		if (LivePlay::Can(LivePlay::Action::PLAY)) {
+			bool has_player_techno = false;
+			bool has_player_move = false;
+			bool has_player_fire = false;
+			for (int i = 0; i < CurrentObject.Count(); ++i) {
+				ObjectClass const * const obj = CurrentObject[i];
+				if (obj == NULL) continue;
+				if (obj->Is_Techno() && static_cast<TechnoClass const *>(obj)->House != NULL
+					&& static_cast<TechnoClass const *>(obj)->House->Is_Player_Control()) {
+					has_player_techno = true;
+				}
+				if (obj->Can_Player_Move()) has_player_move = true;
+				if (obj->Can_Player_Fire()) has_player_fire = true;
+			}
+			if (has_player_techno) {
+				auto try_order = [&](int bar, int group, bool joined) {
+					if (order_count >= BAR_COUNT) return;
+					if (!Editor_Order_Works(bar, has_player_techno, has_player_move, has_player_fire)) return;
+					bool const join_prev = joined && order_count > 0 && order_groups[order_count - 1] == group;
+					order_bars[order_count] = bar;
+					order_groups[order_count] = group;
+					order_joined[order_count] = join_prev;
+					++order_count;
+				};
+				try_order(BAR_SELECTTYPE, 0, false);
+				if (_BarHasOrders) {
+					try_order(BAR_STOP, 1, false);
+					try_order(BAR_SCATTER, 1, false);
+					try_order(BAR_DEPLOY, 1, false);
+					try_order(BAR_ATTACKMOVE, 2, false);
+					try_order(BAR_REVERSE, 2, false);
+					try_order(BAR_AGGRESSIVE, 3, false);
+					try_order(BAR_GUARD, 3, true);
+					try_order(BAR_HOLDGROUND, 3, true);
+					try_order(BAR_HOLDFIRE, 3, true);
+					try_order(BAR_SCOUT, 4, false);
+					try_order(BAR_PRONE, 4, false);
+				} else {
+					try_order(BAR_GUARD, 1, false);
+					try_order(BAR_STOP, 1, false);
+					try_order(BAR_SCATTER, 1, false);
+					try_order(BAR_DEPLOY, 1, false);
+				}
+			}
+		}
+		if (!opts.empty() && order_count > 0) zone3_mode = 3;
+		else if (!opts.empty()) zone3_mode = 1;
+		else if (order_count > 0) zone3_mode = 2;
+	}
+
+	unsigned long long layout_key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)zone3_mode),
+		(unsigned)_BarWidth), (unsigned)_BarHeight), (unsigned)Field_Hud_Profile(Field_Hud_House())), _BarHasOrders ? 1u : 0u);
+	if (!opts.empty()) {
+		layout_key = Hash_Add(layout_key, (unsigned)opts.size());
+		for (LivePlay::BarOption const & opt : opts) {
+			layout_key = Hash_Add(Hash_Add(layout_key, (unsigned)opt.Kind), (unsigned)opt.Group);
+		}
+	}
+	if (order_count > 0) {
+		layout_key = Hash_Add(layout_key, (unsigned)order_count);
+		for (int i = 0; i < order_count; ++i) {
+			layout_key = Hash_Add(Hash_Add(Hash_Add(layout_key, (unsigned)order_bars[i]), (unsigned)order_groups[i]), order_joined[i] ? 1u : 0u);
+		}
+	}
+	if (layout_key != _EditorBarLayoutKey) {
+		std::vector<LivePlay::EditorBarItemSpec> specs;
+		if (!opts.empty()) {
+			specs = LivePlay::Editor_Bar_Item_Specs(opts);
+		}
+		if (order_count > 0) {
+			int const grp_off = opts.empty() ? 0 : 10;
+			specs.reserve(specs.size() + (size_t)order_count);
+			for (int i = 0; i < order_count; ++i) {
+				specs.push_back({LivePlay::BarKind::BUTTON, order_groups[i] + grp_off, order_joined[i], 72.0f, 72.0f, 44.0f});
+			}
+		}
+		Bar_Layout_Editor(specs, (int)opts.size(), order_count > 0 ? order_bars : nullptr, order_count);
+		_EditorBarLayoutKey = layout_key;
+	}
+	for (int i = 0; i < _EditorOptCount && i < (int)opts.size(); ++i) {
+		_EditorOpts[i] = opts[(size_t)i];
+	}
+
+	// 1. Options gear.
+	{
+		HudPieceStruct & piece = _BarPieces[BAR_OPTIONS];
+		bool const enabled = Bar_Is_Enabled(BAR_OPTIONS);
+		bool const hover = (_Hover == PIECE_COUNT + BAR_OPTIONS);
+		unsigned long long key = Hash_Add(Hash_Add(Hash_Add(seed, enabled ? 1u : 0u), hover ? 1u : 0u), Accent());
+		if (!piece.IsValid || key != piece.Key) {
+			piece.Key = key;
+			Paint_Bar_Button(BAR_OPTIONS, false, enabled, hover, false);
+		}
+	}
+
+	// 2. Selection well: tool in hand -> picture & name; units selected -> battle readout; neither -> cell under pointer.
+	{
+		HudPieceStruct & piece = _BarPieces[BAR_SELECTION];
+		if (using_tool) {
+			HudCameoStruct const * cameo = nullptr;
+			int tool_sign = -1;
+			bool pick_crosshair = false;
+			std::string name;
+			std::string detail;
+			LivePlay::Tool const hand = LivePlay::Tool_In_Hand();
+			if (hand == LivePlay::Tool::GROUND) {
+				LivePlay::Ground::CardInfo card;
+				if (LivePlay::Ground::Active_Tool_Card(card)) {
+					name = card.Name;
+					detail = LivePlay::Ground::Active_Tool_Subtitle();
+					if (LivePlay::Ground::Is_Remove_Active()) {
+						tool_sign = 2;
+					} else {
+						int const theater = (Scen != NULL) ? int(Scen->Theater) : 0;
+						char stem[64];
+						snprintf(stem, sizeof(stem), "GRND_%d_%d_%d_%d_%d", theater, int(card.Kind), card.ChoiceId, card.Tile, card.Overlay);
+						auto it = _CameosByName.find(stem);
+						if (it == _CameosByName.end()) {
+							std::vector<uint32_t> pixels;
+							if (LivePlay::Ground::Render_Card_Art(card, 128, 96, pixels)) {
+								HudCameoStruct entry{};
+								entry.Used = Spawner_Render_Clock_Ms();
+								if (Build_Bitmap_Cameo_Entry(pixels, 128, 96, 64, 48, entry)) {
+									it = _CameosByName.emplace(stem, std::move(entry)).first;
+								}
+							}
+						}
+						if (it != _CameosByName.end()) cameo = &it->second;
+					}
+				}
+			} else if (hand == LivePlay::Tool::FEATURE) {
+				LivePlay::Objects::CardInfo card;
+				if (LivePlay::Objects::Active_Tool_Card(card)) {
+					name = card.Name;
+					detail = LivePlay::Objects::Active_Tool_Subtitle();
+					if (LivePlay::Objects::Is_Remove_Active()) {
+						tool_sign = 2;
+					} else {
+						int const theater = (Scen != NULL) ? int(Scen->Theater) : 0;
+						char stem[64];
+						snprintf(stem, sizeof(stem), "FEAT_%d_%d_%d", theater, int(card.Kind), card.ChoiceId);
+						auto it = _CameosByName.find(stem);
+						if (it == _CameosByName.end()) {
+							std::vector<uint32_t> pixels;
+							if (LivePlay::Objects::Render_Card_Art(card, 128, 96, pixels)) {
+								HudCameoStruct entry{};
+								entry.Used = Spawner_Render_Clock_Ms();
+								if (Build_Bitmap_Cameo_Entry(pixels, 128, 96, 64, 48, entry)) {
+									it = _CameosByName.emplace(stem, std::move(entry)).first;
+								}
+							}
+						}
+						if (it != _CameosByName.end()) cameo = &it->second;
+					}
+				}
+			} else if (hand == LivePlay::Tool::PLACE) {
+				TechnoTypeClass const * const type = LivePlay::Held_Unit_Type();
+				int const side = LivePlay::Palette_Side();
+				HouseClass const * const house = (side >= 0 && side < Houses.Count()) ? Houses[side] : PlayerPtr;
+				if (type != NULL) {
+					name = type->Full_Name();
+					if (house != NULL) {
+						std::string ed_stem;
+						ShapeSet const * ed_shape = nullptr;
+						bool const look_alike = Is_Editor_Look_Alike(Editor_Tab_For_Techno(type), type, house);
+						Resolve_Editor_Techno_Cameo(type, house, ed_stem, ed_shape, look_alike);
+						cameo = Fetch_Cameo(ed_stem.c_str(), ed_shape);
+						if (LivePlay::Objects::Is_Base_Plan_Mode() && type->RTTI == RTTI_BUILDINGTYPE) {
+							detail = "Base plan";
+						} else if (house == PlayerPtr) {
+							detail = "For you";
+						} else if (LivePlay::Objects::Is_Passive_House(house) || Session.Type == GAME_NORMAL) {
+							detail = std::string("For ") + house->Class->Name();
+						} else {
+							detail = std::string("For ") + (char const *)house->IniName;
+						}
+					}
+				}
+			} else if (hand == LivePlay::Tool::MOVE) {
+				tool_sign = 0; name = "Move";
+			} else if (hand == LivePlay::Tool::COPY) {
+				tool_sign = 1; name = "Copy";
+			} else if (hand == LivePlay::Tool::REMOVE) {
+				tool_sign = 2; name = "Remove";
+			} else if (hand == LivePlay::Tool::PICK) {
+				pick_crosshair = true; name = "Pick on map"; detail = "Scripting";
+			}
+			unsigned long long key = Hash_Add(Hash_Add(seed, 1u), Accent());
+			key = Hash_Add(key, (unsigned long long)(uintptr_t)cameo);
+			key = Hash_Add(Hash_Add(key, (unsigned)(tool_sign + 2)), pick_crosshair ? 1u : 0u);
+			key = Hash_Text(Hash_Text(key, name.c_str()), detail.c_str());
+			key = Hash_Add(key, (unsigned)piece.W);
+			if (!piece.IsValid || key != piece.Key) {
+				piece.Key = key;
+				Paint_Editor_Bar_Tool(cameo, tool_sign, pick_crosshair, name, detail);
+			}
+		} else if (_SelCount > 0) {
+			unsigned long long key = Hash_Add(seed, 2u);
+			key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Text(Hash_Add(key, Accent()), _SelName),
+				(unsigned)_SelCount), (unsigned)_SelHealth), (unsigned)_SelPlus), (unsigned)_SelMinus),
+				(unsigned long long)(uintptr_t)_SelType), (unsigned)_SelRank), _SelStatus.Pack_Key());
+			key = Hash_Add(key, _SelRepairing ? 1u : 0u);
+			key = Hash_Add(key, _Hover == PIECE_COUNT + BAR_SELECTION ? 1u : 0u);
+			key = Hash_Add(key, (unsigned)piece.W);
+			if (_SelIsScrolling) {
+				key = Hash_Add(key, Spawner_Render_Clock_Ms() / 120);
+			}
+			if (!piece.IsValid || key != piece.Key) {
+				piece.Key = key;
+				Paint_Bar_Selection();
+			}
+		} else {
+			bool valid = false;
+			int cx = -1, cy = -1, ch = 0, cl = -1;
+			bool cbr = false;
+			Point2D const ptr = LivePlay::Ground::Test_Pointer_Or(Hud_Pointer());
+			if (TacticalMap != NULL && ScenarioActive && Tactical_Screen_Rect().Is_Point_Within(ptr) && !Hud_Panel_At(ptr)) {
+				Cell const cell = TacticalMap->Pixel_To_Cell(Observer_Zoom_Screen_To_View(ptr));
+				if (cell != CELL_NONE && Map.In_Radar(cell)) {
+					CellClass const & here = Map[cell];
+					valid = true;
+					cx = cell.X;
+					cy = cell.Y;
+					ch = int(here.Height);
+					cl = int(here.Land_Type());
+					cbr = here.IsUnderBridge || here.Is_Overlay_Bridge() || here.Is_Overlay_Low_Bridge() || here.Is_Overlay_Rail_Bridge();
+				}
+			}
+			unsigned long long key = Hash_Add(Hash_Add(seed, 3u), Accent());
+			key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(key, valid ? 1u : 0u), (unsigned)(cx + 1024)),
+				(unsigned)(cy + 1024)), (unsigned)(ch + 64)), (unsigned)(cl + 16)), cbr ? 1u : 0u);
+			key = Hash_Add(key, (unsigned)piece.W);
+			if (!piece.IsValid || key != piece.Key) {
+				piece.Key = key;
+				Paint_Editor_Bar_Cell(valid, cx, cy, ch, cl, cbr);
+			}
+		}
+	}
+
+	// 3. Tool options / selected object properties, plus working player order buttons when room allows.
+	for (int i = 0; i < _EditorOptCount; ++i) {
+		HudPieceStruct & piece = _EditorOptPieces[i];
+		LivePlay::BarOption const & opt = _EditorOpts[i];
+		bool const hover = (_Hover == PIECE_COUNT + BAR_EDITOR_OPT_BASE + i);
+		unsigned long long key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(seed, Accent()),
+			(unsigned)opt.Kind), (unsigned)opt.Sign), opt.Active ? 1u : 0u), opt.Enabled ? 1u : 0u);
+		key = Hash_Add(Hash_Add(Hash_Text(key, opt.Word.c_str()), hover ? 1u : 0u), _EditorBarShowWords ? 1u : 0u);
+		key = Hash_Add(key, (unsigned)piece.W);
+		if (!piece.IsValid || key != piece.Key) {
+			piece.Key = key;
+			Paint_Editor_Bar_Option(i, hover);
+		}
+	}
+	for (int index = 0; index < BAR_COUNT; ++index) {
+		if (index == BAR_OPTIONS || index == BAR_SELECTION) continue;
+		HudPieceStruct & piece = _BarPieces[index];
+		if (piece.W <= 0.0f) {
+			piece.IsValid = true;
+			continue;
+		}
+		bool const on = Bar_Is_On(index);
+		bool const enabled = Bar_Is_Enabled(index);
+		bool const hover = (_Hover == PIECE_COUNT + index);
+		bool const partial = Bar_Is_Partial(index);
+		unsigned long long key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(seed, on ? 1u : 0u), enabled ? 1u : 0u), hover ? 1u : 0u), Accent()), partial ? 1u : 0u);
+		key = Hash_Text(key, Options.ShowKeyHints ? Command_Key(Bar_Command(index)).c_str() : "");
+		key = Hash_Add(key, (unsigned)piece.W);
+		if (!piece.IsValid || key != piece.Key) {
+			piece.Key = key;
+			Paint_Bar_Button(index, on, enabled, hover, partial);
+		}
+	}
+}
+
 
 /// <summary>
 /// Brings the command bar up to date. Like the sidebar's pieces, a button is drawn again
@@ -7129,11 +9850,13 @@ void Update_Bar(void)
 	_BarGadget.Height = 0;
 	if (_BarHeight <= 0 || _BarCanvas == nullptr || _BarGadget.Image == nullptr || CompositeSurface == NULL || Debug_Map) {
 		GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SEL);
+		for (int t = 0; t < HUD_TEAMS; ++t) GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_TEAM + t);
 		return;
 	}
 
-	// A match on other rules than the last shows or hides the order mode buttons.
-	if (_BarHasOrders != Order_Modes_Available()) {
+	// A match on other rules than the last shows or hides the order mode buttons, and holding or
+	// resuming time hands the bottom bar between the editor and the battle.
+	if (_BarHasOrders != Order_Modes_Available() || (!_HeadSpectator && _BarIsEditor != _LaidPalette)) {
 		Bar_Layout();
 		if (_BarHeight <= 0) {
 			return;
@@ -7156,6 +9879,7 @@ void Update_Bar(void)
 	}
 	if (_HeadSpectator) {
 		GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SEL);
+		for (int t = 0; t < HUD_TEAMS; ++t) GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_TEAM + t);
 		Paint_Observer_Bar();
 		_BarGadget.IsArmed = _BarDirty;
 		_BarDirty = false;
@@ -7166,7 +9890,8 @@ void Update_Bar(void)
 	**	The selection is refreshed immediately on selection change and polled periodically otherwise.
 	*/
 	static unsigned _BarSelSerial = 0;
-	if (SelectionSerial != _BarSelSerial || Frame - _SelFrame >= 4 || Frame < _SelFrame) {
+	bool const deselected = LivePlay::Editing() && _SelCount != CurrentObject.Count();	// While time is held, the frame does not tell.
+	if (SelectionSerial != _BarSelSerial || deselected || Frame - _SelFrame >= 4 || Frame < _SelFrame) {
 		_BarSelSerial = SelectionSerial;
 		_SelFrame = Frame;
 		_SelCount = CurrentObject.Count();
@@ -7218,9 +9943,14 @@ void Update_Bar(void)
 		}
 		_SelPlus = 0;
 		_SelMinus = 0;
+		_SelRepairing = false;
 		int status_counts[HudUnitStatus::STATUS_COUNT] = {};
 		for (int index = 0; index < _SelCount; index++) {
-			uint8_t const smask = Unit_Status_Mask(CurrentObject[index]);
+			ObjectClass const * const obj = CurrentObject[index];
+			if (obj != NULL && obj->What_Am_I() == RTTI_BUILDING && static_cast<BuildingClass const *>(obj)->IsRepairing) {
+				_SelRepairing = true;
+			}
+			uint8_t const smask = Unit_Status_Mask(obj);
 			if (smask == HudUnitStatus::BIT_NONE) continue;
 			for (int k = 0; k < HudUnitStatus::STATUS_COUNT; ++k) {
 				if ((smask & HudUnitStatus::Bit_Of(static_cast<HudUnitStatus::StatusKind>(k))) != 0u) {
@@ -7253,12 +9983,23 @@ void Update_Bar(void)
 		}
 	}
 
+	if (_BarIsEditor) {
+		Update_Editor_Bar();
+		if (_BarDirty) {
+			_BarGadget.IsArmed = true;
+			_BarDirty = false;
+		}
+		return;
+	}
+
 	unsigned long long const seed = 1469598103934665603ULL;
 	for (int index = 0; index < BAR_COUNT; index++) {
 		HudPieceStruct & piece = _BarPieces[index];
 		unsigned long long key;
 		if (index == BAR_SELECTION) {
 			key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Text(Hash_Add(seed, Accent()), _SelName), (unsigned)_SelCount), (unsigned)_SelHealth), (unsigned)_SelPlus), (unsigned)_SelMinus), (unsigned long long)(uintptr_t)_SelType), (unsigned)_SelRank), _SelStatus.Pack_Key());
+			key = Hash_Add(key, _SelRepairing ? 1u : 0u);
+			key = Hash_Add(key, _Hover == PIECE_COUNT + BAR_SELECTION ? 1u : 0u);
 			if (_SelIsScrolling) {
 				key = Hash_Add(key, timeGetTime() / 120);
 			}
@@ -7289,7 +10030,7 @@ void Update_Bar(void)
 	**	Team tabs: refreshed immediately on selection change, scanned periodically otherwise.
 	*/
 	static unsigned _TeamSelSerial = 0;
-	if (SelectionSerial != _TeamSelSerial || Frame - _TeamFrame >= 15 || Frame < _TeamFrame) {
+	if (SelectionSerial != _TeamSelSerial || LivePlay::Editing() || Frame - _TeamFrame >= 15 || Frame < _TeamFrame) {
 		_TeamSelSerial = SelectionSerial;
 		_TeamFrame = Frame;
 		Gather_Teams();
@@ -7329,14 +10070,29 @@ int Bar_Hit(Point2D const & xy)
 	float y = (xy.Y - _BarGadget.Y) / _Scale;
 	for (int index = 0; index < BAR_COUNT; index++) {
 		HudPieceStruct const & piece = _BarPieces[index];
-		if (x >= piece.X && x < piece.X + piece.W && y >= piece.Y && y < piece.Y + piece.H) {
+		if (piece.W > 0.0f && x >= piece.X && x < piece.X + piece.W && y >= piece.Y && y < piece.Y + piece.H) {
 			return(index);
 		}
 	}
+	if (_BarIsEditor) {
+		for (int i = 0; i < _EditorOptCount; i++) {
+			HudPieceStruct const & piece = _EditorOptPieces[i];
+			if (piece.W > 0.0f && x >= piece.X && x < piece.X + piece.W && y >= piece.Y && y < piece.Y + piece.H) {
+				return(BAR_EDITOR_OPT_BASE + i);
+			}
+		}
+		return(-1);
+	}
 	for (int team = 0; team < HUD_TEAMS; team++) {
 		HudPieceStruct const & piece = _TeamPieces[team];
-		if (x >= piece.X && x < piece.X + piece.W && y >= piece.Y && y < piece.Y + piece.H) {
+		if (piece.W > 0.0f && x >= piece.X && x < piece.X + piece.W && y >= piece.Y && y < piece.Y + piece.H) {
 			return(BAR_COUNT + team);
+		}
+	}
+	if (_HeadSpectator && Observer_View_Spectating()) {
+		for (int i = 0; i < OBS_COUNT; ++i) {
+			HudPieceStruct const & piece = _ObserverButtons[i];
+			if (i != OBS_INFO && x >= piece.X && x < piece.X + piece.W) return(HUD_OBSERVER_BAR + i);
 		}
 	}
 	return(-1);
@@ -7463,7 +10219,8 @@ void Update_Score(void)
 	Net_Latency_Update(timeGetTime());
 	_ScoreGadget.Width = 0;
 	_ScoreGadget.Height = 0;
-	if (!_ScoreIsOn || !GameActive || Debug_Map || PlayerPtr == NULL || Session.Type == GAME_NORMAL || CompositeSurface == NULL) {
+	float const progress = _ScoreMotion.Sample(_ScoreIsOn, timeGetTime(), Hud_Instant());
+	if ((!_ScoreIsOn && progress <= 0.0f) || !GameActive || Debug_Map || PlayerPtr == NULL || Session.Type == GAME_NORMAL || CompositeSurface == NULL) {
 		_ScoreAt = 0;
 		return;
 	}
@@ -7503,8 +10260,11 @@ void Update_Score(void)
 	}
 
 	unsigned now = timeGetTime();
-	if (_ScoreAt == 0 || now - _ScoreAt >= (_ScoreIsScrolling ? 110u : 500u)) {
+	// A new footer can resize the surface between timed refreshes.
+	if (_ScoreAt == 0 || width != _ScoreWidth || height != _ScoreHeight || now - _ScoreAt >= (_ScoreIsScrolling ? 110u : 500u)) {
 		_ScoreAt = now;
+		_ScoreWidth = width;
+		_ScoreHeight = height;
 		_ScoreIsScrolling = false;
 		unsigned accent = Accent();
 		_Over->Set_Transform(_Scale, 0.0f, 0.0f);
@@ -7513,7 +10273,7 @@ void Update_Score(void)
 		_Over->Fill(0.0f, 0.0f, boxw, headh, accent);
 		_Over->Text(28.0f, 18.0f, "SCORE CARD", SHELL_FONT_DISPLAY, 30.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.1f);
 		char clock[32];
-		Format_Clock(clock, (Scen != NULL) ? (int)(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0, "T+");
+		Format_Clock(clock, (Scen != NULL) ? (int)(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0, "");
 		_Over->Text(boxw - 28.0f, 22.0f, clock, SHELL_FONT_HUD_NUM, 26.0f, SHELL_BLACK, SHELL_ALIGN_RIGHT);
 
 		bool const hill = GameModes::Is_Hill_Active();
@@ -7628,11 +10388,10 @@ void Update_Score(void)
 		Copy_Canvas(*_Over, 0, 0, width, height, *_ScoreGadget.Image, 0, 0);
 	}
 
-	_ScoreGadget.X = Tactical_Screen_Rect().X + (Tactical_Screen_Rect().Width - width) / 2;
-	_ScoreGadget.Y = Tactical_Screen_Rect().Y + std::max(0, (Tactical_Screen_Rect().Height - height) / 3);
-	_ScoreGadget.Width = width;
-	_ScoreGadget.Height = height;
-	_ScoreGadget.IsArmed = true;
+	Rect const field = Tactical_Screen_Rect();
+	Rect const target(field.X + (field.Width - width) / 2, field.Y + (field.Height - height) / 3, width, height);
+	Rect const origin(field.X + field.Width / 2, field.Y, 1, 1);
+	_ScoreGadget.Present(HudMotion::Between(origin, target, progress), width, height);
 }
 
 
@@ -7967,13 +10726,21 @@ struct HudStripPart {
 	bool Keep = false;		// Stays in the strip while a banner shows.
 };
 
+// The map editor's bar has the top of the battlefield (liveplayview.h); what else stands there goes below it.
+int Below_Editor_Bar(int top)
+{
+	LivePlay::Box const bar = LivePlay::Panel_Bounds();
+	return((bar.W > 0) ? std::max(top, bar.Y + bar.H + (int)(8.0f * _Scale)) : top);
+}
+
+
 /// <summary>
 /// The top of a mode tracker strip: the top edge of the battlefield, or below the mission timer
 /// or whatever gadget is given when one is showing.
 /// </summary>
 int Strip_Top(HudOverlayClass const * above)
 {
-	int top = Tactical_Screen_Rect().Y + (int)(8.0f * _Scale);
+	int top = Below_Editor_Bar(Tactical_Screen_Rect().Y + (int)(8.0f * _Scale));
 	if (_TimerGadget.Width > 0) {
 		top = std::max(top, _TimerGadget.Y + _TimerGadget.Height + (int)(8.0f * _Scale));
 	}
@@ -9366,8 +12133,10 @@ int Bay_Hit(Point2D const & xy)
 	if (_BayBox.Width <= 0 || xy.X < _BayBox.X || xy.Y < _BayBox.Y || xy.X >= _BayBox.X + _BayBox.Width || xy.Y >= _BayBox.Y + _BayBox.Height) {
 		return(-2);
 	}
-	float const x = (xy.X - _BayBox.X) / _Scale;
-	float const y = (xy.Y - _BayBox.Y) / _Scale;
+	// Keep the visible buttons and their press coordinates together throughout the drawer's travel.
+	Rect const sample = _BayGadget.Source;
+	float const x = (sample.X + (xy.X - _BayBox.X) * ((float)sample.Width / _BayBox.Width)) / _Scale;
+	float const y = (sample.Y + (xy.Y - _BayBox.Y) * ((float)sample.Height / _BayBox.Height)) / _Scale;
 	for (HudBayHitStruct const & hit : _BayHits) {
 		if (x >= hit.X && x < hit.X + hit.W && y >= hit.Y && y < hit.Y + hit.H) {
 			return(hit.ID);
@@ -9492,6 +12261,7 @@ bool Bay_Click(unsigned flags)
 	if (hit == -2) {
 		return(false);
 	}
+	if (!_BayWasPrematch && !_BayIsOpen && hit != BAY_HIT_TAB) return(true);
 	_BayFocus = true;
 	Bay_Act(hit, (flags & GadgetClass::RIGHTPRESS) != 0);
 	_BayKey = 0;
@@ -9605,14 +12375,23 @@ void Bay_Button(float x, float y, float w, float h, char const * label, char con
 }
 
 
+Rect Bay_Tab_Box(void)
+{
+	Rect const field = Tactical_Screen_Rect();
+	return Rect(field.X + (int)(16.0f * _Scale), field.Y + (int)(field.Height * 0.32f),
+		(int)ceilf(HUD_BAY_TAB_W * _Scale), (int)ceilf(HUD_BAY_TAB_H * _Scale));
+}
+
+
 /// <summary>
 /// The bay drawer's tab while it is shut: a button at the left edge of the battlefield that
 /// opens it, showing how much cargo is bought.
 /// </summary>
 void Bay_Tab(DropStatusType const & status)
 {
-	int width = (int)ceilf(HUD_BAY_TAB_W * _Scale);
-	int height = (int)ceilf(HUD_BAY_TAB_H * _Scale);
+	Rect const tab = Bay_Tab_Box();
+	int const width = tab.Width;
+	int const height = tab.Height;
 	if (width > Tactical_Screen_Rect().Width || height > Tactical_Screen_Rect().Height || !Ready_Overlay(_BayGadget, width, height)) {
 		return;
 	}
@@ -9620,9 +12399,8 @@ void Bay_Tab(DropStatusType const & status)
 	DropBayShipType cargo[2]{};
 	GameModes::Drop_Bay_Ship(PlayerPtr, 0, cargo[0]);
 	GameModes::Drop_Bay_Ship(PlayerPtr, 1, cargo[1]);
-	int const x = Tactical_Screen_Rect().X + (int)(16.0f * _Scale);
-	int const y = Tactical_Screen_Rect().Y + (int)(Tactical_Screen_Rect().Height * 0.32f);
-	_BayBox = Rect(x, y, width, height);
+	_BayBox = tab;
+	_BayGadget.Present(_BayBox, width, height);
 	_BayHits.push_back({0.0f, 0.0f, HUD_BAY_TAB_W, HUD_BAY_TAB_H, BAY_HIT_TAB});
 	bool const hover = Bay_Hit(Hud_Pointer()) != -2;
 
@@ -9673,11 +12451,6 @@ void Bay_Tab(DropStatusType const & status)
 		_Over->Sync();
 		Copy_Canvas(*_Over, 0, 0, width, height, *_BayGadget.Image, 0, 0);
 	}
-	_BayGadget.X = x;
-	_BayGadget.Y = y;
-	_BayGadget.Width = width;
-	_BayGadget.Height = height;
-	_BayGadget.IsArmed = true;
 }
 
 
@@ -9687,7 +12460,7 @@ void Bay_Tab(DropStatusType const & status)
 /// line about whatever the mouse or the keys are on, and the launch or close button. Laid out
 /// in design units, drawn again only when something it shows changes.
 /// </summary>
-void Bay_Panel(DropStatusType const & status)
+void Bay_Panel(DropStatusType const & status, float progress)
 {
 	bool const prematch = status.Prematch;
 	float const W = HUD_BAY_W;
@@ -9738,7 +12511,8 @@ void Bay_Panel(DropStatusType const & status)
 	}
 	int const x = prematch ? Tactical_Screen_Rect().X + (Tactical_Screen_Rect().Width - width) / 2 : Tactical_Screen_Rect().X + (int)(16.0f * _Scale);
 	int const y = Tactical_Screen_Rect().Y + (Tactical_Screen_Rect().Height - height) / 2;
-	_BayBox = Rect(x, y, width, height);
+	_BayBox = HudMotion::Between(Bay_Tab_Box(), Rect(x, y, width, height), progress);
+	_BayGadget.Present(_BayBox, width, height);
 
 	// Hit areas first, so the hover is known before anything is drawn.
 	_BayHits.clear();
@@ -9995,9 +12769,8 @@ void Bay_Panel(DropStatusType const & status)
 						Draw_Cameo_Rank(*_Over, rank, bx, by, cw, ch, false, later);
 					}
 				} else {
-					strcpy(text, entry.Type->Full_Name());
-					Upper(text);
-					Bay_Text(cx + cellw / 2.0f, cy + 40.0f, cellw - 16.0f, text, SHELL_FONT_BODY_BOLD, 20.0f, later ? SHELL_RULE2 : SHELL_WHITE, SHELL_ALIGN_CENTER);
+					std::string const shown = Cameo_Title(*_Over, entry.Type->Full_Name(), SHELL_FONT_BODY_BOLD, 20.0f, cellw - 16.0f);
+					_Over->Text(cx + cellw / 2.0f, cy + 40.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 20.0f, later ? SHELL_RULE2 : SHELL_WHITE, SHELL_ALIGN_CENTER);
 				}
 				if (why == DROP_REFUSE_TIER) {
 					sprintf(text, "WAVE %d", entry.Tier);
@@ -10097,7 +12870,7 @@ void Bay_Panel(DropStatusType const & status)
 			if (prematch && can && over) {
 				// The holotable's hovered call to action (Shell_Focus style A): accent bar along the bottom, accent
 				// border drawn through Shell_Focus_Frame so the frame does not cover the bar.
-				ShellFocusInkType mark = Shell_Focus(*_Over, bx, by, launchw, bh, ShellFocusPaletteType(), true);
+				ShellFocusInkType mark = Shell_Focus(*_Over, bx, by, launchw, bh, Hud_Focus_Palette(), true);
 				launchink = mark.Ink;
 				mark.Border = mark.Accent;
 				Shell_Focus_Frame(*_Over, bx, by, launchw, bh, 2.0f, mark);
@@ -10129,12 +12902,6 @@ void Bay_Panel(DropStatusType const & status)
 			Copy_Canvas(*_Over, picture.X, picture.Y, picture.Width, picture.Height, *_BayGadget.Image, picture.X, picture.Y);
 		}
 	}
-
-	_BayGadget.X = x;
-	_BayGadget.Y = y;
-	_BayGadget.Width = width;
-	_BayGadget.Height = height;
-	_BayGadget.IsArmed = true;
 }
 
 
@@ -10152,6 +12919,7 @@ void Update_Bay(void)
 	bool const live = GameActive && ScenarioActive && !Debug_Map && PlayerPtr != NULL && !PlayerPtr->IsObserver && !PlayerPtr->IsDefeated && CompositeSurface != NULL
 		&& _IsLaidOut && !Session.Play && GameModes::Is_Drop_Active() && GameModes::Drop_Status(PlayerPtr, status);
 	if (!live) {
+		_BayMotion = {};
 		_BayIsOpen = false;
 		_BayFocus = false;
 		_BayWasPrematch = false;
@@ -10174,8 +12942,9 @@ void Update_Bay(void)
 	if (!status.Prematch || status.Ready) {
 		_BayReadySent = false;
 	}
-	if (status.Prematch || _BayIsOpen) {
-		Bay_Panel(status);
+	float const progress = _BayMotion.Sample(_BayIsOpen, timeGetTime(), status.Prematch || Hud_Instant());
+	if (status.Prematch || _BayIsOpen || progress > 0.0f) {
+		Bay_Panel(status, status.Prematch ? 1.0f : progress);
 		// A pre-match bay that stays undrawable (no room for it) must not hold the first wave back.
 		static int undrawn = 0;
 		undrawn = (status.Prematch && _BayBox.Width <= 0) ? undrawn + 1 : 0;
@@ -10194,12 +12963,21 @@ void Update_Bay(void)
 /// <summary>
 /// Keeps the end-of-game banner, dressed like the debrief's: a win is a block of the side's
 /// colour with black text and the black emblem; a loss is a dark block with the text in
-/// the side's colour and the ordinary emblem. It is drawn once.
+/// the side's colour and the ordinary emblem. It is drawn once. A player beaten while others
+/// fight on gets the battlefield back after a few seconds.
 /// </summary>
 void Update_Banner(void)
 {
 	_BannerGadget.Width = 0;
 	_BannerGadget.Height = 0;
+	if (_BannerIsOn && !_BannerIsWon && !_BannerIsResult && Session.Type != GAME_NORMAL && PlayerPtr != NULL && PlayerPtr->IsDefeated
+		&& timeGetTime() - _BannerSince > HUD_BANNER_MS) {
+		bool ending = false;
+		for (int index = 0; index < Houses.Count(); index++) {
+			ending = ending || (Houses[index] != NULL && (Houses[index]->IsToWin || Houses[index]->IsToLose));
+		}
+		_BannerIsOn = ending;
+	}
 	if (!_BannerIsOn || !GameActive || Debug_Map || CompositeSurface == NULL) {
 		return;
 	}
@@ -10238,13 +13016,12 @@ void Update_Banner(void)
 			_Over->Draw_Image(emblem, boxw - 40.0f - logow * scale, (boxh - logoh * scale) / 2.0f, logow * scale, logoh * scale, _BannerIsWon ? 255 : 150, tint);
 		}
 		float room = boxw - 96.0f - logo;
-		_Over->Text(48.0f, 40.0f, _BannerIsResult ? "BATTLE CONTROL  -  MATCH RESULT" : (nod ? "CABAL  -  BATTLE CONTROL" : "EVA  -  BATTLE CONTROL"), SHELL_FONT_HUD_LABEL, 24.0f, _BannerIsWon ? SHELL_BLACK : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.16f);
 		char text[96];
 		strncpy(text, _BannerText, sizeof(text) - 1);
 		text[sizeof(text) - 1] = '\0';
 		Upper(text);
 		float size = Fit_Size(*_Over, text, SHELL_FONT_DISPLAY, 88.0f, 28.0f, room, 0.06f);
-		_Over->Text(48.0f, 100.0f + (88.0f - size) * 0.6f, text, SHELL_FONT_DISPLAY, size, _BannerIsWon ? SHELL_BLACK : (_BannerIsResult ? SHELL_WHITE : Accent_Text()), SHELL_ALIGN_LEFT, 0.06f);
+		_Over->Text(48.0f, boxh / 2.0f - size * 0.8f, text, SHELL_FONT_DISPLAY, size, _BannerIsWon ? SHELL_BLACK : (_BannerIsResult ? SHELL_WHITE : Accent_Text()), SHELL_ALIGN_LEFT, 0.06f);
 		_Over->Clear_Clip();
 		_Over->Sync();
 		Copy_Canvas(*_Over, 0, 0, width, height, *_BannerGadget.Image, 0, 0);
@@ -10310,7 +13087,8 @@ void Update_Log(void)
 	_LogClick.Width = 0;
 	_LogClick.Height = 0;
 	_LogBox = Rect(0, 0, 0, 0);
-	if (!_LogIsOn || !GameActive || Debug_Map || CompositeSurface == NULL) {
+	float const progress = _LogMotion.Sample(_LogIsOn, timeGetTime(), Hud_Instant());
+	if ((!_LogIsOn && progress <= 0.0f) || !GameActive || Debug_Map || CompositeSurface == NULL) {
 		_LogKey = 0;
 		return;
 	}
@@ -10329,6 +13107,7 @@ void Update_Log(void)
 	bool canspeak = !Session.Play;
 	bool caret = ((timeGetTime() / 500) & 1) == 0;
 	unsigned long long key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(1469598103934665603ULL, (unsigned)_Log.size()), (unsigned)_LogScroll), Accent()), (unsigned)width);
+	key = Hash_Add(key, (unsigned)height);
 	key = Hash_Text(key, _LogEdit.c_str());
 	key = Hash_Add(key, (unsigned)(_LogScope + (caret ? 2 : 0) + (Options.ShowKeyHints ? 4 : 0) + (network ? 8 : 0) + (canspeak ? 16 : 0)));
 	for (HudLogStruct const & entry : _Log) {
@@ -10358,7 +13137,7 @@ void Update_Log(void)
 				head_ink = Scheme_Text_Ink(entry.Color);
 			}
 			char clock[24];
-			Format_Clock(clock, entry.Seconds, "T+");
+			Format_Clock(clock, entry.Seconds, "");
 			for (size_t index = 0; index < lines.size(); index++) {
 				std::string head;
 				std::string body = lines[index];
@@ -10444,16 +13223,16 @@ void Update_Log(void)
 		_Over->Sync();
 		Copy_Canvas(*_Over, 0, 0, width, height, *_LogGadget.Image, 0, 0);
 	}
-	_LogGadget.X = Tactical_Screen_Rect().X + (Tactical_Screen_Rect().Width - width) / 2;
-	_LogGadget.Y = Tactical_Screen_Rect().Y + (Tactical_Screen_Rect().Height - height) / 2;
-	_LogGadget.Width = width;
-	_LogGadget.Height = height;
-	_LogGadget.IsArmed = true;
-	_LogBox = Rect(_LogGadget.X, _LogGadget.Y, width, height);
-	_LogClick.X = 0;
-	_LogClick.Y = 0;
-	_LogClick.Width = CompositeSurface->Get_Width();
-	_LogClick.Height = CompositeSurface->Get_Height();
+	Rect const field = Tactical_Screen_Rect();
+	Rect const target(field.X + (field.Width - width) / 2, field.Y + (field.Height - height) / 2, width, height);
+	Rect origin = Bar_Button_Rect(BAR_CHAT);
+	if (!origin.Is_Valid()) origin = Rect(field.X + field.Width / 2, field.Y + field.Height - 1, 1, 1);
+	_LogBox = HudMotion::Between(origin, target, progress);
+	_LogGadget.Present(_LogBox, width, height);
+	_LogClick.X = _LogIsOn ? 0 : _LogBox.X;
+	_LogClick.Y = _LogIsOn ? 0 : _LogBox.Y;
+	_LogClick.Width = _LogIsOn ? CompositeSurface->Get_Width() : _LogBox.Width;
+	_LogClick.Height = _LogIsOn ? CompositeSurface->Get_Height() : _LogBox.Height;
 }
 
 
@@ -10463,9 +13242,8 @@ void Update_Log(void)
 /// </summary>
 bool Log_Click(unsigned flags)
 {
-	if (!_LogIsOn || Keyboard == NULL) {
-		return(false);
-	}
+	if (Keyboard == NULL) return(false);
+	if (!_LogIsOn) return _LogBox.Is_Point_Within(Point2D(Keyboard->MouseQX, Keyboard->MouseQY));
 	if ((flags & (GadgetClass::LEFTPRESS|GadgetClass::RIGHTPRESS)) != 0) {
 		int x = Keyboard->MouseQX;
 		int y = Keyboard->MouseQY;
@@ -10539,6 +13317,99 @@ std::string Build_Description(char const * id, TechnoTypeClass const * type)
 
 
 /// <summary>
+/// Composes the tooltip for a piece of the sidebar while the map editor has it.
+/// </summary>
+bool Palette_Tip(int piece, int part, std::string & title, std::string & key, std::string & stats, std::string & body)
+{
+	if (piece == PIECE_SEARCH) {
+		if (part == 2 && !LivePlay::Search_Text().empty()) {
+			title = "Clear search";
+			key = "ESC";
+			body = "Clear the search field.";
+		} else {
+			title = "Search";
+			key = "CTRL+F";
+			body = "Search all six tabs by name or internal ID.";
+		}
+		return(true);
+	}
+	if (piece == PIECE_VIEW_TOGGLE) {
+		bool const list_on = LivePlay::Palette_List_View();
+		title = list_on ? "Pictures view" : "List view";
+		body = list_on ? "Show items as picture cards." : "Show items as a list with full names.";
+		return(true);
+	}
+	if (piece >= PIECE_CARD && piece < PIECE_CARD + HUD_CARDS) {
+		int const slot = piece - PIECE_CARD;
+		HudCardStruct const & card = _Cards[slot];
+		if (card.State == CARD_EMPTY) return(false);
+		if (LivePlay::Search_Active() && card.SearchIndex >= 0) {
+			char const * const blocked = LivePlay::Can_Edit_Map_Text() ? "" : LivePlay::Map_Edit_Blocked_Reason();
+			if (!LivePlay::Search_Item_Tip(card.SearchIndex, blocked, title, stats, body)) return(false);
+			if (body.empty()) {
+				TechnoTypeClass const * const type = LivePlay::Search_Item_Techno(card.SearchIndex);
+				if (type != NULL) body = Build_Description(type->Name(), type);
+			}
+			return(!title.empty());
+		}
+		if (_LaidGround) {
+			bool const can_edit = LivePlay::Can(LivePlay::Action::CARD);
+			std::string const blocked = can_edit ? std::string() : LivePlay::Explain(LivePlay::Action::CARD).Body;
+			return(LivePlay::Ground::Card_Tip(slot, can_edit, blocked.c_str(), title, body));
+		}
+		if (_LaidFeatures) {
+			bool const can_edit = LivePlay::Can(LivePlay::Action::CARD);
+			std::string const blocked = can_edit ? std::string() : LivePlay::Explain(LivePlay::Action::CARD).Body;
+			return(LivePlay::Objects::Card_Tip(slot, can_edit, blocked.c_str(), title, body));
+		}
+		TechnoTypeClass const * const type = Fetch_Techno_Type(card.Type, card.ID);
+		if (type == NULL) {
+			return(false);
+		}
+		title = type->Full_Name();
+		stats = std::string(type->Name()) + "  -  " + std::to_string(card.Cost) + " CR";
+		body = Build_Description(type->Name(), type);
+		return(true);
+	}
+	if (piece >= PIECE_TAB && piece < PIECE_TAB + HUD_TABS) {
+		int const tab = piece - PIECE_TAB;
+		title = _TabNames[tab];
+		key = (_TabCommands[tab] != NULL) ? Command_Key(Find_Command(_TabCommands[tab])) : std::string();
+		if (tab == LivePlay::GROUND_TAB) {
+			body = MapSession::Is_Open() ? "Tiles, height, cliffs, shores, roads, ramps, bridges, tunnels and areas." : "A random map has no file.";
+		} else if (tab == LivePlay::FEATURES_TAB) {
+			body = MapSession::Is_Open() ? "Trees, Tiberium, walls, overlays, smudges and start positions." : "A random map has no file.";
+		} else {
+			body.clear();
+		}
+		return(true);
+	}
+	LivePlay::Help help;
+	if (piece >= PIECE_MODE && piece < PIECE_MODE + HUD_MODES) {
+		help = LivePlay::Explain(_ToolActions[piece - PIECE_MODE]);
+	} else if (piece == PIECE_SIDES && _LaidGround && part > 0 && part <= LivePlay::Ground::Kind_Count()) {
+		title = LivePlay::Ground::Kind_Title(part - 1);
+		return(true);
+	} else if (piece == PIECE_SIDES && _LaidFeatures && part > 0 && part <= LivePlay::Objects::Kind_Count()) {
+		title = LivePlay::Objects::Kind_Title(part - 1);
+		return(true);
+	} else if (piece == PIECE_SIDES && !_LaidGround && !_LaidFeatures && part > 0 && part <= (int)LivePlay::Palette_Sides().size()) {
+		HouseClass const * const house = Houses[LivePlay::Palette_Sides()[part - 1]];
+		bool const passive = (house != NULL && house->Class != NULL && house->Class->IsMultiplayPassive);
+		title = (house == PlayerPtr) ? "You" : (Session.Type == GAME_NORMAL || passive) ? house->Class->Name() : (char const *)house->IniName;
+		stats = house->Class->Name();
+		if (stats == title) stats.clear();
+		body = "Buildings and units are placed for this side.";
+		return(true);
+	}
+	title = help.Title;
+	key = help.Key;
+	body = help.Body;
+	return(!title.empty());
+}
+
+
+/// <summary>
 /// Composes the tooltip for the piece under the mouse.
 /// </summary>
 /// <returns>bool; Is there anything to say about the piece?</returns>
@@ -10547,6 +13418,17 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 	char text[160];
 	_TipPlus = 0;
 	_TipMinus = 0;
+	if (piece >= PIECE_COUNT + HUD_EDIT_HIT) {
+		LivePlay::Help const help = LivePlay::Explain(LivePlay::Action(piece - PIECE_COUNT - HUD_EDIT_HIT));
+		title = help.Title;
+		key = help.Key;
+		body = help.Body;
+		return(!title.empty());
+	}
+	if (_LaidPalette && (piece == PIECE_SIDES || piece == PIECE_SEARCH || piece == PIECE_VIEW_TOGGLE
+		|| (piece >= PIECE_MODE && piece < PIECE_QUEUE))) {
+		return(Palette_Tip(piece, part, title, key, stats, body));
+	}
 	if (piece >= PIECE_COUNT + HUD_SQUAD_HIT) {
 		int index = piece - PIECE_COUNT - HUD_SQUAD_HIT;
 		if (index < 0 || index >= _SquadShownCount || _SquadUnits[index] == NULL) {
@@ -10628,6 +13510,13 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 	}
 	if (piece >= PIECE_COUNT) {
 		int bar = piece - PIECE_COUNT;
+		if (bar >= BAR_EDITOR_OPT_BASE && bar < BAR_EDITOR_OPT_BASE + _EditorOptCount) {
+			LivePlay::BarOption const & opt = _EditorOpts[bar - BAR_EDITOR_OPT_BASE];
+			title = opt.TipTitle.empty() ? opt.Word : opt.TipTitle;
+			key = opt.Key;
+			body = opt.TipBody;
+			return(!title.empty());
+		}
 		if (bar >= BAR_COUNT && bar < BAR_COUNT + HUD_TEAMS) {
 			int team = bar - BAR_COUNT;
 			if (_Teams[team].Count <= 0) {
@@ -10656,6 +13545,14 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 			if (!center.empty()) {
 				body += " " + center + " centres the view on it.";
 			}
+			return(true);
+		}
+		if (bar >= HUD_OBSERVER_BAR && bar < HUD_OBSERVER_BAR + OBS_COUNT) {
+			int const button = bar - HUD_OBSERVER_BAR;
+			title = _ObserverDefs[button].Title;
+			key = _ObserverDefs[button].Key;
+			if (button == OBS_BASE && _Observer.Focus < 0) body = "Watch a player first.";
+			if (button == OBS_FOLLOW && !Observer_Camera_Can_Follow()) body = "Select a unit first.";
 			return(true);
 		}
 		if (bar >= BAR_COUNT || bar == BAR_SELECTION) {
@@ -10771,22 +13668,35 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 		return(true);
 	}
 	if (piece >= PIECE_QTAB && piece < PIECE_COUNT) {
-		int const qtab = std::clamp(Map.ActiveTab, 0, HUD_TABS - 1);
+		int const qtab = std::clamp(Map.ActiveTab, 0, HUD_BUILD_TABS - 1);
 		int list[BuildQueue::MAX];
 		int const qcount = Tab_Queue_List(qtab, list);
-		int const ordinal = piece - PIECE_QTAB;
-		if (qcount <= 1 || ordinal >= qcount) {
+		int const queue = piece - PIECE_QTAB;
+		if (qcount <= 1 || std::find(list, list + qcount, queue) == list + qcount) {
 			return(false);
 		}
 		title = "Build queue";
-		sprintf(text, "QUEUE %d OF %d", BuildQueue::Number_Of(list[ordinal]), qcount);
+		sprintf(text, "QUEUE %d OF %d", BuildQueue::Number_Of(queue), qcount);
 		stats = text;
 		body = "Each production building of this kind builds its own queue, and shows the queue's number. New orders, holds, cancels and placing go to the queue chosen here. Double-click to go to its building. Aircraft always use their one queue.";
 		return(true);
 	}
+	if (piece >= PIECE_TAB && piece < PIECE_TAB + HUD_BUILD_TABS && Spectate_Mode() == 1) {
+		static char const * const _metrics[] = {"Army value", "Credits", "Income per minute", "Harvesters"};
+		static char const * const _views[] = {"Compare players", "Army composition", "Live production", ""};
+		static char const * const _viewkeys[] = {"O", "A", "P", ""};
+		int const tab = piece - PIECE_TAB;
+		title = _Observer.Compare ? _views[tab] : _metrics[tab];
+		if (_Observer.Compare) {
+			key = _viewkeys[tab];
+			if (tab == 0) body = "Army excludes harvesters. Kills and losses use replacement costs since you started observing. Income and spending use up to one game minute. APM counts human commands.";
+		}
+		return(true);
+	}
 	if (piece >= PIECE_TAB && piece < PIECE_TAB + HUD_TABS) {
-		title = _TabNames[piece - PIECE_TAB];
-		key = Command_Key(Find_Command(_TabCommands[piece - PIECE_TAB]));
+		int const tab = piece - PIECE_TAB;
+		title = _TabNames[tab];
+		key = (_TabCommands[tab] != NULL) ? Command_Key(Find_Command(_TabCommands[tab])) : std::string();
 		return(true);
 	}
 	if (piece >= PIECE_MODE && piece < PIECE_MODE + HUD_MODES) {
@@ -10803,13 +13713,77 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 		}
 		return(true);
 	}
+	if (piece == PIECE_ACTIVITY && Observer_View_Spectating()) {
+		if (part == 0) {
+			title = "Activity";
+			body = _Observer.Compare ? "Click to show events involving either pinned side or all players."
+				: "Watch a player and click here to filter the feed. Space jumps to the most important recent fight.";
+			return true;
+		}
+		if (part < 0) {
+			title = "Superweapons";
+			for (auto const & timer : _Observer.Timers) stats += timer + "\n";
+			return true;
+		}
+		int const index = Observer_Index(_Observer.Offset + part - 1);
+		if (index < 0) return false;
+		auto const & event = _Observer.Events[index];
+		title = event.Text;
+		auto const & fight = event.Fight;
+		if (fight.First >= 0) {
+			auto losses = [&](int slot, ObserverBattle::Loss const & lost) {
+				stats += "P" + std::to_string(slot + 1) + "  " + (char const *)_Observer.Stats[slot].House->IniName
+					+ "    " + std::to_string(lost.Count) + " LOST    " + std::to_string(lost.Credits) + " CR\n";
+				if (!lost.Name.empty()) {
+					body += "P" + std::to_string(slot + 1) + " lost " + lost.Name;
+					if (lost.Count > 1) body += " and " + std::to_string(lost.Count - 1) + " more";
+					body += ". ";
+				}
+			};
+			losses(fight.First, fight.Left);
+			losses(fight.Second, fight.Right);
+			body += "Credits show replacement cost. ";
+		}
+		if (event.Located) body += "Click to jump. Backspace returns.";
+		return true;
+	}
+	if (piece == PIECE_HOUSELIST && _Observer.Compare) {
+		auto const & panel = _Observer;
+		if (part == COMPARE_LEFT || part == COMPARE_RIGHT) {
+			int const side = part - COMPARE_LEFT;
+			title = panel.Pins.Teams ? "Pinned team" : "Pinned player";
+			for (int i = 0; i < panel.Count; ++i) {
+				if (panel.Pins.Side(i) == side) stats += "P" + std::to_string(i + 1) + "  " + (char const *)panel.Stats[i].House->IniName + "\n";
+			}
+			body = "Click for the next side. Right-click for the previous side.";
+		} else if (part >= COMPARE_ITEM) {
+			auto const & items = panel.Side[(part - COMPARE_ITEM) % 2].Items;
+			int const at = panel.Page * ObserverCompare::PAGE_SIZE + (part - COMPARE_ITEM) / 2;
+			if (at >= int(items.size())) return false;
+			auto const & item = items[at];
+			title = item.Type->Full_Name();
+			if (panel.View == ObserverCompare::ARMY) {
+				stats = std::to_string(item.Count) + " IN THE FIELD";
+			} else {
+				stats = "P" + std::to_string(item.Slot + 1) + "   QUEUE " + std::to_string(item.Line) + "   " +
+					(item.Progress < 0 ? std::to_string(item.Count) + " WAITING" : std::to_string(item.Progress) + "%  " + item.Status);
+				body = "Each queue lists the current order followed by waiting orders.";
+			}
+		} else return false;
+		return true;
+	}
+	if (piece == PIECE_TEAMS) {
+		title = _Observer.Pins.Teams ? "Compare players" : "Compare teams";
+		key = "T";
+		return true;
+	}
 	if (piece == PIECE_HOUSELIST || piece == PIECE_HOUSEBAR) {
 		HouseClass * houses[HUD_WATCH_HOUSES];
 		int const count = Observer_View_Houses(houses, HUD_WATCH_HOUSES);
 		int const index = (piece == PIECE_HOUSELIST) ? part - 1 : part - 2;
 		if (piece == PIECE_HOUSEBAR && part == 1) {
-			title = "All houses";
-			key = "ESC";
+			title = _ObserverDefs[OBS_ALL].Title;
+			key = _ObserverDefs[OBS_ALL].Key;
 			return(true);
 		}
 		if (part <= 0 || index < 0 || index >= count) {
@@ -10817,6 +13791,8 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 		}
 		title = (char const *)houses[index]->IniName;
 		stats = houses[index]->IsDefeated ? "DEFEATED" : "WATCH";
+		key = index < 9 ? std::to_string(index + 1) : "Shift+" + std::to_string(index - 8);
+		body = "A second click or B shows the base.";
 		std::string const play = Computer_Play(houses[index]);
 		if (!play.empty()) {
 			stats = "COMPUTER " SHELL_DOT " " + play + "  -  " + stats;
@@ -10827,9 +13803,8 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 	switch (piece) {
 		case PIECE_CREDITS:
 			title = "Credits";
-			if (readout == NULL) {
-				body = "Pick a house to see its funds.";
-				return(true);
+			if (readout == NULL || Spectate_Mode() == 1) {
+				return(false);
 			}
 			body = "Funds available, and the income from harvesting over the last minute of play.";
 			if (TeamFunds::Is_Shared()) {
@@ -10855,7 +13830,7 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 				WeatherWord::Readout sky;
 				if (IonStormClass::Weather_Readout(sky) && sky.Now != WeatherWord::WORD_NONE) {
 					line1 = "WIND ";
-					line1 += Wind_Label(IonStormClass::Sim_Wind_Direction());
+					line1 += Wind_Label(Wind_Screen_Direction());
 					line1 += " (";
 					line1 += WeatherWind::Force_Label(IonStormClass::Sim_Wind_Speed());
 					line1 += ")";
@@ -11258,6 +14233,7 @@ void Update_Super(void)
 	for (int index = 0; index < count; index++) {
 		packs[index].Ready = (_Supers[index].State == HSUP_READY);
 		packs[index].Aimed = (Map.IsTargettingMode == _Supers[index].ID);
+		packs[index].Active = (_Supers[index].State == HSUP_ACTIVE);
 	}
 	int const hidden = HudSuperPack::Pack(packs, count, _SuperOpen, _SuperPlaces);
 	bool const instant = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
@@ -11355,7 +14331,7 @@ void Update_Super(void)
 		*/
 		for (int pass = 0; pass < 2; pass++) {
 			for (int index = 0; index < count; index++) {
-				if (!visible[index] || (packs[index].Ready || packs[index].Aimed) != (pass == 1)) {
+				if (!visible[index] || (packs[index].Ready || packs[index].Aimed || packs[index].Active) != (pass == 1)) {
 					continue;
 				}
 				float const x = 0.0f;
@@ -11731,7 +14707,7 @@ void Gather_Cmds(void)
 			strncpy(cmd.Key, key.c_str(), sizeof(cmd.Key) - 1);
 			cmd.Key[sizeof(cmd.Key) - 1] = '\0';
 		}
-		if (id == CMD_HARVEST || id == CMD_PRIMARY) {
+		if (id == CMD_PRIMARY) {
 			_CmdShown[_CmdShownCount++] = _CmdCount - 1;
 		}
 	}
@@ -11869,6 +14845,9 @@ void Update_Cmds(void)
 	}
 	int bottom = (_BarGadget.Width > 0) ? _BarGadget.Y : CompositeSurface->Get_Height();
 	int left = Tactical_Screen_Rect().X + Tactical_Screen_Rect().Width - width - (int)(16.0f * _Scale);
+	if (_BarPieces[BAR_STOP].W > 0.0f) {
+		left = std::min(left, _BarGadget.X + (int)floorf(_BarPieces[BAR_STOP].X * _Scale));		// Above the Stop button.
+	}
 	int top = bottom - height - (int)(12.0f * _Scale);
 	if (top < Tactical_Screen_Rect().Y || left < Tactical_Screen_Rect().X) {
 		return;
@@ -11894,7 +14873,7 @@ void Update_Cmds(void)
 		FieldHudTokens const & ctk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
 		_Over->Set_Transform(_Scale, 0.0f, 0.0f);
 		_Over->Set_Clip(0.0f, 0.0f, boxw, bh);
-		_Over->Fill(0.0f, 0.0f, boxw, bh, 0x0B1012u, 240);
+		_Over->Fill(0.0f, 0.0f, boxw, bh, 0x0B1012u);		// Opaque: _Over is shared, and what it last held would show through.
 		for (int index = 0; index < shown; index++) {
 			HudCmdStruct const & cmd = _Cmds[_CmdShown[index]];
 			float const x = index * (bw + gap);
@@ -12133,7 +15112,7 @@ void Update_Roster(void)
 	Rect const tac = Tactical_Screen_Rect();
 	float const anchor_x = (_BarPieces[BAR_SELECTION].W > 0.0f) ? _BarPieces[BAR_SELECTION].X : (tac.X / _Scale + 16.0f);
 	float const bar_top = ((_BarGadget.Width > 0) ? (float)_BarGadget.Y : (float)CompositeSurface->Get_Height()) / _Scale;
-	float const cmd_left = (_CmdGadget.Width > 0) ? (_CmdGadget.X / _Scale) : ((tac.X + tac.Width) / _Scale + 100.0f);
+	float const cmd_left = (tac.X + tac.Width) / _Scale + 100.0f;		// The command panel is cleared upward, below.
 	PassengerRoster::StripLayout const layout = PassengerRoster::Compute_Layout(
 		gathered,
 		anchor_x,
@@ -12148,9 +15127,16 @@ void Update_Roster(void)
 	}
 
 	int const left = (int)floorf(layout.X * _Scale + 0.5f);
-	int const top = (int)floorf(layout.Y * _Scale + 0.5f);
 	int const width = (int)ceilf(layout.W * _Scale);
 	int const height = (int)ceilf(layout.H * _Scale);
+	int top = (int)floorf(layout.Y * _Scale + 0.5f);
+	if (_CmdGadget.Width > 0 && _CmdGadget.X < left + width && _CmdGadget.X + _CmdGadget.Width > left && _CmdGadget.Y < top + height && _CmdGadget.Y + _CmdGadget.Height > top) {
+		top = _CmdGadget.Y - height - (int)ceilf(8.0f * _Scale);
+		if (top < tac.Y) {
+			_RosterKey = 0;
+			return;
+		}
+	}
 	if (!Ready_Overlay(_RosterGadget, width, height)) {
 		return;
 	}
@@ -12236,9 +15222,8 @@ void Update_Roster(void)
 			if (cameo != nullptr) {
 				Draw_Cameo(*_Over, *cameo, !card.CanEject, cx + 2.0f, cy + 2.0f, cw - 4.0f, ch - 8.0f);
 			} else {
-				char short_name[4] = {};
-				strncpy(short_name, card.Name, 3);
-				_Over->Text(cx + cw * 0.5f, cy + ch * 0.5f - 10.0f, short_name, SHELL_FONT_HUD_LABEL, 18.0f, card.CanEject ? 0xF3F5EDu : rtk.Dim, SHELL_ALIGN_CENTER);
+				std::string const shown = Cameo_Title(*_Over, card.Name, SHELL_FONT_HUD_LABEL, 18.0f, cw - 8.0f);
+				_Over->Text(cx + cw * 0.5f, cy + ch * 0.5f - 10.0f, shown.c_str(), SHELL_FONT_HUD_LABEL, 18.0f, card.CanEject ? 0xF3F5EDu : rtk.Dim, SHELL_ALIGN_CENTER);
 			}
 
 			if (card.Rank > 0) {
@@ -12347,6 +15332,14 @@ bool Squad_Click(unsigned flags)
 	return(true);
 }
 
+void Hide_Squad_Cameos(int from = 0)
+{
+	for (int i = from; i < HUD_SQUAD_MAX; ++i) {
+		GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SQUAD + i);
+	}
+}
+
+
 void Update_Squad(void)
 {
 	_SquadGadget.Width = 0;
@@ -12355,6 +15348,7 @@ void Update_Squad(void)
 	if (!GameActive || !ScenarioActive || Debug_Map || PlayerPtr == NULL || CompositeSurface == NULL || !_IsLaidOut || _LogIsOn
 		|| _RosterShownCount > 0 || Hud_Wheel_Is_Open() || Observer_View_Spectating()) {
 		_SquadKey = 0;
+		Hide_Squad_Cameos();
 		return;
 	}
 
@@ -12373,6 +15367,7 @@ void Update_Squad(void)
 	}
 	if (total < 2) {
 		_SquadKey = 0;
+		Hide_Squad_Cameos();
 		return;
 	}
 	int const shown = std::min(total, HUD_SQUAD_MAX);
@@ -12389,6 +15384,7 @@ void Update_Squad(void)
 	int const height = (int)ceilf(strip_h * _Scale);
 	if (width > tac.Width - 16 || !Ready_Overlay(_SquadGadget, width, height)) {
 		_SquadKey = 0;
+		Hide_Squad_Cameos();
 		return;
 	}
 	if (_SquadGadget.Image != _SquadImage) {
@@ -12396,7 +15392,9 @@ void Update_Squad(void)
 		_SquadKey = 0;
 	}
 
-	int const left = tac.X + (tac.Width - width) / 2;
+	// The strip starts at the selection card's left edge, as the passengers' strip does.
+	int const card_left = (_BarPieces[BAR_SELECTION].W > 0.0f) ? _BarGadget.X + (int)floorf(_BarPieces[BAR_SELECTION].X * _Scale) : tac.X + (int)(16.0f * _Scale);
+	int const left = std::clamp(card_left, tac.X, tac.X + tac.Width - width);
 	int const bar_top = (_BarGadget.Width > 0) ? _BarGadget.Y : CompositeSurface->Get_Height();
 	int top = bar_top - height - (int)ceilf(8.0f * _Scale);
 	if (_CmdGadget.Width > 0 && _CmdGadget.Height > 0 && _CmdGadget.X < left + width && _CmdGadget.X + _CmdGadget.Width > left && _CmdGadget.Y < top + height && _CmdGadget.Y + _CmdGadget.Height > top) {
@@ -12404,6 +15402,7 @@ void Update_Squad(void)
 	}
 	if (top < tac.Y) {
 		_SquadKey = 0;
+		Hide_Squad_Cameos();
 		return;
 	}
 
@@ -12423,7 +15422,7 @@ void Update_Squad(void)
 	unsigned const accent = Accent();
 	unsigned long long key = 1469598103934665603ULL;
 	key = Hash_Add(Hash_Add(Hash_Add(key, accent), (unsigned)width), (unsigned)height);
-	key = Hash_Add(key, (unsigned)total);
+	key = Hash_Add(Hash_Add(Hash_Add(key, (unsigned)total), (unsigned)left), (unsigned)top);	// The moving cameos stand at a place on the screen.
 	for (int i = 0; i < shown; ++i) {
 		ObjectClass const * obj = _SquadUnits[i];
 		int const hp = std::clamp((int)(obj->Get_Health_Ratio() * 100.0 + 0.5), 0, 100);
@@ -12455,6 +15454,7 @@ void Update_Squad(void)
 			_Over->Fill(cx, cy, tile_w, tile_h, 0x060809u, 228);
 			HudUnitStatus::BadgeList const badges = HudUnitStatus::Pick_Badges(Unit_Status_Mask(obj));
 			HudCameoStruct const * cameo = nullptr;
+			std::string moving_stem;
 			if (type != NULL) {
 				std::string const base_sq = Cameo_Stem_For_Player(type);
 				ShapeSet const * const sq_shape = Sidebar_Cameo_For_Player(type);
@@ -12467,6 +15467,14 @@ void Update_Squad(void)
 				if (cameo == nullptr) {
 					cameo = Fetch_Cameo(base_sq.c_str(), sq_shape);
 				}
+				if (GpuShell_Ready()) {
+					for (std::string const & stem : sq_cands) {
+						if (Ensure_Anim_Cameo_Loaded(stem)) {
+							moving_stem = stem;
+							break;
+						}
+					}
+				}
 			}
 			if (cameo != nullptr) {
 				Draw_Cameo(*_Over, *cameo, false, cx + 2.0f, cy + 2.0f, tile_w - 4.0f, tile_h - 10.0f);
@@ -12475,16 +15483,38 @@ void Update_Squad(void)
 				strncpy(short_name, type->Name(), 3);
 				_Over->Text(cx + tile_w * 0.5f, cy + tile_h * 0.5f - 12.0f, short_name, SHELL_FONT_HUD_LABEL, 16.0f, 0xF3F5EDu, SHELL_ALIGN_CENTER);
 			}
-			if (rank > 0) {
-				Draw_Cameo_Rank(*_Over, rank, cx, cy, tile_w, tile_h, true, false);
+			auto const paint_over_cameo = [&](ShellCanvasClass & canvas) {
+				if (rank > 0) {
+					Draw_Cameo_Rank(canvas, rank, cx, cy, tile_w, tile_h, true, false);
+				}
+				if (badges.Count > 0) {
+					Draw_Status_Badges(canvas, badges, cx + tile_w - 3.0f, cy + tile_h - 9.0f, 20.0f, 2.0f, 1.1f);
+				}
+				canvas.Fill(cx, cy + tile_h - 7.0f, tile_w, 7.0f, 0x050708u);
+				canvas.Fill(cx, cy + tile_h - 7.0f, tile_w * hp / 100.0f, 7.0f, Health_Ink(hp));
+				canvas.Frame(cx, cy, tile_w, tile_h, over ? 2.0f : 1.2f, over ? SHELL_WHITE : stk.Edge, over ? 255 : 195);
+			};
+			paint_over_cameo(*_Over);
+
+			// The card moves as the bar's own cameo does: everything in the strip is selected.
+			int const mx = (int)floorf((cx + 2.0f) * _Scale);
+			int const my = (int)floorf((cy + 2.0f) * _Scale);
+			int const mw = std::max(1, (int)lroundf((tile_w - 4.0f) * _Scale));
+			int const mh = std::max(1, (int)lroundf((tile_h - 10.0f) * _Scale));
+			if (!moving_stem.empty() && Ensure_Cameo_Overlay_Canvas(mw, mh)) {
+				_CameoOvCanvas->Clear_Transparent();
+				_CameoOvCanvas->Set_Transform(_Scale, -(float)mx, -(float)my);
+				_CameoOvCanvas->Set_Clip(cx, cy, tile_w, tile_h);
+				paint_over_cameo(*_CameoOvCanvas);
+				_CameoOvCanvas->Sync();
+				int const sx_off = (!Options.IsSidebarOnRight && SidebarSurface != nullptr) ? SidebarSurface->Get_Width() : 0;
+				GpuShell_Set_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SQUAD + i, moving_stem.c_str(), sx_off + left + mx, top + my, mw, mh,
+					true, _CameoOvCanvas->Get_Pixels(), _CameoOvCanvas->Get_Width(), mw, mh);
+			} else {
+				GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SQUAD + i);
 			}
-			if (badges.Count > 0) {
-				Draw_Status_Badges(*_Over, badges, cx + tile_w - 3.0f, cy + tile_h - 9.0f, 20.0f, 2.0f, 1.1f);
-			}
-			_Over->Fill(cx, cy + tile_h - 7.0f, tile_w, 7.0f, 0x050708u);
-			_Over->Fill(cx, cy + tile_h - 7.0f, tile_w * hp / 100.0f, 7.0f, Health_Ink(hp));
-			_Over->Frame(cx, cy, tile_w, tile_h, over ? 2.0f : 1.2f, over ? SHELL_WHITE : stk.Edge, over ? 255 : 195);
 		}
+		Hide_Squad_Cameos(shown);
 		if (total > shown) {
 			char more[12];
 			snprintf(more, sizeof(more), "+%d", total - shown);
@@ -12529,6 +15559,7 @@ RadialMenu::SwallowType _Swallow;
 RadialMenu::KindType _WheelKind = RadialMenu::KIND_TAUNT;
 RadialMenu::WheelGeomType _WheelGeom{};
 int _WheelPage = 0;
+HudMotion::Shift _WheelRise;
 bool _WheelCaptured = false;			// The wheel holds the mouse capture while its left press is down.
 bool _WheelBarPress = false;			// True only while the Taunts bar button's command runs from its left press.
 Point2D _WheelPress(0, 0);				// Where that press was.
@@ -12594,7 +15625,7 @@ WheelChipType const _GiveChips[] = {
 	{-196.0f, -84.0f, 392.0f, 68.0f, "NEXT ALLY"},		// Only with more than one to give to.
 };
 float const WHEEL_OUTLINE = 5.0f;				// The accent outline of an arch, the bar's edge under it, and a ring.
-unsigned const WHEEL_RULE = 0x46545B;			// The thin rules between the slots and the rows.
+unsigned const WHEEL_RULE = SHELL_RULE2;		// The thin rules between the slots and the rows.
 
 
 bool Wheel_Taunt_Is_Open(void)
@@ -12822,6 +15853,7 @@ void Wheel_Taunt_Build(void)
 /// </summary>
 void Wheel_Opened(void)
 {
+	_WheelRise.Begin(1, timeGetTime());
 	Map.Abort_Drag_Select();
 	if (_Gesture.Is_Down() && _Gesture.Control == RadialMenu::CONTROL_LEFT && Keyboard != NULL && Keyboard->Down(KN_LMOUSE)) {
 		SetCapture(MainWindow);
@@ -13505,12 +16537,14 @@ void Wheel_Text(ShellCanvasClass & canvas, float x, float cy, char const * text,
 /// <summary>
 /// Paints one slot of the arch: its icon over its label, which takes two rows when it is long.
 /// </summary>
-void Wheel_Paint_Slot(ShellCanvasClass & canvas, RadialMenu::SectorType const & sector, bool outer, int icon, std::string const & label, unsigned ink, unsigned icon_ink, bool shadow)
+void Wheel_Paint_Slot(ShellCanvasClass & canvas, RadialMenu::SectorType const & sector, bool outer, int icon, std::string const & label,
+	unsigned ink, unsigned icon_ink, bool shadow, float rise)
 {
 	float const mid = (sector.A0 + sector.A1) / 2.0f;
 	float const radius = (sector.R1 + sector.R2) / 2.0f;
 	float x, y;
-	RadialMenu::Point_At(0.0f, 0.0f, radius, mid, x, y);
+	// Keep each label inside its wedge so a flick can land before the wheel settles.
+	RadialMenu::Point_At(0.0f, 0.0f, radius - rise, mid, x, y);
 
 	// The slot is as wide as its chord where it stands at the top, and as its depth where it lies at an end.
 	float const lean = mid * (RadialMenu::PI_F / 180.0f);
@@ -13583,7 +16617,7 @@ void Wheel_Slot_Content(int line, int & icon, std::string & label)
 /// Paints the arch around (0, 0), the middle of its foot on the bar's top edge, in design units on the alpha popup
 /// canvas: an inner and an outer row of slots, the chips and the words in the centre, and one accent outline.
 /// </summary>
-void Wheel_Paint_Arch(ShellCanvasClass & canvas, RadialMenu::TargetType const & pointed, bool opaque, bool shadow, unsigned wait)
+void Wheel_Paint_Arch(ShellCanvasClass & canvas, RadialMenu::TargetType const & pointed, bool opaque, bool shadow, unsigned wait, float rise)
 {
 	RadialMenu::LayoutType const d = RadialMenu::Arch_Layout(1.0f);
 	unsigned const accent = Accent();
@@ -13611,15 +16645,15 @@ void Wheel_Paint_Arch(ShellCanvasClass & canvas, RadialMenu::TargetType const & 
 		bool const grey = (cooling && _WheelChoices[(size_t)wedge].Kind == RadialMenu::CHOICE_LINE) || !_WheelChoices[(size_t)wedge].Enabled;
 		if (lit) {
 			int const n = RadialMenu::Sector_Points(0.0f, 0.0f, sector.R1, sector.R2, sector.A0, sector.A1, 3.0f, pts, 200);
-			canvas.Polygon_Any(pts, n, grey ? 0x59636A : tk.Active, grey ? 160 : 102);
+			canvas.Polygon_Any(pts, n, grey ? SHELL_MUTED : tk.Active, grey ? 96 : 102);
 			canvas.Polyline(pts, n, 3.0f, grey ? SHELL_MUTED : tk.Lit, 255, true);
 		}
 		int icon = -1;
 		std::string label;
 		Wheel_Slot_Content(_WheelLines[(size_t)wedge], icon, label);
-		unsigned const ink = lit ? (grey ? SHELL_MUTED : 0xFFFFFFu) : (grey ? SHELL_MUTED : 0xF3F5EDu);
+		unsigned const ink = grey ? SHELL_MUTED : (lit ? 0xFFFFFFu : SHELL_WHITE);
 		unsigned const icon_ink = lit ? (grey ? SHELL_MUTED : tk.Lit) : (grey ? SHELL_MUTED : tk.Accent);
-		Wheel_Paint_Slot(canvas, sector, wedge >= _WheelGeom.Inner, icon, label, ink, icon_ink, shadow && !lit);
+		Wheel_Paint_Slot(canvas, sector, wedge >= _WheelGeom.Inner, icon, label, ink, icon_ink, shadow && !lit, rise);
 	}
 
 	// Thin rules between the slots and the rows, then the one outline that the bar's edge carries on.
@@ -13637,7 +16671,7 @@ void Wheel_Paint_Arch(ShellCanvasClass & canvas, RadialMenu::TargetType const & 
 	if (_WheelGeom.Inner > 0 && _WheelGeom.Inner < wedges) {
 		canvas.Arc(0.0f, 0.0f, d.BandR, d.BandR, 180.0f, 180.0f, 3.0f, WHEEL_RULE);
 	}
-	canvas.Arc(0.0f, 0.0f, d.OuterR, d.OuterR, 180.0f, 180.0f, WHEEL_OUTLINE, accent);
+	canvas.Arc(0.0f, 0.0f, d.OuterR, d.OuterR, 180.0f, 180.0f, WHEEL_OUTLINE, Accent_Line());
 
 	// The chips.
 	int const chip_alpha = opaque ? 255 : 230;
@@ -13654,8 +16688,8 @@ void Wheel_Paint_Arch(ShellCanvasClass & canvas, RadialMenu::TargetType const & 
 		} else if (chip == CHIP_ALLIES || chip == CHIP_ALL) {
 			on = (Reply_To_Allies() == (chip == CHIP_ALLIES));
 		}
-		canvas.Fill(def.X, def.Y, def.W, def.H, on ? accent : 0x1B252A, on ? 255 : chip_alpha);
-		canvas.Frame(def.X, def.Y, def.W, def.H, hot ? 4.0f : 2.0f, hot ? SHELL_WHITE : 0x46545B);
+		canvas.Fill(def.X, def.Y, def.W, def.H, on ? accent : SHELL_PANEL2, on ? 255 : chip_alpha);
+		canvas.Frame(def.X, def.Y, def.W, def.H, hot ? 4.0f : 2.0f, hot ? SHELL_WHITE : WHEEL_RULE);
 		Wheel_Text(canvas, def.X + def.W / 2.0f, def.Y + def.H / 2.0f, text, SHELL_FONT_HUD_LABEL, 26.0f, on ? SHELL_BLACK : SHELL_WHITE, false, 0.06f);
 	}
 
@@ -13750,14 +16784,14 @@ void Wheel_Beacon_Glyph(ShellCanvasClass & canvas, int glyph, float cx, float cy
 /// short name, the first centred on the top, around an open middle through which the spot shows. (ax, ay) is the
 /// beacon's point relative to the centre when the ring was moved off it (anchored).
 /// </summary>
-void Wheel_Paint_Beacon(ShellCanvasClass & canvas, RadialMenu::TargetType const & pointed, bool opaque, bool shadow, bool anchored, float ax, float ay)
+void Wheel_Paint_Beacon(ShellCanvasClass & canvas, RadialMenu::TargetType const & pointed, bool opaque, bool shadow, bool anchored, float ax, float ay, float rise)
 {
 	RadialMenu::LayoutType const d = RadialMenu::Beacon_Layout(1.0f);
 	unsigned const accent = Accent();
 	bool const placing = (_WheelKind == RadialMenu::KIND_BEACON_PLACE);
 	int const wedges = BeaconMessage::COUNT;
 	int const pointed_wedge = (pointed.Kind == RadialMenu::TARGET_WEDGE) ? pointed.Wedge : -1;
-	float const label_r = 290.0f;
+	float const label_r = 290.0f - rise;
 	static float pts[2 * 200];
 
 	// The leader from the beacon's point to the ring's middle, left out where it would run behind the wedges.
@@ -13773,16 +16807,24 @@ void Wheel_Paint_Beacon(ShellCanvasClass & canvas, RadialMenu::TargetType const 
 	RadialMenu::WheelGeomType unit = _WheelGeom;
 	unit.Layout = d;
 	float const chord = 2.0f * label_r * sinf(RadialMenu::PI_F / wedges) - 12.0f;
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
 	for (int wedge = 0; wedge < wedges; wedge++) {
 		RadialMenu::SectorType const sector = RadialMenu::Wedge_Sector(unit, wedge);
 		bool const lit = (wedge == pointed_wedge);
 		bool const remove = (wedge == BeaconMessage::REMOVE);
 		if (lit || opaque) {
 			int const n = RadialMenu::Sector_Points(0.0f, 0.0f, sector.R1, sector.R2, sector.A0, sector.A1, 4.0f, pts, 200);
-			canvas.Polygon_Any(pts, n, lit ? (remove ? SHELL_RED : accent) : SHELL_PANEL);
+			// The wedge under the pointer is lit as on the other wheels; Remove stays red.
+			if (lit && !remove) {
+				if (opaque) canvas.Polygon_Any(pts, n, SHELL_PANEL);
+				canvas.Polygon_Any(pts, n, tk.Active, 102);
+				canvas.Polyline(pts, n, 3.0f, tk.Lit, 255, true);
+			} else {
+				canvas.Polygon_Any(pts, n, lit ? SHELL_RED : SHELL_PANEL);
+			}
 		}
-		unsigned const ink = lit ? SHELL_BLACK : SHELL_WHITE;
-		unsigned const glyph_ink = lit ? SHELL_BLACK : (remove ? SHELL_RED : accent);
+		unsigned const ink = lit ? (remove ? SHELL_BLACK : 0xFFFFFFu) : SHELL_WHITE;
+		unsigned const glyph_ink = lit ? (remove ? SHELL_BLACK : tk.Lit) : (remove ? SHELL_RED : accent);
 		float x, y;
 		RadialMenu::Point_At(0.0f, 0.0f, label_r, RadialMenu::Wedge_Mid(wedge, wedges), x, y);
 		if (shadow && !lit) {
@@ -13801,16 +16843,15 @@ void Wheel_Paint_Beacon(ShellCanvasClass & canvas, RadialMenu::TargetType const 
 		canvas.Line(x0, y0, x1, y1, 3.0f, WHEEL_RULE);
 	}
 	bool const centre_lit = pointed.Kind == RadialMenu::TARGET_CENTRE;
-	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
 	for (int t = 0; t < 36; t++) {
 		canvas.Arc(0.0f, 0.0f, d.OuterR + 4.0f, d.OuterR + 4.0f, (float)t * 10.0f, 5.0f, 2.0f, tk.Edge, 185);
 	}
-	canvas.Ellipse_Outline(0.0f, 0.0f, d.OuterR, d.OuterR, WHEEL_OUTLINE, accent);
-	canvas.Ellipse_Outline(0.0f, 0.0f, d.CentreR, d.CentreR, 3.0f, centre_lit ? SHELL_WHITE : accent);
+	canvas.Ellipse_Outline(0.0f, 0.0f, d.OuterR, d.OuterR, WHEEL_OUTLINE, Accent_Line());
+	canvas.Ellipse_Outline(0.0f, 0.0f, d.CentreR, d.CentreR, 3.0f, centre_lit ? SHELL_WHITE : Accent_Line());
 
 	// What letting go or clicking in the middle does, on a chip of its own: the middle has no plate.
 	float const keep_w = placing ? 148.0f : 100.0f;
-	canvas.Fill(-keep_w / 2.0f, 74.0f, keep_w, 44.0f, 0x1B252A, 230);
+	canvas.Fill(-keep_w / 2.0f, 74.0f, keep_w, 44.0f, SHELL_PANEL2, 230);
 	canvas.Frame(-keep_w / 2.0f, 74.0f, keep_w, 44.0f, centre_lit ? 4.0f : 2.0f, centre_lit ? SHELL_WHITE : WHEEL_RULE);
 	Wheel_Text(canvas, 0.0f, 96.0f, placing ? "No label" : "Keep", SHELL_FONT_BODY_BOLD, 29.0f, SHELL_WHITE, false);
 
@@ -13889,7 +16930,10 @@ void Update_Wheel(void)
 	Point2D const at = Wheel_Pointer();
 	RadialMenu::TargetType const pointed = _Gesture.Pointed(_WheelGeom, (float)at.X, (float)at.Y);
 
+	unsigned const now = timeGetTime();
+	int const rise = _WheelRise.Pixels(now, 12.0f * _Scale, Hud_Instant());
 	unsigned long long key = 1469598103934665603ULL;
+	key = Hash_Add(key, (unsigned)rise);
 	key = Hash_Add(key, (unsigned)_WheelKind);
 	key = Hash_Add(key, _Gesture.Phase == RadialMenu::PHASE_OPEN ? 1u : 0u);
 	key = Hash_Add(key, (unsigned)pointed.Kind * 4096u + (unsigned)(pointed.Wedge + 1));
@@ -13923,9 +16967,10 @@ void Update_Wheel(void)
 		canvas.Set_Transform(_Scale, ox, oy);
 		canvas.Set_Clip(-ox / _Scale, -oy / _Scale, width / _Scale, height / _Scale);
 		if (Wheel_Is_Beacon()) {
-			Wheel_Paint_Beacon(canvas, pointed, opaque, shadow, anchored, anchored ? (anchor.X - _WheelGeom.CX) / _Scale : 0.0f, anchored ? (anchor.Y - _WheelGeom.CY) / _Scale : 0.0f);
+			Wheel_Paint_Beacon(canvas, pointed, opaque, shadow, anchored, anchored ? (anchor.X - _WheelGeom.CX) / _Scale : 0.0f,
+				anchored ? (anchor.Y - _WheelGeom.CY) / _Scale : 0.0f, rise / _Scale);
 		} else {
-			Wheel_Paint_Arch(canvas, pointed, opaque, shadow, wait);
+			Wheel_Paint_Arch(canvas, pointed, opaque, shadow, wait, rise / _Scale);
 		}
 		canvas.Clear_Clip();
 		canvas.Sync();
@@ -13943,7 +16988,7 @@ void Update_Wheel(void)
 	_WheelView.PlateHole = _WheelGeom.Arch ? 0.0f : layout.CentreR;
 	_WheelView.PlateHalf = _WheelGeom.Arch;
 	if (_WheelGeom.Arch && _BarGadget.Width > 0) {
-		unsigned const accent = Accent();
+		unsigned const accent = HudSkin::Map(_PopupCanvas->Get_Skin(), Accent_Line());
 		int const line = std::max(2, (int)(WHEEL_OUTLINE * _Scale + 0.5f));
 		int const bar = (int)_WheelGeom.CY;
 		RadialMenu::BoxType const & button = _WheelGeom.Origin;
@@ -14366,8 +17411,9 @@ void Update_Tip(void)
 	std::string stats;
 	std::string body;
 
-	// With nothing under the mouse, a carried pavement brush explains itself here (paveplan.h).
-	bool const explainer = _Hover < 0 && GameActive && !Debug_Map && PavePlan::Explainer(title, stats, body);
+	// With nothing under the mouse, a carried pavement brush or levelling building explains itself here.
+	bool const explainer = _Hover < 0 && GameActive && !Debug_Map
+		&& (PavePlan::Explainer(title, stats, body) || BuildLevelPlan::Explainer(title, stats, body));
 	if (explainer) {
 		_TipPlus = 0;
 		_TipMinus = 0;
@@ -14464,10 +17510,12 @@ void Update_Tip(void)
 	if (hash != _TipKey) {
 		FieldHudTokens const & ttk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
 		_TipKey = hash;
+		_Over->Sync();
+		_Over->Clear(0x0B1012u);
 		_Over->Set_Transform(_Scale, 0.0f, 0.0f);
 		_Over->Set_Clip(0.0f, 0.0f, boxw, boxh);
 		// Dark FieldHUD tooltip plate (--seat, 3u top --lit bar, Barlow Semi Condensed SemiBold title, Barlow Medium body).
-		_Over->Fill(0.0f, 0.0f, boxw, boxh, 0x0B1012u, 242);
+		_Over->Fill(0.0f, 0.0f, boxw, boxh, 0x0B1012u, 255);
 		_Over->Fill(0.0f, 0.0f, boxw, headh, ttk.InstTop, 210);
 		_Over->Fill(0.0f, 0.0f, boxw, 3.0f, ttk.Lit);
 		_Over->Frame(0.0f, 0.0f, boxw, boxh, 1.5f, ttk.Edge, 190);
@@ -14514,6 +17562,11 @@ void Update_Tip(void)
 		// Beside the sidebar at the top of the battlefield, clear of the cursor.
 		x = SidebarRect.X - width - (int)(24.0f * _Scale);
 		y = Tactical_Screen_Rect().Y + (int)(96.0f * _Scale);
+	} else if (_Hover >= PIECE_COUNT + HUD_EDIT_HIT) {
+		// A tooltip of the map editor's bar sits below it.
+		LivePlay::Box const button = LivePlay::Bar_Bounds(LivePlay::Action(_Hover - PIECE_COUNT - HUD_EDIT_HIT));
+		x = std::clamp(button.X + (button.W - width) / 2, 0, std::max(0, CompositeSurface != NULL ? CompositeSurface->Get_Width() - width : 0));
+		y = Below_Editor_Bar(0);
 	} else if (_Hover >= PIECE_COUNT + HUD_SQUAD_HIT) {
 		// A #squad tile's tooltip sits directly above the squad strip.
 		int over = _Hover - PIECE_COUNT - HUD_SQUAD_HIT;
@@ -14541,13 +17594,19 @@ void Update_Tip(void)
 	} else if (_Hover >= PIECE_COUNT) {
 		// A bar button's tooltip sits above the bar.
 		int over = _Hover - PIECE_COUNT;
-		Rect anchor = Piece_Rect((over >= BAR_COUNT && over < BAR_COUNT + HUD_TEAMS) ? _TeamPieces[over - BAR_COUNT] : _BarPieces[std::min(over, (int)BAR_COUNT - 1)]);
+		HudPieceStruct const & p = (over >= BAR_EDITOR_OPT_BASE && over < BAR_EDITOR_OPT_BASE + _EditorOptCount)
+			? _EditorOptPieces[over - BAR_EDITOR_OPT_BASE]
+			: ((over >= HUD_OBSERVER_BAR && over < HUD_OBSERVER_BAR + OBS_COUNT)
+				? _ObserverButtons[over - HUD_OBSERVER_BAR]
+				: ((over >= BAR_COUNT && over < BAR_COUNT + HUD_TEAMS) ? _TeamPieces[over - BAR_COUNT] : _BarPieces[std::min(over, (int)BAR_COUNT - 1)]));
+		Rect anchor = Piece_Rect(p);
 		x = std::clamp(anchor.X, 0, std::max(0, CompositeSurface != NULL ? CompositeSurface->Get_Width() - width : 0));
 		y = _BarGadget.Y - height - (int)(12.0f * _Scale);
 	} else {
 		Rect anchor = Piece_Rect(_Pieces[_Hover]);
 		x = SidebarRect.X - width - (int)(24.0f * _Scale);
-		y = std::clamp(anchor.Y, 0, std::max(0, _Height - height));
+		int const beside = (_Hover == PIECE_HOUSELIST || _Hover == PIECE_ACTIVITY) ? (int)(Observer_Row_Y(_Hover, _HoverPart) * _Scale) : anchor.Y;
+		y = std::clamp(beside, 0, std::max(0, _Height - height));
 	}
 	if (CompositeSurface == NULL || x < 0 || y < 0 || x + width > CompositeSurface->Get_Width() || y + height > CompositeSurface->Get_Height()) {
 		return;
@@ -14665,19 +17724,19 @@ bool Tx_Dress(VQHandle * handle)
 	}
 
 	bool nod = Player_Is_Nod();
-	unsigned accent = Accent();
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
 	float dw = width / _Scale;
 	float dh = height / _Scale;
 	float headh = head / _Scale;
 	_Over->Set_Transform(_Scale, 0.0f, 0.0f);
 	_Over->Set_Clip(0.0f, 0.0f, dw, dh);
-	_Over->Fill(0.0f, 0.0f, dw, dh, SHELL_PANEL);
-	_Over->Fill(0.0f, 0.0f, dw, headh, SHELL_PANEL2);
+	Draw_Instrument_Well(*_Over, tk, 0.0f, 0.0f, dw, dh);
+	Draw_Instrument_Well(*_Over, tk, 0.0f, 0.0f, dw, headh);
 	char const * voice = nod ? "CABAL" : "EVA";
 	float voicew = _Over->Measure(voice, SHELL_FONT_DISPLAY, 30.0f, 0.1f) + 40.0f;
 	if (voicew + 60.0f < dw) {
-		_Over->Fill(0.0f, 0.0f, voicew, headh, accent);
-		_Over->Text(voicew / 2.0f, (headh - 40.0f) / 2.0f, voice, SHELL_FONT_DISPLAY, 30.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.1f);
+		_Over->Fill(voicew, 10.0f, 1.5f, headh - 20.0f, 0xFFFFFFu, 26);
+		_Over->Text(voicew / 2.0f, (headh - 40.0f) / 2.0f, voice, SHELL_FONT_DISPLAY, 30.0f, tk.Accent, SHELL_ALIGN_CENTER, 0.1f);
 	} else {
 		voicew = 0.0f;
 	}
@@ -14691,10 +17750,10 @@ bool Tx_Dress(VQHandle * handle)
 		_Over->Text(voicew + 20.0f, (headh - titlesize * 1.35f) / 2.0f, title, SHELL_FONT_HUD_LABEL, titlesize, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.16f);
 	}
 	if (titlew + hintw + 60.0f <= room) {
-		_Over->Text(dw - 20.0f, (headh - 27.0f) / 2.0f, hint, SHELL_FONT_HUD_LABEL, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.1f);
+		_Over->Text(dw - 20.0f, (headh - 27.0f) / 2.0f, hint, SHELL_FONT_HUD_LABEL, 20.0f, tk.Dim, SHELL_ALIGN_RIGHT, 0.1f);
 	}
 	_Over->Fill(picx / _Scale, headh, dispw / _Scale, disph / _Scale, SHELL_BLACK);
-	_Over->Frame(0.0f, 0.0f, dw, dh, 2.0f, Accent_Line());
+	_Over->Frame(0.0f, 0.0f, dw, dh, 2.0f, tk.Edge);
 	_Over->Clear_Clip();
 	_Over->Sync();
 	Copy_Canvas(*_Over, 0, 0, width, height, *_TxGadget.Image, 0, 0);
@@ -14709,10 +17768,13 @@ bool Tx_Dress(VQHandle * handle)
 	_TxBarRect = Rect(pad, head + disph + cap + (foot - barh) / 2, inner, barh);
 	_TxGadget.Image->Fill_Rect(_TxMovieRect, 0x0020);
 	_TxGadget.Image->Fill_Rect(_TxBarRect, DSurface::Build_Hicolor_Pixel(0x2A, 0x2E, 0x34));
-	_TxGadget.X = Tactical_Screen_Rect().X + (Tactical_Screen_Rect().Width - width) / 2;
-	_TxGadget.Y = Tactical_Screen_Rect().Y + (Tactical_Screen_Rect().Height - height) / 2;
-	_TxGadget.X = std::clamp(_TxGadget.X, 0, CompositeSurface->Get_Width() - width);
-	_TxGadget.Y = std::clamp(_TxGadget.Y, 0, CompositeSurface->Get_Height() - height);
+	Rect const & field = Tactical_Screen_Rect();
+	int const gap = std::max(4, (int)std::lround(24.0f * _Scale));
+	int const right = std::min(field.X + field.Width, CompositeSurface->Get_Width());
+	int bottom = std::min(field.Y + field.Height, CompositeSurface->Get_Height());
+	if (_BarGadget.Width > 0) bottom = std::min(bottom, _BarGadget.Y);
+	_TxGadget.X = std::max(0, right - width - gap);
+	_TxGadget.Y = std::max(0, std::min(field.Y + gap, bottom - height - gap));
 	_TxGadget.Width = width;
 	_TxGadget.Height = height;
 	_TxWindow = Rect(_TxGadget.X, _TxGadget.Y, width, height);
@@ -14738,11 +17800,15 @@ void Tx_Buttons(bool show, int hover)
 		return;
 	}
 
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
 	float dw = width / _Scale;
 	float dh = height / _Scale;
+	// The row shows its own part of the window's ground.
+	_Over->Set_Transform(_Scale, (float)-_TxRowRect.X, (float)-_TxRowRect.Y);
+	_Over->Set_Clip(_TxRowRect.X / _Scale, _TxRowRect.Y / _Scale, dw, dh);
+	Draw_Instrument_Well(*_Over, tk, 0.0f, 0.0f, _TxWindow.Width / _Scale, _TxWindow.Height / _Scale);
 	_Over->Set_Transform(_Scale, 0.0f, 0.0f);
 	_Over->Set_Clip(0.0f, 0.0f, dw, dh);
-	_Over->Fill(0.0f, 0.0f, dw, dh, SHELL_PANEL);
 	_TxButton[0] = Rect(0, 0, 0, 0);
 	_TxButton[1] = Rect(0, 0, 0, 0);
 	if (show) {
@@ -14750,7 +17816,6 @@ void Tx_Buttons(bool show, int hover)
 		float buttonw = std::min(320.0f, (dw - gap) / 2.0f);
 		float buttonh = dh - 8.0f;
 		float top = 4.0f;
-		unsigned accent = Accent();
 		char const * const labels[2] = {"REPLAY  [R]", "RESUME  [ENTER]"};
 		for (int index = 0; index < 2; index++) {
 			float x = dw - buttonw * (2 - index) - gap * (1 - index);
@@ -14759,13 +17824,13 @@ void Tx_Buttons(bool show, int hover)
 			unsigned ink = SHELL_WHITE;
 			if (primary && lit) {
 				// The holotable's hovered call to action (Shell_Focus style A): accent bar along the bottom.
-				ink = Shell_Focus(*_Over, x, top, buttonw, buttonh, ShellFocusPaletteType(), true).Ink;
+				ink = Shell_Focus(*_Over, x, top, buttonw, buttonh, Hud_Focus_Palette(), true).Ink;
 			} else if (primary) {
-				_Over->Fill(x, top, buttonw, buttonh, accent);
+				_Over->Fill(x, top, buttonw, buttonh, tk.Accent);
 				ink = SHELL_BLACK;
 			} else {
-				_Over->Fill(x, top, buttonw, buttonh, lit ? SHELL_PANEL2 : SHELL_PANEL);
-				_Over->Frame(x, top, buttonw, buttonh, 2.0f, lit ? SHELL_WHITE : SHELL_RULE2);
+				Draw_Instrument_Well(*_Over, tk, x, top, buttonw, buttonh);
+				_Over->Frame(x, top, buttonw, buttonh, 1.5f, lit ? tk.Lit : tk.Edge);
 			}
 			float size = Fit_Size(*_Over, labels[index], SHELL_FONT_HUD_LABEL, 26.0f, 10.0f, buttonw - 24.0f, 0.1f);
 			_Over->Text(x + buttonw / 2.0f, top + (buttonh - size * 1.35f) / 2.0f, labels[index], SHELL_FONT_HUD_LABEL, size, ink, SHELL_ALIGN_CENTER, 0.1f);
@@ -15259,7 +18324,7 @@ void Tx_Frame(VQHandle * handle)
 	int current = handle->VQA->Get_Current_Frame();
 	if (total > 0) {
 		int filled = std::clamp(_TxBarRect.Width * current / total, 0, _TxBarRect.Width);
-		unsigned accent = Accent();
+		unsigned const accent = HudSkin::Map(Hud_Skin(), Accent());
 		image->Fill_Rect(Rect(_TxBarRect.X, _TxBarRect.Y, filled, _TxBarRect.Height),
 			DSurface::Build_Hicolor_Pixel((accent >> 16) & 0xFF, (accent >> 8) & 0xFF, accent & 0xFF));
 	}
@@ -15825,6 +18890,17 @@ bool Hud_Active(void)
 }
 
 
+bool Hud_Options_Bounds(Rect & bounds)
+{
+	if (!_IsLaidOut || !_BarGadget.IsListed) return(false);
+	bounds = Bar_Button_Rect(BAR_OPTIONS);
+	if (!bounds.Is_Valid()) return(false);
+	// The pause menu spans the display, while the command bar lives on CompositeSurface.
+	if (!Options.IsSidebarOnRight && SidebarSurface != nullptr) bounds.X += SidebarSurface->Get_Width();
+	return(true);
+}
+
+
 int Hud_Side_Width(void)
 {
 	if (!Hud_Active()) {
@@ -15856,6 +18932,7 @@ bool Hud_Banner(bool won, int text_id)
 	_BannerText[sizeof(_BannerText) - 1] = '\0';
 	_BannerIsWon = won;
 	_BannerIsResult = false;
+	_BannerSince = timeGetTime();
 	_BannerIsOn = true;
 	_BannerIsDrawn = false;
 	return(true);
@@ -15936,6 +19013,7 @@ void Hud_Layout(void)
 		_CameosByName.clear();
 	}
 	GpuShell_Clear_Hud_Cameos();
+	_SquadKey = 0;
 	_Width = width;
 	_Height = height;
 	_Scale = height / HUD_DESIGN_HEIGHT;
@@ -15948,6 +19026,7 @@ void Hud_Layout(void)
 	_LaidHouseColour = Accent_Is_House();
 	_HeadSpectator = (Spectate_Mode() != 0);
 	if (_HeadSpectator) {
+		Observer_Arrange();
 		Set_Piece(PIECE_BRAND, left, 16.0f, 190.0f, 42.0f);
 		Set_Piece(PIECE_CLOCK, 220.0f, 16.0f, 190.0f, 42.0f);
 		Set_Piece(PIECE_CREDITS, left, 58.0f, inner, 46.0f);
@@ -15964,29 +19043,45 @@ void Hud_Layout(void)
 	float const modew = inner / HUD_MODES;
 	float const modeh = 68.0f;
 	float const modetop = 578.0f;
+	_LaidPalette = LivePlay::Palette_Shown();
+	_LaidGround = _LaidPalette && (LivePlay::Palette_Tab() == LivePlay::GROUND_TAB);
+	_LaidFeatures = _LaidPalette && (LivePlay::Palette_Tab() == LivePlay::FEATURES_TAB);
+	int const tab_count = _LaidPalette ? HUD_TABS : HUD_BUILD_TABS;
 	float const tabgap = 0.0f;
-	float const tabw = inner / HUD_TABS;
+	float const tabw = inner / tab_count;
 	float const tabh = 82.0f;
 	float const tabtop = 648.0f;
 	for (int index = 0; index < HUD_MODES; index++) {
 		Set_Piece(PIECE_MODE + index, left + index * modew, modetop, modew, modeh);
 	}
 	for (int index = 0; index < HUD_TABS; index++) {
-		Set_Piece(PIECE_TAB + index, left + index * (tabw + tabgap), tabtop, tabw, tabh);
+		if (index < tab_count) {
+			Set_Piece(PIECE_TAB + index, left + index * (tabw + tabgap), tabtop, tabw, tabh);
+		} else {
+			Set_Piece(PIECE_TAB + index, 0.0f, 0.0f, 0.0f, 0.0f);
+		}
 	}
+	_LaidSides = _LaidPalette ? (_LaidGround ? LivePlay::Ground::Kind_Count()
+		: (_LaidFeatures ? LivePlay::Objects::Kind_Count() : (int)LivePlay::Palette_Sides().size())) : 0;
 	_QueueRow = RuleGate::Build_Queues();
 	_QueueRows = Queue_Rows_Wanted();
-	float const qtabh = 30.0f;
-	float const qtabw = 58.0f;
+	float const qtabh = 48.0f;
+	float const qtabw = 124.0f;		// A card's width and column.
 	for (int index = 0; index < BuildQueue::MAX; index++) {
 		if (index < _QueueRows * HUD_QTAB_COLS) {
-			Set_Piece(PIECE_QTAB + index, left + (index % HUD_QTAB_COLS) * (qtabw + 6.0f), 732.0f + (index / HUD_QTAB_COLS) * (qtabh + 6.0f), qtabw, qtabh);
+			Set_Piece(PIECE_QTAB + index, left + (index % HUD_QTAB_COLS) * (qtabw + 4.0f), 732.0f + (index / HUD_QTAB_COLS) * (qtabh + 6.0f), qtabw, qtabh);
 		} else {
 			Set_Piece(PIECE_QTAB + index, 0.0f, 0.0f, 0.0f, 0.0f);
 		}
 	}
-	float const gridtop = 732.0f + (_HeadSpectator ? 0 : _QueueRows) * (qtabh + 6.0f);
-	float const gridbottom = _HeadSpectator ? 1728.0f : 2004.0f;
+	float gridtop = _HeadSpectator ? _ObserverLayout.Body : 732.0f + _QueueRows * (qtabh + 6.0f);
+	if (_LaidPalette) {
+		Set_Piece(PIECE_SIDES, left, 732.0f, inner, Side_Row_Height((_LaidGround || _LaidFeatures) ? Kind_Row(_LaidSides) : Side_Row(_LaidSides)));
+		gridtop = 732.0f + _Pieces[PIECE_SIDES].H + 4.0f;
+	} else {
+		Set_Piece(PIECE_SIDES, 0.0f, 0.0f, 0.0f, 0.0f);
+	}
+	float const gridbottom = _HeadSpectator ? _ObserverLayout.GridFoot : 2004.0f;
 	// Cards fit 3-across cleanly inside 30..410 (3 * 124 + 2 * 4 = 380).
 	float const cardgap = 4.0f;
 	float const cardw = 124.0f;
@@ -15995,7 +19090,8 @@ void Hud_Layout(void)
 	float const fitratio = cameow * _Scale / 64.0f;
 	_CameoScale = std::max(1, (int)floorf(fitratio + 0.015f));
 	_CameoFit = (fitratio >= 0.985f) ? 1.0f : fitratio;
-	float const cardh = floorf(HUD_CARD_TOP + cameoh + (Map.IsCameoText ? HUD_CARD_CAPTION : 0.0f) + 0.5f);
+	float const caption = (_Height < HUD_SMALL_LINES) ? HUD_CARD_CAPTION_SMALL : HUD_CARD_CAPTION;
+	float const cardh = floorf(HUD_CARD_TOP + cameoh + (Cards_Have_Names() ? caption : 0.0f) + 0.5f);
 	float const avail = gridbottom - gridtop;
 	int rows = std::clamp((int)floorf((avail + HUD_CARD_GAP) / (cardh + HUD_CARD_GAP)), 1, HUD_MAX_ROWS);
 	float pitch = cardh + HUD_CARD_GAP;
@@ -16007,6 +19103,14 @@ void Hud_Layout(void)
 		_Rows = rows;
 		Map.IsTabListDirty = true;		// Re-clamps the scroll position to the new page size.
 	}
+	_EditorGridTop = gridtop;
+	_EditorCardH = cardh;
+	_EditorCardPitch = pitch;
+	_LaidEditorGrid = false;
+	for (int i = 0; i < 4; ++i) {
+		_EditorLookAlikes[i].Count = 0;
+		_EditorLookAlikes[i].Ids.clear();
+	}
 	for (int index = 0; index < HUD_CARDS; index++) {
 		int row = index / HUD_COLUMNS;
 		if (row < _Rows) {
@@ -16015,14 +19119,35 @@ void Hud_Layout(void)
 			Set_Piece(PIECE_CARD + index, 0.0f, 0.0f, 0.0f, 0.0f);
 		}
 	}
-	float const queuew = 58.0f;
+	/*
+	**	The production strip: two rows of three on the card columns. While the grid has pages the
+	**	pager takes the second row's place.
+	*/
+	_StripPaged = Strip_Paged();
 	for (int index = 0; index < HUD_QUEUE; index++) {
-		Set_Piece(PIECE_QUEUE + index, left + 1.0f + index * (queuew + 6.0f), 2020.0f, queuew, 64.0f);
+		int const row = index / HUD_COLUMNS;
+		if (row == 0 || !_StripPaged) {
+			Set_Piece(PIECE_QUEUE + index, left + (index % HUD_COLUMNS) * (cardw + cardgap), 2020.0f + row * 62.0f, cardw, 60.0f);
+		} else {
+			Set_Piece(PIECE_QUEUE + index, 0.0f, 0.0f, 0.0f, 0.0f);
+		}
 	}
-	Set_Piece(PIECE_PAGER, left, 2094.0f, inner, 48.0f);
-	Set_Piece(PIECE_HOUSELIST, left, modetop, inner, 1728.0f - modetop);
-	Set_Piece(PIECE_ACTIVITY, left, 1734, inner, 270);
-	Set_Piece(PIECE_HOUSEBAR, left, modetop, inner, modeh);
+	if (_StripPaged) {
+		Set_Piece(PIECE_PAGER, left, 2094.0f, inner, 48.0f);
+	} else {
+		Set_Piece(PIECE_PAGER, 0.0f, 0.0f, 0.0f, 0.0f);
+	}
+	if (_LaidPalette) {
+		LivePlay::EditorSidebarStripLayout const strip = LivePlay::Layout_Editor_Sidebar_Strip(gridtop);
+		Set_Piece(PIECE_SEARCH, strip.Search.X, strip.Search.Y, strip.Search.W, strip.Search.H);
+		Set_Piece(PIECE_VIEW_TOGGLE, strip.ViewToggle.X, strip.ViewToggle.Y, strip.ViewToggle.W, strip.ViewToggle.H);
+		Set_Piece(PIECE_EDITOR_GRID, left, gridtop, inner, gridbottom - gridtop);
+	} else {
+		Set_Piece(PIECE_SEARCH, 0.0f, 0.0f, 0.0f, 0.0f);
+		Set_Piece(PIECE_VIEW_TOGGLE, 0.0f, 0.0f, 0.0f, 0.0f);
+		Set_Piece(PIECE_EDITOR_GRID, 0.0f, 0.0f, 0.0f, 0.0f);
+	}
+	if (_HeadSpectator) Observer_Place(left, inner);
 	_IsLaidOut = true;
 
 	/*
@@ -16049,8 +19174,8 @@ void Hud_Layout(void)
 			Rect card = Piece_Rect(_Pieces[PIECE_CARD + row * HUD_COLUMNS + column]);
 			SidebarClass::StripClass::SelectClass & button = SidebarClass::StripClass::SelectButton[column][row];
 			button.Set_Position(SidebarRect.X + card.X, card.Y);
-			if (Observer_View_Spectating()) {
-				button.Set_Size(0, 0);		// A spectator's cards are read only.
+			if (Observer_View_Spectating() || _LaidPalette) {
+				button.Set_Size(0, 0);		// A spectator's cards are read only, and the map editor's are its own.
 			} else {
 				button.Set_Size(card.Width, card.Height);
 			}
@@ -16067,6 +19192,7 @@ void Hud_Layout(void)
 	_SuperKey = 0;
 	_RosterKey = 0;
 	_TxLogo.Side = -1;
+	_LastGather = -1000;
 	Paint_Base();
 	Bar_Layout();
 }
@@ -16098,6 +19224,7 @@ std::vector<HudOverlayClass *> Hud_Gadget_List(void)
 /// </summary>
 bool Hud_Panel_At(Point2D const & point)
 {
+	if (LivePlay::Over_Panel(point)) return true;
 	for (HudOverlayClass const * gadget : Hud_Gadget_List()) {
 		if (gadget == &_WheelGadget || gadget == &_WheelView || !gadget->IsListed || !gadget->Takes_Clicks() || gadget->Width <= 0 || gadget->Height <= 0) {
 			continue;
@@ -16109,23 +19236,208 @@ bool Hud_Panel_At(Point2D const & point)
 	return(false);
 }
 
+
+float Hud_Scale(void)
+{
+	return(_Scale);
+}
+
+
+unsigned long long Hud_Look(void)
+{
+	return(Hash_Add(Hash_Add(1469598103934665603ULL, (unsigned long long)(uintptr_t)Hud_Skin()), (unsigned)Field_Hud_Profile(PlayerPtr)));
+}
+
+
+void Hud_Bar_Ground(ShellCanvasClass & canvas, float width, float height)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(PlayerPtr));
+	canvas.Set_Skin(Hud_Skin());
+	canvas.Tile_Image("HUD_METAL_GRAIN.PNG", 0.0f, 0.0f, width, height, 384.0f, 384.0f, 255);
+	canvas.Fill(0.0f, 0.0f, width, height, tk.CasingTint, tk.CasingAlpha);
+	canvas.Fill_Linear_Gradient(0.0f, 0.0f, width, 24.0f, 0x000000u, 155, 0x000000u, 0, true, 1.0f);
+	canvas.Fill_Linear_Gradient(0.0f, height - 20.0f, width, 20.0f, 0x000000u, 0, 0x000000u, 130, true, 1.0f);
+	canvas.Frame(0.0f, 0.0f, width, height, 2.0f, tk.Edge, 220);
+}
+
+
+void Hud_Bar_Well(ShellCanvasClass & canvas, float x, float y, float w, float h)
+{
+	Draw_Instrument_Well(canvas, Field_Hud_Tokens(Field_Hud_Profile(PlayerPtr)), x, y, w, h);
+}
+
+
+unsigned Hud_Bar_Key(ShellCanvasClass & canvas, int cap, float x, float y, float w, float h, bool on, bool enabled, bool hover)
+{
+	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(PlayerPtr));
+	canvas.Fill(x, y, w, h, 0x040506u);
+	Draw_Keycap_Slice(canvas, tk.Atlas, cap, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, false, enabled ? 255 : 135);
+	canvas.Fill_Linear_Gradient(x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, on ? tk.Active : 0x080A0Au, on ? 72 : 45, on ? tk.Active : 0x06070Au, on ? 115 : 108, true, 1.0f);
+	if (hover) {
+		canvas.Fill(x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, 0xFFFFFFu, 30);
+	}
+	if (on) {
+		canvas.Fill(x, y + h - 4.0f, w, 4.0f, tk.Lit);
+	}
+	canvas.Frame(x, y, w, h, 1.5f, hover ? SHELL_WHITE : (on ? tk.Lit : 0x020304u));
+	return(!enabled ? 0x7A7E7Cu : ((on || hover) ? 0xFFFFFFu : 0xDCDFD8u));
+}
+
+
+// Test only (liveplayshot.cpp): where the thing named is in the sidebar, in screen pixels.
+Rect Hud_Palette_Rect(LivePlay::Hit const & hit)
+{
+	HudPieceStruct piece = {};
+	if (!_LaidPalette) {
+		return(Rect(0, 0, 0, 0));
+	}
+	for (int tool = 0; tool < HUD_MODES; tool++) {
+		if (_ToolActions[tool] == hit.Id) piece = _Pieces[PIECE_MODE + tool];
+	}
+	if (hit.Id == LivePlay::Action::TAB) {
+		piece = _Pieces[PIECE_TAB + hit.Slot];
+	} else if (hit.Id == LivePlay::Action::CARD) {
+		piece = _Pieces[PIECE_CARD + hit.Slot];
+	} else if (hit.Id == LivePlay::Action::SIDE) {
+		if (_LaidGround || _LaidFeatures) {
+			if (hit.Slot >= 0 && hit.Slot < _LaidSides) {
+				piece = Side_Cell(Kind_Row(_LaidSides), hit.Slot);
+			}
+		} else {
+			std::vector<int> const & sides = LivePlay::Palette_Sides();
+			piece = Side_Cell(Side_Row(_LaidSides), (int)(std::find(sides.begin(), sides.end(), hit.Slot) - sides.begin()));
+		}
+	} else if (hit.Id == LivePlay::Action::PAGE) {
+		piece = _Pieces[PIECE_PAGER];
+		if (hit.Slot > 0) piece.X += piece.W - 96.0f;
+		piece.W = 96.0f;
+	} else if (hit.Id == LivePlay::Action::VIEW_TOGGLE) {
+		piece = _Pieces[PIECE_VIEW_TOGGLE];
+	} else if (hit.Id == LivePlay::Action::SEARCH) {
+		piece = _Pieces[PIECE_SEARCH];
+		piece.W = std::max(1.0f, piece.W - LivePlay::SidebarCatalogMetrics::CLEAR_W);
+	} else if (hit.Id == LivePlay::Action::SEARCH_CLEAR) {
+		piece = _Pieces[PIECE_SEARCH];
+		piece.X += piece.W - LivePlay::SidebarCatalogMetrics::CLEAR_W;
+		piece.W = LivePlay::SidebarCatalogMetrics::CLEAR_W;
+	}
+	Rect rect = Piece_Rect(piece);
+	rect.X += SidebarRect.X;
+	return(rect);
+}
+
+
+bool Hud_Editor_Art_Pending(void)
+{
+	return(_LaidPalette && _EditorArtPending);
+}
+
+
+namespace LivePlay {
+
+bool Editor_Bar_Shown()
+{
+	return _IsLaidOut && _BarHeight > 0 && _BarGadget.Width > 0 && _BarIsEditor;
+}
+
+
+Box Editor_Bar_Bounds()
+{
+	if (!_IsLaidOut || _BarHeight <= 0 || _BarGadget.Width <= 0) return {};
+	int const sx_off = (!Options.IsSidebarOnRight && SidebarSurface != nullptr) ? SidebarSurface->Get_Width() : 0;
+	return {sx_off + _BarGadget.X, _BarGadget.Y, _BarGadget.Width, _BarHeight};
+}
+
+
+Box Editor_Bar_Option_Bounds(BarAction action, int value)
+{
+	if (!Editor_Bar_Shown()) return {};
+	int const sx_off = (!Options.IsSidebarOnRight && SidebarSurface != nullptr) ? SidebarSurface->Get_Width() : 0;
+	for (int i = 0; i < _EditorOptCount; ++i) {
+		if (_EditorOpts[i].Action != action) continue;
+		if (value != 0 && _EditorOpts[i].Value != value) continue;
+		Rect r = Piece_Rect(_EditorOptPieces[i]);
+		if (!r.Is_Valid()) return {};
+		return {sx_off + _BarGadget.X + r.X, _BarGadget.Y + r.Y, r.Width, r.Height};
+	}
+	return {};
+}
+
+
+int Editor_Bar_Battle_Count()
+{
+	if (!_IsLaidOut || _BarHeight <= 0 || _BarGadget.Width <= 0) return 0;
+	int count = 0;
+	for (int b : {BAR_DIPLOMACY, BAR_GIVE, BAR_CHAT, BAR_TAUNT, BAR_BEACON}) {
+		if (_BarPieces[b].W > 0.0f) ++count;
+	}
+	for (int t = 0; t < HUD_TEAMS; ++t) {
+		if (_TeamPieces[t].W > 0.0f) ++count;
+	}
+	return count;
+}
+
+}
+
+
+void Hud_Observer_Radar_Process()
+{
+	if (Map.RadarSurface) {
+		for (auto const & point : _Observer.RadarPixels) Map.Radar_Pixel(point);
+	}
+	_Observer.RadarPixels.clear();
+	if (!Observer_View_Spectating() || !Map.RadarSurface || !Map.Is_Radar_Tactical()) return;
+	int const best = Observer_Best_Fight();
+	if (best >= 0 && Frame - _Observer.Events[best].Fight.Tick <= ObserverBattle::MERGE_SECONDS * TICKS_PER_SECOND) {
+		Map.Radar_Pixel(Map.Coord_To_Radar_Pixel(_Observer.Events[best].Position, false));
+	}
+}
+
+
+void Hud_Observer_Radar_Draw(Rect const & radar)
+{
+	if (!Observer_View_Spectating() || !Map.RadarSurface || !Map.Is_Radar_Tactical()) return;
+	Rect const bounds = Map.RadarSurface->Get_Rect();
+	int const best = Observer_Best_Fight();
+	if (best < 0) return;
+	int shown = 0;
+	auto mark = [&](int index) {
+		auto const & event = _Observer.Events[index];
+		if (event.Fight.First < 0 || Frame - event.Fight.Tick > ObserverBattle::MERGE_SECONDS * TICKS_PER_SECOND || !Observer_Matches(event)) return;
+		auto const center = Map.Coord_To_Radar_Pixel(event.Position, false);
+		if (!bounds.Is_Point_Within(center)) return;
+		++shown;
+		int const radius = std::max(3, int((index == best ? 12 : 8) * _Scale));
+		int const ink = index == best ? DSurface::Build_Hicolor_Pixel(255, 188, 52) : DSurface::Build_Hicolor_Pixel(255, 255, 255);
+		for (int dx = -radius; dx <= radius; ++dx) {
+			int const dy = radius - std::abs(dx);
+			for (int sign : {-1, 1}) {
+				Point2D const point(center.X + dx, center.Y + sign * dy);
+				if (!bounds.Is_Point_Within(point)) continue;
+				Map.RadarSurface->Put_Pixel(point, ink);
+				_Observer.RadarPixels.push_back(point);
+				if (!dy) break;
+			}
+		}
+		Rect const box(center.X - radius, center.Y - radius, radius * 2 + 1, radius * 2 + 1);
+		Map.LastDrawRect = Intersect(Union(Map.LastDrawRect, box + radar.Top_Left()), radar);
+	};
+	mark(best);
+	for (int i = 0; i < (int)_Observer.Events.size() && shown < 4; ++i) {
+		if (i != best) mark(i);
+	}
+}
+
+
 void Observer_Hud_Reset()
 {
 	_Observer = {};
 }
 
-void Observer_Hud_Damage(TechnoClass const * object, bool destroyed)
+void Observer_Hud_Damage(TechnoClass const * object, HouseClass const * attacker, bool destroyed)
 {
-	Coord const where = object->Center_Coord();
-	char const * text = "FIGHTING";
-	if (destroyed) {
-		if (Observer_Harvester(object)) text = "HARVESTER LOST";
-		else if (object->Fetch_RTTI() == RTTI_BUILDING) text = "BUILDING LOST";
-		else text = "UNIT LOST";
-	}
-	Observer_Event(object->House, text, &where);
+	Observer_Report(object, attacker, destroyed);
 }
-
 
 
 void Hud_Activate(bool on)
@@ -16307,6 +19619,9 @@ void Hud_Super_Activate(int number)
 
 void Hud_Invalidate(void)
 {
+	_BayMotion = {};
+	_ScoreMotion = {};
+	_LogMotion = {};
 	for (int index = 0; index < PIECE_COUNT; index++) {
 		_Pieces[index].IsValid = false;
 	}
@@ -16314,6 +19629,9 @@ void Hud_Invalidate(void)
 	_CameosByName.clear();
 	_StemArtCache.clear();
 	_CameoStemCache.clear();
+	_SelFrame = -1000;		// The type it shows can be gone with the last battle.
+	_SelCount = 0;
+	_SelType = NULL;
 	_SquadKey = 0;
 	_IsPushAll = true;
 	_TimerKey = 0;
@@ -16400,6 +19718,19 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 		return;
 	}
 
+	if (Observer_View_Spectating()) Observer_Camera_Update();
+
+	// While the editor's search field holds the keyboard, it takes every non-mouse key before any panel or hotkey.
+	if (LivePlay::Search_Focused()) {
+		int const scode = (int)(input & 0xFF);
+		if (input != KN_NONE && (input & KN_BUTTON) == 0 && scode != VK_LBUTTON && scode != VK_RBUTTON && scode != VK_MBUTTON) {
+			if ((input & KN_RLSE_BIT) == 0) {
+				LivePlay::Search_Key(input);
+			}
+			input = KN_NONE;
+		}
+	}
+
 	// The wheel first, so that no other panel's Escape or digit sees a key meant for it.
 	int const keycode = (int)(input & 0xFF);
 	bool const keypress = input != KN_NONE && (input & KN_RLSE_BIT) == 0 && keycode != KN_LMOUSE && keycode != KN_RMOUSE;
@@ -16466,13 +19797,18 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 	**	on that card (Shift as the engine's Shift-click). Not while typing, with Ctrl or Alt
 	**	held, or while a panel is open.
 	*/
-	if (!(Scen != NULL && Scen->IsInputLocked) && input != KN_NONE && (input & KN_RLSE_BIT) == 0 && Map.IsSidebarActive && Grid_Keys_On() && !Observer_View_Spectating() && !_LogIsOn && !Hud_Wheel_Is_Open() && !Session.Messages.Is_Edit() && (input & (KN_CTRL_BIT|KN_ALT_BIT)) == 0) {
+	if (!(Scen != NULL && Scen->IsInputLocked && !_LaidPalette) && input != KN_NONE && (input & KN_RLSE_BIT) == 0 && (Map.IsSidebarActive || _LaidPalette) && Grid_Keys_On() && !Observer_View_Spectating() && !_LogIsOn && !Hud_Wheel_Is_Open() && !Session.Messages.Is_Edit() && !LivePlay::Search_Focused() && (input & (KN_CTRL_BIT|KN_ALT_BIT)) == 0 && !(LivePlay::Tool_In_Hand() == LivePlay::Tool::GROUND && LivePlay::Ground::Wants_Key(input)) && !(_LaidPalette && LivePlay::Objects::Wants_Key(input, LivePlay::Tool_In_Hand(), static_cast<int>(Frame) == 0, LivePlay::Palette_Is_Building_Context()))) {
 		int code = (int)(input & 0xFF);
 		if (!HotkeyCommands.Is_Present((int)input)) {
 			for (int slot = 0; slot < HUD_CARDS; slot++) {
 				if (_GridCode[slot] != 0 && _GridCode[slot] == code && _Cards[slot].State != CARD_EMPTY) {
 					HudCardStruct const & card = _Cards[slot];
 					Shell_Play_Sound(SHELL_SFX_QUEUE_ADD);
+					if (_LaidPalette) {
+						LivePlay::Want({LivePlay::Action::CARD, slot});
+						input = KN_NONE;
+						break;
+					}
 
 					// The factory is looked up afresh: the one noted when the cards were last gathered may have gone since.
 					FactoryClass * factory = NULL;
@@ -16544,9 +19880,8 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 		}
 	}
 
-	// Escape takes a spectator back from a watched house to none.
-	if (Spectate_Mode() == 2 && !_LogIsOn && !Hud_Wheel_Is_Open() && !Session.Messages.Is_Edit() && (input & 0xFF) == KN_ESC && (input & (KN_RLSE_BIT|KN_SHIFT_BIT|KN_CTRL_BIT|KN_ALT_BIT)) == 0) {
-		Observer_View_Watch(NULL);
+	if (Observer_View_Spectating() && !Session.Play && !(Scen && Scen->IsInputLocked) && !_TxIsModal
+		&& !_LogIsOn && !_BayFocus && !Hud_Wheel_Is_Open() && !Session.Messages.Is_Edit() && Observer_Key(input)) {
 		input = KN_NONE;
 	}
 
@@ -16562,8 +19897,14 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 		? PIECE_COUNT + HUD_SQUAD_HIT + squad
 		: ((roster >= 0)
 			? PIECE_COUNT + HUD_ROSTER_HIT + roster
-			: ((super >= 0) ? PIECE_COUNT + HUD_SUPER_HIT + super : ((bar >= 0) ? PIECE_COUNT + bar : ((bar == -2 && !on_roster && !on_squad && Map.IsSidebarActive) ? Hit_Test(pointer, part) : -1))));
-	if (bar != -2 || super >= 0 || on_roster || on_squad) {
+			: ((super >= 0) ? PIECE_COUNT + HUD_SUPER_HIT + super : ((bar >= 0) ? PIECE_COUNT + bar : ((bar == -2 && !on_roster && !on_squad && (Map.IsSidebarActive || _LaidPalette)) ? Hit_Test(pointer, part) : -1))));
+	if (LivePlay::Over_Panel(pointer)) {
+		LivePlay::Action const button = LivePlay::Bar_Pick(pointer);
+		hit = (button != LivePlay::Action::NONE) ? PIECE_COUNT + HUD_EDIT_HIT + (int)button : -1;
+	} else if (_LaidPalette != LivePlay::Palette_Shown() && hit >= 0 && hit < PIECE_COUNT) {
+		hit = -1;		// The sidebar changes hands in the next picture, and what lies here now is not what a click is for.
+	}
+	if (bar != -2 || super >= 0 || on_roster || on_squad || LivePlay::Over_Panel(pointer)) {
 		Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
 	}
 	if (hit != _Hover || part != _HoverPart) {
@@ -16571,6 +19912,22 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 		_HoverPart = part;
 		_HoverSince = timeGetTime();
 		Map.Flag_To_Redraw();
+	}
+	if (_BarIsEditor && !LivePlay::Using_Tool() && _SelCount == 0 && TacticalMap != NULL && ScenarioActive) {
+		int cx = -1, cy = -1;
+		Point2D const cptr = LivePlay::Ground::Test_Pointer_Or(pointer);
+		if (Tactical_Screen_Rect().Is_Point_Within(cptr) && !Hud_Panel_At(cptr)) {
+			Cell const cell = TacticalMap->Pixel_To_Cell(Observer_Zoom_Screen_To_View(cptr));
+			if (cell != CELL_NONE && Map.In_Radar(cell)) {
+				cx = cell.X;
+				cy = cell.Y;
+			}
+		}
+		if (cx != _EditorCellX || cy != _EditorCellY) {
+			_EditorCellX = cx;
+			_EditorCellY = cy;
+			Map.Flag_To_Redraw();
+		}
 	}
 
 	/*
@@ -16596,13 +19953,49 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 	}
 	bool press = (input & KN_RLSE_BIT) == 0;
 	bool leftbutton = (plain == KN_LMOUSE);
+	unsigned const when = press && leftbutton ? timeGetTime() : 0;
+	bool const search_was_focused = LivePlay::Search_Focused();
+	if (press && search_was_focused && (bar != -2 || hit != PIECE_SEARCH || !leftbutton)) {
+		LivePlay::Release_Search_Focus();
+	}
+	if (press && _Observer.RosterClick >= 0) {
+		int const slot = _Observer.RosterClick;
+		_Observer.RosterClick = -1;
+		// The first press replaced the list, so the second lands over the production grid.
+		if (leftbutton && Observer_View_Spectating() && !_Observer.Compare && slot == Observer_Slot(Observer_View_House())
+			&& when - _Observer.ClickTime <= GetDoubleClickTime()
+			&& std::abs(pointer.X - _Observer.ClickAt.X) <= GetSystemMetrics(SM_CXDOUBLECLK)
+			&& std::abs(pointer.Y - _Observer.ClickAt.Y) <= GetSystemMetrics(SM_CYDOUBLECLK)) {
+			Observer_Camera_Base(Observer_View_House());
+			input = KN_NONE;
+			return;
+		}
+	}
 
 	/*
 	**	A click on the command bar runs the button's command, the one its hotkey runs.
+	**	While held, the editor's bottom bar takes its own option buttons and never lets clicks pass through.
 	*/
 	if (bar != -2) {
 		if (Observer_View_Spectating() && bar != BAR_OPTIONS && bar != BAR_CHAT) {
-			if (press && leftbutton) Observer_Click(pointer.X / _Scale);
+			if (press && leftbutton && bar >= HUD_OBSERVER_BAR && bar < HUD_OBSERVER_BAR + OBS_COUNT) Observer_Action(bar - HUD_OBSERVER_BAR);
+			input = KN_NONE;
+			return;
+		}
+		if (!_HeadSpectator && _BarIsEditor != LivePlay::Palette_Shown()) {
+			input = KN_NONE;		// The bar changes hands in the next picture.
+			return;
+		}
+		if (bar >= BAR_EDITOR_OPT_BASE && bar < BAR_EDITOR_OPT_BASE + _EditorOptCount) {
+			if (press && leftbutton && !LivePlay::Ground::Is_Dragging() && !LivePlay::Objects::Is_Dragging()) {
+				LivePlay::BarOption const & opt = _EditorOpts[bar - BAR_EDITOR_OPT_BASE];
+				if (opt.Enabled && LivePlay::Run_Editor_Bar_Option(opt.Action, opt.Value)) {
+					Shell_Play_Sound(SHELL_SFX_SELECT);
+					Map.Flag_To_Redraw();
+				} else {
+					Sound_Effect(Rule->ScoldSound);
+				}
+			}
 			input = KN_NONE;
 			return;
 		}
@@ -16614,7 +20007,6 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 			*/
 			if (press && leftbutton && _Teams[bar - BAR_COUNT].Count > 0) {
 				int team = bar - BAR_COUNT;
-				unsigned when = timeGetTime();
 				bool twice = (_TeamClick == team && when - _TeamClickAt < 450);
 				CommandClass const * command = Team_Command(twice ? "Center" : "Select", team);
 				if (command == NULL) {
@@ -16646,28 +20038,43 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 	}
 
 	bool const spectating = Observer_View_Spectating();
+	if (_LaidPalette && press && !leftbutton && hit < PIECE_COUNT) {
+		LivePlay::Drop_Tool();		// As a right click on the map does.
+		input = KN_NONE;
+		return;
+	}
 	if (hit == PIECE_ACTIVITY && spectating) {
 		if (press && leftbutton) {
-			if (part == 3 && !_Observer.Timers.empty()) {
-				_Observer.Timer = (_Observer.Timer + 1) % (int)_Observer.Timers.size();
-				++_Observer.Revision;
-			} else if (!part) {
-				_Observer.Filter = _Observer.Filter < 0 ? _Observer.Focus : -1;
+			if (!part) {
+				_Observer.Filter = _Observer.Filter == -1 ? (_Observer.Compare ? -2 : _Observer.Focus) : -1;
 				_Observer.Offset = 0;
-			} else {
-				int index = Observer_Index(_Observer.Offset + part - 1);
-				if (TacticalMap && index >= 0 && _Observer.Events[index].Located) {
-					_Observer.Back = TacticalMap->Get_Tactical_Position();
-					_Observer.HasBack = true;
-					Map.Set_Tactical_Position(_Observer.Events[index].Position);
-				}
+			} else if (part > 0) {
+				Observer_Jump(Observer_Index(_Observer.Offset + part - 1));
 			}
 		}
 		input = KN_NONE;
-	} else if (hit == PIECE_HOUSELIST || hit == PIECE_HOUSEBAR) {
-		if (hit == PIECE_HOUSELIST && press && leftbutton && part < 0) {
-			_Observer.Metric = std::clamp(-part - 1, 0, 3);
+	} else if (hit == PIECE_HOUSELIST && _Observer.Compare) {
+		if (press && (part == COMPARE_LEFT || part == COMPARE_RIGHT)) {
+			_Observer.Pins.Step(part - COMPARE_LEFT, leftbutton ? 1 : -1);
+			Observer_Refresh();
 		}
+		input = KN_NONE;
+	} else if (hit == PIECE_TEAMS) {
+		if (press && leftbutton) Observer_Group();
+		input = KN_NONE;
+	} else if (Spectate_Mode() == 1 && hit >= PIECE_TAB && hit < PIECE_TAB + HUD_BUILD_TABS) {
+		if (press && leftbutton) {
+			if (_Observer.Compare) Observer_View_Tab(static_cast<ObserverCompare::View>(hit - PIECE_TAB));
+			else Observer_Metric(hit - PIECE_TAB);
+		}
+		input = KN_NONE;
+	} else if (Spectate_Mode() == 1 && hit == PIECE_PAGER) {
+		int const page = std::clamp(_Observer.Page + part, 0, _Observer.Pages - 1);
+		if (press && leftbutton && page != _Observer.Page) {
+			_Observer.Page = page;
+		}
+		input = KN_NONE;
+	} else if (hit == PIECE_HOUSELIST || hit == PIECE_HOUSEBAR) {
 
 		/*
 		**	A spectator's houses: a row or cell watches that house, the switcher's eye goes
@@ -16677,11 +20084,64 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 			HouseClass * houses[HUD_WATCH_HOUSES];
 			int const count = Observer_View_Houses(houses, HUD_WATCH_HOUSES);
 			int const index = (hit == PIECE_HOUSELIST) ? part - 1 : part - 2;
-			if (index < 0) {
-				Observer_View_Watch(NULL);
-			} else if (index < count) {
-				Observer_View_Watch(houses[index]);
+			if (index < count) {
+				Observer_Select(index);
+				if (hit == PIECE_HOUSELIST) {
+					_Observer.RosterClick = index;
+					_Observer.ClickTime = when;
+					_Observer.ClickAt = pointer;
+				}
 			}
+		}
+		input = KN_NONE;
+	} else if (hit == PIECE_SIDES) {
+		if (_LaidGround) {
+			if (press && part > 0 && part <= LivePlay::Ground::Kind_Count()) {
+				Shell_Play_Sound(SHELL_SFX_TAB);
+				LivePlay::Want({LivePlay::Action::SIDE, part - 1});
+			}
+		} else if (_LaidFeatures) {
+			if (press && part > 0 && part <= LivePlay::Objects::Kind_Count()) {
+				Shell_Play_Sound(SHELL_SFX_TAB);
+				LivePlay::Want({LivePlay::Action::SIDE, part - 1});
+			}
+		} else {
+			std::vector<int> const & sides = LivePlay::Palette_Sides();
+			if (press && part > 0 && part <= (int)sides.size()) {
+				Shell_Play_Sound(SHELL_SFX_TAB);
+				LivePlay::Want({LivePlay::Action::SIDE, sides[part - 1]});
+			}
+		}
+		input = KN_NONE;
+	} else if (hit == PIECE_SEARCH) {
+		if (press && leftbutton) {
+			if (part == 2 && !LivePlay::Search_Text().empty()) {
+				Shell_Play_Sound(SHELL_SFX_SELECT);
+				LivePlay::Clear_Search(search_was_focused);
+			} else {
+				float const click_x = (pointer.X - SidebarRect.X) / _Scale;
+				size_t const pos = Search_Hit_Caret(click_x);
+				bool const shift = (Keyboard != NULL && (Keyboard->Down(KN_LSHIFT) || Keyboard->Down(KN_RSHIFT)));
+				bool const dbl = search_was_focused && (when - _SearchClickAt) <= GetDoubleClickTime()
+					&& std::abs(pointer.X - _SearchClickX) <= GetSystemMetrics(SM_CXDOUBLECLK)
+					&& std::abs(pointer.Y - _SearchClickY) <= GetSystemMetrics(SM_CYDOUBLECLK);
+				_SearchClickAt = dbl ? 0 : when;
+				_SearchClickX = pointer.X;
+				_SearchClickY = pointer.Y;
+				LivePlay::Search_Click_Caret(pos, shift, dbl);
+			}
+		}
+		input = KN_NONE;
+	} else if (hit == PIECE_VIEW_TOGGLE) {
+		if (press && leftbutton) {
+			Shell_Play_Sound(SHELL_SFX_SELECT);
+			LivePlay::Want({LivePlay::Action::VIEW_TOGGLE, 0});
+		}
+		input = KN_NONE;
+	} else if (_LaidPalette && hit >= PIECE_CARD && hit < PIECE_CARD + HUD_CARDS) {
+		if (press && _Cards[hit - PIECE_CARD].State != CARD_EMPTY) {
+			Shell_Play_Sound(SHELL_SFX_SELECT);
+			LivePlay::Want({LivePlay::Action::CARD, hit - PIECE_CARD});
 		}
 		input = KN_NONE;
 	} else if (hit == PIECE_CLOCK) {
@@ -16692,10 +20152,11 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 		input = KN_NONE;
 	} else if (hit >= PIECE_QTAB && hit < PIECE_COUNT) {
 		if (press && leftbutton && !spectating) {
-			int const qtab = std::clamp(Map.ActiveTab, 0, HUD_TABS - 1);
+			int const qtab = std::clamp(Map.ActiveTab, 0, HUD_BUILD_TABS - 1);
 			int list[BuildQueue::MAX];
-			int const ordinal = hit - PIECE_QTAB;
-			if (ordinal < Tab_Queue_List(qtab, list)) {
+			int const queue = hit - PIECE_QTAB;
+			int const qcount = Tab_Queue_List(qtab, list);
+			if (qcount > 1 && std::find(list, list + qcount, queue) != list + qcount) {
 
 				/*
 				**	One click selects the queue; a second soon after on the same tab brings the
@@ -16703,11 +20164,10 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 				*/
 				static int _QueueClick = -1;
 				static unsigned _QueueClickAt = 0;
-				unsigned const when = timeGetTime();
 				bool const twice = (_QueueClick == hit && when - _QueueClickAt < 450);
-				Select_Tab_Queue(qtab, list[ordinal]);
+				Select_Tab_Queue(qtab, queue);
 				if (twice) {
-					Center_On_Queue(qtab, list[ordinal]);
+					Center_On_Queue(qtab, queue);
 				}
 				_QueueClick = twice ? -1 : hit;
 				_QueueClickAt = when;
@@ -16717,7 +20177,11 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 	} else if (hit >= PIECE_TAB && hit < PIECE_TAB + HUD_TABS) {
 		if (press && leftbutton) {
 			int const target_tab = hit - PIECE_TAB;
-			Map.Set_Active_Tab(target_tab);
+			if (_LaidPalette) {
+				LivePlay::Want({LivePlay::Action::TAB, target_tab});
+			} else {
+				Map.Set_Active_Tab(target_tab);
+			}
 			if (spectating) {
 				_LastGather = -1000;
 			}
@@ -16726,7 +20190,9 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 	} else if (hit >= PIECE_MODE && hit < PIECE_MODE + HUD_MODES) {
 		int mode = hit - PIECE_MODE;
 		if (press && leftbutton) {
-			if (!Mode_Is_Enabled(mode)) {
+			if (_LaidPalette) {
+				LivePlay::Click_Button({_ToolActions[mode]});
+			} else if (!Mode_Is_Enabled(mode)) {
 				Sound_Effect(Rule->ScoldSound);
 			} else {
 				switch (mode) {
@@ -16813,8 +20279,13 @@ void Hud_Draw(bool complete, bool listchanged)
 	if (complete) {
 		_BarDirty = true;
 	}
-	if (SidebarSurface->Get_Width() != _Width || SidebarSurface->Get_Height() != _Height || _QueueRow != RuleGate::Build_Queues() || _QueueRows != Queue_Rows_Wanted()
-		|| (Spectate_Mode() != 0) != _HeadSpectator || _Canvas->Get_Skin() != Hud_Skin() || _LaidHouseColour != Accent_Is_House()) {
+	bool const want_palette = LivePlay::Palette_Shown();
+	bool const want_ground = want_palette && (LivePlay::Palette_Tab() == LivePlay::GROUND_TAB);
+	bool const want_features = want_palette && (LivePlay::Palette_Tab() == LivePlay::FEATURES_TAB);
+	if (SidebarSurface->Get_Width() != _Width || SidebarSurface->Get_Height() != _Height || _QueueRow != RuleGate::Build_Queues() || _QueueRows != Queue_Rows_Wanted() || _StripPaged != Strip_Paged()
+		|| (Spectate_Mode() != 0) != _HeadSpectator || _LaidPalette != want_palette || _LaidGround != want_ground || _LaidFeatures != want_features
+		|| (_LaidPalette && !_LaidGround && !_LaidFeatures && _LaidSides != (int)LivePlay::Palette_Sides().size())
+		|| _Canvas->Get_Skin() != Hud_Skin() || _LaidHouseColour != Accent_Is_House()) {
 		Hud_Layout();
 	}
 	if (GpuShell_Ready() && GpuShell_Generation() != _AnimCameoGpuGen) {
@@ -16824,6 +20295,8 @@ void Hud_Draw(bool complete, bool listchanged)
 		for (int i = 0; i < HUD_CARDS; ++i) _Pieces[PIECE_CARD + i].IsValid = false;
 		for (int i = 0; i < HUD_QUEUE; ++i) _Pieces[PIECE_QUEUE + i].IsValid = false;
 		_BarPieces[BAR_SELECTION].IsValid = false;
+		for (int team = 0; team < HUD_TEAMS; ++team) _TeamPieces[team].IsValid = false;
+		_SquadKey = 0;
 	}
 
 	bool movie = Map.Is_Playing_Movie();
@@ -16862,18 +20335,24 @@ void Hud_Draw(bool complete, bool listchanged)
 	HouseClass * const watched = (spectate == 2) ? Observer_View_House() : NULL;
 	unsigned const sideaccent = accent;
 	if (spectate) {
-		if ((_Observer.Focus < 0 && watched) || (_Observer.Focus >= 0 && _Observer.Stats[_Observer.Focus].House != watched)) {
-			_Observer.Filter = -1;
-			_Observer.Offset = 0;
+		if (_Observer.Focus != Observer_Slot(Observer_View_House())) {
+			if (!_Observer.Compare) {
+				_Observer.Filter = -1;
+				_Observer.Offset = 0;
+			}
 			_Observer.Sample = -100;
 		}
 		Observer_Sample();
+		if (_ObserverLaid != Observer_Layout_Key()) {
+			Hud_Layout();
+		}
 	}
 	{
 		static unsigned long long _shown = 0;
 		FieldHudProfile const cur_profile = Field_Hud_Profile(watched != NULL ? watched : PlayerPtr);
 		unsigned long long const shown = Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)spectate), (unsigned long long)(uintptr_t)watched), (unsigned)cur_profile);
 		if (shown != _shown || cur_profile != _LastBaseProfile) {
+			if (spectate == 1) GpuShell_Clear_Hud_Cameos();
 			_shown = shown;
 			_WatchPage = 0;
 			Paint_Base();
@@ -16941,9 +20420,10 @@ void Hud_Draw(bool complete, bool listchanged)
 		}
 	} else {
 		auto & tile = _Pieces[PIECE_CREDITS];
-		if (!tile.IsValid || tile.Key != (unsigned)_Observer.Count) {
-			tile.Key = _Observer.Count;
-			Paint_Overview(tile, "PLAYERS", _Observer.Count);
+		unsigned const alive = _Observer.Alive * 256 + _Observer.Players;
+		if (!tile.IsValid || tile.Key != alive) {
+			tile.Key = alive;
+			Paint_Alive(tile, _Observer.Alive, _Observer.Players);
 		}
 	}
 
@@ -16976,7 +20456,7 @@ void Hud_Draw(bool complete, bool listchanged)
 	key = Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)gameseconds), local.wHour), local.wMinute);
 	key = Hash_Add(key, (unsigned)(daymins + 1));
 	key = Hash_Add(Hash_Add(key, (unsigned)sky.Now * 256u + (unsigned)sky.Event), (unsigned)(moon + 1));
-	int const direction = IonStormClass::Sim_Wind_Direction();
+	int const direction = Wind_Screen_Direction();
 	key = Hash_Add(key, direction);
 	key = Hash_Add(key, (unsigned)sky.Next * 4096u + (unsigned)std::max(0, sky.NextSeconds));
 	key = Hash_Add(key, _HudClockElapsed ? 1u : 0u);
@@ -17011,12 +20491,6 @@ void Hud_Draw(bool complete, bool listchanged)
 		if (!_Pieces[PIECE_POWER].IsValid || key != _Pieces[PIECE_POWER].Key) {
 			_Pieces[PIECE_POWER].Key = key;
 			Paint_Power(_Pieces[PIECE_POWER], output, drain, radarnow);
-		}
-	} else {
-		auto & tile = _Pieces[PIECE_POWER];
-		if (!tile.IsValid || tile.Key != (unsigned)_Observer.Alive) {
-			tile.Key = _Observer.Alive;
-			Paint_Overview(tile, "ALIVE", _Observer.Alive);
 		}
 	}
 
@@ -17060,38 +20534,82 @@ void Hud_Draw(bool complete, bool listchanged)
 	}
 
 	/*
-	**	A spectator's houses: the list while none is watched, the switcher while one is.
+	**	A spectator's players' row and activity, and while no house is watched the tabs with the list or the comparison.
 	*/
 	if (spectate != 0) {
 		HudWatchRowStruct rows[HUD_WATCH_HOUSES];
-		int const count = Watch_Rows(rows);
-		int const index = (spectate == 1) ? PIECE_HOUSELIST : PIECE_HOUSEBAR;
-		HudPieceStruct & piece = _Pieces[index];
-		int const hover = (_Hover == index) ? _HoverPart - 1 : -1;
+		int const count = std::min(Watch_Rows(rows), _Observer.Count);
+		bool const locked = (Scen != NULL && Scen->IsInputLocked);
+		auto stale = [&key](HudPieceStruct & piece) {
+			if (piece.IsValid && piece.Key == key) return(false);
+			piece.Key = key;
+			return(true);
+		};
 		auto & feed = _Pieces[PIECE_ACTIVITY];
 		key = Hash_Add(Hash_Add(Hash_Add(seed, _Observer.Revision), _Observer.Offset), _Observer.Filter + 1);
-		if (!feed.IsValid || feed.Key != key) {
-			feed.Key = key;
+		if (stale(feed)) {
 			Paint_Activity(feed);
 		}
-		key = Hash_Add(Watch_Rows_Key(rows, count), (unsigned)(hover + 2));
+
+		unsigned long long const houses = Hash_Add(Watch_Rows_Key(rows, count), Hud_Hover_Outline_Color());
+		auto & switcher = _Pieces[PIECE_HOUSEBAR];
+		int const cell = (_Hover == PIECE_HOUSEBAR && !locked) ? _HoverPart - 1 : -1;
+		key = Hash_Add(houses, (unsigned)(cell + 2));
+		for (int slot = 0; slot < count; ++slot) key = Hash_Add(key, _Observer.Compare ? _Observer.Pins.Side(slot) + 2 : 0);
+		if (stale(switcher)) {
+			Paint_House_Bar(switcher, rows, count, cell);
+		}
+
 		if (spectate == 1) {
-			key = Hash_Add(key, _Observer.Metric);
-			for (int i = 0; i < count; ++i) {
-				auto & stat = _Observer.Stats[i];
-				key = Hash_Add(key, stat.Value[_Observer.Metric]);
-				if (count <= 8) {
+			static char const * const _metrics[] = {"ARMY", "CR", "INCOME", "HARV"};
+			static char const * const _views[] = {"OVERVIEW", "UNITS", "BUILD"};
+			static char const * const _viewkeys[] = {"O", "A", "P"};
+			for (int tab = 0; tab < (_Observer.Compare ? 3 : HUD_BUILD_TABS); ++tab) {
+				HudPieceStruct & piece = _Pieces[PIECE_TAB + tab];
+				bool const active = tab == (_Observer.Compare ? (int)_Observer.View : _Observer.Metric);
+				bool const hover = SidebarHover::Should_Draw_Tab_Outline(SidebarHover::ItemState{_Hover == PIECE_TAB + tab, true, false, locked, active});
+				key = Hash_Add(Hash_Add(Hash_Add(seed, active), hover), Hud_Hover_Outline_Color());
+				key = Hash_Add(Hash_Add(key, Options.ShowKeyHints), _Observer.Compare);
+				if (stale(piece)) {
+					Paint_Word_Tab(piece, tab, _Observer.Compare ? _views[tab] : _metrics[tab], _Observer.Compare && Options.ShowKeyHints ? _viewkeys[tab] : "", active, hover);
+				}
+			}
+
+			HudPieceStruct & piece = _Pieces[PIECE_HOUSELIST];
+			int const hover = (_Hover == PIECE_HOUSELIST) ? _HoverPart - (_Observer.Compare ? 0 : 1) : -1;
+			key = Hash_Add(Hash_Add(houses, (unsigned)(hover + 2)), _Observer.Compare);
+			if (_Observer.Compare) {
+				key = Observer_Compare_Key(key);
+			} else {
+				key = Hash_Add(key, _Observer.Metric);
+				for (int i = 0; i < count; ++i) {
+					auto & stat = _Observer.Stats[i];
+					key = Hash_Add(key, stat.Value[_Observer.Metric]);
 					key = Hash_Add(Hash_Add(Hash_Add(key, stat.Units), stat.Value[1]), stat.Value[3]);
 					key = Hash_Add(key, stat.House && stat.House->Power < stat.House->Drain);
 				}
 			}
-		}
-		if (!piece.IsValid || key != piece.Key) {
-			piece.Key = key;
-			if (spectate == 1) {
-				Paint_House_List(piece, rows, count, hover);
-			} else {
-				Paint_House_Bar(piece, rows, count, hover);
+			if (stale(piece)) {
+				if (_Observer.Compare) {
+					Paint_Observer_Compare(piece, rows, hover);
+				} else {
+					Paint_House_List(piece, rows, count, hover);
+				}
+			}
+
+			HudPieceStruct & teams = _Pieces[PIECE_TEAMS];
+			bool const over = _Hover == PIECE_TEAMS;
+			key = Hash_Add(Hash_Add(Hash_Add(seed, _Observer.Pins.Teams), over), Options.ShowKeyHints);
+			if (teams.W > 0.0f && stale(teams)) {
+				Paint_Observer_Button(*_Canvas, teams, 0, _Observer.Pins.Teams ? "BY PLAYER" : "BY TEAM", "T", false, false, over);
+				End_Piece(teams);
+			}
+
+			HudPieceStruct & pager = _Pieces[PIECE_PAGER];
+			int const turn = (_Hover == PIECE_PAGER) ? _HoverPart : 0;
+			key = Hash_Add(Hash_Add(Hash_Add(seed, _Observer.Page), _Observer.Pages), (unsigned)(turn + 2));
+			if (pager.W > 0.0f && stale(pager)) {
+				Paint_Pager(pager, _Observer.Page + 1, _Observer.Pages, turn);
 			}
 		}
 	}
@@ -17101,8 +20619,8 @@ void Hud_Draw(bool complete, bool listchanged)
 	*/
 	for (int mode = 0; mode < HUD_MODES && spectate == 0; mode++) {
 		HudPieceStruct & piece = _Pieces[PIECE_MODE + mode];
-		bool on = Mode_Is_On(mode);
-		bool enabled = Mode_Is_Enabled(mode);
+		bool on = _LaidPalette ? Tool_Is_On(mode) : Mode_Is_On(mode);
+		bool enabled = _LaidPalette ? LivePlay::Can(_ToolActions[mode]) : Mode_Is_Enabled(mode);
 		bool hover = (_Hover == PIECE_MODE + mode);
 		key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(seed, on ? 1u : 0u), enabled ? 1u : 0u), hover ? 1u : 0u), accent);
 		if (Options.ShowKeyHints) {
@@ -17125,44 +20643,83 @@ void Hud_Draw(bool complete, bool listchanged)
 	Map.LastTabState = tabstate;
 	if (spectate == 2) {
 		tabstate = _WatchTabs;
+	} else if (_LaidPalette) {
+		tabstate = 0;
 	}
 	bool const input_locked = (Scen != NULL && Scen->IsInputLocked);
 	unsigned const hover_rgb = Hud_Hover_Outline_Color();
-	for (int tab = 0; tab < HUD_TABS && spectate != 1; tab++) {
+	int const tab_count = _LaidPalette ? HUD_TABS : HUD_BUILD_TABS;
+	for (int tab = 0; tab < tab_count && spectate != 1; tab++) {
 		HudPieceStruct & piece = _Pieces[PIECE_TAB + tab];
-		bool active = (Map.ActiveTab == tab);
+		bool active = (Shown_Tab() == tab);
+		bool const closed = _LaidPalette && ((tab == LivePlay::GROUND_TAB || tab == LivePlay::FEATURES_TAB) && !MapSession::Is_Open());
 		bool flash = (tabstate & (1 << tab)) != 0;
 		bool ready = (tabstate & (1 << (tab + 8))) != 0;
 		bool hover = SidebarHover::Should_Draw_Tab_Outline(SidebarHover::ItemState{
 			_Hover == PIECE_TAB + tab,
 			true,
-			false,
+			closed,
 			input_locked,
 			active
 		});
 		key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(seed, active ? 1u : 0u), flash ? 1u : 0u), ready ? 1u : 0u), hover ? 1u : 0u), sideaccent);
+		key = Hash_Add(key, closed ? 1u : 0u);
 		key = Hash_Add(key, hover_rgb);
 		key = Hash_Add(key, Options.ShowKeyHints ? 1u : 0u);
-		if (Options.ShowKeyHints) {
+		if (Options.ShowKeyHints && _TabCommands[tab] != NULL) {
 			key = Hash_Text(key, Command_Key(Find_Command(_TabCommands[tab])).c_str());
 		}
 		if (!piece.IsValid || key != piece.Key) {
 			piece.Key = key;
 			_PaintHouse = watched;
-			Paint_Tab(piece, tab, active, flash, ready, hover);
+			Paint_Tab(piece, tab, active, flash, ready, hover, closed);
 			_PaintHouse = nullptr;
+		}
+	}
+
+	// The map editor's sides, or ground/feature kinds when on the Ground or Features tab.
+	if (_LaidPalette) {
+		HudPieceStruct & piece = _Pieces[PIECE_SIDES];
+		int const over = (_Hover == PIECE_SIDES) ? _HoverPart - 1 : -1;
+		if (_LaidGround) {
+			int const chosen = LivePlay::Ground::Active_Kind();
+			int const count = LivePlay::Ground::Kind_Count();
+			key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(seed, 1u), (unsigned)chosen), (unsigned)(over + 1)), sideaccent);
+			if (!piece.IsValid || key != piece.Key) {
+				piece.Key = key;
+				Paint_Editor_Kinds(piece, count, chosen, over, LivePlay::Ground::Kind_Label);
+			}
+		} else if (_LaidFeatures) {
+			int const chosen = LivePlay::Objects::Active_Kind();
+			int const count = LivePlay::Objects::Kind_Count();
+			key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(seed, 2u), (unsigned)chosen), (unsigned)(over + 1)), sideaccent);
+			if (!piece.IsValid || key != piece.Key) {
+				piece.Key = key;
+				Paint_Editor_Kinds(piece, count, chosen, over, LivePlay::Objects::Kind_Label);
+			}
+		} else {
+			std::vector<int> const & sides = LivePlay::Palette_Sides();
+			int const chosen = LivePlay::Palette_Side();
+			key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(seed, 0u), (unsigned)chosen), (unsigned)(over + 1)), sideaccent);
+			for (int side : sides) {
+				key = Hash_Add(key, (unsigned)side);
+			}
+			if (!piece.IsValid || key != piece.Key) {
+				piece.Key = key;
+				Paint_Sides(piece, sides, chosen, over);
+			}
 		}
 	}
 
 	// Build queue tabs, one for each queue of the tab in use, labelled with the queue's number; none while it has a single queue.
 	if (_QueueRow && spectate == 0) {
-		int const qtab = std::clamp(Map.ActiveTab, 0, HUD_TABS - 1);
+		int const qtab = std::clamp(Map.ActiveTab, 0, HUD_BUILD_TABS - 1);
 		int list[BuildQueue::MAX];
 		int const qcount = Tab_Queue_List(qtab, list);
 		for (int slot = 0; slot < _QueueRows * HUD_QTAB_COLS; slot++) {
 			HudPieceStruct & piece = _Pieces[PIECE_QTAB + slot];
-			bool const shown = (qcount > 1 && slot < qcount);
-			int const queue = shown ? list[slot] : -1;
+			bool const shown = (qcount > 1 && std::find(list, list + qcount, slot) != list + qcount);
+			int const queue = shown ? slot : -1;
 			bool const active = shown && Tab_Queue_Is_Active(qtab, queue);
 			bool const hover = (_Hover == PIECE_QTAB + slot);
 			FactoryClass * factory = shown ? Tab_Queue_Factory(qtab, queue) : NULL;
@@ -17182,48 +20739,123 @@ void Hud_Draw(bool complete, bool listchanged)
 	**	changed, and a few times a second besides, since power and prerequisites change
 	**	what can be built without the sidebar being told.
 	*/
-	if (listchanged || complete || Frame - _LastGather >= 6 || Frame < _LastGather) {
+	if (listchanged || complete || _LaidPalette || Frame - _LastGather >= 6 || Frame < _LastGather) {
 		Gather();
 	}
-	_PaintHouse = watched;		// A watched house's production is shown in its colour; nothing on it is clickable.
-	for (int slot = 0; slot < _Rows * HUD_COLUMNS && spectate != 1; slot++) {
-		HudPieceStruct & piece = _Pieces[PIECE_CARD + slot];
-		bool const off = (_Cards[slot].State == CARD_LOCK || _Cards[slot].State == CARD_BUSY);
-		bool hover = SidebarHover::Should_Draw_Card_Outline(SidebarHover::ItemState{
-			_Hover == PIECE_CARD + slot && spectate == 0,
-			_Cards[slot].State != CARD_EMPTY,
-			off,
-			input_locked,
-			false
-		});
-		key = Hash_Add(Hash_Add(Hash_Add(Card_Key(_Cards[slot]), hover ? 1u : 0u), sideaccent), Map.IsCameoText ? 1u : 0u);
-		key = Hash_Add(key, hover_rgb);
-		key = Hash_Add(key, Options.ShowKeyHints ? (unsigned)_GridChip[slot][0] : 0u);
-		int pulse = 0;
-		if (_Cards[slot].State == CARD_READY) {
-			pulse = (int)((now / 180) % 6);		// A ready card pulses; only it is redrawn for that.
-			key = Hash_Add(key, (unsigned)(pulse >= 3));
+	bool const editor_search = _LaidPalette && LivePlay::Search_Active();
+	bool const editor_list = _LaidPalette && LivePlay::Palette_List_View();
+	bool const use_editor_grid = _LaidPalette && (editor_search || editor_list);
+	if (_LaidEditorGrid != use_editor_grid) {
+		_LaidEditorGrid = use_editor_grid;
+		for (int i = 0; i < HUD_CARDS; ++i) {
+			GpuShell_Clear_Hud_Cameo_Slot(i);
+			_Pieces[PIECE_CARD + i].IsValid = false;
 		}
-		if (!piece.IsValid || key != piece.Key) {
-			piece.Key = key;
-			Paint_Card(piece, _Cards[slot], hover, pulse);
+		_Pieces[PIECE_EDITOR_GRID].IsValid = false;
+		if (!use_editor_grid && _LaidPalette) {
+			// Clear any leftover search headings or list dividers from the drawer slice behind normal cards.
+			HudPieceStruct & grid = _Pieces[PIECE_EDITOR_GRID];
+			FieldHudTokens const & dtk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+			_Canvas->Set_Transform(_Scale, 0.0f, 0.0f);
+			_Canvas->Set_Clip(grid.X, grid.Y, grid.W, grid.H);
+			Draw_Drawer_Slice(*_Canvas, dtk, grid.X, grid.Y, grid.W, grid.H);
+			End_Piece(grid);
 		}
 	}
-	for (int slot = 0; slot < HUD_QUEUE && spectate != 1; slot++) {
-		HudPieceStruct & piece = _Pieces[PIECE_QUEUE + slot];
-		bool hover = (_Hover == PIECE_QUEUE + slot);
-		key = Hash_Add(Hash_Add(Card_Key(_Queue[slot]), hover ? 1u : 0u), sideaccent);
-		if (!piece.IsValid || key != piece.Key) {
-			piece.Key = key;
-			Paint_Queue(piece, _Queue[slot], hover);
+	int const grid_page = spectate == 0 ? Page_Number() : _WatchPage + 1;
+	_PaintHouse = watched;		// A watched house's production is shown in its colour; nothing on it is clickable.
+	if (use_editor_grid && spectate != 1) {
+		HudPieceStruct & grid = _Pieces[PIECE_EDITOR_GRID];
+		key = Hash_Add(Hash_Add(Hash_Add(seed, editor_search ? 1u : 0u), editor_list ? 1u : 0u), sideaccent);
+		key = Hash_Add(Hash_Add(key, hover_rgb), (unsigned)_EditorSlots);
+		key = Hash_Add(key, (unsigned)(LivePlay::Search_Revision() & 0xFFFFFFFFu));
+		key = Hash_Add(key, (unsigned)LivePlay::Palette_Tab());
+		key = Hash_Add(key, (unsigned)grid_page);
+		if (editor_search) {
+			for (LivePlay::SearchHeadingSlot const & h : LivePlay::Search_Page_Headings()) {
+				key = Hash_Add(Hash_Add(key, (unsigned)h.Tab), (unsigned)(int)h.Y);
+			}
+		}
+		for (int slot = 0; slot < _EditorSlots && slot < HUD_CARDS; ++slot) {
+			bool const hover = (_Hover == PIECE_CARD + slot);
+			key = Hash_Add(Hash_Add(key, (unsigned)(Card_Key(_Cards[slot]) & 0xFFFFFFFFu)), (unsigned)(Card_Key(_Cards[slot]) >> 32));
+			key = Hash_Add(Hash_Add(key, hover ? 1u : 0u), (unsigned)(int)_Pieces[PIECE_CARD + slot].Y);
+		}
+		if (!grid.IsValid || key != grid.Key) {
+			grid.Key = key;
+			Paint_Editor_Grid(grid, editor_search, editor_list, input_locked);
+		}
+	} else {
+		for (int slot = 0; slot < _Rows * HUD_COLUMNS && spectate != 1; slot++) {
+			HudPieceStruct & piece = _Pieces[PIECE_CARD + slot];
+			bool const off = (_Cards[slot].State == CARD_LOCK || _Cards[slot].State == CARD_BUSY);
+			bool hover = SidebarHover::Should_Draw_Card_Outline(SidebarHover::ItemState{
+				_Hover == PIECE_CARD + slot && spectate == 0,
+				_Cards[slot].State != CARD_EMPTY,
+				off,
+				input_locked,
+				false
+			});
+			key = Hash_Add(Hash_Add(Hash_Add(Card_Key(_Cards[slot]), hover ? 1u : 0u), sideaccent), Map.IsCameoText ? 1u : 0u);
+			key = Hash_Add(key, hover_rgb);
+			key = Hash_Add(key, Options.ShowKeyHints ? (unsigned)_GridChip[slot][0] : 0u);
+			int pulse = 0;
+			if (_Cards[slot].State == CARD_READY) {
+				pulse = (int)((now / 180) % 6);		// A ready card pulses; only it is redrawn for that.
+				key = Hash_Add(key, (unsigned)(pulse >= 3));
+			}
+			if (!piece.IsValid || key != piece.Key) {
+				piece.Key = key;
+				Paint_Card(piece, _Cards[slot], hover, pulse);
+			}
+		}
+	}
+	if (!_LaidPalette) {
+		for (int slot = 0; slot < HUD_QUEUE && spectate != 1; slot++) {
+			HudPieceStruct & piece = _Pieces[PIECE_QUEUE + slot];
+			bool hover = (_Hover == PIECE_QUEUE + slot);
+			key = Hash_Add(Hash_Add(Card_Key(_Queue[slot]), hover ? 1u : 0u), sideaccent);
+			if (!piece.IsValid || key != piece.Key) {
+				piece.Key = key;
+				Paint_Queue(piece, _Queue[slot], hover);
+			}
+		}
+	} else if (spectate == 0) {
+		bool const sfocus = LivePlay::Search_Focused();
+		std::uint64_t const srev = LivePlay::Search_Revision();
+		if (srev != _SearchBlinkRev) {
+			_SearchBlinkRev = srev;
+			_SearchBlinkAt = now;
+		}
+		bool const caret_on = sfocus && (Hud_Instant() || (((now - _SearchBlinkAt) / 530u) & 1u) == 0u);
+		int const shover = (_Hover == PIECE_SEARCH) ? _HoverPart : 0;
+		HudPieceStruct & spiece = _Pieces[PIECE_SEARCH];
+		key = Hash_Add(Hash_Add(Hash_Add(seed, sfocus ? 1u : 0u), (unsigned)shover), caret_on ? 1u : 0u);
+		key = Hash_Add(Hash_Add(key, (unsigned)(srev & 0xFFFFFFFFu)), sideaccent);
+		key = Hash_Text(key, LivePlay::Search_Text().c_str());
+		if (!spiece.IsValid || key != spiece.Key) {
+			spiece.Key = key;
+			Paint_Search_Bar(spiece, sfocus, shover, caret_on);
+		}
+
+		bool const list_on = LivePlay::Palette_List_View();
+		bool const vhover = (_Hover == PIECE_VIEW_TOGGLE);
+		HudPieceStruct & vpiece = _Pieces[PIECE_VIEW_TOGGLE];
+		key = Hash_Add(Hash_Add(Hash_Add(seed, list_on ? 1u : 0u), vhover ? 1u : 0u), sideaccent);
+		if (!vpiece.IsValid || key != vpiece.Key) {
+			vpiece.Key = key;
+			Paint_View_Toggle(vpiece, list_on, vhover);
+		}
+		if (_EditorArtPending) {
+			Map.Flag_To_Redraw();
 		}
 	}
 	_PaintHouse = nullptr;
 
-	if (spectate != 1) {
-		int page = (spectate == 0) ? Page_Number() : _WatchPage + 1;
+	if (spectate != 1 && _StripPaged) {
+		int page = grid_page;
 		int pages = (spectate == 0) ? Page_Count() : _WatchPages;
-		int pagerhover = (spectate == 0 && _Hover == PIECE_PAGER) ? _HoverPart : 0;
+		int pagerhover = (_Hover == PIECE_PAGER) ? _HoverPart : 0;
 		key = Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)page), (unsigned)pages), (unsigned)(pagerhover + 2));
 		if (!_Pieces[PIECE_PAGER].IsValid || key != _Pieces[PIECE_PAGER].Key) {
 			_Pieces[PIECE_PAGER].Key = key;
@@ -17548,11 +21180,12 @@ void Hud_Transmission_Run(void)
 		return;
 	}
 
+	Video_Hold_Cloud_Overlay(true);
 	Pause_Scenario();
 	Pause_Ingame_Movie(false);		// The pause stopped the movie as well; it is what is to play.
 	Keyboard->Clear();
 	_TxIsModal = true;
-	_TxGadget.IsDimming = true;
+	_TxGadget.IsDimming = false;
 	_TxHasWindow = false;
 
 	bool ended = false;
@@ -17676,6 +21309,7 @@ void Hud_Transmission_Run(void)
 	Tx_Skip();
 	Keyboard->Clear();
 	Resume_Scenario();
+	Video_Hold_Cloud_Overlay(false);
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 }
 
@@ -17930,8 +21564,15 @@ void Hud_Messages(int x, int y, HudMessageStruct const * lines, int count, char 
 	if (_TimedGadget.Width > 0 && left + _MsgWidth > _TimedGadget.X - 8) {
 		top = std::max(top, _TimedGadget.Y + _TimedGadget.Height + (int)(12.0f * _Scale));
 	}
+	if (_HordeVoteGadget.Width > 0 && left + _MsgWidth > _HordeVoteGadget.X - 8) {
+		top = std::max(top, _HordeVoteGadget.Y + _HordeVoteGadget.Height + (int)(12.0f * _Scale));
+	}
 	if (_AchGadget.Width > 0 && left + _MsgWidth > _AchGadget.X - 8) {
 		top = std::max(top, _AchGadget.Y + _AchGadget.Height + (int)(12.0f * _Scale));
+	}
+	LivePlay::Box const bar = LivePlay::Panel_Bounds();
+	if (bar.W > 0 && left + _MsgWidth > bar.X - 8) {
+		top = std::max(top, bar.Y + bar.H + (int)(12.0f * _Scale));
 	}
 	int width = std::min(_MsgWidth, CompositeSurface->Get_Width() - left);
 	int height = std::min(_MsgHeight, CompositeSurface->Get_Height() - top);
@@ -17964,9 +21605,10 @@ bool Hud_Label(char const * text, int x, int y)
 		/*
 		**	Small, and sized from the measured text, so the whole name always shows.
 		*/
-		float const size = Fit_Size(*_Over, text, SHELL_FONT_BODY_BOLD, 17.0f, 10.0f, std::max(60.0f, Tactical_Screen_Rect().Width / _Scale - 48.0f));
+		float const least = 9.0f / _Scale;		// Never under 9 pixels.
+		float const size = Fit_Size(*_Over, text, SHELL_FONT_BODY_BOLD, std::max(17.0f, least), std::max(10.0f, least), std::max(60.0f, Tactical_Screen_Rect().Width / _Scale - 48.0f));
 		float boxw = _Over->Measure(text, SHELL_FONT_BODY_BOLD, size) + 24.0f;
-		float boxh = 30.0f;
+		float boxh = size + 13.0f;
 		if (boxw <= 24.0f) {
 			return(false);
 		}

@@ -17,11 +17,14 @@
 #include "anim.h"
 #include "cell.h"
 #include "globals.h"
+#include "gputerrain.h"
 #include "isotype.h"
 #include "overtype.h"
 #include "savestream.h"
 #include "tracker.h"
 #include "vector.h"
+
+#include <climits>
 
 
 /// <summary>
@@ -38,6 +41,9 @@ bool IsometricTileClass::Mark(MarkType mark)
 {
 	IsoTileSet * set = (IsoTileSet *)Get_Image_Data();
 	if (set != NULL && BASECLASS::Mark(mark)) {
+		bool ground_changed = false;
+		int min_y = INT_MAX;
+		int max_y = INT_MIN;
 
 		for (int y = 0; y < Class->Height; y++) {
 			for (int x = 0; x < Class->Width; x++) {
@@ -53,8 +59,14 @@ bool IsometricTileClass::Mark(MarkType mark)
 								cptr->ITType = TILE_NONE;
 								cptr->SubTile = 0;
 								cptr->Height -= set->Record(subtile)->Height;
+								ground_changed = true;
+								if (cell.Y < min_y) min_y = cell.Y;
+								if (cell.Y > max_y) max_y = cell.Y;
 							}
 						} else if (mark == MARK_DOWN || mark == MARK_DOWN_FORCED) {
+							ground_changed = true;
+							if (cell.Y < min_y) min_y = cell.Y;
+							if (cell.Y > max_y) max_y = cell.Y;
 							if (Class->HeapID == TILE_CLEAR) {
 								cptr->ITType = TILE_NONE;
 								cptr->SubTile = 0;
@@ -117,6 +129,9 @@ bool IsometricTileClass::Mark(MarkType mark)
 								cptr->Overlay = OVERLAY_NONE;
 								cptr->OverlayData = 0;
 							}
+							if (cptr->Is_Tile_Pavement() || cptr->Is_Tile_Misc_Pavement()) {
+								cptr->Remove_Ground_Cover();
+							}
 							cptr->Height += set->Record(subtile)->Height;
 							cptr->Fixup_LAT();
 							cptr->Adjacent_Cell(FACING_N).Fixup_LAT();
@@ -128,6 +143,10 @@ bool IsometricTileClass::Mark(MarkType mark)
 					}
 				}
 			}
+		}
+
+		if (ground_changed && !ScenarioInit) {
+			GpuTerrain_Note_Ground_Change(min_y, max_y);
 		}
 
 		if (mark == MARK_DOWN || mark == MARK_DOWN_FORCED) {

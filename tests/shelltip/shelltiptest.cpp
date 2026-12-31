@@ -27,6 +27,37 @@ static void Check(bool condition, char const * what)
 
 int main()
 {
+	MapLabels map;
+	map.Markers = {{400, 300, 64}, {530, 300, 64}, {270, 300, 64}};
+	Box first, second;
+	Check(map.Place({0, 0, 800, 600}, 400, 300, 68, 180, 80, first), "blocked sides choose a clear vertical anchor");
+	Check(first.Y + first.H < 236, "active name clears the marker above");
+	Check(map.Place({0, 0, 800, 600}, 400, 300, 68, 180, 80, second) && !Overlaps(first, second), "following tags avoid earlier labels");
+	for (auto const & dot : map.Markers) Check(!Touches(first, dot) && !Touches(second, dot), "both labels clear every selectable marker");
+	MapLabels crowded;
+	crowded.Markers.push_back({400, 300, 180});
+	Box tip;
+	Check(crowded.Place({0, 0, 800, 600}, 400, 300, 44, 200, 90, tip) && !Touches(tip, crowded.Markers[0]), "a dense globe puts the label clear of the marker");
+	Check(!crowded.Place({350, 250, 100, 100}, 400, 300, 44, 80, 40, tip), "no obstructed fallback when all candidates fail");
+	Check(Touches({0, 0, 10, 10}, {13, 14, 5}), "circle tangent to box corner is rejected");
+
+	// The plate at the mouse, with land to choose on its right.
+	MapLabels globe;
+	auto const land = [](Box const & box) {return(Overlaps(box, {420.0f, 200.0f, 200.0f, 200.0f}));};
+	auto const nothing = [](Box const &) {return(false);};
+	auto const all = [](Box const &) {return(true);};
+	Check(globe.Place_Tip({0, 0, 800, 600}, 400, 300, 44, 200, 90, nothing, tip) && tip.X == 444 && tip.Y == 255, "an empty globe: the plate is right of the mouse");
+	Check(globe.Place_Tip({0, 0, 800, 600}, 400, 300, 44, 200, 90, land, tip) && !land(tip) && tip.X + 200 <= 400, "land to choose on the right: the plate goes left");
+	Check(!globe.Place_Tip({0, 0, 800, 600}, 400, 300, 44, 200, 90, all, tip), "land to choose all round: no plate at the mouse");
+	Check(globe.Labels.empty(), "the plate at the mouse is no obstacle for the next one");
+
+	// The briefing card: the lowest strip, then a half at either end.
+	MapLabels chart;
+	Check(chart.Place_Card({0, 0, 800, 600}, 800, 100, tip) && tip.X == 0 && tip.Y == 500, "an empty map: the card lies on the bottom rail");
+	chart.Markers = {{100, 80, 60}, {120, 220, 60}, {100, 360, 60}, {120, 500, 60}};
+	Check(!chart.Place_Card({0, 0, 800, 600}, 800, 100, tip), "choices all the way down: no room for the whole width");
+	Check(chart.Place_Card({0, 0, 800, 600}, 400, 100, tip) && tip.X == 400 && tip.Y == 500, "but for half of it at the other end");
+
 	float x = 0.0f;
 	float y = 0.0f;
 

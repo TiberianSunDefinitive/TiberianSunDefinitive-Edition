@@ -54,6 +54,7 @@
 #include "announceduckgame.h"
 #include "ccfile.h"
 #include "cctooltip.h"
+#include "cliprecorder.h"
 #include "convert.h"
 #include "dbgprint.h"
 #include "draw.h"
@@ -66,6 +67,7 @@
 #include "goptions.h"
 #include "hud.h"
 #include "imagefallback.h"
+#include "liveplay.h"
 #include "misc.h"
 #include "movie.h"
 #include "msgroute.h"
@@ -76,6 +78,7 @@
 #include "queue.h"
 #include "resource.h"
 #include "session.h"
+#include "shellscreen.h"
 #include "spatialaudio.h"
 #include "theme.h"
 #include "video.h"
@@ -170,6 +173,8 @@ void Focus_Overlay_Left(void)
 void Focus_Loss(void)
 {
 	DebugString("Focus_Loss()\n");
+	ScreenCapture_Cancel_Area_Select();
+	ClipCapture_On_Focus_Change(false);
 	if (GameActive && MouseCursor != NULL) {
 		Map.Abort_Drag_Select();
 	}
@@ -178,6 +183,7 @@ void Focus_Loss(void)
 	if (Keyboard != NULL) {
 		Keyboard->Clear_Buffer();
 	}
+	Shell_Clear_Chars();
 	if (!Overlay_Foreground_Is_Discord()) {
 		Suspend_Focus_Audio();
 	} else {
@@ -208,6 +214,7 @@ void Focus_Loss(void)
 void Focus_Restore(void)
 {
 	DebugString("Focus_Restore()\n");
+	ClipCapture_On_Focus_Change(true);
 	Overlay_Focus_Restored();
 	Audio_Keep_Unfocused(false);
 	if (_AudioSuspendedOnFocusLoss) {
@@ -306,6 +313,10 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 		lParam = translated_lparam;
 	}
 
+	if (ScreenCapture_Handle_Window_Message(hwnd, message, static_cast<uintptr_t>(wParam), static_cast<intptr_t>(lParam))) {
+		return(0);
+	}
+
 	int	low_param = LOWORD(wParam);
 
 	/*
@@ -314,7 +325,7 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 	if ( PacketTransport ) {
 		if ( message == (UINT) PacketTransport->Protocol_Event_Message() ) {
 			if ( PacketTransport->Message_Handler (hwnd, message, wParam, lParam) ){
-				return( DefWindowProc (hwnd, message, wParam, lParam) );
+				return( DefWindowProcW (hwnd, message, wParam, lParam) );
 			}else{
 				return(0);
 			}
@@ -339,6 +350,19 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 		case WM_SYSCHAR:
 			if (GameActive && wParam != ' ') {
 				return(0);
+			}
+			break;
+
+		case WM_CHAR:
+			if (GameInFocus && !Spawner_Frame_Checksum() && !Overlay_Is_Active()) {
+				if (Shell_Takes_Input()) {
+					Shell_Push_Char((wchar_t)wParam);
+					return(0);
+				}
+				if (LivePlay::Search_Focused()) {
+					LivePlay::Search_Char((wchar_t)wParam);
+					return(0);
+				}
 			}
 			break;
 
@@ -380,7 +404,10 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 			break;
 
 		case WM_SIZE:
-			if (wParam != SIZE_MINIMIZED) {
+			if (wParam == SIZE_MINIMIZED) {
+				ClipCapture_On_Minimized(true);
+			} else {
+				ClipCapture_On_Minimized(false);
 				Video_On_Resize(LOWORD(lParam), HIWORD(lParam));
 				Video_Set_Refresh_Rate(Win_Window_Refresh_Rate(hwnd));
 				if (MouseCursor != NULL) {
@@ -436,6 +463,13 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 			}
 			return(0);
 
+		// The press that only brings the window back to the front is not a press on what lies under it.
+		case WM_MOUSEACTIVATE:
+			if (hwnd == MainWindow && !GameInFocus && LOWORD(lParam) == HTCLIENT) {
+				return(MA_ACTIVATEANDEAT);
+			}
+			break;
+
 		case WM_ACTIVATEAPP:
 			if (hwnd == MainWindow && GameInFocus != (wParam != 0)) {
 				GameInFocus = (wParam != 0);
@@ -451,6 +485,7 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 
 		case WM_CANCELMODE:
 			if (hwnd == MainWindow && !Spawner_Background()) {
+				ScreenCapture_Cancel_Area_Select();
 				if (GameActive && MouseCursor != NULL) {
 					Map.Abort_Drag_Select();
 				}
@@ -478,6 +513,13 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 			break;
 
 		case WM_KEYHOLD_KEY:
+			if (Shell_Takes_Input()) {
+				unsigned const k = (unsigned)wParam;
+				if (!Spawner_Frame_Checksum() && (!Overlay_Is_Active() || (k & WWKEY_RLS_BIT) != 0)) {
+					Shell_Push_Key((unsigned short)k);
+				}
+				return(0);
+			}
 			KeyHold_Deliver((unsigned)wParam);
 			return(0);
 
@@ -512,11 +554,14 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 	**	was processed and requires no further action, then return with
 	**	this information.
 	*/
+	if (Shell_Handle_Input_Message(hwnd, message, wParam, lParam)) {
+		return(0);
+	}
 	if (Keyboard->Message_Handler(hwnd, message, wParam, lParam)) {
 		return(0);
 	}
 
-	return(DefWindowProc (hwnd, message, wParam, lParam));
+	return(DefWindowProcW (hwnd, message, wParam, lParam));
 }
 
 
@@ -594,14 +639,31 @@ unsigned int Network_Build_Id(void)
 #define CC_ICON		IDI_SUN
 #define CC_CURSOR	IDC_CURSOR1
 
-#define WINDOW_NAME		"Tiberian Sun"
+#define WINDOW_NAME		L"Tiberian Sun"
+
+
+static std::wstring Widen_Window_Title(std::string const & text)
+{
+	if (text.empty()) return(std::wstring(WINDOW_NAME));
+	int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), -1, nullptr, 0);
+	UINT cp = CP_UTF8;
+	if (len <= 0) {
+		len = MultiByteToWideChar(CP_ACP, 0, text.c_str(), -1, nullptr, 0);
+		cp = CP_ACP;
+	}
+	if (len <= 1) return(std::wstring(WINDOW_NAME));
+	std::wstring out((size_t)len, L'\0');
+	MultiByteToWideChar(cp, 0, text.c_str(), -1, &out[0], len);
+	out.pop_back();
+	return(out);
+}
 
 
 void Create_Main_Window ( HINSTANCE instance , int command_show , int width , int height )
 {
 	InitCommonControls();
 
-	WNDCLASS    	wndclass ;
+	WNDCLASSW    	wndclass ;
 	//
 	// Register the window class
 	//
@@ -615,13 +677,13 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 	wndclass.cbClsExtra    = 0 ;
 	wndclass.cbWndExtra    = 0 ;
 	wndclass.hInstance     = instance ;
-	wndclass.hIcon         = LoadIcon (instance, MAKEINTRESOURCE(CC_ICON)) ;
-	wndclass.hCursor       = LoadCursor(ProgramInstance, MAKEINTRESOURCE(CC_CURSOR));
+	wndclass.hIcon         = LoadIconW (instance, MAKEINTRESOURCEW(CC_ICON)) ;
+	wndclass.hCursor       = LoadCursorW(ProgramInstance, MAKEINTRESOURCEW(CC_CURSOR));
 	wndclass.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
 	wndclass.lpszMenuName  = NULL;	///WINDOW_NAME
 	wndclass.lpszClassName = WINDOW_NAME;
 
-	RegisterClass (&wndclass) ;
+	RegisterClassW (&wndclass) ;
 
 
 	//
@@ -632,14 +694,14 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 	 * windows, so clipping their regions out of the main window would leave holes where
 	 * they sit.
 	 */
-	std::string const window_title = Deployment_Window_Title();
+	std::wstring const window_title = Widen_Window_Title(Deployment_Window_Title());
 
 	if (WindowedMode || Spawner_Background()) {
 		int clientwidth = (Options.WindowWidth > 0) ? Options.WindowWidth : width;
 		int clientheight = (Options.WindowHeight > 0) ? Options.WindowHeight : height;
 
 		// A background test run never takes the activation: no taskbar button, never topmost.
-		MainWindow = CreateWindowEx (
+		MainWindow = CreateWindowExW (
 								Spawner_Background() ? (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) : 0,
 								WINDOW_NAME,
 								window_title.c_str(),
@@ -655,7 +717,7 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 
 		RECT rect;
 		SetRect(&rect, 0, 0, clientwidth, clientheight);
-		AdjustWindowRectEx(&rect, GetWindowLong(MainWindow, GWL_STYLE), FALSE, GetWindowLong(MainWindow, GWL_EXSTYLE));
+		AdjustWindowRectEx(&rect, GetWindowLongW(MainWindow, GWL_STYLE), FALSE, GetWindowLongW(MainWindow, GWL_EXSTYLE));
 
 		int windowwidth = rect.right - rect.left;
 		int windowheight = rect.bottom - rect.top;
@@ -676,7 +738,7 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 		 * The desktop keeps its own resolution and the window simply covers it. The
 		 * frame is scaled to fit at presentation time.
 		 */
-		MainWindow = CreateWindowEx (
+		MainWindow = CreateWindowExW (
 								0,
 								WINDOW_NAME,
 								window_title.c_str(),
@@ -706,7 +768,7 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 		RegisterHotKey(MainWindow, 1, MOD_ALT|MOD_CONTROL|MOD_SHIFT, VK_M);
 	}
 
-	SetCursor(LoadCursor(ProgramInstance, MAKEINTRESOURCE(CC_CURSOR)));
+	SetCursor(LoadCursorW(ProgramInstance, MAKEINTRESOURCEW(CC_CURSOR)));
 	Audio.Audio_Focus_Loss_Function = Focus_Loss;
 
 	//Misc_Focus_Loss_Function = &Focus_Loss;

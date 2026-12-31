@@ -78,11 +78,10 @@ void Test_Drop_Looks(void)
 	Check(Drop_Look_Index(-1) == DROP_LOOK_DEFAULT && Drop_Look_Index(DROP_LOOK_COUNT) == DROP_LOOK_DEFAULT && Drop_Look_Index(2) == 2,
 		"an unknown look is the default");
 	Check(DROP_LOOK_DEFAULT == 4, "the default is the quick high drop");
-	Check(DROP_LOOKS[4].Seconds == DROP_READY_S && DROP_LOOKS[4].LiftPx == DROP_LOOKS[1].LiftPx,
-		"it starts as high as 26.12.14's drop over stock Component Tower readiness ticks");
+	Check(DROP_LOOKS[4].Seconds == 0.6f && DROP_LOOKS[4].LiftPx == DROP_LOOKS[1].LiftPx, "it starts as high as 26.12.14's drop and lasts 0.6 seconds");
 	Check(Drop_Pose_Look(0.5f, 1.0f, 0).LiftPx == Drop_Pose(0.5f, 1.0f).LiftPx, "look 0 is the first drop");
-	Check(!DROP_LOOKS[0].SeenClock && DROP_LOOKS[1].SeenClock && DROP_LOOKS[2].SeenClock && DROP_LOOKS[3].SeenClock && !DROP_LOOKS[4].SeenClock,
-		"looks 1 to 3 follow the seen clock while looks 0 and 4 follow game ticks");
+	Check(!DROP_LOOKS[0].SeenClock && DROP_LOOKS[1].SeenClock && DROP_LOOKS[2].SeenClock && DROP_LOOKS[3].SeenClock && DROP_LOOKS[4].SeenClock,
+		"every look but the first lasts its seconds at every game speed");
 	Check(DROP_LOOKS[1].LiftPx > DROP_LOOKS[0].LiftPx && DROP_LOOKS[2].LiftPx > DROP_LOOKS[1].LiftPx
 		&& DROP_LOOKS[1].Seconds > DROP_LOOKS[0].Seconds && DROP_LOOKS[2].Seconds > DROP_LOOKS[1].Seconds,
 		"looks 1 and 2 start higher and last longer");
@@ -338,13 +337,6 @@ void Test_Steam(void)
 
 void Test_Connect_Sparks(void)
 {
-	DropLook const & def = DROP_LOOKS[DROP_LOOK_DEFAULT];
-	Check(std::fabs(def.Seconds - DROP_READY_S) < 1.0e-4f && !def.SeenClock && def.FadeShare <= 0.16f && def.DescentStart <= 0.06f,
-		"default upgrade drop matches AA_Delay game ticks and fades in quickly");
-	float const custom_dur = 20.0f / 15.0f;
-	Check(Drop_Pose_Look(DROP_READY_S, 1.0f, DROP_LOOK_DEFAULT, custom_dur).Active
-		&& !Drop_Pose_Look(custom_dur, 1.0f, DROP_LOOK_DEFAULT, custom_dur).Active,
-		"Drop_Pose_Look scales to a modded AA_Delay duration");
 	Check(Connect_Flash(-0.01f) == 0.0f && Connect_Flash(CONNECT_FLASH_S) == 0.0f && Connect_Flash(CONNECT_FLASH_S + 0.1f) == 0.0f,
 		"connection flash is zero outside its window");
 	float const peak = Connect_Flash(0.015f);

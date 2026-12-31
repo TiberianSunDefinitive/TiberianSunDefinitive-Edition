@@ -1,0 +1,3 @@
+// Apache-2.0 FP16 weights for live GPU SPAN 4x super-resolution (see thirdparty/licenses/clearreality-span.txt).
+SPAN_CLEARREALITY       RCDATA "../thirdparty/span/span_clearreality_fp16.bin"
+SPAN_CLEARREALITY_SOFT  RCDATA "../thirdparty/span/span_clearreality_soft_fp16.bin"

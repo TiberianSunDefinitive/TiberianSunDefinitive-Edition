@@ -10,6 +10,7 @@
 #pragma once
 
 #include "audiodsp.h"
+#include "musictrace.h"
 
 #include <cstdint>
 
@@ -35,6 +36,8 @@ namespace AudioEngine {
 		BUS_ANNOUNCER,
 		BUS_UI,
 		BUS_MOVIE,
+		BUS_SAMPLE,			// Plain samples of the classic mixer, whose own gain already holds the effects slider and the duck.
+		BUS_SAMPLE_RADIO,	// The classic unit replies: the same, through the ion storm's radio interference.
 		BUS_COUNT
 	};
 
@@ -57,6 +60,14 @@ namespace AudioEngine {
 
 	// True when Init() succeeded with live output (not no_device).
 	bool Is_Available(void);
+
+	// The UI drains music levels in playback order and restarts the history on a seek or track change.
+	bool Poll_Music_Trace(MusicTrace::Wave & trace, bool restart);
+
+	// Presentation-only read-only tap on the mixed stereo float32 game output right after the master
+	// limiter. Never captures microphone or other programs' audio. Callbacks must be lock-free and fast.
+	using AudioTapFn = void (*)(float const * interleaved_frames, uint32_t frame_count, uint32_t sample_rate, uint32_t channels, void * user_data);
+	void Set_Audio_Tap(AudioTapFn fn, void * user_data);
 
 	// Services device hot-swap restarts flagged by WASAPI notifications. Call from main/update thread.
 	void Update(void);
@@ -81,6 +92,8 @@ namespace AudioEngine {
 	void Set_Comms_Enabled(bool enabled);
 	void Set_Headphone_Crossfeed(bool enabled);
 	bool Get_Headphone_Crossfeed(void);
+	void Set_Classic_Music_Enhance(AudioDsp::ClassicMusicMode mode);
+	AudioDsp::ClassicMusicMode Get_Classic_Music_Enhance(void);
 	float Get_Reverb_Scale(void);
 	float Get_Biome_Duck_Db(void);
 	float Get_Ambience_Scale(void);

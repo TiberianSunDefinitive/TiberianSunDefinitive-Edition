@@ -758,6 +758,15 @@ inline float Build_Up_Share(int stage, int timer, int rate, int start, int count
 	return std::clamp((float(stage - start) + shown) / float(count - 1), 0.0f, 1.0f);
 }
 
+/*
+ * Whether the pictures of a build-up still count for nothing: they start over when the construction mission begins, and it begins one tick
+ * after it has taken the place of the building's former one. In between the last picture of a run before may still be up.
+ */
+inline bool Build_Up_Waits(bool is_queued, bool is_current, int mission_status)
+{
+	return is_queued || (is_current && mission_status == 0);
+}
+
 // How much of its turn and elevation the gun has at this share. The game may fold a machine up before its gun is home; the model takes it home first.
 inline float Aim_Share(DeployRow const & row, float share)
 {

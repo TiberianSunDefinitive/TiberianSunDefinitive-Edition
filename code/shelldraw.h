@@ -154,7 +154,7 @@ class ShellCanvasClass
 		bool Draw_Image_Slice_Mask(char const * name, float sx, float sy, float sw, float sh, float x, float y, float width, float height, unsigned rgb, int alpha = 255);
 		// Tiles a cached Shell image across design space (x, y, width, height) at design-unit cell size (tile_w, tile_h).
 		bool Tile_Image(char const * name, float x, float y, float width, float height, float tile_w, float tile_h, int alpha = 255);
-		void Darken(int alpha);
+		void Darken(int alpha, bool preserve_alpha = false);
 
 		// Limits drawing to a rectangle in design units until the clip is cleared.
 		void Set_Clip(float x, float y, float width, float height);

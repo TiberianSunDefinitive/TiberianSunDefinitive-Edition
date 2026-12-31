@@ -84,6 +84,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "clickslip.h"
 #include "placementgate.h"
 
 #include "display.h"
@@ -92,6 +93,7 @@
 #include "engcursor.h"
 #include "gamemode.h"
 #include "icefx.h"
+#include "roadtraffic.h"
 #include "init.h"
 #include "mapbounds.h"
 #include "mouse.h"
@@ -121,6 +123,7 @@
 #include "beacon.h"
 #include "flare.h"
 #include "buildplan.h"
+#include "buildlevelplan.h"
 #include "paveplan.h"
 #include "rulegate.h"
 #include "dropmode.h"
@@ -152,9 +155,12 @@
 #include "isotype.h"
 #include "keyboard.h"
 #include "language/language.h"
+#include "leaverubble.h"
 #include "light.h"
+#include "liveplay.h"
 #include "logic.h"
 #include "lzopipe.h"
+#include "mapsession.h"
 #include "mixfile.h"
 #include "ordermode.h"
 #include "overtype.h"
@@ -443,6 +449,7 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 			AlphaBuffer = new ABuffer(TacticalRect);
 			DebugString("Allocating ABuffer (%dx%d)\n", TacticalRect.Width, TacticalRect.Height);
 		}
+		Tactical_Buffers_Are_New();
 
 		Show_Mouse();
 	}
@@ -519,6 +526,7 @@ void DisplayClass::Cancel_Pending_Placement(void)
 	}
 	BuildPlan::Abort_Drag();	// The queued walls and the waiting placements belong to the match and stay.
 	PavePlan::Clear();
+	BuildLevelPlan::Clear();
 	PendingObjectPtr = NULL;
 	PendingObject = NULL;
 	PendingHouse = HOUSE_NONE;
@@ -2470,6 +2478,45 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 
 void Bandbox_Selection_Callback(ObjectClass *object);
 
+namespace {
+
+bool Is_Editor_Select_Active(void)
+{
+	return(LivePlay::Editing() && MapSession::Is_Open() && static_cast<int>(Frame) == 0);
+}
+
+bool Is_Editor_Selectable_Object(ObjectClass const * object)
+{
+	if (object == NULL || !object->IsActive || object->IsInLimbo || object->Class_Of() == NULL) {
+		return(false);
+	}
+	if (object->RTTI == RTTI_BUILDING) {
+		BuildingClass const * bptr = static_cast<BuildingClass const *>(object);
+		if (bptr->Class == NULL || bptr->Class->IsLaserFence) {
+			return(false);
+		}
+		if (!LeaveRubble::Is_Interactive(bptr->IsRubble)) {
+			return(false);
+		}
+		return(true);
+	}
+	if (!object->Is_Techno()) {
+		return(false);
+	}
+	return(object->Class_Of()->IsSelectable);
+}
+
+std::vector<ObjectClass *> _EditorBandHits;
+
+void Editor_Bandbox_Collect_Callback(ObjectClass * object)
+{
+	if (Is_Editor_Selectable_Object(object) && object->Visual_Character() != VISUAL_HIDDEN) {
+		_EditorBandHits.push_back(object);
+	}
+}
+
+} // namespace
+
 /***********************************************************************************************
  * DisplayClass::Mouse_Left_Release -- Handles the left mouse button release.                  *
  *                                                                                             *
@@ -2494,10 +2541,58 @@ void Bandbox_Selection_Callback(ObjectClass *object);
  *   02/24/1995 JLB : Created.                                                                 *
  *   03/27/1995 JLB : Handles sell and repair actions.                                         *
  *=============================================================================================*/
+static int _LeftClickSlipSq = 0;
+
+void DisplayClass::Set_Left_Click_Slip_Sq(int dist_sq)
+{
+	_LeftClickSlipSq = dist_sq;
+}
+
+static unsigned Display_Window_Dpi(void)
+{
+	using GetDpiFn = UINT (WINAPI *)(HWND);
+	static GetDpiFn fn = reinterpret_cast<GetDpiFn>(GetProcAddress(GetModuleHandleA("user32.dll"), "GetDpiForWindow"));
+	if (fn != NULL && MainWindow != NULL) {
+		UINT const dpi = fn(MainWindow);
+		if (dpi > 0) {
+			return(dpi);
+		}
+	}
+	return(96u);
+}
+
 void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, ObjectClass * object, ActionType action, bool wsmall)
 {
+	if (!_ClickIsOrder && !wsmall && IsRubberBand) {
+		int const slip_sq = _LeftClickSlipSq;
+		_LeftClickSlipSq = 0;
+		bool const holds_unit = (TacticalMap != NULL && TacticalMap->Rubber_Band_Holds_Unit());
+		if (ClickSlip::Should_Cancel_Band(slip_sq, Display_Window_Dpi(), holds_unit)) {
+			if (TacticalMap != NULL) {
+				TacticalMap->End_Rubber_Band();
+				TacticalMap->IsToRedraw = true;
+			}
+			IsRubberBand = false;
+		}
+	} else if (!_ClickIsOrder && !wsmall) {
+		_LeftClickSlipSq = 0;
+	}
 	if (object != NULL && ScenarioActive && GameActive && !Debug_Map && object->Visual_Character() == VISUAL_HIDDEN) {
 		object = NULL;
+	}
+
+	bool const editor_select = Is_Editor_Select_Active();
+	bool const editor_shift = editor_select && Keyboard != NULL
+		&& (Keyboard->Down(Options.KeySelect1) || Keyboard->Down(Options.KeySelect2)
+			|| Keyboard->Down(KN_LSHIFT) || Keyboard->Down(KN_RSHIFT));
+	if (editor_select && !_ClickIsOrder && object == NULL && !wsmall && !IsRubberBand && !PendingObjectPtr
+		&& !Click_Mode_Active() && Map.Is_Valid(cell)
+		&& (editor_shift || Options.ClickScheme == OptionsClass::CLICK_SCHEME_MODERN
+			|| CurrentObject.Count() == 0 || action == ACTION_NONE || action == ACTION_SELECT || action == ACTION_TOGGLE_SELECT)) {
+		BuildingClass * const bldg = Map[cell].Cell_Building();
+		if (bldg != NULL && Is_Editor_Selectable_Object(bldg)) {
+			object = bldg;
+		}
 	}
 
 	// A click that places a team beacon, or selects one of the player's own, ends here (beacon.h).
@@ -2533,9 +2628,13 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			IsTentative = false;		// On the radar the left button gives no order.
 			return;
 		}
-		if (order || (action == ACTION_NONE && object == NULL && CurrentObject.Count() > 0)) {
-			bool const keep = Keyboard->Down(KN_LSHIFT) || Keyboard->Down(KN_RSHIFT);
-			if (object != NULL && object->Class_Of() != NULL && object->Class_Of()->IsSelectable && object->Visual_Character() != VISUAL_HIDDEN) {
+		if (order || (action == ACTION_NONE && object == NULL && CurrentObject.Count() > 0)
+			|| (editor_select && object != NULL && Is_Editor_Selectable_Object(object))) {
+			bool const keep = Keyboard->Down(KN_LSHIFT) || Keyboard->Down(KN_RSHIFT) || editor_shift;
+			bool const can_select = object != NULL && object->Class_Of() != NULL
+				&& (object->Class_Of()->IsSelectable || (editor_select && Is_Editor_Selectable_Object(object)))
+				&& object->Visual_Character() != VISUAL_HIDDEN;
+			if (can_select) {
 				if (keep && object->IsSelected) {
 					object->Unselect();
 				} else {
@@ -2605,11 +2704,50 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 
 			// An empty box keeps the selection: a click that slid a few pixels draws one.
 			bool const add = Keyboard != NULL && (Keyboard->Down(Options.KeySelect1) || Keyboard->Down(Options.KeySelect2));
-			if (!add && TacticalMap->Rubber_Band_Holds_Unit()) {
-				Unselect_All();
-			}
+			if (editor_select) {
+				_EditorBandHits.clear();
+				if (TacticalMap->RubberBandStart != Point2D(0, 0)) {
+					Point2D start = TacticalMap->RubberBandStart;
+					Point2D end = TacticalMap->RubberBandEnd;
+					if (start.X > end.X) std::swap(start.X, end.X);
+					if (start.Y > end.Y) std::swap(start.Y, end.Y);
+					Rect const band_rect(start, end.X - start.X + 1, end.Y - start.Y + 1);
+					for (int i = 0; i < Buildings.Count(); ++i) {
+						BuildingClass * bptr = Buildings[i];
+						if (bptr == NULL || !bptr->IsActive || bptr->IsInLimbo || !bptr->IsDown || bptr->Class == NULL) {
+							continue;
+						}
+						if (!bptr->Class->IsInvisibleInGame || !Is_Editor_Selectable_Object(bptr)) {
+							continue;
+						}
+						Point2D const pos = TacticalMap->Coord_To_Pixel_Absolute(bptr->PositionCoord)
+							- Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+						if (band_rect.Is_Point_Within(pos)) {
+							_EditorBandHits.push_back(bptr);
+						}
+					}
+				}
+				TacticalMap->Select_Rubber_Band(Editor_Bandbox_Collect_Callback);
+				if (!_EditorBandHits.empty()) {
+					if (!add) {
+						Unselect_All();
+					}
+					bool const saved_voice = AllowVoice;
+					for (ObjectClass * hit : _EditorBandHits) {
+						if (hit != NULL && !hit->IsSelected && hit->Select()) {
+							AllowVoice = false;
+						}
+					}
+					AllowVoice = saved_voice;
+				}
+				_EditorBandHits.clear();
+			} else {
+				if (!add && TacticalMap->Rubber_Band_Holds_Unit()) {
+					Unselect_All();
+				}
 
-			TacticalMap->Select_Rubber_Band(Bandbox_Selection_Callback);
+				TacticalMap->Select_Rubber_Band(Bandbox_Selection_Callback);
+			}
 			TechnoClass::Reset_Action_Line_Timer();
 
 			IsRubberBand = false;
@@ -2619,11 +2757,24 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 
 		} else {
 
+			if (editor_select && !_ClickIsOrder && editor_shift && object != NULL
+				&& Is_Editor_Selectable_Object(object) && object->Visual_Character() != VISUAL_HIDDEN) {
+				action = ACTION_TOGGLE_SELECT;
+			}
+
 			/*
 			**	Toggle the select state of the object.
 			*/
 			if (action == ACTION_TOGGLE_SELECT) {
-				if (!object || !CurrentObject.Count() || !CurrentObject[0]->Owner_HouseClass()->Is_Player_Control()) {
+				if (editor_select) {
+					if (object != NULL && Is_Editor_Selectable_Object(object) && object->Visual_Character() != VISUAL_HIDDEN) {
+						if (object->IsSelected) {
+							object->Unselect();
+						} else {
+							object->Select();
+						}
+					}
+				} else if (!object || !CurrentObject.Count() || !CurrentObject[0]->Owner_HouseClass()->Is_Player_Control()) {
 					action = ACTION_SELECT;
 				} else {
 					if (object->IsSelected) {
@@ -2637,7 +2788,11 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			/*
 			**	Selection of other object action.
 			*/
-			if ((action == ACTION_SELECT && object != NULL) || (action == ACTION_NONE && object && object->Class_Of()->IsSelectable && !object->IsSelected)) {
+			bool const editor_plain_pick = editor_select && !_ClickIsOrder && action == ACTION_NONE && object != NULL
+				&& Is_Editor_Selectable_Object(object) && (!object->IsSelected || CurrentObject.Count() > 1);
+			if ((action == ACTION_SELECT && object != NULL)
+				|| (action == ACTION_NONE && object && object->Class_Of()->IsSelectable && !object->IsSelected)
+				|| editor_plain_pick) {
 				if (object->Visual_Character() != VISUAL_HIDDEN) {
 					Unselect_All();
 					object->Select();
@@ -4039,8 +4194,12 @@ void DisplayClass::All_To_Look(bool units_only, bool is_fog)
 					tech->Look(false, is_fog);
 				}
 			} else {
-				if (tech->RTTI == RTTI_BUILDING && Rule->IsAllyReveal && tech->House->Is_Ally(PlayerPtr)) {
-					tech->Look(is_fog, false);
+				if (Rule->IsAllyReveal && tech->House->Is_Ally(PlayerPtr)) {
+					if (Session.Type != GAME_NORMAL) {
+						tech->Look(false, is_fog);
+					} else if (tech->RTTI == RTTI_BUILDING) {
+						tech->Look(is_fog, false);
+					}
 				}
 			}
 		}
@@ -4053,7 +4212,10 @@ void DisplayClass::All_To_Look(bool units_only, bool is_fog)
 			if (tech == NULL || tech->IsInLimbo || (tech->RTTI == RTTI_BUILDING && units_only)) {
 				continue;
 			}
-			if (tech->House->Is_Player_Control() && tech->IsDiscoveredByPlayer &&
+			bool const own_air = tech->House->Is_Player_Control() && tech->IsDiscoveredByPlayer;
+			bool const shared_air = Session.Type != GAME_NORMAL && PlayerPtr != NULL && tech->House != NULL
+				&& ((Rule->IsAllyReveal && tech->House->Is_Ally(PlayerPtr)) || (tech->House->RadarSpied & (1 << PlayerPtr->HeapID)) != 0);
+			if ((own_air || shared_air) &&
 				AirLook::Should_Look_From_Air_Layer(tech->RTTI == RTTI_AIRCRAFT, Rule->AircraftLookPerCell)) {
 				tech->Look(false, is_fog);
 			}
@@ -4244,6 +4406,11 @@ char const * DisplayClass::Help_Text(int id)
 		**	Fetch the name of the object. If it is an enemy object, then
 		**	the exact identity is glossed over with a generic text.
 		*/
+		if (!shadow && !fog && (object->RTTI == RTTI_UNIT || object->RTTI == RTTI_INFANTRY)) {
+			if (char const * name = RoadTraffic::Hover_Name(object->Fetch_ID(), object->RTTI == RTTI_INFANTRY)) {
+				return name;
+			}
+		}
 		text = object->Full_Name();
 
 		if (techno != NULL) {

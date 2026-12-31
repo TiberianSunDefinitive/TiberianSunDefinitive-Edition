@@ -153,9 +153,11 @@ inline FloraStructure Flora_Analyse(unsigned char const * opaque, int w, int h)
  * The structure in two floats for a sprite record's free parameter slots (exact: each is below 2^24), read back by
  * Flora_Unpack in the shader's own arithmetic (fs_gpusprite.sc Fx_Flora_Unpack):
  *   z = base + 256 crown + 65536 top           (each 0 .. 255, a taller sprite is clamped)
- *   w = axis + 256 crown half + 65536 trunk half   (axis, crown half 0 .. 255, trunk half 0 .. 63)
+ *   w = axis + 256 crown half + 65536 trunk half + bit 23 for bare stems  (axis, crown half 0 .. 255, trunk half 0 .. 63)
  * z = 0 means no structure (the sway keeps its old formula).
  */
+inline constexpr int FLORA_BARE_FLAG = 1 << 23;
+
 inline void Flora_Pack(FloraStructure const & s, float & z, float & w)
 {
 	if (!s.Valid) {
@@ -167,14 +169,16 @@ inline void Flora_Pack(FloraStructure const & s, float & z, float & w)
 	int const crown = std::clamp(s.Crown, 0, 255);
 	int const base = std::clamp(s.Base, 0, 255);
 	z = float(base + 256 * crown + 65536 * top);
-	w = float(std::clamp(s.Axis, 0, 255) + 256 * std::clamp(s.CrownHalf, 0, 255) + 65536 * std::clamp(s.TrunkHalf, 0, 63));
+	w = float(std::clamp(s.Axis, 0, 255) + 256 * std::clamp(s.CrownHalf, 0, 255) + 65536 * std::clamp(s.TrunkHalf, 0, 63)
+		+ (s.Bare ? FLORA_BARE_FLAG : 0));
 }
 
 inline FloraStructure Flora_Unpack(float z, float w)
 {
 	FloraStructure s = { false, 0, 0, 0, 0, 0, 0, false };
-	int const iz = int(z + 0.5f);
-	int const iw = int(w + 0.5f);
+	// These floats hold exact integers. Adding half a unit can round an odd axis up when bit 23 is set.
+	int const iz = int(z);
+	int const iw = int(w);
 	s.Top = iz >> 16;
 	if (s.Top <= 0) {
 		return s;
@@ -184,6 +188,7 @@ inline FloraStructure Flora_Unpack(float z, float w)
 	s.Axis = iw & 255;
 	s.CrownHalf = (iw >> 8) & 255;
 	s.TrunkHalf = (iw >> 16) & 63;
+	s.Bare = (iw & FLORA_BARE_FLAG) != 0;
 	s.Valid = true;
 	return s;
 }

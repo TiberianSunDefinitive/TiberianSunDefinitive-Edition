@@ -206,8 +206,8 @@ STATIC long AllocBuffers(VQAHandleP *vqap)
 	vqap->Max_Pal_Size = ALIGNUP(1024 - 4, 4);
 
 	/* Set maximum vector pointers size. */
-	vqap->PtrBufferSize = ALIGNUP((header->ImageWidth / header->BlockWidth)
-			* (header->ImageHeight / header->BlockHeight)
+	vqap->PtrBufferSize = ALIGNUP((size_t)(header->ImageWidth / header->BlockWidth)
+			* (size_t)(header->ImageHeight / header->BlockHeight)
 			* sizeof(short) + 1, 4);
 
 	/* Set maximum vector pointers size (from the largest frame). */

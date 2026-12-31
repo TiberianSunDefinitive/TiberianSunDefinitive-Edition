@@ -48,6 +48,13 @@ inline constexpr int Dash_Phase(unsigned clock_ms, unsigned step_ms) noexcept
 	return static_cast<int>((0u - step) % static_cast<unsigned>(PATTERN_LENGTH));
 }
 
+// The part of the next step already gone by (0..1): the GPU's lines move on by it, so the dashes
+// march without steps however far the camera is zoomed in.
+inline constexpr float Dash_Slide(unsigned clock_ms, unsigned step_ms) noexcept
+{
+	return step_ms == 0u ? 0.0f : static_cast<float>(clock_ms % step_ms) / static_cast<float>(step_ms);
+}
+
 inline void Copy_Dash_Pattern(bool (&out)[PATTERN_LENGTH]) noexcept
 {
 	for (int i = 0; i < PATTERN_LENGTH; i++) {

@@ -104,19 +104,19 @@ SpeechEnvelope::Envelope SpeechEnvelope::From_Pcm16(int16_t const * samples, siz
 }
 
 
-SpeechEnvelope::Envelope SpeechEnvelope::From_Aud_Sample(void const * data, size_t size, Tuning const & tuning)
+bool SpeechEnvelope::Decode_Aud_Sample(void const * data, size_t size, std::vector<int16_t> & pcm, int & channels, int & rate)
 {
-	if (data == nullptr || size < sizeof(AudHeader)) return(Envelope());
+	pcm.clear();
+	if (data == nullptr || size < sizeof(AudHeader)) return(false);
 	AudHeader header;
 	std::memcpy(&header, data, sizeof(header));
 	bool const stereo = (header.Flags & FLAG_STEREO) != 0;
 	bool const sixteen = (header.Flags & FLAG_16BIT) != 0;
-	int const channels = stereo ? 2 : 1;
-	if (header.Size <= 0 || header.Rate == 0) return(Envelope());
+	channels = stereo ? 2 : 1;
+	if (header.Size <= 0 || header.Rate == 0) return(false);
 
 	unsigned char const * at = static_cast<unsigned char const *>(data) + sizeof(header);
 	size_t left = std::min<size_t>(size - sizeof(header), (size_t)header.Size);
-	std::vector<int16_t> pcm;
 
 	if (header.Compression == COMP_NONE) {
 		Append_Pcm(pcm, at, left - left % (size_t)(channels * (sixteen ? 2 : 1)), sixteen);
@@ -142,9 +142,20 @@ SpeechEnvelope::Envelope SpeechEnvelope::From_Aud_Sample(void const * data, size
 			left -= fh.FrameSize;
 		}
 	} else {
-		return(Envelope());
+		return(false);
 	}
-	return(From_Pcm16(pcm.data(), pcm.size() / channels, channels, Playback_Rate(header.Rate), tuning));
+	rate = Playback_Rate(header.Rate);
+	return(true);
+}
+
+
+SpeechEnvelope::Envelope SpeechEnvelope::From_Aud_Sample(void const * data, size_t size, Tuning const & tuning)
+{
+	std::vector<int16_t> pcm;
+	int channels = 0;
+	int rate = 0;
+	if (!Decode_Aud_Sample(data, size, pcm, channels, rate)) return(Envelope());
+	return(From_Pcm16(pcm.data(), pcm.size() / channels, channels, rate, tuning));
 }
 
 

@@ -38,6 +38,9 @@ struct SchemeType {
 	unsigned Gdi = 0;			// GDI's amber: the GDI accent without house colours, caution
 	unsigned Red = 0;			// the red base: the Nod accent without house colours, low power, refusals
 	unsigned Green = 0;			// "fine": power in hand, radar online
+	unsigned Signal = 0;		// focused control edge
+	unsigned WashInk = 0;		// focused control gradient
+	int WashAlpha = 92;
 };
 
 // The Nod scheme's strong orange (holodome.h HOT_ORANGE, decisions 26 and 30): bright and active marks of the Nod
@@ -118,8 +121,11 @@ inline ShellSkin::SkinType Build(SchemeType const & s)
 	skin.PopupAlpha = 255;
 	skin.PopupBorder = s.White;
 	skin.PopupBorderAlpha = 255;
-	// The focus mark is the holotable's style A (Shell_Focus): its tint and bar are SHELL_GREEN through this skin.
+	// Shell_Focus reads the luminous edge and gradient separately from the status colours.
 	skin.FocusAccent = s.Green;
+	skin.Signal = s.Signal != 0 ? s.Signal : skin.FocusAccent;
+	skin.WashInk = s.WashInk != 0 ? s.WashInk : skin.Signal;
+	skin.WashAlpha = s.WashAlpha;
 	return(skin);
 }
 

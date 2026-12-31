@@ -58,6 +58,10 @@ Seven kinds of animals live on the map in skirmish and multiplayer matches. Each
 
 A hidden animal cannot be selected or targeted, and no sensor finds it. Damage to the area still hurts it.
 
+In `SPATIAL.INI`, a `[WorldSwap]` entry can give one creature weapon its own sound. For example, `OBELMOD1@FaunaDischarge` changes the Ion Kite discharge without changing other weapons that use `OBELMOD1`. The Young Floater shock and Cascade Siphon sting also use their weapon names for this lookup.
+
+To replace a death sound, use `LifeformDeath@` followed by the creature's type ID in the same section. For example, `LifeformDeath@SIPHON` selects the Cascade Siphon alone. This works even for a creature with no `VoiceDie` entry. If the replacement is missing, the creature uses its usual death sound or stays silent if it has none.
+
 ## At night and in storms
 
 Some of the animals give light, mostly at night. The Young Floater, the Cascade Siphon and the Mole Hound glow faintly in the dark and tint the ground under them. The Storm Cyst flickers and the Ion Kite glows during an ion storm, by day as well; the kite shines brighter with every strike it has drawn, so a bright one is about to discharge. The Dredge Amalgam and the Silt Visceroid give no light, and no animal gives any while it is hidden. With "Reduce flashes" on, the kite does not flash and the cyst does not flicker.

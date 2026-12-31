@@ -17,6 +17,10 @@
 #include "shelldesync.h"
 #include "shelllobby.h"
 #include "shellreconnect.h"
+#include "shellp2p.h"
+#include "spawner.h"
+#include "steamfriendsopents.h"
+#include "epicfriendsopents.h"
 
 #include "accessoptions.h"
 
@@ -27,13 +31,19 @@
 #include "addon.h"
 #include "bgfxbackend.h"
 #include "ccfile.h"
+#include "commander.h"
 #include "conquer.h"
 #include "data.h"
 #include "dbgprint.h"
+#include "devoptions.h"
 #include "discordrpc.h"
+#include "epicpipe.h"
+#include "epicroom.h"
 #include "gamedirs.h"
 #include "gamedlg.h"
+#include "gamewindow.h"
 #include "profile.h"
+#include "shellcloud.h"
 #include "shellprofile.h"
 #include "shellmapsel.h"
 #include "wdttour.h"
@@ -48,6 +58,7 @@
 #include "keyboard.h"
 #include "lastgame.h"
 #include "mapgen.h"
+#include "modemaps.h"
 #include "playstats.h"
 #include "shellstats.h"
 #include "shellcommander.h"
@@ -61,6 +72,9 @@
 #include "savethumb.h"
 #include "savever.h"
 #include "movies.h"
+#include "movieskip.h"
+#include "mp4movie.h"
+#include "overlayhost.h"
 #include "dsurface.h"
 #include "msgloop.h"
 #include "newmenu.h"
@@ -76,6 +90,7 @@
 #include "video.h"
 #include "shelldialogs.h"
 #include "holodome.h"
+#include "holorelays.h"
 #include "holocampaignmap.h"
 #include "holoanim.h"
 #include "holocolumn.h"
@@ -236,7 +251,6 @@ enum ShellActionType {
 	ACT_STATS,
 	ACT_MISSIONS,
 	ACT_LOGO,
-	ACT_DIFFICULTY,
 	ACT_ACHIEVEMENTS,
 	ACT_DISCORD_JOIN,
 	ACT_CAMPAIGN_LOAD,
@@ -244,8 +258,16 @@ enum ShellActionType {
 	ACT_HOLO_TILE,			// a strip tile of the holotable menu; Arg is the tile
 	ACT_THEME_GDI,			// MenuStudio header theme toggle (display-only)
 	ACT_THEME_NOD,
-	ACT_ORDER				// Floating globe-anchored #order callout
+	ACT_ORDER,				// Floating globe-anchored #order callout
+	ACT_P2P,
+	ACT_EPIC_ROOM,
+	ACT_EPIC_LOBBY,
+	ACT_CNCNET_INVITE,
+	ACT_LIVE_PLAY
 };
+
+ShellActionType _MenuReturn = ACT_BACK;
+
 
 enum ShellPreviewType {
 	PREVIEW_SKIRMISH,
@@ -308,11 +330,8 @@ struct SaveEntryType
 	bool Compatible = true;
 	std::string Description;
 	std::string House;
-	int Side = -1;			// 0 = GDI, 1 = Nod, -1 = other/unknown.
+	SaveArtType Art;
 	int GameKind = 0;
-	std::vector<uint32_t> Thumb;
-	int ThumbW = 0;
-	int ThumbH = 0;
 };
 
 
@@ -322,7 +341,7 @@ void Format_Date(FILETIME const & filetime, char * buffer, int size)
 	SYSTEMTIME system;
 	FileTimeToLocalFileTime(&filetime, &local);
 	FileTimeToSystemTime(&local, &system);
-	snprintf(buffer, size, "%04d-%02d-%02d %02d:%02d", system.wYear, system.wMonth, system.wDay, system.wHour, system.wMinute);
+	snprintf(buffer, size, "%s  %02d:%02d", Shell_Short_Date(system).c_str(), system.wHour, system.wMinute);
 }
 
 
@@ -377,28 +396,6 @@ std::string Save_File_Stem(std::string name)
 }
 
 
-int Resolve_Save_Side(char const * house)
-{
-	if (house == nullptr || house[0] == '\0') {
-		return(-1);
-	}
-	for (int index = 0; index < HouseTypes.Count(); index++) {
-		HouseTypeClass const * type = HouseTypes[index];
-		if (type == nullptr) continue;
-		if (_stricmp(type->GivenName, house) == 0 || _stricmp(type->IniName, house) == 0) {
-			if (type->Side == SIDE_GDI) return(0);
-			if (type->Side == SIDE_NOD) return(1);
-			return(-1);
-		}
-	}
-	std::string upper = house;
-	Upper(upper);
-	if (upper.find("NOD") != std::string::npos || upper.find("CABAL") != std::string::npos) return(1);
-	if (upper.find("GDI") != std::string::npos) return(0);
-	return(-1);
-}
-
-
 	// MenuStudio design helpers: soft gradient wash, fading top/bottom hairlines, optional left bar.
 	void Draw_Studio_Wash(ShellCanvasClass & canvas, float x, float y, float w, float h, unsigned wash_rgb, int wash_alpha, unsigned signal, bool accent_bar = true, unsigned hairline_rgb = 0, int hairline_alpha = 210)
 	{
@@ -413,54 +410,6 @@ int Resolve_Save_Side(char const * house)
 	{
 		float const pts[6] = {cx - 7.0f, cy - 13.0f, cx + 11.0f, cy, cx - 7.0f, cy + 13.0f};
 		canvas.Polygon_Any(pts, 3, rgb);
-	}
-
-	bool Read_Preview_Pixels(MapPreviewClass & preview, std::vector<uint32_t> & pixels, int & width, int & height)
-	{
-		pixels.clear();
-		width = height = 0;
-		XSurface * surface = preview.Get_Preview_Surface();
-		if (surface == nullptr || surface->Bytes_Per_Pixel() != 2 || surface->Get_Width() <= 0 || surface->Get_Height() <= 0) {
-			return(false);
-		}
-		uint8_t const * base = (uint8_t const *)surface->Lock();
-		if (base == nullptr) {
-			return(false);
-		}
-		width = surface->Get_Width();
-		height = surface->Get_Height();
-		pixels.assign((size_t)width * height, 0xFF000000u);
-		bool const is565 = Shell_Surface_Is_565();
-		int const stride = surface->Stride();
-		for (int y = 0; y < height; y++) {
-			uint16_t const * row = (uint16_t const *)(base + (size_t)y * stride);
-			uint32_t * out = &pixels[(size_t)y * width];
-			for (int x = 0; x < width; x++) {
-				unsigned const p = row[x];
-				unsigned r = 0, g = 0, b = 0;
-				if (is565) {
-					r = (p >> 11) & 0x1F; g = (p >> 5) & 0x3F; b = p & 0x1F;
-					r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2);
-				} else {
-					r = (p >> 10) & 0x1F; g = (p >> 5) & 0x1F; b = p & 0x1F;
-					r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2);
-				}
-				out[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
-			}
-		}
-		surface->Unlock();
-		return(true);
-	}
-
-	bool Load_Save_Preview(char const * filename, std::vector<uint32_t> & pixels, int & width, int & height)
-	{
-		MapPreviewClass preview;
-		if (!Save_Thumbnail_Read(filename, preview)) {
-			pixels.clear();
-			width = height = 0;
-			return(false);
-		}
-		return(Read_Preview_Pixels(preview, pixels, width, height));
 	}
 
 
@@ -527,7 +476,7 @@ class ShellMenuClass
 		ShellMenuClass(int & gamemode);
 		~ShellMenuClass(void);
 
-		int Run(void);
+		int Run(bool play_intro);
 
 	private:
 		void Build_Items(void);
@@ -539,7 +488,8 @@ class ShellMenuClass
 		bool Is_Firestorm(void) const {return(Firestorm);}
 
 		int Handle_Input(DWORD now);
-		int Activate(ShellActionType action);
+		void Hover_Dwell(bool moved, DWORD now);
+		int Activate(ShellActionType action, HoloRectType origin = {});
 		void Set_Focus(int item, bool from_mouse);
 		int Next_Enabled(int from, int step) const;
 		ShellPreviewType Current_Preview(void) const;
@@ -602,10 +552,12 @@ class ShellMenuClass
 		bool TooltipShown;
 		bool StaticDirty;
 		int ClockMinute;
+		CnCNetMenuStatusType Network;
 
 		bool Firestorm;
 		bool FirestormInstalled;
-		bool SavesPresent;
+		bool SavesPresent;			// Has the saves page anything to load or restore?
+		std::string BackupShown;
 		// Backs the sub-line of the main page's achievements entry, which carries the earned count.
 		std::string AchievementSub;
 
@@ -634,6 +586,10 @@ class ShellMenuClass
 		int SnapshotWidth;
 		int SnapshotHeight;
 		std::vector<SaveEntryType> Saves;
+		int FlatPreviewIndex = -1;
+		std::vector<uint32_t> FlatPreview;
+		int FlatPreviewW = 0;
+		int FlatPreviewH = 0;
 		// The campaign page's own count of campaign saves and the newest one's time.
 		int CampaignSaves = 0;
 		// The cutscene archive's count, once its mission files have been read this session.
@@ -705,6 +661,10 @@ class ShellMenuClass
 		// Each campaign's missions won and medals held, by campaign, read with the page.
 		std::map<int, ShellCampaignTallyType> Tallies;
 
+		// Where each campaign goes on, read with them. Nothing for one not begun or with no mission left to win.
+		std::map<int, ShellCampaignNextType> Nexts;
+		ShellCampaignNextType const * Under_Way(int campaign) const;
+
 		// Where each entry of the page was last drawn, for the hotkey tip that sits on it.
 		std::vector<float> RowTops;
 		float Tooltip_Width(ShellCanvasClass & canvas);
@@ -714,7 +674,6 @@ class ShellMenuClass
 
 		// The holotable (shellholo.h): the menu drawn on the GPU when it can be, the flat menu otherwise.
 		bool Holo = false;
-		bool HoloFade = false;
 		int HoloSchemeNod = -1;			// legacy tracking
 		int HoloSchemeTheme = -1;		// last ShellThemeMode drawn, -1 none yet
 		bool HoloSchemeFade = false;	// the next page crossfades .5 s (a scheme change)
@@ -729,6 +688,13 @@ class ShellMenuClass
 		int ArchiveIndex = 0;
 		std::vector<HoloArchiveItemType> ArchiveItems;
 		bool ArchiveDirty = true;
+		bool ArchiveCampaign = false;
+		bool ArchiveManual = false;
+		int ArchiveHover = -1;
+		double ArchiveSeconds = 0;
+		HoloAnim::ArchiveTurn ArchiveTurn;
+		int ArchiveSlots[HoloArchive::VISIBLE] = {-1, -1, -1};
+		unsigned ArchiveGeneration = 0;
 		HoloSkirmishPreviewType SkirmishPreview;
 		bool SkirmishPreviewLoaded = false;
 		bool HoloShotInvite = false;	// test only (HoloShot): a Discord invitation on offer, no network
@@ -736,7 +702,6 @@ class ShellMenuClass
 		bool HoloShotNoBlur = false;	// test only (HoloShot): no backdrop blur under the W3N box
 		char const * HoloShotProfile = nullptr;	// test only (HoloShot): the profile name shown in the status box
 		DiscordJoin::JoinStage Holo_Invite_Stage(void) const {return(HoloShotInvite ? DiscordJoin::JoinStage::Offer : Discord_Joiner().Stage());}
-		char Holo_Invite_Kind(void) const {return(HoloShotInvite ? DiscordJoin::KIND_CNCNET : Discord_Joiner().Kind());}
 		int HoloSecond = -1;
 		HoloRectType HoloTime;
 		HoloRectType HoloAnnouncer;
@@ -745,15 +710,8 @@ class ShellMenuClass
 		double HoloSpotTime = 0.0;
 		int HoloSpotIndex = 0;
 		int HoloSpot = -1;
-		bool CampaignSpinActive = false;
-		bool CampaignSpinNod = false;
-		float CampaignSpinX = 0.0f;
-		float CampaignSpinY = 0.0f;
-		float CampaignSpinSize = 0.0f;
-		bool HoloEvaSpinActive = false;
-		float HoloEvaSpinX = 0.0f;
-		float HoloEvaSpinY = 0.0f;
-		float HoloEvaSpinSize = 0.0f;
+		enum {LOGO_ADVISOR, LOGO_THEME_GDI, LOGO_THEME_NOD, LOGO_ROWS};
+		HoloLogosClass HoloLogos;
 		std::vector<uint32_t> HoloMainBackdrop;
 		int HoloBackdropW = 0;
 		int HoloBackdropH = 0;
@@ -789,7 +747,6 @@ class ShellMenuClass
 		float HoloTileOverflow[4] = {};	// the value's overflow (the r5 stills read it)
 		void Draw_Holo_Tile(HoloPaletteType const & pal, int i);
 		bool Holo_Tile_Moved(int i) const;
-		double HoloTileStart = -10.0;
 		int HoloContinue = -2;			// the campaign the CONTINUE tile carries on, -1 none, -2 not yet looked for
 		bool HoloContinueNod = false;
 		bool HoloContinueFS = false;
@@ -799,10 +756,11 @@ class ShellMenuClass
 		int HoloMissionsTotal = 0;
 		int HoloGold = 0;
 		int HoloSilver = 0;
+		int HoloBronze = 0;
 		std::vector<HoloTileType> Holo_Tiles(ShellItemType const & item);
 		void Render_Holo_Tiles(HoloPaletteType const & pal);
 		int Holo_Tile_Quick(int tile) const;
-		int Holo_Quick(int quick);
+		int Holo_Quick(int quick, HoloRectType origin);
 		// The W3N bar (decision 14): live lines interleaved with the ambient ones, 6.5 s each.
 		HoloNews::TickerType HoloTicker;
 		float HoloNewsWidth = 0.0f;
@@ -898,26 +856,29 @@ class ShellMenuClass
 		ShellCanvasClass HoloNoise;		// the cut's static at a fixed small size, scaled by the GPU
 		void Feed_Swap(FeedStateType & state);
 		void Holo_Feeds_Stop(void);
-		// A flat page opened over the menu on the holotable (a lobby, the duel; queue/w2/holopages-2520.md, part 2):
-		// the menu's frame is copied before its windows stop, and fades out over the page; back from the page, the
-		// page's last frame fades out over the menu, which draws its page and sprites again.
-		void Holo_Take_Page_Cover(void);
+		HoloRectType HoloParentCallout = {};
+		HoloRectType Holo_Top_Row(int index) const;
+		HoloRectType Holo_Action_Rect(ShellActionType action, int arg = -1) const;
+		void Holo_Set_Origin(HoloRectType origin) const;
+		void Holo_Take_Page_Cover(HoloRectType origin = {});
 		void Holo_Back_From_Page(void);
 		void Feed_Note_Dull(bool dull);
 		void Render_View(ShellPreviewType preview);
 		HoloTweenType HoloGrow;
 		HoloTweenType HoloShow;
 		void Holo_Feeds(HoloPaletteType const & pal);
-		bool Holo_Skirmish_Feed(HoloPaletteType const & pal, ShellThemeMode theme, float opacity);
+		bool Holo_Skirmish_Feed(HoloPaletteType const & pal, float opacity);
 		void Render_Holo_Page(void);
 		void Render_Holo_Nav(ShellCanvasClass & canvas, HoloPaletteType const & pal);
 		void Render_Holo_Status(ShellCanvasClass & canvas, HoloPaletteType const & pal);
-		void Render_Holo_View(ShellCanvasClass & canvas, HoloPaletteType const & pal);
-		void Holo_Pass(LARGE_INTEGER * t_page = nullptr, LARGE_INTEGER * t_scene = nullptr);
+		void Play_Menu_Intro(void);
+		void Draw_Menu_Intro(HoloFrameType & frame, double seconds);
+		void Holo_Pass(LARGE_INTEGER * t_page = nullptr, LARGE_INTEGER * t_scene = nullptr, double intro_time = -1.0);
 		void Holo_Shoot(char const * folder);
 		bool Holo_Nod(void) const;
 		ShellThemeMode Holo_Theme(void) const;
-		void Ensure_Archive_Items(void);
+		void Ensure_Archive_Items(double dt);
+		void Step_Archive(int delta);
 		void Ensure_Skirmish_Preview(void);
 		int Holo_Tier(ShellItemType const & item) const;
 		std::string Holo_Value(ShellItemType const & item) const;
@@ -1083,7 +1044,12 @@ ShellMenuClass::ShellMenuClass(int & gamemode) :
 			}
 		}
 		HoloTicker = _TourTicker;
+	} else if (Holo && _MenuReturn != ACT_BACK) {
+		for (int i = 0; i < (int)Items.size(); ++i) {
+			if (Items[i].Action == _MenuReturn) Set_Focus(i, false);
+		}
 	}
+	_MenuReturn = ACT_BACK;
 	_TourReturn = false;
 }
 
@@ -1134,9 +1100,28 @@ void ShellMenuClass::Feed_Swap(FeedStateType & s)
 }
 
 
-void ShellMenuClass::Holo_Take_Page_Cover(void)
+HoloRectType ShellMenuClass::Holo_Action_Rect(ShellActionType action, int arg) const
+{
+	for (ShellHitType const & hit : Hits) {
+		if (hit.Action != action || hit.Arg != arg) continue;
+		if (action == ACT_CAMPAIGN && hit.Item != Focus) continue;
+		return {hit.X, hit.Y, hit.W, hit.H};
+	}
+	return {};
+}
+
+
+void ShellMenuClass::Holo_Set_Origin(HoloRectType origin) const
+{
+	if (Holo) HoloShellClass::Get().Set_Navigation_Origin(origin.X, origin.Y, origin.W, origin.H);
+}
+
+
+void ShellMenuClass::Holo_Take_Page_Cover(HoloRectType origin)
 {
 	if (Holo && Shell_Holo_Available()) {
+		if (origin.W <= 0 && Focus >= 0 && Focus < (int)Items.size()) origin = Holo_Action_Rect(Items[Focus].Action);
+		Holo_Set_Origin(origin);
 		HoloShellClass::Get().Take_Cover();
 	}
 }
@@ -1206,7 +1191,7 @@ void ShellMenuClass::Apply_Rules(void)
 		RulesFirestorm = Firestorm;
 	}
 	if (!Holo) {
-		SavesPresent = LoadOptionsClass().Files_Present();
+		SavesPresent = LoadOptionsClass().Files_Present() || Commander::Backup_Linked();
 	}
 }
 
@@ -1218,6 +1203,9 @@ void ShellMenuClass::Refresh_Data(void)
 	BaseCacheFor = -1;
 	SkirmishPreviewLoaded = false;
 	ArchiveDirty = true;
+	ArchiveItems.clear();
+	ArchiveIndex = 0;
+	ArchiveSeconds = 0;
 	if (!Holo) {
 		if (!Last_Game_Load_Snapshot(Snapshot, SnapshotWidth, SnapshotHeight)) {
 			Snapshot.clear();
@@ -1234,77 +1222,62 @@ void ShellMenuClass::Refresh_Data(void)
 	HANDLE handle = FindFirstFileA(pattern.c_str(), &find);
 	if (handle != INVALID_HANDLE_VALUE) {
 		do {
-			Saves.push_back({find.cFileName, find.ftLastWriteTime});
+			if ((find.dwFileAttributes & (FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN)) == 0) {
+				Saves.push_back({find.cFileName, find.ftLastWriteTime});
+			}
 		} while (FindNextFileA(handle, &find));
 		FindClose(handle);
 	}
 	std::sort(Saves.begin(), Saves.end(), [](SaveEntryType const & a, SaveEntryType const & b) {
 		return(CompareFileTime(&a.Time, &b.Time) > 0);
 	});
-	SavesPresent = !Saves.empty();
-	for (size_t index = 0; index < Saves.size() && index < 6; index++) {
-		SaveEntryType & entry = Saves[index];
-		entry.Unrated = Savefile_Is_Unrated(entry.Name.c_str());
-		entry.IsWDT = Savefile_Is_WDT(entry.Name.c_str());
-
-		SaveVersionInfo info;
-		if (Get_Savefile_Info(entry.Name.c_str(), &info)) {
-			entry.HasInfo = true;
-			entry.Compatible = Is_Compatible_Save_Version(info.Get_Internal_Version());
-			entry.Description = Shell_From_Ansi(info.Get_Scenario_Description());
-			entry.House = Shell_From_Ansi(info.Get_Player_House());
-			entry.Side = Resolve_Save_Side(info.Get_Player_House());
-			entry.GameKind = info.Get_Game_Type();
-		}
-		if (entry.Description.empty()) {
-			entry.Description = Save_File_Stem(entry.Name);
-		}
-		Load_Save_Preview(entry.Name.c_str(), entry.Thumb, entry.ThumbW, entry.ThumbH);
-	}
+	// With none here, the list is still the way to those in the cloud.
+	SavesPresent = !Saves.empty() || Commander::Backup_Linked();
+	FlatPreviewIndex = -1;
+	FlatPreview.clear();
 }
 
 
 void ShellMenuClass::Build_Items(void)
 {
 	Items.clear();
+	auto add_discord_invite = [this]() {
+		using Stage = DiscordJoin::JoinStage;
+		Stage const stage = Holo_Invite_Stage();
+		if (stage == Stage::None || stage == Stage::Opening) return;
+		bool const review = stage == Stage::Invitation;
+		DiscordSub = HoloShotInvite ? "Review a private game over Epic." : Discord_Joiner().Message();
+		Items.push_back({"DC", review ? "REVIEW INVITE" : "JOIN A FRIEND", DiscordSub.c_str(), 'J',
+			ACT_DISCORD_JOIN, PREVIEW_NETWORK, review || stage == Stage::Offer});
+	};
 
 	if (Page == PAGE_MAIN && Holo) {
-		// The holotable's order: five tall rows, the record group of three short rows, then Quit. JOIN A FRIEND
+		// The holotable's order: six tall rows, the record group of three short rows, then Quit. JOIN A FRIEND
 		// (as in 26.12.13) follows OPTIONS while an invitation is on offer or refused.
 		Items.push_back({"01", "CAMPAIGNS", FirestormInstalled ? "Tiberian Sun and Firestorm" : "Tiberian Sun story missions", 'C', ACT_CAMPAIGN_PAGE, PREVIEW_CAMPAIGN_TS, true});
 		Items.push_back({"02", "WORLD DOMINATION TOUR", FirestormInstalled ? "Fight for the world, territory by territory" : "Needs Firestorm", 'W', ACT_WDT, PREVIEW_WDT, FirestormInstalled});
 		Items.push_back({"03", "SKIRMISH", "Versus AI on any map", 'S', ACT_SKIRMISH, PREVIEW_SKIRMISH, true});
-		Items.push_back({"04", "MULTIPLAYER", "Local network and online", 'M', ACT_MP_PAGE, PREVIEW_NETWORK, true});
-		Items.push_back({"05", "OPTIONS", "Video, audio, controls, interface", 'O', ACT_OPTIONS, PREVIEW_OPTIONS, true});
-		DiscordJoin::JoinStage const invitation = Holo_Invite_Stage();
-		if (invitation == DiscordJoin::JoinStage::Offer || invitation == DiscordJoin::JoinStage::Refused) {
-			bool const usable = invitation == DiscordJoin::JoinStage::Offer;
-			DiscordSub = usable ? (Holo_Invite_Kind() == DiscordJoin::KIND_LAN ? "A friend invited you to a local network game" : "A friend invited you to a CnCNet game")
-				: "Different game version or rules than your friend's. Update, then try again.";
-			Items.push_back({"DC", "JOIN A FRIEND", DiscordSub.c_str(), 'J', ACT_DISCORD_JOIN, PREVIEW_NETWORK, usable});
-		}
-		Items.push_back({"06", "SAVES", SavesPresent ? "Saved games and autosaves" : "No saved games yet", 'A', ACT_LOAD, PREVIEW_ARCHIVE, SavesPresent});
-		Items.push_back({"07", "STATISTICS", "Service record across every mode", 'T', ACT_STATS, PREVIEW_STATS, true});
-		Items.push_back({"08", "ACHIEVEMENTS", "Medals earned by this profile", 'V', ACT_ACHIEVEMENTS, PREVIEW_ACHIEVEMENTS, true});
-		Items.push_back({"09", "QUIT", "Exit to desktop", 'Q', ACT_QUIT, PREVIEW_QUIT, true});
+		Items.push_back({"04", "MAP EDITOR", "Set up a battle and play it live", 'E', ACT_LIVE_PLAY, PREVIEW_SKIRMISH, true});
+		Items.push_back({"05", "MULTIPLAYER", "Local network and online", 'M', ACT_MP_PAGE, PREVIEW_NETWORK, true});
+		Items.push_back({"06", "OPTIONS", "Video, audio, controls, interface", 'O', ACT_OPTIONS, PREVIEW_OPTIONS, true});
+		add_discord_invite();
+		Items.push_back({"07", "SAVES", !Saves.empty() ? "Saved games and autosaves" : SavesPresent ? "Restore saves from Epic Cloud" : "No saved games yet", 'A', ACT_LOAD, PREVIEW_ARCHIVE, SavesPresent});
+		Items.push_back({"08", "STATISTICS", "Service record across every mode", 'T', ACT_STATS, PREVIEW_STATS, true});
+		Items.push_back({"09", "ACHIEVEMENTS", "Medals earned by this profile", 'V', ACT_ACHIEVEMENTS, PREVIEW_ACHIEVEMENTS, true});
+		Items.push_back({"10", "QUIT", "Exit to desktop", 'Q', ACT_QUIT, PREVIEW_QUIT, true});
 		Refresh_Achievement_Item();
 	} else if (Page == PAGE_MAIN) {
 		Items.push_back({"01", "CAMPAIGN", FirestormInstalled ? "Tiberian Sun and Firestorm" : "Tiberian Sun story missions", 'C', ACT_CAMPAIGN_PAGE, PREVIEW_CAMPAIGN_TS, true});
 		Items.push_back({"02", "WORLD DOMINATION TOUR", FirestormInstalled ? "Fight for the world, territory by territory" : "Needs Firestorm", 'W', ACT_WDT, PREVIEW_WDT, FirestormInstalled});
 		Items.push_back({"03", "SKIRMISH", "Versus AI on any map", 'S', ACT_SKIRMISH, PREVIEW_SKIRMISH, true});
-		Items.push_back({"04", "MULTIPLAYER", "Local network and online", 'M', ACT_MP_PAGE, PREVIEW_NETWORK, true});
-		Items.push_back({"05", "ARCHIVE", SavesPresent ? "Saved games and autosaves" : "No saved games yet", 'A', ACT_LOAD, PREVIEW_ARCHIVE, SavesPresent});
-		Items.push_back({"06", "STATISTICS", "Service record across every mode", 'T', ACT_STATS, PREVIEW_STATS, true});
-		Items.push_back({"07", "ACHIEVEMENTS", "Medals earned by this profile", 'V', ACT_ACHIEVEMENTS, PREVIEW_ACHIEVEMENTS, true});
-		Items.push_back({"08", "OPTIONS", "Video, audio, controls, interface", 'O', ACT_OPTIONS, PREVIEW_OPTIONS, true});
-		DiscordJoin::JoinStage const invitation = Discord_Joiner().Stage();
-		if (invitation == DiscordJoin::JoinStage::Offer || invitation == DiscordJoin::JoinStage::Refused) {
-			bool const usable = invitation == DiscordJoin::JoinStage::Offer;
-			DiscordSub = usable ? (Discord_Joiner().Kind() == DiscordJoin::KIND_LAN ? "A friend invited you to a local network game" : "A friend invited you to a CnCNet game")
-				: "Different game version or rules than your friend's. Update, then try again.";
-			Items.push_back({"DC", "JOIN A FRIEND", DiscordSub.c_str(), 'J', ACT_DISCORD_JOIN, PREVIEW_NETWORK, usable});
-		}
-		Items.push_back({"09", "QUIT", "Exit to desktop", 'Q', ACT_QUIT, PREVIEW_QUIT, true});
+		Items.push_back({"04", "MAP EDITOR", "Set up a battle and play it live", 'E', ACT_LIVE_PLAY, PREVIEW_SKIRMISH, true});
+		Items.push_back({"05", "MULTIPLAYER", "Local network and online", 'M', ACT_MP_PAGE, PREVIEW_NETWORK, true});
+		Items.push_back({"06", "ARCHIVE", !Saves.empty() ? "Saved games and autosaves" : SavesPresent ? "Restore saves from Epic Cloud" : "No saved games yet", 'A', ACT_LOAD, PREVIEW_ARCHIVE, SavesPresent});
+		Items.push_back({"07", "STATISTICS", "Service record across every mode", 'T', ACT_STATS, PREVIEW_STATS, true});
+		Items.push_back({"08", "ACHIEVEMENTS", "Medals earned by this profile", 'V', ACT_ACHIEVEMENTS, PREVIEW_ACHIEVEMENTS, true});
+		Items.push_back({"09", "OPTIONS", "Video, audio, controls, interface", 'O', ACT_OPTIONS, PREVIEW_OPTIONS, true});
+		add_discord_invite();
+		Items.push_back({"10", "QUIT", "Exit to desktop", 'Q', ACT_QUIT, PREVIEW_QUIT, true});
 		Refresh_Achievement_Item();
 	} else if (Page == PAGE_CAMPAIGN) {
 		if (Campaigns.Count() == 0) {
@@ -1336,7 +1309,7 @@ void ShellMenuClass::Build_Items(void)
 			Items.push_back(item);
 
 			if (enabled) {
-				Tallies[item.Campaign] = Shell_Campaign_Tally(item.Campaign);
+				Shell_Campaign_Summary(item.Campaign, Nexts[item.Campaign], Tallies[item.Campaign]);
 			}
 		}
 		CampaignSaves = LoadOptionsClass().Count_Files(SaveListKind::Campaign, &CampaignNewest);
@@ -1346,16 +1319,25 @@ void ShellMenuClass::Build_Items(void)
 		CutscenesKnown = Shell_Cutscenes_Count(CutscenesOpen, CutscenesTotal);
 		Items.push_back({"07", "BACK", "Return to the main menu", 'B', ACT_BACK, PREVIEW_CAMPAIGN_TS, true});
 	} else {
-		Items.push_back({"01", "LOCAL NETWORK", "Host or join a LAN game", 'L', ACT_LAN, PREVIEW_NETWORK, true});
-		Items.push_back({"02", "ONLINE " DOT " CNCNET", "Chat, host and join games on CnCNet", 'N', ACT_CNCNET, PREVIEW_NETWORK, true});
-		Items.push_back({"03", "BACK", "Return to the main menu", 'B', ACT_BACK, PREVIEW_NETWORK, true});
+		static char const * const codes[] = {"01", "02", "03", "04", "05", "06"};
+		int next = 0;
+		auto add = [&](char const * title, char const * sub, char key, ShellActionType action) {
+			Items.push_back({codes[next++], title, sub, key, action, PREVIEW_NETWORK, true});
+		};
+		add("LOCAL NETWORK", "Host or join a LAN game", 'L', ACT_LAN);
+		add("ONLINE " DOT " CNCNET", "Chat, host and join games on CnCNet", 'N', ACT_CNCNET);
+		if (Dev_Epic_Lobby_Enabled()) {
+			add("ONLINE " DOT " EPIC", "Test feature, requires legal clearance", 'O', ACT_EPIC_LOBBY);
+		}
+		add("INVITE A FRIEND", "Discord, Epic Games, Steam or a room code", 'Q', ACT_CNCNET_INVITE);
+		add("EPIC PRIVATE GAME", "Play one friend over an Epic relay", 'E', ACT_P2P);
+		add("BACK", "Return to the main menu", 'B', ACT_BACK);
 	}
 
 	Focus = Next_Enabled(-1, 1);
 	FocusTime = GetTickCount();
 	TooltipShown = false;
 	StaticDirty = true;
-	HoloFade = true;
 	CampaignPicked = false;
 }
 
@@ -1372,6 +1354,13 @@ void ShellMenuClass::Refresh_Achievement_Item(void)
 			item.Sub = AchievementSub.c_str();
 		}
 	}
+}
+
+
+ShellCampaignNextType const * ShellMenuClass::Under_Way(int campaign) const
+{
+	auto const next = Nexts.find(campaign);
+	return(next != Nexts.end() && next->second.Valid && next->second.UnderWay ? &next->second : nullptr);
 }
 
 
@@ -1419,39 +1408,91 @@ ShellPreviewType ShellMenuClass::Current_Preview(void) const
 
 
 /// <returns>The NSEL_ code to hand back, or -1 to keep the shell running.</returns>
-int ShellMenuClass::Activate(ShellActionType action)
+int ShellMenuClass::Activate(ShellActionType action, HoloRectType origin)
 {
+	if (Holo && origin.W <= 0) origin = Holo_Action_Rect(action, action == ACT_MISSIONS ? Focus : -1);
 	switch (action) {
 		case ACT_SKIRMISH:
 			Shell_Play_Sound(SHELL_SFX_SELECT);
+			Holo_Set_Origin(origin);
 			return(NSEL_SKIRMISH);
+
+		case ACT_LIVE_PLAY:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
+			Holo_Set_Origin(origin);
+			return(NSEL_LIVE_PLAY);
 
 		case ACT_DISCORD_JOIN:
 		{
-			// The player's click on the invitation opens the lobby it is for; the lobby asks again before joining.
-			if (Discord_Joiner().Stage() != DiscordJoin::JoinStage::Offer) return(-1);
-			ShellActionType const lobby = Discord_Joiner().Kind() == DiscordJoin::KIND_LAN ? ACT_LAN : ACT_CNCNET;
-			Discord_Joiner().Accept_Offer(GetTickCount64());
-			return(Activate(lobby));
+			using Stage = DiscordJoin::JoinStage;
+			auto & joiner = Discord_Joiner();
+			if (!Discord_Invites_Enabled()) {
+				joiner.Cancel();
+				return(-1);
+			}
+			if (joiner.Stage() != Stage::Offer && joiner.Stage() != Stage::Invitation) return(-1);
+			StaticDirty = true;
+			if (!joiner.Is_CnCNet() && !P2P::Epic_Relay_Available()) {
+				joiner.Cancel();
+				Holo_Set_Origin(origin);
+				Shell_Message_Box("This invitation needs the Epic relay helper.", "OK", nullptr, nullptr, 0);
+				return(-1);
+			}
+			if (joiner.Stage() == Stage::Invitation) {
+				auto const key = joiner.Invite_Key();
+				Holo_Set_Origin(origin);
+				int const choice = Shell_Message_Box(joiner.Is_CnCNet() ? "Review this CnCNet invitation?" :
+					"Review this Discord invitation to a private game over Epic?", "REVIEW", "DECLINE", nullptr, 0);
+				if (joiner.Stage() != Stage::Invitation || key != joiner.Invite_Key()) return(-1);
+				if (choice != 0) joiner.Cancel();
+				else if (!Discord_Review_Invite()) {
+					Holo_Set_Origin(origin);
+					Shell_Message_Box("Discord could not retrieve the invite. Ask your friend for a new one.", "OK", nullptr, nullptr, 0);
+				}
+			} else if (joiner.Accept_Offer(GetTickCount64())) {
+				if (joiner.Is_CnCNet()) {
+					std::string const code = joiner.Take_CnCNet_Invite(GetTickCount64());
+					if (code.empty()) return(-1);
+					Shell_CnCNet_Invite(true, code);
+					int const result = Activate(ACT_CNCNET, origin);
+					Shell_CnCNet_Invite(false);
+					return(result);
+				}
+				Shell_Play_Sound(SHELL_SFX_SELECT);
+				Holo_Set_Origin(origin);
+				if (Shell_P2P_Screen(true) == 2) return(Activate(ACT_EPIC_ROOM, origin));
+			}
+			return(-1);
 		}
 
 		case ACT_LAN:
 		case ACT_CNCNET:
 		case ACT_XWIS:
+		case ACT_EPIC_ROOM:
+		case ACT_EPIC_LOBBY:
 		{
 			Shell_Play_Sound(SHELL_SFX_SELECT);
+			bool const epic = action == ACT_EPIC_ROOM || action == ACT_EPIC_LOBBY;
 			// Both lobbies run over the menu, so the menu's movie is put away first; a match a
 			// lobby starts is handed to a fresh copy of the game through the spawner.
-			// On the holotable the lobby is a page of its own: the menu's frame, its windows still in it, fades out over it.
-			Holo_Take_Page_Cover();
+			Holo_Take_Page_Cover(origin);
 			Movie_Stop();
 			Video_Stop();
 			Holo_Feeds_Stop();
-			int lobby = action == ACT_XWIS ? Shell_Xwis_Lobby() : Shell_Network_Lobby(action == ACT_LAN);
+			int lobby = action == ACT_XWIS ? Shell_Xwis_Lobby() : action == ACT_EPIC_LOBBY ? Shell_Epic_Lobby() : epic ? Shell_Epic_Room()
+				: Shell_Network_Lobby(action == ACT_LAN);
 			if (lobby == -1 && action == ACT_LAN) {
 				return(NSEL_LAN);
 			}
+			auto const leave_epic = [&](std::string const & why) {
+				Shell_Epic_Close();
+				Holo_Back_From_Page();
+				StaticDirty = true;
+				if (!why.empty()) Shell_Message_Box(why.c_str(), "OK", nullptr, nullptr, 0);
+				return(-1);
+			};
 			if (lobby != 2) {
+				if (epic) return(leave_epic(EpicRoom ? std::string(EpicRoom->Ended) : std::string()));
 				Holo_Back_From_Page();
 				StaticDirty = true;
 				return(-1);
@@ -1464,32 +1505,63 @@ int ShellMenuClass::Activate(ShellActionType action)
 			STARTUPINFOA startup = {};
 			startup.cb = sizeof(startup);
 			PROCESS_INFORMATION process = {};
-			if (CreateProcessA(exe.c_str(), &arguments[0], NULL, NULL, FALSE, 0, NULL, directory.c_str(), &startup, &process)) {
+			ModeMaps::Stop_Worker();
+			if (CreateProcessA(exe.c_str(), &arguments[0], NULL, NULL, FALSE, epic ? CREATE_SUSPENDED : 0, NULL, directory.c_str(), &startup, &process)) {
+				// The relay helper closes with this game until it follows the match, so the match waits for that.
+				bool const carried = !epic || EpicRoom->Hand_Over(process.dwProcessId);
+				if (epic && carried) ResumeThread(process.hThread);
+				if (!carried) TerminateProcess(process.hProcess, 1);
 				CloseHandle(process.hThread);
 				CloseHandle(process.hProcess);
-				return(NSEL_EXIT);
+				if (carried) return(NSEL_EXIT);
+				DebugString("Lobby: the relay helper did not take the match\n");
+			} else {
+				DebugString("Lobby: could not start the spawned game (%lu)\n", GetLastError());
 			}
-			DebugString("Lobby: could not start the spawned game (%lu)\n", GetLastError());
 			PacketSeal::Withdraw();
+			if (epic) return(leave_epic(action == ACT_EPIC_LOBBY ? "The match could not be started over the Epic relay."
+				: "The match could not be started over the Epic relay. Make a new invitation."));
 			return(-1);
 		}
 
+		case ACT_CNCNET_INVITE:
+		{
+			Shell_Play_Sound(SHELL_SFX_SELECT);
+			Holo_Set_Origin(origin);
+			StaticDirty = true;
+			if (!Shell_Pick_Invite()) return(-1);
+			int const result = Activate(ACT_CNCNET, origin);
+			Shell_CnCNet_Invite(false);
+			return(result);
+		}
+
+		case ACT_P2P:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
+			Holo_Set_Origin(origin);
+			StaticDirty = true;
+			if (Shell_P2P_Screen() == 2) return(Activate(ACT_EPIC_ROOM, origin));
+			return(-1);
+
 		case ACT_LOAD:
 			if (!SavesPresent) return(-1);
+			if (Holo && !ArchiveCampaign && !ArchiveItems.empty()) LoadOptionsClass::Request_Selection(ArchiveItems[ArchiveIndex].File);
 			Shell_Play_Sound(SHELL_SFX_SELECT);
+			Holo_Set_Origin(origin);
 			return(NSEL_LOAD_MISSION);
 
 		case ACT_CAMPAIGN_LOAD:
 			if (!LoadOptionsClass().Files_Present(SaveListKind::Campaign)) return(-1);
 			Shell_Play_Sound(SHELL_SFX_SELECT);
 			LoadOptionsClass::Request_List(SaveListKind::Campaign, true);
+			if (Holo && ArchiveCampaign && !ArchiveItems.empty()) LoadOptionsClass::Request_Selection(ArchiveItems[ArchiveIndex].File);
 			_CampaignLoadReturn = true;
+			Holo_Set_Origin(origin);
 			return(NSEL_LOAD_MISSION);
 
 		case ACT_CUTSCENES:
 			if (Page != PAGE_CAMPAIGN) return(-1);
 			Shell_Play_Sound(SHELL_SFX_SELECT);
-			Holo_Take_Page_Cover();
+			Holo_Take_Page_Cover(origin);
 			Movie_Stop();
 			Video_Stop();
 			Holo_Feeds_Stop();
@@ -1501,10 +1573,15 @@ int ShellMenuClass::Activate(ShellActionType action)
 
 		case ACT_OPTIONS:
 			Shell_Play_Sound(SHELL_SFX_SELECT);
+			Holo_Set_Origin(origin);
 			return(NSEL_OPTIONS);
 
 		case ACT_QUIT:
 			Shell_Play_Sound(SHELL_SFX_BACK);
+			if (!Shell_Finish_Backup()) {
+				StaticDirty = true;
+				return(-1);
+			}
 			return(NSEL_EXIT);
 
 		case ACT_INTRO:
@@ -1513,6 +1590,7 @@ int ShellMenuClass::Activate(ShellActionType action)
 
 		case ACT_CREDITS:
 			Shell_Play_Sound(SHELL_SFX_SELECT);
+			Holo_Set_Origin(origin);
 			return(NSEL_VIEW_CREDITS);
 
 		case ACT_VERSION:
@@ -1520,6 +1598,7 @@ int ShellMenuClass::Activate(ShellActionType action)
 			// On the holotable the version box is a window over the menu (its modal layer), as the profile list is
 			// (queue/w2/holopages-2520.md, part 2); the flat menu still leaves for it.
 			if (Holo && Shell_Holo_Available()) {
+				Holo_Set_Origin(origin);
 				Shell_Version_Dialog();
 				StaticDirty = true;
 				return(-1);
@@ -1533,20 +1612,17 @@ int ShellMenuClass::Activate(ShellActionType action)
 			Apply_Rules();
 			_TourReturn = true;
 			_TourTicker = HoloTicker;
+			Holo_Set_Origin(origin);
 			return(NSEL_WDT);
 
 		case ACT_CAMPAIGN_PAGE:
-			Shell_Play_Sound(SHELL_SFX_SELECT);
-			Page = PAGE_CAMPAIGN;
-			Build_Items();
-			if (Firestorm) Set_Focus(2, false);
-			CampaignPicked = false;
-			return(-1);
-
 		case ACT_MP_PAGE:
 			Shell_Play_Sound(SHELL_SFX_SELECT);
-			Page = PAGE_MULTIPLAYER;
+			Holo_Take_Page_Cover(origin);
+			Page = action == ACT_CAMPAIGN_PAGE ? PAGE_CAMPAIGN : PAGE_MULTIPLAYER;
 			Build_Items();
+			if (Page == PAGE_CAMPAIGN && Firestorm) Set_Focus(2, false);
+			CampaignPicked = false;
 			return(-1);
 
 		case ACT_BACK:
@@ -1555,7 +1631,15 @@ int ShellMenuClass::Activate(ShellActionType action)
 			ShellPageType from = Page;
 			Page = PAGE_MAIN;
 			Build_Items();
-			Set_Focus(from == PAGE_MULTIPLAYER ? 3 : 1, false);
+			ShellActionType const parent = from == PAGE_MULTIPLAYER ? ACT_MP_PAGE : ACT_CAMPAIGN_PAGE;
+			for (int i = 0; i < (int)Items.size(); i++) {
+				if (Items[i].Action == parent) Set_Focus(i, false);
+			}
+			if (Holo) {
+				Holo_Set_Origin(HoloParentCallout.W > 0 ? HoloParentCallout : Holo_Top_Row(Focus));
+				HoloParentCallout = {};
+				HoloShellClass::Get().Take_Cover(HoloAnim::Navigation::Back);
+			}
 			return(-1);
 		}
 
@@ -1564,9 +1648,19 @@ int ShellMenuClass::Activate(ShellActionType action)
 			ShellItemType const & item = Items[Focus];
 			if (!item.Enabled || item.Campaign < 0) return(-1);
 			Shell_Play_Sound(SHELL_SFX_SELECT);
+			Holo_Set_Origin(origin);
+			ShellCampaignNextType const * const next = Under_Way(item.Campaign);
+			int const difficulty = Shell_Choose_Difficulty(next != nullptr ? next->Difficulty : Options.Difficulty);
+			StaticDirty = true;
+			if (difficulty < 0) return(-1);
+			Options.Difficulty = difficulty;
+			Options.Save_Settings();
 			Firestorm = (item.Preview == PREVIEW_CAMPAIGN_FS);
 			Apply_Rules();
-			Preselect_Campaign(item.Campaign);
+			// One under way goes on where it stands; its mission record can start it over.
+			if (next == nullptr || Shell_Campaign_Continue(item.Campaign, item.Faction == 1, difficulty) != 1) {
+				Preselect_Campaign(item.Campaign);
+			}
 			return(NSEL_START_NEW_GAME);
 		}
 
@@ -1582,7 +1676,7 @@ int ShellMenuClass::Activate(ShellActionType action)
 			Shell_Play_Sound(SHELL_SFX_SELECT);
 
 			// On the holotable the mission record is a page of its own, as the lobbies are.
-			Holo_Take_Page_Cover();
+			Holo_Take_Page_Cover(origin);
 			Movie_Stop();
 			Video_Stop();
 			Holo_Feeds_Stop();
@@ -1620,7 +1714,7 @@ int ShellMenuClass::Activate(ShellActionType action)
 			LogoLastClick = now;
 			if (LogoClicks >= MenuDuel::OPEN_CLICKS) {
 				LogoClicks = 0;
-				Holo_Take_Page_Cover();
+				Holo_Take_Page_Cover(origin);
 				Movie_Stop();
 				Video_Stop();
 				Holo_Feeds_Stop();
@@ -1639,7 +1733,7 @@ int ShellMenuClass::Activate(ShellActionType action)
 			Shell_Play_Sound(SHELL_SFX_SELECT);
 			// The record is read again on the way back, so the preview matches what was shown.
 			// On the holotable it is a page of its own, as the lobbies are (queue/w2/holopages-2520.md, part 2).
-			Holo_Take_Page_Cover();
+			Holo_Take_Page_Cover(origin);
 			Movie_Stop();
 			Video_Stop();
 			Holo_Feeds_Stop();
@@ -1651,7 +1745,7 @@ int ShellMenuClass::Activate(ShellActionType action)
 
 		case ACT_ACHIEVEMENTS:
 			Shell_Play_Sound(SHELL_SFX_SELECT);
-			Holo_Take_Page_Cover();
+			Holo_Take_Page_Cover(origin);
 			Movie_Stop();
 			Video_Stop();
 			Holo_Feeds_Stop();
@@ -1666,7 +1760,10 @@ int ShellMenuClass::Activate(ShellActionType action)
 			// A new profile has its own saved games, campaigns, and tour front, so reload them all.
 			if (Page == PAGE_MAIN || Page == PAGE_CAMPAIGN || Page == PAGE_MULTIPLAYER) {
 				Shell_Play_Sound(SHELL_SFX_SELECT);
+				Holo_Set_Origin(origin);
 				if (Shell_Profile_Picker() == 1) {
+					CnCNet_Menu_Close();
+					Network = {};
 					HoloContinue = -2;
 					ArchiveDirty = true;
 					ArchiveItems.clear();
@@ -1697,24 +1794,39 @@ int ShellMenuClass::Activate(ShellActionType action)
 
 		case ACT_ORDER:
 			if (HoloOrderQuick != 0) {
-				return(Holo_Quick(HoloOrderQuick));
+				return(Holo_Quick(HoloOrderQuick, HoloOrderRect));
 			}
 			if (Focus >= 0 && Focus < (int)Items.size() && Items[Focus].Enabled) {
-				return(Activate(Items[Focus].Action));
+				if (Items[Focus].Action == ACT_CAMPAIGN_PAGE) HoloParentCallout = HoloOrderRect;
+				return(Activate(Items[Focus].Action, HoloOrderRect));
 			}
 			return(-1);
 
-		case ACT_DIFFICULTY:
-			if (Page == PAGE_CAMPAIGN) {
-				int step = (MouseOnAction && MouseAction == ACT_DIFFICULTY && MouseArg == 0) ? -1 : 1;
-				Shell_Play_Sound(SHELL_SFX_TOGGLE, step > 0 ? 1050 : 940);
-				Options.Difficulty = (Options.Difficulty + step + OptionsClass::MAX_DIFFICULTY_SETTING) % OptionsClass::MAX_DIFFICULTY_SETTING;
-				Options.Save_Settings();
-				StaticDirty = true;
-			}
-			return(-1);
 	}
 	return(-1);
+}
+
+
+/// <summary>
+/// MenuStudio 100 ms pointer hover dwell on Home rows so fast sweeps do not flicker previews. Only a pointer that has
+/// moved starts one: at rest on a row it leaves the choice to the keyboard.
+/// </summary>
+void ShellMenuClass::Hover_Dwell(bool moved, DWORD now)
+{
+	if (MouseItem < 0 || !Items[MouseItem].Enabled || MouseItem == Focus) {
+		HoverPendingItem = -1;
+	} else if (MouseItem != HoverPendingItem) {
+		HoverPendingItem = moved ? MouseItem : -1;
+		HoverPendingSince = now;
+	} else if (now - HoverPendingSince >= 100 && !HoloShellClass::Get().Cover_Active()) {
+		int const prev = Focus;
+		Set_Focus(HoverPendingItem, true);
+		HoverPendingItem = -1;
+		if (Focus != prev && now - LastHoverSfx >= 35) {
+			Shell_Play_Sound(SHELL_SFX_ROLLOVER);
+			LastHoverSfx = now;
+		}
+	}
 }
 
 
@@ -1762,25 +1874,12 @@ int ShellMenuClass::Handle_Input(DWORD now)
 
 	static int _lastx = -1;
 	static int _lasty = -1;
-	bool const pointer_moved = (mousex != _lastx || mousey != _lasty);
+	// Where it went while another page was open is no move on this one.
+	static DWORD _lastpass = 0;
+	bool const pointer_moved = now - _lastpass < 250 && (mousex != _lastx || mousey != _lasty);
+	_lastpass = now;
 	if (Holo && Page == PAGE_MAIN) {
-		// MenuStudio 100 ms pointer hover dwell on Home rows so fast sweeps do not flicker previews.
-		if (MouseItem < 0 || !Items[MouseItem].Enabled) {
-			HoverPendingItem = -1;
-		} else if (MouseItem == Focus) {
-			HoverPendingItem = -1;
-		} else if (MouseItem != HoverPendingItem) {
-			HoverPendingItem = MouseItem;
-			HoverPendingSince = now;
-		} else if (now - HoverPendingSince >= 100) {
-			int const prev = Focus;
-			Set_Focus(HoverPendingItem, true);
-			HoverPendingItem = -1;
-			if (Focus != prev && now - LastHoverSfx >= 35) {
-				Shell_Play_Sound(SHELL_SFX_ROLLOVER);
-				LastHoverSfx = now;
-			}
-		}
+		Hover_Dwell(pointer_moved, now);
 	} else if (pointer_moved && MouseItem >= 0) {
 		int const prev = Focus;
 		Set_Focus(MouseItem, true);
@@ -1791,6 +1890,16 @@ int ShellMenuClass::Handle_Input(DWORD now)
 	}
 	_lastx = mousex;
 	_lasty = mousey;
+	auto in_archive = [&]() {
+		return(Holo && Focus >= 0 && Focus < (int)Items.size() && !ArchiveItems.empty()
+			&& (Items[Focus].Action == ACT_LOAD || Items[Focus].Action == ACT_CAMPAIGN_LOAD)
+			&& ArchiveCampaign == (Page == PAGE_CAMPAIGN));
+	};
+	ArchiveHover = in_archive() && !MouseOnAction && MouseItem < 0 ? HoloArchive::Hit(dx, dy, (int)ArchiveItems.size()) : -1;
+	int const wheel = Holo ? Game_Window_Take_Wheel() : 0;
+	if (wheel && in_archive() && (MouseItem == Focus || ArchiveHover >= 0)) {
+		Step_Archive(wheel > 0 ? -1 : 1);
+	}
 
 	while (Keyboard->Check() != KN_NONE) {
 		int key = Keyboard->Get();
@@ -1799,10 +1908,19 @@ int ShellMenuClass::Handle_Input(DWORD now)
 		}
 		int code = key & 0xFF;
 
+		if (code != VK_LBUTTON && code != VK_RBUTTON && code != VK_MBUTTON && ScreenCapture_Try_Hotkey(key)) {
+			continue;
+		}
+
 		if (code == VK_RBUTTON) {
 			LogoClicks = 0;
 		}
 		if (code == VK_LBUTTON) {
+			if (in_archive() && ArchiveHover >= 0) {
+				if (ArchiveHover == HoloArchive::MAIN_CARD) return(Activate(Items[Focus].Action, HoloArchive::Cards[ArchiveHover]));
+				Step_Archive(HoloArchive::Step[ArchiveHover]);
+				continue;
+			}
 			if (MouseItem >= 0 || !MouseOnAction || MouseAction != ACT_LOGO) {
 				LogoClicks = 0;
 			}
@@ -1812,11 +1930,11 @@ int ShellMenuClass::Handle_Input(DWORD now)
 			}
 			if (MouseOnAction && MouseAction == ACT_HOLO_TILE) {
 				int const quick = Holo_Tile_Quick(MouseArg);
-				if (quick != 0) return(Holo_Quick(quick));
+				if (quick != 0) return(Holo_Quick(quick, Holo_Action_Rect(ACT_HOLO_TILE, MouseArg)));
 				continue;
 			}
 			if (MouseOnAction) {
-				if (MouseAction != ACT_DIFFICULTY && MouseArg >= 0) {
+				if (MouseArg >= 0) {
 					Set_Focus(MouseArg, true);
 				}
 				return(Activate(MouseAction));
@@ -1824,6 +1942,7 @@ int ShellMenuClass::Handle_Input(DWORD now)
 			continue;
 		}
 
+		HoverPendingItem = -1;	// a key takes over from the pointer
 		switch (code) {
 			case VK_UP:
 			{
@@ -1856,7 +1975,7 @@ int ShellMenuClass::Handle_Input(DWORD now)
 			// The holotable's quick action: the focused row's white tile (decision 16).
 			case VK_SPACE:
 				if (Holo && Page == PAGE_MAIN && !HoloTiles.empty() && HoloTiles[0].Act) {
-					return(Holo_Quick(HoloTiles[0].Quick));
+					return(Holo_Quick(HoloTiles[0].Quick, Holo_Action_Rect(ACT_HOLO_TILE, 0)));
 				}
 				break;
 
@@ -1884,16 +2003,13 @@ int ShellMenuClass::Handle_Input(DWORD now)
 				}
 				break;
 
-			case 'D':
-				if (Page == PAGE_CAMPAIGN) {
-					MouseOnAction = false;
-					return(Activate(ACT_DIFFICULTY));
-				}
-				break;
-
 			case 'M':
 			case VK_RIGHT:
 			case VK_LEFT:
+				if (code != 'M' && in_archive()) {
+					Step_Archive(code == VK_RIGHT ? 1 : -1);
+					break;
+				}
 				// On the campaign page M / Right open the mission record of the campaign in focus;
 				// on the main page M stays the Multiplayer hotkey.
 				if (Page == PAGE_CAMPAIGN && (code == 'M' || code == VK_RIGHT)) {
@@ -1903,11 +2019,6 @@ int ShellMenuClass::Handle_Input(DWORD now)
 					int const delta = code == VK_RIGHT ? 1 : -1;
 					if (Page == PAGE_MULTIPLAYER || (Page == PAGE_MAIN && Focus >= 0 && Focus < (int)Items.size() && Items[Focus].Action == ACT_MP_PAGE)) {
 						HoloShellClass::Get().Step_Relays(delta);
-						Shell_Play_Sound(SHELL_SFX_ROLLOVER);
-						break;
-					}
-					if (Page == PAGE_MAIN && Focus >= 0 && Focus < (int)Items.size() && Items[Focus].Action == ACT_LOAD && ArchiveItems.size() > 1) {
-						ArchiveIndex = (ArchiveIndex + delta + (int)ArchiveItems.size()) % (int)ArchiveItems.size();
 						Shell_Play_Sound(SHELL_SFX_ROLLOVER);
 						break;
 					}
@@ -1933,13 +2044,103 @@ int ShellMenuClass::Handle_Input(DWORD now)
 }
 
 
-int ShellMenuClass::Run(void)
+void ShellMenuClass::Play_Menu_Intro(void)
 {
-	// Moving between menu pages and screens leaves the music alone; it only starts if silent.
-	ThemeType theme = Fetch_Main_Menu_Theme();
-	if (!Theme.Still_Playing()) {
-		Theme.Play_Song(theme);
+	ShellThemeMode const theme = Holo_Theme();
+	Mp4MoviePlayer movie;
+	std::string name;
+	auto open = [&](bool hd) {
+		name = Shell_Intro_Stem(theme);
+		if (hd) name += "-1080p";
+		std::wstring const path = Mp4Movie_Find_Path(name.c_str());
+		return(!path.empty() && movie.Open_Nv12(path, int(Options.SoundVolume * 255.0), true));
+	};
+	bool const hd = Scale <= 0.5f;
+	if (!open(hd) && !open(!hd)) {
+		DebugString("Shell intro: no playable %s movie. Opening the menu.\n", Shell_Intro_Stem(theme));
+		return;
 	}
+
+	DebugString("Shell intro: %s.mp4 (%dx%d @ %d fps, theme %d, tour %d)\n",
+		name.c_str(), movie.Width(), movie.Height(), movie.Frame_Rate(), Options.ShellTheme, HoloTourSide);
+	// Warm the live page and shaders under black before starting the movie clock.
+	GpuShell_Drop_Layer(HOLO_STARTUP);
+	for (int i = 0; i < 3; ++i) {
+		Windows_Message_Handler();
+		Holo_Pass(nullptr, nullptr, 0.0);
+	}
+
+	Mp4MoviePlayer::Nv12Frame picture;
+	MovieSkip::Playback playback(name.c_str());
+	bool finished = false;
+	int shown = 0;
+	while (!finished && VQA_Message_Handler()) {
+		if (Overlay_Is_Active() || Overlay_Foreground_Is_Discord()) {
+			Keyboard->Clear();
+		} else if (MovieSkip::Idle()) {
+			break;
+		}
+		if (!GameInFocus || Overlay_Wants_Pause()) {
+			movie.Pause();
+			Sleep(16);
+			continue;
+		}
+		movie.Resume();
+		if (!movie.Walk_Nv12(picture, finished)) {
+			if (!finished) Sleep(1);
+			continue;
+		}
+		GpuShell_Upload_Nv12(HOLO_STARTUP, picture.Planes.data(), picture.Width, picture.Height, picture.Bt709, picture.FullRange);
+		if (!GpuShell_Has_Layer(HOLO_STARTUP)) break;
+		Holo_Pass(nullptr, nullptr, picture.Seconds);
+		++shown;
+	}
+	DebugString("Shell intro: %s, %d of %d frames shown, last picture %.3f s\n",
+		finished ? "complete" : "interrupted", shown, movie.Current_Frame(), picture.Seconds);
+	movie.Close();
+	GpuShell_Drop_Layer(HOLO_STARTUP);
+	Keyboard->Clear();
+}
+
+
+void ShellMenuClass::Draw_Menu_Intro(HoloFrameType & frame, double seconds)
+{
+	HoloShellClass & holo = HoloShellClass::Get();
+	HoloRectType const screen = holo.Screen_Rect();
+	if (!GpuShell_Has_Layer(HOLO_STARTUP)) {
+		holo.Add_Fill(screen.X, screen.Y, screen.W, screen.H, 0xFF000000u);
+		return;
+	}
+	float const opacity = (float)HoloAnim::Intro_Opacity(seconds);
+	if (opacity <= 0.0f) return;
+	if (opacity >= 1.0f) {
+		// Keep the menu animation running, but omit the hidden draws until the dissolve.
+		frame.DrawBackdrop = false;
+		frame.PageStart = -1;
+		frame.DrawCount = 0;
+	}
+
+	// Keep the 16:9 film registered to the menu's design space on wider or taller displays.
+	if (screen.X < 0.0f) {
+		holo.Add_Fill(screen.X, screen.Y, -screen.X, screen.H, 0xFF000000u, opacity);
+		holo.Add_Fill(SHELL_DESIGN_WIDTH, screen.Y, -screen.X, screen.H, 0xFF000000u, opacity);
+	}
+	if (screen.Y < 0.0f) {
+		holo.Add_Fill(screen.X, screen.Y, screen.W, -screen.Y, 0xFF000000u, opacity);
+		holo.Add_Fill(screen.X, SHELL_DESIGN_HEIGHT, screen.W, -screen.Y, 0xFF000000u, opacity);
+	}
+	HoloDrawType film;
+	film.Kind = HOLO_DRAW_FEED;
+	film.Layer = HOLO_STARTUP;
+	film.Rect = {0.0f, 0.0f, (float)SHELL_DESIGN_WIDTH, (float)SHELL_DESIGN_HEIGHT};
+	film.Opacity = opacity;
+	holo.Add_Draw(film);
+}
+
+
+int ShellMenuClass::Run(bool play_intro)
+{
+	if (!Holo_Shot_Folder() && !Shell_Shot_Folder()) ModeMaps::Start_Worker();
 	OwnerDraw::Capture_Mouse();
 	Keyboard->Clear();
 
@@ -1951,8 +2152,17 @@ int ShellMenuClass::Run(void)
 		HoloShellClass & holo = HoloShellClass::Get();
 		holo.Wait_Globe_Briefly(450);
 		holo.Set_Under([](void * self) {static_cast<ShellMenuClass *>(self)->Holo_Pass();}, this);
-		// Back from a flat page on the holotable: the page fades out whole over the menu.
 		holo.Start_Cover();
+		if (play_intro && Page == PAGE_MAIN && !Holo_Shot_Folder() && !Shell_Shot_Folder()
+			&& AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL) {
+			Play_Menu_Intro();
+		}
+	}
+
+	// Moving between menu pages and screens leaves the music alone; it only starts if silent.
+	ThemeType theme = Fetch_Main_Menu_Theme();
+	if (!Theme.Still_Playing() && !Theme.Is_Player_Paused()) {
+		Theme.Play_Song(theme);
 	}
 
 	if (ReopenMissions) {
@@ -1974,8 +2184,21 @@ int ShellMenuClass::Run(void)
 				Holo_Pass();
 				Sleep(10);
 			}
-			DebugString("HoloShot: match: the menu opens the skirmish setup\n");
-			result = Activate(ACT_SKIRMISH);
+			if (Holo_Shot_Live_Play()) {	// A still of the menu with its row chosen.
+				for (int i = 0; i < (int)Items.size(); i++) {
+					if (Items[i].Action == ACT_LIVE_PLAY) Set_Focus(i, false);
+				}
+				std::string const path = std::string(Holo_Shot_Folder()) + "\\live-00-menu.png";
+				for (int pass = 0; pass < 70; pass++) {
+					if (pass == 60) Backend_Request_Screenshot_Report(path.c_str(), "live-00-menu");
+					Windows_Message_Handler();
+					Holo_Pass();
+					Sleep(10);
+				}
+				Backend_Wait_Screenshots(5000);
+			}
+			DebugString("HoloShot: match: the menu opens the %s setup\n", Holo_Shot_Live_Play() ? "map editor" : "skirmish");
+			result = Activate(Holo_Shot_Live_Play() ? ACT_LIVE_PLAY : ACT_SKIRMISH);
 		} else if (Holo_Shot_World_Battle()) {
 			// Wave 3300, part V: one tour battle as the player starts it; the tour screen deploys by itself
 			// (WdtScreenClass::Shot_Deploy).
@@ -2014,10 +2237,38 @@ int ShellMenuClass::Run(void)
 		result = Activate(ACT_SKIRMISH);
 	}
 
+	bool const network_menu = !Holo_Shot_Folder() && !Shell_Shot_Folder();
+	ULONGLONG next_network = 0;
 	while (result == -1) {
 		Call_Back();
+		Commander::Auto_Backup_Service();
 		Windows_Message_Handler();
 		Discord_Menus();
+		if (network_menu && GetTickCount64() >= next_network) {
+			CnCNetMenuStatusType const state = CnCNet_Menu_Update();
+			if (!Spawner_Background() && !Spawner_Is_Active()) {
+				auto code = OpenTSSteam::Poll_Invite();
+				bool const epic = code.empty();
+				if (epic) code = OpenTSEpic::Poll_Invite();
+				if (!code.empty()) {
+					bool const join = Shell_Message_Box(epic ? "Join your friend's CnCNet room from Epic Games?" :
+						"Join your friend's CnCNet room from Steam?", "JOIN", "DECLINE", nullptr, 0) == 0;
+					bool const valid = !epic || OpenTSEpic::Respond(code, join);
+					if (join && !valid) Shell_Message_Box("Epic could not confirm this invitation.", "OK", nullptr, nullptr, 0);
+					if (join && valid) {
+						Shell_CnCNet_Invite(true, code);
+						result = Activate(ACT_CNCNET, Holo_Action_Rect(ACT_MP_PAGE));
+						Shell_CnCNet_Invite(false);
+						continue;
+					}
+				}
+			}
+			next_network = GetTickCount64() + 100;
+			if (Network != state) {
+				Network = state;
+				StaticDirty = true;
+			}
+		}
 		if (Discord_Joiner().Stage() != DiscordStage) {
 			DiscordStage = Discord_Joiner().Stage();
 			if (Page == PAGE_MAIN) {
@@ -2061,7 +2312,7 @@ int ShellMenuClass::Run(void)
 			t3 = t1;
 			Holo_Pass(&t2, &t3);
 		} else {
-			if (StaticDirty) {
+			if (StaticDirty || BackupShown != Shell_Backup_Note_Key()) {
 				Render_Static();
 			}
 			QueryPerformanceCounter(&t2);
@@ -2107,10 +2358,13 @@ int ShellMenuClass::Run(void)
 		}
 	}
 
-	// Options, the skirmish setup, the load list and the credits are drawn on the holotable too
-	// (queue/w2/holopages-2520.md): the menu's last frame, its video windows still in it, is copied to fade out over them.
-	if (Holo && (result == NSEL_OPTIONS || result == NSEL_SKIRMISH || result == NSEL_LOAD_MISSION || result == NSEL_VIEW_CREDITS)
+	// The next menu instance restores the invoking row only on an immediate return.
+	if (Holo && (result == NSEL_OPTIONS || result == NSEL_SKIRMISH || result == NSEL_LIVE_PLAY || result == NSEL_LOAD_MISSION || result == NSEL_VIEW_CREDITS)
 		&& Shell_Holo_Available()) {
+		if (result == NSEL_OPTIONS) _MenuReturn = ACT_OPTIONS;
+		if (result == NSEL_SKIRMISH) _MenuReturn = ACT_SKIRMISH;
+		if (result == NSEL_LIVE_PLAY) _MenuReturn = ACT_LIVE_PLAY;
+		if (result == NSEL_LOAD_MISSION && Page == PAGE_MAIN) _MenuReturn = ACT_LOAD;
 		HoloShellClass::Get().Take_Cover();
 	}
 	HoloShellClass::Get().Set_Under(nullptr, nullptr);
@@ -2137,6 +2391,8 @@ void ShellMenuClass::Render_Static(void)
 	Render_Header(canvas);
 	Render_Nav(canvas);
 	Render_Footer(canvas);
+	BackupShown = Shell_Backup_Note_Key();
+	Shell_Draw_Backup_Note(canvas, SHELL_DESIGN_WIDTH - MARGIN_X, SHELL_DESIGN_HEIGHT - 120.0f, SHELL_ALIGN_RIGHT);
 
 	canvas.Fill(VIEW_X, VIEW_Y, VIEW_W, VIEW_H, SHELL_PANEL);
 	canvas.Frame(VIEW_X, VIEW_Y, VIEW_W, VIEW_H, 2.0f, SHELL_RULE);
@@ -2147,6 +2403,28 @@ void ShellMenuClass::Render_Static(void)
 	canvas.Sync();
 	canvas.Copy_To_16(Static16.data(), ScreenWidth, ScreenWidth, ScreenHeight, 0, 0);
 	StaticDirty = false;
+}
+
+
+std::string Network_Summary(CnCNetMenuStatusType const & network)
+{
+	if (network.State == CnCNetMenuStatusType::OFFLINE) return("OFFLINE");
+	if (network.State == CnCNetMenuStatusType::CONNECTING) return("CONNECTING");
+	return(std::to_string(network.OpenGames) + (network.OpenGames == 1 ? " OPEN GAME" : " OPEN GAMES"));
+}
+
+
+void Draw_Network_Status(ShellCanvasClass & canvas, HoloPaletteType const & pal, CnCNetMenuStatusType const & network, float right, float center, bool title)
+{
+	bool const online = network.State == CnCNetMenuStatusType::ONLINE;
+	unsigned const ink = online ? pal.Green : (network.State == CnCNetMenuStatusType::CONNECTING ? pal.Amber : pal.Muted);
+	if (title) canvas.Text(right, center - 34.0f, "CNCNET", SHELL_FONT_MONO, 22.0f, pal.Soft, SHELL_ALIGN_RIGHT, 0.14f);
+	float const y = title ? center + 2.0f : center - 14.0f;
+	float const w = canvas.Text(right, y, Network_Summary(network).c_str(), SHELL_FONT_MONO, 26.0f, ink, SHELL_ALIGN_RIGHT, 0.08f);
+	for (int bar = 0; bar < 3; bar++) {
+		float const h = 10.0f + bar * 7.0f;
+		canvas.Fill(right - w - 48.0f + bar * 10.0f, y + 25.0f - h, 6.0f, h, ink, online || bar == 0 ? 255 : 96);
+	}
 }
 
 
@@ -2171,8 +2449,11 @@ void ShellMenuClass::Render_Header(ShellCanvasClass & canvas)
 		bool Clickable;
 		ShellActionType Action;
 	} tiles[] = {
-		{"SYS", "NOMINAL", SHELL_GREEN, SHELL_BLACK, false, ACT_RULES},
-		{Page == PAGE_MAIN ? "PROFILE [P]" : "PROFILE", profile, SHELL_WHITE, SHELL_BLACK, Page == PAGE_MAIN, ACT_PROFILE},
+		{Network.State == CnCNetMenuStatusType::ONLINE ? "CNCNET OPEN" : "CNCNET",
+			Network.State == CnCNetMenuStatusType::ONLINE ? std::to_string(Network.OpenGames) : Network_Summary(Network),
+			Network.State == CnCNetMenuStatusType::ONLINE ? SHELL_GREEN : SHELL_PANEL2,
+			Network.State == CnCNetMenuStatusType::ONLINE ? SHELL_BLACK : SHELL_WHITE, true, ACT_CNCNET},
+		{Page == PAGE_MAIN ? "PROFILE" : "PROFILE", profile, SHELL_WHITE, SHELL_BLACK, Page == PAGE_MAIN, ACT_PROFILE},
 		{"LOCAL", clock, SHELL_PANEL2, SHELL_WHITE, false, ACT_RULES},
 	};
 
@@ -2196,7 +2477,6 @@ void ShellMenuClass::Render_Header(ShellCanvasClass & canvas)
 
 void ShellMenuClass::Render_Nav(ShellCanvasClass & canvas)
 {
-	CampaignSpinActive = false;
 	int count = (int)Items.size();
 	// On the holotable, PAGE_CAMPAIGN and PAGE_MULTIPLAYER adopt MenuStudio's #deck column.
 	float const nav_x = Holo ? 198.0f : NAV_X;
@@ -2210,9 +2490,9 @@ void ShellMenuClass::Render_Nav(ShellCanvasClass & canvas)
 	ShellThemeMode const theme = Holo ? Holo_Theme() : SHELL_THEME_GDI;
 	HoloPaletteType const & hpal = Holo_Palette_For(theme);
 
-	if (Holo) {
+	if (Holo && Page != PAGE_MAIN) {
 		char const * heading = Page == PAGE_CAMPAIGN ? "CAMPAIGNS" : "MULTIPLAYER";
-		canvas.Text(nav_x + 8.0f, 472.0f, heading, SHELL_FONT_MONO, 24.0f, hpal.Amber, SHELL_ALIGN_LEFT, 0.22f);
+		canvas.Text(nav_x + 8.0f, 472.0f, heading, SHELL_FONT_MONO, 24.0f, hpal.Signal, SHELL_ALIGN_LEFT, 0.22f);
 		canvas.Fill(nav_x, 514.0f, nav_w, 2.0f, hpal.Hair);
 	}
 
@@ -2234,47 +2514,11 @@ void ShellMenuClass::Render_Nav(ShellCanvasClass & canvas)
 
 		// The last entry (Quit or Back) sits apart, below a rule.
 		if (last) {
-			if (Page == PAGE_CAMPAIGN) {
-				y += 12.0f;
-				float const dh = 82.0f;
-				float const cycw = 480.0f;
-				float const cycx = nav_x + nav_w - cycw;
-				bool const hov_prev = MouseOnAction && MouseAction == ACT_DIFFICULTY && MouseArg == 0;
-				bool const hov_next = MouseOnAction && MouseAction == ACT_DIFFICULTY && MouseArg == 1;
-				int const difficulty = std::clamp(Options.Difficulty, 0, OptionsClass::MAX_DIFFICULTY_SETTING - 1);
-				std::string label = Fetch_String(GameControlsClass::GetDifficultyLabel(difficulty));
-				Upper(label);
-
-				if (open) {
-					open_ground(y, dh);
-				} else {
-					canvas.Fill(nav_x, y, nav_w, dh, SHELL_PANEL);
-					canvas.Frame(nav_x, y, nav_w, dh, 2.0f, SHELL_RULE);
-				}
-				canvas.Text(nav_x + 32.0f, y + dh / 2.0f - 12.0f, open ? "DIFFICULTY" : "DIFFICULTY [D]", SHELL_FONT_MONO, 22.0f, Holo ? hpal.Muted : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-
-				if (!open) {
-					canvas.Fill(cycx, y + 12.0f, cycw - 20.0f, dh - 24.0f, (hov_prev || hov_next) ? SHELL_PANEL2 : SHELL_BLACK);
-					canvas.Frame(cycx, y + 12.0f, cycw - 20.0f, dh - 24.0f, 2.0f, (hov_prev || hov_next) ? SHELL_WHITE : SHELL_RULE2);
-				} else if (hov_prev || hov_next) {
-					quiet_ground(cycx, y + 12.0f, cycw - 20.0f, dh - 24.0f, SHELL_QUIET_HOVER);
-				}
-				unsigned const arrow_hi = Holo ? hpal.Signal : SHELL_AMBER;
-				unsigned const arrow_lo = Holo ? hpal.Soft : SHELL_SOFT;
-				canvas.Text(cycx + 28.0f, y + dh / 2.0f - 14.0f, "\xE2\x80\xB9", SHELL_FONT_MONO, 26.0f, hov_prev ? arrow_hi : arrow_lo, SHELL_ALIGN_CENTER);
-				canvas.Text(cycx + (cycw - 20.0f) / 2.0f, y + dh / 2.0f - 16.0f, label.c_str(), SHELL_FONT_DISPLAY, 28.0f, Holo ? hpal.White : SHELL_WHITE, SHELL_ALIGN_CENTER, 0.08f);
-				canvas.Text(cycx + cycw - 48.0f, y + dh / 2.0f - 14.0f, "\xE2\x80\xBA", SHELL_FONT_MONO, 26.0f, hov_next ? arrow_hi : arrow_lo, SHELL_ALIGN_CENTER);
-
-				Hits.push_back({cycx, y + 12.0f, (cycw - 20.0f) / 2.0f, dh - 24.0f, -1, ACT_DIFFICULTY, 0});
-				Hits.push_back({cycx + (cycw - 20.0f) / 2.0f, y + 12.0f, (cycw - 20.0f) / 2.0f, dh - 24.0f, -1, ACT_DIFFICULTY, 1});
-				if (Holo) canvas.Fill(nav_x, y + dh - 2.0f, nav_w, 2.0f, hpal.Hair);
-				y += dh + 16.0f;
-			}
 			if (!stacked) {
 				y += 20.0f;
 				if (!open) canvas.Fill(nav_x, y, nav_w, 2.0f, SHELL_RULE);
 				y += 34.0f;
-			} else if (Page != PAGE_CAMPAIGN) {
+			} else {
 				y += 20.0f;
 				canvas.Fill(nav_x, y, nav_w, 2.0f, hpal.Rule);
 				y += 18.0f;
@@ -2331,7 +2575,7 @@ void ShellMenuClass::Render_Nav(ShellCanvasClass & canvas)
 			float const room = nav_w - 136.0f - 36.0f - 24.0f;
 			float const line_y = Holo_Css_Text(y + (height - 2.0f - 34.0f * 1.33f) / 2.0f, 34.0f);
 			if (focus) {
-				Draw_Focus_Caret(canvas, nav_x + 104.0f, line_y + 18.0f, hpal.Signal);
+				Draw_Focus_Caret(canvas, nav_x + 116.0f, line_y + 18.0f, hpal.Signal);
 			}
 			if (item.Enabled) {
 				Holo_Page_Line(canvas, x, line_y, room, item.Label, SHELL_FONT_DISPLAY, 34.0f, 22.0f, ink, 0.03f, SHELL_ALIGN_LEFT, alpha);
@@ -2345,8 +2589,10 @@ void ShellMenuClass::Render_Nav(ShellCanvasClass & canvas)
 			if (focus) {
 				Draw_Focus_Caret(canvas, nav_x + 36.0f, line_y + 21.0f, hpal.Signal);
 			}
-			Holo_Page_Line(canvas, x, line_y, nav_w - 104.0f, item.Label,
+			float const status = item.Action == ACT_CNCNET ? 336.0f : 0.0f;
+			Holo_Page_Line(canvas, x, line_y, nav_w - 104.0f - status, item.Label,
 				SHELL_FONT_DISPLAY, 38.0f, 24.0f, ink, 0.04f, SHELL_ALIGN_LEFT, alpha);
+			if (status > 0.0f) Draw_Network_Status(canvas, hpal, Network, nav_x + nav_w - 32.0f, y + height * 0.5f, false);
 		} else if (last) {
 			canvas.Text(nav_x + 136.0f, y + height / 2.0f - 20.0f, item.Label, SHELL_FONT_DISPLAY, 36.0f, ink, SHELL_ALIGN_LEFT, 0.08f);
 		} else {
@@ -2369,39 +2615,29 @@ void ShellMenuClass::Render_Nav(ShellCanvasClass & canvas)
 
 		if (item.Faction >= 0) {
 			bool const row_nod = (item.Faction == 1);
-			if (Shell_Has_Spin_Emblem(row_nod)) {
-				float const box = Holo ? NAV_LOGO_W_HOLO : NAV_LOGO;
-				float const side = Holo ? 84.0f : NAV_LOGO;
-				float const left = open ? nav_x + (Holo ? 20.0f : 14.0f) : nav_x + nav_w - 40.0f - box;
-				float const middle = height / 2.0f + (open && !Holo ? 10.0f : 0.0f);
-				float const ex = left + (box - side) / 2.0f;
-				float const ey = y + middle - side / 2.0f;
-				if (Holo && focus && item.Enabled) {
-					CampaignSpinActive = true;
-					CampaignSpinNod = row_nod;
-					CampaignSpinX = ex;
-					CampaignSpinY = ey;
-					CampaignSpinSize = side;
-				} else {
-					Shell_Draw_Spin_Emblem(canvas, row_nod, ex, ey, side, 0.0, false, item.Enabled ? 255 : 70);
-				}
-			} else {
-				char const * logo = row_nod ? "NOD.PNG" : "GDI.PNG";
+			int const kind = item.Preview != PREVIEW_CAMPAIGN_FS ? Holo_Side_Spin(row_nod) : row_nod ? SPIN_NOD_FS : SPIN_GDI_FS;
+			int const logo = Shell_Has_Spin(kind) || Shell_Spin_Pending(kind) ? kind : Holo_Side_Spin(row_nod);
+			float const box = Holo ? NAV_LOGO_W_HOLO : NAV_LOGO;
+			float const left = open ? nav_x + (Holo ? 20.0f : 14.0f) : nav_x + nav_w - 40.0f - box;
+			float const middle = y + height / 2.0f + (open && !Holo ? 10.0f : 0.0f);
+			float const side = Holo ? 84.0f : NAV_LOGO;
+			if (!HoloLogos.Add(canvas, LOGO_ROWS + index, logo, left + (box - side) / 2.0f, middle - side / 2.0f, side,
+				focus && item.Enabled, item.Enabled ? 255 : 70)) {
+				char const * picture = row_nod ? "NOD.PNG" : "GDI.PNG";
 				int width = 0;
 				int height_px = 0;
-				if (Shell_Image_Size(logo, width, height_px) && width > 0 && height_px > 0) {
-					float const box = Holo ? NAV_LOGO_W_HOLO : NAV_LOGO;
+				if (Shell_Image_Size(picture, width, height_px) && width > 0 && height_px > 0) {
 					float scale = std::min(box / width, (Holo ? NAV_LOGO_H_HOLO : NAV_LOGO) / height_px);
 					float w = width * scale;
 					float h = height_px * scale;
-					float const left = open ? nav_x + (Holo ? 20.0f : 14.0f) : nav_x + nav_w - 40.0f - box;
-					float const middle = height / 2.0f + (open && !Holo ? 10.0f : 0.0f);
-					canvas.Draw_Image(logo, left + (box - w) / 2.0f, y + middle - h / 2.0f, w, h, item.Enabled ? 255 : 70);
+					canvas.Draw_Image(picture, left + (box - w) / 2.0f, middle - h / 2.0f, w, h, item.Enabled ? 255 : 70);
 				}
 			}
 		}
 
-		Hits.push_back({nav_x, y, nav_w, height, index, item.Action});
+		// The tally strip's content and click area start this far inside the foot of its row.
+		float const lift = strip ? 12.0f : 0.0f;
+		Hits.push_back({nav_x, y, nav_w, height - lift, index, item.Action});
 		RowTops[index] = y;
 		y += height;
 
@@ -2415,38 +2651,36 @@ void ShellMenuClass::Render_Nav(ShellCanvasClass & canvas)
 				canvas.Fill(nav_x, y, nav_w, sh, hover ? SHELL_PANEL2 : SHELL_PANEL);
 				canvas.Frame(nav_x, y, nav_w, sh, hover ? 4.0f : 2.0f, (focus || hover) ? SHELL_WHITE : SHELL_RULE);
 			} else if (hover) {
-				quiet_ground(nav_x, y, nav_w, cell_bottom - y, SHELL_QUIET_HOVER);
+				quiet_ground(nav_x, y - lift, nav_w, cell_bottom - y, SHELL_QUIET_HOVER);
 			}
 
 			char text[64];
-			float const ty = y + sh / 2.0f;
+			float const ty = y - lift + sh / 2.0f;
 			float mx = nav_x + (Holo ? 136.0f : 32.0f);
-			mx += canvas.Text(mx, ty - 11.0f, open ? "MISSIONS" : "MISSIONS [M]", SHELL_FONT_MONO, 20.0f, hover ? (Holo ? hpal.Signal : SHELL_WHITE) : (Holo ? hpal.Muted : SHELL_MUTED), SHELL_ALIGN_LEFT, 0.12f) + 28.0f;
+			mx += canvas.Text(mx, ty - 11.0f, open ? "MISSIONS" : "MISSIONS", SHELL_FONT_MONO, 20.0f, hover ? (Holo ? hpal.Signal : SHELL_WHITE) : (Holo ? hpal.Muted : SHELL_MUTED), SHELL_ALIGN_LEFT, 0.12f) + 28.0f;
 			snprintf(text, sizeof(text), "%d / %d", tally.Done, tally.Total);
 			mx += canvas.Text(mx, ty - 16.0f, text, SHELL_FONT_DISPLAY, 26.0f, Holo ? hpal.White : SHELL_WHITE) + 40.0f;
 
 			int const medals = tally.Medals[SHELL_RANK_GOLD] + tally.Medals[SHELL_RANK_SILVER] + tally.Medals[SHELL_RANK_BRONZE];
 			if (medals > 0) {
 				float need = 0.0f;
-				for (int rank = SHELL_RANK_GOLD; rank >= SHELL_RANK_BRONZE; rank--) {
+				for (int rank = SHELL_RANK_BRONZE; rank <= SHELL_RANK_GOLD; rank++) {
 					snprintf(text, sizeof(text), "%d", tally.Medals[rank]);
-					need += 52.0f + canvas.Measure(text, SHELL_FONT_MONO, 24.0f) + 12.0f + canvas.Measure(Shell_Rank_Name(rank), SHELL_FONT_MONO, 18.0f, 0.08f) + 32.0f;
+					need += 52.0f + canvas.Measure(text, SHELL_FONT_MONO, 24.0f) + 12.0f + canvas.Measure(Shell_Rank_Difficulty(rank), SHELL_FONT_MONO, 18.0f, 0.08f) + 32.0f;
 				}
 				bool const names = mx + need - 32.0f <= right;
-				for (int rank = SHELL_RANK_GOLD; rank >= SHELL_RANK_BRONZE; rank--) {
-					Shell_Draw_Medal(canvas, mx + 18.0f, ty, 18.0f, rank);
+				for (int rank = SHELL_RANK_BRONZE; rank <= SHELL_RANK_GOLD; rank++) {
+					Shell_Draw_Medal(canvas, mx + 21.0f, ty, 22.0f, rank);
 					snprintf(text, sizeof(text), "%d", tally.Medals[rank]);
-					mx += 44.0f + canvas.Text(mx + 44.0f, ty - 14.0f, text, SHELL_FONT_MONO, 24.0f, Holo ? hpal.White : SHELL_WHITE) + 10.0f;
+					mx += 52.0f + canvas.Text(mx + 52.0f, ty - 14.0f, text, SHELL_FONT_MONO, 24.0f, Holo ? hpal.White : SHELL_WHITE) + 10.0f;
 					if (names) {
-						mx += canvas.Text(mx, ty - 9.0f, Shell_Rank_Name(rank), SHELL_FONT_MONO, 18.0f, Holo ? hpal.Muted : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
+						mx += canvas.Text(mx, ty - 9.0f, Shell_Rank_Difficulty(rank), SHELL_FONT_MONO, 18.0f, Holo ? hpal.Muted : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
 					}
 					mx += 28.0f;
 				}
-			} else {
-				canvas.Text(mx, ty - 10.0f, tally.Done > 0 ? "NO MEDALS ON RECORD" : "NO MISSIONS WON YET", SHELL_FONT_MONO, 18.0f, Holo ? hpal.Muted : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
 			}
 
-			ShellHitType box = {nav_x, y, nav_w, sh, -1, ACT_MISSIONS};
+			ShellHitType box = {nav_x, y - lift, nav_w, sh, -1, ACT_MISSIONS};
 			box.Arg = index;
 			Hits.push_back(box);
 			y += sh;
@@ -2538,7 +2772,7 @@ std::vector<ShellTileType> ShellMenuClass::Strip_Tiles(ShellPreviewType preview,
 		case PREVIEW_SKIRMISH:
 		{
 			code = "SKR 03";
-			title = "LAST ENGAGEMENT";
+			title = "LAST SKIRMISH";
 			bar = SHELL_BLUE;
 			if (Game.IsValid) {
 				bool gdi = true;
@@ -2578,11 +2812,10 @@ std::vector<ShellTileType> ShellMenuClass::Strip_Tiles(ShellPreviewType preview,
 				bar = Items[Focus].Faction == 1 ? SHELL_RED : SHELL_AMBER;
 				snprintf(buffer, sizeof(buffer), "%d / %d", tally.Done, tally.Total);
 				tiles.push_back({"MISSIONS WON", buffer, tally.Done > 0 ? SHELL_WHITE : SHELL_PANEL2, tally.Done > 0 ? SHELL_BLACK : SHELL_MUTED});
-				static char const * const _keys[SHELL_RANK_COUNT] = {"BRONZE " DOT " EASY", "SILVER " DOT " NORMAL", "GOLD " DOT " HARD"};
-				for (int rank = SHELL_RANK_GOLD; rank >= SHELL_RANK_BRONZE; rank--) {
+				for (int rank = SHELL_RANK_BRONZE; rank <= SHELL_RANK_GOLD; rank++) {
 					snprintf(buffer, sizeof(buffer), "%d", tally.Medals[rank]);
 					bool const held = tally.Medals[rank] > 0;
-					tiles.push_back({_keys[rank], buffer, held ? Shell_Rank_Color(rank) : SHELL_PANEL2, held ? SHELL_BLACK : SHELL_MUTED});
+					tiles.push_back({Shell_Rank_Difficulty(rank), buffer, held ? Shell_Rank_Color(rank) : SHELL_PANEL2, held ? SHELL_BLACK : SHELL_MUTED});
 				}
 				break;
 			}
@@ -2590,8 +2823,6 @@ std::vector<ShellTileType> ShellMenuClass::Strip_Tiles(ShellPreviewType preview,
 			// The cutscene archive's count is known once it has read the mission files this session.
 			if (Page == PAGE_CAMPAIGN && Focus >= 0 && Focus < (int)Items.size() && Items[Focus].Action == ACT_CUTSCENES) {
 				title = "CAMPAIGN CUTSCENES";
-				tiles.push_back({"SIDES", "GDI " DOT " NOD", SHELL_AMBER, SHELL_BLACK});
-				tiles.push_back({"FEED", "CUTSCENES", SHELL_PANEL2, SHELL_WHITE});
 				if (CutscenesKnown) {
 					snprintf(buffer, sizeof(buffer), "%d / %d", CutscenesOpen, CutscenesTotal);
 				} else {
@@ -2602,8 +2833,6 @@ std::vector<ShellTileType> ShellMenuClass::Strip_Tiles(ShellPreviewType preview,
 				break;
 			}
 
-			tiles.push_back({"SIDES", "GDI " DOT " NOD", SHELL_AMBER, SHELL_BLACK});
-			tiles.push_back({"FEED", "BRIEFINGS", SHELL_PANEL2, SHELL_WHITE});
 			// On the campaign page the saves counted are the campaign's own.
 			bool const own = Page == PAGE_CAMPAIGN;
 			snprintf(buffer, sizeof(buffer), "%d", own ? CampaignSaves : (int)Saves.size());
@@ -2621,22 +2850,20 @@ std::vector<ShellTileType> ShellMenuClass::Strip_Tiles(ShellPreviewType preview,
 		case PREVIEW_NETWORK:
 		{
 			code = "NET 04";
-			title = "LOCAL NETWORK";
+			title = "MULTIPLAYER";
 			bar = SHELL_GREEN;
-			std::string handle = Handle;
+			std::string handle = CnCNet_Profile_Nick();
 			Upper(handle);
-			if (handle.size() > 12) handle.resize(12);
-			tiles.push_back({"HANDLE", handle, SHELL_WHITE, SHELL_BLACK});
-			tiles.push_back({"MODE", "LAN", SHELL_GREEN, SHELL_BLACK});
-			snprintf(buffer, sizeof(buffer), "%d", NetSocket);
-			tiles.push_back({"SOCKET", buffer, SHELL_PANEL2, SHELL_WHITE});
+			tiles.push_back({"PROFILE", handle, SHELL_WHITE, SHELL_BLACK});
+			tiles.push_back({"CNCNET", Network_Summary(Network), SHELL_PANEL2, SHELL_WHITE});
+			tiles.push_back({"EPIC RELAYS", "AUTOMATIC", SHELL_PANEL2, HoloRelays::EPIC_INK});
 			break;
 		}
 
 		case PREVIEW_ARCHIVE:
 		{
 			code = "ARC 05";
-			title = "SAVED GAMES";
+			title = "SAVES";
 			bar = SHELL_WHITE;
 			snprintf(buffer, sizeof(buffer), "%d", (int)Saves.size());
 			tiles.push_back({"FILES", buffer, SHELL_WHITE, SHELL_BLACK});
@@ -2660,7 +2887,7 @@ std::vector<ShellTileType> ShellMenuClass::Strip_Tiles(ShellPreviewType preview,
 		case PREVIEW_STATS:
 		{
 			code = "STA 06";
-			title = "SERVICE RECORD";
+			title = "STATISTICS";
 			bar = SHELL_GREEN;
 			PlayStatsTotalsType const & all = Record.Totals[STATS_ALL];
 			snprintf(buffer, sizeof(buffer), "%d", all.Played);
@@ -2689,7 +2916,7 @@ std::vector<ShellTileType> ShellMenuClass::Strip_Tiles(ShellPreviewType preview,
 		case PREVIEW_OPTIONS:
 		{
 			code = "OPT 08";
-			title = "CURRENT CONFIGURATION";
+			title = "OPTIONS";
 			bar = SHELL_AMBER;
 			snprintf(buffer, sizeof(buffer), "%d" TIMES "%d", ScreenWidth, ScreenHeight);
 			tiles.push_back({"OUTPUT", buffer, SHELL_WHITE, SHELL_BLACK});
@@ -2724,7 +2951,7 @@ std::vector<ShellTileType> ShellMenuClass::Strip_Tiles(ShellPreviewType preview,
 				tiles.push_back({"SIDE", "GDI " DOT " NOD", SHELL_AMBER, SHELL_BLACK});
 				tiles.push_back({"THEATRES", std::to_string(WDT_TOUR_CONTINENTS), SHELL_PANEL2, SHELL_WHITE});
 				tiles.push_back({"TERRITORIES", std::to_string(WDT_TOUR_SLOTS), SHELL_PANEL2, SHELL_WHITE});
-				tiles.push_back({"CYCLE", FirestormInstalled ? "NOT STARTED" : "NO FIRESTORM", SHELL_PANEL2, SHELL_MUTED});
+				tiles.push_back({"TOUR", FirestormInstalled ? "NOT STARTED" : "NO FIRESTORM", SHELL_PANEL2, SHELL_MUTED});
 			}
 			break;
 		}
@@ -2749,19 +2976,15 @@ std::vector<ShellTileType> ShellMenuClass::Strip_Tiles(ShellPreviewType preview,
 				AchievementProgressType const progress = Achievements_Progress(index);
 				if (progress.Unlocked && progress.Date.size() >= 10 && progress.Date > latest) latest = progress.Date;
 			}
-			tiles.push_back({"LAST EARNED", latest.empty() ? std::string(EN_DASH) : latest.substr(0, 10), SHELL_PANEL2, latest.empty() ? SHELL_MUTED : SHELL_WHITE});
+			tiles.push_back({"LAST EARNED", latest.empty() ? std::string(EN_DASH) : Shell_Short_Date(latest), SHELL_PANEL2, latest.empty() ? SHELL_MUTED : SHELL_WHITE});
 			break;
 		}
 
 		case PREVIEW_QUIT:
 		default:
 			code = "END 09";
-			title = "END SESSION";
+			title = "QUIT";
 			bar = SHELL_RED;
-			tiles.push_back({"ACTION", "EXIT", SHELL_RED, SHELL_BLACK});
-			tiles.push_back({"CONFIRM", "ENTER", SHELL_PANEL2, SHELL_WHITE});
-			tiles.push_back({"CANCEL", "\xE2\x86\x91 \xE2\x86\x93", SHELL_PANEL2, SHELL_WHITE});
-			tiles.push_back({"PROFILE", "SAVED", SHELL_PANEL2, SHELL_WHITE});
 			break;
 	}
 
@@ -2779,10 +3002,8 @@ void ShellMenuClass::Render_Strip(ShellCanvasClass & canvas)
 	canvas.Fill(VIEW_X, STRIP_Y, VIEW_W, STRIP_H, SHELL_PANEL);
 	canvas.Frame(VIEW_X, STRIP_Y, VIEW_W, STRIP_H, 2.0f, SHELL_RULE);
 
-	float codewidth = canvas.Measure(code.c_str(), SHELL_FONT_MONO, 22.0f, 0.16f) + 48.0f;
-	canvas.Fill(VIEW_X, STRIP_Y, codewidth, 72.0f, bar);
-	canvas.Text(VIEW_X + 24.0f, STRIP_Y + 24.0f, code.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.16f);
-	canvas.Text(VIEW_X + codewidth + 28.0f, STRIP_Y + 22.0f, title.c_str(), SHELL_FONT_DISPLAY, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.08f);
+	canvas.Fill(VIEW_X, STRIP_Y, 12.0f, 72.0f, bar);
+	canvas.Text(VIEW_X + 40.0f, STRIP_Y + 15.0f, title.c_str(), SHELL_FONT_DISPLAY, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.08f);
 	canvas.Fill(VIEW_X, STRIP_Y + 72.0f, VIEW_W, 2.0f, SHELL_RULE);
 
 	float gap = 24.0f;
@@ -2861,12 +3082,12 @@ void ShellMenuClass::Render_View(ShellPreviewType preview)
 	}
 
 	// The skirmish feed cuts between stretches of the upscaled cutscenes, where they are installed.
-	if (preview == PREVIEW_SKIRMISH && Draw_Upscaled_Feed(ViewCanvas, t, "VIEW 01 " DOT " SKIRMISH " DOT " COMBAT FEED")) {
+	if (preview == PREVIEW_SKIRMISH && Draw_Upscaled_Feed(ViewCanvas, t, "SKIRMISH " DOT " COMBAT FEED")) {
 		return;
 	}
 
 	// The tour page cuts between its two starlight movies the same way.
-	if (preview == PREVIEW_WDT && Draw_Upscaled_Feed(ViewCanvas, t, "VIEW 01 " DOT " WORLD DOMINATION TOUR", true)) {
+	if (preview == PREVIEW_WDT && Draw_Upscaled_Feed(ViewCanvas, t, "WORLD DOMINATION TOUR", true)) {
 		Draw_Tour_Frame(ViewCanvas, t, true);
 		return;
 	}
@@ -2874,7 +3095,7 @@ void ShellMenuClass::Render_View(ShellPreviewType preview)
 	if (preview == PREVIEW_WDT && (CCFileClass("GDI_FLAG.VQA").Is_Available() || CCFileClass("GENWIN01.VQA").Is_Available())) {
 		static char const * const _tour[] = {"GDI_FLAG.VQA", "GENWIN01.VQA"};
 		static char const * const _nologo[] = {nullptr, nullptr};
-		Draw_Movie_Feed(ViewCanvas, t, _tour, _nologo, 2, "VIEW 01 " DOT " WORLD DOMINATION TOUR", true);
+		Draw_Movie_Feed(ViewCanvas, t, _tour, _nologo, 2, "WORLD DOMINATION TOUR", true);
 		Draw_Tour_Frame(ViewCanvas, t, true);
 		return;
 	}
@@ -2882,14 +3103,14 @@ void ShellMenuClass::Render_View(ShellPreviewType preview)
 	if (preview == PREVIEW_SKIRMISH && (CCFileClass("MECHATAK.VQA").Is_Available() || CCFileClass("KILLMECH.VQA").Is_Available())) {
 		static char const * const _skirmish_vqa[] = {"MECHATAK.VQA", "KILLMECH.VQA"};
 		static char const * const _nologo[] = {nullptr, nullptr};
-		Draw_Movie_Feed(ViewCanvas, t, _skirmish_vqa, _nologo, 2, "VIEW 01 " DOT " SKIRMISH " DOT " COMBAT FEED", true);
+		Draw_Movie_Feed(ViewCanvas, t, _skirmish_vqa, _nologo, 2, "SKIRMISH " DOT " COMBAT FEED", true);
 		return;
 	}
 
 	if (preview == PREVIEW_OPTIONS) {
 		static char const * const _eva[] = {"EVA.VQA"};
 		static char const * const _nologo[] = {nullptr};
-		Draw_Movie_Feed(ViewCanvas, t, _eva, _nologo, 1, "VIEW 01 " DOT " EVA " DOT " SYSTEM CONFIGURATION");
+		Draw_Movie_Feed(ViewCanvas, t, _eva, _nologo, 1, "EVA " DOT " SYSTEM CONFIGURATION");
 		return;
 	}
 
@@ -2955,9 +3176,7 @@ void ShellMenuClass::Shoot_Views(char const * folder)
 		canvas.Set_Clip(VIEW_X + 2.0f, VIEW_Y + 2.0f, VIEW_W - 4.0f, VIEW_H - 4.0f);
 		if (preview == PREVIEW_NETWORK) {
 			Draw_Network_Base(canvas);
-			char socket[32];
-			snprintf(socket, sizeof(socket), "SOCKET %d", NetSocket);
-			View_Chrome(canvas, "VIEW 01 " DOT " GLOBAL NETWORK", "LAN " DOT " CNCNET", socket);
+			View_Chrome(canvas, "GLOBAL NETWORK", "LAN " DOT " CNCNET " DOT " EPIC", nullptr);
 			Draw_Network_Frame(canvas, t);
 		} else if (preview == PREVIEW_ARCHIVE) {
 			Draw_Archive_Base(canvas);
@@ -2965,7 +3184,7 @@ void ShellMenuClass::Shoot_Views(char const * folder)
 		} else if (preview == PREVIEW_WDT) {
 			// The map tile as drawn without the tour movies: a reticle on each theatre.
 			Draw_World(canvas);
-			View_Chrome(canvas, "VIEW 01 " DOT " WORLD DOMINATION TOUR", Tour_Theatres_Line().c_str(), Tour_Slice_Line().c_str());
+			View_Chrome(canvas, "WORLD DOMINATION TOUR", Tour_Theatres_Line().c_str(), Tour_Slice_Line().c_str());
 			Draw_Tour_Frame(canvas, t, false);
 		}
 		canvas.Clear_Clip();
@@ -3056,15 +3275,13 @@ void ShellMenuClass::Build_Preview_Base(ShellPreviewType preview)
 		case PREVIEW_NETWORK:
 		{
 			Draw_Network_Base(canvas);
-			char socket[32];
-			snprintf(socket, sizeof(socket), "SOCKET %d", NetSocket);
-			View_Chrome(canvas, "VIEW 01 " DOT " GLOBAL NETWORK", "LAN " DOT " CNCNET", socket);
+			View_Chrome(canvas, "GLOBAL NETWORK", "LAN " DOT " CNCNET " DOT " EPIC", nullptr);
 			break;
 		}
 
 		case PREVIEW_WDT:
 			Draw_World(canvas);
-			View_Chrome(canvas, "VIEW 01 " DOT " WORLD DOMINATION TOUR", Tour_Theatres_Line().c_str(), Tour_Slice_Line().c_str());
+			View_Chrome(canvas, "WORLD DOMINATION TOUR", Tour_Theatres_Line().c_str(), Tour_Slice_Line().c_str());
 			break;
 
 		case PREVIEW_ARCHIVE:
@@ -3084,7 +3301,7 @@ void ShellMenuClass::Build_Preview_Base(ShellPreviewType preview)
 			break;
 
 		default:
-			View_Chrome(canvas, "VIEW 01 " DOT " SESSION", nullptr, nullptr);
+			View_Chrome(canvas, "SESSION", nullptr, nullptr);
 			break;
 	}
 
@@ -3168,14 +3385,13 @@ void ShellMenuClass::Draw_Skirmish_Base(ShellCanvasClass & canvas)
 	if (Game.IsValid && Game.When[0] != '\0') {
 		snprintf(rightline, sizeof(rightline), "LOGGED %s", Game.When);
 	}
-	std::string map = Game.IsValid ? Game.Map : "NO ENGAGEMENT ON RECORD";
+	std::string map = Game.IsValid ? Game.Map : "";
 	Upper(map);
-	std::string title = "VIEW 01 " DOT " LAST SKIRMISH " DOT " " + map;
+	std::string title = Game.IsValid ? "LAST SKIRMISH " DOT " " + map : std::string("LAST SKIRMISH");
 	View_Chrome(canvas, title.c_str(), rightline[0] != '\0' ? rightline : nullptr, Game.IsValid ? (Game.Firestorm ? "RULES FIRESTORM" : "RULES TIBERIAN SUN") : nullptr);
 
 	if (!Game.IsValid) {
-		canvas.Text(VIEW_X + VIEW_W / 2.0f, VIEW_Y + VIEW_H - 220.0f, "NO ENGAGEMENT ON RECORD", SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.1f);
-		canvas.Text(VIEW_X + VIEW_W / 2.0f, VIEW_Y + VIEW_H - 150.0f, "Finish a skirmish and its outcome and a still of the battlefield appear here.", SHELL_FONT_BODY, 28.0f, SHELL_SOFT, SHELL_ALIGN_CENTER);
+		canvas.Text(VIEW_X + VIEW_W / 2.0f, VIEW_Y + VIEW_H - 220.0f, "NO SKIRMISH YET", SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.1f);
 		return;
 	}
 
@@ -3931,7 +4147,6 @@ void ShellMenuClass::Draw_Network_Frame(ShellCanvasClass & canvas, float t)
 {
 	int const links = (int)(sizeof(WORLD_LINKS) / sizeof(WORLD_LINKS[0]));
 	int const nodes = (int)(sizeof(WORLD_NODES) / sizeof(WORLD_NODES[0]));
-	int linked = 0;
 	int node_state[sizeof(WORLD_NODES) / sizeof(WORLD_NODES[0])] = {};
 
 	canvas.Set_Clip(NET_MAP_X + 1.0f, NET_MAP_Y + 1.0f, NET_MAP_W - 2.0f, NET_MAP_H - 2.0f);
@@ -3968,7 +4183,6 @@ void ShellMenuClass::Draw_Network_Frame(ShellCanvasClass & canvas, float t)
 			continue;
 		}
 
-		linked++;
 		Net_Draw_Arc(canvas, from, to, 1.0f, 6.0f, SHELL_GREEN, 28);
 		Net_Draw_Arc(canvas, from, to, 1.0f, 2.5f, SHELL_GREEN, 180);
 
@@ -4017,6 +4231,11 @@ void ShellMenuClass::Draw_Network_Frame(ShellCanvasClass & canvas, float t)
 		canvas.Fill(bx, ly - 3.0f, lw + 14.0f, 26.0f, 0x06090D, 195);
 		canvas.Text(lx, ly, node.Code, SHELL_FONT_MONO, 19.0f, nstate == 2 ? SHELL_WHITE : SHELL_SOFT, node.Align, 0.12f);
 	}
+	for (auto const & region : HoloRelays::EPIC_REGIONS) {
+		float point[2];
+		Net_Point((float)region.Lon, (float)region.Lat, point);
+		Holo_Draw_Epic_Region(canvas, point[0], point[1], 14.0f);
+	}
 
 	canvas.Clear_Clip();
 
@@ -4033,43 +4252,6 @@ void ShellMenuClass::Draw_Network_Frame(ShellCanvasClass & canvas, float t)
 	canvas.Fill(scan_x - 2.0f, NET_MAP_Y, 4.0f, 12.0f, SHELL_GREEN);
 	canvas.Fill(clamped_x - scan_tw * 0.5f - 8.0f, NET_MAP_Y + 14.0f, scan_tw + 16.0f, 24.0f, 0x06090D, 215);
 	canvas.Text(clamped_x, NET_MAP_Y + 17.0f, scan_tag, SHELL_FONT_MONO, 16.0f, SHELL_GREEN, SHELL_ALIGN_CENTER, 0.1f, 220);
-
-	// Bottom EVA uplink status + compact DEFCON readiness steps.
-	float const footy = VIEW_Y + VIEW_H - 112.0f;
-	bool const blink = std::fmod(t, 1.0f) < 0.6f;
-	canvas.Fill(VIEW_X + 72.0f, footy + 4.0f, 16.0f, 16.0f, blink ? SHELL_GREEN : SHELL_RULE2);
-
-	char line[64];
-	int const dots = (int)(t * 3.0f) % 4;
-	if (linked >= 10) {
-		snprintf(line, sizeof(line), "EVA UPLINK  //  GLOBAL RELAY SYNCHRONIZED");
-	} else {
-		snprintf(line, sizeof(line), "EVA UPLINK  //  ESTABLISHING LINKS%.*s", dots, "...");
-	}
-	canvas.Text(VIEW_X + 104.0f, footy, line, SHELL_FONT_MONO, 24.0f, SHELL_GREEN, SHELL_ALIGN_LEFT, 0.14f);
-
-	int const defcon = 5 - std::clamp((linked * 4) / std::max(1, links), 0, 4);
-	static unsigned const _defcon_colors[5] = {SHELL_RED, 0xF07838, SHELL_AMBER, SHELL_GREEN, SHELL_BLUE};
-	snprintf(line, sizeof(line), "LINKS %d/%d", linked, links);
-	float const linksw = canvas.Measure(line, SHELL_FONT_MONO, 24.0f, 0.14f);
-	canvas.Text(VIEW_X + VIEW_W - 72.0f, footy, line, SHELL_FONT_MONO, 24.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT, 0.14f);
-
-	float const strip_right = VIEW_X + VIEW_W - 72.0f - linksw - 48.0f;
-	float const block_w = 34.0f;
-	float const block_gap = 6.0f;
-	float const blocks_x = strip_right - (block_w * 5.0f + block_gap * 4.0f);
-	canvas.Text(blocks_x - 18.0f, footy + 2.0f, "DEFCON", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
-	for (int level = 5; level >= 1; level--) {
-		int const slot = 5 - level;
-		float const bx = blocks_x + slot * (block_w + block_gap);
-		bool const active = (level == defcon);
-		unsigned const color = _defcon_colors[level - 1];
-		canvas.Fill(bx, footy - 4.0f, block_w, 32.0f, active ? color : SHELL_BLACK, active ? 255 : 210);
-		canvas.Frame(bx, footy - 4.0f, block_w, 32.0f, 2.0f, active ? color : SHELL_RULE);
-		char num[4];
-		snprintf(num, sizeof(num), "%d", level);
-		canvas.Text(bx + block_w * 0.5f, footy + 1.0f, num, SHELL_FONT_MONO, 20.0f, active ? SHELL_BLACK : SHELL_MUTED, SHELL_ALIGN_CENTER);
-	}
 }
 
 
@@ -4093,17 +4275,9 @@ float const ARC_BAR_H = 12.0f;
 
 unsigned Save_Accent_Color(SaveEntryType const & entry)
 {
-	if (entry.Side == 1) return(SHELL_RED);
-	if (entry.Side == 0) return(SHELL_AMBER);
+	if (entry.Art.Side == 1) return(SHELL_RED);
+	if (entry.Art.Side == 0) return(SHELL_AMBER);
 	return(SHELL_BLUE);
-}
-
-char const * Save_Kind_Label(int game_kind, bool is_wdt = false)
-{
-	if (is_wdt) return("WDT");
-	if (game_kind == GAME_NORMAL) return("CAMPAIGN");
-	if (game_kind == GAME_SKIRMISH) return("SKIRMISH");
-	return("MULTIPLAYER");
 }
 
 }
@@ -4113,7 +4287,7 @@ void ShellMenuClass::Draw_Archive_Base(ShellCanvasClass & canvas)
 {
 	char count[32];
 	snprintf(count, sizeof(count), Saves.size() == 1 ? "%d FILE" : "%d FILES", (int)Saves.size());
-	View_Chrome(canvas, "VIEW 01 " DOT " ARCHIVE " DOT " EVA RECORD INDEX", count, Options.AutoSaveInterval > 0 ? "AUTOSAVE ON" : "AUTOSAVE OFF");
+	View_Chrome(canvas, "SAVES", count, nullptr);
 
 	// Left tactical recon monitor frame and drafting grid.
 	canvas.Fill(ARC_MON_X, ARC_MON_Y, ARC_MON_W, ARC_MON_H, SHELL_BLACK);
@@ -4127,11 +4301,6 @@ void ShellMenuClass::Draw_Archive_Base(ShellCanvasClass & canvas)
 	Draw_EVA_Corner_Brackets(canvas, ARC_MON_X - 6.0f, ARC_MON_Y - 6.0f, ARC_MON_W + 12.0f, ARC_MON_H + 12.0f, 20.0f, 2.5f, SHELL_SOFT, 180);
 
 	// Right dossier queue header and non-interactive slot backing.
-	int const shown = std::min((int)Saves.size(), 6);
-	char index_info[32];
-	snprintf(index_info, sizeof(index_info), "%d / %d", shown, (int)Saves.size());
-	canvas.Text(ARC_LIST_X, ARC_LIST_Y, "BROADCAST QUEUE  " DOT "  PREVIEW ONLY", SHELL_FONT_MONO, 19.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-	canvas.Text(ARC_LIST_X + ARC_LIST_W, ARC_LIST_Y, index_info, SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.12f);
 
 	float const slot_y0 = ARC_LIST_Y + 38.0f;
 	float const slot_h = 120.0f;
@@ -4168,29 +4337,45 @@ void ShellMenuClass::Draw_Archive_Frame(ShellCanvasClass & canvas, float t)
 		float const scan_y = ARC_MON_Y + 4.0f + std::fmod(t * 140.0f, ARC_MON_H - 8.0f);
 		canvas.Fill(ARC_MON_X + 2.0f, scan_y, ARC_MON_W - 4.0f, 2.0f, SHELL_BLUE, 60);
 
-		canvas.Text(cx, cy + 216.0f, "NO ARCHIVED RECORDS", SHELL_FONT_DISPLAY, 36.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.1f);
-		canvas.Text(cx, cy + 274.0f, "Save a campaign or skirmish to index tactical records here.", SHELL_FONT_BODY, 24.0f, SHELL_MUTED, SHELL_ALIGN_CENTER);
+		canvas.Text(cx, cy + 216.0f, "NO SAVES", SHELL_FONT_DISPLAY, 36.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.1f);
 
-		for (int slot = 0; slot < 6; slot++) {
-			float const y = slot_y0 + slot * (slot_h + slot_gap);
-			char tag[16];
-			snprintf(tag, sizeof(tag), "%02d", slot + 1);
-			canvas.Text(ARC_LIST_X + 24.0f, y + 48.0f, tag, SHELL_FONT_MONO, 20.0f, SHELL_RULE2);
-			canvas.Text(ARC_LIST_X + 74.0f, y + 48.0f, "EMPTY RECORD SLOT", SHELL_FONT_MONO, 20.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.12f);
-		}
-
-		canvas.Text(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 112.0f, "EVA ARCHIVE  //  STANDBY", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.16f);
-		canvas.Text(VIEW_X + VIEW_W - 72.0f, VIEW_Y + VIEW_H - 112.0f, "0 / 0 INDEXED", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 		return;
 	}
 
-	int const shown = std::min((int)Saves.size(), 6);
-	float const cycle_seconds = 3.2f;
-	float const cycle_pos = t / cycle_seconds;
-	int const active = ((int)std::floor(cycle_pos)) % shown;
+	int const count = (int)Saves.size();
+	int const shown = std::min(count, 6);
+	float const cycle_pos = AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL ? t / 7.0f : 0.0f;
+	int const active = ((int)std::floor(cycle_pos)) % count;
+	int const first = std::clamp(active - 2, 0, count - shown);
 	float const phase = cycle_pos - std::floor(cycle_pos);
 
 	SaveEntryType const & cur = Saves[active];
+	if (FlatPreviewIndex != active) {
+		FlatPreviewIndex = active;
+		for (int i = first; i < first + shown; ++i) {
+			SaveEntryType & entry = Saves[i];
+			if (!entry.Description.empty()) continue;
+			entry.Unrated = Savefile_Is_Unrated(entry.Name.c_str());
+			entry.IsWDT = Savefile_Is_WDT(entry.Name.c_str());
+			SaveVersionInfo info;
+			if (Get_Savefile_Info(entry.Name.c_str(), &info)) {
+				entry.HasInfo = true;
+				entry.Compatible = Is_Compatible_Save_Version(info.Get_Internal_Version());
+				entry.Description = Save_Display_Title(Shell_From_Ansi(info.Get_Scenario_Description()));
+				entry.House = Shell_From_Ansi(info.Get_Player_House());
+				entry.Art = Save_Art(info.Get_Game_Type(), entry.IsWDT, info.Get_Player_House(), info.Get_Campaign_Number(),
+					info.Get_Scenario_Number(), entry.Time.dwLowDateTime);
+				entry.GameKind = info.Get_Game_Type();
+			}
+			if (entry.Description.empty()) entry.Description = Save_File_Stem(entry.Name);
+		}
+		Save_Archive_Pixels(cur.Name.c_str(), FlatPreview, FlatPreviewW, FlatPreviewH, cur.Art, cur.Description);
+	}
+	if (count > 1) {
+		char index_info[32];
+		snprintf(index_info, sizeof(index_info), "%d / %d", active + 1, count);
+		canvas.Text(ARC_LIST_X + ARC_LIST_W, ARC_LIST_Y, index_info, SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.12f);
+	}
 	unsigned const accent = Save_Accent_Color(cur);
 	char const * mode_str = cur.HasInfo ? Save_Kind_Label(cur.GameKind, cur.IsWDT) : "ARCHIVE";
 	std::string house_str = cur.House;
@@ -4229,13 +4414,13 @@ void ShellMenuClass::Draw_Archive_Frame(ShellCanvasClass & canvas, float t)
 	canvas.Text(ARC_MON_X + ARC_MON_W - 56.0f, ARC_MON_Y + 17.0f, cur.Name.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.08f);
 
 	canvas.Set_Clip(feed_x, feed_y, feed_w, feed_h);
-	if (!cur.Thumb.empty() && cur.ThumbW > 0 && cur.ThumbH > 0) {
-		float const fit = std::min(feed_w / (float)cur.ThumbW, feed_h / (float)cur.ThumbH);
-		float const dw = cur.ThumbW * fit;
-		float const dh = cur.ThumbH * fit;
+	if (!FlatPreview.empty() && FlatPreviewW > 0 && FlatPreviewH > 0) {
+		float const fit = std::min(feed_w / (float)FlatPreviewW, feed_h / (float)FlatPreviewH);
+		float const dw = FlatPreviewW * fit;
+		float const dh = FlatPreviewH * fit;
 		float const dx = feed_x + (feed_w - dw) * 0.5f;
 		float const dy = feed_y + (feed_h - dh) * 0.5f;
-		canvas.Draw_Pixels(cur.Thumb.data(), cur.ThumbW, cur.ThumbH, dx, dy, dw, dh);
+		canvas.Draw_Pixels(FlatPreview.data(), FlatPreviewW, FlatPreviewH, dx, dy, dw, dh);
 		canvas.Fill(feed_x, feed_y, feed_w, feed_h, SHELL_BLACK, 45);
 		canvas.Frame(dx, dy, dw, dh, 2.0f, SHELL_RULE2, 180);
 
@@ -4257,7 +4442,7 @@ void ShellMenuClass::Draw_Archive_Frame(ShellCanvasClass & canvas, float t)
 		float const angle = std::fmod(t * 75.0f, 360.0f);
 		canvas.Arc(cx, cy, 180.0f, 180.0f, angle - 90.0f, 32.0f, 4.0f, accent, 200);
 
-		char const * watermark = cur.Side == 1 ? "NOD.PNG" : (cur.Side == 0 ? "GDI.PNG" : "EVA.PNG");
+		char const * watermark = cur.Art.Side == 1 ? "NOD.PNG" : (cur.Art.Side == 0 ? "GDI.PNG" : "EVA.PNG");
 		int iw = 0;
 		int ih = 0;
 		if (Shell_Image_Size(watermark, iw, ih) && iw > 0 && ih > 0) {
@@ -4304,9 +4489,9 @@ void ShellMenuClass::Draw_Archive_Frame(ShellCanvasClass & canvas, float t)
 	}
 
 	// Right Dossier Stack: highlights the currently indexed record and links it to the monitor.
-	for (int index = 0; index < shown; index++) {
+	for (int index = first; index < first + shown; index++) {
 		SaveEntryType const & item = Saves[index];
-		float const y = slot_y0 + index * (slot_h + slot_gap);
+		float const y = slot_y0 + (index - first) * (slot_h + slot_gap);
 		bool const is_active = (index == active);
 		unsigned const item_accent = Save_Accent_Color(item);
 
@@ -4343,16 +4528,12 @@ void ShellMenuClass::Draw_Archive_Frame(ShellCanvasClass & canvas, float t)
 			canvas.Text(ARC_LIST_X + ARC_LIST_W - 24.0f - dw - 18.0f, y + 72.0f, "UNRATED", SHELL_FONT_MONO, 18.0f, SHELL_RED, SHELL_ALIGN_RIGHT, 0.1f);
 		}
 	}
-	for (int slot = shown; slot < 6; slot++) {
-		float const y = slot_y0 + slot * (slot_h + slot_gap);
-		canvas.Text(ARC_LIST_X + 26.0f, y + 48.0f, "EMPTY RECORD SLOT", SHELL_FONT_MONO, 18.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.12f);
-	}
 
 	// Segmented EVA timeline scrubber across the indexed saves.
 	float const seg_gap = 10.0f;
 	float const seg_w = (ARC_BAR_W - seg_gap * (shown - 1)) / (float)shown;
-	for (int index = 0; index < shown; index++) {
-		float const sx = ARC_BAR_X + index * (seg_w + seg_gap);
+	for (int index = first; index < first + shown; index++) {
+		float const sx = ARC_BAR_X + (index - first) * (seg_w + seg_gap);
 		if (index < active) {
 			canvas.Fill(sx, ARC_BAR_Y, seg_w, ARC_BAR_H, accent, 100);
 		} else if (index == active) {
@@ -4365,7 +4546,7 @@ void ShellMenuClass::Draw_Archive_Frame(ShellCanvasClass & canvas, float t)
 
 	char status[64];
 	if (shown > 1) {
-		snprintf(status, sizeof(status), "EVA ARCHIVE  //  CYCLING RECORD %02d OF %02d", active + 1, shown);
+		snprintf(status, sizeof(status), "EVA ARCHIVE  //  RECORD %02d OF %02d", active + 1, count);
 	} else {
 		snprintf(status, sizeof(status), "EVA ARCHIVE  //  RECORD 01 OF 01");
 	}
@@ -4381,7 +4562,7 @@ void ShellMenuClass::Draw_Archive_Frame(ShellCanvasClass & canvas, float t)
 void ShellMenuClass::Draw_Options_Base(ShellCanvasClass & canvas)
 {
 	Draw_Iso_Field(canvas, 0.0f);
-	View_Chrome(canvas, "VIEW 01 " DOT " CONFIGURATION SUMMARY", "SUN.INI", nullptr);
+	View_Chrome(canvas, "OPTIONS", nullptr, nullptr);
 }
 
 
@@ -4402,8 +4583,8 @@ void ShellMenuClass::Draw_Options_Frame(ShellCanvasClass & canvas, float t)
 	std::vector<BlockType> blocks;
 
 	// Display: a wide slab carrying the output resolution.
-	snprintf(buffer, sizeof(buffer), "%d " TIMES " %d " DOT " NATIVE", ScreenWidth, ScreenHeight);
-	blocks.push_back({-6.0f, -6.0f, "DSP", buffer});
+	snprintf(buffer, sizeof(buffer), "%d " TIMES " %d", ScreenWidth, ScreenHeight);
+	blocks.push_back({-6.0f, -6.0f, "SCREEN", buffer});
 	Draw_Iso_Box(canvas, iso, -6.5f, -6.5f, 3.6f, 2.4f, 0.35f, SHELL_WHITE, left, right);
 
 	// Audio: one column per channel, as tall as its volume.
@@ -4414,16 +4595,16 @@ void ShellMenuClass::Draw_Options_Frame(ShellCanvasClass & canvas, float t)
 		float height = std::max(0.1f, (std::clamp(volumes[index], 0.0f, 1.0f) + bob) * 3.0f);
 		Draw_Iso_Box(canvas, iso, -1.2f + index * 0.9f, -6.5f, 0.6f, 0.6f, height, tops[index], left, right);
 	}
-	snprintf(buffer, sizeof(buffer), "FX %d " DOT " VOX %d " DOT " MUS %d", (int)(volumes[0] * 100), (int)(volumes[1] * 100), (int)(volumes[2] * 100));
-	blocks.push_back({-0.6f, -6.2f, "AUD", buffer});
+	snprintf(buffer, sizeof(buffer), "EFFECTS %d " DOT " VOICE %d " DOT " MUSIC %d", (int)(volumes[0] * 100), (int)(volumes[1] * 100), (int)(volumes[2] * 100));
+	blocks.push_back({-0.6f, -6.2f, "SOUND", buffer});
 
 	// Speed: a stack of plates, one per notch faster than the slowest setting.
 	static char const * const _speeds[] = {"FASTEST", "FASTER", "FAST", "MODERATE", "SLOW", "SLOWER", "SLOWEST"};
-	int speed = std::clamp(Options.GameSpeed, 0, 6);
+	int speed = std::clamp(Options_Own_Game_Speed(), 0, 6);
 	for (int plate = 0; plate < 7 - speed; plate++) {
 		Draw_Iso_Box(canvas, iso, 3.0f, -6.5f, 1.6f, 1.6f, 0.22f + plate * 0.3f, plate == 6 - speed ? SHELL_GREEN : 0x2A3036, left, right);
 	}
-	blocks.push_back({3.8f, -5.7f, "SPD", _speeds[speed]});
+	blocks.push_back({3.8f, -5.7f, "SPEED", _speeds[speed]});
 
 	// Scroll rate.
 	int rate = std::clamp(Options.ScrollRate, 0, 9);
@@ -4431,7 +4612,7 @@ void ShellMenuClass::Draw_Options_Frame(ShellCanvasClass & canvas, float t)
 		Draw_Iso_Box(canvas, iso, -6.5f + step * 0.38f, -1.5f, 0.28f, 1.2f, 0.25f + step * 0.12f, step == rate ? SHELL_BLUE : 0x2A3036, left, right);
 	}
 	snprintf(buffer, sizeof(buffer), "RATE %d " DOT " EDGE %s", rate, Options.DisableEdgeScrolling ? "OFF" : "ON");
-	blocks.push_back({-5.0f, -0.9f, "SCR", buffer});
+	blocks.push_back({-5.0f, -0.9f, "SCROLL", buffer});
 
 	// Detail: one layer per detail level.
 	static char const * const _details[] = {"LOW", "MEDIUM", "HIGH"};
@@ -4439,7 +4620,7 @@ void ShellMenuClass::Draw_Options_Frame(ShellCanvasClass & canvas, float t)
 	for (int layer = 0; layer <= detail; layer++) {
 		Draw_Iso_Box(canvas, iso, -0.8f + layer * 0.2f, -1.5f + layer * 0.2f, 1.8f - layer * 0.4f, 1.8f - layer * 0.4f, 0.3f + layer * 0.4f, layer == detail ? SHELL_AMBER : 0x2A3036, left, right);
 	}
-	blocks.push_back({0.1f, -0.6f, "DTL", _details[detail]});
+	blocks.push_back({0.1f, -0.6f, "DETAIL", _details[detail]});
 
 	// Interface switches: lit cubes for the ones that are on.
 	bool switches[3] = {Options.ToolTips, Options.ActionLines, Options.SidebarCameoText};
@@ -4727,9 +4908,9 @@ void ShellMenuClass::Draw_Campaign_Frame(ShellCanvasClass & canvas, float t)
 	if (Page == PAGE_CAMPAIGN && CampaignPicked && Focus >= 0 && Focus < (int)Items.size() && Items[Focus].Action == ACT_CAMPAIGN) {
 		focused = &Items[Focus];
 	}
-	char const * title = "VIEW 01 " DOT " CAMPAIGN " DOT " INTRO FEED";
+	char const * title = "CAMPAIGN " DOT " INTRO FEED";
 	if (focused != nullptr) {
-		title = focused->Preview == PREVIEW_CAMPAIGN_FS ? "VIEW 01 " DOT " INTRO FEED " DOT " FIRESTORM" : "VIEW 01 " DOT " INTRO FEED " DOT " TIBERIAN SUN";
+		title = focused->Preview == PREVIEW_CAMPAIGN_FS ? "INTRO FEED " DOT " FIRESTORM" : "INTRO FEED " DOT " TIBERIAN SUN";
 	}
 
 	std::vector<std::string> names;
@@ -5289,7 +5470,7 @@ void ShellMenuClass::Draw_Stats_Base(ShellCanvasClass & canvas)
 	std::string profile = Profiles.Name();
 	Upper(profile);
 	if (profile.size() > 24) profile.resize(24);
-	View_Chrome(canvas, "VIEW 01 " DOT " SERVICE RECORD", profile.c_str(), "RECORD.INI");
+	View_Chrome(canvas, "STATISTICS", profile.c_str(), nullptr);
 
 	PlayStatsTotalsType const & all = Record.Totals[STATS_ALL];
 	bool any = all.Played > 0;
@@ -5390,7 +5571,7 @@ void ShellMenuClass::Draw_Achievements_Base(ShellCanvasClass & canvas)
 	std::string profile = Profiles.Name();
 	Upper(profile);
 	if (profile.size() > 24) profile.resize(24);
-	View_Chrome(canvas, "VIEW 01 " DOT " ACHIEVEMENTS", profile.c_str(), "ACHIEVE.INI");
+	View_Chrome(canvas, "ACHIEVEMENTS", profile.c_str(), nullptr);
 
 	Achievements_Refresh();
 	int const total = Achievements_Count();
@@ -5434,7 +5615,7 @@ void ShellMenuClass::Draw_Achievements_Base(ShellCanvasClass & canvas)
 		std::string name = Shell_Achievement_Fit(canvas, def->Name.c_str(), SHELL_FONT_DISPLAY, size, 20.0f, lw - 88.0f);
 		canvas.Text(lx + 88.0f, ly + 4.0f, name.c_str(), SHELL_FONT_DISPLAY, size, SHELL_WHITE);
 		std::string date = Achievements_Progress(earned[row]).Date;
-		std::string line = std::string(Achievements_Tier_Name(def->Tier)) + "  " DOT "  " + (date.size() >= 10 ? date.substr(0, 10) : std::string(EN_DASH));
+		std::string line = std::string(Achievements_Tier_Name(def->Tier)) + "  " DOT "  " + (date.size() >= 10 ? Shell_Short_Date(date) : std::string(EN_DASH));
 		canvas.Text(lx + 88.0f, ly + 48.0f, line.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
 		ly += 100.0f;
 	}
@@ -5496,11 +5677,11 @@ void ShellMenuClass::Draw_Tour_Frame(ShellCanvasClass & canvas, float t, bool ov
 			active ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_CENTER, 0.14f);
 	}
 
-	char const * status = "NO CYCLE ON RECORD " DOT " CHOOSE A SIDE TO BEGIN";
+	char const * status = "NO TOUR STARTED";
 	if (!FirestormInstalled) {
 		status = "FIRESTORM NOT INSTALLED";
 	} else if (TourValid) {
-		status = TourFront > 0 ? "TOUR IN PROGRESS " DOT " THE FRONT IS OPEN" : "TOUR DECIDED " DOT " A NEW TOUR AWAITS";
+		status = TourFront > 0 ? "TOUR IN PROGRESS" : "TOUR DECIDED";
 	}
 	canvas.Text(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 112.0f, status, SHELL_FONT_MONO, 26.0f, FirestormInstalled ? SHELL_GREEN : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.16f);
 }
@@ -5514,7 +5695,6 @@ void ShellMenuClass::Draw_Quit_Frame(ShellCanvasClass & canvas, float t)
 	canvas.Ellipse_Outline(cx, cy, 220.0f, 220.0f, 3.0f, SHELL_RULE2);
 	canvas.Arc(cx, cy, 220.0f, 220.0f, -90.0f, 360.0f * std::fmod(t / 4.0f, 1.0f), 6.0f, SHELL_RED);
 	canvas.Text(cx, cy - 30.0f, "STANDBY", SHELL_FONT_DISPLAY, 48.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.14f, (int)(120 + 135 * fade));
-	canvas.Text(cx, cy + 300.0f, "Settings and your skirmish record are already saved.", SHELL_FONT_BODY, 28.0f, SHELL_SOFT, SHELL_ALIGN_CENTER);
 }
 
 }
@@ -5575,21 +5755,6 @@ HoloRectType Holo_Tile_Rect(int index, int count)
 	float const w = (right - left) / (float)columns;
 	return(HoloRectType{left + index * w, 1996.0f, w, 110.0f});
 }
-
-std::string Make_Hex_Sample(std::string const & seed)
-{
-	static char const hex[] = "0123456789ABCDEF";
-	std::string out;
-	unsigned h = 2166136261u;
-	for (unsigned char c : seed) h = (h ^ c) * 16777619u;
-	for (int i = 0; i < 160; i++) {
-		h ^= h << 13; h ^= h >> 17; h ^= h << 5;
-		out.push_back(hex[(h >> 4) & 0xF]);
-		out.push_back(hex[h & 0xF]);
-	}
-	return(out);
-}
-
 
 bool Resolve_Campaign_Map_Stage(char const * preferred_code, bool fs, bool nod, std::string & stage_out, int & target_key_out, double & lat_out, double & lon_out)
 {
@@ -5653,29 +5818,104 @@ bool ShellMenuClass::Holo_Nod(void) const
 }
 
 
-void ShellMenuClass::Ensure_Archive_Items(void)
+void ShellMenuClass::Step_Archive(int delta)
 {
-	if (!ArchiveDirty) return;
-	ArchiveDirty = false;
-	ArchiveItems.clear();
-	char datebuf[64];
-	for (size_t i = 0; i < Saves.size() && i < 6; i++) {
-		SaveEntryType const & s = Saves[i];
-		HoloArchiveItemType a;
-		a.Title = s.Description.empty() ? s.Name : s.Description;
-		a.Kind = s.IsWDT ? "WORLD DOMINATION" : (s.GameKind == 0 ? "CAMPAIGN" : "SKIRMISH");
-		a.Side = s.Side == 1 ? "NOD" : (s.Side == 0 ? "GDI" : (s.House.empty() ? "UNKNOWN" : s.House));
-		a.Slot = std::to_string(i + 1) + " / " + std::to_string(std::min<size_t>(6, Saves.size()));
-		Format_Date(s.Time, datebuf, sizeof(datebuf));
-		a.Date = datebuf;
-		a.Thumb = s.Thumb;
-		a.ThumbW = s.ThumbW;
-		a.ThumbH = s.ThumbH;
-		a.Hex = Save_Thumbnail_Read_Hex(s.Name.c_str());
-		if (a.Hex.empty()) a.Hex = Make_Hex_Sample(s.Name + a.Date);
-		ArchiveItems.push_back(std::move(a));
+	int const count = (int)ArchiveItems.size();
+	if (count <= 1) return;
+	int const next = (ArchiveIndex + count + delta) % count;
+	ArchiveTurn.Start(ArchiveIndex, next, count, AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL);
+	ArchiveIndex = next;
+	ArchiveManual = true;
+	ArchiveSeconds = 0;
+	if (delta && !Holo_Shot_Folder()) Shell_Play_Sound(SHELL_SFX_ROLLOVER);
+}
+
+
+void ShellMenuClass::Ensure_Archive_Items(double dt)
+{
+	using namespace HoloArchive;
+	bool const campaign = Page == PAGE_CAMPAIGN;
+	if (ArchiveDirty || campaign != ArchiveCampaign) {
+		ArchiveDirty = false;
+		ArchiveCampaign = campaign;
+		ArchiveManual = false;
+		ArchiveHover = -1;
+		ArchiveIndex = 0;
+		ArchiveSeconds = 0;
+		ArchiveTurn = {};
+		ArchiveItems.clear();
+		std::fill(std::begin(ArchiveSlots), std::end(ArchiveSlots), -1);
+		LoadOptionsClass loader;
+		for (auto const & save : Saves) {
+			WIN32_FIND_DATAA find = {};
+			std::snprintf(find.cFileName, sizeof(find.cFileName), "%s", save.Name.c_str());
+			find.ftLastWriteTime = save.Time;
+			FileEntryClass entry;
+			if (!loader.Read_File(&entry, &find)) continue;
+			if (campaign && !Save_List_Shows(SaveListKind::Campaign, entry.Type == GAME_NORMAL, entry.IsWDT)) continue;
+			auto & item = ArchiveItems.emplace_back();
+			item.File = save.Name;
+			item.Title = Save_Display_Title(Shell_From_Ansi(entry.Descr));
+			if (item.Title.empty()) item.Title = Save_File_Stem(save.Name);
+			item.Kind = Save_Kind_Label(entry.Type, entry.IsWDT);
+			item.Art = Save_Art(entry);
+			FILETIME local;
+			SYSTEMTIME when;
+			if (FileTimeToLocalFileTime(&save.Time, &local) && FileTimeToSystemTime(&local, &when)) {
+				char day[32] = {};
+				GetDateFormatA(LOCALE_INVARIANT, 0, &when, "dd-MMM-yy", day, sizeof(day));
+				char date[64];
+				std::snprintf(date, sizeof(date), "%s   %02d:%02d", day, when.wHour, when.wMinute);
+				item.Date = date;
+			}
+		}
 	}
-	if (ArchiveIndex >= (int)ArchiveItems.size()) ArchiveIndex = 0;
+
+	int const count = (int)ArchiveItems.size();
+	if (!count) return;
+	if (count > 1 && !ArchiveManual && ArchiveHover < 0 && AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL) {
+		ArchiveSeconds += dt;
+		if (ArchiveSeconds >= 7.0) {
+			ArchiveSeconds = 0;
+			ArchiveTurn.Start(ArchiveIndex, (ArchiveIndex + 1) % count, count, true);
+			ArchiveIndex = (ArchiveIndex + 1) % count;
+		}
+	}
+
+	ArchiveTurn.Advance(dt);
+
+	// Only the three visible pictures occupy GPU memory. A scroll reuses their common neighbours.
+	if (ArchiveGeneration != GpuShell_Generation()) {
+		ArchiveGeneration = GpuShell_Generation();
+		std::fill(std::begin(ArchiveSlots), std::end(ArchiveSlots), -1);
+	}
+	int const shown = std::min(count, VISIBLE);
+	int visible[VISIBLE];
+	for (int card = 0; card < shown; ++card) visible[card] = Index(ArchiveIndex, count, card);
+	for (int card = 0; card < shown; ++card) {
+		int const index = visible[card];
+		auto & item = ArchiveItems[index];
+		int slot = 0;
+		while (slot < VISIBLE && ArchiveSlots[slot] != index) ++slot;
+		if (slot < VISIBLE) {
+			if (item.Width == 0 || GpuShell_Has_Layer(item.Layer)) continue;
+		} else {
+			slot = 0;
+			while (slot < VISIBLE && std::find(visible, visible + shown, ArchiveSlots[slot]) != visible + shown) ++slot;
+			if (slot == VISIBLE) continue;
+			if (ArchiveSlots[slot] >= 0) std::string().swap(ArchiveItems[ArchiveSlots[slot]].Hex);
+			ArchiveSlots[slot] = index;
+		}
+		item.Layer = HOLO_ARCHIVE_THUMB_0 + slot;
+		std::vector<uint32_t> pixels;
+		if (Save_Archive_Pixels(item.File.c_str(), pixels, item.Width, item.Height, item.Art, item.Title)) {
+			item.Hex = Hex_Sample(pixels);
+			GpuShell_Upload(item.Layer, pixels.data(), item.Width, item.Height);
+		} else {
+			item.Hex.clear();
+			item.Width = item.Height = 0;
+		}
+	}
 }
 
 
@@ -5700,7 +5940,7 @@ void ShellMenuClass::Ensure_Skirmish_Preview(void)
 		} else {
 			preview.Read_INI_Preview(map.c_str());
 		}
-		Read_Preview_Pixels(preview, SkirmishPreview.Thumb, SkirmishPreview.ThumbW, SkirmishPreview.ThumbH);
+		Preview_Pixels(preview, SkirmishPreview.Thumb, SkirmishPreview.ThumbW, SkirmishPreview.ThumbH);
 		static unsigned const cols[8] = {0xFFBE5E, 0xFF533B, 0x63D297, 0x5CC7FF, 0xB9A0FF, 0xFFDA54, 0xE685FF, 0x9BB7C9};
 		int added = 0;
 		for (int i = 0; i < MapPreviewClass::MAX_PREVIEW_WAYPOINTS && added < 8; i++) {
@@ -5724,7 +5964,7 @@ void ShellMenuClass::Ensure_Skirmish_Preview(void)
 		} else {
 			MapPreviewClass preview;
 			preview.Read_INI_Preview("G_CANYON.MAP");
-			if (Read_Preview_Pixels(preview, SkirmishPreview.Thumb, SkirmishPreview.ThumbW, SkirmishPreview.ThumbH)) {
+			if (Preview_Pixels(preview, SkirmishPreview.Thumb, SkirmishPreview.ThumbW, SkirmishPreview.ThumbH)) {
 				SkirmishPreview.MapName = "GRAND CANYON";
 				SkirmishPreview.OpponentText = "SKIRMISH";
 				static unsigned const cols[8] = {0xFFBE5E, 0xFF533B, 0x63D297, 0x5CC7FF, 0xB9A0FF, 0xFFDA54, 0xE685FF, 0x9BB7C9};
@@ -5783,14 +6023,15 @@ void ShellMenuClass::Render_Holo_Page(void)
 		&& HoloBackdropTheme == (int)theme
 		&& HoloBackdropWordmark == WordmarkPresent
 		&& HoloBackdropScale == Scale && HoloBackdropOffX == OffX && HoloBackdropOffY == OffY);
-	bool const partial = (Page == PAGE_MAIN && backdrop_ok && !HoloFade && !HoloSchemeFade
+	bool const partial = (Page == PAGE_MAIN && backdrop_ok && !HoloSchemeFade
 		&& !HoloMarquees.Overflowed && !holo.Layers_Lost()
 		&& holo.Can_Reuse_Page(ScreenWidth, ScreenHeight, this));
 
-	static HoloRectType const dirty_rects[3] = {
+	static HoloRectType const dirty_rects[4] = {
 		{1700.0f, 32.0f, 2140.0f, 210.0f},		// #head strip + feathered radial halo
 		{150.0f, 500.0f, 1320.0f, 1620.0f},		// #deck + bottom-left links
 		{1750.0f, 1900.0f, 1970.0f, 115.0f},	// bottom-right contextual #message
+		{1480.0f, 2020.0f, 2240.0f, 70.0f},		// the cloud backup's line
 	};
 
 	ShellCanvasClass & canvas = partial
@@ -5798,6 +6039,7 @@ void ShellMenuClass::Render_Holo_Page(void)
 		: holo.Begin_Page(ScreenWidth, ScreenHeight, Scale, OffX, OffY);
 	Hits.clear();
 	HoloMarquees.Begin(holo.Now());
+	HoloLogos.Begin(holo.Now());
 
 	if (partial) {
 		uint32_t * dst = canvas.Get_Pixels();
@@ -5814,8 +6056,11 @@ void ShellMenuClass::Render_Holo_Page(void)
 		}
 	} else {
 		// MenuStudio #shell:before left and bottom gradient scrims for crisp legibility over the globe.
-		canvas.Fill_Linear_Gradient(0.0f, 0.0f, 1728.0f, 2160.0f, is_nod ? 0x100805 : 0x040806, is_nod ? 196 : 174, is_nod ? 0x100805 : 0x040806, 0, false, 1.0f);
-		canvas.Fill_Linear_Gradient(0.0f, 1836.0f, 3840.0f, 324.0f, 0x000000, 0, 0x000000, 115, true, 1.0f);
+		// Both reach the screen's edge, where the page does not on a wide or a tall screen.
+		float const bandx = std::max(0.0f, OffX / Scale);
+		float const bandy = std::max(0.0f, OffY / Scale);
+		canvas.Fill_Linear_Gradient(-bandx, -bandy, 1728.0f + bandx, 2160.0f + 2.0f * bandy, is_nod ? 0x100805 : 0x040806, is_nod ? 196 : 174, is_nod ? 0x100805 : 0x040806, 0, false, 1.0f);
+		canvas.Fill_Linear_Gradient(-bandx, 1836.0f, 3840.0f + 2.0f * bandx, 324.0f + bandy, 0x000000, 0, 0x000000, 115, true, 1.0f);
 
 		// Wordmark renders on GPU layer HOLO_WORDMARK in Holo_Pass(); fallback logo only if absent.
 		if (!WordmarkPresent) {
@@ -5841,6 +6086,8 @@ void ShellMenuClass::Render_Holo_Page(void)
 	}
 
 	Render_Holo_Status(canvas, pal);
+	BackupShown = Shell_Backup_Note_Key();
+	Shell_Draw_Backup_Note(canvas, 3675.0f, 2036.0f, SHELL_ALIGN_RIGHT);
 
 	if (Page == PAGE_MAIN) {
 		Render_Holo_Nav(canvas, pal);
@@ -5859,16 +6106,15 @@ void ShellMenuClass::Render_Holo_Page(void)
 		Render_Nav(canvas);
 	}
 
-	Render_Holo_View(canvas, pal);
 	Render_Holo_Tiles(pal);
 	HoloMarquees.End();
+	HoloLogos.End();
 	if (partial) {
-		holo.Commit_Page_Rects(dirty_rects, 3);
+		holo.Commit_Page_Rects(dirty_rects, 4);
 	} else {
-		holo.Commit_Page(HoloSchemeFade ? 0.5 : HoloFade ? 0.14 : 0.0);
+		holo.Commit_Page(HoloSchemeFade ? 0.5 : 0.0);
 		if (Page == PAGE_MAIN) holo.Claim_Page(this);
 	}
-	HoloFade = false;
 	HoloSchemeFade = false;
 	StaticDirty = false;
 }
@@ -5876,7 +6122,6 @@ void ShellMenuClass::Render_Holo_Page(void)
 
 void ShellMenuClass::Render_Holo_Status(ShellCanvasClass & canvas, HoloPaletteType const & pal)
 {
-	HoloEvaSpinActive = false;
 	ShellThemeMode const theme = Holo_Theme();
 	bool const nod = (theme == SHELL_THEME_NOD);
 	bool const gdi = (theme == SHELL_THEME_GDI);
@@ -5899,7 +6144,7 @@ void ShellMenuClass::Render_Holo_Status(ShellCanvasClass & canvas, HoloPaletteTy
 	float const prof_name_w = canvas.Measure(profile.c_str(), SHELL_FONT_MONO, 32.0f, 0.11f);
 	float const profile_w = std::clamp(prof_name_w + 16.0f, 120.0f, 480.0f);
 	float adv_w = 0.0f;
-	bool const use_eva_spin = !nod && Shell_Has_Spin_Eva();
+	bool const use_eva_spin = !nod && Shell_Has_Spin(SPIN_EVA);
 	int eva_iw = 0, eva_ih = 0;
 	bool const has_eva = Shell_Image_Size("EVA.PNG", eva_iw, eva_ih) && eva_iw > 0 && eva_ih > 0;
 	int cabal_iw = 0, cabal_ih = 0;
@@ -5927,12 +6172,19 @@ void ShellMenuClass::Render_Holo_Status(ShellCanvasClass & canvas, HoloPaletteTy
 	auto draw_side_btn = [&](float px, float pw, ShellActionType act, bool is_nod, bool active) {
 		bool const hover = MouseOnAction && MouseAction == act;
 		bool const lit = active || hover;
-		unsigned const ink = lit ? (is_nod ? 0xFF7D56 : 0xFFAD55) : 0xAAAAAA;
+		unsigned const ink = lit ? (is_nod ? Holo_Palette(true).Signal : 0xFFAD55) : 0xAAAAAA;
 		float const by = hy + (hh - btn_h) * 0.5f;
 		float const iy = by + (btn_h - icon_sz) * 0.5f;
 		char const * img = is_nod ? "NOD.PNG" : "GDI.PNG";
 		int iw = 0, ih = 0;
-		if (Shell_Image_Size(img, iw, ih) && iw > 0 && ih > 0) {
+		// In colour the logo is the one that turns; grey, it is the still picture of the same badge.
+		int const key = is_nod ? LOGO_THEME_NOD : LOGO_THEME_GDI;
+		float const logo_sz = icon_sz * 1.02f;
+		bool const placed = (lit || HoloLogos.Turning(key)) && HoloLogos.Add(canvas, key, Holo_Side_Spin(is_nod),
+			px + 8.0f + (icon_sz - logo_sz) * 0.5f, iy + (icon_sz - logo_sz) * 0.5f, logo_sz, hover);
+		if (placed) {
+			// Drawn by the pass.
+		} else if (Shell_Image_Size(img, iw, ih) && iw > 0 && ih > 0) {
 			float const sc = std::min(icon_sz / (float)iw, icon_sz / (float)ih);
 			float const dw = (float)iw * sc, dh = (float)ih * sc;
 			canvas.Draw_Image(img, px + 8.0f + (icon_sz - dw) * 0.5f, iy + (icon_sz - dh) * 0.5f, dw, dh, lit ? 255 : 186, 0xFFFFFFFFu, !lit);
@@ -5970,18 +6222,16 @@ void ShellMenuClass::Render_Holo_Status(ShellCanvasClass & canvas, HoloPaletteTy
 	if (adv_w > 0.0f) {
 		cx -= 30.0f + adv_w;
 		HoloAnnouncer = {cx - 8.0f, hy, adv_w + 16.0f, hh};
-		if (nod && has_cabal) {
+		float const logo_sz = nod ? 86.6f : 188.0f;
+		bool const turn = MouseOnAction && MouseAction == ACT_LOGO;
+		if (HoloLogos.Add(canvas, LOGO_ADVISOR, nod ? SPIN_CABAL : SPIN_EVA, cx + (adv_w - logo_sz) * 0.5f, hy + (hh - logo_sz) * 0.5f, logo_sz, turn)) {
+			// Drawn by the pass.
+		} else if (nod && has_cabal) {
 			float const sc = std::min(84.0f / (float)cabal_ih, 163.0f / (float)cabal_iw);
 			float const dw = (float)cabal_iw * sc, dh = (float)cabal_ih * sc;
 			canvas.Draw_Image("CABAL.PNG", cx + (adv_w - dw) * 0.5f, hy + (hh - dh) * 0.5f, dw, dh);
 		} else if (nod) {
 			Holo_Draw_Mark(canvas, HOLO_MARK_CABAL, cx, hy + (hh - 84.0f) * 0.5f, 84.0f, 0xFFFFFF);
-		} else if (use_eva_spin) {
-			// Animated 3D white HOLO EVA is composited as a live mipmapped GPU sprite atlas in Render_Holo.
-			HoloEvaSpinActive = true;
-			HoloEvaSpinSize = 188.0f;
-			HoloEvaSpinX = cx + (adv_w - HoloEvaSpinSize) * 0.5f;
-			HoloEvaSpinY = hy + (hh - HoloEvaSpinSize) * 0.5f;
 		} else if (has_eva) {
 			float const sc = std::min(84.0f / (float)eva_ih, 163.0f / (float)eva_iw);
 			float const dw = (float)eva_iw * sc, dh = (float)eva_ih * sc;
@@ -5996,28 +6246,33 @@ void ShellMenuClass::Render_Holo_Status(ShellCanvasClass & canvas, HoloPaletteTy
 }
 
 
+HoloRectType ShellMenuClass::Holo_Top_Row(int index) const
+{
+	// A pending invite changes the height of every row in the first group.
+	int count = 0;
+	for (ShellItemType const & item : Items) {
+		if (Holo_Tier(item) == 1) ++count;
+	}
+	float const h = count > 5 ? std::floor(740.0f / (float)count) : 148.0f;
+	return {198.0f, 522.0f + index * h, 1206.0f, h};
+}
+
+
 void ShellMenuClass::Render_Holo_Nav(ShellCanvasClass & canvas, HoloPaletteType const & pal)
 {
-	// MenuStudio #deck column: X=198, Y=522, W=1206.
-	float const deck_x = 198.0f;
-	float const deck_w = 1206.0f;
-	float y = 522.0f;
-	std::vector<int> tiers;
-	int t1_count = 0;
-	for (ShellItemType const & item : Items) {
-		int const t = Holo_Tier(item);
-		tiers.push_back(t);
-		if (t == 1) t1_count++;
-	}
-	float const t1_h = t1_count > 5 ? std::floor(740.0f / (float)t1_count) : 148.0f;
+	HoloRectType const first = Holo_Top_Row(0);
+	float const deck_x = first.X;
+	float const deck_w = first.W;
+	float y = first.Y;
+	float const t1_h = first.H;
 	float const t2_h = 108.0f;
 	float const t3_h = 114.0f;
 	RowTops.assign(Items.size(), y);
 
 	for (int index = 0; index < (int)Items.size(); index++) {
 		ShellItemType const & item = Items[index];
-		int const tier = tiers[index];
-		bool const group_start = (index == 0) || (tier != tiers[index - 1]);
+		int const tier = Holo_Tier(item);
+		bool const group_start = (index == 0) || (tier != Holo_Tier(Items[index - 1]));
 		if (tier == 2 && group_start) {
 			y += 44.0f;
 		} else if (tier == 3 && group_start) {
@@ -6029,12 +6284,9 @@ void ShellMenuClass::Render_Holo_Nav(ShellCanvasClass & canvas, HoloPaletteType 
 		bool const focus = (index == Focus);
 		bool const pending = (index == HoverPendingItem);
 		bool const enabled = item.Enabled;
-		bool const is_quit = (item.Action == ACT_QUIT);
-
-		unsigned const bar_col = is_quit ? (Holo_Nod() ? 0xFF5A42 : HoloDome::GDI_GLOBE_ORBIT) : pal.Signal;
-		unsigned const wash_col = is_quit ? bar_col : pal.WashInk;
+		unsigned const bar_col = pal.Signal;
 		if (focus) {
-			Draw_Studio_Wash(canvas, deck_x, y, deck_w, h, wash_col, is_quit ? 56 : pal.WashAlpha, bar_col, false, pal.WashInk, 209);
+			Draw_Studio_Wash(canvas, deck_x, y, deck_w, h, pal.WashInk, pal.WashAlpha, bar_col, false, pal.WashInk, 209);
 		} else {
 			if (pending && enabled) {
 				canvas.Fill_Linear_Gradient(deck_x, y, deck_w, h, pal.RowHover, pal.RowHoverAlpha, pal.RowHover, 0, false, 1.3f);
@@ -6050,7 +6302,7 @@ void ShellMenuClass::Render_Holo_Nav(ShellCanvasClass & canvas, HoloPaletteType 
 		float const label_floor = tier == 1 ? 26.0f : HoloText::FLOOR_NAME;
 		float const text_x = deck_x + 68.0f;
 		float const right = deck_x + deck_w - 32.0f;
-		float const label_room = right - text_x - 16.0f;
+		float const label_room = right - text_x - 16.0f - (item.Action == ACT_MP_PAGE ? 336.0f : 0.0f);
 
 		if (focus) {
 			Draw_Focus_Caret(canvas, deck_x + 34.0f, y + h * 0.5f, bar_col);
@@ -6059,71 +6311,10 @@ void ShellMenuClass::Render_Holo_Nav(ShellCanvasClass & canvas, HoloPaletteType 
 			SHELL_ALIGN_LEFT, focus || enabled ? 180 : 90);
 		Holo_Page_Line(canvas, text_x, Css_Text(y + (h - size * 1.33f) * 0.5f, size), label_room, item.Label, SHELL_FONT_DISPLAY, size, label_floor, ink, 0.04f,
 			SHELL_ALIGN_LEFT, alpha);
+		if (item.Action == ACT_MP_PAGE) Draw_Network_Status(canvas, pal, Network, right, y + h * 0.5f, true);
 
 		Hits.push_back({deck_x, y, deck_w, h, index, item.Action});
 		y += h;
-	}
-}
-
-
-void ShellMenuClass::Render_Holo_View(ShellCanvasClass & canvas, HoloPaletteType const & pal)
-{
-	ShellItemType const * item = (Focus >= 0 && Focus < (int)Items.size()) ? &Items[Focus] : nullptr;
-	if (Page != PAGE_MAIN || item == nullptr) return;
-	float const right = 3675.0f;
-	float const msg_y = Css_Text(1938.0f, 24.0f);
-	if (item->Action == ACT_WDT) {
-		HoloShellClass const & holo = HoloShellClass::Get();
-		int count[5] = {};
-		for (int x = 0; x < HOLO_TERRITORIES; x++) count[std::clamp(holo.Territory(x).Code, 0, 4)]++;
-		struct MsgSwatch { char Label[40]; unsigned Base; unsigned Rgb; int Kind; };
-		MsgSwatch swatches[5];
-		snprintf(swatches[0].Label, sizeof(swatches[0].Label), "GDI %d", count[1]); swatches[0].Base = 0; swatches[0].Rgb = 0xFFAD55u; swatches[0].Kind = 0;
-		snprintf(swatches[1].Label, sizeof(swatches[1].Label), "NOD %d", count[2]); swatches[1].Base = 0; swatches[1].Rgb = 0xFF371Eu; swatches[1].Kind = 0;
-		snprintf(swatches[2].Label, sizeof(swatches[2].Label), "GDI FRONT %d", count[3]); swatches[2].Base = 0x043C25u; swatches[2].Rgb = 0x46ED81u; swatches[2].Kind = 1;
-		snprintf(swatches[3].Label, sizeof(swatches[3].Label), "NOD FRONT %d", count[4]); swatches[3].Base = 0x7815CBu; swatches[3].Rgb = 0xFF3038u; swatches[3].Kind = 1;
-		strcpy(swatches[4].Label, "TIBERIUM"); swatches[4].Base = 0; swatches[4].Rgb = 0x28D45Du; swatches[4].Kind = 2;
-		float const track = 0.12f;
-		float total_w = 0.0f;
-		for (int i = 0; i < 5; i++) {
-			if (i) total_w += 30.0f;
-			total_w += 22.0f + 12.0f + canvas.Measure(swatches[i].Label, SHELL_FONT_MONO, 24.0f, track);
-		}
-		float x = right - total_w;
-		float const mid = 1938.0f + 24.0f * 0.625f;
-		for (int i = 0; i < 5; i++) {
-			if (i) x += 30.0f;
-			if (swatches[i].Kind == 1) {
-				canvas.Set_Clip(x, mid - 8.0f, 22.0f, 16.0f);
-				canvas.Fill(x, mid - 8.0f, 22.0f, 16.0f, swatches[i].Base, 232);
-				for (float s = -16.0f; s < 22.0f; s += 8.0f) {
-					canvas.Line(x + s, mid + 8.0f, x + s + 16.0f, mid - 8.0f, 3.0f, swatches[i].Rgb);
-				}
-				canvas.Clear_Clip();
-			} else if (swatches[i].Kind == 2) {
-				float const poly[8] = {x + 11.0f, mid - 9.0f, x + 21.0f, mid, x + 11.0f, mid + 9.0f, x + 1.0f, mid};
-				canvas.Polygon_Any(poly, 4, swatches[i].Rgb);
-			} else {
-				canvas.Fill(x, mid - 8.0f, 22.0f, 16.0f, swatches[i].Rgb);
-			}
-			x += 22.0f + 12.0f;
-			canvas.Text(x + 2.0f, msg_y + 2.0f, swatches[i].Label, SHELL_FONT_MONO, 24.0f, 0x000000, SHELL_ALIGN_LEFT, track, 200);
-			x += canvas.Text(x, msg_y, swatches[i].Label, SHELL_FONT_MONO, 24.0f, pal.Soft, SHELL_ALIGN_LEFT, track);
-		}
-	} else if (item->Action == ACT_CAMPAIGN_PAGE) {
-		if (HoloContinue == -2) Holo_Tiles(*item);
-		bool const nod = (Holo_Theme() == SHELL_THEME_NOD);
-		bool const neutral = (Holo_Theme() == SHELL_THEME_UNASSIGNED);
-		char msg[160] = "";
-		if (!neutral && HoloContinue >= 0 && HoloContinueNext.Valid && HoloContinueNod == nod) {
-			snprintf(msg, sizeof(msg), "%s %s " DOT " %d / %d MISSIONS " DOT " %d GOLD", HoloContinueNod ? "NOD" : "GDI", HoloContinueNext.Code.c_str(), HoloMissionsDone, HoloMissionsTotal, HoloGold);
-		} else if (!neutral) {
-			snprintf(msg, sizeof(msg), "%s CAMPAIGN " DOT " %d / %d MISSIONS " DOT " %d GOLD", nod ? "NOD" : "GDI", HoloMissionsDone, HoloMissionsTotal, HoloGold);
-		} else {
-			snprintf(msg, sizeof(msg), "%d / %d MISSIONS " DOT " %d GOLD " DOT " %d SILVER", HoloMissionsDone, HoloMissionsTotal, HoloGold, HoloSilver);
-		}
-		canvas.Text(right + 2.0f, msg_y + 2.0f, msg, SHELL_FONT_MONO, 24.0f, 0x000000, SHELL_ALIGN_RIGHT, 0.12f, 200);
-		canvas.Text(right, msg_y, msg, SHELL_FONT_MONO, 24.0f, pal.Soft, SHELL_ALIGN_RIGHT, 0.12f);
 	}
 }
 
@@ -6283,7 +6474,7 @@ std::vector<ShellMenuClass::HoloTileType> ShellMenuClass::Holo_Tiles(ShellItemTy
 		tiles.push_back(t);
 		return(tiles.back());
 	};
-	static char const * const ai[3] = {"EASY", "NORMAL", "HARD"};
+	static char const * const ai[3] = {"EASY", "MEDIUM", "HARD"};
 
 	switch (item.Action) {
 		case ACT_CAMPAIGN_PAGE:
@@ -6295,7 +6486,7 @@ std::vector<ShellMenuClass::HoloTileType> ShellMenuClass::Holo_Tiles(ShellItemTy
 				std::vector<HoloQuick::CampaignCandidateType> candidates;
 				std::vector<ShellCampaignNextType> nexts;
 				std::vector<int> ids;
-				HoloMissionsDone = HoloMissionsTotal = HoloGold = HoloSilver = 0;
+				HoloMissionsDone = HoloMissionsTotal = HoloGold = HoloSilver = HoloBronze = 0;
 				for (auto const & entry : all) {
 					int const id = (int)CampaignClass::From_Name(entry.Name);
 					bool const usable = id != CAMPAIGN_NONE && (!entry.FS || FirestormInstalled);
@@ -6307,9 +6498,10 @@ std::vector<ShellMenuClass::HoloTileType> ShellMenuClass::Holo_Tiles(ShellItemTy
 						HoloMissionsTotal += next.Total;
 						HoloGold += tally.Medals[SHELL_RANK_GOLD];
 						HoloSilver += tally.Medals[SHELL_RANK_SILVER];
+						HoloBronze += tally.Medals[SHELL_RANK_BRONZE];
 					}
 					Orbit.Record(next.Last, entry.FS, next.Valid);
-					candidates.push_back({usable && next.Valid, next.Last});
+					candidates.push_back({usable && next.Valid && next.UnderWay, next.Last});
 					nexts.push_back(next);
 					ids.push_back(id);
 				}
@@ -6324,7 +6516,7 @@ std::vector<ShellMenuClass::HoloTileType> ShellMenuClass::Holo_Tiles(ShellItemTy
 			if (HoloContinue >= 0) {
 				ShellCampaignNextType const & n = HoloContinueNext;
 				std::string side = std::string(HoloContinueNod ? "NOD " : "GDI ") + n.Code;
-				HoloTileType & t = tile("CONTINUE", side + " " DOT " " + n.Name, Shell_Rank_Difficulty(n.Difficulty));
+				HoloTileType & t = tile("CONTINUE", side + " " DOT " " + n.Name, "");
 				t.Act = item.Enabled;
 				t.Quick = QUICK_CONTINUE;
 				t.Bar = n.Total > 0 ? (float)n.Done / (float)n.Total : 0.0f;
@@ -6332,7 +6524,7 @@ std::vector<ShellMenuClass::HoloTileType> ShellMenuClass::Holo_Tiles(ShellItemTy
 				tile("CONTINUE", EN_DASH, "NO CAMPAIGN UNDER WAY");
 			}
 			snprintf(buffer, sizeof(buffer), "%d / %d", HoloMissionsDone, HoloMissionsTotal);
-			std::string medals = std::to_string(HoloGold) + " GOLD " DOT " " + std::to_string(HoloSilver) + " SILVER";
+			std::string medals = std::to_string(HoloBronze) + " EASY " DOT " " + std::to_string(HoloSilver) + " MEDIUM " DOT " " + std::to_string(HoloGold) + " HARD";
 			tile("MISSIONS", buffer, medals);
 			int open = 0;
 			int total = 0;
@@ -6384,7 +6576,7 @@ std::vector<ShellMenuClass::HoloTileType> ShellMenuClass::Holo_Tiles(ShellItemTy
 			snprintf(buffer + 80, 80, "OF %d TERRITORIES", HOLO_TERRITORIES);
 			tile("HELD", buffer, buffer + 80);
 			snprintf(buffer, sizeof(buffer), "%d CONTESTED", (int)HoloFront.size());
-			tile("FRONT", buffer, "GREEN: GDI PRESSING " DOT " VIOLET: NOD");
+			tile("FRONT", buffer, "");
 			tile("CYCLE", std::to_string(HoloTourCycle), std::string("SIDE ") + (HoloTourSide == 0 ? "NOT CHOSEN" : (HoloTourSide == 3 || HoloTourSide == 5) ? "NOD" : "GDI"));
 			break;
 		}
@@ -6396,7 +6588,7 @@ std::vector<ShellMenuClass::HoloTileType> ShellMenuClass::Holo_Tiles(ShellItemTy
 			if (Shell_Skirmish_Saved_Setup(map, credits)) {
 				size_t const dot = map.rfind('.');
 				if (dot != std::string::npos) map.resize(dot);
-				snprintf(buffer, sizeof(buffer), "%d CR " DOT " STARTS WITHOUT THE SETUP SCREEN", credits);
+				snprintf(buffer, sizeof(buffer), "%d CR", credits);
 				HoloTileType & t = tile("PLAY LAST SETUP", map.empty() ? std::string("SAVED SETUP") : map, buffer);
 				t.Act = item.Enabled;
 				t.Quick = QUICK_SKIRMISH;
@@ -6408,7 +6600,7 @@ std::vector<ShellMenuClass::HoloTileType> ShellMenuClass::Holo_Tiles(ShellItemTy
 				Format_Duration(Game.Seconds, duration, sizeof(duration));
 				tile("LAST RESULT", std::string(Game.Won ? "VICTORY" : "DEFEAT") + " " DOT " " + duration, "");
 			} else {
-				tile("LAST RESULT", EN_DASH, "NO RECORD");
+				tile("LAST RESULT", EN_DASH, "");
 			}
 			snprintf(buffer, sizeof(buffer), "%d " EN_DASH " %d", Game.Wins, Game.Losses);
 			tile("RECORD", buffer, "WINS " EN_DASH " LOSSES");
@@ -6429,9 +6621,10 @@ std::vector<ShellMenuClass::HoloTileType> ShellMenuClass::Holo_Tiles(ShellItemTy
 			HoloTileType & lan = tile("LOCAL NETWORK", "OPEN LOBBY", "");
 			lan.Go = item.Enabled;
 			lan.Quick = QUICK_LAN;
-			tile("BUILD", OPENTS_VERSION_DISPLAY, "MUST MATCH TO JOIN");
+			tile("BUILD", OPENTS_VERSION_DISPLAY, "");
 			bool const invite = Holo_Invite_Stage() == DiscordJoin::JoinStage::Offer;
-			tile("DISCORD", invite ? "INVITE OPEN" : "NO INVITE", invite ? "JOIN A FRIEND [J]" : "");
+			bool const review = Holo_Invite_Stage() == DiscordJoin::JoinStage::Invitation;
+			tile("DISCORD", invite || review ? "INVITE OPEN" : "NO INVITE", review ? "REVIEW INVITE" : (invite ? "JOIN A FRIEND" : ""));
 			break;
 		}
 
@@ -6510,7 +6703,7 @@ std::vector<ShellMenuClass::HoloTileType> ShellMenuClass::Holo_Tiles(ShellItemTy
 				AchievementProgressType const progress = Achievements_Progress(index);
 				if (progress.Unlocked && progress.Date.size() >= 10 && progress.Date > latest) latest = progress.Date;
 			}
-			tile("LATEST", latest.empty() ? std::string(EN_DASH) : latest.substr(0, 10), "");
+			tile("LATEST", latest.empty() ? std::string(EN_DASH) : Shell_Short_Date(latest), "");
 			break;
 		}
 
@@ -6539,13 +6732,17 @@ int ShellMenuClass::Holo_Tile_Quick(int tile) const
 **	Each quick action leaves the menu the way the row's own action does (brief 3.3, Routes), with
 **	a request the next screen reads.
 */
-int ShellMenuClass::Holo_Quick(int quick)
+int ShellMenuClass::Holo_Quick(int quick, HoloRectType origin)
 {
 	switch (quick) {
 		case QUICK_CONTINUE:
 		{
 			if (HoloContinue < 0) return(-1);
 			Shell_Play_Sound(SHELL_SFX_SELECT);
+			Holo_Set_Origin(origin);
+			int const difficulty = Shell_Choose_Difficulty(HoloContinueNext.Difficulty);
+			StaticDirty = true;
+			if (difficulty < 0) return(-1);
 			Movie_Stop();
 			Video_Stop();
 			Holo_Feeds_Stop();
@@ -6554,7 +6751,7 @@ int ShellMenuClass::Holo_Quick(int quick)
 				Firestorm = HoloContinueFS;
 				Apply_Rules();
 			}
-			if (Shell_Campaign_Continue(HoloContinue, HoloContinueNod) == 1) {
+			if (Shell_Campaign_Continue(HoloContinue, HoloContinueNod, difficulty) == 1) {
 				return(NSEL_START_NEW_GAME);
 			}
 			if (Firestorm != was) {
@@ -6566,21 +6763,21 @@ int ShellMenuClass::Holo_Quick(int quick)
 
 		case QUICK_WDT:
 			Shell_WDT_Request_Front_Select();
-			return(Activate(ACT_WDT));
+			return(Activate(ACT_WDT, origin));
 
 		case QUICK_SKIRMISH:
 			Shell_Skirmish_Request_Quick_Start();
-			return(Activate(ACT_SKIRMISH));
+			return(Activate(ACT_SKIRMISH, origin));
 
 		case QUICK_CNCNET:
-			return(Activate(ACT_CNCNET));
+			return(Activate(ACT_CNCNET, origin));
 
 		case QUICK_LAN:
-			return(Activate(ACT_LAN));
+			return(Activate(ACT_LAN, origin));
 
 		case QUICK_CUTSCENES:
 			Shell_Play_Sound(SHELL_SFX_SELECT);
-			Holo_Take_Page_Cover();
+			Holo_Take_Page_Cover(origin);
 			Movie_Stop();
 			Video_Stop();
 			Holo_Feeds_Stop();
@@ -6591,12 +6788,14 @@ int ShellMenuClass::Holo_Quick(int quick)
 			return(-1);
 
 		case QUICK_LOAD_LIST:
-			return(Activate(ACT_LOAD));
+			return(Activate(ACT_LOAD, origin));
 
 		case QUICK_LOAD_LATEST:
-			if (!SavesPresent) return(-1);
+			if (Saves.empty()) return(-1);
 			LoadOptionsClass::Request_Latest();
-			return(Activate(ACT_LOAD));
+			Shell_Play_Sound(SHELL_SFX_SELECT);
+			Holo_Set_Origin(origin);
+			return(NSEL_LOAD_MISSION);
 
 		default:
 			return(-1);
@@ -6605,15 +6804,15 @@ int ShellMenuClass::Holo_Quick(int quick)
 
 
 /*
-**	The tiles as sprites 8-11 (.tile, template.html:114-123): drawn when the row or its values change
-**	and brought in one after another; their hits go to the page's list.
+**	The tiles as sprites 8-11 (.tile, template.html:114-123): drawn when the row or its values change;
+**	their hits go to the page's list.
 */
 void ShellMenuClass::Render_Holo_Tiles(HoloPaletteType const & pal)
 {
 	HoloShellClass & holo = HoloShellClass::Get();
 	ShellItemType const * item = (Page == PAGE_MAIN && Focus >= 0 && Focus < (int)Items.size()) ? &Items[Focus] : nullptr;
 	std::vector<HoloTileType> tiles;
-	// MenuStudio Home: Campaign & WDT use #order + borderless #message instead of the 4-card bottom dock.
+	// Campaigns and the tour use the callout on the globe.
 	if (item != nullptr && item->Action != ACT_CAMPAIGN_PAGE && item->Action != ACT_WDT) tiles = Holo_Tiles(*item);
 
 	std::string key = item != nullptr ? std::to_string((int)item->Action) : std::string("-");
@@ -6621,7 +6820,6 @@ void ShellMenuClass::Render_Holo_Tiles(HoloPaletteType const & pal)
 	for (HoloTileType const & t : tiles) key += "|" + t.K + "|" + t.V + "|" + t.M;
 	ShellThemeMode const cur_theme = Holo_Theme();
 	key += "|" + std::to_string(hover) + (cur_theme == SHELL_THEME_NOD ? "|N" : (cur_theme == SHELL_THEME_UNASSIGNED ? "|U" : "|G"));
-	bool const moved = item == nullptr || HoloTiles.empty() || key.substr(0, key.find('|')) != HoloTileKey.substr(0, HoloTileKey.find('|'));
 	if (key == HoloTileKey && (tiles.empty() || holo.Has_Sprite(8))) {
 		for (int i = 0; i < (int)HoloTiles.size(); i++) {
 			HoloRectType const r = Holo_Tile_Rect(i, (int)HoloTiles.size());
@@ -6629,7 +6827,6 @@ void ShellMenuClass::Render_Holo_Tiles(HoloPaletteType const & pal)
 		}
 		return;
 	}
-	if (moved) HoloTileStart = holo.Now();
 	HoloTileKey = key;
 	HoloTiles = tiles;
 	HoloTileHover = hover;
@@ -6666,8 +6863,8 @@ void ShellMenuClass::Draw_Holo_Tile(HoloPaletteType const & pal, int i)
 	ShellCanvasClass & c = holo.Begin_Sprite(8 + i, r);
 	bool const hovered = (HoloTileHover == i);
 	bool const interactive = (t.Act || t.Go);
-	c.Fill(r.X, r.Y, r.W, r.H, hovered && interactive ? pal.RowHover : 0x05090B, hovered && interactive ? 228 : 196);
-	c.Fill(r.X, r.Y, r.W, t.Act ? 3.0f : 2.0f, t.Act ? pal.Signal : (hovered && t.Go ? pal.Amber : pal.Hair));
+	c.Fill(r.X, r.Y, r.W, r.H, hovered && interactive ? pal.RowHover : pal.GroundIn, hovered && interactive ? 228 : 196);
+	c.Fill(r.X, r.Y, r.W, t.Act ? 3.0f : 2.0f, t.Act || (hovered && t.Go) ? pal.Signal : pal.Hair);
 	if (i > 0) c.Fill(r.X, r.Y + 20.0f, 2.0f, r.H - 40.0f, pal.Hair);
 
 	unsigned const keyink = t.Act ? pal.Signal : pal.Muted;
@@ -6683,18 +6880,18 @@ void ShellMenuClass::Draw_Holo_Tile(HoloPaletteType const & pal, int i)
 	};
 	std::string k = t.K;
 	Upper(k);
-	Holo_Line(c, r.X + 22.0f, Css_Text(r.Y + 18.0f, 17.0f), inner, k.c_str(), SHELL_FONT_MONO, 17.0f, HoloText::FLOOR_MONO, keyink, 0.16f, now,
+	Holo_Line(c, r.X + 22.0f, Css_Text(r.Y + 10.0f, 17.0f), inner, k.c_str(), SHELL_FONT_MONO, 17.0f, HoloText::FLOOR_MONO, keyink, 0.16f, now,
 		SHELL_ALIGN_LEFT, 255, &fit);
 	keep(0);
 	std::string v = t.V;
 	Upper(v);
 	HoloTileOverflow[i] = 0.0f;
-	Holo_Line(c, r.X + 22.0f, Css_Text(r.Y + 48.0f, 28.0f), inner, v.c_str(), SHELL_FONT_DISPLAY, 28.0f, 18.0f, ink, 0.04f, now, SHELL_ALIGN_LEFT, 255, &fit, t.Number);
+	Holo_Line(c, r.X + 22.0f, Css_Text(r.Y + 40.0f, 28.0f), inner, v.c_str(), SHELL_FONT_DISPLAY, 28.0f, 18.0f, ink, 0.04f, now, SHELL_ALIGN_LEFT, 255, &fit, t.Number);
 	HoloTileOverflow[i] = fit.Overflow;
 	keep(1);
 	std::string m = t.M;
 	Upper(m);
-	Holo_Line(c, r.X + 22.0f, Css_Text(r.Y + 90.0f, 16.0f), inner, m.c_str(), SHELL_FONT_MONO, 16.0f, 14.0f, metaink, 0.10f, now,
+	Holo_Line(c, r.X + 22.0f, Css_Text(r.Y + 82.0f, 16.0f), inner, m.c_str(), SHELL_FONT_MONO, 16.0f, 14.0f, metaink, 0.10f, now,
 		SHELL_ALIGN_LEFT, 255, &fit);
 	keep(2);
 	holo.Commit_Sprite(8 + i);
@@ -6717,6 +6914,7 @@ void ShellMenuClass::Load_Holo_Tour(void)
 	HoloTourDifficulty = tour->Difficulty;
 	HoloTourCycle = tour->CycleID;
 	HoloTourSide = tour->Side;
+	holo.Set_Tour_Side(HoloTourSide);
 	HoloTourLog = HoloTour::Decode_Log(tour->Log);
 	Holo_Load_Territories(*tour, HoloTourLog, terr);
 	for (int x = 0; x < HOLO_TERRITORIES; x++) {
@@ -6769,7 +6967,7 @@ std::vector<HoloNews::ItemType> ShellMenuClass::Holo_News_Pool(void)
 			if (Game.Streak >= 2) text += " " DOT " " + std::to_string(Game.Streak) + " wins running";
 			live.push_back({item.Label, text});
 		} else if (item.Action == ACT_MP_PAGE) {
-			live.push_back({item.Label, "CnCNet " DOT " Lobbies open on this build"});
+			live.push_back({item.Label, "CnCNet " DOT " " + Network_Summary(Network)});
 		}
 	}
 	return(HoloNews::Interleave(live, HoloNews::Ambient(Orbit.Down)));
@@ -6860,10 +7058,10 @@ float ShellMenuClass::Holo_Page_Line(ShellCanvasClass & canvas, float x, float y
 }
 
 
-void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
+void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene, double intro_time)
 {
 	HoloShellClass & holo = HoloShellClass::Get();
-	double const dt = holo.Tick();
+	double const dt = holo.Tick(intro_time >= 0.0 ? intro_time + 1.0 / 60.0 : -1.0);
 	ShellThemeMode const theme = Holo_Theme();
 	bool const nod = (theme == SHELL_THEME_NOD);
 	bool const neutral = (theme == SHELL_THEME_UNASSIGNED);
@@ -6871,7 +7069,6 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 	HoloFrameType & frame = holo.Begin_Frame(Scale, OffX, OffY);
 	if (holo.Layers_Lost()) {
 		StaticDirty = true;
-		HoloFade = false;
 		HoloSecond = -1;
 	}
 	if ((int)theme != HoloSchemeTheme) {
@@ -6881,7 +7078,7 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 		StaticDirty = true;
 		HoloSecond = -1;
 	}
-	if (HoloMarquees.Page_Due(holo.Now())) StaticDirty = true;
+	if (HoloMarquees.Page_Due(holo.Now()) || HoloLogos.Page_Due(holo.Now()) || BackupShown != Shell_Backup_Note_Key()) StaticDirty = true;
 	if (StaticDirty) {
 		Render_Holo_Page();
 	}
@@ -6890,6 +7087,18 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 	}
 
 	holo.Set_Scheme_Theme(theme);
+	for (auto const & hit : Hits) {
+		auto & layout = frame.Layout;
+		if (hit.Item < 0 || hit.Item >= (int)Items.size()) continue;
+		if (layout.Count < HoloLayoutType::MaxItems) {
+			layout.Items[layout.Count++] = {hit.X, hit.Y, hit.W, hit.H};
+		}
+		if (hit.Item == (int)Items.size() - 1) {
+			float const top = Page == PAGE_MAIN ? Holo_Top_Row(0).Y : 454.0f;
+			layout.Deck = {hit.X, top, hit.W, hit.Y + hit.H - top};
+			break;
+		}
+	}
 
 	// MenuStudio globe reactivity: every page and Home row drives the live viewport.
 	ShellItemType const * item = (Focus >= 0 && Focus < (int)Items.size()) ? &Items[Focus] : nullptr;
@@ -6928,12 +7137,16 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 		order.Nod = camp_nod;
 		order.Lat = pin_lat;
 		order.Lon = pin_lon;
-		order.Origin = fs ? (camp_nod ? "FIRESTORM NOD" : "FIRESTORM GDI") : (camp_nod ? "NOD CAMPAIGN" : "GDI CAMPAIGN");
-		order.Operation = item->Label;
-		order.Verb = "LAUNCH CAMPAIGN";
+		// The selected row already identifies the act and faction.
+		order.Operation = Shell_From_Ansi(item->Label);
+		size_t const title = order.Operation.find(" - ");
+		if (title != std::string::npos) {
+			order.Operation.erase(0, title + 3);
+		}
+		order.Verb = Under_Way(item->Campaign) != nullptr ? "CONTINUE" : "LAUNCH CAMPAIGN";
 	} else if (Page == PAGE_CAMPAIGN && item != nullptr && item->Action == ACT_CAMPAIGN_LOAD && !Saves.empty()) {
 		view_mode = HOLO_VIEW_ARCHIVE;
-		Ensure_Archive_Items();
+		Ensure_Archive_Items(dt);
 		dim = 0.72f;
 	} else if (Page == PAGE_MULTIPLAYER || (Page == PAGE_MAIN && item != nullptr && item->Action == ACT_MP_PAGE)) {
 		view_mode = HOLO_VIEW_RELAYS;
@@ -6947,7 +7160,7 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 		dim = 0.52f;
 	} else if (Page == PAGE_MAIN && item != nullptr && item->Action == ACT_LOAD && !Saves.empty()) {
 		view_mode = HOLO_VIEW_ARCHIVE;
-		Ensure_Archive_Items();
+		Ensure_Archive_Items(dt);
 		dim = 0.72f;
 	} else if (Page == PAGE_MAIN && item != nullptr && item->Action == ACT_WDT) {
 		view_mode = HOLO_VIEW_TOUR;
@@ -6967,7 +7180,7 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 				order.Nod = (ter.Code == 4);
 				order.Lat = ter.Lat;
 				order.Lon = ter.Lon;
-				order.Origin = ter.Tag + " " DOT " " + ter.Profile;
+				order.Origin = HoloTour::Front_Label(order.Nod ? HoloTour::NOD : HoloTour::GDI);
 				order.Operation = ter.Name;
 				order.Verb = HoloTourSide == 0 ? "START TOUR" : "VIEW FRONT";
 				HoloOrderQuick = QUICK_WDT;
@@ -6993,7 +7206,6 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 		order.Nod = camp_nod;
 		order.Lat = pin_lat;
 		order.Lon = pin_lon;
-		order.Origin = fs ? (camp_nod ? "FIRESTORM NOD" : "FIRESTORM GDI") : (camp_nod ? "NOD CAMPAIGN" : "GDI CAMPAIGN");
 		order.Operation = (cont_match && HoloContinueNext.Valid) ? HoloContinueNext.Name : (camp_nod ? "BROTHERHOOD CAMPAIGN" : "GDI CAMPAIGN");
 		order.Verb = (cont_match && HoloContinueNext.Valid) ? "CONTINUE" : "OPEN CAMPAIGNS";
 		HoloOrderQuick = (cont_match && HoloContinueNext.Valid) ? QUICK_CONTINUE : QUICK_NONE;
@@ -7005,14 +7217,20 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 	HoloSpot = spot;
 	holo.Set_View_Mode(view_mode);
 	holo.Set_Highlight(-1, spot);
-	holo.Set_Pointer(To_Design_X(Get_Mouse_X()), To_Design_Y(Get_Mouse_Y()));
+	if (intro_time >= 0.0) {
+		// Hold the opening camera through the dissolve, then ease to the profile's current campaign.
+		holo.Aim(30.0, nod ? 53.325 : -76.623);
+		hold_aim = true;
+	} else {
+		holo.Set_Pointer(To_Design_X(Get_Mouse_X()), To_Design_Y(Get_Mouse_Y()));
+	}
 	holo.Step_Globe(dt, HoloDome::Layout_Studio(), mono_globe, use_map_theme ? map_nod : nod, hold_aim, use_map_theme ? map_neutral : neutral);
 
 	float const chip_w = holo.View_Weight(HOLO_VIEW_CHIP);
 	float const arch_w = holo.View_Weight(HOLO_VIEW_ARCHIVE);
 	float const skir_w = holo.View_Weight(HOLO_VIEW_SKIRMISH);
-	float const globe_dim = dim * (1.0f - skir_w);
-	if (chip_w < 0.99f && skir_w < 0.99f) {
+	float const globe_dim = std::lerp(dim, 0.32f, skir_w);
+	if (chip_w < 0.99f) {
 		holo.Fill_Globe(spot, globe_dim, map_nod, map_neutral, use_map_theme);
 		HoloHudType hud;
 		hud.Menu = true;
@@ -7029,19 +7247,18 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 		hud.Order = order;
 		hud.OutOrderHit = &HoloOrderRect;
 		hud.HideOrbits = (view_mode == HOLO_VIEW_ARCHIVE || view_mode == HOLO_VIEW_SKIRMISH);
+		hud.ShowRelayRegions = (view_mode == HOLO_VIEW_RELAYS);
 		hud.HudOpacity = (1.0f - std::max(arch_w, skir_w) * 0.65f) * (1.0f - skir_w);
-		holo.Draw_Hud(hud);
-	} else if (skir_w >= 0.99f) {
-		holo.Fill_Backdrop(dt);
+		if (hud.HudOpacity > 0.01f) holo.Draw_Hud(hud);
 	}
 	if (chip_w > 0.01f) {
 		holo.Fill_Chip_Theme(dt, theme, false, chip_w);
 	}
 	if (arch_w > 0.01f && !ArchiveItems.empty()) {
-		holo.Draw_Archive_View(ArchiveItems, ArchiveIndex, theme, arch_w);
+		holo.Draw_Archive_View(ArchiveItems, ArchiveIndex, ArchiveHover, theme, arch_w, ArchiveTurn);
 	}
 	if (skir_w > 0.01f) {
-		bool const drew_video = Holo_Skirmish_Feed(pal, theme, skir_w);
+		bool const drew_video = Holo_Skirmish_Feed(pal, skir_w);
 		if (!drew_video) {
 			holo.Draw_Skirmish_Preview(SkirmishPreview, theme, skir_w);
 		}
@@ -7056,13 +7273,8 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 	if (WordmarkPresent) {
 		holo.Add_Title_Wordmark(186.0f, 62.0f, 656.0f, true);
 	}
-	if (HoloEvaSpinActive) {
-		holo.Add_Spinning_Emblem_Kind(16, 2, HoloEvaSpinX, HoloEvaSpinY, HoloEvaSpinSize, true, 1.0f);
-	}
+	HoloLogos.Pass();
 	HoloMarquees.Pass();
-	if (Page == PAGE_CAMPAIGN && CampaignSpinActive) {
-		holo.Add_Spinning_Emblem(15, CampaignSpinNod, CampaignSpinX, CampaignSpinY, CampaignSpinSize, true, 1.0f);
-	}
 
 	// Retired W3N bar on Home: no blur region under it.
 	frame.Blur = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -7072,21 +7284,19 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 		if (Holo_Tile_Moved(i)) Draw_Holo_Tile(pal, i);
 	}
 	for (int i = 0; i < (int)HoloTiles.size() && i < 4; i++) {
-		double opacity = 1.0;
-		double rise = 0.0;
-		HoloAnim::Fade_In(holo.Now(), HoloTileStart, 0.05 * i, 0.32, 10.0, opacity, rise);
-		holo.Add_Sprite(8 + i, (float)opacity, (float)rise);
-		if (HoloTiles[i].Bar >= 0.0f && opacity > 0.0) {
+		holo.Add_Sprite(8 + i);
+		if (HoloTiles[i].Bar >= 0.0f) {
 			HoloRectType const r = Holo_Tile_Rect(i, (int)HoloTiles.size());
-			holo.Add_Fill(r.X + 22.0f, r.Y + r.H - 12.0f + (float)rise, r.W - 44.0f, 4.0f, 0x2E000000u | pal.White, (float)opacity);
-			holo.Add_Fill(r.X + 22.0f, r.Y + r.H - 12.0f + (float)rise, (r.W - 44.0f) * HoloTiles[i].Bar, 4.0f, 0xFF000000u | pal.Signal, (float)opacity);
+			holo.Add_Fill(r.X + 22.0f, r.Y + r.H - 12.0f, r.W - 44.0f, 4.0f, 0x2E000000u | pal.White);
+			holo.Add_Fill(r.X + 22.0f, r.Y + r.H - 12.0f, (r.W - 44.0f) * HoloTiles[i].Bar, 4.0f, 0xFF000000u | pal.Signal);
 		}
 	}
 	if (Shell_Logo_Speaking() && HoloAnnouncer.W > 0.0f) {
-		uint32_t const glow = 0xFF000000u | (nod ? SHELL_RED : SHELL_GREEN);
+		uint32_t const glow = 0xFF000000u | pal.Signal;
 		HoloRectType const & a = HoloAnnouncer;
 		holo.Add_Fill(a.X, a.Y + a.H - 4.0f, a.W, 4.0f, glow);
 	}
+	if (intro_time >= 0.0) Draw_Menu_Intro(frame, intro_time);
 	if (t_scene != nullptr) {
 		QueryPerformanceCounter(t_scene);
 	}
@@ -7094,7 +7304,7 @@ void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 }
 
 
-bool ShellMenuClass::Holo_Skirmish_Feed(HoloPaletteType const & pal, ShellThemeMode theme, float opacity)
+bool ShellMenuClass::Holo_Skirmish_Feed(HoloPaletteType const & pal, float opacity)
 {
 	(void)pal;
 	if (AccessOptions.ReduceFlashes != ACCESS_FLASHES_FULL || opacity <= 0.01f) {
@@ -7172,12 +7382,8 @@ bool ShellMenuClass::Holo_Skirmish_Feed(HoloPaletteType const & pal, ShellThemeM
 		draw.V0 = (float)((1.0 - have / want) * 0.5);
 		draw.V1 = 1.0f - draw.V0;
 	}
-	draw.Opacity = opacity;
+	draw.Opacity = opacity * std::clamp(HoloSlotDip / 256.0f, 0.0f, 1.0f);
 	holo.Add_Draw(draw);
-
-	if (HoloSlotDip < 256) {
-		holo.Add_Fill(vx, vy, vw, vh, 0xFF000000u, opacity * (float)(256 - HoloSlotDip) / 256.0f);
-	}
 	if (Options.MenuScanlines) {
 		HoloDrawType scan;
 		scan.Kind = HOLO_DRAW_SCAN;
@@ -7207,8 +7413,8 @@ bool ShellMenuClass::Holo_Skirmish_Feed(HoloPaletteType const & pal, ShellThemeM
 
 	// Playback progress bar below the viewfinder.
 	float const py = vy + vh + 48.0f;
-	holo.Add_Fill(vx + 6.0f, py, vw - 12.0f, 4.0f, 0x4AECD89Cu, opacity);
-	unsigned const ink = (theme == SHELL_THEME_NOD) ? 0xFFFF7254u : (theme == SHELL_THEME_UNASSIGNED ? 0xFF70F395u : 0xFFFFBE5Eu);
+	holo.Add_Fill(vx + 6.0f, py, vw - 12.0f, 4.0f, 0x4A000000u | pal.Signal, opacity);
+	unsigned const ink = 0xFF000000u | pal.Signal;
 	holo.Add_Fill(vx + 6.0f, py - 1.0f, (vw - 12.0f) * elapsed, 6.0f, ink, opacity);
 	return(true);
 }
@@ -7223,7 +7429,6 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 
 	auto shoot = [&](char const * name, int passes = 123, std::function<bool()> ready = nullptr) {
 		StaticDirty = true;
-		HoloFade = false;
 		HoloSecond = -1;
 		// Two seconds of 1/60 s steps before the still, so the dome, corona and pulses have settled.
 		holo.Freeze(Holo_Shot_Clock() - passes / 60.0);
@@ -7268,6 +7473,127 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 		Windows_Message_Handler();
 		Holo_Pass();
 		Sleep(10);
+	}
+	// The logos that turn (HoloShotSet=logos): at rest, part way through a turn and at rest again, on every page that
+	// has them, and six seconds of the campaign page at 15 frames a second.
+	if (Holo_Shot_Logos()) {
+		char const * const schemes[2] = {"gdi", "nod"};
+		auto point = [&](bool on, ShellActionType action) {
+			MouseOnAction = on;
+			MouseAction = action;
+			MouseArg = 0;
+			StaticDirty = true;
+		};
+		auto still = [&](std::string const & name, int passes) {shoot(name.c_str(), passes);};
+		for (int nod = 0; nod < 2; nod++) {
+			HoloSchemeShot = nod;
+			std::string const base = std::string("logos_") + schemes[nod];
+			Page = PAGE_MAIN;
+			Build_Items();
+			// In the run's own profile: GDI at the fork after its second mission with the first branch passed over, then
+			// Firestorm Nod two missions in.
+			int const played = (int)CampaignClass::From_Name(nod ? "NODFS" : "GDI1");
+			for (char const * map : {nod ? "FSNOD01.MAP" : "GDI1A.MAP", nod ? "FSNOD02.MAP" : "GDI2A.MAP"}) {
+				Profiles.Record_Mission_Won(played, map, 120, DIFF_NORMAL, DIFF_NORMAL);
+			}
+			if (!nod) Profiles.Record_Resume(played, 3, "GDI3B.MAP");
+			HoloContinue = -2;
+			Focus = std::max(0, find(ACT_CAMPAIGN_PAGE));
+			point(false, ACT_LOGO);
+			still(base + "_menu", 60);
+			point(true, ACT_LOGO);
+			still(base + "_menu_advisor", 24);
+			bool const turned = HoloLogos.Turning(LOGO_ADVISOR);
+			ShellActionType const other = nod ? ACT_THEME_GDI : ACT_THEME_NOD;
+			int const key = nod ? LOGO_THEME_GDI : LOGO_THEME_NOD;
+			point(true, other);
+			still(base + "_menu_theme", 24);
+			bool const both = turned && HoloLogos.Turning(key);	// each still sets the clock back, which ends the first turn
+			point(false, other);
+			still(base + "_menu_rest", 260);
+			DebugString("HoloInput: logos: %s menu logos turn, finish and rest: %s\n", schemes[nod],
+				both && !HoloLogos.Turning(LOGO_ADVISOR) && !HoloLogos.Turning(key) ? "ok" : "FAILED");
+			int const row = find(ACT_SKIRMISH);
+			MouseItem = row;
+			Hover_Dwell(false, 1000);
+			Hover_Dwell(false, 2000);
+			bool const rested = row >= 0 && Focus != row;
+			Hover_Dwell(true, 3000);
+			Hover_Dwell(false, 4000);
+			DebugString("HoloInput: logos %s: only a pointer that moved takes the focus: %s\n", schemes[nod], rested && Focus == row ? "ok" : "FAILED");
+			MouseItem = -1;
+			LastHoverSfx = 0;
+			Page = PAGE_CAMPAIGN;
+			Build_Items();
+			for (ShellItemType const & item : Items) {
+				if (item.Action != ACT_CAMPAIGN || !item.Enabled) continue;
+				ShellCampaignNextType const * const next = Under_Way(item.Campaign);
+				DebugString("HoloShot: campaign %d %s: %s %s\n", item.Campaign, item.Label, next != nullptr ? "goes on at" : "starts",
+					next != nullptr ? next->Name.c_str() : "");
+				if (nod == 0) Shell_Missions_Start_Probe(item.Campaign, item.Faction == 1);
+			}
+			for (int index = 0; index < (int)Items.size(); index++) {
+				if (Items[index].Action == ACT_CAMPAIGN && Items[index].Faction == nod && Items[index].Preview == PREVIEW_CAMPAIGN_FS) Focus = index;
+			}
+			still(base + "_campaigns", 24);
+			Holo_Take_Page_Cover();
+			Shell_Pages_Holo_Shoot(folder, schemes[nod]);
+			Holo_Back_From_Page();
+		}
+		Holo_Take_Page_Cover();
+		Shell_WDT_Holo_Shoot(folder);
+		Holo_Back_From_Page();
+		auto const modal = [](void * context, char const * state) {
+			(*static_cast<decltype(shoot) *>(context))((std::string("logos_profile_") + state).c_str(), 24, nullptr);
+		};
+		Shell_Profile_Holo_Shoot(modal, &shoot);
+		Holo_Take_Page_Cover();
+		LoadOptionsClass::Holo_Shoot(folder, "nod", LoadOptionsClass::LOAD);
+		Holo_Back_From_Page();
+		Page = PAGE_CAMPAIGN;
+		Build_Items();
+		still("logos_seq_start", 60);
+		int saved = 0;
+		for (int frame = 0; frame < 90; frame++) {
+			if (frame == 0 || frame == 24) {
+				Focus = frame == 0 ? 2 : 3;
+				StaticDirty = true;
+			}
+			if (frame == 40) point(true, ACT_LOGO);
+			if (frame == 52) point(true, ACT_THEME_GDI);
+			if (frame == 60) point(false, ACT_LOGO);
+			char name[48];
+			snprintf(name, sizeof(name), "logos_seq_%03d", frame);
+			std::string const path = std::string(folder) + "\\" + name + ".png";
+			bool const asked = Backend_Request_Screenshot_Report(path.c_str(), name);
+			for (int pass = 0; pass < 4; pass++) {
+				Windows_Message_Handler();
+				Holo_Pass();
+			}
+			if (asked && Backend_Wait_Screenshots(5000)) saved++;
+		}
+		DebugString("HoloShot: logos_seq %d of 90 frames saved\n", saved);
+		Shell_CnCNet_Holo_Shoot(folder, "nod");
+		int const fork = (int)CampaignClass::From_Name("GDI1");
+		DebugString("HoloInput: logos: the campaign goes on at %s: %s\n", Shell_Campaign_Next(fork).Code.c_str(),
+			Shell_Campaign_Next(fork).Code == "3B" && Shell_Campaign_Continue(fork, false, DIFF_NORMAL) == 1 ? "ok" : "FAILED");
+		HoloSchemeShot = -1;
+		return;
+	}
+	if (Holo_Shot_Archive()) {
+		HoloSchemeShot = 1;
+		Focus = std::max(0, find(ACT_CAMPAIGN_PAGE));
+		shoot("archive_globe");
+		Focus = std::max(0, find(ACT_LOAD));
+		shoot("archive_first", 60);
+		Step_Archive(1);
+		shoot("archive_next", 36);
+		Holo_Take_Page_Cover();
+		if (!ArchiveItems.empty()) LoadOptionsClass::Request_Selection(ArchiveItems[ArchiveIndex].File);
+		LoadOptionsClass::Holo_Shoot(folder, "nod", LoadOptionsClass::LOAD);
+		Holo_Back_From_Page();
+		HoloSchemeShot = -1;
+		return;
 	}
 	// Coming back (HoloShotSet=back): in each scheme the menu before, then again after every page opened from it, all at
 	// the same clock. Each back_* still must match its scheme's back_*_before.
@@ -7462,7 +7788,6 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 			shoot("hdr_seq_start", 30);
 			int saved = 0;
 			for (int frame = 0; frame < 60; frame++) {
-				// As a key press does it: Set_Focus redraws the page and starts its 0.14 s cross-fade.
 				if (frame % 6 == 5) Set_Focus(rows[(frame / 6 + 1) % rows.size()], false);
 				snprintf(name, sizeof(name), "hdr_seq_%03d", frame);
 				std::string const path = std::string(folder) + "\\" + name + ".png";
@@ -7650,11 +7975,14 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 			for (int index = 0; index < (int)Items.size(); index++) {
 				if (Items[index].Action == ACT_CAMPAIGN && Items[index].Enabled && Items[index].Campaign >= 0 && Items[index].Faction == nod
 					&& Items[index].Preview == PREVIEW_CAMPAIGN_FS) {
+					Focus = index;
 					fs_campaign = Items[index].Campaign;
 					break;
 				}
 			}
 			if (fs_campaign >= 0) {
+				snprintf(name, sizeof(name), "p2_campaign_fs_%s", schemes[nod]);
+				shoot(name, 100);
 				bool const prev_fs = Firestorm;
 				if (!prev_fs) {
 					Firestorm = true;
@@ -7687,6 +8015,27 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 	// Part 2, group A (queue/w2/holopages-2520.md): the backdrop's streaks and pulses under the interface (P1), 4 s of
 	// the menu at 15 frames a second (frames p2_menu_seq_NNN, each four 1/60 s passes); then in each scheme the menu
 	// and the online pages opened from it, each as opened and in its secondary state, with their pass times.
+	if (Holo_Shot_Multiplayer()) {
+		HoloSchemeShot = 1;
+		Network = {CnCNetMenuStatusType::ONLINE, 3}; // The same sample rooms as the offline CnCNet capture.
+		Focus = std::max(0, find(ACT_MP_PAGE));
+		shoot("mp_main", 90);
+		Page = PAGE_MULTIPLAYER;
+		Build_Items();
+		Focus = std::max(0, find(ACT_P2P));
+		shoot("mp_globe", 60);
+		auto const modal_shot = [](void * context, char const * name) {
+			(*static_cast<decltype(shoot) *>(context))(name, 30, nullptr);
+		};
+		Shell_P2P_Holo_Shoot(modal_shot, &shoot);
+		Focus = std::max(0, find(ACT_CNCNET_INVITE));
+		Shell_Invite_Holo_Shoot(modal_shot, &shoot);
+		Holo_Take_Page_Cover();
+		Shell_CnCNet_Holo_Shoot(folder, "nod");
+		Holo_Back_From_Page();
+		HoloSchemeShot = -1;
+		return;
+	}
 	if (Holo_Shot_Pages_A()) {
 		char const * const schemes[2] = {"gdi", "nod"};
 		if (ScreenHeight <= 1080) {
@@ -7761,8 +8110,14 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 		HoloSchemeShot = -1;
 		return;
 	}
+	if (Holo_Shot_Options_Preview()) {
+		HoloSchemeShot = 0;
+		Shell_Options_Preview_Shoot(folder);
+		HoloSchemeShot = -1;
+		return;
+	}
 	// The pilot pages (queue/w2/holopages-2520.md, step 3): in each scheme the menu, Options and Skirmish opened
-	// from it, and the menu coming back from Skirmish (mid crossfade).
+	// from it, and the menu coming back from Skirmish (mid-transition).
 	if (Holo_Shot_Pages()) {
 		char const * const schemes[2] = {"gdi", "nod"};
 		for (int nod = 0; nod < 2; nod++) {
@@ -7842,7 +8197,6 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 				tile >= 0 ? HoloTiles[(size_t)tile].V.c_str() : "-", overflow, glide, period);
 			auto settle = [&](double t) {
 				StaticDirty = true;
-				HoloFade = false;
 				HoloSecond = -1;
 				holo.Freeze(t - 123.0 / 60.0);
 				for (int pass = 0; pass < 123; pass++) {
@@ -8156,7 +8510,7 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 		}
 	}
 
-	// The tour on the holotable: the menu crossfades into it (.4 s), its states, and back to the menu.
+	// The tour on the holotable and the return to the menu.
 	Page = PAGE_MAIN;
 	Build_Items();
 	int const wdt = find(ACT_WDT);
@@ -8187,7 +8541,7 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 }
 
 
-int Shell_Menu_Run(int & gamemode)
+int Shell_Menu_Run(int & gamemode, bool play_intro)
 {
 	DebugString("Shell menu: %dx%d\n", HiddenSurface->Get_Width(), HiddenSurface->Get_Height());
 	// A quick action's request that its screen never took (the tour not allowed, the shell unavailable)
@@ -8195,15 +8549,17 @@ int Shell_Menu_Run(int & gamemode)
 	Shell_WDT_Request_Front_Select(false);
 	Shell_Skirmish_Request_Quick_Start(false);
 	ShellMenuClass menu(gamemode);
-	int result = menu.Run();
+	int result = menu.Run(play_intro);
+	if (result != NSEL_OPTIONS && result != NSEL_VIEW_CREDITS) CnCNet_Menu_Close();
+	if (result == NSEL_EXIT || result == NSEL_START_NEW_GAME || result == NSEL_LOAD_MISSION) ModeMaps::Stop_Worker();
 	DebugString("Shell menu: selection %d\n", result);
 	// The menu hands over to a game or the old menu: its last frame fades out over what comes next,
 	// and the holotable's GPU layers, rasters and canvases go (about 200 MB at 4K); the next menu
 	// builds them again.
-	// The tour stays on the holotable (the menu crossfades into it); the tour hands over when it deploys.
+	// The tour stays on the holotable until deployment.
 	// Options, the skirmish setup, the load list and the credits are drawn on the holotable as well and hand over
 	// themselves (queue/w2/holopages-2520.md).
-	if ((result != NSEL_WDT && result != NSEL_OPTIONS && result != NSEL_SKIRMISH && result != NSEL_LOAD_MISSION
+	if ((result != NSEL_WDT && result != NSEL_OPTIONS && result != NSEL_SKIRMISH && result != NSEL_LIVE_PLAY && result != NSEL_LOAD_MISSION
 		&& result != NSEL_VIEW_CREDITS) || !Shell_Holo_Available()) {
 		Shell_Holo_Hand_Over();
 		Shell_Holo_Release();
@@ -8295,7 +8651,7 @@ void Shell_Draw_EVA_Tile(ShellCanvasClass & canvas, float right, bool nod)
 	float width = 300.0f;
 	float x = right - width;
 	bool speaking = Shell_Logo_Speaking();
-	unsigned glow = nod ? SHELL_RED : SHELL_GREEN;
+	unsigned glow = nod ? Holo_Palette(true).Hot : SHELL_GREEN;
 	canvas.Fill(x, 96.0f, width, 104.0f, speaking ? SHELL_PANEL2 : SHELL_PANEL);
 	if (speaking) {
 		canvas.Fill(x, 96.0f, ShellSkin::FOCUS_BAR, 104.0f, glow);

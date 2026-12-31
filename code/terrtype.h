@@ -171,6 +171,9 @@ class TerrainTypeClass : public ObjectTypeClass
 		// Takes GasVent from the rules given, keeping the current value if they do not set it.
 		void Read_Gas_Vent(CCINIClass const & ini);
 
+		// Takes RailPillar from the rules given, keeping the current value if they do not set it.
+		void Read_Rail_Pillar(CCINIClass const & ini);
+
 		// Does it show its body frames as an endless round? Its art is read when it is first asked for and given back with the map.
 		bool Is_Living(void) const { return(LivingSeconds > 0.0); }
 		void Read_Living_Round(CCINIClass const & ini);

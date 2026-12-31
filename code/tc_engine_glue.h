@@ -11,14 +11,16 @@
 class Surface;
 class ConvertClass;
 class ShapeSet;
-namespace tc32 { struct TcLight; class TcSprite; }
+namespace tc32 { struct TcFrameRT; struct TcLight; class TcSprite; }
 
 // Resolves TC32 lighting scales for a drawer: LightConvertClass's own TcLighting, or neutral
 // NUM_INTENSITY_LEVELS lighting for TiberiumDrawer (blossom trees, veins).
 tc32::TcLight const * Tc32_Resolve_Lighting(ConvertClass const * convert);
 
-// Whether the HD artwork is drawn: the option is on and the visual mode is not Classic 1999. Everything that draws an HD picture or
-// goes with one asks this, so that no object is drawn half in one art and half in the other.
+// Classic 1999 indexed visual mode is retired; Modern HD artwork is always active.
+inline bool TcEngine_Is_Classic_1999(void) { return false; }
+
+// Whether the HD artwork is drawn (always true in the Modern HD worldview).
 bool Tc32_Is_Shown(void);
 
 // Called from MixFileClass after an SHP was retrieved: finds and validates E1.TC32 style sidecars.
@@ -40,6 +42,17 @@ void const * Tc32_Own_Copy(char const * type_name, char const * filename, void c
 // The true-colour art a loaded SHP is drawn from now, or null: none while [Video] HdArtwork is off,
 // its HD art with the Modern HD look, else its plain sidecar.
 tc32::TcSprite const * Tc32_Sprite(ShapeSet const * shapefile);
+
+// The same for drawing frame shapenum (Draw_Shape and the GPU sprite pass): HD art not read yet is read on a background thread
+// (a loose .TC32 file, tc32::TcRegistry::FindForDraw), and this is null until it is ready, so the 8-bit frame draws meanwhile.
+tc32::TcSprite const * Tc32_Draw_Sprite(ShapeSet const * shapefile, int shapenum);
+
+// True while the HD art of this SHP is being read in the background (Tc32_Draw_Sprite): a null picture from it is no answer yet
+// and must not be remembered as "none". False once it is read, when it has none, or when nothing was asked.
+bool Tc32_Is_Pending(void const * shp_memory);
+
+// True while any HD art is being read in the background.
+bool Tc32_Is_Reading(void);
 
 // How many pictures a loaded SHP has now: its HD art and the further forms of it (tc32::TcRegistry::BindForms), 1 without any.
 int Tc32_Forms(ShapeSet const * shapefile);
@@ -92,6 +105,9 @@ void Tc32_Keep_First_Look(ShapeSet const * shapefile);
 // For a picture a type loads when it is first wanted and frees again (Free_Demand_Loaded_Shape): its sidecar is read when it is
 // first drawn with the HD artwork on. Some are only measured, and a build-up's sidecar is some 20 MB.
 void Tc32_On_Shp_Demand_Loaded(char const * filename, void const * shp_memory);
+// Reads the sidecar an SHP will be drawn from in the background, its HD one or else the plain one beside the program. The SHP
+// need not be loaded. Nothing waits for it: until it is there the 8-bit frames are drawn. Nothing happens for one read already.
+void Tc32_Read_Ahead(char const * filename);
 
 // Whether the HD artwork is drawn (Tc32_Is_Shown) and this picture has a sidecar.
 bool Tc32_Has_Twin(void const * shp_memory);
@@ -110,6 +126,19 @@ bool Tc32_Try_Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet con
 // with a z-shape is accepted here (the GPU pass reads the z-shape for it); the CPU draws its 8-bit frame.
 bool Tc32_Would_Draw_Shape(Surface const & surface, ConvertClass & convert, ShapeSet const * shapefile, int shapenum,
                            ShapeFlags_Type flags, ShapeSet const * z_shapefile);
+
+// What Tc32_Would_Draw_Shape decided on, resolved once for the GPU sprite pass (GpuSprite_Record_Tc32_Resolved).
+struct Tc32Resolved
+{
+    tc32::TcSprite const * Sprite = nullptr;
+    tc32::TcFrameRT const * Frame = nullptr;     // At scale 1, present.
+    tc32::TcLight const * Light = nullptr;
+};
+
+// Tc32_Would_Draw_Shape that also hands back the picture, frame and lighting it found: true exactly when that returns true,
+// and out is then filled. One registry lookup and no lock for a frame built before.
+bool Tc32_Resolve_Shape(Surface const & surface, ConvertClass & convert, ShapeSet const * shapefile, int shapenum,
+                        ShapeFlags_Type flags, Tc32Resolved & out);
 
 // Will a true-colour picture be drawn for this frame of a vehicle or an infantryman, its body or its shadow frame?
 // drawer is what the object is drawn with (TechnoClass::Object_Converter).

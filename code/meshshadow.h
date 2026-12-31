@@ -28,6 +28,8 @@ constexpr float MIN_SUN_Z = 0.35f;
 constexpr float XY_PAD = 16.0f;
 constexpr float Z_PAD = 32.0f;
 constexpr float MIN_SPAN = 64.0f;
+constexpr float SPAN_SPARE = 1.10f;		// A new span is this much more than what casts needs,
+constexpr float SPAN_LOOSE = 1.35f;		// and it is kept until it is more than so much of it.
 
 struct Basis
 {
@@ -135,7 +137,11 @@ inline void Build_Basis(float sun_gx, float sun_gy, float sun_gz, Basis & out)
 	out.ShadowShiftY = -0.5f * out.L[1] / out.L[2];
 }
 
-inline void Finalize(Basis & b, Bounds const & bounds, int map_size, bool origin_bottom_left)
+/*
+ * Lays the map over the casters. The edges of the shadows follow its grid. Both of these keep that where it was: kept_span holds the map's
+ * width from one picture to the next, and origin is the place of the picture's corner on the ground, in the units of wx and wy.
+ */
+inline void Finalize(Basis & b, Bounds const & bounds, int map_size, bool origin_bottom_left, float * kept_span = nullptr, double const * origin = nullptr)
 {
 	std::memset(b.Uniforms, 0, sizeof(b.Uniforms));
 	if (!bounds.Any || map_size <= 0) {
@@ -169,12 +175,22 @@ inline void Finalize(Basis & b, Bounds const & bounds, int map_size, bool origin
 	l_lo -= Z_PAD;
 	l_hi += Z_PAD;
 
-	float const span = std::max({ u_hi - u_lo, v_hi - v_lo, MIN_SPAN });
+	float span = std::max({ u_hi - u_lo, v_hi - v_lo, MIN_SPAN });
+	if (kept_span != nullptr) {
+		if (*kept_span < span || *kept_span > SPAN_LOOSE * span) {
+			*kept_span = SPAN_SPARE * span;
+		}
+		span = *kept_span;
+	}
 	float const z_range = std::max(l_hi - l_lo, MIN_SPAN);
 	float const texel_world = span / float(map_size);
 
-	float const u_center = std::floor((0.5f * (u_lo + u_hi)) / texel_world) * texel_world;
-	float const v_center = std::floor((0.5f * (v_lo + v_hi)) / texel_world) * texel_world;
+	auto const on_grid = [texel_world, origin](float lo, float hi, float const axis[3]) {
+		double const off = (origin != nullptr) ? double(axis[0]) * origin[0] + double(axis[1]) * origin[1] : 0.0;
+		return float(std::floor((0.5 * (double(lo) + double(hi)) + off) / double(texel_world)) * double(texel_world) - off);
+	};
+	float const u_center = on_grid(u_lo, u_hi, b.U);
+	float const v_center = on_grid(v_lo, v_hi, b.V);
 	float const u_min = u_center - 0.5f * span;
 	float const v_min = v_center - 0.5f * span;
 
@@ -198,6 +214,67 @@ inline void Finalize(Basis & b, Bounds const & bounds, int map_size, bool origin
 	b.Uniforms[3][1] = 1.0f / float(map_size);
 	b.Uniforms[3][2] = texel_world;
 	b.Uniforms[3][3] = 1.35f * texel_world / z_range;
+}
+
+struct DrapeResult
+{
+	float OwnKey = 0.0f;
+	float Over = 0.0f;
+	bool Draped = false;
+};
+
+/*
+ * Per-pixel 2.5D terrain-depth shadow draping (mirrors fs_gpumesh.sc Mode 6).
+ * Given pixel offset (px, py) from the caster's ground shadow anchor, flat ground depth key
+ * (0x8000 + ShadowZAdjust - floor(tact_px.y)), near_bias (2 for units, 4 for buildings), and
+ * the terrain-only depth key at this pixel (32767 - tact_px.y - H_terrain_px):
+ *   delta_h = flat_key - terrain_key ~= H_terrain_px - H_caster_px.
+ * Drapes onto continuous slopes (both uphill and downhill) while refusing vertical foreground
+ * cliffs (delta_h > max_climb -> stays occluded) and elevated bridge drops for mobile units
+ * (delta_h < -max_drop -> stays on the bridge deck). A shadow read from the shadow map (is_mapped)
+ * is right at any height, so it lies on whatever ground the pixel shows. Falls back to the planar
+ * ground normal strictly when no terrain depth sample is available.
+ */
+inline DrapeResult Drape_Depth(
+	float px,
+	float py,
+	float flat_key,
+	float near_bias,
+	float terrain_key,
+	float caster_climb,
+	bool has_terrain_depth,
+	float const ground_n[3],
+	bool is_mapped)
+{
+	DrapeResult out;
+	out.OwnKey = flat_key - near_bias;
+	out.Over = 0.0f;
+	out.Draped = false;
+
+	if (has_terrain_depth) {
+		float const delta_h = flat_key - terrain_key;
+		float const ax = std::fabs(px);
+		float const max_climb = std::min(
+			5.0f + 0.58f * ax + 1.08f * std::max(py, 0.0f) + 0.55f * std::max(-py, 0.0f),
+			std::max(caster_climb, 16.0f));
+		float const max_drop = std::min(6.0f + 0.58f * ax + 1.08f * std::max(-py, 0.0f) + 0.55f * std::max(py, 0.0f), 30.0f);
+		if (is_mapped || (delta_h >= -max_drop && delta_h <= max_climb)) {
+			out.OwnKey = terrain_key - near_bias;
+			out.Over = delta_h * 1.15470054f;
+			out.Draped = true;
+		}
+		return out;
+	}
+
+	if (ground_n != nullptr && ground_n[2] > 0.0f) {
+		float const denom = std::max(ground_n[2] + 1.22474487f * (ground_n[0] - ground_n[1]), 0.2f);
+		float const over = std::clamp(
+			-(0.70710678f * px * (ground_n[0] + ground_n[1]) + 1.41421356f * py * (ground_n[0] - ground_n[1])) / denom,
+			-24.0f, 24.0f);
+		out.Over = over;
+		out.OwnKey -= std::max(0.86602540f * over, 1.15470054f * over);
+	}
+	return out;
 }
 
 }	// namespace GpuMeshShadow

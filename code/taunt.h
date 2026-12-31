@@ -11,6 +11,7 @@
 
 #include "keyboard.h"
 
+#include <string>
 #include <vector>
 
 class CommandClass;
@@ -70,6 +71,13 @@ int Taunt_Count(bool nod);
  * the one before. Returns true when a line was started. Bound to the EVA and CABAL logos.
  */
 bool Taunt_Play_Random_Voice(bool nod);
+// Preview the announcer at the selected voice level (0 to 1), independent of the effects slider.
+bool Taunt_Play_Random_Voice(bool nod, float volume);
+
+/*
+ * For the options screen: the file of a random voice line of the side. False without a table.
+ */
+bool Taunt_Voice_File(bool nod, std::string & path);
 
 /*
  * The category of taunt number index for the local player's side: gloat, mock, threat, demand.

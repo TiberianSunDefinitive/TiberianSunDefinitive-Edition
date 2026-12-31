@@ -596,6 +596,9 @@ class TechnoClass :	public RadioClass,
 		bool Has_Passenger(FootClass const * passenger) const;
 		virtual bool Eject_Passenger(FootClass * passenger);
 		int What_Weapon_Should_I_Use(AbstractClass * target) const;
+		bool Weapon_May_Hit_Layer(AbstractClass const * target, int which) const;
+		bool Has_Weapon_That_May_Hit_Layer(AbstractClass const * target) const;
+		bool May_Never_Hit_Target(AbstractClass const * target) const;
 		virtual int Get_Collateral_Damage(void) const;
 		virtual int Get_Z_Adjust(void) const;
 		bool Is_Z_Fudge_Bridge(void) const;
@@ -620,6 +623,7 @@ class TechnoClass :	public RadioClass,
 		virtual int Threat_Range(int control) const;
 		virtual bool Is_Allowed_To_Leave_Map(void) const;
 
+		bool Is_Radar_Jammed(void) const;
 		virtual bool Is_Radar_Visible(DetectedType & detected) const;
 		virtual bool Is_Sensed_By_Player(void) const;
 		virtual bool Is_Sensed_By_House(HouseClass const * house) const;
@@ -665,6 +669,7 @@ class TechnoClass :	public RadioClass,
 		virtual ActionType What_Action(ObjectClass const *, bool disallow_force = false) const override;
 		virtual ActionType What_Action(Cell const &, bool check_fog = false, bool disallow_force = false) const override;
 		virtual Coord Fire_Coord(int which) const override;
+		Coord Fire_Coord_Internal(int which, bool visual) const;
 
 		virtual HousesType Owner(void) const override;
 		virtual HouseClass * Owner_HouseClass(void) const override;
@@ -737,8 +742,8 @@ class TechnoClass :	public RadioClass,
 
 		virtual ResultType Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source=0, bool forced=false, bool=false) override;
 		bool Friendly_Fire_Spares(int damage, WarheadTypeClass const * warhead, TechnoClass const * source, bool forced) const;
-		bool Evaluate_Cell(ThreatType method, int mask, Cell const & cell, int range, TechnoClass const ** object, int & value, int zone=0) const;
-		bool Evaluate_Object(ThreatType method, int mask, int range, TechnoClass const * object, int & value, int zone=-1, Coord const & coord=COORD_NONE) const;
+		bool Evaluate_Cell(ThreatType method, int mask, Cell const & cell, int range, TechnoClass const ** object, int & value, int zone=0, bool tertiary=false) const;
+		bool Evaluate_Object(ThreatType method, int mask, int range, TechnoClass const * object, int & value, int zone=-1, Coord const & coord=COORD_NONE, bool tertiary=false) const;
 		int Evaluate_Just_Cell(Cell const & cell) const;
 
 		// Is the object one of those a defence shoots at before any other structure (defencetarget.h)?
@@ -798,6 +803,7 @@ class TechnoClass :	public RadioClass,
 		virtual void Draw_Health_Bar_Old(Point2D const & point, Rect const & rect) const;
 		virtual void Draw_Health_Bar(Point2D const & point, Rect const & rect) const;
 		virtual void Draw_Pips(Point2D const & bottomleft, Point2D const & bottomright, Rect const & rect) const;
+		void Add_Look_Mark(Point2D const & point, bool allied, bool show_bar) const;
 		virtual void Draw_Insignia(Point2D const & bottomleft, Point2D const & center, Rect const & rect) const;
 		virtual void Draw_Text_Overlay(Point2D const & point1, Point2D const & point2, Rect const & rect) const;
 		virtual void Hidden(void) override;

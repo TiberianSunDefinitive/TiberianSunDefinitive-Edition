@@ -31,6 +31,7 @@
 #include "overtype.h"
 #include "rmgharbor.h"
 #include "rmgplace.h"
+#include "rmgroadlay.h"
 #include "rmgtravel.h"
 #include "gamemode.h"
 #include "session.h"
@@ -59,6 +60,7 @@ using RMGHarbor::Report;
 using RMGHarbor::Sort;
 
 int const CHANCE = 70;			// How many of a hundred harbors are built, where the theater's file does not say.
+int const PLACES_TRIED = 4;		// Places looked at before a quay is left without a road.
 
 // The boats, sheds and things of the theater in use, and what its file says besides.
 RMGHarbor::Table Listed;
@@ -158,6 +160,7 @@ void Look_At_Cell(CellClass const & ground, RMGTravel::Travel const & travel, st
 		return;
 	}
 	seen.Is = Land_Of(ground);
+	seen.IsRoad = RMGPlace::Is_Road(cell);
 	int const water = (int)ground.ITType - (int)IsometricTileTypeClass::WaterSet;
 	seen.IsOpenWater = water >= 0 && water < WATER_COUNT && open_water[water];
 
@@ -177,7 +180,8 @@ void Look_At_Cell(CellClass const & ground, RMGTravel::Travel const & travel, st
 	LandType const land = ground.Land_Type();
 	seen.IsFree = (land == LAND_CLEAR || land == LAND_ROUGH || land == LAND_BEACH) && ground.Ramp == RAMP_NONE && !seen.IsWall
 		&& ground.Overlay == OVERLAY_NONE && ground.Smudge == SMUDGE_NONE && MapRegionClass::CellData::Is_Not_Inviolate(cell)
-		&& !RMGPlace::Is_Road(cell);
+		&& !seen.IsRoad && !RMG_Is_Planned_Rail(cell);
+	seen.IsBarred = seen.IsBarred || RMG_Is_By_Planned_Rail(cell);
 }
 
 
@@ -319,6 +323,57 @@ bool Lay(std::vector<Harbor> const & harbors, Works & works)
 }
 
 
+/*
+ * Lays a road from the first quay to the roads there are; the road planner mirrors it on every copy of the harbor. False where
+ * a quay stays without one. A harbor on a sea wall has the road on the wall, and one without a quay needs none.
+ */
+bool Connect_Quay(Harbor const & harbor, Board const & before, Works & works)
+{
+	if (before.At(harbor.At.X, harbor.At.Y).IsWall) return(true);
+	if (std::none_of(harbor.Puts.begin(), harbor.Puts.end(), [](Put const & put) { return(put.Set == HalfCliff::FURTHER_QUAYS); })) return(true);
+	RMGRoads::Order order;
+	order.Is = RMGRoads::Kind::NARROW;
+	order.Least = 1;
+	order.Most = RMGHarbor::ROAD_TO_QUAY;
+	order.AlongCliffs = true;
+	Offset const out = harbor.At.Out();
+	for (Put const & put : harbor.Puts) {
+		if (put.Set != HalfCliff::FURTHER_QUAYS || put.Is.Is != Land::GROUND || put.Is.Ramp != 0) continue;
+		if ((put.X - harbor.At.X) * out.X + (put.Y - harbor.At.Y) * out.Y != 0) continue;
+		if (Map[Cell(put.X, put.Y)].Cell_Occupier() != nullptr) continue;
+		Cell const first(put.X - out.X, put.Y - out.Y);
+		auto const & rear = before.At(first.X, first.Y);
+		if (rear.Level != put.Is.Level || rear.Ramp != 0) continue;
+		if (rear.IsRoad && rear.IsReached && Map[first].Is_Tile_Narrow_Road()) return(true);
+		if (rear.IsFree) RMGRoads::Add_Open(order.From, first, (int)harbor.At.Side(0, -1));
+	}
+	if (order.From.empty()) return(false);
+
+	int const reach = order.Most;
+	std::vector<Cell> roads;
+	for (auto const & gate : order.From) {
+		for (Cell const & road : RMGRoads::Roads_In(Rect(gate.X - reach, gate.Y - reach, 2 * reach + 1, 2 * reach + 1))) {
+			auto const & ground = before.At(road.X, road.Y);
+			if (ground.IsRoad && ground.IsReached && Map[road].Is_Tile_Narrow_Road()
+				&& std::find(roads.begin(), roads.end(), road) == roads.end()) roads.push_back(road);
+		}
+	}
+	RMGRoads::Add_Joints(order.To, order.Is, roads);
+	RMGRoads::Add_Beside_Roads(order.To, order.Is, roads);
+	RMGRoads::Plan plan;
+	if (order.To.empty() || !RMGRoads::Plan_Road(order, plan)) return(false);
+	std::vector<Cell> const cells = RMGRoads::Cells_Of(plan);
+	for (Cell const & cell : cells) {
+		auto const & ground = before.At(cell.X, cell.Y);
+		if (!ground.IsFree && !ground.IsRoad) return(false);
+	}
+	for (Cell const & cell : cells) {
+		works.Old.push_back({cell, (int)Map[cell].ITType, (int)Map[cell].SubTile, (int)Map[cell].Height});
+	}
+	return(!RMGRoads::Lay_Road(plan).empty());
+}
+
+
 // Keeps hills, woods, creeks and what lies on beaches off a harbor and off the ways to it.
 void Guard(Harbor const & harbor, Sort sort)
 {
@@ -436,16 +491,31 @@ void RMG_Lay_Harbors(unsigned terrain_seed)
 		bool is_laid = false;
 		for (size_t i = 0; i < sorts.size() && !is_laid; i++) {
 			Sort const sort = sorts[i];
-			Report report;
-			std::vector<Harbor> const harbors = RMGHarbor::Find_Harbor(country, Listed, sort, report, Roll, HarborStyle);
-			if (harbors.empty()) {
-				DebugString("[HARBOR] no place for a %s: %d looked at, %d tried, %d too poor\n", Name_Of(sort), report.Sites, report.Tried, report.Poor);
-				continue;
-			}
+			std::vector<Harbor> harbors;
 			Works works;
-			if (!Lay(harbors, works)) {
+			country.Refused.clear();
+			for (int place = 0; place < PLACES_TRIED; place++) {
+				Report report;
+				harbors = RMGHarbor::Find_Harbor(country, Listed, sort, report, Roll, HarborStyle);
+				if (harbors.empty()) {
+					DebugString("[HARBOR] no place for a %s: %d looked at, %d tried, %d too poor\n", Name_Of(sort), report.Sites, report.Tried, report.Poor);
+					break;
+				}
+				if (!Lay(harbors, works)) {
+					Take_Back(works);
+					return;
+				}
+				if (Connect_Quay(harbors.front(), country.Area, works)) {
+					break;
+				}
+				DebugString("[HARBOR] no road reaches the quay at %d,%d\n", harbors.front().At.X, harbors.front().At.Y);
+				country.Refused.push_back({harbors.front().At.X, harbors.front().At.Y});
 				Take_Back(works);
-				return;
+				works = Works();
+				harbors.clear();
+			}
+			if (harbors.empty()) {
+				continue;
 			}
 			for (Harbor const & harbor : harbors) {
 				Guard(harbor, sort);

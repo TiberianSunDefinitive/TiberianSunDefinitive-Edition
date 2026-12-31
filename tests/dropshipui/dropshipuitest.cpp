@@ -70,7 +70,7 @@ void Test_Theme_And_Instruction(void)
 void Test_Source_Contracts(void)
 {
 	std::string const ds = Read_File("code/dropship.cpp");
-	Check(ds.find("DropshipUI::Select_Theme(Theme.From_Name(\"DSHPLOAD\"), Theme.From_Name(\"MAPS\"))") != std::string::npos
+	Check(ds.find("DropshipUI::Select_Theme(Theme.Playlist_Theme(\"DSHPLOAD\"), Theme.Playlist_Theme(\"MAPS\"))") != std::string::npos
 		&& ds.find("Theme.Queue_Song(loadout_theme);") != std::string::npos
 		&& ds.find("DropshipUI::START_INSTRUCTION") != std::string::npos
 		&& ds.find("DropshipUI::Should_Stop_Music(loadout_theme)") != std::string::npos

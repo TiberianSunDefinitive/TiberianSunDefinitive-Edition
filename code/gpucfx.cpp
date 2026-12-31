@@ -14,6 +14,7 @@
 #include "zoomdetail.h"
 #include "cfxdepth.h"
 #include "gpurectclamp.h"
+#include "sceneview.h"
 #include "frameprof.h"
 #include "transientbuf.h"
 #include "devoptions.h"
@@ -119,7 +120,7 @@ float Dev_Kind_Scale(int kind)
 		case GPU_CFX_SHARD:
 		case GPU_CFX_BLAST:
 		case GPU_CFX_SHOCK_FRONT:
-		case GPU_CFX_EMP_DOME:
+		case GPU_CFX_EMP_PULSE:
 		case GPU_CFX_NUKE:
 		case GPU_CFX_LIQTIB:
 			return Dev_Look(DEVLOOK_COMBAT);
@@ -509,7 +510,8 @@ bool GpuCfx_Terrain_Copy_Bounds(float & x0, float & y0, float & x1, float & y1)
 		for (size_t q = 0; q < quads; ++q) {
 			CfxVertex const & v0 = verts[q * 4u];
 			int const kind = static_cast<int>(v0.Kind + 0.5f);
-			if (kind != GPU_CFX_BURROW && kind != GPU_CFX_CRUST_SHARD) {
+			bool const is_snow_track = (kind == GPU_CFX_TRACK) && ((static_cast<int>(v0.Age) & 8) != 0);
+			if (kind != GPU_CFX_BURROW && kind != GPU_CFX_CRUST_SHARD && kind != GPU_CFX_BURROW_RIDGE && !is_snow_track) {
 				continue;
 			}
 			for (size_t k = 0; k < 4u; ++k) {
@@ -554,11 +556,11 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 	if (light && (pieces == nullptr || piece_count <= 0)) {
 		return;
 	}
-	bool const shader_test = light && depth_tex_idx != bgfx::kInvalidHandle && w > 0 && h > 0;
+	bool const shader_test = depth_tex_idx != bgfx::kInvalidHandle && w > 0 && h > 0;
 	bool const have_ground = !light && ground_tex_idx != bgfx::kInvalidHandle && ground_w > 0 && ground_h > 0;
 	float const view[4] = { dx, dy, 0.0f, bgfx::getCaps()->homogeneousDepth ? 1.0f : 0.0f };
 	float const depth[4] = { dx, dy, w > 0 ? 1.0f / float(w) : 0.0f, h > 0 ? 1.0f / float(h) : 0.0f };
-	float const mode[4] = { shader_test ? 1.0f : 0.0f, 1.0f, 1.0f / float(std::max(ground_ss, 1)), 0.0f };
+	float const mode[4] = { shader_test && light ? 1.0f : 0.0f, 1.0f, 1.0f / float(std::max(ground_ss, 1)), shader_test && !light ? 1.0f : 0.0f };
 	float const ground[4] = {
 		have_ground ? 1.0f / float(ground_w) : 0.0f,
 		have_ground ? 1.0f / float(ground_h) : 0.0f,
@@ -570,8 +572,8 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 	float const air[4] = {
 		light ? dx : 0.0f,
 		light ? dy : 0.0f,
-		have_air ? 1.0f / float(light ? w : _AirDepthW) : 0.0f,
-		have_air ? 1.0f / float(light ? h : _AirDepthH) : 0.0f
+		have_air ? 1.0f / float(shader_test ? w : _AirDepthW) : 0.0f,
+		have_air ? 1.0f / float(shader_test ? h : _AirDepthH) : 0.0f
 	};
 	bgfx::TextureHandle const atex = have_air ? _AirDepth : _DepthDummy;
 	bgfx::TextureHandle const dtex = { shader_test ? depth_tex_idx : _DepthDummy.idx };
@@ -627,7 +629,7 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 			uint32_t const level = uint32_t(std::clamp(brightness, 0.0f, 1.0f) * 255.0f + 0.5f);
 			rgba = (level << 24) | (level << 16) | (level << 8) | 0xFFu;
 		}
-		if (!light) {
+		if (!light && !shader_test) {
 			state |= BGFX_STATE_DEPTH_TEST_LESS;
 		}
 		auto const bind = [&]() {
@@ -642,7 +644,7 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 			bgfx::setUniform(_GroundParams, ground);
 			bgfx::setVertexBuffer(0, &tvb);
 			bgfx::setIndexBuffer(&tib);
-			if (list == GPU_CFX_WORLD && ZoomDetail_Mask_Bound()) {
+			if (!shader_test && list == GPU_CFX_WORLD && ZoomDetail_Mask_Bound()) {
 				// Drawn into the sprites' view, whose second colour target is the full-detail mask: that stays as it is.
 				bgfx::setState(state | BGFX_STATE_BLEND_INDEPENDENT, BGFX_STATE_BLEND_FUNC_RT_1(BGFX_STATE_BLEND_ZERO, BGFX_STATE_BLEND_ONE));
 			} else {
@@ -656,7 +658,7 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 			for (int pi = 0; pi < piece_count; ++pi) {
 				GpuPostRect const & p = pieces[pi];
 				int sx = 0, sy = 0, sw = 0, sh = 0;
-				if (!Clamp_NonNegative_Scissor(p.X0, p.Y0, p.X1, p.Y1, sx, sy, sw, sh)) {
+				if (!Scene_Scissor(p.X0, p.Y0, p.X1, p.Y1, sx, sy, sw, sh)) {
 					continue;
 				}
 				bgfx::setScissor(uint16_t(sx), uint16_t(sy), uint16_t(sw), uint16_t(sh));

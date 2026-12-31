@@ -75,6 +75,7 @@ enum {
 	VQACF_2 = 1 << 1,
 	VQACF_4 = 1 << 2,
 	VQACF_NO_MP4 = 1 << 3,
+	VQACF_STILL = 1 << 4,	// Silent offscreen decode, independent of window focus.
 };
 
 //==========================================================================
@@ -174,6 +175,7 @@ class VQAClass
 		bool Handle_Unlock_Event(void);
 
 		bool Is_Paused(void) const { return(IsPaused); }
+		bool Is_Mp4(void) const { return(Mp4 != NULL); }
 		void Set_Pause_On_Focus_Loss(bool pause) { PauseOnFocusLoss = pause; }
 
 		long CCFileHandler(long action, void * buffer, long nbytes);

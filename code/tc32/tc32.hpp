@@ -92,7 +92,8 @@ struct Tc32File {
     char palette_name[16] = {};
     std::vector<Tc32Frame> frames;
 
-    bool Parse(const uint8_t* data, size_t size, std::string& err);
+    // With offsets, validate the whole file but leave pixel planes on disk for the runtime.
+    bool Parse(const uint8_t* data, size_t size, std::string& err, std::vector<uint32_t>* offsets = nullptr);
     std::vector<uint8_t> Serialize() const;
     // Whether the alpha of a shadow frame is the strength of the shadow. It is not in the art made for the palettes of Temperate
     // and Snow: there a solid shadow is 128 in one file and 255 in the next, and every texel above zero stands for all of it.

@@ -371,6 +371,48 @@ int main(void)
 		Check(r1.PatchesLaid >= 1 && same, "sparse 420x420 board finds single valid wooded pocket deterministically");
 	}
 
+	// 11. A wood whose only level ground has rocks beside it, near to a start: nothing at a first look, a clearing at a later one.
+	{
+		auto make = [](int start_x) {
+			Board b;
+			b.Reset(90, 90);
+			for (int y = 10; y < 80; ++y) {
+				for (int x = 10; x < 80; ++x) {
+					bool const is_wood = x >= 36 && x < 54 && y >= 36 && y < 52;
+					b.Flags[b.Index(x, y)] = static_cast<uint8_t>(CELL_VALID | (is_wood ? CELL_WOOD : 0u) | (is_wood && (x + y) % 3 == 0 ? CELL_TREE : 0u));
+					b.Heights[b.Index(x, y)] = 2;
+				}
+			}
+			for (int y = 11; y < 80; y += 11) {
+				for (int x = 13; x < 80; x += 12) {
+					b.Flags[b.Index(x, y)] = CELL_VALID | CELL_FIRM;
+				}
+			}
+			b.Starts.push_back({start_x, 44});
+			return(b);
+		};
+		Availability const avail = Availability::All_Required(false, false);
+		int laid = 0;
+		int looks = 0;
+		int nearest = 1000;
+		for (uint32_t seed = 1; seed <= 12; ++seed) {
+			Board b = make(19);
+			std::vector<uint8_t> const before = b.Flags;
+			PlanReport const r = Plan_Map(b, seed * 77u, RMGSymmetry::Mode::None, 89, avail, false);
+			laid += r.PatchesLaid > 0 ? 1 : 0;
+			looks = std::max(looks, r.Looks);
+			for (Patch const & p : r.Patches) {
+				nearest = std::min(nearest, p.X0 - 19);
+				for (Point const & c : p.All) {
+					if ((before[b.Index(c.X, c.Y)] & CELL_FIRM) != 0u) nearest = -1;
+				}
+			}
+		}
+		Check(laid == 12 && looks >= 2 && nearest >= LEAST_FROM_START, "a wood among rocks gets its clearing at a later look, off the rocks and off the start");
+		Board first = make(19);
+		Check(Plan_Map(first, 77u, RMGSymmetry::Mode::None, 89, avail, true).PatchesLaid == 0, "and has none where only the first look counts");
+	}
+
 	std::printf("%s\n", Failures == 0 ? "rmglogging: all checks passed" : "rmglogging: FAILURES");
 	return(Failures == 0 ? 0 : 1);
 }

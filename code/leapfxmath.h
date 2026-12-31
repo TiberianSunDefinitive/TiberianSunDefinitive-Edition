@@ -12,8 +12,11 @@
 // The body motion of a cliff leap as drawn (leapfx.cpp): curves over game ticks, presentation only. Free of engine
 // types so that tests/leapfxmath can check them.
 
+#include "cliffleap.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace LeapFXMath
 {
@@ -25,12 +28,14 @@ namespace LeapFXMath
 		float Height = 1.0f;	// Height of a sprite body about its feet, 1 = the art.
 	};
 
-	constexpr float CRASH_TICKS = 18.0f;		// The bump after a drop has died away by then.
+	constexpr float CRASH_TICKS = 18.0f;		// The bump after a drop has died away by then,
+	constexpr float CRASH_MS = 600.0f;			// and in no less real time than this.
 	constexpr float CRASH_PITCH = 0.34f;
 	constexpr float CRASH_ROLL = 0.10f;
 	constexpr float CRASH_HOP_PX = 5.0f;
 	constexpr float CRASH_HOP2_PX = 1.6f;
 	constexpr float RUNUP_PITCH = 0.07f;		// The nose lifts this far as the run-up gathers speed.
+	constexpr float TILT_TICKS = 2.5f;			// A hull goes over from the run-up into the fall, and slaps from the fall into the bump, in this time.
 
 	constexpr float SPRING_TICKS = 14.0f;		// The give of the legs after a landing.
 	constexpr float CROUCH = 0.09f;				// Height lost gathering for the leap.
@@ -79,6 +84,62 @@ namespace LeapFXMath
 		Body body;
 		body.Pitch = (lead > 0) ? RUNUP_PITCH * Smooth(t / (float)lead) : 0.0f;
 		return(body);
+	}
+
+
+	// How far the way of a leap points up at a tick of it, radians.
+	inline float Way_Pitch(CliffLeap::Flight const & flight, CliffLeap::Point const & from, CliffLeap::Point const & to, int tick)
+	{
+		CliffLeap::Point const before = CliffLeap::Position(flight, from, to, tick - 1);
+		CliffLeap::Point const after = CliffLeap::Position(flight, from, to, tick + 1);
+		int const dx = std::abs(after.X - before.X);
+		int const dy = std::abs(after.Y - before.Y);
+		int const run = std::max(std::max(dx, dy) + std::min(dx, dy) / 2, 1);
+		return(std::clamp(std::atan2((float)(after.Z - before.Z), (float)run), -0.6f, 0.6f));
+	}
+
+
+	// The pitch of a hull t ticks into a leap: on the ground its body's own, in the air that of its way.
+	inline float Hull_Pitch(float own, float t, CliffLeap::Flight const & flight, CliffLeap::Point const & from, CliffLeap::Point const & to)
+	{
+		float const lead = (float)flight.Lead;
+		float const land = (float)flight.Ticks();
+		float const share = std::min(Smooth((t - lead) / TILT_TICKS), 1.0f - std::clamp((t - land) / TILT_TICKS, 0.0f, 1.0f));
+		if (share <= 0.0f) {
+			return(own);
+		}
+		// At its first and its last tick half of the way lies on the ground.
+		float const at = std::clamp(t, lead + 1.0f, std::max(land - 1.0f, lead + 1.0f));
+		int const tick = (int)at;
+		float way = Way_Pitch(flight, from, to, tick);
+		if (at > (float)tick) {
+			way += (Way_Pitch(flight, from, to, tick + 1) - way) * (at - (float)tick);
+		}
+		return(own + (way - own) * share);
+	}
+
+
+	// How far a hull is raised that comes down with its nose first, so that it stands on it instead of driving it into the ground: its middle is
+	// height over the ground, its front wheels are front ahead of that. All in one unit.
+	inline float Nose_Rise(float pitch, float height, float front)
+	{
+		return(std::max(front * std::sin(-pitch) - height, 0.0f));
+	}
+
+
+	// How fast the bump after a drop goes on once the hull has slapped down, 1 = with the ticks, for ticks of tick_ms (0 = not known).
+	inline float Crash_Pace(float tick_ms)
+	{
+		float const rest = CRASH_MS - TILT_TICKS * tick_ms;
+		float const ticks = CRASH_TICKS - TILT_TICKS;
+		return((tick_ms <= 0.0f || ticks * tick_ms >= rest) ? 1.0f : ticks * tick_ms / rest);
+	}
+
+
+	// Where in the bump it is t ticks after it hit the ground.
+	inline float Crash_Time(float t, float pace)
+	{
+		return(t <= TILT_TICKS ? t : TILT_TICKS + (t - TILT_TICKS) * pace);
 	}
 
 

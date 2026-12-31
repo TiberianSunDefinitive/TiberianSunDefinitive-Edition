@@ -838,11 +838,14 @@ std::vector<LoadedBreakableKind> Loaded_Breakable_Kinds(Kinds const & kinds, boo
 	}
 	constexpr SlopeKind ORDER[3] = {SlopeKind::ROCK, SlopeKind::GRAVEL, SlopeKind::PALE_GRAVEL};
 	for (SlopeKind const kind : ORDER) {
-		if ((kinds.Full & Kind_Bit(kind)) == 0) {
+		// Native sandstone may occupy the first CSLOPE bank while BAND is the only available wrap.
+		bool const sandstone = RandomMapGen.SeedData.Biome == BIOME_BADLANDS && kind == SlopeKind::ROCK
+			&& (kinds.Full & Kind_Bit(SlopeKind::PALE_GRAVEL)) != 0 && (kinds.Full & Kind_Bit(kind)) == 0;
+		if (!sandstone && (kinds.Full & Kind_Bit(kind)) == 0) {
 			continue;
 		}
 		LoadedBreakableKind entry;
-		entry.Kind = kind;
+		entry.Kind = sandstone ? SlopeKind::PALE_GRAVEL : kind;
 		for (int dir = 0; dir < 4; dir++) {
 			int const piece = HalfCliff::Breakable_Index(kind, true, dir, false);
 			if (piece < 0) {
@@ -1563,7 +1566,11 @@ int Swap_Slope_Flanks(RMGSlopes::Ground const & ground, bool record_runs)
 			if (flank_piece < 0) {
 				continue;
 			}
-			int const flank_tile = HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_SLOPE_FLANKS].FirstTile + flank_piece;
+			int const first = HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_SLOPE_FLANKS].FirstTile;
+			int flank_tile = first + flank_piece;
+			if (RandomMapGen.SeedData.Biome == BIOME_BADLANDS && !Is_Flank_Loaded(flank_tile, ttype, timg)) {
+				flank_tile = first + HalfCliff::Flank_For_Twin(SlopeKind::ROCK, is_full, twin_piece);
+			}
 			if (!Is_Flank_Loaded(flank_tile, ttype, timg)) {
 				continue;
 			}
@@ -1626,7 +1633,8 @@ void RMG_Lay_Slopes(unsigned terrain_seed)
 		return;
 	}
 	bool const record_runs = Rulesets::Is_Definitive() && RandomMapGen.SeedData.Is_Mended() && !Session.IsWDT;
-	bool const allow_openings = record_runs && Scen != nullptr && Scen->Theater == THEATER_PACIFICNW;
+	bool const badlands = RandomMapGen.SeedData.Biome == BIOME_BADLANDS;
+	bool const allow_openings = badlands || (record_runs && Scen != nullptr && Scen->Theater == THEATER_PACIFICNW);
 	Stream = Random2Class(terrain_seed ^ 0x534C4F50u);
 	RMGSlopes::Ground ground;
 	Read_Ground(ground, allow_openings);
@@ -1703,7 +1711,8 @@ void RMG_Lay_Slopes(unsigned terrain_seed)
 		RMGSteps::Close_Bands(ground);
 	}
 	bool const has_kinds = ((kinds.Full | kinds.Half) & ~RMGSlopes::ROCK_ALONE) != 0;
-	int const share = has_kinds ? (has_steps ? RMGSlopes::SHARE_KINDS_BESIDE : RMGSlopes::SHARE_KINDS) : has_steps ? RMGSlopes::SHARE_BESIDE : RMGSlopes::SHARE;
+	// BAND/HBAND occupy the pale-gravel slots. Lay_Slopes splits long straights for the eight tapered ends.
+	int const share = badlands ? 26 : has_kinds ? (has_steps ? RMGSlopes::SHARE_KINDS_BESIDE : RMGSlopes::SHARE_KINDS) : has_steps ? RMGSlopes::SHARE_BESIDE : RMGSlopes::SHARE;
 	for (int half = 0; half < 2; half++) {
 		unsigned const own = half == 0 ? kinds.Full : kinds.Half;
 		if (own != 0) {

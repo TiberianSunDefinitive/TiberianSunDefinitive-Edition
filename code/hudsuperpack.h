@@ -15,7 +15,7 @@
 // from the battlefield's left edge, y from its vertical centre.
 namespace HudSuperPack
 {
-	inline constexpr int MAX = 8;
+	inline constexpr int MAX = 32;					// More than one house can hold: a card left out could not be fired at all.
 	inline constexpr int PER_ROW = 4;
 	inline constexpr int KEYS = 4;					// Superweapon1 to Superweapon4.
 
@@ -34,12 +34,13 @@ namespace HudSuperPack
 	{
 		bool Ready = false;
 		bool Aimed = false;
+		bool Active = false;
 	};
 
 	struct Place
 	{
 		bool Shown = false;		// Drawn in full and takes clicks in the form the toggle is in.
-		int Slot = 0;			// Grid place: 0 to 3 the lowest row from the left, 4 to 7 the row above.
+		int Slot = 0;			// Grid place: 0 to 3 the lowest row from the left, 4 to 7 the row above, and so on up.
 		int Key = 0;			// Number of the key that fires it, from 1; 0 for a hidden card.
 	};
 
@@ -92,14 +93,15 @@ namespace HudSuperPack
 	}
 
 	/// Places every card of the list. Revealed: every card in its own slot, numbered in list order. Collapsed: the
-	/// READY cards and the card being aimed are packed from the first slot in list order and numbered so; the others
-	/// are hidden. Returns how many cards the collapsed form hides, whichever form is asked for.
+	/// READY cards, the card being aimed, and active draining cards (e.g. Firestorm Defense) are packed from the
+	/// first slot in list order and numbered so; the others are hidden. Returns how many cards the collapsed form
+	/// hides, whichever form is asked for.
 	inline int Pack(Card const * cards, int count, bool revealed, Place * places)
 	{
 		int shown = 0;
 		int hidden = 0;
 		for (int index = 0; index < count; index++) {
-			bool const out = cards[index].Ready || cards[index].Aimed;
+			bool const out = cards[index].Ready || cards[index].Aimed || cards[index].Active;
 			Place & place = places[index];
 			if (revealed) {
 				place.Shown = true;

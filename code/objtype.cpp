@@ -32,6 +32,7 @@
 #include "coord.h"
 #include "data.h"
 #include "dbgprint.h"
+#include "gamemode.h"
 #include "globals.h"
 #include "house.h"
 #include "isotype.h"
@@ -339,6 +340,7 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 {
 	BuildingClass * freebuilding = NULL;
 	BuildingClass * anybuilding = NULL;
+	BuildingClass * constructing = NULL;
 	int ownable = Get_Ownable();
 
 	// Social Engineering (cheats.h): any construction yard builds either side's structures.
@@ -365,6 +367,13 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 			if (RTTI == RTTI_AIRCRAFTTYPE && building->Class->IsAirstrip != ((AircraftTypeClass const *)this)->IsHTOL) {
 				continue;
 			}
+			if ((RTTI == RTTI_UNITTYPE || RTTI == RTTI_INFANTRYTYPE)
+				&& (building->Mission == MISSION_CONSTRUCTION || building->MissionQueue == MISSION_CONSTRUCTION)) {
+				if (building->IsLeader || constructing == NULL) {
+					constructing = building;
+				}
+				continue;
+			}
 			if (intheory || building->Has_Free_Dock() || RTTI != RTTI_AIRCRAFTTYPE) {
 				if (building->IsLeader) return(building);
 				freebuilding = building;
@@ -380,8 +389,10 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 	if (freebuilding != NULL) {
 		return(freebuilding);
 	}
-
-	return(anybuilding);
+	if (anybuilding != NULL) {
+		return(anybuilding);
+	}
+	return(constructing);
 }
 
 
@@ -591,7 +602,7 @@ bool ObjectTypeClass::Read_INI(CCINIClass const & ini)
 		IsTheater = ArtINI.Get_Bool(GraphicName, "Theater", IsTheater);
 		IsNewTheater = ArtINI.Get_Bool(GraphicName, "NewTheater", IsNewTheater);
 
-		if (!stricmp(IniName, "HMEC")) {
+		if (&ini == RuleINI && !Rulesets::Is_Definitive() && !stricmp(IniName, "HMEC")) {
 			MaxStrength = 1200;
 		}
 

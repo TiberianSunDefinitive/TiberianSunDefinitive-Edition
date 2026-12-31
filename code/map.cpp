@@ -1356,7 +1356,7 @@ void MapClass::Place_Down(Cell const & cell, ObjectClass * object)
 	if (!object) return;
 
 	if (object->Class_Of()->IsFootprint && object->In_Which_Layer() == LAYER_GROUND)  {
-		Cell xlist[32];
+		Cell xlist[64];
 		List_Copy(object->Occupy_List(), ARRAY_SIZE(xlist), xlist);
 		Cell const * list = xlist;
 		while (*list != REFRESH_EOL) {
@@ -1393,7 +1393,7 @@ void MapClass::Pick_Up(Cell const & cell, ObjectClass * object)
 	if (!object) return;
 
 	if (object->Class_Of()->IsFootprint && object->In_Which_Layer() == LAYER_GROUND)  {
-		Cell xlist[32];
+		Cell xlist[64];
 		List_Copy(object->Occupy_List(), ARRAY_SIZE(xlist), xlist);
 		Cell const * list = xlist;
 		while (*list != REFRESH_EOL) {
@@ -2540,41 +2540,43 @@ bool MapClass::Read_Binary_3(Straw & straw)
 /// Cells the map no longer has room for are read past and thrown away.
 /// </summary>
 /// <param name="straw">The straw supplying the compressed map data.</param>
-/// <returns>bool; Was the map read? False if the data was damaged or ended before its
-/// terminator, in which case the cells read before that point are still in place.</returns>
+/// <returns>bool; Was the map read? False if the data was damaged or stopped mid-record, in
+/// which case the cells read before that point are still in place.</returns>
 bool MapClass::Read_Binary_4(Straw & straw)
 {
 	LostHalfCliff lost_half;
 	LZOStraw decomp(LZOStraw::DECOMPRESS);
 	decomp.Get_From(&straw);
 
-	// A pack that runs out before its CELL_NONE terminator was cut short, even when every
-	// block it did carry decompressed.
-	bool terminated = false;
+	bool complete = true;
+	int got = 0;
 	Cell cell;
 
-	while (decomp.Get(&cell, sizeof(cell)) == sizeof(cell)) {
+	while ((got = decomp.Get(&cell, sizeof(cell))) == sizeof(cell)) {
 		if (cell == CELL_NONE) {
-			terminated = true;
+			got = 0;
 			break;
 		}
 		CellClass * cellptr = &(*this)[cell];
 		if (cellptr != NULL && cellptr != &BlubCell) {
 			cellptr->ITType = ISOTILE_NONE;
-			decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType));
+			if (decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType)) != sizeof(cellptr->ITType)) { complete = false; break; }
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
 			lost_half.Count(cellptr);
 			cellptr->ITType = Listed_Tile_Type(cellptr->ITType);
-			decomp.Get(&cellptr->SubTile, sizeof(cellptr->SubTile));
-			decomp.Get(&cellptr->Height, sizeof(cellptr->Height));
+			if (decomp.Get(&cellptr->SubTile, sizeof(cellptr->SubTile)) != sizeof(cellptr->SubTile)) { complete = false; break; }
+			if (decomp.Get(&cellptr->Height, sizeof(cellptr->Height)) != sizeof(cellptr->Height)) { complete = false; break; }
 		} else {
 			char tmp[sizeof(cellptr->ITType) + sizeof(cellptr->SubTile) + sizeof(cellptr->Height)];
-			decomp.Get(&tmp, sizeof(tmp));
+			if (decomp.Get(&tmp, sizeof(tmp)) != sizeof(tmp)) { complete = false; break; }
 		}
+	}
+	if (got != 0) {
+		complete = false;
 	}
 	new (&BlubCell) CellClass;
 	lost_half.Report();
-	return(terminated && !decomp.Is_Damaged());
+	return(complete && !decomp.Is_Damaged());
 }
 
 
@@ -2585,42 +2587,44 @@ bool MapClass::Read_Binary_4(Straw & straw)
 /// thrown away.
 /// </summary>
 /// <param name="straw">The straw supplying the compressed map data.</param>
-/// <returns>bool; Was the map read? False if the data was damaged or ended before its
-/// terminator, in which case the cells read before that point are still in place.</returns>
+/// <returns>bool; Was the map read? False if the data was damaged or stopped mid-record, in
+/// which case the cells read before that point are still in place.</returns>
 bool MapClass::Read_Binary_5(Straw & straw)
 {
 	LZOStraw decomp(LZOStraw::DECOMPRESS);
 	decomp.Get_From(&straw);
 
-	// A pack that runs out before its CELL_NONE terminator was cut short, even when every
-	// block it did carry decompressed.
-	bool terminated = false;
+	bool complete = true;
+	int got = 0;
 	Cell cell;
 	LostHalfCliff lost_half;
 
-	while (decomp.Get(&cell, sizeof(cell)) == sizeof(cell)) {
+	while ((got = decomp.Get(&cell, sizeof(cell))) == sizeof(cell)) {
 		if (cell == CELL_NONE) {
-			terminated = true;
+			got = 0;
 			break;
 		}
 		CellClass * cellptr = &(*this)[cell];
 		if (cellptr != NULL && cellptr != &BlubCell) {
 			cellptr->ITType = ISOTILE_NONE;
-			decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType));
+			if (decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType)) != sizeof(cellptr->ITType)) { complete = false; break; }
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
 			lost_half.Count(cellptr);
 			cellptr->ITType = Listed_Tile_Type(cellptr->ITType);
-			decomp.Get(&cellptr->SubTile, sizeof(cellptr->SubTile));
-			decomp.Get(&cellptr->Height, sizeof(cellptr->Height));
-			decomp.Get(&cellptr->IsIceGrowthAllowed, sizeof(cellptr->IsIceGrowthAllowed));
+			if (decomp.Get(&cellptr->SubTile, sizeof(cellptr->SubTile)) != sizeof(cellptr->SubTile)) { complete = false; break; }
+			if (decomp.Get(&cellptr->Height, sizeof(cellptr->Height)) != sizeof(cellptr->Height)) { complete = false; break; }
+			if (decomp.Get(&cellptr->IsIceGrowthAllowed, sizeof(cellptr->IsIceGrowthAllowed)) != sizeof(cellptr->IsIceGrowthAllowed)) { complete = false; break; }
 		} else {
 			char tmp[sizeof(cellptr->ITType) + sizeof(cellptr->SubTile) + sizeof(cellptr->Height) + sizeof(cellptr->IsIceGrowthAllowed)];
-			decomp.Get(&tmp, sizeof(tmp));
+			if (decomp.Get(&tmp, sizeof(tmp)) != sizeof(tmp)) { complete = false; break; }
 		}
+	}
+	if (got != 0) {
+		complete = false;
 	}
 	new (&BlubCell) CellClass;
 	lost_half.Report();
-	return(terminated && !decomp.Is_Damaged());
+	return(complete && !decomp.Is_Damaged());
 }
 
 
@@ -7265,10 +7269,10 @@ CellClass * MapClass::Get_Local_Grid_Cell(Cell const & cell, int spacing, bool u
 
 /// <summary>
 /// Deforms the terrain at a cell into a crater.
-/// This routine is used when a sizeable explosion goes off. One randomly chosen corner of
-/// the cell slumps at once and the rest is left to follow a few frames later, so the ground
-/// appears to cave in rather than snap into its new shape. Cells at the edge of the
-/// playable area are left well alone.
+/// This routine is used when a sizeable explosion goes off. The whole cell sinks at once or,
+/// where that is refused, those of its corners that can. Under the original rules one randomly
+/// chosen corner slumps at once and the rest is left to follow a few frames later. Cells at the
+/// edge of the playable area are left well alone.
 /// </summary>
 /// <param name="forced">Should the ground be reshaped even where that is normally
 /// refused?</param>
@@ -7284,13 +7288,32 @@ bool MapClass::Deform_Terrain(Cell const & cell, bool forced)
 		face = Facing_Add(face, FACING_0);
 	}
 
-	int mask = 1 << Random_Pick(0, 3);
+	if (!RuleGate::Crater_Sinks_Whole()) {
+		int const mask = 1 << Random_Pick(0, 3);
+		if (Deform_Cell(cell, -1, forced, mask)) {
+			DeformMask = mask ^ 15;
+			DeformCell = cell;
+			DeformFrame = Frame + 5;
+			return(true);
+		}
+		return(false);
+	}
 
-	if (Deform_Cell(cell, -1, forced, mask)) {
-		DeformMask = mask ^ 15;
-		DeformCell = cell;
-		DeformFrame = Frame + 5;
+	if (Deform_Cell(cell, -1, forced, 15)) {
+		DeformMask = 0;
 		return(true);
+	}
+	if (!forced) {
+		bool deformed = false;
+		for (int q = 0; q < 4; q++) {
+			if (Deform_Cell(cell, -1, false, 1 << q)) {
+				deformed = true;
+			}
+		}
+		if (deformed) {
+			DeformMask = 0;
+			return(true);
+		}
 	}
 	return(false);
 }
@@ -7525,7 +7548,7 @@ void MapClass::Smoothen_Full_Ice(Cell const & cell, bool not_cracked)
  * the full ice smoother turns it into plain ice.
  * -2 is a random non-shore ice tile.
  */
-char const IceSetLut[] = {
+extern char const IceSetLut[] = {
 	-1, 33, 2,  2,  34, 37, 2,  2,
 	4,  26, 6,  6,  4,  26, 6,  6,
 	35, 45, 17, 17, 38, 41, 17, 17,
@@ -8095,6 +8118,7 @@ bool MapClass::Ice_Growth_AI(void)
 					Smoothen_Ice(cid, false);
 					GpuTerrain_Note_Ice_Change(cid.X, cid.Y, true);
 					Map.Radar_Cell(cid);
+					IceFX::Note_Refreeze(cid, iter->Cell_Coord());
 					smoothed = true;
 				}
 				iter->IsToGrowIce = false;
@@ -8183,6 +8207,7 @@ void MapClass::Ice_Solidification_AI(void)
 							Cell const aid = adjacent->Fetch_CellID();
 							GpuTerrain_Note_Ice_Change(aid.X, aid.Y, false);
 							Map.Radar_Cell(aid);
+							IceFX::Note_Refreeze(aid, adjacent->Cell_Coord());
 						}
 					}
 

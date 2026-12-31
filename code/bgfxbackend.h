@@ -35,8 +35,8 @@ enum BackendScaleMode {
 
 
 enum VisualMode {
-	VISUAL_MODE_CLASSIC_1999 = 0,
-	VISUAL_MODE_MODERN_HD = 1,
+	VISUAL_MODE_MODERN_HD = 0,
+	VISUAL_MODE_CLASSIC_1999 = 1,
 };
 
 
@@ -47,6 +47,13 @@ void Backend_Shutdown(void);
 bool Backend_Set_Frame_Size(int width, int height);
 void Backend_On_Resize(int drawablewidth, int drawableheight);
 void Backend_Set_VSync(bool vsync);
+// 3D Anti-Aliasing & Filtering Suite (aa3d.h):
+// aa_mode (0 Off, 1 FXAA, 2 SMAA), aniso_mode (0 Off, 1 16x Soft, 2 16x Sharp, 3 16x Crisp), sharpen_3d (0..100 step 10).
+// Safe to call before Backend_Init; updates BGFX_RESET_MAXANISOTROPY and GpuMesh anisotropy live.
+void Backend_Set_AA3D(int aa_mode, int aniso_mode, int sharpen_3d);
+
+// AA3D::SceneDensity: whether the zoomed scene is drawn with the world target's pixels (sceneview.h).
+void Backend_Set_Scene_Density(int mode);
 // HDR10 output (hdrencode.h): mode is HdrEncode::Mode, paper_white and peak the [Video] HdrPaperWhite and
 // HdrPeakBrightness settings in nits (0 = what Windows or the display reports, peak -1 = no highlight
 // expansion). Followed from the next present on; the display is re-read about once a second.
@@ -67,15 +74,15 @@ struct BackendHdrStatus
 };
 void Backend_Get_Hdr_Status(BackendHdrStatus * status);
 
-void Backend_Set_Visual_Mode(VisualMode mode);
-VisualMode Backend_Get_Visual_Mode(void);
-void Backend_Toggle_Visual_Mode(void);
+inline VisualMode Backend_Set_Visual_Mode(VisualMode) { return VISUAL_MODE_MODERN_HD; }
+inline VisualMode Backend_Get_Visual_Mode(void) { return VISUAL_MODE_MODERN_HD; }
+inline VisualMode Backend_Toggle_Visual_Mode(void) { return VISUAL_MODE_MODERN_HD; }
 
 // Uploads the frame and presents it. The pixels are 16 bit 565 and stay owned by the
 // caller; they are consumed before this returns.
-void Backend_Present(void const * pixels, int pitch, int destx, int desty, int destwidth, int destheight, BackendScaleMode mode);
+void Backend_Present(void const * pixels, int pitch, int destx, int desty, int destwidth, int destheight, BackendScaleMode mode, bool battlefield);
 void Backend_Update_Rect(int x, int y, int width, int height, void const * pixels, int pitch);
-void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight, BackendScaleMode mode);
+void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight, BackendScaleMode mode, bool battlefield);
 bool Backend_Frame_Is_565(void);
 void Backend_Set_Gpu_Profiler(bool enabled);
 // bgfx's frame stats overlay (CPU and GPU frame time, draw calls), drawn over everything.
@@ -231,6 +238,16 @@ char const * Backend_Renderer_Name(void);
 void Backend_Set_Screenshot_Full(bool full);
 void Backend_Request_Screenshot(char const * path, int x, int y, int width, int height, int framewidth, int frameheight);
 bool Backend_Request_Screenshot_Report(char const * path, char const * display_name);
+bool Backend_Request_Screenshot_Report(char const * path, char const * display_name, int x, int y, int width, int height, int framewidth, int frameheight, bool copy_clipboard = false, bool trim_letterbox = false, bool map_from_game_frame = false);
+// Captures the pre-UI battlefield target (RT_SCENE before VIEW_WORLD_UI, or _ZoomTarget before VIEW_ZOOM_UI)
+// cropped to the tactical viewport in frame pixels, with zero flicker and identical SDR/HDR output.
+bool Backend_Request_Clean_Screenshot_Report(char const * path, char const * display_name, int x, int y, int width, int height, int framewidth, int frameheight, bool copy_clipboard = false);
+// Presentation-only overlay drawn in VIEW_PRESENT for area-selection screenshot drags (never modifies simulation).
+void Backend_Set_Area_Select_Overlay(bool active, bool dragging, int x0, int y0, int x1, int y1, int framewidth, int frameheight);
+// Presentation-only GPU NV12 downscale + 3-slot async read-back for video clips (reads finished SDR+UI frame).
+void Backend_Set_Clip_Capture(bool active, int width, int height, int fps);
+void Backend_Set_Clip_Rec_Badge(bool active, bool paused, int elapsed_ms);
+void Backend_Clip_Discard_In_Flight(void);
 bool Backend_Is_Screenshot_Path_Pending(char const * path);
 bool Backend_Take_Screenshot_Status(bool & ok, std::string & display_name);
 // With a render thread the file is written a frame or so after the present that carried the request.
@@ -240,4 +257,6 @@ bool Backend_Wait_Screenshots(int timeout_ms);
 // it cannot (out of video memory at a large frame), where only a direct present is possible.
 bool Backend_Scene_Target_Ready(void);
 bool Backend_Has_Pending_Screenshots(void);
+// True while at least one player-reported screenshot has not yet been read back from the GPU.
+bool Backend_Has_Uncaptured_Player_Screenshot(void);
 bool Backend_Take_Device_Recovered(void);

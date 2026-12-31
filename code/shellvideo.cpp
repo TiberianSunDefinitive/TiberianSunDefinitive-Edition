@@ -60,6 +60,72 @@ int Larger(int a, int b) {return(a > b ? a : b);}
 }
 
 
+void ShellVideoFormatType::Read(IMFSourceReader * reader, IMFMediaType * type)
+{
+	UINT32 w = 0;
+	UINT32 h = 0;
+	if (SUCCEEDED(MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &w, &h))) {
+		SourceWidth = (int)w;
+		SourceHeight = (int)h;
+	}
+	Stride = (LONG)MFGetAttributeUINT32(type, MF_MT_DEFAULT_STRIDE, 0);
+
+	// The decoder can pad the picture, for example to 1088 rows for 1080p.
+	X = 0;
+	Y = 0;
+	Width = SourceWidth;
+	Height = SourceHeight;
+	MFVideoArea area = {};
+	UINT32 size = 0;
+	if (SUCCEEDED(type->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, (UINT8 *)&area, sizeof(area), &size)) && size == sizeof(area)
+		&& area.Area.cx > 0 && area.Area.cy > 0 && area.OffsetX.value >= 0 && area.OffsetY.value >= 0
+		&& area.OffsetX.value + area.Area.cx <= SourceWidth && area.OffsetY.value + area.Area.cy <= SourceHeight) {
+		X = area.OffsetX.value;
+		Y = area.OffsetY.value;
+		Width = (int)area.Area.cx;
+		Height = (int)area.Area.cy;
+	}
+
+	UINT32 matrix = MFGetAttributeUINT32(type, MF_MT_YUV_MATRIX, MFVideoTransferMatrix_Unknown);
+	UINT32 range = MFGetAttributeUINT32(type, MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown);
+	ComPtr<IMFMediaType> native;
+	if ((matrix == MFVideoTransferMatrix_Unknown || range == MFNominalRange_Unknown)
+		&& SUCCEEDED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &native))) {
+		if (matrix == MFVideoTransferMatrix_Unknown) matrix = MFGetAttributeUINT32(native.Get(), MF_MT_YUV_MATRIX, MFVideoTransferMatrix_Unknown);
+		if (range == MFNominalRange_Unknown) range = MFGetAttributeUINT32(native.Get(), MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown);
+	}
+	Bt709 = matrix == MFVideoTransferMatrix_BT709 || (matrix != MFVideoTransferMatrix_BT601 && Height >= 720);
+	FullRange = range == MFNominalRange_0_255;
+}
+
+
+bool ShellVideoFormatType::Copy_Nv12(IMFMediaBuffer * buffer, std::vector<uint8_t> & planes) const
+{
+	ComPtr<IMF2DBuffer2> flat2;
+	if (SUCCEEDED(buffer->QueryInterface(IID_PPV_ARGS(&flat2)))) {
+		BYTE * scan0 = nullptr;
+		LONG pitch = 0;
+		BYTE * start = nullptr;
+		DWORD length = 0;
+		if (SUCCEEDED(flat2->Lock2DSize(MF2DBuffer_LockFlags_Read, &scan0, &pitch, &start, &length))) {
+			size_t const before = (size_t)(scan0 - start);
+			bool const done = pitch > 0 && before <= length
+				&& Shell_Nv12_Extract(scan0, length - before, (int)pitch, SourceHeight, X, Y, Width, Height, planes);
+			flat2->Unlock2D();
+			return(done);
+		}
+	}
+	BYTE * data = nullptr;
+	DWORD maximum = 0;
+	DWORD length = 0;
+	if (FAILED(buffer->Lock(&data, &maximum, &length))) return(false);
+	int const pitch = Stride > 0 ? (int)Stride : SourceWidth;
+	bool const done = Shell_Nv12_Extract(data, length, pitch, SourceHeight, X, Y, Width, Height, planes);
+	buffer->Unlock();
+	return(done);
+}
+
+
 bool Shell_Video_Configure_Reader_Attributes(IMFAttributes * attributes)
 {
 	if (attributes == nullptr) {
@@ -211,17 +277,8 @@ void ShellVideoClass::Run(void)
 	LONGLONG lastframestamp = 0;
 	bool clocked = false;
 	std::chrono::steady_clock::time_point clockstart;
-	int sourcewidth = 0;
-	int sourceheight = 0;
-	LONG stride = 0;
-	// NV12 (a stretch at the file's own size): the picture area inside the decoder's planes and its colour space.
+	ShellVideoFormatType format;
 	bool nv12 = false;
-	int areax = 0;
-	int areay = 0;
-	int areawidth = 0;
-	int areaheight = 0;
-	bool bt709 = true;
-	bool fullrange = false;
 	std::vector<uint8_t> planes;
 	std::chrono::steady_clock::duration pausebase{};
 	LONGLONG fileduration = 0;
@@ -238,43 +295,7 @@ void ShellVideoClass::Run(void)
 	auto read_type = [&](void) {
 		ComPtr<IMFMediaType> type;
 		if (SUCCEEDED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &type))) {
-			UINT32 w = 0;
-			UINT32 h = 0;
-			if (SUCCEEDED(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &w, &h))) {
-				sourcewidth = (int)w;
-				sourceheight = (int)h;
-			}
-			stride = (LONG)MFGetAttributeUINT32(type.Get(), MF_MT_DEFAULT_STRIDE, 0);
-
-			// The decoder's planes are taller than the picture (1088 rows for 1080): the aperture says
-			// which part is picture. Without one the whole frame is.
-			areax = 0;
-			areay = 0;
-			areawidth = sourcewidth;
-			areaheight = sourceheight;
-			MFVideoArea area = {};
-			UINT32 size = 0;
-			if (SUCCEEDED(type->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, (UINT8 *)&area, sizeof(area), &size)) && size == sizeof(area)
-				&& area.Area.cx > 0 && area.Area.cy > 0 && area.OffsetX.value >= 0 && area.OffsetY.value >= 0
-				&& area.OffsetX.value + area.Area.cx <= sourcewidth && area.OffsetY.value + area.Area.cy <= sourceheight) {
-				areax = area.OffsetX.value;
-				areay = area.OffsetY.value;
-				areawidth = (int)area.Area.cx;
-				areaheight = (int)area.Area.cy;
-			}
-
-			// The colour space as the file gives it; without one, Media Foundation's own rule: BT.709 from
-			// 720 rows up, BT.601 below, limited range.
-			UINT32 matrix = MFGetAttributeUINT32(type.Get(), MF_MT_YUV_MATRIX, MFVideoTransferMatrix_Unknown);
-			UINT32 range = MFGetAttributeUINT32(type.Get(), MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown);
-			ComPtr<IMFMediaType> native;
-			if ((matrix == MFVideoTransferMatrix_Unknown || range == MFNominalRange_Unknown)
-				&& SUCCEEDED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &native))) {
-				if (matrix == MFVideoTransferMatrix_Unknown) matrix = MFGetAttributeUINT32(native.Get(), MF_MT_YUV_MATRIX, MFVideoTransferMatrix_Unknown);
-				if (range == MFNominalRange_Unknown) range = MFGetAttributeUINT32(native.Get(), MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown);
-			}
-			bt709 = matrix == MFVideoTransferMatrix_BT709 || (matrix != MFVideoTransferMatrix_BT601 && areaheight >= 720);
-			fullrange = range == MFNominalRange_0_255;
+			format.Read(reader.Get(), type.Get());
 		}
 	};
 
@@ -296,7 +317,7 @@ void ShellVideoClass::Run(void)
 		type->SetGUID(MF_MT_SUBTYPE, nv12 ? MFVideoFormat_NV12 : MFVideoFormat_RGB32);
 		if (FAILED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, type.Get()))) return(false);
 		read_type();
-		if (sourcewidth <= 0 || sourceheight <= 0) return(false);
+		if (format.SourceWidth <= 0 || format.SourceHeight <= 0) return(false);
 
 		PROPVARIANT value;
 		PropVariantInit(&value);
@@ -345,14 +366,14 @@ void ShellVideoClass::Run(void)
 			DWORD maximum = 0;
 			DWORD length = 0;
 			if (FAILED(buffer->Lock(&data, &maximum, &length))) return(true);
-			pitch = stride != 0 ? stride : sourcewidth * (nv12 ? 1 : 4);
-			scan0 = pitch < 0 ? data + (size_t)(sourceheight - 1) * (size_t)(-pitch) : data;
+			pitch = format.Stride != 0 ? format.Stride : format.SourceWidth * (nv12 ? 1 : 4);
+			scan0 = pitch < 0 ? data + (size_t)(format.SourceHeight - 1) * (size_t)(-pitch) : data;
 		}
 
 		if (nv12) {
 			bool dull = true;
 			if (pitch > 0) {
-				dull = Shell_Frame_Is_Dull_Luma(scan0 + (size_t)areay * pitch + areax, pitch, areawidth, areaheight, fullrange);
+				dull = Shell_Frame_Is_Dull_Luma(scan0 + (size_t)format.Y * pitch + format.X, pitch, format.Width, format.Height, format.FullRange);
 				ok = true;
 			}
 			if (twod) flat->Unlock2D(); else buffer->Unlock();
@@ -363,10 +384,10 @@ void ShellVideoClass::Run(void)
 		unsigned long long square = 0;
 		int count = 0;
 		for (int gy = 0; gy < 18; gy++) {
-			int y = (int)((long long)(gy * 2 + 1) * sourceheight / 36);
+			int y = (int)((long long)(gy * 2 + 1) * format.SourceHeight / 36);
 			uint32_t const * row = (uint32_t const *)(scan0 + (ptrdiff_t)y * pitch);
 			for (int gx = 0; gx < 32; gx++) {
-				int x = (int)((long long)(gx * 2 + 1) * sourcewidth / 64);
+				int x = (int)((long long)(gx * 2 + 1) * format.SourceWidth / 64);
 				uint32_t pixel = row[x];
 				unsigned luma = (((pixel >> 16) & 0xFF) * 54 + ((pixel >> 8) & 0xFF) * 183 + (pixel & 0xFF) * 19) >> 8;
 				sum += luma;
@@ -388,32 +409,9 @@ void ShellVideoClass::Run(void)
 		if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) return(false);
 
 		if (nv12) {
-			// NV12: luma rows pitch bytes apart, the chroma plane after sourceheight of them. The decoder's own
-			// 2D buffer is read in place where it says how long it is; otherwise its contiguous form.
-			frame_width = areawidth & ~1;
-			frame_height = areaheight & ~1;
-			ComPtr<IMF2DBuffer2> flat2;
-			if (SUCCEEDED(buffer->QueryInterface(IID_PPV_ARGS(&flat2)))) {
-				BYTE * scan0 = nullptr;
-				LONG pitch = 0;
-				BYTE * start = nullptr;
-				DWORD length = 0;
-				if (SUCCEEDED(flat2->Lock2DSize(MF2DBuffer_LockFlags_Read, &scan0, &pitch, &start, &length))) {
-					size_t const before = (size_t)(scan0 - start);
-					bool const done = pitch > 0 && before <= length
-						&& Shell_Nv12_Extract(scan0, length - before, (int)pitch, sourceheight, areax, areay, areawidth, areaheight, planes);
-					flat2->Unlock2D();
-					return(done);
-				}
-			}
-			BYTE * data = nullptr;
-			DWORD maximum = 0;
-			DWORD length = 0;
-			if (FAILED(buffer->Lock(&data, &maximum, &length))) return(false);
-			int const pitch = stride > 0 ? (int)stride : sourcewidth;
-			bool const done = Shell_Nv12_Extract(data, length, pitch, sourceheight, areax, areay, areawidth, areaheight, planes);
-			buffer->Unlock();
-			return(done);
+			frame_width = format.Width & ~1;
+			frame_height = format.Height & ~1;
+			return(format.Copy_Nv12(buffer.Get(), planes));
 		}
 
 		BYTE * scan0 = nullptr;
@@ -427,43 +425,43 @@ void ShellVideoClass::Run(void)
 			DWORD maximum = 0;
 			DWORD length = 0;
 			if (FAILED(buffer->Lock(&data, &maximum, &length))) return(false);
-			pitch = stride != 0 ? stride : sourcewidth * 4;
+			pitch = format.Stride != 0 ? format.Stride : format.SourceWidth * 4;
 
 			// Rows run bottom up when the stride is negative: the first row in memory is the last.
-			scan0 = pitch < 0 ? data + (size_t)(sourceheight - 1) * (size_t)(-pitch) : data;
+			scan0 = pitch < 0 ? data + (size_t)(format.SourceHeight - 1) * (size_t)(-pitch) : data;
 		}
 
 		int outwidth = request.Width;
 		int outheight = request.Height;
 		if (outwidth <= 0 || outheight <= 0) {
-			outwidth = sourcewidth;
-			outheight = sourceheight;
+			outwidth = format.SourceWidth;
+			outheight = format.SourceHeight;
 		}
 		frame_width = outwidth;
 		frame_height = outheight;
-		if (map_sw != sourcewidth || map_sh != sourceheight || map_dw != outwidth || map_dh != outheight) {
-			map_sw = sourcewidth;
-			map_sh = sourceheight;
+		if (map_sw != format.SourceWidth || map_sh != format.SourceHeight || map_dw != outwidth || map_dh != outheight) {
+			map_sw = format.SourceWidth;
+			map_sh = format.SourceHeight;
 			map_dw = outwidth;
 			map_dh = outheight;
-			int cropwidth = sourcewidth;
-			int cropheight = sourceheight;
-			if ((long long)sourcewidth * outheight > (long long)sourceheight * outwidth) {
-				cropwidth = Larger(1, (int)((long long)sourceheight * outwidth / outheight));
+			int cropwidth = format.SourceWidth;
+			int cropheight = format.SourceHeight;
+			if ((long long)format.SourceWidth * outheight > (long long)format.SourceHeight * outwidth) {
+				cropwidth = Larger(1, (int)((long long)format.SourceHeight * outwidth / outheight));
 			} else {
-				cropheight = Larger(1, (int)((long long)sourcewidth * outheight / outwidth));
+				cropheight = Larger(1, (int)((long long)format.SourceWidth * outheight / outwidth));
 			}
-			int cropx = (sourcewidth - cropwidth) / 2;
-			int cropy = (sourceheight - cropheight) / 2;
+			int cropx = (format.SourceWidth - cropwidth) / 2;
+			int cropy = (format.SourceHeight - cropheight) / 2;
 			map_x.resize((size_t)outwidth);
 			map_y.resize((size_t)outheight);
 			for (int x = 0; x < outwidth; x++) {
 				int sx = cropx + (int)((long long)x * cropwidth / outwidth);
-				map_x[(size_t)x] = Smaller(Larger(sx, 0), sourcewidth - 1);
+				map_x[(size_t)x] = Smaller(Larger(sx, 0), format.SourceWidth - 1);
 			}
 			for (int y = 0; y < outheight; y++) {
 				int sy = cropy + (int)((long long)y * cropheight / outheight);
-				map_y[(size_t)y] = Smaller(Larger(sy, 0), sourceheight - 1);
+				map_y[(size_t)y] = Smaller(Larger(sy, 0), format.SourceHeight - 1);
 			}
 		}
 
@@ -641,8 +639,8 @@ void ShellVideoClass::Run(void)
 			if (current.Id == WantedId) {
 				if (nv12) {
 					LatestPlanes.swap(planes);
-					LatestBt709 = bt709;
-					LatestFull = fullrange;
+					LatestBt709 = format.Bt709;
+					LatestFull = format.FullRange;
 				} else {
 					Latest.swap(frame);
 				}

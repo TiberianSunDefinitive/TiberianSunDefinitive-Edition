@@ -38,6 +38,9 @@ namespace RMGTunnels
 
 	using TunnelSet::OUTSIDE;
 
+	constexpr int FAR_ROAD = 48;		// second search when the near roads are absent or cut off
+	constexpr int FAR_LENGTH = 68;
+
 	constexpr int CLEAR = 2;		// rows of free level ground before a mouth
 	constexpr int LEVELS = 4;		// a full cliff
 
@@ -253,10 +256,13 @@ namespace RMGTunnels
 	 * Distances as in rmgtravel.h, 5 for a cell; -1 where there was no way. A tunnel of one lane never is the only way: when
 	 * units meet in its mouth, the others can still drive round the hill.
 	 */
-	constexpr bool Is_Worth(Shape const & shape, int before, int through)
+	constexpr bool Is_Worth(Shape const & shape, int before, int through, int saved = WAY_SAVED)
 	{
-		return(before < 0 ? shape.Lanes > 1 : before - through >= 5 * WAY_SAVED);
+		return(before < 0 ? shape.Lanes > 1 : before - through >= 5 * saved);
 	}
+
+	// What a tunnel has to save, in cells, on a map where no place saves WAY_SAVED: enough that units still prefer it.
+	constexpr int LEAST_SAVED = 6;
 
 	// Does the way from one start to another stay as long as it was, or get shorter by no more than a third?
 	constexpr bool Is_Fair_Way(int before, int now)

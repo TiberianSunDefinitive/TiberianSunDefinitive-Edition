@@ -26,6 +26,45 @@ static int Failures = 0;
 	} while (0)
 
 
+static void Test_Tour_Setup(void)
+{
+	WDTTourSetupType fresh = WDT_Stored_Tour_Setup(0, 0, DIFF_NORMAL);
+	CHECK(fresh.CycleID == 0 && fresh.Side == 0);
+	CHECK(!WDT_Choose_Tour_Setup(fresh, 1, DIFF_NORMAL, false));
+	CHECK(!WDT_Choose_Tour_Setup(fresh, 3, DIFF_COUNT, false));
+	CHECK(!WDT_Choose_Tour_Setup(fresh, 2, -1, false));
+	CHECK(fresh.CycleID == 0 && fresh.Side == 0 && fresh.Difficulty == DIFF_NORMAL);
+
+	for (int side : {2, 3}) {
+		for (int level = DIFF_EASY; level <= DIFF_HARD; level++) {
+			WDTTourSetupType start = fresh;
+			CHECK(WDT_Choose_Tour_Setup(start, side, level, false));
+			CHECK(start.CycleID == 1 && start.Side == side && start.Difficulty == level);
+			WDTTourSetupType resume = WDT_Stored_Tour_Setup(start.CycleID, start.Side, start.Difficulty);
+			int const other_level = (level + 1) % DIFF_COUNT;
+			CHECK(!WDT_Choose_Tour_Setup(resume, 5 - side, level, false));
+			CHECK(!WDT_Choose_Tour_Setup(resume, side, other_level, false));
+			CHECK(!WDT_Choose_Tour_Setup(resume, 0, other_level, true));
+			CHECK(resume.CycleID == 1 && resume.Side == side && resume.Difficulty == level);
+			CHECK(WDT_Choose_Tour_Setup(resume, 5 - side, other_level, true));
+			CHECK(resume.CycleID == 2 && resume.Side == 5 - side && resume.Difficulty == other_level);
+		}
+	}
+
+	// A pending restart already has its new ID. Legacy records with a valid side resume directly.
+	WDTTourSetupType pending = WDT_Stored_Tour_Setup(9, 0, DIFF_EASY);
+	CHECK(WDT_Choose_Tour_Setup(pending, 3, DIFF_HARD, false));
+	CHECK(pending.CycleID == 9 && pending.Side == 3 && pending.Difficulty == DIFF_HARD);
+	CHECK(WDT_Stored_Tour_Setup(9, 4, DIFF_NORMAL).Side == 2);
+	CHECK(WDT_Stored_Tour_Setup(9, 5, DIFF_NORMAL).Side == 3);
+	CHECK(WDT_Stored_Tour_Setup(-1, 3, DIFF_NORMAL).Side == 0);
+	CHECK(WDT_Stored_Tour_Setup(8, 2, 9).Difficulty == DIFF_HARD);
+	WDTTourSetupType last = WDT_Stored_Tour_Setup(INT_MAX, 3, DIFF_NORMAL);
+	CHECK(!WDT_Choose_Tour_Setup(last, 2, DIFF_HARD, true));
+	CHECK(last.CycleID == INT_MAX && last.Side == 3 && last.Difficulty == DIFF_NORMAL);
+}
+
+
 static void Test_Theatres(void)
 {
 	CHECK(WDT_TOUR_CONTINENTS == 12);
@@ -365,6 +404,7 @@ static void Test_Mean_Longitude(void)
 
 int main(void)
 {
+	Test_Tour_Setup();
 	Test_Theatres();
 	Test_Territory_Lines();
 	Test_Owner_Lists();

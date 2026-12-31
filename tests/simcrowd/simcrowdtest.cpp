@@ -68,6 +68,14 @@ namespace {
 		Check(fx == 256 && fy == 0, "Normalize_Dir256 handles zero vector safely");
 	}
 
+	void Test_Doors_Near_Players(void)
+	{
+		using namespace SimCrowdMath;
+		Check(Door_Rank(true, 0, false) > Door_Rank(false, 0, true), "A door near a player's units comes before one with people inside");
+		Check(Door_Rank(true, 0, true) > Door_Rank(true, 0, false), "Among those the people inside come out first");
+		Check(Door_Rank(true, 6, false) == Door_Rank(false, 0, false), "Where six people are about already the door is one like any other");
+	}
+
 	void Test_Blast_Damage_And_Death_Classification(void)
 	{
 		using namespace SimCrowdMath;
@@ -186,12 +194,30 @@ namespace {
 		Check(p0y < 1000 && p1y > 1000 && (p1y - p0y) >= 240, "Crew members flank opposite sides of approach vector");
 	}
 
+	void Test_Civilian_Gait(void)
+	{
+		using namespace SimCrowdMath;
+		Check(!Civilian_Run(SIM_CALM, true), "Calm civilians walk");
+		Check(!Civilian_Run(SIM_CROSSWALK_WAIT, true), "Crosswalk waits never run");
+		for (uint8_t state : {SIM_FLEE, SIM_BURNING, SIM_CREW_DEPLOY, SIM_CREW_WORK, SIM_CREW_REBOARD}) {
+			Check(Civilian_Run(state, true), "Panicked civilians and moving responders use the upright run");
+			Check(!Civilian_Run(state, false), "Military fallback art keeps its usual movement");
+		}
+		Check(Walk_Stride_Step(false) * 15 >= 65536 && Walk_Stride_Step(false) * 14 < 65536,
+			"Calm walk takes fifteen ticks per cycle");
+		Check(Walk_Stride_Step(false) < Walk_Stride_Step(true) && Walk_Stride_Step(true) < 9400,
+			"Brisk rain walk stays between dry walk and flight");
+		Check(WALK_LEPTONS_PER_TICK == 11 && RAIN_LEPTONS_PER_TICK == 17, "Synced travel stays unchanged");
+	}
+
 } // namespace
 
 int main(void)
 {
+	Test_Civilian_Gait();
 	Test_Save_Stamp();
 	Test_Integer_Math_And_RNG();
+	Test_Doors_Near_Players();
 	Test_Blast_Damage_And_Death_Classification();
 	Test_Beam_Segment_And_Crusher();
 	Test_Caps_Shelters_Ballistics_And_CRC();

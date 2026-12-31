@@ -25,10 +25,10 @@
 #include "animtype.h"
 #include "building.h"
 #include "foundryart.h"
+#include "building3d.h"
 #include "builtype.h"
 #include "cell.h"
 #include "dbgprint.h"
-#include "factory.h"
 #include "devoptions.h"
 #include "edgescenery.h"
 #include "gameclock.h"
@@ -36,13 +36,17 @@
 #include "gpucfx.h"
 #include "goptions.h"
 #include "gpulight.h"
+#include "gpumesh.h"
+#include "gpupost.h"
 #include "house.h"
 #include "lampdustmath.h"
 #include "lamppost.h"
 #include "light.h"
+#include "meshbuilding.h"
 #include "mission.h"
 #include "ownbodylight.h"
 #include "ion.h"
+#include "skyclouds.h"
 #include "renderinterp.h"
 #include "scenario.h"
 #include "session.h"
@@ -54,16 +58,13 @@
 #include "terrainlight.h"
 #include "terrtype.h"
 #include "unit.h"
+#include "vehicle3d.h"
 #include "viewdiag.h"
 
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
 #include <vector>
-
-
-// building.cpp: a war factory is producing a unit or rolling it out (the simulation's own test, only read here).
-bool Weapons_Factory_Producing(BuildingClass const * bldg);
 
 
 namespace {
@@ -76,8 +77,6 @@ struct Settling
 	int Slot = 0;				// Its animation slot holding the upgrade.
 	double Start = 0.0;			// RenderInterp::Game_Seconds when it was installed.
 	double SeenStart = 0.0;		// RenderInterp::Wall_Seconds when it was installed.
-	int ReadyTicks = SM::DROP_READY_TICKS;
-	float DurationS = SM::DROP_READY_S;
 	bool Connected = false;
 	double ConnectGame = 0.0;
 	double ConnectSeen = 0.0;
@@ -92,18 +91,6 @@ struct Settling
 std::vector<Settling> _Settling;
 int _DropLook = SM::DROP_LOOK_DEFAULT;	// StructFX::Set_Drop_Look (bench runs only; play keeps the default).
 bool _DropTrace = false;
-
-float Drop_Duration(Settling const & s, SM::DropLook const & look)
-{
-	if (_DropLook != SM::DROP_LOOK_DEFAULT) {
-		return(look.Seconds);
-	}
-	// Checksum mode steps the render clock by 1000u / TICKS_PER_SECOND (66 ms/tick), so match that step for exact tick touchdown.
-	if (Spawner_Frame_Checksum()) {
-		return(static_cast<float>(s.ReadyTicks * (1000u / TICKS_PER_SECOND)) * 0.001f);
-	}
-	return((s.DurationS > 0.0f) ? s.DurationS : look.Seconds);
-}
 
 bool Drop_Reached(float t, float dur)
 {
@@ -127,6 +114,7 @@ struct VentSpot
 	Coord At;					// The structure's render coordinate.
 	float X = 0.0f, Y = 0.0f;	// Its view pixel.
 	float H = 0.0f;				// Its height in pixels (the depth's lift, as the body is drawn with).
+	float Light[3] = { 1.0f, 1.0f, 1.0f };	// What the structure's art is multiplied by there.
 	unsigned Seed = 0;
 };
 
@@ -156,6 +144,13 @@ struct PlumeWind
 	float Y = 0.0f;
 	float Level = 0.0f;
 };
+
+
+// Half its health or less, as the damaged pictures and models have it.
+bool Is_Broken(BuildingClass const & b)
+{
+	return(GpuMeshBuilding::Health_Stage_Index(static_cast<float>(b.HealthRatio)) >= 2);
+}
 
 
 float Strength(void)
@@ -222,7 +217,7 @@ PlumeWind Wind(void)
 	float const len = std::max(std::sqrt(sx * sx + sy * sy), 0.001f);
 	w.X = sx / len;
 	w.Y = sy / len;
-	float const target = std::clamp(std::max(IonStormClass::Render_Wind_Storm(), IonStormClass::Render_Storm_Darkness()), 0.0f, 1.0f);
+	float const target = std::clamp(std::max({IonStormClass::Render_Wind_Storm(), IonStormClass::Render_Storm_Darkness(), static_cast<float>(IonStormClass::Sim_Wind_Speed()) / 1024.0f}), 0.0f, 1.0f);
 	// Smoothed in game time, so a change of the weather swings the plumes over a second or two; a new game or a load starts
 	// at the weather's level (the clock runs backwards or jumps).
 	static float level = 0.0f;
@@ -250,9 +245,24 @@ bool Vent_Building(BuildingClass const * b, SM::VentSet const * & set)
 	static constexpr SM::VentSet foundry = {
 		"GAREFN", SM::VENT_STEAM, 2, {{-33.0f, -18.0f, 2.6f, -133.0f}, {-27.7f, -20.5f, 2.6f, -133.0f}}
 	};
-	set = FoundryArt::Select(b->Class, b->House) != nullptr ? &foundry : SM::Vents_For(b->Class->Graphic_Name());
+	// Stack mouths projected from GAREFN's hull at (-54, -9.1, 51.2) and (-54, -1.9, 51.2).
+	static constexpr SM::VentSet mesh_foundry = {
+		"GAREFN", SM::VENT_STEAM, 2, {{-32.6f, -18.2f, 2.6f, -41.9f}, {-27.5f, -20.8f, 2.6f, -39.3f}}
+	};
+	bool const custom = FoundryArt::Select(b->Class, b->House) != nullptr;
+	if ((custom || stricmp(b->Class->IniName, "GAREFN") == 0) && Building3D::Stands_In(*b)) {
+		set = &mesh_foundry;
+	} else {
+		set = custom ? &foundry : SM::Vents_For(b->Class->Graphic_Name());
+	}
 	if (set == nullptr) {
 		set = SM::Factory_Vents_For(b->Class->Graphic_Name());
+	}
+	if (set == nullptr) {
+		set = SM::Mesh_Vents_For(b->Class->Graphic_Name());
+		if (set != nullptr && !Building3D::Stands_In(*b)) {
+			set = nullptr;
+		}
 	}
 	if (set == nullptr || b->BState == BSTATE_CONSTRUCTION || b->Visual_Character() == VISUAL_HIDDEN) {
 		return(false);
@@ -264,11 +274,61 @@ bool Vent_Building(BuildingClass const * b, SM::VentSet const * & set)
 }
 
 
-void Gather(void)
+void Draw_Sprite_Fixtures(BuildingClass const & b, float now, float strength)
+{
+	if (!b.IsActive || b.IsInLimbo || !b.Class || b.Strength <= 0 || b.IsRubble || b.BState == BSTATE_CONSTRUCTION) return;
+	bool const silo = b.Class->IsSiloDamage;
+	RTTIType const type = b.Class->ToBuild;
+	if (!silo && type != RTTI_INFANTRYTYPE && type != RTTI_AIRCRAFTTYPE && type != RTTI_UNITTYPE && type != RTTI_BUILDINGTYPE) return;
+	if ((Scen && Scen->Special.IsFogOfWar && b.IsFogged)
+		|| !Visible(b.Center_Coord())
+		|| b.Visual_Character() == VISUAL_HIDDEN
+		|| b.Cloak != UNCLOAKED
+		|| Building3D::Stands_In(b)) return;
+	Coord const at = b.Render_Coord();
+
+	float x, y;
+	Project(at, x, y);
+	float const depth = 32768.0f - y - float(Tactical::Z_Lepton_To_Pixel(at.Z));
+	if (silo) {
+		float fill, blue;
+		Building3D::Silo_Levels(b, fill, blue);
+		if (fill > 0.005f) {
+			float const radius = 4.0f + 12.0f * std::sqrt(fill);
+			GpuPost_Fx_Ellipse(GPU_FX_WORLD, GPU_FX_ADD, x - 2.5f, y + 16.0f, radius, radius * 0.5f, 2.0f,
+				0.14f, 1.0f - 0.27f * blue, 0.22f + 0.78f * blue, strength * (0.09f + 0.26f * std::sqrt(fill)), depth - 48.0f);
+		}
+		return;
+	}
+	float progress;
+	bool primary;
+	if (!Building3D::Factory_Producing_State(b, progress, primary)) return;
+	bool const nod = b.Class->IniName[0] == 'N';
+	bool const infantry = type == RTTI_INFANTRYTYPE;
+	float const blink = GpuMeshBuilding::Work_Blink(now, nod && infantry ? 2.5f : 2.2f);
+	float const level = strength * (primary ? 0.72f + 0.15f * progress : 0.42f);
+	auto lamp = [&](float dx, float dy, float pulse) {
+		GpuPost_Fx_Ellipse(GPU_FX_WORLD, GPU_FX_ADD, x + dx, y + dy, 4.0f, 3.0f, 2.0f,
+			1.0f, nod ? 0.28f : 0.78f, nod ? 0.08f : 0.24f, level * pulse, depth - 100.0f);
+	};
+	if (infantry) {
+		lamp(nod ? 4.0f : -11.4f, nod ? 8.7f : -10.0f, blink);
+		lamp(nod ? 11.7f : 9.0f, nod ? 11.5f : -3.3f, 1.0f - blink);
+	} else if (type == RTTI_AIRCRAFTTYPE) {
+		lamp(-14.0f, 12.0f, blink);
+		lamp(14.0f, 12.0f, primary ? 1.0f - blink : blink);
+	} else {
+		lamp(0.0f, -16.0f, blink);
+	}
+}
+
+
+void Gather(float now = 0.0f, float fixture_strength = 0.0f)
 {
 	_Spots.clear();
 	for (int i = 0; i < Buildings.Count(); i++) {
 		BuildingClass const * b = Buildings[i];
+		if (b && fixture_strength > 0.0f) Draw_Sprite_Fixtures(*b, now, fixture_strength);
 		SM::VentSet const * set = nullptr;
 		if (!Vent_Building(b, set)) {
 			continue;
@@ -281,10 +341,17 @@ void Gather(void)
 		spot.Building = b;
 		spot.Set = set;
 		spot.Dump = SM::Dump_Vents_For(set->Graphic);
+		if (Building3D::Stands_In(*b)) {
+			spot.Set = SM::Model_Set_For(spot.Set);
+			spot.Dump = SM::Model_Dump_For(spot.Dump);
+		}
 		spot.At = at;
 		Project(at, spot.X, spot.Y);
 		spot.H = static_cast<float>(Tactical::Z_Lepton_To_Pixel(at.Z));
 		spot.Seed = static_cast<unsigned>(b->ID);
+		GpuMeshInstance lit;
+		Vehicle3D::Set_Light(*b, Map[b->PositionCell].Display_Object_Brightness(), lit);
+		for (int c = 0; c < 3; c++) spot.Light[c] = std::min(lit.Light[c], 1.0f);
 		_Spots.push_back(spot);
 	}
 }
@@ -303,7 +370,8 @@ void Plume_Box(GpuCfxShape const & s, VentSpot const & spot, SM::Vent const & v,
 
 
 // The puffs of one vent; share scales their opacity (1 for a cooling tower).
-void Draw_Plume(VentSpot const & spot, SM::Vent const & vent, unsigned salt, float k, float now, PlumeWind const & wind, float share, bool vapour, float puff_half = 0.0f)
+void Draw_Plume(VentSpot const & spot, SM::Vent const & vent, unsigned salt, float k, float now, PlumeWind const & wind, float share, bool vapour, float puff_half = 0.0f,
+	float shade = 1.0f)
 {
 	float const mx = spot.X + vent.Dx + 0.5f;
 	float const my = spot.Y + vent.Dy + 0.5f;
@@ -318,9 +386,9 @@ void Draw_Plume(VentSpot const & spot, SM::Vent const & vent, unsigned salt, flo
 		s.Seed = seed;
 		s.Age = 0.3f;
 		s.Time = now;
-		s.R = 0.90f;
-		s.G = 0.91f;
-		s.B = 0.92f;
+		s.R = 0.90f * spot.Light[0];
+		s.G = 0.91f * spot.Light[1];
+		s.B = 0.92f * spot.Light[2];
 		s.A = std::min(1.0f, 0.30f * k * share * (1.0f - SM::STEAM_STORM_THIN * wind.Level));
 		s.P[0] = vent.HalfPx * 1.1f;
 		s.P[2] = 0.55f;
@@ -340,10 +408,10 @@ void Draw_Plume(VentSpot const & spot, SM::Vent const & vent, unsigned salt, flo
 		s.Seed = Hash(spot.Seed, 100u + salt * 16u + static_cast<unsigned>(i));
 		s.Age = p.Age;
 		s.Time = now;
-		float const white = 0.92f - 0.10f * p.Age;
-		s.R = white;
-		s.G = white + 0.01f;
-		s.B = white + 0.02f;
+		float const white = (0.92f - 0.10f * p.Age) * shade;
+		s.R = white * spot.Light[0];
+		s.G = (white + 0.01f) * spot.Light[1];
+		s.B = (white + 0.02f) * spot.Light[2];
 		s.A = a;
 		s.P[0] = p.RadiusPx;
 		s.P[2] = 0.65f;
@@ -487,6 +555,7 @@ void Draw_Flame(VentSpot const & spot, RefineryTrack const & t, float k, float n
 	}
 	SM::Vent const & stack = spot.Set->Vents[0];
 	SM::FlameLook const & look = t.Look;
+	bool const torch = spot.Set->Kind == SM::VENT_TORCH;
 	float const seed = Hash(spot.Seed, 21u);
 	// The whole flame sorts just in front of its stack's top (GpuCfx_Upright keeps its base row's depth up the quad; the
 	// billow's box follows an upright surface through its centre).
@@ -503,9 +572,9 @@ void Draw_Flame(VentSpot const & spot, RefineryTrack const & t, float k, float n
 		s.A = std::min(1.0f, 0.95f * k);
 		s.P[0] = look.SHalf;
 		s.P[1] = look.SHeight;
-		s.P[2] = 0.0f;
+		s.P[2] = torch ? -1.0f : 0.0f;
 		s.P[3] = SM::FLAME_STEM_HEAT;
-		s.P[4] = 1.0f;
+		s.P[4] = torch ? 2.0f * (look.BX - look.SX) : 1.0f;
 		s.Upright = true;
 		float const fx = spot.X + look.SX + 0.5f;
 		float const fy = spot.Y + look.Base + 0.5f;
@@ -513,7 +582,7 @@ void Draw_Flame(VentSpot const & spot, RefineryTrack const & t, float k, float n
 	}
 	float const bx = spot.X + look.BX + 0.5f;
 	float const by = spot.Y + look.BY + 0.5f;
-	{
+	if (!torch) {
 		GpuCfxShape s;
 		s.List = GPU_CFX_WORLD;
 		s.Blend = GPU_CFX_ALPHA;
@@ -558,37 +627,7 @@ void Draw_Dump(VentSpot const & spot, RefineryTrack const & t, float k, float no
 }
 
 
-// A Construction Yard is building a structure: the same test as a war factory's (building.cpp Weapons_Factory_Producing) on
-// the simulation's own state, only read. The computer builds on the yard's own factory; the player on the house's structure
-// and defence factories, shown by the yard that builds the structure.
-bool Yard_Producing(BuildingClass const * b)
-{
-	if (!b->Class->IsConstructionYard || b->BState == BSTATE_CONSTRUCTION || b->Mission == MISSION_DECONSTRUCTION || b->Strength <= 0) {
-		return(false);
-	}
-	if (b->Factory != nullptr) {
-		return(b->Factory->Is_Building());
-	}
-	if (b->House == nullptr || !b->House->Is_Human_Player()) {
-		return(false);
-	}
-	FactoryClass const * const factories[2] = { b->House->BuildingFactory, b->House->DefenseFactory };
-	for (FactoryClass const * f : factories) {
-		if (f == nullptr || !f->Is_Building()) {
-			continue;
-		}
-		TechnoClass const * obj = f->Get_Object();
-		if (obj == nullptr || obj->TClass == nullptr || obj->TClass->Who_Can_Build_Me(true, false, false, b->House) == b) {
-			return(true);
-		}
-	}
-	return(false);
-}
-
-
-// A war factory's or yard's steam level this frame: up while it produces a unit (a war factory's production animation runs
-// exactly then, BuildingClass::Animation_AI; a factory without one, the GDI's, is asked the same test directly) or a
-// structure (Yard_Producing), dying away after.
+// Keep the vents hot through the roll-out after the queue finishes.
 RefineryTrack const & Factory_Update(VentSpot const & spot, float now)
 {
 	RefineryTrack & t = Track_For(*spot.Building);
@@ -598,14 +637,12 @@ RefineryTrack const & Factory_Update(VentSpot const & spot, float now)
 		return(t);
 	}
 	t.Clock = now;
-	bool producing = false;
-	if (spot.Set->Kind == SM::VENT_YARD) {
-		producing = Yard_Producing(spot.Building);
-	} else if (spot.Building->Class->AnimData[BANIM_PRODUCTION].Anim[0] != '\0' || spot.Building->Class->AnimData[BANIM_PRODUCTION].AnimDamaged[0] != '\0') {
-		producing = spot.Building->Anims[BANIM_PRODUCTION] != nullptr;
-	} else {
-		producing = Weapons_Factory_Producing(spot.Building);
-	}
+	BuildingClass const & b = *spot.Building;
+	float progress;
+	bool primary;
+	bool const producing = Building3D::Factory_Producing_State(b, progress, primary)
+		|| (spot.Set->Kind == SM::VENT_FACTORY && (b.Mission == MISSION_UNLOAD
+			|| b.Anims[BANIM_PRODUCTION] != nullptr || b.Anims[BANIM_PRE_PRODUCTION] != nullptr));
 	t.Dump = SM::Dump_Level(t.Dump, producing, dt);
 	return(t);
 }
@@ -616,8 +653,43 @@ void Draw_Factory(VentSpot const & spot, RefineryTrack const & t, float k, float
 	if (t.Dump <= 0.0f) {
 		return;
 	}
-	for (int v = 0; v < spot.Set->Count; v++) {
+	// Of the two stacks a model has, the wreck keeps one.
+	int const count = (Building3D::Stands_In(*spot.Building) && Is_Broken(*spot.Building) && SM::Mesh_Vents_For(spot.Set->Graphic) != nullptr) ? 1 : spot.Set->Count;
+	for (int v = 0; v < count; v++) {
 		Draw_Plume(spot, spot.Set->Vents[v], 16u + static_cast<unsigned>(v), k, now, wind, SM::FACTORY_A * t.Dump, false, SM::FACTORY_PUFF_HALF);
+	}
+}
+
+
+// The platform's flare. It never goes out, so it needs no track; the wind leans it.
+RefineryTrack Torch_Flame(VentSpot const & spot, float now, PlumeWind const & wind)
+{
+	SM::Vent const & mouth = spot.Set->Vents[0];
+	float const seed = Hash(spot.Seed, 23u);
+	// CAPLATS_A, distance from the mouth to the tip, twelve frames at Rate=220.
+	static constexpr float tips[12] = { 29, 30, 32, 28, 29, 28, 29, 30, 27, 29, 30, 32 };
+	float const frame = now * TICKS_PER_SECOND / float(std::max(1, Options.Normalize_Delay(900 / 220))) + seed * 12.0f;
+	int const i = static_cast<int>(frame) % 12;
+	float const lean = 4.0f + 9.0f * wind.Level * wind.X;
+	RefineryTrack t;
+	t.Half = SM::TORCH_HALF;
+	t.Height = tips[i] + (tips[(i + 1) % 12] - tips[i]) * (frame - std::floor(frame));
+	t.Look.SX = mouth.Dx;
+	t.Look.Base = mouth.Dy + 0.75f;	// The first translucent rows overlap the rim of the pipe.
+	t.Look.SHalf = 10.0f + std::abs(lean);
+	t.Look.SHeight = t.Height / 0.90f;
+	t.Look.BX = mouth.Dx + 0.5f * lean;
+	t.Look.BY = mouth.Dy - 0.5f * t.Look.SHeight;
+	return(t);
+}
+
+
+void Draw_Torch(VentSpot const & spot, float k, float now, PlumeWind const & wind)
+{
+	if (Is_Broken(*spot.Building)) {
+		Draw_Plume(spot, spot.Set->Vents[0], 24u, k, now, wind, SM::TORCH_SMOKE_A, false, SM::TORCH_SMOKE_HALF, 0.22f);
+	} else {
+		Draw_Flame(spot, Torch_Flame(spot, now, wind), k, now);
 	}
 }
 
@@ -695,7 +767,7 @@ void Draw_Upgrade_Sparks(float k, float now)
 	float const flash_scale = reduced ? 0.50f : 1.0f;
 	for (auto it = _Settling.begin(); it != _Settling.end();) {
 		float const t = SM::Drop_Clock(game_now - it->Start, seen_now - it->SeenStart, look.SeenClock);
-		float const dur = Drop_Duration(*it, look);
+		float const dur = look.Seconds;
 		if (t < -1.0f) {
 			it = _Settling.erase(it);
 			continue;
@@ -817,9 +889,37 @@ void Draw_Lamp_Post_Dust(float now, PlumeWind const & wind)
 	IonStormClass::Render_Surface_State(wet, rain, snow, dust);
 	float const weather_share = LD::Weather_Share(rain, snow, dust, IonStormClass::Render_Ion_Storm(), 0.0f);
 	float const twinkle_k = LD::Twinkle_Scale(AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
-	float const drift_speed = 0.03f + 0.16f * wind.Level;
-	float const wind_dx = wind.X * drift_speed;
-	float const wind_dy = wind.Y * drift_speed;
+	static SkyClouds::DriftState drift;
+	float const drift_speed = (1.5f + 7.0f * wind.Level) * SkyClouds::Wind_Scale(IonStormClass::Sim_Wind_Speed());
+	double const seconds = RenderInterp::Game_Seconds();
+	// Each mote has its own period, so fade between two moving samples when rebasing.
+	static double old_x = 0.0, old_y = 0.0, fade_start = -1.0;
+	if (seconds < drift.LastSec) {
+		fade_start = -1.0;
+	}
+	SkyClouds::Step_Drift(drift, seconds, wind.X, -wind.Y, drift_speed);
+	if (std::max(std::fabs(drift.OffA), std::fabs(drift.OffB)) >= 4096.0) {
+		old_x = drift.OffA;
+		old_y = drift.OffB;
+		drift.OffA = drift.OffB = 0.0;
+		fade_start = seconds;
+	}
+	float const blend = static_cast<float>(std::clamp(seconds - fade_start, 0.0, 1.0));
+	auto draw_dust = [&](GpuCfxShape & shape, float x, float y, float z) {
+		float const alpha = shape.A;
+		if (blend < 1.0f) {
+			shape.A = alpha * (1.0f - blend);
+			shape.P[0] = static_cast<float>(old_x + drift.OffA);
+			shape.P[1] = static_cast<float>(old_y + drift.OffB);
+			GpuCfx_Box(shape, x, y, shape.P[4], shape.Age, z);
+		}
+		if (blend > 0.0f) {
+			shape.A = alpha * blend;
+			shape.P[0] = static_cast<float>(drift.OffA);
+			shape.P[1] = static_cast<float>(drift.OffB);
+			GpuCfx_Box(shape, x, y, shape.P[4], shape.Age, z);
+		}
+	};
 	float const view_w = static_cast<float>(TacticalRect.Width);
 	float const view_h = static_cast<float>(TacticalRect.Height);
 
@@ -922,13 +1022,11 @@ void Draw_Lamp_Post_Dust(float now, PlumeWind const & wind)
 			s.G = g;
 			s.B = bl;
 			s.A = strength;
-			s.P[0] = wind_dx;
-			s.P[1] = wind_dy;
 			s.P[2] = static_cast<float>(damaged ? LD::MODE_TWIN_DAMAGED : LD::MODE_TWIN);
 			s.P[3] = twinkle_k;
 			s.P[4] = LD::GALITE_RX;
 			s.Upright = true;
-			GpuCfx_Box(s, cx + 0.5f, cy + 0.5f, LD::GALITE_RX, LD::GALITE_RY, z);
+			draw_dust(s, cx + 0.5f, cy + 0.5f, z);
 		}
 	}
 
@@ -1007,13 +1105,11 @@ void Draw_Lamp_Post_Dust(float now, PlumeWind const & wind)
 			s.G = lamp.Green;
 			s.B = lamp.Blue;
 			s.A = strength;
-			s.P[0] = wind_dx;
-			s.P[1] = wind_dy;
 			s.P[2] = static_cast<float>(LD::MODE_SINGLE);
 			s.P[3] = twinkle_k;
 			s.P[4] = LD::PNW_RX;
 			s.Upright = true;
-			GpuCfx_Box(s, cx + 0.5f, cy + 0.5f, LD::PNW_RX, LD::PNW_RY, z);
+			draw_dust(s, cx + 0.5f, cy + 0.5f, z);
 		}
 	}
 }
@@ -1031,7 +1127,7 @@ void Add_Upgrade_Spark_Lights(float k)
 	float const flash_scale = reduced ? 0.50f : 1.0f;
 	for (Settling & s : _Settling) {
 		float const t = SM::Drop_Clock(game_now - s.Start, seen_now - s.SeenStart, look.SeenClock);
-		float const dur = Drop_Duration(s, look);
+		float const dur = look.Seconds;
 		if (t < -1.0f) {
 			continue;
 		}
@@ -1090,18 +1186,14 @@ void StructFX::Upgrade_Installed(BuildingClass const & building, int slot)
 	}
 	double const now = RenderInterp::Game_Seconds();
 	double const seen = RenderInterp::Wall_Seconds();
-	int const ready_ticks = std::max(1, MissionControl[MISSION_GUARD].AA_Delay());
-	float const duration_s = static_cast<float>(ready_ticks) / static_cast<float>(GameClock::NORMAL_TICK_RATE);
 	unsigned const seed = static_cast<unsigned>(building.ID) * 2654435761u ^ static_cast<unsigned>(slot * 131 + Frame * 17);
 	if (_DropTrace) {
-		DebugString("[UPGRADEDROP] installed id=%d slot=%d frame=%d look=%d ready_ticks=%d\n", (int)building.ID, slot, (int)Frame, _DropLook, ready_ticks);
+		DebugString("[UPGRADEDROP] installed id=%d slot=%d frame=%d look=%d\n", (int)building.ID, slot, (int)Frame, _DropLook);
 	}
 	for (Settling & s : _Settling) {
 		if (s.Id == building.ID && s.Slot == slot) {
 			s.Start = now;
 			s.SeenStart = seen;
-			s.ReadyTicks = ready_ticks;
-			s.DurationS = duration_s;
 			s.Connected = false;
 			s.ConnectGame = 0.0;
 			s.ConnectSeen = 0.0;
@@ -1115,8 +1207,6 @@ void StructFX::Upgrade_Installed(BuildingClass const & building, int slot)
 	entry.Slot = slot;
 	entry.Start = now;
 	entry.SeenStart = seen;
-	entry.ReadyTicks = ready_ticks;
-	entry.DurationS = duration_s;
 	entry.Seed = seed;
 	_Settling.push_back(entry);
 }
@@ -1141,7 +1231,7 @@ bool StructFX::Upgrade_Pose(AnimClass const & anim, BuildingClass const & owner,
 	SM::DropLook const & look = SM::DROP_LOOKS[_DropLook];
 	for (auto it = _Settling.begin(); it != _Settling.end();) {
 		float const t = SM::Drop_Clock(now - it->Start, seen - it->SeenStart, look.SeenClock);
-		float const dur = Drop_Duration(*it, look);
+		float const dur = look.Seconds;
 		if (t < -1.0f) {
 			it = _Settling.erase(it);
 			continue;
@@ -1157,14 +1247,20 @@ bool StructFX::Upgrade_Pose(AnimClass const & anim, BuildingClass const & owner,
 			if (it->Connected) {
 				return(false);
 			}
-			SM::DropPose const pose = SM::Drop_Pose_Look(t, Strength(), _DropLook, dur);
+			SM::DropPose const pose = SM::Drop_Pose_Look(t, Strength(), _DropLook);
 			if (!pose.Active) {
 				return(false);
 			}
 			if (_DropTrace) {
 				DebugString("[UPGRADEDROP] frame=%d id=%d slot=%d t=%.3f lift=%.1f opacity=%.2f\n", (int)Frame, it->Id, it->Slot, t, pose.LiftPx, pose.Opacity);
 			}
-			lift_px = static_cast<int>(std::lround(pose.LiftPx));
+			float lift = pose.LiftPx;
+			if (Building3D::Stands_In(owner) && dur > 0.0f) {
+				float const settle = std::clamp((t / dur - 0.80f) * 5.0f, 0.0f, 1.0f);
+				float const wave = std::sin(3.14159265f * settle);
+				lift -= 2.0f * wave * wave;
+			}
+			lift_px = static_cast<int>(std::lround(lift));
 			opacity = pose.Opacity;
 			return(true);
 		}
@@ -1197,7 +1293,7 @@ void StructFX::Draw(void)
 	if (k <= 0.0f) {
 		return;
 	}
-	Gather();
+	Gather(now, GpuPost_Fx_Recording() ? std::min(k, 1.0f) : 0.0f);
 	// Bench runs only: the wind and each refinery's flame and steam, every 15 game frames, for the captures' records.
 	static int logged = -1;
 	bool const log = Viewdiag_Active() && static_cast<int>(Frame) != logged && Frame % 15 == 0;
@@ -1215,6 +1311,8 @@ void StructFX::Draw(void)
 			if (log) {
 				DebugString("[STRUCTFX] frame %d %s %d steam %.2f\n", static_cast<int>(Frame), spot.Set->Kind == SM::VENT_YARD ? "yard" : "factory", spot.Building->ID, t.Dump);
 			}
+		} else if (spot.Set->Kind == SM::VENT_TORCH) {
+			Draw_Torch(spot, k, now, wind);
 		} else {
 			RefineryTrack const & t = Refinery_Update(spot, now);
 			Draw_Flame(spot, t, k, now);
@@ -1241,11 +1339,12 @@ void StructFX::Add_Lights(void)
 	Gather();
 	float const now = static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 10000.0));
 	for (VentSpot const & spot : _Spots) {
-		if (spot.Set->Kind != SM::VENT_FLARE) {
+		bool const torch = spot.Set->Kind == SM::VENT_TORCH && !Is_Broken(*spot.Building);
+		if (spot.Set->Kind != SM::VENT_FLARE && !torch) {
 			continue;
 		}
 		// The light follows the flame the art shows (the same track Draw keeps).
-		RefineryTrack const & t = Refinery_Update(spot, now);
+		RefineryTrack const t = torch ? Torch_Flame(spot, now, PlumeWind{}) : Refinery_Update(spot, now);
 		float const e = SM::Flame_Strength(t.Half, t.Height);
 		if (e <= 0.0f) {
 			continue;

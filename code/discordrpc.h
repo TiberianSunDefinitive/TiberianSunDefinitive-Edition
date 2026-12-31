@@ -8,8 +8,8 @@
  ******************************************************************************/
 
 // The player's status on Discord (Rich Presence), sent to a Discord app running on the same
-// machine over its local pipe. Only the application ID and the activity text and start time
-// given here are sent: no player name, file path or network address. Nothing happens without
+// machine over its local pipe. Sharing a Private Play invitation adds a temporary join
+// ticket and party ID to the activity. Nothing happens without
 // Discord running, with the Discord switch off ([Discord] Status=0 or [CnCNet] DiscordStatus=0) or in a
 // background test run. The integration belongs to the whole game, not to the CnCNet lobby.
 
@@ -32,7 +32,7 @@ constexpr char const DISCORD_DEFAULT_APP_ID[] = "1571700625933213778";
 struct DiscordSettingsType
 {
 	bool Status = true;			// Show what the player is doing on their Discord profile.
-	bool Invites = true;		// Let Discord friends join the player's room. Needs Status.
+	bool Invites = true;		// Allow Discord invitations while status is on.
 	std::string AppId;			// Empty for the default.
 };
 
@@ -59,10 +59,10 @@ void Discord_Menus(void);
 // Sends the current status again after the player's switch changed.
 void Discord_Refresh(void);
 
-// A room others can join: shows its size and capacity as the Discord party. With joinable, the
-// presence carries the join secret for the room token; a guest passes false and shows the party
-// only. Nothing is sent unless both Discord switches are on.
-void Discord_Set_Party(char kind, DiscordJoin::TokenType const & token, int size, int max, bool joinable);
+bool Discord_Invites_Enabled(void);
+bool Discord_Share_Private(std::string const & invite);
+bool Discord_Share_CnCNet(std::string const & code, int players, int seats);
+bool Discord_Review_Invite(void);
 void Discord_Clear_Party(void);
 
 // Moves what Discord sent (a friend's Join, a request to join) into the join state and the request

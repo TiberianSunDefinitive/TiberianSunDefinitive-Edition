@@ -3,6 +3,12 @@ title: Render-only urban pedestrian crowds react to combat, blasts, and heavy ve
 category: feature
 release: 26.12.20
 targets:
+- type: key
+  id: CrowdDensity
+  effect: added
+- type: key
+  id: Crowds
+  effect: added
 - type: system
   id: rendering
   effect: changed

@@ -14,6 +14,8 @@
 #include "_surface.h"
 #include "campaign.h"
 #include "campaignback.h"
+#include "campaignintro.h"
+#include "campaignsteps.h"
 #include "ccfile.h"
 #include "ccini.h"
 #include "data.h"
@@ -32,12 +34,16 @@
 #include "shellmapsel.h"
 #include "shellmenu.h"
 #include "shellscreen.h"
+#include "shellscroll.h"
+#include "shellholo.h"
+#include "stockmissions.h"
 #include "vector.h"
 #include "vqa.h"
 #include "vqoption.h"
 #include "xsurface.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -48,22 +54,18 @@
 
 namespace {
 
-float const PI = 3.14159265f;
-
 unsigned const FACTION_GDI = SHELL_AMBER;
 unsigned const FACTION_NOD = SHELL_RED;
 
-// The metals a medal's disc is filled with, and the dark its mark is drawn in.
 unsigned const MedalFace[SHELL_RANK_COUNT] = {0xC47A3F, 0xC9D1D9, 0xE8B93D};
-unsigned const MedalMark = 0x14171B;
 
 // What a click or the wheel lands on.
 enum MissionsHitType {
 	HIT_BACK = 1,
 	HIT_ROW,
 	HIT_LIST,
-	HIT_DIFFICULTY,
-	HIT_REPLAY
+	HIT_REPLAY,
+	HIT_SCROLL
 };
 
 // Where a mission stands for the player.
@@ -79,6 +81,7 @@ struct MissionRowType
 	ShellMissionInfoType Info;
 	ProfileMissionType Record;
 	MissionStateType State = MISSION_LOCKED;
+	bool Resume = false;	// The one chosen on the campaign map after the last win.
 
 	// The movies that lead into the mission, worked out the first time they are wanted: the
 	// two the mission before it closes on, then the two it opens on itself. Named with ".VQA".
@@ -86,6 +89,11 @@ struct MissionRowType
 	std::string LeadIn[2];
 	std::string Opening[2];
 	std::string ActionOpening;
+
+	auto Still_Order(void) const
+	{
+		return std::array{&Opening[1], &Opening[0], &LeadIn[1], &LeadIn[0], &ActionOpening};
+	}
 };
 
 
@@ -106,6 +114,12 @@ void Read_Movies(std::string const & scenario, char const * first, char const * 
 		VQType const movie = ini.Get_VQType("Basic", entries[index], VQ_NONE);
 		if (movie != VQ_NONE && (int)movie < Movies.Count()) {
 			names[index] = std::string(Movies[movie]) + ".VQA";
+		} else if (Movies.Count() == 0) {
+			// The archive can open before rules have populated the movie table.
+			char raw[128] = {};
+			if (ini.Get_String("Basic", entries[index], "", raw, sizeof(raw)) && _stricmp(raw, "<none>")) {
+				names[index] = CampaignIntro::Normalize_Movie_Name(raw);
+			}
 		}
 	}
 }
@@ -245,6 +259,7 @@ std::vector<MissionRowType> Rows_Of(int campaign)
 		for (MissionRowType & row : rows) {
 			bool const opening = row.Info.Before.empty();
 			bool const resume = row.Info.Map == resume_map;
+			row.Resume = resume;
 			bool open = opening || resume;
 			bool next = resume || (opening && !any_won);
 			for (std::string const & before : row.Info.Before) {
@@ -285,28 +300,38 @@ std::vector<MissionRowType> Rows_Of(int campaign)
 }
 
 
+// Where the campaign goes on: at a fork the mission chosen there, else the first one reached. -1 for nowhere.
+int Next_Row(std::vector<MissionRowType> const & rows)
+{
+	int next = -1;
+	for (int index = 0; index < (int)rows.size(); index++) {
+		if (rows[(size_t)index].State != MISSION_NEXT) continue;
+		if (rows[(size_t)index].Resume) return(index);
+		if (next < 0) next = index;
+	}
+	return(next);
+}
+
+
 ShellCampaignTallyType Tally_Of(std::vector<MissionRowType> const & rows)
 {
 	ShellCampaignTallyType tally;
-	int counted = 0;
-	int won = 0;
-
-	for (MissionRowType const & row : rows) {
-		if (row.Info.Number != counted) {
-			counted = row.Info.Number;
-			tally.Total++;
-			won = 0;
-		}
-		if (!row.Record.Completed) continue;
-
-		if (won != row.Info.Number) {
-			won = row.Info.Number;
+	// Alternate routes share a campaign step. Only its best medal counts in the total.
+	for (size_t begin = 0; begin < rows.size();) {
+		int const step = rows[begin].Info.Number;
+		bool won = false;
+		int best = SHELL_RANK_UNRANKED;
+		do {
+			auto const & record = rows[begin++].Record;
+			if (!record.Completed) continue;
+			won = true;
+			if (record.BestDifficulty < SHELL_RANK_COUNT) best = std::max(best, (int)record.BestDifficulty);
+		} while (begin < rows.size() && rows[begin].Info.Number == step);
+		tally.Total++;
+		if (won) {
 			tally.Done++;
-		}
-		if (row.Record.BestDifficulty >= 0 && row.Record.BestDifficulty < SHELL_RANK_COUNT) {
-			tally.Medals[row.Record.BestDifficulty]++;
-		} else {
-			tally.Unranked++;
+			if (best >= 0) tally.Medals[best]++;
+			else tally.Unranked++;
 		}
 	}
 	return(tally);
@@ -326,6 +351,77 @@ std::string Clock(int seconds)
 	}
 	return(text);
 }
+
+
+static int Offered_Difficulty(ProfileMissionType const & record)
+{
+	if (record.LastDifficulty >= 0) return(record.LastDifficulty);
+	if (record.BestDifficulty >= 0) return(record.BestDifficulty);
+	return(std::clamp(Options.Difficulty, 0, SHELL_RANK_COUNT - 1));
+}
+
+
+class DifficultyScreenClass : public ShellScreenClass
+{
+	public:
+		explicit DifficultyScreenClass(int initial) : Focus(std::clamp(initial, 0, SHELL_RANK_COUNT - 1))
+		{
+			Use_Backdrop(142);
+			Use_MenuStudio_Skin();
+		}
+
+	protected:
+		float Box_Width(void) const override {return(1420.0f);}
+		float Box_Height(void) const override {return(604.0f);}
+
+		void Render(ShellCanvasClass & canvas) override
+		{
+			float const w = Box_Width();
+			Panel(canvas, 0, 0, w, Box_Height());
+			Panel_Head(canvas, 0, 0, w, "DIF", "CHOOSE DIFFICULTY", Shell_Highlight(canvas));
+			float const width = (w - 160.0f) / (float)SHELL_RANK_COUNT;
+			for (int rank = 0; rank < SHELL_RANK_COUNT; rank++) {
+				float const x = 60.0f + rank * (width + 20.0f);
+				bool const over = Is_Hover(CHOICE, rank);
+				bool const active = rank == Focus;
+				Motion_Panel(x, 120.0f, width, 280.0f);
+				auto const mark = Shell_Open_Tab(canvas, x, 120.0f, width, 280.0f, active, over);
+				Shell_Draw_Medal(canvas, x + width * 0.5f, 228.0f, 70.0f, rank);
+				canvas.Text(x + width * 0.5f, 322.0f, Shell_Rank_Difficulty(rank), SHELL_FONT_DISPLAY, 36.0f,
+					active ? mark.Ink : SHELL_WHITE, SHELL_ALIGN_CENTER, 0.08f);
+				Hit(x, 120.0f, width, 280.0f, CHOICE, rank, SHELL_HIT_BUTTON);
+			}
+			Button(canvas, 60.0f, 448.0f, width, 96.0f, "BACK", BACK, 0, false);
+		}
+
+		int Click(int id, int arg, int) override
+		{
+			return(id == CHOICE ? arg + 1 : 0);
+		}
+
+		int Key(int code, int) override
+		{
+			switch (code) {
+				case VK_ESCAPE:
+				case VK_BACK: return(0);
+				case VK_RETURN:
+				case VK_SPACE: return(Focus + 1);
+				case VK_LEFT:
+				case VK_UP: Focus = (Focus + SHELL_RANK_COUNT - 1) % SHELL_RANK_COUNT; break;
+				case VK_RIGHT:
+				case VK_DOWN: Focus = (Focus + 1) % SHELL_RANK_COUNT; break;
+				case '1': case '2': case '3': return(code - '0');
+				default: return(-1);
+			}
+			Shell_Play_Sound(SHELL_SFX_ROLLOVER);
+			Dirty = true;
+			return(-1);
+		}
+
+	private:
+		enum {CHOICE = 1, BACK};
+		int Focus;
+};
 
 
 class MissionsScreenClass : public ShellScreenClass
@@ -376,6 +472,11 @@ class MissionsScreenClass : public ShellScreenClass
 		virtual void Render(ShellCanvasClass & canvas) override;
 		virtual int Click(int id, int arg, int direction) override;
 		virtual int Key(int code, int key) override;
+		virtual void Drag(int id, int, float fraction) override
+		{
+			if (id == HIT_SCROLL) Scroll = ScrollBar.Drag(fraction);
+		}
+		virtual void Release(int, int) override {ScrollBar.Release();}
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual int Abandoned(void) override {return(0);}
 		virtual bool Tick(DWORD now) override {return(Feed_Advance(now));}
@@ -397,7 +498,7 @@ class MissionsScreenClass : public ShellScreenClass
 	private:
 		void Select(int index);
 		void Move(int direction);
-		void Step_Difficulty(int direction);
+		int Launch(void);
 		void Render_List(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Render_Detail(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Render_Summary(ShellCanvasClass & canvas, float x, float y);
@@ -409,6 +510,7 @@ class MissionsScreenClass : public ShellScreenClass
 		ShellCampaignTallyType Tally;
 		int Selected;
 		int Scroll;
+		ShellRowScrollClass ScrollBar;
 		int Visible;
 		int Difficulty;
 
@@ -537,8 +639,7 @@ void MissionsScreenClass::Find_Still(void)
 	// first; the others stand in for it, playing silently in the monitor box.
 	MissionRowType & row = Rows[Selected];
 	Find_Movies(row, Campaign, Nod);
-	std::string const * const order[] = {&row.Opening[1], &row.Opening[0], &row.LeadIn[1], &row.LeadIn[0], &row.ActionOpening};
-	for (std::string const * name : order) {
+	for (std::string const * name : row.Still_Order()) {
 		if (name->empty()) continue;
 		bool const has_movie = CCFileClass(name->c_str()).Is_Available() || Mp4Movie_Available(name->c_str());
 		if (Movie_Still_Get(name->c_str(), StillPixels, StillWidth, StillHeight) && !StillPixels.empty() && StillWidth > 0 && StillHeight > 0) {
@@ -569,14 +670,7 @@ void MissionsScreenClass::Select(int index)
 	}
 
 	Selected = index;
-	ProfileMissionType const & record = Rows[index].Record;
-	if (record.LastDifficulty >= 0) {
-		Difficulty = record.LastDifficulty;
-	} else if (record.BestDifficulty >= 0) {
-		Difficulty = record.BestDifficulty;
-	} else {
-		Difficulty = std::clamp(Options.Difficulty, 0, SHELL_RANK_COUNT - 1);
-	}
+	Difficulty = Offered_Difficulty(Rows[index].Record);
 
 	if (Selected < Scroll) Scroll = Selected;
 	if (Selected >= Scroll + Visible) Scroll = Selected - Visible + 1;
@@ -595,13 +689,18 @@ void MissionsScreenClass::Move(int direction)
 }
 
 
-void MissionsScreenClass::Step_Difficulty(int direction)
+int MissionsScreenClass::Launch(void)
 {
-	Difficulty = (Difficulty + direction + SHELL_RANK_COUNT) % SHELL_RANK_COUNT;
+	if (Selected < 0) return(-1);
+	int const choice = Shell_Choose_Difficulty(Difficulty);
+	Dirty = true;
+	if (choice < 0) return(-1);
+	Difficulty = choice;
+	return(1);
 }
 
 
-int MissionsScreenClass::Click(int id, int arg, int direction)
+int MissionsScreenClass::Click(int id, int arg, int)
 {
 	switch (id) {
 		case HIT_BACK:
@@ -609,11 +708,8 @@ int MissionsScreenClass::Click(int id, int arg, int direction)
 		case HIT_ROW:
 			Select(arg);
 			return(-1);
-		case HIT_DIFFICULTY:
-			Step_Difficulty(direction);
-			return(-1);
 		case HIT_REPLAY:
-			return(Selected >= 0 ? 1 : -1);
+			return(Launch());
 	}
 	return(-1);
 }
@@ -647,15 +743,9 @@ int MissionsScreenClass::Key(int code, int)
 				}
 			}
 			return(-1);
-		case VK_LEFT:
-			if (Selected >= 0) Step_Difficulty(-1);
-			return(-1);
-		case VK_RIGHT:
-			if (Selected >= 0) Step_Difficulty(1);
-			return(-1);
 		case VK_RETURN:
 		case 'R':
-			return(Selected >= 0 ? 1 : -1);
+			return(Launch());
 	}
 	return(-1);
 }
@@ -663,7 +753,7 @@ int MissionsScreenClass::Key(int code, int)
 
 void MissionsScreenClass::Wheel(int id, int, int steps)
 {
-	if (id == HIT_LIST || id == HIT_ROW) {
+	if (id == HIT_LIST || id == HIT_ROW || id == HIT_SCROLL) {
 		Scroll = std::clamp(Scroll - steps, 0, std::max(0, (int)Rows.size() - Visible));
 	}
 }
@@ -672,7 +762,7 @@ void MissionsScreenClass::Wheel(int id, int, int steps)
 void MissionsScreenClass::Render_List(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
 	Panel(canvas, x, y, w, h);
-	float top = Panel_Head(canvas, x, y, w, "MSN", "MISSIONS", Nod ? FACTION_NOD : FACTION_GDI);
+	float top = y + 12.0f;
 
 	// The columns, from the left: number, name, place, medal and difficulty, best time.
 	float const cnumber = x + 36.0f;
@@ -684,10 +774,9 @@ void MissionsScreenClass::Render_List(ShellCanvasClass & canvas, float x, float 
 	canvas.Text(cnumber, top + 18.0f, "NO.", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	canvas.Text(cname, top + 18.0f, "MISSION", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	canvas.Text(cplace, top + 18.0f, "PLACE", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	canvas.Text(cmedal, top + 18.0f, "MEDAL " SHELL_DOT " DIFFICULTY", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	canvas.Text(cmedal, top + 18.0f, "DIFFICULTY", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	canvas.Text(ctime, top + 18.0f, "BEST TIME", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
-	top += 58.0f;
-	top += 6.0f;
+	top += 64.0f;
 
 	// The rows are tall and butt against each other, so the whole of a row takes the click.
 	float const rowh = 96.0f;
@@ -734,7 +823,7 @@ void MissionsScreenClass::Render_List(ShellCanvasClass & canvas, float x, float 
 		Fit_Line(canvas, cname, ty, cplace - cname - 32.0f, Shell_Upper(row.Info.Name.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 28.0f, ink);
 
 		if (!row.Info.Place.empty()) {
-			std::string place = (row.Info.Approx ? "~ " : "") + row.Info.Place;
+			std::string const & place = row.Info.Place;
 			Fit_Line(canvas, cplace, ty + 2.0f, cmedal - cplace - 32.0f, place.c_str(), SHELL_FONT_BODY, 26.0f, soft);
 		} else {
 			canvas.Text(cplace, ty + 2.0f, SHELL_EN_DASH, SHELL_FONT_BODY, 26.0f, soft);
@@ -743,27 +832,19 @@ void MissionsScreenClass::Render_List(ShellCanvasClass & canvas, float x, float 
 		if (done) {
 			int const rank = row.Record.BestDifficulty;
 			Shell_Draw_Medal(canvas, cmedal + 20.0f, ry + rowh / 2.0f, 24.0f, rank);
-			std::string label = Shell_Rank_Name(rank);
-			if (rank >= 0) {
-				label += std::string(" " SHELL_DOT " ") + Shell_Rank_Difficulty(rank);
-			}
-			canvas.Text(cmedal + 58.0f, ty + 4.0f, label.c_str(), SHELL_FONT_MONO, 22.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
+			canvas.Text(cmedal + 58.0f, ty + 4.0f, Shell_Rank_Difficulty(rank), SHELL_FONT_MONO, 22.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
 			canvas.Text(ctime, ty + 2.0f, Clock(row.Record.BestSeconds).c_str(), SHELL_FONT_HUD_NUM, 26.0f, ink, SHELL_ALIGN_RIGHT);
 		} else {
 			// Reached but not won: no medal yet, and it can be played all the same.
 			bool const next = row.State == MISSION_NEXT;
-			canvas.Text(cmedal + 58.0f, ty + 4.0f, next ? "NEXT " SHELL_DOT " NOT COMPLETED" : "NOT COMPLETED", SHELL_FONT_MONO, 22.0f, selected ? mark.Ink : (next ? SHELL_AMBER : SHELL_MUTED), SHELL_ALIGN_LEFT, 0.1f);
+			canvas.Text(cmedal + 58.0f, ty + 4.0f, next ? "NEXT" : "NOT COMPLETED", SHELL_FONT_MONO, 22.0f, selected ? mark.Ink : (next ? SHELL_AMBER : SHELL_MUTED), SHELL_ALIGN_LEFT, 0.1f);
 			canvas.Text(ctime, ty + 2.0f, SHELL_EN_DASH, SHELL_FONT_MONO, 26.0f, soft, SHELL_ALIGN_RIGHT);
 		}
 		Hit(x, ry, w, rowh, HIT_ROW, index);
 	}
 
-	// A list longer than the panel shows how far down it is.
-	if (count > Visible) {
-		float const track = Visible * rowh;
-		float const bar = std::max(40.0f, track * Visible / count);
-		float const at = (track - bar) * Scroll / std::max(1, count - Visible);
-		canvas.Fill(x + w - 8.0f, top + at, 4.0f, bar, SHELL_RULE2);
+	if (ScrollBar.Draw(canvas, x + w, top, Visible * rowh, count, Visible, Scroll, Is_Hover_Id(HIT_SCROLL))) {
+		Hit(x + w - ScrollBar.WIDTH, top, ScrollBar.WIDTH, Visible * rowh, HIT_SCROLL, 0, SHELL_HIT_DRAG);
 	}
 }
 
@@ -793,7 +874,7 @@ void MissionsScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, floa
 	float const sx = x + 60.0f;
 	float const sy = top + 30.0f;
 	float const sw = w - 120.0f;
-	float const sh = 380.0f;
+	float const sh = 530.0f;
 	Find_Still();
 	canvas.Fill(sx, sy, sw, sh, SHELL_BLACK);
 	if (!StillPixels.empty()) {
@@ -806,27 +887,18 @@ void MissionsScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, floa
 	} else {
 		canvas.Text(sx + sw / 2.0f, sy + sh / 2.0f - 12.0f, StillName.empty() ? "NO BRIEFING FOOTAGE" : "BRIEFING FOOTAGE PLAYS AS THE MISSION STARTS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 	}
-	if (!StillName.empty()) {
-		std::string feed = "FEED " SHELL_DOT " " + Shell_Upper(StillName.substr(0, StillName.rfind('.')).c_str());
-		float const fw = canvas.Measure(feed.c_str(), SHELL_FONT_MONO, 20.0f, 0.14f) + 32.0f;
-		canvas.Fill(sx, sy + sh - 44.0f, fw, 44.0f, SHELL_BLACK, 200);
-		canvas.Text(sx + 16.0f, sy + sh - 34.0f, feed.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.14f);
-	}
 
-	// The medal, with its rank and what it was earned on beside it.
 	float const my = sy + sh + 30.0f;
 	float const tx = sx + 164.0f;
 	if (done) {
 		Shell_Draw_Medal(canvas, sx + 64.0f, my + 64.0f, 64.0f, rank);
-		canvas.Text(tx, my + 8.0f, Shell_Rank_Name(rank), SHELL_FONT_DISPLAY, 52.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.14f);
-		std::string won = rank >= 0 ? std::string("BEST WIN ON ") + Shell_Rank_Difficulty(rank) : (row.Record.Unrated ? std::string("UNRATED " SHELL_DOT " CHEATS WERE USED") : std::string("WON BEFORE MEDALS WERE KEPT"));
-		canvas.Text(tx, my + 86.0f, won.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(tx, my + 36.0f, Shell_Rank_Difficulty(rank), SHELL_FONT_DISPLAY, 52.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.14f);
+		if (rank < 0 && row.Record.Unrated) {
+			canvas.Text(tx, my + 86.0f, "CHEATS USED", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		}
 	} else {
-		// No medal yet: an empty place for one, and what playing the mission from here does.
-		canvas.Ellipse(sx + 64.0f, my + 64.0f, 64.0f, 64.0f, SHELL_RULE, SHELL_QUIET_HOVER);
-		canvas.Text(tx, my + 8.0f, "NOT COMPLETED", SHELL_FONT_DISPLAY, 52.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.14f);
-		char const * const what = Chosen_Continues() ? "NEXT MISSION " SHELL_DOT " THE CAMPAIGN CARRIES ON FROM HERE" : "PASSED BY " SHELL_DOT " A WIN LEADS ON FROM HERE";
-		Fit_Line(canvas, tx, my + 86.0f, x + w - 60.0f - tx, what, SHELL_FONT_MONO, 22.0f, Chosen_Continues() ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(sx, my + 40.0f, Chosen_Continues() ? "NEXT MISSION" : "NOT COMPLETED",
+			SHELL_FONT_DISPLAY, 42.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.1f);
 	}
 
 	float ly = my + 128.0f + 30.0f;
@@ -838,7 +910,7 @@ void MissionsScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, floa
 	Fit_Line(canvas, x + 60.0f, ly, w - 120.0f, Shell_Upper(row.Info.Name.c_str()).c_str(), SHELL_FONT_DISPLAY, 38.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
 	ly += 62.0f;
 	if (!row.Info.Place.empty()) {
-		std::string place = (row.Info.Approx ? "~ " : "") + row.Info.Place;
+		std::string const & place = row.Info.Place;
 		Fit_Line(canvas, x + 60.0f, ly, w - 120.0f, place.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_SOFT);
 	}
 	ly += 66.0f;
@@ -851,7 +923,6 @@ void MissionsScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, floa
 	} const facts[] = {
 		{"BEST TIME", Clock(row.Record.BestSeconds)},
 		{"LAST WON", !done || row.Record.LastCompleted.empty() ? std::string(SHELL_EN_DASH) : row.Record.LastCompleted.substr(0, 16)},
-		{"LAST WON ON", done && row.Record.LastDifficulty >= 0 ? std::string(Shell_Rank_Difficulty(row.Record.LastDifficulty)) : std::string(SHELL_EN_DASH)},
 		{"TIMES WON", wins},
 	};
 	for (auto const & fact : facts) {
@@ -859,16 +930,6 @@ void MissionsScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, floa
 		canvas.Text(x + w - 60.0f, ly, fact.Value.c_str(), SHELL_FONT_MONO, 28.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 		ly += 54.0f;
 	}
-
-	// Playing it again: the difficulty to play on, and the medal a win on it is worth.
-	float const by = y + h - 60.0f - 104.0f;
-	float const dy = by - 24.0f - 88.0f;
-	canvas.Text(x + 60.0f, dy - 44.0f, done ? "REPLAY DIFFICULTY" : "DIFFICULTY", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	std::string worth = std::string("A WIN IS WORTH ") + Shell_Rank_Name(Difficulty);
-	canvas.Text(x + w - 60.0f, dy - 44.0f, worth.c_str(), SHELL_FONT_MONO, 22.0f, Difficulty > rank ? SHELL_GREEN : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.1f);
-	Cycler(canvas, x + 60.0f, dy, w - 120.0f, 88.0f, Shell_Rank_Difficulty(Difficulty), HIT_DIFFICULTY, 0);
-	Shell_Draw_Medal(canvas, x + w - 60.0f - SHELL_CYCLER_ARROW - 30.0f, dy + 44.0f, 22.0f, Difficulty);
-	Button(canvas, x + 60.0f, by, w - 120.0f, 104.0f, done ? "REPLAY MISSION" : (Chosen_Continues() ? "CONTINUE CAMPAIGN" : "START MISSION"), HIT_REPLAY, 0, true);
 }
 
 
@@ -880,10 +941,10 @@ void MissionsScreenClass::Render_Summary(ShellCanvasClass & canvas, float x, flo
 	canvas.Text(x, y + 24.0f, text, SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE);
 	x += 260.0f;
 
-	for (int rank = SHELL_RANK_GOLD; rank >= SHELL_RANK_BRONZE; rank--) {
+	for (int rank = SHELL_RANK_BRONZE; rank <= SHELL_RANK_GOLD; rank++) {
 		Shell_Draw_Medal(canvas, x + 26.0f, y + 46.0f, 24.0f, rank);
 		snprintf(text, sizeof(text), "%d", Tally.Medals[rank]);
-		canvas.Text(x + 68.0f, y - 4.0f, Shell_Rank_Name(rank), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(x + 68.0f, y - 4.0f, Shell_Rank_Difficulty(rank), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 		canvas.Text(x + 68.0f, y + 24.0f, text, SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE);
 		x += 250.0f;
 	}
@@ -899,14 +960,8 @@ void MissionsScreenClass::Render_Summary(ShellCanvasClass & canvas, float x, flo
 
 void MissionsScreenClass::Render(ShellCanvasClass & canvas)
 {
-	char fraction[32];
-	snprintf(fraction, sizeof(fraction), "%d / %d", Tally.Done, Tally.Total);
 	std::string profile = Shell_Upper(Shell_From_Ansi(Profiles.Name().c_str()).c_str());
-	std::string title = Title + " " SHELL_DOT " MISSIONS";
-	Header(canvas, title.c_str(), "", {
-		{"PROFILE", profile, SHELL_WHITE, SHELL_BLACK, SHELL_ICON_PERSON},
-		{"COMPLETE", fraction, Nod ? FACTION_NOD : FACTION_GDI, SHELL_BLACK},
-	});
+	Header(canvas, Title.c_str(), "", {{"PROFILE", profile, SHELL_WHITE, SHELL_BLACK, SHELL_ICON_PERSON}});
 
 	float const top = SHELL_BODY_Y;
 	float const bottom = 1800.0f;
@@ -918,22 +973,98 @@ void MissionsScreenClass::Render(ShellCanvasClass & canvas)
 	Render_Detail(canvas, SHELL_MARGIN + listw + gap, top, detailw, bottom - top);
 	Render_Summary(canvas, SHELL_MARGIN, bottom + 44.0f);
 
-	// The way out.
+	// The way out at the lower left, the chosen mission's start at the lower right.
 	float const by = SHELL_FOOT_Y;
-	Button(canvas, SHELL_MARGIN, by, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, false);
-}
-
-}
-
-
-char const * Shell_Rank_Name(int rank)
-{
-	switch (rank) {
-		case SHELL_RANK_GOLD: return("GOLD");
-		case SHELL_RANK_SILVER: return("SILVER");
-		case SHELL_RANK_BRONZE: return("BRONZE");
+	Button(canvas, SHELL_MARGIN, by, SHELL_BACK_W, SHELL_FOOT_H, "BACK", HIT_BACK, 0, false);
+	if (Selected >= 0) {
+		char const * const start = Rows[Selected].State == MISSION_COMPLETED ? "REPLAY MISSION" : (Chosen_Continues() ? "CONTINUE CAMPAIGN" : "START MISSION");
+		Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - SHELL_MAIN_W, by, SHELL_MAIN_W, SHELL_FOOT_H, start, HIT_REPLAY, 0, true);
 	}
-	return("COMPLETED");
+}
+
+}
+
+
+// In Firestorm a mission's briefing often belongs to the preceding map's PreMapSelect.
+// Use the same campaign links as the mission record. A scenario number alone is ambiguous.
+bool Shell_Mission_Still(char const * scenario, std::vector<uint32_t> & pixels, int & width, int & height)
+{
+	if (!scenario || !*scenario) return(false);
+	for (int side = 0; side < (int)std::size(StockMissions::Maps); ++side) {
+		auto const maps = StockMissions::Maps[side];
+		for (size_t index = 0; index < maps.size(); ++index) {
+			std::string const map = maps[index];
+			if (_stricmp(scenario, (map + ".MAP").c_str()) != 0) continue;
+			MissionRowType row;
+			row.Info.Map = map;
+			if (index == 0) row.Info.Number = 1;
+			Find_Movies(row, CampaignClass::From_Name(StockMissions::CampaignNames[side]), side % 2 != 0);
+			for (auto const * name : row.Still_Order()) {
+				if (!name->empty() && Movie_Still_Get(name->c_str(), pixels, width, height)) return(true);
+			}
+			return(false);
+		}
+	}
+	return(false);
+}
+
+
+ShellSaveMissionType Shell_Save_Mission(int campaign, unsigned step, std::string const & title, char const * scenario)
+{
+	ShellSaveMissionType result;
+	if (campaign < 0 || campaign >= CAMPAIGN_COUNT || (!step && (!scenario || !*scenario))) return(result);
+	struct CatalogType {
+		std::vector<CampaignSteps::SavedMissionType> Choices;
+		std::vector<MissionRowType> Rows;
+	};
+	static CatalogType catalogs[CAMPAIGN_COUNT];
+	auto & catalog = catalogs[campaign];
+	if (catalog.Rows.empty()) {
+		for (auto const & mission : Shell_Campaign_Missions(StockMissions::Maps[campaign].front())) {
+			catalog.Choices.push_back({(unsigned)mission.Number, Shell_Upper(mission.Name.c_str())});
+			catalog.Rows.emplace_back().Info = mission;
+		}
+	}
+
+	std::vector<int> candidates;
+	if (scenario && *scenario) {
+		// The new slot knows its exact map even when the player has typed a custom name.
+		std::string const map = Bare_Map(scenario);
+		for (int i = 0; i < (int)catalog.Rows.size(); ++i) {
+			if (catalog.Rows[i].Info.Map == map) candidates.push_back(i);
+		}
+	} else {
+		candidates = CampaignSteps::Saved_Missions(catalog.Choices, step, Shell_Upper(title.c_str()));
+	}
+	if (candidates.empty()) return(result);
+	if (candidates.size() == 1) result.Map = catalog.Rows[candidates.front()].Info.Map + ".MAP";
+	bool const nod = campaign == CAMPAIGN_NOD || campaign == CAMPAIGN_FIRESTORM_NOD;
+	for (int index : candidates) {
+		auto & row = catalog.Rows[index];
+		Find_Movies(row, campaign, nod);
+		if (row.Info.Number == 1 && campaign <= CAMPAIGN_NOD && row.Opening[0].empty() && row.Opening[1].empty()) {
+			row.Opening[0] = Side_Intro(nod ? 1 : 0);
+		}
+	}
+
+	// Some missions, e.g. Capture Umagon, have two variants with the same name and
+	// briefing. In a tie, use only footage shared by every possible branch.
+	for (auto const * name : catalog.Rows[candidates.front()].Still_Order()) {
+		if (name->empty()) continue;
+		if (!std::all_of(candidates.begin(), candidates.end(), [&](int index) {
+			auto const order = catalog.Rows[index].Still_Order();
+			return std::any_of(order.begin(), order.end(), [&](auto const * item) {return *item == *name;});
+		})) continue;
+		result.Movies.push_back(*name);
+	}
+	return(result);
+}
+
+
+int Shell_Choose_Difficulty(int initial)
+{
+	DifficultyScreenClass dialog(initial);
+	return(dialog.Run() - 1);
 }
 
 
@@ -941,10 +1072,10 @@ char const * Shell_Rank_Difficulty(int rank)
 {
 	switch (rank) {
 		case SHELL_RANK_GOLD: return("HARD");
-		case SHELL_RANK_SILVER: return("NORMAL");
+		case SHELL_RANK_SILVER: return("MEDIUM");
 		case SHELL_RANK_BRONZE: return("EASY");
 	}
-	return("");
+	return("UNRANKED");
 }
 
 
@@ -954,11 +1085,6 @@ unsigned Shell_Rank_Color(int rank)
 }
 
 
-/// <summary>
-/// Draws a medal: a plain disc in the rank's metal with a dark mark on it. Gold carries a
-/// star, silver two chevrons and bronze one, so the ranks differ by shape as well as by
-/// metal. A mission with no rank gets an open ring with a tick: completed, medal unknown.
-/// </summary>
 void Shell_Draw_Medal(ShellCanvasClass & canvas, float cx, float cy, float r, int rank)
 {
 	bool const ranked = rank >= 0 && rank < SHELL_RANK_COUNT;
@@ -972,44 +1098,9 @@ void Shell_Draw_Medal(ShellCanvasClass & canvas, float cx, float cy, float r, in
 		return;
 	}
 
-	if (canvas.Get_Skin() != nullptr) {
-		static unsigned const _rib[3] = {0x476895u, 0x9DAEB1u, 0xCC9428u};
-		char const * const glyph = (rank == SHELL_RANK_GOLD) ? "MEDAL_STAR" : (rank == SHELL_RANK_SILVER ? "MEDAL_CHEV2" : "MEDAL_CHEV1");
-		canvas.Draw_Sculpted_Medal(cx, cy, r, rank, _rib[rank], glyph, 0.0f, r >= 64.0f, 0, false);
-		return;
-	}
-
-	canvas.Ellipse(cx, cy, r, r, MedalFace[rank]);
-
-	if (rank == SHELL_RANK_GOLD) {
-		float star[20];
-		for (int point = 0; point < 10; point++) {
-			float const reach = (point % 2 == 0) ? r * 0.68f : r * 0.29f;
-			float const angle = -PI / 2.0f + point * PI / 5.0f;
-			star[point * 2] = cx + cosf(angle) * reach;
-			star[point * 2 + 1] = cy + r * 0.04f + sinf(angle) * reach;
-		}
-		canvas.Polygon_Any(star, 10, MedalMark);
-		return;
-	}
-
-	// One chevron for bronze, two for silver, each a solid band pointing up.
-	int const bars = rank == SHELL_RANK_SILVER ? 2 : 1;
-	float const half = r * 0.50f;
-	float const rise = r * 0.36f;
-	float const band = r * 0.24f;
-	for (int bar = 0; bar < bars; bar++) {
-		float const apex = cy - rise / 2.0f - band / 2.0f + (bars == 2 ? (bar == 0 ? -r * 0.21f : r * 0.21f) : 0.0f);
-		float const chevron[] = {
-			cx, apex,
-			cx + half, apex + rise,
-			cx + half, apex + rise + band,
-			cx, apex + band,
-			cx - half, apex + rise + band,
-			cx - half, apex + rise,
-		};
-		canvas.Polygon_Any(chevron, 6, MedalMark);
-	}
+	static unsigned const _rib[3] = {0x476895u, 0x9DAEB1u, 0xCC9428u};
+	char const * const glyph = (rank == SHELL_RANK_GOLD) ? "MEDAL_STAR" : (rank == SHELL_RANK_SILVER ? "MEDAL_CHEV2" : "MEDAL_CHEV1");
+	canvas.Draw_Sculpted_Medal(cx, cy, r, rank, _rib[rank], glyph, 0.0f, r >= 64.0f, 0, false);
 }
 
 
@@ -1048,11 +1139,25 @@ void Shell_Missions_Holo_Shoot(char const * folder, char const * scheme, int cam
 	}
 	MissionsScreenClass screen(campaign, nod, title);
 	char const * const page = fs ? "missions_fs" : "missions";
-	screen.Holo_Shot_Page(folder, page, scheme, [](ShellScreenClass & shown, void *) {
+	struct ShotContext {
+		char const * Folder;
+		bool Difficulty;
+	} context = {folder, fs && nod};
+	screen.Holo_Shot_Page(folder, page, scheme, [](ShellScreenClass & shown, void * data) {
+		auto const & shot = *static_cast<ShotContext *>(data);
+		if (shot.Difficulty) {
+			DifficultyScreenClass dialog(DIFF_NORMAL);
+			dialog.Begin();
+			dialog.Holo_Shot_Passes(36);
+			dialog.Holo_Shot_Still(shot.Folder, "p2_missions_difficulty");
+			bool const keys = dialog.Shot_Key(VK_RIGHT) == -1 && dialog.Shot_Key(VK_RETURN) == DIFF_HARD + 1;
+			bool const cancel = dialog.Shot_Key(VK_ESCAPE) == 0;
+			DebugString("HoloInput: difficulty navigation and cancel: %s\n", keys && cancel ? "ok" : "FAILED");
+			dialog.End();
+		}
 		shown.Shot_Key(VK_DOWN);
-		shown.Shot_Key(VK_RIGHT);
 		shown.Shot_Hover(HIT_BACK, 0);
-	}, nullptr, "difficulty");
+	}, &context, "selection");
 	screen.Stop_Feed();
 }
 
@@ -1118,17 +1223,6 @@ static int Start_Row(MissionRowType & row, int campaign, bool nod, int difficult
 }
 
 
-/// <summary>
-/// The difficulty the mission record offers for a row (MissionsScreenClass::Select).
-/// </summary>
-static int Offered_Difficulty(ProfileMissionType const & record)
-{
-	if (record.LastDifficulty >= 0) return(record.LastDifficulty);
-	if (record.BestDifficulty >= 0) return(record.BestDifficulty);
-	return(std::clamp(Options.Difficulty, 0, SHELL_RANK_COUNT - 1));
-}
-
-
 ShellCampaignNextType Shell_Campaign_Next(int campaign)
 {
 	ShellCampaignNextType next;
@@ -1146,29 +1240,28 @@ void Shell_Campaign_Summary(int campaign, ShellCampaignNextType & next, ShellCam
 	for (MissionRowType const & row : rows) {
 		next.Total++;
 		if (row.Record.Completed) next.Done++;
+		if (row.Record.Completed || row.Record.Attempted) next.UnderWay = true;
 		if (row.Record.LastCompleted > next.Last) {
 			next.Last = row.Record.LastCompleted;
 			next.LastName = row.Info.Name;
 		}
-		if (!next.Valid && row.State == MISSION_NEXT) {
-			next.Valid = true;
-			next.Code = row.Info.Code;
-			next.Name = row.Info.Name;
-			next.Difficulty = Offered_Difficulty(row.Record);
-		}
+	}
+	int const at = Next_Row(rows);
+	if (at >= 0) {
+		MissionRowType const & row = rows[(size_t)at];
+		next.Valid = true;
+		next.Code = row.Info.Code;
+		next.Name = row.Info.Name;
+		next.Difficulty = Offered_Difficulty(row.Record);
 	}
 }
 
 
-int Shell_Campaign_Continue(int campaign, bool nod)
+int Shell_Campaign_Continue(int campaign, bool nod, int difficulty)
 {
 	std::vector<MissionRowType> rows = Rows_Of(campaign);
-	for (MissionRowType & row : rows) {
-		if (row.State == MISSION_NEXT) {
-			return(Start_Row(row, campaign, nod, Offered_Difficulty(row.Record)));
-		}
-	}
-	return(0);
+	int const next = Next_Row(rows);
+	return(next >= 0 ? Start_Row(rows[(size_t)next], campaign, nod, difficulty) : 0);
 }
 
 

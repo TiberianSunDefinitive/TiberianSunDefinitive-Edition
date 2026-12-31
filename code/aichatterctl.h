@@ -13,6 +13,7 @@
 #pragma once
 
 #include "aichatter.h"
+#include "keepstate.h"
 
 class HouseClass;
 
@@ -20,6 +21,7 @@ class HouseClass;
 namespace AIChatterControl
 {
 	void Reset(void);
+	std::function<void()> Keep(void);		// Who has said what, and when (keepstate.h).
 	void House_AI(HouseClass * house);
 	void Notify(HouseClass const * house, AIChatter::Event ev, bool bypass_cooldown = false);
 	void Notify_Defeated(HouseClass const * defeated_house);

@@ -703,6 +703,11 @@ void UnitTypeClass::Post_Load(void)
 	Fetch_Voxel_Image();
 	Fetch_Normal_Image();
 
+	// A sprite body (the Titan) has no voxel body file, so its voxel barrel is fetched apart from it, as Read_INI does.
+	if (!IsVoxel) {
+		Fetch_Aux_Voxel_Image();
+	}
+
 	if (!AltImageFile.empty()) {
 		char filename[_MAX_PATH];
 		_makepath(filename, NULL, NULL, AltImageFile, ".SHP");

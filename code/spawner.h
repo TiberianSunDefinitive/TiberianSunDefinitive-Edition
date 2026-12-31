@@ -19,6 +19,10 @@ bool Spawner_Prepare(bool & gameloaded);
 int Spawner_Session_Identity(void);
 void Spawner_Announce_Master(void);
 
+// Takes over the link to the other players that the lobby hands to a "-SPAWN" launch, and keeps it
+// alive while the match loads. Does nothing for a launch without one.
+void Spawner_Take_Link(void);
+
 /*
  * Benchmark harness switches, read from SPAWN.INI [Benchmark]. Both are off unless a launch
  * file asks for them, so a normal game never sees them.

@@ -63,5 +63,5 @@ void Shell_Desync_End(void);
 // Test only (-SHELLSHOT=): pictures of the screen with eight and sixteen players.
 void Shell_Desync_Shoot(char const * folder);
 
-// What the dialog says about who is out of step, in plain words, for the screen and the log.
+// What the screen says about who is out of step, in plain words.
 std::string Shell_Desync_Summary(ShellDesyncViewType const & view);

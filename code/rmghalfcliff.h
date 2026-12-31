@@ -31,6 +31,16 @@ namespace RMGHalfCliff
 	constexpr int TOP_MIN = 7;			// The top, before its corners are cut.
 	constexpr int TOP_MAX = 20;
 	constexpr int NARROWEST = 5;		// Least width of the top anywhere the corner cuts leave it.
+	constexpr int BLOCK_MIN = 7;		// Least side of the two blocks an outline is joined from.
+	constexpr int THIRD_BLOCK = 12;		// Largest side of an outline from which it may have a third.
+	constexpr int PLACE_REACH = 3;		// Cells a joined outline may move from the middle of its ground to find room.
+	constexpr int BOX_MIN = 9;			// The box a joined outline is drawn in, where the ground allows it.
+	constexpr int BOX_MORE = 2;			// Its box may reach this far past the ground, since its corners are cut away.
+	constexpr int DRAWS = 12;			// Outlines drawn for one place before the next place is tried.
+	constexpr int FILL_MAX = 80;		// Percent of its own box an outline may take; more reads as a rectangle.
+	constexpr int SMALL_BOX = 13;		// In a box less wide than this a ramp takes most of a side, so two percent more pass
+	constexpr int SMALL_FILL = 2;		// for every cell it is narrower.
+	constexpr int STRAIGHT_MAX = 9;		// Cells of edge in one line, as on the full plateaus.
 	constexpr int LANES_MIN = 2;
 	constexpr int LANES_MAX = 3;
 	constexpr int START_CLEAR = 18;		// Cells kept between a start and the ground a plateau takes.
@@ -280,79 +290,98 @@ namespace RMGHalfCliff
 		return true;
 	}
 
-	/*
-	 * Draws an outline at most largest cells wide with its ramps. random(lo, hi) gives a whole number from lo to hi. False when this draw makes
-	 * no usable outline; draw again. When organic is true, builds a 2-3 lobe rounded-octagonal union/difference silhouette instead of a single box.
-	 */
-	template <typename Random>
-	bool Draw_Shape(Shape & shape, int largest, int want_ramps, Random & random, bool organic = false)
+	// Does an outline read as a plain rectangle: hardly any corner taken from its box, or a long wall in one line?
+	inline bool Is_Boxy(Shape const & shape)
 	{
-		int const w = random(TOP_MIN, largest);
-		int const h = random(TOP_MIN, largest);
+		int left = shape.W;
+		int right = -1;
+		int top = shape.H;
+		int bottom = -1;
+		int cells = 0;
+		int straight = 0;
+		for (int y = 0; y < shape.H; y++) {
+			int north = 0;
+			int south = 0;
+			for (int x = 0; x < shape.W; x++) {
+				bool const is_top = shape.Is_Top(x, y);
+				north = is_top && !shape.Is_Top(x, y - 1) ? north + 1 : 0;
+				south = is_top && !shape.Is_Top(x, y + 1) ? south + 1 : 0;
+				straight = std::max({straight, north, south});
+				if (!is_top) continue;
+				cells++;
+				left = std::min(left, x);
+				right = std::max(right, x);
+				top = std::min(top, y);
+				bottom = std::max(bottom, y);
+			}
+		}
+		for (int x = 0; x < shape.W; x++) {
+			int west = 0;
+			int east = 0;
+			for (int y = 0; y < shape.H; y++) {
+				bool const is_top = shape.Is_Top(x, y);
+				west = is_top && !shape.Is_Top(x - 1, y) ? west + 1 : 0;
+				east = is_top && !shape.Is_Top(x + 1, y) ? east + 1 : 0;
+				straight = std::max({straight, west, east});
+			}
+		}
+		int const wide = right - left + 1;
+		int const high = bottom - top + 1;
+		int const fill = FILL_MAX + SMALL_FILL * std::max(0, SMALL_BOX - std::min(wide, high));
+		return straight > STRAIGHT_MAX || cells * 100 > fill * wide * high;
+	}
+
+	// One try at Draw_Shape's outline, in a box from least to largest cells wide.
+	template <typename Random>
+	bool Draw_Shape_Once(Shape & shape, int least, int largest, int want_ramps, Random & random, bool organic)
+	{
+		int const w = random(least, largest);
+		int const h = random(least, largest);
 		shape.W = w + 2 * PAD;
 		shape.H = h + 2 * PAD;
 		shape.Top.assign(static_cast<std::size_t>(shape.W) * shape.H, 0);
 		shape.Ramps.clear();
 
 		if (organic) {
-			auto stamp_octagon = [&](int cx, int cy, int rx, int ry, int cut, unsigned char val) {
-				int const y0 = std::max(0, cy - ry);
-				int const y1 = std::min(h - 1, cy + ry);
-				int const x0 = std::max(0, cx - rx);
-				int const x1 = std::min(w - 1, cx + rx);
-				int const lim = rx + ry - cut;
-				for (int y = y0; y <= y1; y++) {
-					int const dy = y > cy ? y - cy : cy - y;
-					for (int x = x0; x <= x1; x++) {
-						int const dx = x > cx ? x - cx : cx - x;
-						if (dx + dy <= lim) {
-							shape.Top[(y + PAD) * shape.W + x + PAD] = val;
-						}
+			/*
+			 * Two or three blocks of different size, each with its own four corners cut in steps, laid over one another
+			 * so that every one stands out somewhere. The first one is wide enough for a ramp.
+			 */
+			auto stamp_block = [&](int left, int top, int wide, int high) {
+				int cut_x[4];
+				int cut_y[4];
+				for (int corner = 0; corner < 4; corner++) {
+					cut_x[corner] = random(1, std::max(1, wide / 2 - 1));
+					cut_y[corner] = random(1, std::max(1, high / 2 - 1));
+				}
+				for (int y = 0; y < high; y++) {
+					for (int x = 0; x < wide; x++) {
+						int const right = 2 * x >= wide ? 1 : 0;
+						int const corner = right + (2 * y >= high ? 2 : 0);
+						int const in_x = right != 0 ? wide - 1 - x : x;
+						int const in_y = corner >= 2 ? high - 1 - y : y;
+						if (in_x * cut_y[corner] + in_y * cut_x[corner] < cut_x[corner] * cut_y[corner]) continue;
+						if (left + x >= 0 && top + y >= 0 && left + x < w && top + y < h) shape.Top[(top + y + PAD) * shape.W + left + x + PAD] = 1;
 					}
 				}
 			};
+			int const wide0 = std::max(std::min(w, BLOCK_MIN), w * random(45, 70) / 100);
+			int const high0 = std::max(std::min(h, BLOCK_MIN), h * random(45, 70) / 100);
+			bool const right0 = random(0, 1) != 0;
+			bool const low0 = random(0, 1) != 0;
+			stamp_block(right0 ? w - wide0 : 0, low0 ? h - high0 : 0, wide0, high0);
 
-			// Primary rounded-octagonal core lobe.
-			int const rx0 = std::max(3, (w * random(34, 46)) / 100);
-			int const ry0 = std::max(3, (h * random(34, 46)) / 100);
-			int const cx0 = rx0 < w - 1 - rx0 ? random(rx0, w - 1 - rx0) : w / 2;
-			int const cy0 = ry0 < h - 1 - ry0 ? random(ry0, h - 1 - ry0) : h / 2;
-			int const cut0 = random(1, std::max(1, std::min(rx0, ry0) / 2));
-			stamp_octagon(cx0, cy0, rx0, ry0, cut0, 1);
-
-			// Second overlapping rounded-octagonal wing lobe.
-			int const rx1 = std::max(3, (w * random(28, 44)) / 100);
-			int const ry1 = std::max(3, (h * random(28, 44)) / 100);
-			int const max_dx = std::max(1, (rx0 + rx1) * 2 / 3);
-			int const max_dy = std::max(1, (ry0 + ry1) * 2 / 3);
-			int const cx1 = std::clamp(cx0 + random(-max_dx, max_dx), rx1, std::max(rx1, w - 1 - rx1));
-			int const cy1 = std::clamp(cy0 + random(-max_dy, max_dy), ry1, std::max(ry1, h - 1 - ry1));
-			int const cut1 = random(1, std::max(1, std::min(rx1, ry1) / 2));
-			stamp_octagon(cx1, cy1, rx1, ry1, cut1, 1);
-
-			// Optional third lobe: additive wing or subtractive cove bay on larger plateaus.
-			if (std::max(w, h) >= 11 && random(0, 2) != 0) {
-				bool const is_cove = (w >= 12 && h >= 12) && random(0, 2) == 0;
-				if (is_cove) {
-					int const side = random(0, 3);
-					int const rxc = random(2, 3);
-					int const ryc = random(2, 3);
-					int const cxc = (side == 0 || side == 2) ? random(2, std::max(2, w - 3)) : (side == 1 ? w - 1 : 0);
-					int const cyc = (side == 1 || side == 3) ? random(2, std::max(2, h - 3)) : (side == 2 ? h - 1 : 0);
-					stamp_octagon(cxc, cyc, rxc, ryc, 1, 0);
-				} else {
-					int const rx2 = std::max(3, (w * random(24, 38)) / 100);
-					int const ry2 = std::max(3, (h * random(24, 38)) / 100);
-					int const base_x = random(0, 1) == 0 ? cx0 : cx1;
-					int const base_y = random(0, 1) == 0 ? cy0 : cy1;
-					int const cx2 = std::clamp(base_x + random(-max_dx, max_dx), rx2, std::max(rx2, w - 1 - rx2));
-					int const cy2 = std::clamp(base_y + random(-max_dy, max_dy), ry2, std::max(ry2, h - 1 - ry2));
-					int const cut2 = random(1, std::max(1, std::min(rx2, ry2) / 2));
-					stamp_octagon(cx2, cy2, rx2, ry2, cut2, 1);
-				}
+			// The second one begins at the corner across, the third one stands out of any side.
+			int const wide1 = std::max(std::min(w, BLOCK_MIN), w - wide0 + random(NARROWEST, NARROWEST + 2));
+			int const high1 = std::max(std::min(h, BLOCK_MIN), h - high0 + random(NARROWEST, NARROWEST + 2));
+			stamp_block(right0 ? 0 : w - std::min(w, wide1), low0 ? 0 : h - std::min(h, high1), std::min(w, wide1), std::min(h, high1));
+			if (std::max(w, h) >= THIRD_BLOCK && random(0, 1) != 0) {
+				int const wide2 = std::max(NARROWEST, w * random(30, 50) / 100);
+				int const high2 = std::max(NARROWEST, h * random(30, 50) / 100);
+				stamp_block(random(0, w - wide2), random(0, h - high2), wide2, high2);
 			}
 
-			// Keep only the largest 4-connected component so a subtractive cove cannot split the top.
+			// Keep only the largest 4-connected component so the corner cuts cannot split the top.
 			std::vector<int> comp(shape.Top.size(), 0);
 			int best_id = 0;
 			int best_size = 0;
@@ -420,6 +449,7 @@ namespace RMGHalfCliff
 			}
 		}
 		if (!Fill_Notches(shape)) return false;
+		if (organic && Is_Boxy(shape)) return false;
 
 		/*
 		 * One ramp a side, the second one opposite the first, so the top never has a single way up that a few
@@ -442,6 +472,22 @@ namespace RMGHalfCliff
 			if (!fits.empty()) shape.Ramps.push_back(fits[pick % fits.size()]);
 		}
 		return shape.Ramps.size() >= 2;
+	}
+
+	/*
+	 * Draws an outline at most largest cells wide with its ramps. random(lo, hi) gives a whole number from lo to hi. False when this draw makes
+	 * no usable outline; draw again. When organic is true, joins two or three blocks with cut corners instead of taking a single box,
+	 * and refuses an outline that still reads as one.
+	 */
+	template <typename Random>
+	bool Draw_Shape(Shape & shape, int largest, int want_ramps, Random & random, bool organic = false)
+	{
+		if (!organic) return Draw_Shape_Once(shape, TOP_MIN, largest, want_ramps, random, false);
+		int const box = std::min(TOP_MAX, largest + random(0, BOX_MORE));
+		for (int draw = 0; draw < DRAWS; draw++) {
+			if (Draw_Shape_Once(shape, std::min(BOX_MIN, box), box, want_ramps, random, true)) return true;
+		}
+		return false;
 	}
 
 	// The copy of an outline under the generator's symmetry: copy 1 turns it half round, 2 swaps X and Y, 3 does both.

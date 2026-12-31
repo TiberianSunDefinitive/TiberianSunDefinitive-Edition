@@ -13,6 +13,7 @@
 
 #include "_map.h"
 #include "_rules.h"
+#include "badlandsfloodruntime.h"
 #include "bgfxbackend.h"
 #include "cell.h"
 #include "foot.h"
@@ -20,6 +21,7 @@
 #include "house.h"
 #include "inline.h"
 #include "ion.h"
+#include "keepdistance.h"
 #include "moverecovery.h"
 #include "overtype.h"
 #include "partsys.h"
@@ -106,20 +108,7 @@ boolean STDMETHODCALLTYPE MechLocomotionClass::Process(void)
 {
 	Movement_AI(true);
 
-	/*
-	**	Modern HD walker footprints: large, alternating left/right per step. Render-only.
-	*/
-	if (Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD &&
-	    LinkedTo != NULL && LinkedTo->RTTI == RTTI_UNIT &&
-	    LinkedTo->CurrentTube < 0 && LinkedTo->HeightAGL <= 0 && !LinkedTo->IsOnBridge &&
-	    (Is_Moving_Now() || (Is_Moving() && LinkedTo->Speed > 0))) {
-		int step_tick = Frame + LinkedTo->Fetch_ID() * 3;
-		if ((step_tick % 14) == 0 && GroundMarkSystem::Can_Leave_Marks(LinkedTo)) {
-			bool left_foot = ((step_tick / 14) & 1) == 0;
-			GroundMarkSystem::Add_Footprint(LinkedTo->PositionCoord, LinkedTo->PrimaryFacing.Current().As_Dir256(),
-			                                left_foot, 800, GroundMarkSystem::Walker_Footprint_Size(LinkedTo));
-		}
-	}
+	// FootClass records the stance after applying this tick's displacement.
 
 	return(Is_Moving());
 }
@@ -185,6 +174,42 @@ void STDMETHODCALLTYPE MechLocomotionClass::Force_Immediate_Destination(Coord co
 }
 
 
+// Its speed as the ground and its step let it.
+int MechLocomotionClass::Step_Speed(void) const
+{
+	int speed = LinkedTo->Current_Speed();
+	if (Rule != NULL && Rule->IsVehicleDynamics && LinkedTo->RTTI == RTTI_UNIT && !LinkedTo->IsTethered) {
+		int const grade_delta = Map.Get_Height_GL(HeadToCoord) - Map.Get_Height_GL(LinkedTo->PositionCoord);
+		int wetness = 0;
+		int snow = 0;
+		if (IonStormClass::Weather_Is_Active()) {
+			wetness = IonStormClass::Sim_Wetness();
+			snow = IonStormClass::Sim_Snow_Cover();
+		}
+		VehicleDynamics::SurfaceKind surf = VehicleDynamics::SurfaceKind::Clear;
+		if (LinkedTo->IsOnBridge) {
+			surf = VehicleDynamics::SurfaceKind::Road;
+		} else {
+			LandType const land = Map[LinkedTo->PositionCoord].Land_Type();
+			if (land == LAND_ROAD || land == LAND_TUNNEL) {
+				surf = VehicleDynamics::SurfaceKind::Road;
+			} else if (land == LAND_ICE) {
+				surf = VehicleDynamics::SurfaceKind::Ice;
+			} else if (land == LAND_ROUGH || land == LAND_BEACH || land == LAND_WEEDS) {
+				surf = VehicleDynamics::SurfaceKind::Rough;
+			} else if (wetness > 250 || snow > 250) {
+				surf = VehicleDynamics::SurfaceKind::MudOrSnow;
+			}
+		}
+		int const mu_q8 = VehicleDynamics::Surface_Friction_Q8(surf, wetness, snow);
+		bool const heavy_walker = (LinkedTo->TClass != NULL && LinkedTo->TClass->Weight >= 4.0f);
+		int const pm = VehicleDynamics::Mech_Speed_Permille(LinkedTo->TotalFramesWalked, grade_delta, mu_q8, heavy_walker);
+		speed = std::max(1, (speed * pm + 500) / 1000);
+	}
+	return(speed);
+}
+
+
 /// <summary>
 /// Handles the movement logic for a walking unit.
 /// This routine is the heart of the mech locomotor. It builds a path toward the assigned
@@ -214,7 +239,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 			 */
 			if (LinkedTo->Path[0] == FACING_NONE) {
 
-				if (LinkedTo->PathDelay != 0) {
+				if (BadlandsFlood::Is_Stranded(*LinkedTo) || LinkedTo->PathDelay != 0) {
 					LinkedTo->Stop_Movement_Animation();
 					return;
 				}
@@ -302,6 +327,10 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 			 * Dispatch the next leg of the path. A path entry of FACING_COUNT is
 			 * a special tunnel transition.
 			 */
+			LinkedTo->Look_For_A_Way_Past(DestinationCoord);
+			if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->Locomotion.GetInterfacePtr() != this) {
+				return;
+			}
 			FacingType dir = LinkedTo->Path[0];
 			if (dir == FACING_NONE) {
 				HeadToCoord = COORD_NONE;
@@ -676,36 +705,16 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 			return;
 		}
 
+		double const before = LinkedTo->Speed;
 		LinkedTo->Set_Speed(1.0);
 
-		int speed = LinkedTo->Current_Speed();
-		if (Rule != NULL && Rule->IsVehicleDynamics && LinkedTo->RTTI == RTTI_UNIT && !LinkedTo->IsTethered) {
-			int const grade_delta = Map.Get_Height_GL(HeadToCoord) - Map.Get_Height_GL(LinkedTo->PositionCoord);
-			int wetness = 0;
-			int snow = 0;
-			if (IonStormClass::Weather_Is_Active()) {
-				wetness = IonStormClass::Sim_Wetness();
-				snow = IonStormClass::Sim_Snow_Cover();
-			}
-			VehicleDynamics::SurfaceKind surf = VehicleDynamics::SurfaceKind::Clear;
-			if (LinkedTo->IsOnBridge) {
-				surf = VehicleDynamics::SurfaceKind::Road;
-			} else {
-				LandType const land = Map[LinkedTo->PositionCoord].Land_Type();
-				if (land == LAND_ROAD || land == LAND_TUNNEL) {
-					surf = VehicleDynamics::SurfaceKind::Road;
-				} else if (land == LAND_ICE) {
-					surf = VehicleDynamics::SurfaceKind::Ice;
-				} else if (land == LAND_ROUGH || land == LAND_BEACH || land == LAND_WEEDS) {
-					surf = VehicleDynamics::SurfaceKind::Rough;
-				} else if (wetness > 250 || snow > 250) {
-					surf = VehicleDynamics::SurfaceKind::MudOrSnow;
-				}
-			}
-			int const mu_q8 = VehicleDynamics::Surface_Friction_Q8(surf, wetness, snow);
-			bool const heavy_walker = (LinkedTo->TClass != NULL && LinkedTo->TClass->Weight >= 4.0f);
-			int const pm = VehicleDynamics::Mech_Speed_Permille(LinkedTo->TotalFramesWalked, grade_delta, mu_q8, heavy_walker);
-			speed = std::max(1, (speed * pm + 500) / 1000);
+		int speed = Step_Speed();
+		// A mech strikes a step off its route when it has made it.
+		FacingType const * const route = LinkedTo->Path + (LinkedTo->Path[0] != FACING_NONE ? 1 : 0);
+		int const behind = std::max(KeepDistance::LEAST_STEP, LinkedTo->Speed_Behind(HeadToCoord, route, static_cast<int>(speed * before), speed));
+		if (behind < speed) {
+			LinkedTo->Set_Speed(static_cast<double>(behind) / speed);
+			speed = behind;
 		}
 
 		// The hull turns rear first while reversing; the step itself still goes toward the cell.

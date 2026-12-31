@@ -51,6 +51,10 @@ void Test_Choice(void)
 {
 	MissionSongState s;
 	Check(Choose_Mission_Song(s) == MISSION_SONG_LEGACY, "skirmish and multiplayer keep the old behaviour");
+	s.Known = true;
+	Check(Choose_Mission_Song(s) == MISSION_SONG_SKIP, "a song out of the playlist starts in no kind of match");
+	s.InPlaylist = true;
+	Check(Choose_Mission_Song(s) == MISSION_SONG_LEGACY, "a song in the playlist plays in skirmish and multiplayer");
 	s.SinglePlayer = true;
 	s.Known = s.Available = s.InPlaylist = s.Audible = true;
 	Check(Choose_Mission_Song(s) == MISSION_SONG_START, "a mission's song starts");
@@ -122,6 +126,18 @@ void Test_Suspend_Fade(void)
 	Check(!fade.Drop && fade.Level == 200 && fade.FadeTicks == 0, "a fade that already reached the level resumes at the level");
 }
 
+void Test_Repeat_Track(void)
+{
+	// Non-playlist Repeat=yes tracks (IONSTORM, FSMAP, FSMENU) keep looping under shuffle.
+	Check(Should_Repeat_Track(false, false, true, true, false), "non-normal Repeat=yes track loops under shuffle");
+	Check(Should_Repeat_Track(false, false, false, true, false), "non-normal Repeat=yes track loops without shuffle");
+	Check(!Should_Repeat_Track(false, false, true, true, true), "normal Repeat=yes track does not loop under shuffle");
+	Check(Should_Repeat_Track(false, false, false, true, true), "normal Repeat=yes track loops without shuffle");
+	Check(!Should_Repeat_Track(false, false, false, false, false), "Repeat=no track does not loop");
+	Check(Should_Repeat_Track(true, false, true, false, true), "repeat-one loops any track under shuffle");
+	Check(Should_Repeat_Track(false, true, true, false, true), "loop-current loops any track under shuffle");
+}
+
 }
 
 int main(void)
@@ -131,6 +147,7 @@ int main(void)
 	Test_Screens();
 	Test_Aud_Length();
 	Test_Suspend_Fade();
+	Test_Repeat_Track();
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

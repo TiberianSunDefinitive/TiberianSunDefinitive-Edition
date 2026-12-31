@@ -139,6 +139,7 @@
 #include "buildplan.h"
 #include "getcpu.h"
 #include "globals.h"
+#include "liveplay.h"
 #include "goptions.h"
 #include "house.h"
 #include "houstype.h"
@@ -530,11 +531,13 @@ bool Queue_Mission(TargetClass whom, MissionType mission, TargetClass & target, 
  *=========================================================================*/
 bool Queue_Options(void)
 {
+	// The menu stays shut while the end of a battle counts down. The map editor can hold time in the middle of that.
+	bool const ending = PlayerPtr != NULL && !LivePlay::Editing();
 	if (!LocalOptions::Can_Open_Options(
 		PlayerPtr != NULL,
-		PlayerPtr != NULL && PlayerPtr->IsToWin,
-		PlayerPtr != NULL && PlayerPtr->IsToLose,
-		PlayerPtr != NULL && PlayerPtr->IsToDie,
+		ending && PlayerPtr->IsToWin,
+		ending && PlayerPtr->IsToLose,
+		ending && PlayerPtr->IsToDie,
 		Session.Play,
 		SpecialDialog != SDLG_NONE)) {
 		return(false);
@@ -563,6 +566,11 @@ bool Queue_Options(void)
  *=========================================================================*/
 bool Queue_Exit(void)
 {
+	// A paused local sandbox does not drain the simulation queue.
+	if (LivePlay::Active()) {
+		PlayerAborts = true;
+		return true;
+	}
 	OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::EXIT));
 	return(true);
 

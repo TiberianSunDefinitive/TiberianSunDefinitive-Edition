@@ -36,6 +36,7 @@ namespace RMGHarbor
 	using RMGRoadside::Turned;
 	using RMGRoadside::Way;
 
+	constexpr int ROAD_TO_QUAY = 26;		// longest approach to a quay
 	constexpr int LINES = 128;				// the boats, sheds, terminals and things a table may have
 	constexpr int START_ROOM = 20;			// cells between a harbor and any start
 	constexpr int HARBOR_ROOM = 30;			// and between two harbors
@@ -152,6 +153,7 @@ namespace RMGHarbor
 		bool IsFree = false;			// bare ground, or sand: something may be put on it
 		bool IsOpenWater = false;		// no shore, but a rock may stand in it
 		bool IsReached = false;			// over land by the players
+		bool IsRoad = false;
 		short Front = -1;				// the building by the water it lies before
 	};
 
@@ -312,6 +314,16 @@ namespace RMGHarbor
 		}
 	}
 
+	inline Plan Breakwater(int u, int reach, int turn)
+	{
+		Plan plan;
+		// The shore or quay tile already occupies v=1.
+		for (int v = 2; v <= reach; ++v) plan.Mole.push_back({u, v});
+		for (int i = 1; i <= turn; ++i) plan.Mole.push_back({u + i, reach});
+		return plan;
+	}
+
+
 	inline Plan Only(Berth const & berth)
 	{
 		Plan plan;
@@ -402,9 +414,8 @@ namespace RMGHarbor
 				rafts.Rafts = {{head - 1, 3, Raft::GANGWAY_MINUS}, {head - 2, 4, Raft::SEAWARD}, {head - 2, 6, Raft::SEAWARD}};
 				std::vector<Plan> moles;
 				for (int const u : {7, 8, 6}) {
-					Plan mole;
-					mole.Mole = {{head - u, 6}, {head - u, 7}, {head - u, 8}, {head - u, 9}, {head - u + 1, 9}, {head - u + 2, 9}};
-					moles.push_back(Joined(mole, Only(Berth{LIGHT, true, head - u + 2, 9, 1, 1})));
+					Plan mole = Breakwater(head - u, 7, 2);
+					moles.push_back(Joined(mole, Only(Berth{LIGHT, true, head - u + 2, 7, 1, 1})));
 					moles.push_back(mole);
 				}
 				Plan piles;
@@ -444,8 +455,7 @@ namespace RMGHarbor
 			}
 			std::vector<Plan> moles;
 			for (int const u : {6, 7, 5}) {
-				Plan mole;
-				mole.Mole = {{head - u, 5}, {head - u, 6}, {head - u, 7}, {head - u + 1, 7}, {head - u + 2, 7}};
+				Plan mole = Breakwater(head - u, 7, 2);
 				moles.push_back(Joined(mole, Only(Berth{LIGHT, true, head - u + 2, 7, 1, 1})));
 				moles.push_back(mole);
 			}
@@ -516,9 +526,8 @@ namespace RMGHarbor
 			rafts.Rafts = {{head - 1, 3, Raft::GANGWAY_MINUS}, {head - 2, 4, Raft::SEAWARD}, {head - 2, 6, Raft::SEAWARD}};
 			std::vector<Plan> moles;
 			for (int const u : {8, 9, 7}) {
-				Plan mole;
-				mole.Mole = {{head - u, 6}, {head - u, 7}, {head - u, 8}, {head - u, 9}, {head - u + 1, 9}};
-				moles.push_back(Joined(mole, Only(Berth{LIGHT, true, head - u + 1, 9, 1, 1})));
+				Plan mole = Breakwater(head - u, 7, 1);
+				moles.push_back(Joined(mole, Only(Berth{LIGHT, true, head - u + 1, 7, 1, 1})));
 				moles.push_back(mole);
 			}
 			Plan piles;
@@ -830,7 +839,14 @@ namespace RMGHarbor
 		bool Is_Open_Water(Offset const & cell) const
 		{
 			Ground const & ground = Before.At(cell.X, cell.Y);
-			return(ground.IsOpenWater && ground.Level == Level);
+			if (!ground.IsOpenWater || ground.Level != Level) return false;
+			// Leave a cell of water beside existing rocks and bridge works.
+			for (int y = -1; y <= 1; ++y) {
+				for (int x = -1; x <= 1; ++x) {
+					if (Before.At(cell.X + x, cell.Y + y).Is == Land::CLOSED) return false;
+				}
+			}
+			return true;
 		}
 
 		Fault Lay_Deck(Plan const & plan)
@@ -891,9 +907,21 @@ namespace RMGHarbor
 		{
 			// The sides a piece goes on to, as bits in the order of Way: along x, along y, four bends, four ends.
 			constexpr int PIECES[] = {2 | 8, 1 | 4, 1 | 2, 2 | 4, 4 | 8, 1 | 8, 1, 2, 4, 8};
-			for (int i = 0; i < (int)plan.Mole.size(); i++) {
+			if (plan.Mole.empty()) return Fault::NONE;
+			Spot const root = plan.Mole.front();
+			Offset const land = At.At(root.U, 0);
+			Offset const sea = At.At(root.U, 1);
+			Ground const & shore = Before.At(land.X, land.Y);
+			Ground const & edge = After.At(sea.X, sea.Y);
+			if (root.V != 2 || Water_Beside(shore) != At.Water || shore.IsBarred || shore.IsEnd
+				|| shore.Is == Land::CLOSED || shore.Level != Level || edge.Level != Level
+				|| (edge.Is != Land::WATER && edge.Is != Land::BEACH)) return Fault::SHORE;
+			for (int i = 0; i < int(plan.Mole.size()); ++i) {
 				Spot const & spot = plan.Mole[i];
-				int on = 0;
+				if (i > 0 && std::abs(spot.U - plan.Mole[i - 1].U) + std::abs(spot.V - plan.Mole[i - 1].V) != 1) {
+					return Fault::PIECES;
+				}
+				int on = i == 0 ? 1 << int(At.Side(0, -1)) : 0;
 				for (int const k : {i - 1, i + 1}) {
 					if (k >= 0 && k < (int)plan.Mole.size()) on |= 1 << (int)At.Side(plan.Mole[k].U - spot.U, plan.Mole[k].V - spot.V);
 				}
@@ -911,6 +939,8 @@ namespace RMGHarbor
 				int const line = berth.Line < 0 ? -1 : Find_Line(Things, berth.Line, berth, At);
 				if (line < 0) return(Fault::ROOM);
 				Item const & item = Things[line];
+				if ((item.Places & berth.Places & LIGHT) != 0
+					&& (plan.Mole.empty() || berth.U != plan.Mole.back().U || berth.V != plan.Mole.back().V)) return Fault::ROOM;
 				bool const is_along_x = At.Along().X != 0;
 				int const cells_along = is_along_x ? item.Width : item.Height;
 				int const cells_out = is_along_x ? item.Height : item.Width;
@@ -1256,6 +1286,7 @@ namespace RMGHarbor
 		std::vector<Offset> Settled;		// where houses stand
 		std::vector<House> Canneries;
 		std::vector<Offset> Taken;			// the harbors laid so far
+		std::vector<Offset> Refused;		// places whose quay no road reaches
 		RMGSymmetry::Mode Mode = RMGSymmetry::Mode::None;
 		int Sum = 0;
 	};
@@ -1344,9 +1375,11 @@ namespace RMGHarbor
 		constexpr int DEEP = 12;			// nor does more open water.
 		int const max_shore = style == Style::TOKYO ? 18 : DEEP;
 		constexpr int KINDS_TRIED = 3;		// Things tried in one berth.
+		constexpr int REFUSED_ROOM = 6;		// Cells kept from a place that was refused.
 		constexpr int REACHES[] = {5, 6, 4};
 		struct Site
 		{
+			bool HasRoad;
 			int Score;
 			int Turn;
 			Frame At;
@@ -1368,7 +1401,7 @@ namespace RMGHarbor
 				if (water == Way::ANY || ground.Is == Land::CLOSED || ground.IsBarred || ground.IsEnd || !RMGSymmetry::Is_Canonical_Cell({x, y}, map.Sum, map.Mode)) continue;
 				Offset const out = Step(water);
 				if ((!ground.IsReached && !land.At(x - out.X, y - out.Y).IsReached) || Cells_To({x, y}, map.Taken) < HARBOR_ROOM
-					|| Cells_To({x, y}, map.Starts) < START_ROOM || (sort == Sort::CANNERY && Cells_To({x, y}, canneries) > CANNERY_REACH)) continue;
+					|| Cells_To({x, y}, map.Refused) < REFUSED_ROOM || Cells_To({x, y}, map.Starts) < START_ROOM || (sort == Sort::CANNERY && Cells_To({x, y}, canneries) > CANNERY_REACH)) continue;
 				int deep = 0;
 				while (deep < DEEP && land.At(x + out.X * (deep + 2), y + out.Y * (deep + 2)).IsOpenWater) {
 					deep++;
@@ -1381,16 +1414,41 @@ namespace RMGHarbor
 						Ground const & next = land.At(cell.X, cell.Y);
 						if (length > max_shore || Water_Beside(next) != water || next.IsWall != ground.IsWall || next.IsBarred || next.IsEnd || next.Level != ground.Level) break;
 					}
+					int flat = 0;
+					int approach = ground.IsWall ? 9 : 0;
+					for (int u = 0; u < std::min(length, 8); ++u) {
+						for (int back = 1; back <= 8; ++back) {
+							Offset const at = frame.At(u, -back);
+							Ground const & rear = land.At(at.X, at.Y);
+							if (rear.Is != Land::GROUND || rear.Ramp != 0 || rear.Level != ground.Level || !rear.IsReached) continue;
+							if (rear.IsFree) ++flat;
+							if (rear.IsRoad) approach = std::max(approach, 9 - back);
+						}
+					}
+					int shelter = 0;
+					for (int side : {-1, 1}) {
+						for (int distance = 5; distance <= DEEP; ++distance) {
+							Offset const at = frame.At(side * distance, 5);
+							Ground const & flank = land.At(at.X, at.Y);
+							if (flank.Shore >= 0 || flank.Is == Land::GROUND) {
+								shelter += DEEP + 1 - distance;
+								break;
+							}
+						}
+					}
+					int const nearby = std::max(0, BY_HOUSES - Cells_To({x, y}, map.Settled));
+					// A quay with a road behind it comes before any other; a landing on the beach needs none.
+					bool const has_road = sort != Sort::LANDING && approach > 0;
+					int const score = nearby * 2 + flat / 3 + approach * 2 + shelter + std::min(deep, 7);
 					for (int const reach : REACHES) {
 						Design design;
 						if (!Draw(sort, length, reach, ground.IsWall, design, style)) break;
-						int const score = std::max(0, BY_HOUSES - Cells_To({x, y}, map.Settled)) + deep;
-						sites.push_back({score, roll(0, 250), frame, length, ground.IsWall, reach});
+						sites.push_back({has_road, score, roll(0, 250), frame, length, ground.IsWall, reach});
 					}
 				}
 			}
 		}
-		std::stable_sort(sites.begin(), sites.end(), [](Site const & a, Site const & b) { return(a.Score != b.Score ? a.Score > b.Score : a.Turn < b.Turn); });
+		std::stable_sort(sites.begin(), sites.end(), [](Site const & a, Site const & b) { return(a.HasRoad != b.HasRoad ? a.HasRoad : a.Score != b.Score ? a.Score > b.Score : a.Turn < b.Turn); });
 		report.Sites = (int)sites.size();
 
 		std::vector<Harbor> harbors;

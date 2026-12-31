@@ -104,12 +104,14 @@
 #include "house.h"
 #include "houstype.h"
 #include "hud.h"
+#include "hudcardname.h"
 #include "side.hh"
 #include "sidebarorder.h"
 #include "incdec.h"
 #include "_keyboar.h"
 #include "keyboard.h"
 #include "language/language.h"
+#include "liveplayview.h"
 #include "map.h"
 #include "mixfile.h"
 #include "movie.h"
@@ -1082,7 +1084,7 @@ void SidebarClass::Draw_Tabs(void)
 **	Defense classification rule (a building type goes on the DEF tab when any holds):
 **	  - IsWall, IsGate, IsBaseDefense, IsSAM, IsLaserFence, IsLaserFencePost, IsFirestormWall
 **	  - IsSensorArray or IsCloakGenerator (defensive support structures)
-**	  - it is a superweapon structure (a SuperWeapon or SuperWeapon2 that is not a
+**	  - it is a superweapon structure (a SuperWeapon, SuperWeapon2, or SuperWeapon3 that is not a
 **	    SupportPower, nuke silo, ICBM launcher, EMP cannon)
 **	  - it has a primary weapon (turret/tower/obelisk style).
 **	Everything else is on BLD.
@@ -1103,7 +1105,7 @@ static bool Is_Defense_Building_Depth(int id, int depth)
 	if (b == NULL) return false;
 	if (b->ToTile != NULL) return true;
 	// A support power (radar scan, air raid, dropship, seeding) rides on a structure whose own role decides its tab.
-	if (Grants_Superweapon(b->SuperWeapon) || Grants_Superweapon(b->SuperWeapon2) || b->IsNukeSilo || b->IsICBMLauncher || b->IsEMPulseCannon) return true;
+	if (Grants_Superweapon(b->SuperWeapon) || Grants_Superweapon(b->SuperWeapon2) || Grants_Superweapon(b->SuperWeapon3) || b->IsNukeSilo || b->IsICBMLauncher || b->IsEMPulseCannon) return true;
 	if (b->IsWall || b->IsGate || b->IsBaseDefense || b->IsSAM || b->IsLaserFence || b->IsLaserFencePost || b->IsFirestormWall) return true;
 	if (b->IsSensorArray || b->IsCloakGenerator) return true;
 	if (b->HasSpotlight) return true;	// Light Tower (GASPOT): searchlight defense, no weapon
@@ -1434,6 +1436,9 @@ bool SidebarClass::Scroll(bool up, int column)
 	if (_dialog_count != 0) {
 		return(false);
 	}
+	if (LivePlay::Palette_Shown()) {
+		return(Page(up, column));
+	}
 
 	/*
 	**	Both strips show one list between them, so they always scroll together by rows.
@@ -1468,6 +1473,10 @@ bool SidebarClass::Scroll(bool up, int column)
 /// <returns>bool; Did any paging occur?</returns>
 bool SidebarClass::Page(bool up, int column)
 {
+	if (LivePlay::Palette_Shown()) {
+		LivePlay::Want({LivePlay::Action::PAGE, up ? -1 : 1});		// The map editor has the sidebar, and it turns whole pages.
+		return(true);
+	}
 	Refresh_Tab_List();
 	bool scr = false;
 	for (int c = 0; c < COLUMNS; c++) {
@@ -2545,8 +2554,7 @@ bool SidebarClass::StripClass::AI(KeyNumType & input, Point2D const & xy)
 /// <summary>
 /// Fetches the tooltip text for one of the strip's cameos.
 /// This routine composes the name and cost line that appears when the mouse lingers over a
-/// build cameo. Only the cost is given when the player has cameo text turned on, since the
-/// name is already printed beneath the cameo itself.
+/// build cameo.
 /// </summary>
 /// <param name="id">The cameo slot, counted from the top of the strip as it is displayed.</param>
 /// <returns>Returns with a pointer to the help text, or NULL if that slot is empty.</returns>
@@ -2565,11 +2573,7 @@ char const * SidebarClass::StripClass::Help_Text(int id)
 				if (super->Cost <= 0) {
 					return(super->Full_Name());
 				}
-				if (Map.IsCameoText) {
-					sprintf(_buffer, Fetch_String(TXT_MONEY_FORMAT_1), super->Cost);
-				} else {
-					sprintf(_buffer, Fetch_String(TXT_MONEY_FORMAT_2), super->Full_Name(), super->Cost);
-				}
+				sprintf(_buffer, Fetch_String(TXT_MONEY_FORMAT_2), super->Full_Name(), super->Cost);
 				return(_buffer);
 			}
 
@@ -2578,11 +2582,7 @@ char const * SidebarClass::StripClass::Help_Text(int id)
 				return(NULL);
 			}
 
-			if (Map.IsCameoText) {
-				sprintf(_buffer, Fetch_String(TXT_MONEY_FORMAT_1), choice->Cost_Of(PlayerPtr));
-			} else {
-				sprintf(_buffer, Fetch_String(TXT_MONEY_FORMAT_2), choice->Full_Name(), choice->Cost_Of(PlayerPtr));
-			}
+			sprintf(_buffer, Fetch_String(TXT_MONEY_FORMAT_2), choice->Full_Name(), choice->Cost_Of(PlayerPtr));
 
 			return(_buffer);
 		}
@@ -2879,7 +2879,10 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					showcount = showcount || total > 1;
 				}
 				if (showcount) {
-					Fancy_Text_Print("%d", *SidebarSurface, cliprect, Point2D(x + QUEUE_COUNT_X_OFFSET, y + TEXT_Y_OFFSET), Fetch_Scheme_By_Name("LightGrey"), TBLACK, TextPrintType(TPF_RIGHT|TPF_FULLSHADOW|TPF_8POINT), total);
+					char count[16];
+					snprintf(count, sizeof(count), "%d", total);
+					int const count_y = y + TEXT_Y_OFFSET + (total >= 100 ? 14 : 0);
+					Simple_Text_Print(count, *SidebarSurface, cliprect, Point2D(x + QUEUE_COUNT_X_OFFSET, count_y), Fetch_Scheme_By_Name("LightGrey"), TBLACK, TextPrintType(TPF_RIGHT|TPF_FULLSHADOW|TPF_8POINT), PURPLE);
 					hasqueuecount = true;
 				}
 			}
@@ -3282,7 +3285,8 @@ unsigned SidebarClass::StripClass::SelectClass::Item_Action(RTTIType otype, int 
 					ProdBatch::RightClickDecision const decision = ProdBatch::Resolve_Right_Click(
 						otype == RTTI_BUILDINGTYPE, true, factory->Is_Building(), queued, total, shifted, ctrled);
 					bool const queued_building_only = (otype == RTTI_BUILDINGTYPE && !shifted && queued > 0);
-					if (!queued_building_only && Map.PendingObjectPtr && Dynamic_Cast<TechnoClass *>(Map.PendingObjectPtr)) {
+					bool const clears_pending = (otype != RTTI_BUILDINGTYPE || (choice != NULL && Map.PendingObject == choice));
+					if (!queued_building_only && clears_pending && Map.PendingObjectPtr && Dynamic_Cast<TechnoClass *>(Map.PendingObjectPtr)) {
 						Map.PendingObjectPtr = NULL;
 						Map.PendingObject = NULL;
 						Map.PendingHouse = HOUSE_NONE;
@@ -3342,7 +3346,15 @@ unsigned SidebarClass::StripClass::SelectClass::Item_Action(RTTIType otype, int 
 								**	the building is actually placed down.
 								*/
 								if (pending->RTTI == RTTI_BUILDING) {
-							 		PlayerPtr->Manual_Place(builder, (BuildingClass *)pending);
+									if (Map.PendingObjectPtr != pending) {
+										if (Map.PendingObjectPtr != NULL) {
+											Map.PendingObjectPtr = NULL;
+											Map.PendingObject = NULL;
+											Map.PendingHouse = HOUSE_NONE;
+											Map.Set_Cursor_Shape(NULL);
+										}
+										PlayerPtr->Manual_Place(builder, (BuildingClass *)pending);
+									}
 								} else {
 
 									/*
@@ -3834,8 +3846,8 @@ int SidebarClass::Stock_Max_Visible(void)
 /// <summary>
 /// Prints the descriptive text that goes with a sidebar cameo.
 /// This routine is used by the strip renderer to caption a cameo with its name and cost.
-/// Text too wide for the space is broken at a space or a hyphen and carried onto as many
-/// lines as it takes.
+/// Text too wide for the space is broken at a space or a hyphen. A name that needs more than
+/// two lines is shortened first (hudcardname.h).
 /// </summary>
 /// <param name="point">Where to print the last line. Earlier lines stack upward from
 /// there.</param>
@@ -3849,6 +3861,11 @@ void Print_Cameo_Text(char const * string, Point2D const & point, Rect const & c
 	if (Map.IsCameoText == true && string != NULL) {
 		FontClass * font = Font_From_TPF(TextPrintType(TPF_6POINT|TPF_METAL12|TPF_FULLSHADOW));
 		Point2D drawpoint = point;
+
+		std::string const title = HudCardName::To_Code_Page(HudCardName::Title(string, [&](char const * text) {
+			return(HudCardName::Fits_Two_Lines(HudCardName::To_Code_Page(text), [&](std::string const & line) {return(font->String_Pixel_Width(line.c_str()) <= maxlinelen);}));
+		}));
+		string = title.c_str();
 
 		if (font->String_Pixel_Width(string) > maxlinelen) {
 			int len = strlen(string);

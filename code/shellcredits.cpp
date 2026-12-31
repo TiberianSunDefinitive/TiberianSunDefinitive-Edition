@@ -12,6 +12,7 @@
 #include "shellcredits.h"
 
 #include "ccfile.h"
+#include "keyboard.h"
 #include "shellmenu.h"
 #include "shellscreen.h"
 #include "theme.h"
@@ -50,9 +51,9 @@ enum CreditsLineType {
 };
 
 // The layout, in design units.
-float const TABS_Y = 320.0f;
-float const TABS_H = 110.0f;
-float const CONTENT_TOP = 454.0f;
+float const TABS_Y = SHELL_BODY_Y;
+float const TABS_H = SHELL_TAB_H;
+float const CONTENT_TOP = TABS_Y + TABS_H + 24.0f;
 float const CONTENT_BOTTOM = SHELL_FOOT_Y - 40.0f;
 float const COLUMN_GAP = 24.0f;
 float const SIDE_W = 820.0f;
@@ -388,6 +389,13 @@ CreditLineType const DEFINITIVE_LINES[] = {
 	{LINE_PAIR, "Voice en_US-norman-medium", "Bryce Beattie; LibriVox volunteer readers"},
 	{LINE_NOTE, "Voice repository under MIT. The LibriVox recordings are in the public domain.", ""},
 
+	{LINE_HEADING, "Epic Online Services", ""},
+	{LINE_PAIR, "Epic Online Services SDK", "Epic Games, Inc."},
+	{LINE_PAIR, "Private Play relays", "epicrelay.exe"},
+	{LINE_PAIR, "Online commander records", "epicprofile.exe"},
+	{LINE_NOTE, "The optional helpers use Epic Online Services for device sign-in.", ""},
+	{LINE_NOTE, "For the Epic Games Terms of Service and Privacy Policy, open Options > Online.", ""},
+
 	{LINE_HEADING, "Discord Social Bridge", ""},
 	{LINE_CENTER, "A separate program in the Discord folder, started for Discord sign-in, invites and lobbies.", ""},
 	{LINE_GAP, "", ""},
@@ -560,6 +568,10 @@ class CreditsScreenClass : public ShellScreenClass
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
+		virtual HoloRectType Navigation_Region(void) const override
+		{
+			return {ROLL_X, CONTENT_TOP, ROLL_W, CONTENT_BOTTOM - CONTENT_TOP};
+		}
 		virtual int Click(int id, int arg, int direction) override;
 		virtual int Key(int code, int key) override;
 		virtual void Drag(int id, int arg, float fraction) override;
@@ -631,8 +643,10 @@ int CreditsScreenClass::Current_Section(void) const
 void CreditsScreenClass::Select_Roll(int roll)
 {
 	int count = (int)Rolls.size();
+	int const step = roll - Roll;
 	roll = ((roll % count) + count) % count;
 	if (roll != Roll) {
+		Transition_Tab(0, step);
 		Roll = roll;
 		Restart();
 	}
@@ -712,6 +726,7 @@ bool CreditsScreenClass::Tick(DWORD now)
 	// Once a roll has held at its end for a while, the next one starts.
 	if (EndedAt != 0 && !Paused && Nudge == 0.0f && now - EndedAt >= END_HOLD) {
 		int next = (Roll + 1) % (int)Rolls.size();
+		if (next != Roll) Transition_Tab(0, 1);
 		Roll = next;
 		Restart();
 		moved = true;
@@ -746,7 +761,7 @@ int CreditsScreenClass::Click(int id, int arg, int)
 }
 
 
-int CreditsScreenClass::Key(int code, int)
+int CreditsScreenClass::Key(int code, int key)
 {
 	switch (code) {
 		case VK_ESCAPE:
@@ -761,12 +776,12 @@ int CreditsScreenClass::Key(int code, int)
 			Restart();
 			break;
 		case VK_LEFT:
-			Select_Roll(Roll - 1);
-			break;
 		case VK_RIGHT:
-		case VK_TAB:
-			Select_Roll(Roll + 1);
+		case VK_TAB: {
+			int const step = code == VK_LEFT || (code == VK_TAB && (key & WWKEY_SHIFT_BIT)) ? -1 : 1;
+			Select_Roll(Roll + step);
 			break;
+		}
 		case VK_UP:
 			Glide_To(Scroll + Nudge - ROW_LINE * 2.0f);
 			break;
@@ -826,19 +841,7 @@ void CreditsScreenClass::Render(ShellCanvasClass & canvas)
 		Shell_Transition_Shown("the credits");
 	}
 
-	CreditRollType const & roll = Current();
-	std::string status;
-	if (Paused) {
-		status = "PAUSED";
-	} else if (EndedAt != 0) {
-		status = "END OF ROLL";
-	} else {
-		status = std::string("ROLLING ") + SPEED_LABELS[SpeedIndex];
-	}
-	Header(canvas, "CREDITS", "", {
-		{"ROLL", roll.Name, roll.Accent, SHELL_BLACK},
-		{"STATUS", status, SHELL_PANEL2, Paused ? SHELL_AMBER : SHELL_WHITE},
-	});
+	Header(canvas, "CREDITS", "", {});
 
 	Render_Tabs(canvas);
 	Render_Roll(canvas, ROLL_X, CONTENT_TOP, ROLL_W, CONTENT_BOTTOM - CONTENT_TOP);
@@ -846,8 +849,8 @@ void CreditsScreenClass::Render(ShellCanvasClass & canvas)
 
 	// The way out.
 	bool const holo = Holo_Drawing(canvas);
-	float const backx = holo ? SHELL_MARGIN : (SHELL_MARGIN + SHELL_CONTENT_W - 560.0f);
-	Button(canvas, backx, SHELL_FOOT_Y, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, !holo);
+	float const backx = holo ? SHELL_MARGIN : (SHELL_MARGIN + SHELL_CONTENT_W - SHELL_BACK_W);
+	Button(canvas, backx, SHELL_FOOT_Y, SHELL_BACK_W, SHELL_FOOT_H, "BACK", HIT_BACK, 0, !holo);
 }
 
 
@@ -861,30 +864,17 @@ void CreditsScreenClass::Render_Tabs(ShellCanvasClass & canvas)
 		float x = SHELL_MARGIN + index * (w + gap);
 		bool selected = index == Roll;
 		bool hover = Is_Hover(HIT_TAB, index);
-		unsigned ink = SHELL_WHITE;
-		unsigned soft = SHELL_MUTED;
-		if (selected) {
-			// The open roll's block is the focus mark (item 9).
-			ShellFocusInkType const mark = Shell_Focus(canvas, x, TABS_Y, w, TABS_H);
-			ink = mark.Ink;
-			soft = mark.InkSoft;
-		} else {
-			Shell_Quiet_Ground(canvas, x, TABS_Y, w, TABS_H, hover);
-		}
-		if (!(selected && Holo_Drawing(canvas))) {
-			canvas.Fill(x, TABS_Y, 8.0f, TABS_H, roll.Accent);
-		}
+		ShellFocusInkType const mark = Shell_Open_Tab(canvas, x, TABS_Y, w, TABS_H, selected, hover);
+		unsigned const ink = mark.Ink;
+		unsigned const soft = mark.InkSoft;
+		canvas.Text(x + 36.0f, TABS_Y + 21.0f, roll.Name, SHELL_FONT_DISPLAY, 34.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
 
-		canvas.Text(x + 36.0f, TABS_Y + 54.0f, roll.Name, SHELL_FONT_DISPLAY, 34.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
-
-		char detail[64];
-		snprintf(detail, sizeof(detail), "%s " SHELL_DOT " %d CREDITS " SHELL_DOT " %d SECTIONS", roll.Year, roll.Credits, (int)roll.Sections.size());
-		canvas.Text(x + w - 28.0f, TABS_Y + 22.0f, detail, SHELL_FONT_MONO, 22.0f, soft, SHELL_ALIGN_RIGHT, 0.1f);
+		canvas.Text(x + w - 28.0f, TABS_Y + 35.0f, roll.Year, SHELL_FONT_MONO, 22.0f, soft, SHELL_ALIGN_RIGHT, 0.1f);
 
 		// How far through its roll the open tab is, along its foot.
 		if (selected) {
 			Shell_Quiet_Ground(canvas, x, TABS_Y + TABS_H - 8.0f, w, 8.0f, true);
-			canvas.Fill(x, TABS_Y + TABS_H - 8.0f, w * Progress(), 8.0f, roll.Accent);
+			canvas.Fill(x, TABS_Y + TABS_H - 8.0f, w * Progress(), 8.0f, Shell_Highlight(canvas));
 		}
 		Hit(x, TABS_Y, w, TABS_H, HIT_TAB, index);
 	}
@@ -945,15 +935,6 @@ void CreditsScreenClass::Render_Roll(ShellCanvasClass & canvas, float x, float y
 	Panel(canvas, x, y, w, h);
 	float top = Panel_Head(canvas, x, y, w, roll.Code, roll.Name, roll.Accent);
 
-	int section = Current_Section();
-	char where[64];
-	if (section >= 0) {
-		snprintf(where, sizeof(where), "SECTION %d OF %d", section + 1, (int)roll.Sections.size());
-	} else {
-		snprintf(where, sizeof(where), "OPENING");
-	}
-	canvas.Text(x + w - 28.0f, y + 24.0f, where, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
-
 	float vx = x + 2.0f;
 	float vy = top;
 	float vw = w - 4.0f;
@@ -997,14 +978,8 @@ void CreditsScreenClass::Render_Controls(ShellCanvasClass & canvas, float x, flo
 	float sw = w - 80.0f;
 	int section = Current_Section();
 
-	// What is on screen now.
-	float ny = top + 32.0f;
-	canvas.Text(sx, ny, "NOW SHOWING", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	std::string now = section >= 0 ? Shell_Upper(roll.Rows[roll.Sections[section]].Left.c_str()) : std::string(roll.Name);
-	Marquee(canvas, sx, ny + 36.0f, sw, now.c_str(), SHELL_FONT_DISPLAY, 34.0f, SHELL_WHITE, 0.08f);
-
 	// How far through the roll, with a mark for each section; drag it to scrub.
-	float py = ny + 124.0f;
+	float py = top + 32.0f;
 	char percent[16];
 	snprintf(percent, sizeof(percent), "%d%%", (int)(Progress() * 100.0f + 0.5f));
 	canvas.Text(sx, py, "PROGRESS", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
@@ -1019,8 +994,8 @@ void CreditsScreenClass::Render_Controls(ShellCanvasClass & canvas, float x, flo
 			canvas.Fill(sx + sw * mark - 1.0f, by - 6.0f, 2.0f, 26.0f, SHELL_RULE2);
 		}
 	}
-	canvas.Fill(sx, by, sw * Progress(), 14.0f, roll.Accent);
-	canvas.Fill(sx + sw * Progress() - 6.0f, by - 14.0f, 12.0f, 42.0f, seekhover ? roll.Accent : SHELL_WHITE);
+	canvas.Fill(sx, by, sw * Progress(), 14.0f, Shell_Highlight(canvas));
+	canvas.Fill(sx + sw * Progress() - 6.0f, by - 14.0f, 12.0f, 42.0f, seekhover ? Shell_Highlight(canvas) : SHELL_WHITE);
 	Hit(sx - 12.0f, by - 24.0f, sw + 24.0f, 62.0f, HIT_SEEK, 0, SHELL_HIT_DRAG);
 
 	// The pace.
@@ -1033,14 +1008,7 @@ void CreditsScreenClass::Render_Controls(ShellCanvasClass & canvas, float x, flo
 		float segx = sx + index * (segw + gap);
 		bool selected = index == SpeedIndex;
 		bool hover = Is_Hover(HIT_SPEED, index);
-		unsigned ink = SHELL_WHITE;
-		if (selected) {
-			// The chosen pace's block is the focus mark (item 9).
-			ShellFocusInkType const mark = Shell_Focus(canvas, segx, segy, segw, 72.0f);
-			ink = mark.Ink;
-		} else {
-			Shell_Quiet_Ground(canvas, segx, segy, segw, 72.0f, hover);
-		}
+		unsigned const ink = Shell_Open_Tab(canvas, segx, segy, segw, 72.0f, selected, hover).Ink;
 		canvas.Text(segx + segw / 2.0f, segy + 20.0f, SPEED_LABELS[index], SHELL_FONT_MONO, 28.0f, ink, SHELL_ALIGN_CENTER, 0.08f);
 		Hit(segx, segy, segw, 72.0f, HIT_SPEED, index);
 	}
@@ -1073,13 +1041,14 @@ void CreditsScreenClass::Render_Controls(ShellCanvasClass & canvas, float x, flo
 		float ry = listy + row * rowh;
 		bool active = index == section;
 		bool hover = Is_Hover(HIT_SECTION, index);
-		if (active || hover) {
-			canvas.Fill(x + 2.0f, ry, w - 4.0f, rowh - 4.0f, SHELL_PANEL2);
-		}
+		unsigned ink = SHELL_SOFT;
 		if (active) {
-			canvas.Fill(x + 2.0f, ry, 6.0f, rowh - 4.0f, roll.Accent);
+			ink = Shell_Focus(canvas, x + 2.0f, ry, w - 4.0f, rowh - 4.0f).Ink;
+		} else if (hover) {
+			Shell_Quiet_Ground(canvas, x + 2.0f, ry, w - 4.0f, rowh - 4.0f, true);
+			ink = SHELL_WHITE;
 		}
-		Fit_Line(canvas, sx, ry + 12.0f, sw - 10.0f, Shell_Upper(roll.Rows[roll.Sections[index]].Left.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 26.0f, active || hover ? SHELL_WHITE : SHELL_SOFT);
+		Fit_Line(canvas, sx, ry + 12.0f, sw - 10.0f, Shell_Upper(roll.Rows[roll.Sections[index]].Left.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 26.0f, ink);
 		Hit(x, ry, w, rowh, HIT_SECTION, index);
 	}
 }
@@ -1098,7 +1067,7 @@ bool Shell_Credits_Screen(void)
 	// The credits have their own song; whatever was playing comes back afterwards.
 	ThemeType previous = Theme.What_Is_Playing();
 	bool wasplaying = previous != THEME_NONE && Theme.Still_Playing();
-	ThemeType song = Theme.From_Name("MADRAP");
+	ThemeType song = Theme.Playlist_Theme("MADRAP");
 	bool started = false;
 	if (song != THEME_NONE && Theme.Is_Available(song) && song != previous) {
 		Theme.Stop();

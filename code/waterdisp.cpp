@@ -836,7 +836,7 @@ void Submit(Frame const & frame)
 	float const mid_y = frame.CornerY + 0.5f * float(frame.TactH);
 	float const span = float(frame.TactW) / 48.0f + float(frame.TactH) / 24.0f + HIGH_CELLS;
 	float const mid = mid_y / 24.0f + 0.5f * HIGH_CELLS;
-	int const side = Side_For(span);
+	int const side = Side_For(span, float(frame.WideW) / 48.0f + float(frame.WideH) / 24.0f + HIGH_CELLS);
 	_On = frame.On && _MaskSide > 0 && !_Failed && side > 0;
 	if (!_On) {
 		Level();

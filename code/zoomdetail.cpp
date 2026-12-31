@@ -131,6 +131,7 @@ size_t _Sent = 0;
 bool _Failed = false;
 
 bool _ViewOn = false;
+bool _Gliding = false;
 float _Zoom = 1.0f;
 float _ViewX = 0.0f, _ViewY = 0.0f, _ViewW = 0.0f, _ViewH = 0.0f;
 
@@ -215,6 +216,9 @@ bool Ensure(void)
 	if (bgfx::isValid(_Art) && bgfx::isValid(_ArtAux) && bgfx::isValid(_Program) && bgfx::isValid(_ClearProgram)) {
 		return(true);
 	}
+	if (_Gliding) {
+		return(false);
+	}
 #if OPENTS_ZOOM_DETAIL_SHADERS
 	bgfx::Caps const * caps = bgfx::getCaps();
 	if (caps->originBottomLeft || caps->limits.maxFBAttachments < 2 || (caps->formats[bgfx::TextureFormat::RGBA16] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) == 0
@@ -280,16 +284,35 @@ bool Ensure(void)
 }
 
 
-/// Finds a frame's art on the page at a level, or places it there if this frame may still send that much.
-bool Place(tc32::TcFrameRT const * frame, int level, PageEntry & out)
+uint64_t Page_Key(tc32::TcFrameRT const * frame, int level)
 {
-	uint64_t const key = (uint64_t(reinterpret_cast<uintptr_t>(frame)) << 3) | uint64_t(level & 7);
+	return (uint64_t(reinterpret_cast<uintptr_t>(frame)) << 3) | uint64_t(level & 7);
+}
+
+
+bool Resident(uint64_t key, PageEntry & out)
+{
 	auto const found = _Page.find(key);
-	if (found != _Page.end()) {
-		out = found->second;
+	if (found == _Page.end()) {
+		return(false);
+	}
+	out = found->second;
+	if (!_Gliding) {
 		_BlockUsed[out.Block] = _Tick;
 		_Blocks[out.Block].Texels += (out.W + 2) * (out.H + 2);
+	}
+	return(true);
+}
+
+
+bool Place(tc32::TcFrameRT const * frame, int level, PageEntry & out)
+{
+	uint64_t const key = Page_Key(frame, level);
+	if (Resident(key, out)) {
 		return(true);
+	}
+	if (_Gliding) {
+		return(false);
 	}
 	int const w = frame->w * level;
 	int const h = frame->h * level;
@@ -407,12 +430,18 @@ void Find_Under(ListEntry & entry)
 
 void ZoomDetail_Set_View(bool on, float zoom, float x, float y, float w, float h)
 {
-	_ViewOn = on && zoom > 1.01f && Tc32_Is_Shown() && Options.ZoomDetail;
+	_ViewOn = on && zoom > 1.0f && Tc32_Is_Shown() && Options.ZoomDetail;
 	_Zoom = zoom;
 	_ViewX = x;
 	_ViewY = y;
 	_ViewW = w;
 	_ViewH = h;
+}
+
+
+void ZoomDetail_Set_Gliding(bool gliding)
+{
+	_Gliding = gliding;
 }
 
 
@@ -430,24 +459,26 @@ void ZoomDetail_Begin(void)
 	_Sent = 0;
 	if (_ViewOn) {
 		_Idle = 0;
-		_Tick++;
-		_SinceCrowded = std::min(_SinceCrowded + 1, CROWDED_WAIT);
-		int least = -1;
-		for (int i = 0; i < int(_Blocks.size()); i++) {
-			_Blocks[i].LastTexels = _Blocks[i].Texels;
-			_Blocks[i].Texels = 0;
-			if (least < 0 || _Blocks[i].LastTexels < _Blocks[least].LastTexels) {
-				least = i;
+		if (!_Gliding) {
+			_Tick++;
+			_SinceCrowded = std::min(_SinceCrowded + 1, CROWDED_WAIT);
+			int least = -1;
+			for (int i = 0; i < int(_Blocks.size()); i++) {
+				_Blocks[i].LastTexels = _Blocks[i].Texels;
+				_Blocks[i].Texels = 0;
+				if (least < 0 || _Blocks[i].LastTexels < _Blocks[least].LastTexels) {
+					least = i;
+				}
 			}
+			// Every block holds something on the screen: the one that shows the least goes, and not often.
+			if (_Crowded && _SinceCrowded >= CROWDED_WAIT && least >= 0) {
+				DebugString("[ZOOMDETAIL] art page crowded: block %d emptied, %d of its texels in use\n", least, _Blocks[least].LastTexels);
+				Empty_Block(least);
+				_SinceCrowded = 0;
+			}
+			_Crowded = false;
 		}
-		// Every block holds something on the screen: the one that shows the least goes, and not often.
-		if (_Crowded && _SinceCrowded >= CROWDED_WAIT && least >= 0) {
-			DebugString("[ZOOMDETAIL] art page crowded: block %d emptied, %d of its texels in use\n", least, _Blocks[least].LastTexels);
-			Empty_Block(least);
-			_SinceCrowded = 0;
-		}
-		_Crowded = false;
-	} else if (bgfx::isValid(_Art) && ++_Idle > IDLE_FRAMES) {
+	} else if (!_Gliding && bgfx::isValid(_Art) && ++_Idle > IDLE_FRAMES) {
 		Destroy_Target();
 		Destroy_Page();
 		_Idle = 0;
@@ -481,20 +512,15 @@ int ZoomDetail_Add(ZoomDetailSprite const & sprite)
 			base.HasOver = true;
 			return(base.Number + (base.Overlay ? ZoomDetailMath::OVERLAY : 0));
 		}
-		return(0);
+		// A different resident scale needs its own mask number.
+		if (!_Gliding) return(0);
 	}
 	ListEntry entry;
 	if (!Place(frame, level, entry.Art)) {
 		// Between two levels the old one stays until the new one is there.
 		bool held = false;
 		for (int other = 2; other <= frame->scale && !held; other++) {
-			auto const found = _Page.find((uint64_t(reinterpret_cast<uintptr_t>(frame)) << 3) | uint64_t(other & 7));
-			if (found != _Page.end()) {
-				entry.Art = found->second;
-				_BlockUsed[entry.Art.Block] = _Tick;
-				_Blocks[entry.Art.Block].Texels += (entry.Art.W + 2) * (entry.Art.H + 2);
-				held = true;
-			}
+			held = Resident(Page_Key(frame, other), entry.Art);
 		}
 		if (!held) {
 			return(0);
@@ -609,7 +635,7 @@ bool ZoomDetail_Ready(void)
 }
 
 
-void ZoomDetail_Submit(uint16_t view, uint16_t scene, int scene_w, int scene_h, float src_x, float src_y, float zoom_x, float zoom_y,
+void ZoomDetail_Submit(uint16_t view, ZoomDetailPart part, uint16_t scene, int scene_w, int scene_h, float src_x, float src_y, float zoom_x, float zoom_y,
 	int world_x, int world_y, int dst_x, int dst_y, int dst_w, int dst_h)
 {
 	if (!ZoomDetail_Ready() || scene_w <= 0 || scene_h <= 0 || !(zoom_x > 0.0f) || !(zoom_y > 0.0f)) {
@@ -625,6 +651,9 @@ void ZoomDetail_Submit(uint16_t view, uint16_t scene, int scene_w, int scene_h, 
 	float const bottom = top + float(dst_h) / zoom_y;
 	for (ListEntry const & entry : _List) {
 		ZoomDetailSprite const & s = entry.Sprite;
+		if ((s.BuildingAnim && entry.Under < 0) != (part == ZOOM_DETAIL_OVER_MODELS)) {
+			continue;
+		}
 		float const x0 = std::max(float(s.ClipX0), left);
 		float const y0 = std::max(float(s.ClipY0), top);
 		float const x1 = std::min(float(s.ClipX1), right);
@@ -689,6 +718,7 @@ void ZoomDetail_Release(void)
 	_SolidCache.clear();
 	_SourceSet = false;
 	_MaskBound = false;
+	_Gliding = false;
 	bgfx::ProgramHandle * const programs[] = { &_Program, &_ClearProgram };
 	for (bgfx::ProgramHandle * program : programs) {
 		if (bgfx::isValid(*program)) bgfx::destroy(*program);

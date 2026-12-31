@@ -254,7 +254,7 @@ bool FactoryClass::Is_Building_Queue_Full(void) const
 bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool resume)
 {
 	if ((Is_Building() || QueuedObjects.Count() > 0 || Is_Suspended()) && !resume && (object.RTTI != RTTI_BUILDINGTYPE || RuleGate::Structure_Queue())) {
-		int max_queued = Rule->MaximumQueuedObjects > 0 ? Rule->MaximumQueuedObjects : 30;
+		int max_queued = Rule->MaximumQueuedObjects > 0 ? Rule->MaximumQueuedObjects : 100;
 		bool full = (object.RTTI == RTTI_BUILDINGTYPE) ? Is_Building_Queue_Full() : (QueuedObjects.Count() >= max_queued);
 		if (full) {
 			if (house.Is_Player_Control()) {

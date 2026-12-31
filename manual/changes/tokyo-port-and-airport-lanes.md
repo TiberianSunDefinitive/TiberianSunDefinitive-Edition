@@ -6,6 +6,9 @@ targets:
 - type: format
   id: theater-control
   effect: changed
+- type: enum
+  id: BSizeType
+  effect: changed
 - type: system
   id: map-generation
   effect: changed

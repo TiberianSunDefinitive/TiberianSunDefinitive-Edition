@@ -828,6 +828,30 @@ struct BridgeConfig {
     std::string authFile;
 };
 
+bool IsInviteParty(std::string_view id)
+{
+    return id.size() == 28 && (id.starts_with("tse-") || id.starts_with("tsc-")) &&
+        id.find_first_not_of("0123456789abcdef", 4) == id.npos;
+}
+
+// Game.exe validates the full ticket, including the embedded version, rules and server list.
+bool IsInviteTicket(std::string_view text)
+{
+    if (text.starts_with("TSJ2C-")) {
+        if (text.size() != 81 || text[38] != '-' || text[47] != '-' || text[56] != '-' ||
+            text[64] != '-' || text[57] == '0') return false;
+        constexpr auto hex = "0123456789abcdef";
+        return text.substr(6,32).find_first_not_of(hex) == text.npos &&
+            text.substr(39,8).find_first_not_of(hex) == text.npos &&
+            text.substr(48,8).find_first_not_of(hex) == text.npos &&
+            text.substr(57,7).find_first_not_of("0123456789") == text.npos &&
+            text.find_first_not_of(hex, 65) == text.npos;
+    }
+    return text.size() >= 84 && text.size() <= 89 && text.size() != 87 &&
+        text.starts_with("TSJ1E-") &&
+        text.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", 6) == text.npos;
+}
+
 struct CachedPresence {
     bool active = false;
     std::string details;
@@ -836,7 +860,6 @@ struct CachedPresence {
     std::string partyId;
     int32_t partySize = 0;
     int32_t partyMax = 0;
-    bool partyPublic = false;
     std::string joinSecret;
     std::string largeImage;
     std::string largeText;
@@ -859,6 +882,14 @@ public:
 
     int RunSelfTest()
     {
+        constexpr std::string_view room = "TSJ2C-0123456789abcdef0123456789abcdef-00000001-00000002-1234567-0123456789abcdef";
+        if (!IsInviteParty("tsc-0123456789abcdef01234567") || !IsInviteParty("tse-0123456789abcdef01234567") ||
+            IsInviteParty("tsl-0123456789abcdef01234567") || !IsInviteTicket(room) ||
+            IsInviteTicket(room.substr(0, 80)) || IsInviteTicket("TSJ1C-0123456789abcdef0123456789abcdef-00000001-00000002") ||
+            IsInviteTicket("TSJ1P-" + std::string(80, 'a')) || !IsInviteTicket("TSJ1E-" + std::string(80, 'a'))) {
+            std::fprintf(stderr, "Discord invitation format self-test failed.\n");
+            return 1;
+        }
         client_ = std::make_unique<discordpp::Client>();
         if (cfg_.appId != 0) {
             client_->SetApplicationId(cfg_.appId);
@@ -978,6 +1009,7 @@ public:
         }
 
         // Graceful shutdown cleanup.
+        ResetInviteSession();
         StopBrowserAuth();
         if (mmActive_ && mmLobbyId_ != 0) {
             client_->LeaveLobby(mmLobbyId_, [](discordpp::ClientResult const&) {});
@@ -1041,15 +1073,20 @@ private:
     bool disableImageAssets_ = false;
     bool presenceInFlight_ = false;
     bool presenceResubmitQueued_ = false;
+    bool partyPublished_ = false;
+    uint64_t partyGeneration_ = 0;
+    uint64_t connectionGeneration_ = 0;
 
     struct PendingOutgoingInvite {
         uint64_t userId = 0;
+        std::string partyId;
+        uint64_t generation = 0;
         std::string content;
         bool retriedAfterMissing = false;
     };
     std::vector<PendingOutgoingInvite> queuedOutgoingInvites_;
 
-    // Pending ActivityInvites indexed by "<senderId>" and "<senderId>:<messageId>"
+    // An answer must match one invite, even if the same friend sends another.
     std::unordered_map<std::string, discordpp::ActivityInvite> pendingInvites_;
 
     // Matchmaking (`TSMM1-...`)
@@ -1089,6 +1126,7 @@ private:
 
     void EmitLog(char const* level, std::string const& message)
     {
+        if (ContainsAsciiInsensitive(message, "TSJ1") || ContainsAsciiInsensitive(message, "TSJ2")) return;
         EmitLine(
             std::string("{\"type\":\"sdk_log\",\"level\":") + JsonQuote(level) +
             ",\"message\":" + JsonQuote(message) + "}");
@@ -1129,7 +1167,8 @@ private:
                 while (!message.empty() && (message.back() == '\n' || message.back() == '\r')) {
                     message.pop_back();
                 }
-                if (!message.empty()) {
+                if (!message.empty() && !ContainsAsciiInsensitive(message, "invite") &&
+                    !ContainsAsciiInsensitive(message, "activity") && !ContainsAsciiInsensitive(message, "join_secret")) {
                     EmitLog(SeverityName(severity), message);
                 }
             },
@@ -1175,6 +1214,7 @@ private:
                         JoinOrSyncRoomLobby();
                     }
                 } else {
+                    if (sdkReady_) ResetInviteSession();
                     sdkReady_ = false;
                     if (status == discordpp::Client::Status::Disconnected) {
                         authInFlight_ = false;
@@ -1206,6 +1246,7 @@ private:
         });
 
         client_->SetActivityJoinCallback([this](std::string joinSecret) {
+            if (!IsInviteTicket(joinSecret)) return;
             EmitLine(
                 std::string("{\"type\":\"activity_join\",\"secret\":") + JsonQuote(joinSecret) + "}");
         });
@@ -1285,10 +1326,19 @@ private:
 
     void EmitInviteEvent(char const* /*kind*/, discordpp::ActivityInvite const& invite)
     {
+        if (!sdkReady_ || (invite.ApplicationId() && invite.ApplicationId() != cfg_.appId) ||
+            !invite.SenderId() || !invite.MessageId()) return;
         std::string senderStr = std::to_string(invite.SenderId());
         std::string key = senderStr + ":" + std::to_string(invite.MessageId());
-        pendingInvites_[key] = invite;
-        pendingInvites_[senderStr] = invite;
+        pendingInvites_.erase(key);
+        if (!IsInviteParty(invite.PartyId())) return;
+        bool const request = invite.Type() == discordpp::ActivityActionTypes::JoinRequest;
+        if (request) {
+            if (!partyPublished_ || invite.PartyId() != cachedPresence_.partyId) return;
+        } else if (invite.Type() != discordpp::ActivityActionTypes::Join) {
+            return;
+        }
+        if (invite.IsValid()) pendingInvites_[key] = invite;
 
         std::string username;
         std::string displayName = senderStr;
@@ -1297,7 +1347,7 @@ private:
             displayName = u->DisplayName();
         }
 
-        if (invite.Type() == discordpp::ActivityActionTypes::JoinRequest) {
+        if (request) {
             EmitLine(
                 std::string("{\"type\":\"activity_join_request\",\"invite_key\":") + JsonQuote(key) +
                 ",\"user_id\":" + JsonQuote(senderStr) +
@@ -1913,8 +1963,9 @@ private:
             client_->LeaveLobby(roomLobbyId_, [](discordpp::ClientResult const&) {});
             roomLobbyId_ = 0;
         }
-        presenceInFlight_ = false;
-        presenceResubmitQueued_ = false;
+        ResetInviteSession();
+        cachedPresence_.partyId.clear();
+        cachedPresence_.joinSecret.clear();
         client_->Disconnect();
         EmitAuthState("disconnected", false, false, 0, "", "", "Disconnected");
     }
@@ -1925,6 +1976,25 @@ private:
             text.push_back(' ');
         }
         return text;
+    }
+
+    void InvalidateParty()
+    {
+        ++partyGeneration_;
+        partyPublished_ = false;
+        queuedOutgoingInvites_.clear();
+        std::erase_if(pendingInvites_, [](auto const& entry) {
+            return entry.second.Type() == discordpp::ActivityActionTypes::JoinRequest;
+        });
+    }
+
+    void ResetInviteSession()
+    {
+        ++connectionGeneration_;
+        InvalidateParty();
+        pendingInvites_.clear();
+        presenceInFlight_ = false;
+        presenceResubmitQueued_ = false;
     }
 
     void SubmitCachedPresence()
@@ -1956,10 +2026,7 @@ private:
             party.SetId(cachedPresence_.partyId);
             party.SetCurrentSize(std::max<int32_t>(1, cachedPresence_.partySize));
             party.SetMaxSize(std::max<int32_t>(1, cachedPresence_.partyMax));
-            party.SetPrivacy(
-                cachedPresence_.partyPublic
-                    ? discordpp::ActivityPartyPrivacy::Public
-                    : discordpp::ActivityPartyPrivacy::Private);
+            party.SetPrivacy(discordpp::ActivityPartyPrivacy::Private);
             activity.SetParty(party);
         }
 
@@ -1985,8 +2052,19 @@ private:
         }
 
         presenceInFlight_ = true;
-        client_->UpdateRichPresence(activity, [this, sendImages](discordpp::ClientResult const& res) {
+        client_->UpdateRichPresence(activity, [this, sendImages, session = connectionGeneration_, party = partyGeneration_](discordpp::ClientResult const& res) {
+            if (session != connectionGeneration_) return;
             presenceInFlight_ = false;
+            if (!cachedPresence_.active) {
+                client_->ClearRichPresence();
+                return;
+            }
+            if (party != partyGeneration_ || presenceResubmitQueued_) {
+                presenceResubmitQueued_ = false;
+                SubmitCachedPresence();
+                return;
+            }
+            partyPublished_ = res.Successful() && !cachedPresence_.joinSecret.empty();
             if (!res.Successful()) {
                 std::string err = res.Error();
                 std::string fullErr = err.empty() ? res.ToString() : err;
@@ -1995,20 +2073,11 @@ private:
                      ContainsAsciiInsensitive(fullErr, "image") ||
                      ContainsAsciiInsensitive(fullErr, "asset"))) {
                     disableImageAssets_ = true;
-                    presenceResubmitQueued_ = false;
                     EmitLog("info", "Discord Rich Presence image asset unavailable for app; retrying without image assets.");
                     SubmitCachedPresence();
                     return;
                 }
-                EmitLog(
-                    "warning",
-                    std::string("UpdateRichPresence (") + ErrorTypeName(res.Type()) + "): " + fullErr);
-            }
-
-            if (presenceResubmitQueued_) {
-                presenceResubmitQueued_ = false;
-                SubmitCachedPresence();
-                return;
+                EmitLog("warning", std::string("UpdateRichPresence failed: ") + ErrorTypeName(res.Type()));
             }
 
             if (!queuedOutgoingInvites_.empty()) {
@@ -2021,40 +2090,47 @@ private:
         });
     }
 
+    void InviteResult(uint64_t userId, std::string const& error)
+    {
+        EmitLine(
+            std::string("{\"type\":\"invite_result\",\"user_id\":") +
+            JsonQuote(std::to_string(userId)) + ",\"ok\":" + JsonBool(error.empty()) +
+            ",\"error\":" + JsonQuote(error) + "}");
+    }
+
     void DispatchOutgoingInvite(PendingOutgoingInvite inv)
     {
         if (inv.userId == 0) return;
         if (!sdkReady_) {
-            EmitLine(
-                std::string("{\"type\":\"invite_result\",\"user_id\":") +
-                JsonQuote(std::to_string(inv.userId)) +
-                ",\"ok\":false,\"error\":\"Connect your Discord account first.\"}");
-            return;
+            return InviteResult(inv.userId, "Connect your Discord account first.");
+        }
+        if (inv.generation != partyGeneration_ || inv.partyId != cachedPresence_.partyId ||
+            !cachedPresence_.active || cachedPresence_.joinSecret.empty()) {
+            return InviteResult(inv.userId, "This private invitation is no longer active.");
         }
         if (presenceInFlight_) {
+            if (queuedOutgoingInvites_.size() >= 16) return InviteResult(inv.userId, "Wait for Discord to finish updating.");
             queuedOutgoingInvites_.push_back(std::move(inv));
             return;
         }
+        if (!partyPublished_) return InviteResult(inv.userId, "Discord could not publish the private invitation.");
         client_->SendActivityInvite(
             inv.userId,
             inv.content,
             [this, inv](discordpp::ClientResult const& res) {
-                if (!res.Successful() && !inv.retriedAfterMissing &&
-                    cachedPresence_.active && !cachedPresence_.joinSecret.empty()) {
+                if (inv.generation != partyGeneration_) return;
+                if (!res.Successful() && !inv.retriedAfterMissing && queuedOutgoingInvites_.size() < 16) {
                     std::string errText = res.Error() + " " + res.ToString();
                     if (ContainsAsciiInsensitive(errText, "Activity Missing")) {
                         PendingOutgoingInvite retry = inv;
                         retry.retriedAfterMissing = true;
+                        partyPublished_ = false;
                         queuedOutgoingInvites_.push_back(std::move(retry));
-                        SubmitCachedPresence();
+                        if (!presenceInFlight_) SubmitCachedPresence();
                         return;
                     }
                 }
-                EmitLine(
-                    std::string("{\"type\":\"invite_result\",\"user_id\":") +
-                    JsonQuote(std::to_string(inv.userId)) +
-                    ",\"ok\":" + JsonBool(res.Successful()) +
-                    ",\"error\":" + JsonQuote(res.Successful() ? "" : FormatResultError(res)) + "}");
+                InviteResult(inv.userId, res.Successful() ? "" : "Discord could not send the invitation.");
             });
     }
 
@@ -2476,6 +2552,7 @@ private:
                 continue;
             }
             DispatchCommand(cmd);
+            if (stopRequested_.load()) break;
         }
     }
 
@@ -2483,6 +2560,7 @@ private:
     {
         std::string name = cmd.GetString("cmd");
         if (name == "shutdown" || name == "quit") {
+            ResetInviteSession();
             stopRequested_.store(true);
             return;
         }
@@ -2503,11 +2581,24 @@ private:
             cachedPresence_.details = cmd.GetString("details");
             cachedPresence_.state = cmd.GetString("state");
             cachedPresence_.startTs = cmd.GetUInt64("start_ts", 0);
-            cachedPresence_.partyId = cmd.GetString("party_id");
-            cachedPresence_.partySize = static_cast<int32_t>(cmd.GetInt("party_size", 0));
-            cachedPresence_.partyMax = static_cast<int32_t>(cmd.GetInt("party_max", 0));
-            cachedPresence_.joinSecret = cmd.GetString("join_secret");
-            cachedPresence_.partyPublic = cmd.GetBool("party_public", !cachedPresence_.joinSecret.empty());
+            auto party = cmd.GetString("party_id");
+            auto secret = cmd.GetString("join_secret");
+            int const count = cmd.GetInt("party_size");
+            int const seats = cmd.GetInt("party_max");
+            bool const room = party.starts_with("tsc-");
+            if (!IsInviteParty(party) || !IsInviteTicket(secret) || cmd.GetBool("party_public", true) ||
+                room != secret.starts_with("TSJ2C-") || count < 1 || count >= seats || seats > (room ? 16 : 2)) {
+                party.clear();
+                secret.clear();
+            }
+            if (party != cachedPresence_.partyId || secret != cachedPresence_.joinSecret) {
+                if (sdkReady_ && !cachedPresence_.joinSecret.empty()) client_->ClearRichPresence();
+                InvalidateParty();
+            }
+            cachedPresence_.partyId = std::move(party);
+            cachedPresence_.joinSecret = std::move(secret);
+            cachedPresence_.partySize = cachedPresence_.partyId.empty() ? 0 : count;
+            cachedPresence_.partyMax = cachedPresence_.partyId.empty() ? 0 : seats;
             cachedPresence_.largeImage = cmd.GetString("large_image");
             cachedPresence_.largeText = cmd.GetString("large_text");
             cachedPresence_.smallImage = cmd.GetString("small_image");
@@ -2516,6 +2607,7 @@ private:
             return;
         }
         if (name == "clear_presence") {
+            InvalidateParty();
             cachedPresence_.active = false;
             cachedPresence_.joinSecret.clear();
             cachedPresence_.partyId.clear();
@@ -2527,18 +2619,20 @@ private:
         }
         if (name == "reply_join") {
             std::string key = cmd.GetString("invite_key");
-            if (key.empty()) key = cmd.GetString("user_id");
             bool allow = cmd.GetBool("allow", false);
             auto it = pendingInvites_.find(key);
             if (it == pendingInvites_.end()) return;
             discordpp::ActivityInvite invite = it->second;
+            if (invite.Type() != discordpp::ActivityActionTypes::JoinRequest || !invite.IsValid() ||
+                invite.SenderId() != cmd.GetUInt64("user_id") || invite.PartyId() != cachedPresence_.partyId ||
+                !sdkReady_ || !partyPublished_) return;
             pendingInvites_.erase(it);
             if (allow) {
                 client_->SendActivityJoinRequestReply(
                     invite,
                     [this](discordpp::ClientResult const& res) {
                         if (!res.Successful()) {
-                            EmitLog("warning", "SendActivityJoinRequestReply failed: " + FormatResultError(res));
+                            EmitLog("warning", "Discord could not accept the join request.");
                         }
                     });
             }
@@ -2547,29 +2641,32 @@ private:
         if (name == "send_invite") {
             PendingOutgoingInvite inv;
             inv.userId = cmd.GetUInt64("user_id", 0);
+            inv.partyId = cmd.GetString("party_id");
+            inv.generation = partyGeneration_;
             inv.content = cmd.GetString("content");
             DispatchOutgoingInvite(std::move(inv));
             return;
         }
         if (name == "accept_invite") {
             std::string key = cmd.GetString("invite_key");
-            if (key.empty()) key = cmd.GetString("user_id");
             auto it = pendingInvites_.find(key);
             if (it == pendingInvites_.end()) return;
             discordpp::ActivityInvite invite = it->second;
+            if (!sdkReady_ || invite.Type() != discordpp::ActivityActionTypes::Join || !invite.IsValid() ||
+                invite.SenderId() != cmd.GetUInt64("user_id") || !IsInviteParty(invite.PartyId())) return;
             pendingInvites_.erase(it);
             client_->AcceptActivityInvite(
                 invite,
-                [this](discordpp::ClientResult const& res, std::string joinSecret) {
-                    if (!res.Successful()) {
-                        EmitAuthError("accept_invite", FormatResultError(res));
+                [this, session = connectionGeneration_, party = invite.PartyId()](discordpp::ClientResult const& res, std::string joinSecret) {
+                    if (session != connectionGeneration_) return;
+                    if (!res.Successful() || !IsInviteTicket(joinSecret) ||
+                        party.starts_with("tsc-") != joinSecret.starts_with("TSJ2C-")) {
+                        EmitLog("warning", "Discord could not open this private invitation.");
                         return;
                     }
-                    if (!joinSecret.empty()) {
-                        EmitLine(
-                            std::string("{\"type\":\"activity_join\",\"secret\":") +
-                            JsonQuote(joinSecret) + "}");
-                    }
+                    EmitLine(
+                        std::string("{\"type\":\"activity_join\",\"party_id\":") + JsonQuote(party) +
+                        ",\"secret\":" + JsonQuote(joinSecret) + "}");
                 });
             return;
         }

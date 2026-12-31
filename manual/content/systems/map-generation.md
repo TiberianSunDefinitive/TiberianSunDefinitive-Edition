@@ -311,6 +311,8 @@ In a theater with a [`[Farms]`](/formats/theater-control/#the-farms-of-generated
 
 A track of 12 to 20 cells leads straight off the road. The yard lies at its beginning: a house near the road, a barn behind it with its front to the track, and a silo. On both sides of the track lie two to six fields of 5 to 10 cells a side, with one cell of meadow between a field and the track and two between fields. They are ploughed soil, stubble, a crop gone wild and ground that was given up, none of them twice before each has come once, and on some farms a flooded bed, hops or an orchard besides. The rows of the first two run different ways. At both ends of the rows of a field that is still worked lies a strip ploughed the other way, one field in three has a corner cut off, and one ploughed field in three holds a drowned hollow. A field near the road can have a ditch, which passes under the track in a pipe. Fences and hedges with a gate stand on one or two sides of most fields, at most 45 cells a farm, and up to 25 things were left behind.
 
+Where no farm of that size finds room, one with a track of 7 cells or more and a single field is taken. If there is still none on the map, the farms may come within 2 cells of other buildings, as in the suburbs of Tokyo.
+
 The ground of a farm is plain, level and bare, at least 15 cells from every start point, 7 from a tree that makes tiberium, 5 from tiberium and from the foot of a cliff, 3 from water, and 6 from other buildings and from bridges. Its fields, tracks and ditches are clear ground: units cross them and structures can be built on them. No building and no apple tree of a farm closes a way, and what else stands there stops nobody if its TerrainType occupies nothing. The hills leave the ground of a farm level, and no road, creek, tree or undergrowth comes on to it.
 
 With [symmetry](/keys/symmetry/) a farm has its copy on every side of the map, turned with the side, or there is none, and the number counts for all sides together, with one for each side at least. The farms draw from a random stream of their own, and a theater without the section gets the maps it got before.
@@ -333,7 +335,7 @@ The pool is built from the rules' flags, not from names. A building type qualifi
 | Water | `WaterBound=yes` (the Offshore Processing Platform) | Water: a clear water footprint touching at least one flat shoreline cell reachable from every start; skipped on maps without suitable water |
 | Civilian Array | The array type | Standalone |
 | Unit factory | `Factory=UnitType` (the Abandoned War Factory and OLL War Factory) | Industrial |
-| Any other | One role per type | Civic |
+| Any other | One role per type, such as the Civilian Helipad | Civic |
 
 A `TechBuilding=yes` structure with [`Storage`](/keys/storage/) above 0 placed for a neutral or civilian house — whether by this pass or from a scenario's `[Structures]` section — starts holding half of its capacity in Riparius Tiberium (`Storage / 2` bails).
 
@@ -398,7 +400,7 @@ With [symmetry](/keys/symmetry/) every side of the map gets the same harbor, tur
 
 A map of the Pacific Northwest may get a road [tunnel](/formats/theater-control/#tunnels) through one of its hills, or two when it has 11,000 cells or more. Some have no place for one. The two mouths lie on one level in straight cliffs, with free level ground before both. They are on opposite sides of the hill, 6 to 64 steps apart and up to 16 to the side, or on two sides next to each other, where the tunnel goes round the corner under the hill. A mouth takes three cells of cliff for one lane and four for two.
 
-A tunnel is built only where it saves at least 15 cells of the way round, or, with two lanes, where it opens a way. One with a single lane is never the only way. Mouths keep 18 cells from every start point. No tunnel is built that would make a way between two starts shorter by more than a third, or would change the part of the map that lies nearest to one player by more than four parts in a hundred. With [symmetry](/keys/symmetry/) a tunnel has its copies on the other sides of the map.
+A tunnel is built only where it saves at least 15 cells of the way round, or, with two lanes, where it opens a way. Where no place on the map saves that many, the best one that saves 6 is taken. One with a single lane is never the only way. Mouths keep 18 cells from every start point. No tunnel is built that would make a way between two starts shorter by more than a third, or would change the part of the map that lies nearest to one player by more than four parts in a hundred. With [symmetry](/keys/symmetry/) a tunnel has its copies on the other sides of the map.
 
 From each mouth a road as wide as its lanes leads to another road within 26 cells or out to open ground: a road of two lanes from a concrete portal, a road of one lane or a footpath from one of raw rock. The second tunnel of a map is of the other kind, or lies at least 70 cells away. Hills, trees and all that follows keep off the ground before the mouths. The tunnels are drawn from a random stream of their own, and a map without one is the same as before.
 
@@ -472,6 +474,18 @@ At the feet of the mountains rough ground runs out in tongues one or two cells l
 The trees change last. Most trees within two and a half cells of tiberium are changed ones, most within five and a half are touched ones, and single touched ones stand up to eight and a half cells away. The edge of this belt wanders by up to two cells. No two trees of one picture stand within two cells of each other and no two dead trunks within three: the second becomes another conifer. The pass neither adds nor removes a tree.
 
 In a theater with an `[Undergrowth]` section the change ends there. Tiberium that grows still changes the trees and plants near it step by step, but [none of them becomes a blossom tree](/keys/enabled/#scope-tiberium-flora) or seeds tiberium.
+
+### Badlands washes and mesas
+
+A seasonal wash can flood once per storm. Two seconds of full rain fill the channel. Lighter rain takes longer. The water rises for three seconds while you can still cross. The channel then closes for twelve seconds, including the last three seconds when the water drains. It reopens even if the rain continues. Eight consecutive seconds of quiet weather let the next storm fill it again.
+
+Ground units caught in the water head for the nearest reachable bank and wait safely if the way is blocked. You can still use bridge decks and hovercraft. The water stays visible when weather particles are off. The generator checks that every player can reach the main land with the channel closed.
+
+Look for sandstone arches, bands of plum and ash on cliff rims and stepped divides away from the starts. Below `WaterAmount=65`, level ground can hold a bare salt pan. At `30` through `64`, a brine pool can occupy its centre. With the matching terrain tiles installed, roads can tunnel through mesas and a single freight line can cross a large map.
+
+### Badlands crystal outcrops
+
+On a Badlands map, the generator places large green and blue Tiberium outcrops against raised cliffs or on ledges backed by canyon walls. With [symmetry](/keys/symmetry/), each copy needs a suitable face. Where there is no suitable face, the generator skips the outcrop. The smaller Tiberium crystals that harvesters collect can still grow on flat ground.
 
 ### Xeno-plants
 

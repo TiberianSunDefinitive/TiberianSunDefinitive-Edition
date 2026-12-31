@@ -5,18 +5,21 @@
  * absolute screen pixel with y doubled (the 2:1 ground), as the terrain's other ground effects use.
  */
 
+// "precise": see water_common.sh Wc_Hash. Without it a clump can jump along the edge of a square of its grid.
 vec2 Grass_Hash2(vec2 p)
 {
-	vec3 p3 = fract(vec3(p.x, p.y, p.x) * vec3(0.1031, 0.1030, 0.0973));
+	precise vec3 p3 = fract(vec3(p.x, p.y, p.x) * vec3(0.1031, 0.1030, 0.0973));
 	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.xx + p3.yz) * p3.zy);
+	precise vec2 h = fract((p3.xx + p3.yz) * p3.zy);
+	return h;
 }
 
 float Grass_Hash1(vec2 p)
 {
-	vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);
+	precise vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.x + p3.y) * p3.z);
+	precise float h = fract((p3.x + p3.y) * p3.z);
+	return h;
 }
 
 // The clump at ground point g, clumps about `size` ground px apart: xy the offset from the clump's centre in clump units
@@ -34,13 +37,14 @@ vec4 Grass_Clump(vec2 g, float size)
 	for (int y = -1; y <= 1; ++y) {
 		for (int x = -1; x <= 1; ++x) {
 			vec2 c = vec2(float(x), float(y));
-			vec2 d = f - (c + 0.15 + 0.7 * Grass_Hash2(i + c));
+			precise vec2 id = i + c;
+			vec2 d = f - (c + 0.15 + 0.7 * Grass_Hash2(id));
 			float dd = dot(d, d);
 			if (dd < d1) {
 				d2 = d1;
 				d1 = dd;
 				o1 = d;
-				id1 = i + c;
+				id1 = id;
 			} else if (dd < d2) {
 				d2 = dd;
 			}

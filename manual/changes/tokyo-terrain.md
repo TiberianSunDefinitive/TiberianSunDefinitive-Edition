@@ -3,6 +3,9 @@ title: Add Tokyo theater terrain traits, per-tileset AllowBuilding, and TKYLAMP 
 category: feature
 release: 26.12.20
 targets:
+- type: key
+  id: AllowBuilding
+  effect: added
 - type: system
   id: map-generation
   effect: changed

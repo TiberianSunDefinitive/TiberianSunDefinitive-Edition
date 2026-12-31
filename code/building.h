@@ -383,8 +383,8 @@ class BuildingClass : public TechnoClass
 		bool IsCaptureFreeUnitSpawned;
 
 		/*
-		 * Runtime multi-pad dock table for buildings with NumberOfDocks > 1 (not serialized;
-		 * reconstructed in Post_Load_Multi_Docks from docked aircraft radio pointers).
+		 * Runtime multi-pad dock table for buildings with NumberOfDocks > 1. Older saves lack it:
+		 * Post_Load_Multi_Docks gives the pads out again by where the aircraft are bound for.
 		 */
 		RadioClass * DockSlots[MultiDock::MAX_SLOTS] = {};
 		int DockReloadTimers[MultiDock::MAX_SLOTS] = {};
@@ -463,6 +463,7 @@ class BuildingClass : public TechnoClass
 		bool Lights_Dark(void) const;
 		SuperWeaponType Fetch_Super_Weapon(void) const;
 		SuperWeaponType Fetch_Super_Weapon2(void) const;
+		SuperWeaponType Fetch_Super_Weapon3(void) const;
 		bool Should_Fog(void) const;
 		Matrix3D Get_Barrel_Matrix(void) const;
 
@@ -664,6 +665,7 @@ class BuildingClass : public TechnoClass
 		void Set_Anim_Damage_State(bool damaged);
 		void Set_Anim_Drawer(ConvertClass * drawer, int brightness);
 		void Update_Anim_Appearance(void);
+		void Reclaim_Anims(void);
 		void Set_Anim_Translucency(int translucency);
 		void Restore_Light_Source(void);
 		void Update_Light_Source_Tint(void);
@@ -695,6 +697,7 @@ class BuildingClass : public TechnoClass
 
 void Adjust_House_Power(HouseClass * house);
 BuildingClass * Find_Unit_Repair_Facility(HouseClass * house, TechnoClass * obj);
+extern DynamicVectorClass<BuildingClass *> UnitRepairFacilities;
 void Proximity_Mines_AI(void);
 void Landmines_AI(void);
 bool Pave_Cell(BuildingTypeClass const * type, HouseClass * house, Cell const & cell);

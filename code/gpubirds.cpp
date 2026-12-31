@@ -14,13 +14,18 @@
 #include "_tactica.h"
 #include "_voxel.h"
 #include "accessoptions.h"
+#include "airclear.h"
 #include "ambience.h"
 #include "birdmath.h"
+#include "building.h"
+#include "builtype.h"
 #include "cell.h"
 #include "envsound.h"
+#include "fog.h"
 #include "globals.h"
 #include "gpucfx.h"
 #include "gputerrain.h"
+#include "hdpictures.h"
 #include "ion.h"
 #include "isotype.h"
 #include "observerzoom.h"
@@ -28,10 +33,13 @@
 #include "overlay.hh"
 #include "renderinterp.h"
 #include "scenario.h"
+#include "shapeset.h"
+#include "suspension.h"
 #include "tactical.h"
 #include "terrain.h"
 #include "terrtype.h"
 #include "tiberium.h"
+#include "treelift.h"
 #include "voxtc.h"
 
 #include <algorithm>
@@ -69,13 +77,14 @@ namespace {
 		float Vy = 0.0f;
 		float Heading = 0.0f;		// Radians in cell space.
 		float Bank = 0.0f;			// -1..1 from angular turn rate.
-		float Alt = 300.0f;			// Leptons above local ground height.
-		float TargetAlt = 300.0f;
+		float Alt = 720.0f;
+		float FlightZ = -1.0f;
+		float TargetAlt = 720.0f;
 		float AnchorX = 0.0f;
 		float AnchorY = 0.0f;
 		float GoalX = 0.0f;
 		float GoalY = 0.0f;
-		float Speed = 3.0f;
+		float Speed = 1.3f;
 		float SpanPx = 4.5f;		// Half wingspan in view pixels.
 		float Age = 0.0f;
 		float Life = 4.0f;
@@ -437,7 +446,6 @@ namespace {
 		IonStormClass::Render_Atmo_Weather(atmo_rain, atmo_snow, atmo_dust, atmo_wind, atmo_bliz);
 
 		env.Env = IonStormClass::Render_Env();
-		env.IsSnowTheater = (LastTheater == THEATER_SNOW);
 		env.IsMutated = IonStormClass::Render_Is_Mutated();
 		env.Hour = look.Hour;
 		env.Moon = look.Moon;
@@ -526,10 +534,10 @@ namespace {
 		b->AnchorX = b->X;
 		b->AnchorY = b->Y;
 		b->Heading = angle;
-		b->Speed = Rand_Range(exodus ? 3.8f : 3.4f, exodus ? 5.4f : 4.9f);
+		b->Speed = Rand_Range(exodus ? 1.75f : 1.55f, 1.90f);
 		b->Vx = std::cos(angle) * b->Speed;
 		b->Vy = std::sin(angle) * b->Speed;
-		b->Alt = Rand_Range(150.0f, 230.0f);
+		b->Alt = Rand_Range(700.0f, 820.0f);
 		b->TargetAlt = Rand_Range(780.0f, 1080.0f);
 		b->SpanPx = Rand_Range(6.5f, 8.0f);
 		b->Life = exodus ? Rand_Range(4.5f, 6.0f) : Rand_Range(3.6f, 5.0f);
@@ -554,11 +562,11 @@ namespace {
 		b->GoalX = goal_x;
 		b->GoalY = goal_y;
 		b->Heading = angle;
-		b->Speed = Rand_Range(3.2f, 4.2f);
+		b->Speed = Rand_Range(1.55f, 1.90f);
 		b->Vx = std::cos(angle) * b->Speed;
 		b->Vy = std::sin(angle) * b->Speed;
-		b->Alt = Rand_Range(90.0f, 150.0f);
-		b->TargetAlt = Rand_Range(160.0f, 240.0f);
+		b->Alt = Rand_Range(650.0f, 750.0f);
+		b->TargetAlt = Rand_Range(760.0f, 900.0f);
 		b->SpanPx = Rand_Range(5.2f, 6.2f);
 		b->Life = Rand_Range(2.4f, 3.6f);
 		b->Seed = Next_Rand();
@@ -597,9 +605,9 @@ namespace {
 				}
 			}
 			b->Heading = std::atan2(b->GoalY - b->Y, b->GoalX - b->X);
-			b->Speed = Rand_Range(2.6f, 3.8f);
-			b->Alt = Rand_Range(100.0f, 170.0f);
-			b->TargetAlt = Rand_Range(150.0f, 250.0f);
+			b->Speed = BirdMath::Cruise_Speed(sp, Next_Rand());
+			b->Alt = Rand_Range(640.0f, 740.0f);
+			b->TargetAlt = Rand_Range(700.0f, 820.0f);
 			b->SpanPx = Rand_Range(5.2f, 6.2f);
 			b->Life = Rand_Range(3.2f, 5.5f);
 		} else if (sp == BirdMath::SPECIES_GULL) {
@@ -609,8 +617,8 @@ namespace {
 			b->X = b->AnchorX + std::cos(b->OrbitPhase) * b->OrbitRadius;
 			b->Y = b->AnchorY + std::sin(b->OrbitPhase) * b->OrbitRadius * 0.6f;
 			b->Heading = b->OrbitPhase + b->OrbitDir * 1.57f;
-			b->Speed = Rand_Range(2.2f, 3.4f);
-			b->Alt = Rand_Range(260.0f, 480.0f);
+			b->Speed = BirdMath::Cruise_Speed(sp, Next_Rand());
+			b->Alt = Rand_Range(720.0f, 940.0f);
 			b->TargetAlt = b->Alt;
 			b->SpanPx = Rand_Range(6.5f, 8.0f);
 			b->Life = Rand_Range(18.0f, 30.0f);
@@ -622,7 +630,7 @@ namespace {
 			b->X = b->AnchorX + std::cos(b->OrbitPhase) * b->OrbitRadius;
 			b->Y = b->AnchorY + std::sin(b->OrbitPhase) * b->OrbitRadius;
 			b->Heading = b->OrbitPhase + b->OrbitDir * 1.57f;
-			b->Speed = Rand_Range(1.6f, 2.3f);
+			b->Speed = BirdMath::Cruise_Speed(sp, Next_Rand());
 			b->Alt = Rand_Range(920.0f, 1320.0f);
 			b->TargetAlt = b->Alt;
 			b->SpanPx = Rand_Range(9.5f, 11.5f);
@@ -636,8 +644,8 @@ namespace {
 			b->X = b->AnchorX + std::cos(b->OrbitPhase) * b->OrbitRadius;
 			b->Y = b->AnchorY + std::sin(b->OrbitPhase) * b->OrbitRadius;
 			b->Heading = b->OrbitPhase + b->OrbitDir * 1.57f;
-			b->Speed = Rand_Range(2.4f, 3.2f);
-			b->Alt = Rand_Range(460.0f, 720.0f);
+			b->Speed = BirdMath::Cruise_Speed(sp, Next_Rand());
+			b->Alt = Rand_Range(800.0f, 1040.0f);
 			b->TargetAlt = b->Alt;
 			b->SpanPx = Rand_Range(6.5f, 8.0f);
 			b->Life = Rand_Range(16.0f, 26.0f);
@@ -673,7 +681,7 @@ namespace {
 		float const fy = std::sin(heading);
 		float const rx = -fy;
 		float const ry = fx;
-		float const speed = Rand_Range(2.8f, 3.4f);
+		float const speed = BirdMath::Cruise_Speed(BirdMath::SPECIES_GOOSE, Next_Rand());
 		float const alt = Rand_Range(1150.0f, 1420.0f);
 		int const count = 5 + static_cast<int>(Next_Rand() * 3.0f);
 
@@ -719,7 +727,7 @@ namespace {
 			b.Flushing = true;
 			b.Exodus = true;
 			b.Heading = std::atan2(dy, dx);
-			b.Speed = std::max(b.Speed, 4.2f);
+			b.Speed = 1.90f;
 			b.TargetAlt = std::max(b.TargetAlt, 820.0f);
 			b.Age = std::min(b.Age, b.Life * 0.25f);
 			b.Life = std::max(b.Life, b.Age + 4.5f);
@@ -763,6 +771,36 @@ namespace {
 			a += TWO_PI;
 		}
 		return a;
+	}
+
+	/// How high the trees whose crowns reach over this place rise above the ground, in pixels.
+	int Tree_Rise(Coord const & at)
+	{
+		int rise = 0;
+		Cell const middle = at.As_Cell();
+		for (int y = -1; y <= 1; ++y) {
+			for (int x = -1; x <= 1; ++x) {
+				Cell const cell(middle.X + x, middle.Y + y);
+				if (!Map.Is_Valid(cell)) {
+					continue;
+				}
+				TerrainClass const * const tree = Map[cell].Cell_Terrain();
+				if (tree == nullptr) {
+					continue;
+				}
+				ShapeSet const * const picture = static_cast<ShapeSet const *>(tree->Class->Get_Image_Data());
+				if (picture == nullptr) {
+					continue;
+				}
+				Rect const art = picture->Get_Rect(0);
+				Coord const trunk = tree->Render_Coord();
+				if ((x == 0 && y == 0) || BirdMath::Is_Under_Crown(at.X - trunk.X, at.Y - trunk.Y, art.Width)) {
+					int const step = Tactical::Z_Lepton_To_Pixel(trunk.Z - at.Z) + TreeLift_Pixels(Map[cell]);
+					rise = std::max(rise, step + BirdMath::Plant_Rise(picture->Get_Height(), art.Y, tree->Class->Draw_Fudge()));
+				}
+			}
+		}
+		return rise;
 	}
 
 	void Update_Bird(Bird & b, EnvironmentState const & env, float dt_s)
@@ -846,6 +884,11 @@ namespace {
 		float const wind_scale = (b.Kind == BirdMath::SPECIES_JAY) ? 0.08f : 0.22f;
 		b.Vx = std::cos(b.Heading) * b.Speed + env.WindEast * wind_scale;
 		b.Vy = std::sin(b.Heading) * b.Speed - env.WindNorth * wind_scale;
+		float const speed = std::hypot(b.Vx, b.Vy);
+		if (speed > 1.90f) {
+			b.Vx *= 1.90f / speed;
+			b.Vy *= 1.90f / speed;
+		}
 		b.X += b.Vx * dt_s;
 		b.Y += b.Vy * dt_s;
 
@@ -853,6 +896,37 @@ namespace {
 		b.Alt += (b.TargetAlt - b.Alt) * std::min(1.0f, dt_s * alt_rate);
 
 		Coord const ground = Cell_Float_To_Coord(b.X, b.Y, 0.0f);
+		// Smooth absolute altitude so a change in the ground cell cannot move the bird by a whole cliff.
+		float target_z = static_cast<float>(ground.Z) + b.Alt;
+		float floor_z = static_cast<float>(ground.Z) + 240.0f;
+		for (int i = 0; i <= 8; ++i) {
+			float const t = static_cast<float>(i) * 0.30f;
+			Coord const sample = Cell_Float_To_Coord(b.X + b.Vx * t, b.Y + b.Vy * t);
+			Cell const cell = sample.As_Cell();
+			if (!Map.Is_Valid(cell) || !Is_Bird_Visible(sample)) {
+				continue;
+			}
+			int clearance = Tactical::Pixel_To_Z_Lepton(Tree_Rise(sample)) + 240;
+			BuildingClass const * building = Map[cell].Cell_Building();
+			if (building != nullptr && building->Class != nullptr && !building->Class->IsInvisibleInGame
+				&& building->Visual_Character() != VISUAL_HIDDEN) {
+				Rect const art = building->Class->Get_Draw_Rect();
+				int const roof = art.Is_Valid() ? Tactical::Pixel_To_Z_Lepton(std::max(0, -art.Y)) : 0;
+				clearance = std::max(clearance, std::max(roof, static_cast<int>(building->Class->Lepton_Dimensions().Z)) + 240);
+			}
+			// Over the towers and cables of a suspension bridge, as aircraft go (Air_Clear_Pass in aircraft.cpp). A bird is always at its full height.
+			int lift = 0;
+			Suspension::Query_Air_Lift(sample, Tactical::Z_Lepton_To_Pixel(sample.Z + clearance), 1, 1, lift);
+			clearance += Tactical::Pixel_To_Z_Lepton(lift);
+			float const required = static_cast<float>(sample.Z + clearance);
+			target_z = std::max(target_z, required + 100.0f);
+			if (i == 0) {
+				floor_z = std::max(floor_z, required);
+			}
+		}
+		float const rate = target_z > b.FlightZ ? 3.5f : 0.85f;
+		b.FlightZ = b.FlightZ < 0.0f ? target_z : std::max(floor_z,
+			b.FlightZ + (target_z - b.FlightZ) * std::min(1.0f, rate * dt_s));
 		bool const vis_now = Is_Bird_Visible(ground);
 		Coord const ahead = Cell_Float_To_Coord(b.X + std::cos(b.Heading) * 2.0f, b.Y + std::sin(b.Heading) * 2.0f, 0.0f);
 		bool const vis_ahead = Is_Bird_Visible(ahead);
@@ -906,6 +980,76 @@ namespace {
 		sh_y = -sy / sz;
 	}
 
+	bool Building_Shown_To_Player(BuildingClass const & b)
+	{
+		bool const full_map = !MainWindow || Debug_Map;
+		bool const shrouded = !full_map && Map.Is_Shrouded_Apparent(b.Center_Coord());
+		bool const fogged = !full_map && Scen != nullptr && Scen->Special.IsFogOfWar && b.IsFogged;
+		bool fog_snapshot_drawn = false;
+		if (fogged && !shrouded && Map.Is_Valid(b.PositionCell)) {
+			FOGGED_OBJECT_LIST const * list = Map[b.PositionCell].FoggedObjects;
+			if (list != nullptr) {
+				for (int i = 0; i < list->Count(); ++i) {
+					FoggedObjectClass const * rec = (*list)[i];
+					if (rec != nullptr && rec->RTTI == RTTI_BUILDING && rec->CanDraw && rec->Position.As_Cell() == b.PositionCell) {
+						fog_snapshot_drawn = true;
+						break;
+					}
+				}
+			}
+		}
+		bool const cloak_hidden = !full_map && !fogged && b.Visual_Character() == VISUAL_HIDDEN;
+		return AirClear::Structure_Visible(full_map, shrouded, fogged, fog_snapshot_drawn, cloak_hidden);
+	}
+
+	float Flight_Depth(Coord const & air, float radius)
+	{
+		Point2D const ref = TacticalMap->Coord_To_Pixel_Absolute(air);
+		int const span = static_cast<int>(std::ceil(radius * 1.5f));
+		int const air_px = Tactical::Z_Lepton_To_Pixel(air.Z);
+		// The canopy stands on an upright plane. BUILDNGZ can also extend forward to the footprint corner.
+		int adjust = -air_px - air_px / 3 - span - 12;
+		int guard = INT_MIN;
+		for (int i = 0; i < Buildings.Count(); ++i) {
+			BuildingClass * b = Buildings[i];
+			if (b == nullptr || b->IsInLimbo || !b->IsDown || b->Class == nullptr || b->Class->IsInvisibleInGame) {
+				continue;
+			}
+			Coord const corner = b->Render_Coord();
+			if (std::abs(corner.X - air.X) > 20 * CELL_LEPTON_W || std::abs(corner.Y - air.Y) > 20 * CELL_LEPTON_H
+				|| !Building_Shown_To_Player(*b)) {
+				continue;
+			}
+			Rect const art = b->Class->Get_Draw_Rect();
+			Point2D const at = TacticalMap->Coord_To_Pixel_Absolute(corner);
+			int const left = at.X + art.X;
+			int const top = at.Y + art.Y;
+			int const bottom = top + art.Height;
+			if (!art.Is_Valid() || !AirClear::Boxes_Overlap(ref.X - span, ref.Y - span, ref.X + span, ref.Y + span,
+				left, top, left + art.Width, bottom)) {
+				continue;
+			}
+			Coord const front(corner.X + b->Class->Width() * CELL_LEPTON_W, corner.Y + b->Class->Height() * CELL_LEPTON_H, corner.Z);
+			int const bias = HdPictures::Body_ZAdjust(*b->Class, static_cast<ShapeSet const *>(b->Get_Image_Data()))
+				- Tactical::Z_Lepton_To_Pixel(b->Height);
+			if (AirClear::Must_Win(air_px, Tactical::Z_Lepton_To_Pixel(corner.Z) - art.Y, air.X + air.Y, front.X + front.Y)) {
+				int const near_key = AirClear::Structure_Nearness(bottom, TacticalMap->Coord_To_Pixel_Absolute(front).Y, bias, std::max(top, ref.Y - span));
+				adjust = std::min(adjust, AirClear::Clamp_For(ref.Y - span, near_key));
+			} else if (air.X + air.Y < corner.X + corner.Y) {
+				guard = std::max(guard, AirClear::Guard_For(ref.Y + span, bottom, bias));
+			}
+		}
+		// The bridge asks for one row of the bird: its top to stand in front, its bottom to stay behind.
+		int unused_clamp = INT_MAX;
+		int unused_guard = INT_MIN;
+		Suspension::Query_Air_Clamp(air, air_px, 0, adjust, unused_guard, ref - Point2D(0, span),
+			ref.X - span, ref.Y - span, ref.X + span, ref.Y + span);
+		Suspension::Query_Air_Clamp(air, air_px, 0, unused_clamp, guard, ref + Point2D(0, span),
+			ref.X - span, ref.Y - span, ref.X + span, ref.Y + span);
+		return static_cast<float>(std::max(adjust, guard));
+	}
+
+
 	void Submit_Bird(Bird const & b, DaylightLookType const & look, EnvironmentState const & env, float now_s)
 	{
 		if (b.ShroudFade <= 0.01f) {
@@ -915,7 +1059,11 @@ namespace {
 		if (!Is_Bird_Visible(ground)) {
 			return;
 		}
-		Coord const air(ground.X, ground.Y, ground.Z + static_cast<int>(std::lround(b.Alt)));
+		if (b.FlightZ < 0.0f) {
+			return;
+		}
+		Coord const air(ground.X, ground.Y, static_cast<int>(std::lround(b.FlightZ)));
+		float const agl = b.FlightZ - static_cast<float>(ground.Z);
 		Coord const ahead(
 			std::clamp(ground.X + static_cast<int>(std::lround(b.Vx * 64.0f)), 0, MAP_CELL_W * CELL_LEPTON_W - 1),
 			std::clamp(ground.Y + static_cast<int>(std::lround(b.Vy * 64.0f)), 0, MAP_CELL_H * CELL_LEPTON_H - 1),
@@ -949,7 +1097,7 @@ namespace {
 		}
 
 		float const age_frac = std::clamp(b.Age / std::max(b.Life, 0.1f), 0.0f, 1.0f);
-		float const alpha = BirdMath::Altitude_Alpha(b.Kind, age_frac, b.Alt, b.ShroudFade, env.Zoom);
+		float const alpha = BirdMath::Altitude_Alpha(b.Kind, age_frac, agl, b.ShroudFade, env.Zoom);
 		if (alpha <= 0.01f) {
 			return;
 		}
@@ -962,10 +1110,10 @@ namespace {
 			float sh_x = 0.0f;
 			float sh_y = 0.0f;
 			Sun_Shadow_Vector(sh_x, sh_y);
-			float const alt_px = static_cast<float>(Tactical::Z_Lepton_To_Pixel(static_cast<int>(std::lround(b.Alt))));
+			float const alt_px = static_cast<float>(Tactical::Z_Lepton_To_Pixel(static_cast<int>(std::lround(agl))));
 			float const sx = static_cast<float>(gp.X) + sh_x * alt_px * 0.65f * look.ShadowStretch;
 			float const sy = static_cast<float>(gp.Y) + sh_y * alt_px * 0.35f * look.ShadowStretch;
-			float const alt_fade = 1.0f - 0.62f * BirdMath::Smoothstep(350.0f, 1500.0f, b.Alt);
+			float const alt_fade = 1.0f - 0.62f * BirdMath::Smoothstep(350.0f, 1500.0f, agl);
 			float const sh_alpha = alpha * look.ShadowDark * (1.0f - look.Cover) * (1.0f - look.Moon) * 0.52f * alt_fade;
 			if (sh_alpha > 0.015f) {
 				GpuCfxShape sh;
@@ -1013,7 +1161,7 @@ namespace {
 			default:
 				break;
 		}
-		float const haze = 0.36f * BirdMath::Smoothstep(420.0f, 1600.0f, b.Alt);
+		float const haze = 0.36f * BirdMath::Smoothstep(420.0f, 1600.0f, agl);
 		r = r + (look.FogRgb[0] - r) * haze;
 		g = g + (look.FogRgb[1] - g) * haze;
 		bl = bl + (look.FogRgb[2] - bl) * haze;
@@ -1034,7 +1182,7 @@ namespace {
 		s.P[2] = static_cast<float>(b.Kind);
 		s.P[3] = b.Bank;
 		s.P[4] = accent;
-		float const z = -static_cast<float>(Tactical::Z_Lepton_To_Pixel(air.Z)) - 4.0f;
+		float const z = Flight_Depth(air, box_r);
 		GpuCfx_Oriented(s, static_cast<float>(ap.X), static_cast<float>(ap.Y), ux, uy, -box_r, box_r, box_r, z, z);
 	}
 
@@ -1048,7 +1196,7 @@ namespace {
 
 		if (_GooseTimer <= 0.0f) {
 			_GooseTimer = Rand_Range(100.0f, 180.0f);
-			if (!env.IsMutated && env.Env != 4 && eco_mult > 0.35f && Count_Active(BirdMath::SPECIES_GOOSE, false) == 0) {
+			if (!env.IsMutated && eco_mult > 0.35f && Count_Active(BirdMath::SPECIES_GOOSE, false) == 0) {
 				Spawn_Goose_Skein(env, visible_blocks);
 			}
 		}
@@ -1065,7 +1213,7 @@ namespace {
 		float const interval = (total_ambient < 4) ? Rand_Range(0.35f, 0.75f) : Rand_Range(1.2f, 2.4f);
 		_AmbientTimer = interval / std::max(eco_mult, 0.35f);
 
-		bool const allow_full_fauna = !env.IsMutated && env.Env != 4;
+		bool const allow_full_fauna = !env.IsMutated;
 		int const cap_jay = allow_full_fauna ? static_cast<int>(std::lround(5.0f * eco_mult)) : 0;
 		int const cap_gull = allow_full_fauna ? static_cast<int>(std::lround(6.0f * eco_mult)) : 0;
 		int const cap_eagle = allow_full_fauna ? std::clamp(static_cast<int>(std::lround(2.0f * eco_mult)), 0, 2) : 0;
@@ -1120,11 +1268,11 @@ void GpuBirds::Clear(void)
 
 void GpuBirds::Disturb(Coord const & at, float strength, float radius_cells)
 {
-	if (!_Eco.Built || _Eco.Blocks.empty() || TacticalMap == nullptr || !Is_Bird_Visible(at)) {
+	if (Scen == nullptr || Scen->Theater != THEATER_PACIFICNW || !_Eco.Built || _Eco.Blocks.empty() || TacticalMap == nullptr || !Is_Bird_Visible(at)) {
 		return;
 	}
 	EnvironmentState const env = Sample_Environment();
-	if (env.ModeOverride == BirdMath::MODE_NONE) {
+	if (env.Env != Atmosphere::ENV_PACIFICNW || env.ModeOverride == BirdMath::MODE_NONE) {
 		return;
 	}
 
@@ -1167,7 +1315,7 @@ void GpuBirds::Disturb(Coord const & at, float strength, float radius_cells)
 						Try_Call(BirdMath::SPECIES_RAVEN, blk.SampleTreeX, blk.SampleTreeY, now_s);
 						crow_called = true;
 					}
-					if (!env.IsMutated && env.Env != 4 && blk.Tiberium == 0 && Next_Rand() < 0.70f) {
+					if (!env.IsMutated && blk.Tiberium == 0 && Next_Rand() < 0.70f) {
 						int const jays = env.ReduceFlashes ? 1 : (1 + (Next_Rand() < 0.55f ? 1 : 0));
 						float const dlen = std::max(std::hypot(dx, dy), 0.1f);
 						float const gx = blk.SampleTreeX + (dx / dlen) * 5.0f;
@@ -1190,7 +1338,7 @@ void GpuBirds::Disturb(Coord const & at, float strength, float radius_cells)
 			if (std::hypot(dx, dy) <= radius_cells + 3.0f) {
 				b.Flushing = true;
 				b.Heading = std::atan2(dy, dx);
-				b.Speed = std::max(b.Speed, 3.8f);
+				b.Speed = 1.85f;
 				b.TargetAlt = std::max(b.TargetAlt, 620.0f);
 				b.Life = std::min(b.Life, b.Age + 4.0f);
 			}
@@ -1204,6 +1352,13 @@ void GpuBirds::Disturb(Coord const & at, float strength, float radius_cells)
 void GpuBirds::Render(void)
 {
 	if (!GpuCfx_Recording() || TacticalMap == nullptr || Scen == nullptr) {
+		return;
+	}
+
+	if (Scen->Theater != THEATER_PACIFICNW || IonStormClass::Render_Env() != Atmosphere::ENV_PACIFICNW) {
+		if (_Eco.Built) {
+			Clear();
+		}
 		return;
 	}
 

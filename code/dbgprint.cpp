@@ -258,9 +258,18 @@ static void Init_Locked(void)
 
 		Delete_Files_Older_Than(DebugDirectory, "DEBUG_*.LOG", DEBUG_LOG_MAX_AGE_DAYS);
 
-		snprintf(DebugFileName, sizeof(DebugFileName), "%s\\DEBUG_%s.LOG", DebugDirectory, timestamp);
-		DebugFile = CreateFile(DebugFileName, GENERIC_WRITE, FILE_SHARE_READ, NULL,
-										CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (wcsstr(GetCommandLineW(), L" -BUILD_PREVIEWS") != NULL) {
+
+			// The preview worker starts with every visit to the menu. It writes one file anew each time, so that the
+			// logs of the games stay in sight.
+			snprintf(DebugFileName, sizeof(DebugFileName), "%s\\PREVIEWS.LOG", DebugDirectory);
+			DebugFile = CreateFile(DebugFileName, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+											CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		} else {
+			snprintf(DebugFileName, sizeof(DebugFileName), "%s\\DEBUG_%s.LOG", DebugDirectory, timestamp);
+			DebugFile = CreateFile(DebugFileName, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+											CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+		}
 
 		// A second process started in the same second must not disturb the first one's log.
 		if (DebugFile == INVALID_HANDLE_VALUE) {

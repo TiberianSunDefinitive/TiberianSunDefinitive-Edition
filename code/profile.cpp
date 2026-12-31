@@ -196,6 +196,71 @@ std::vector<std::string> ProfileClass::List(void) const
 }
 
 
+int ProfileClass::Menu_Theme(char const * name, int fallback) const
+{
+	INIClass ini;
+	if (!Is_Valid_Name(name) || !Load_Ini(Root() + name + '\\' + ProfileFile, ini)) return(fallback);
+	return(ini.Get_Int("Options", "ShellTheme", fallback));
+}
+
+
+bool ProfileClass::Auto_Backup(void) const
+{
+	INIClass ini;
+	return(!ActiveName.empty() && Load_Ini(File_Name(ProfileFile), ini) && ini.Get_Bool("Cloud", "AutoBackup", false));
+}
+
+
+void ProfileClass::Set_Auto_Backup(bool on) const
+{
+	INIClass ini;
+	if (ActiveName.empty() || !Load_Ini(File_Name(ProfileFile), ini)) return;
+	ini.Put_Bool("Cloud", "AutoBackup", on);
+	Save_Ini(File_Name(ProfileFile), ini);
+}
+
+
+bool ProfileClass::Cloud_Account(void) const
+{
+	INIClass ini;
+	return(!ActiveName.empty() && Load_Ini(File_Name(ProfileFile), ini) && ini.Get_Bool("Cloud", "EpicAccount", false));
+}
+
+
+void ProfileClass::Set_Cloud_Account(bool on) const
+{
+	INIClass ini;
+	if (ActiveName.empty() || !Load_Ini(File_Name(ProfileFile), ini) || ini.Get_Bool("Cloud", "EpicAccount", false) == on) return;
+	ini.Put_Bool("Cloud", "EpicAccount", on);
+	Save_Ini(File_Name(ProfileFile), ini);
+}
+
+
+ProfileBackupType ProfileClass::Last_Backup(void) const
+{
+	INIClass ini;
+	if (ActiveName.empty() || !Load_Ini(File_Name(ProfileFile), ini)) return {};
+	ProfileBackupType out;
+	out.When = ini.Get_String("Cloud", "LastBackup");
+	out.Saves = ini.Get_Int("Cloud", "LastBackupSaves", 0);
+	out.Bytes = (unsigned long long)ini.Get_Int("Cloud", "LastBackupKB", 0) * 1024;
+	out.LeftOut = ini.Get_Int("Cloud", "LastBackupLeftOut", 0);
+	return(out);
+}
+
+
+void ProfileClass::Note_Backup(ProfileBackupType const & backup) const
+{
+	INIClass ini;
+	if (ActiveName.empty() || !Load_Ini(File_Name(ProfileFile), ini)) return;
+	ini.Put_String("Cloud", "LastBackup", Now_Text().c_str());
+	ini.Put_Int("Cloud", "LastBackupSaves", backup.Saves);
+	ini.Put_Int("Cloud", "LastBackupKB", (int)((backup.Bytes + 1023) / 1024));
+	ini.Put_Int("Cloud", "LastBackupLeftOut", backup.LeftOut);
+	Save_Ini(File_Name(ProfileFile), ini);
+}
+
+
 bool ProfileClass::Create(char const * name)
 {
 	if (!Is_Valid_Name(name)) return(false);
@@ -384,6 +449,18 @@ bool ProfileClass::Load_Skirmish(INIClass & ini) const
 bool ProfileClass::Save_Skirmish(INIClass const & ini) const
 {
 	return(!ActiveName.empty() && Save_Ini(File_Name("SKIRMISH.INI"), ini));
+}
+
+
+bool ProfileClass::Load_Live_Play(INIClass & ini) const
+{
+	return(!ActiveName.empty() && Load_Ini(File_Name("MAPEDIT.INI"), ini));
+}
+
+
+bool ProfileClass::Save_Live_Play(INIClass const & ini) const
+{
+	return(!ActiveName.empty() && Save_Ini(File_Name("MAPEDIT.INI"), ini));
 }
 
 
@@ -618,6 +695,28 @@ bool ProfileClass::Get_Resume(int & campaign, int & scenario, std::string & scen
 bool ProfileClass::Load_Campaign_Record(INIClass & ini) const
 {
 	return(!ActiveName.empty() && Load_Ini(File_Name(CampaignFile), ini));
+}
+
+
+bool ProfileClass::Save_Campaign_Record(INIClass const & ini) const
+{
+	return(!ActiveName.empty() && Save_Ini(File_Name(CampaignFile), ini));
+}
+
+
+// A restored rank carries no new win, completion time or resume point.
+bool ProfileClass::Merge_Mission_Rank(INIClass & ini, int campaign, char const * scenario_name, int rank)
+{
+	if (rank < 0 || rank > 2) return(false);
+	auto const mission = Mission_Record(ini, campaign, scenario_name);
+	if (mission.Completed && !mission.Unrated && mission.BestDifficulty >= rank) return(false);
+	auto const section = Mission_Section(campaign, scenario_name);
+	ini.Put_Int("Campaign", "Version", FormatVersion);
+	ini.Put_String(section.c_str(), "State", "Completed");
+	ini.Put_Int(section.c_str(), "BestDifficulty", rank);
+	ini.Clear(section.c_str(), "BestDifficultyDate");
+	ini.Clear(section.c_str(), "Unrated");
+	return(true);
 }
 
 

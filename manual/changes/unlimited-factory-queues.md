@@ -1,5 +1,5 @@
 ---
-title: Queue infantry, vehicles and aircraft without a length limit
+title: Queue up to 100 infantry, vehicles and aircraft
 category: feature
 release: 0.2.0
 targets:
@@ -11,9 +11,8 @@ targets:
   effect: changed
 ---
 
-Infantry, vehicle and aircraft factories accept as many queued orders as the
-player places. Production used to refuse an order once `MaximumQueuedObjects`
-entries were already waiting behind the object under construction. That
-assignment is still parsed and stored, but production does not consult it.
+Under the Definitive rules a queue of infantry, vehicles or aircraft takes 100
+orders behind the object under construction (`MaximumQueuedObjects=100`). The
+101st is refused with the scold sound. Every queue counts for itself.
 Structures remain unqueued: a second structure order is refused while any
 structure order is outstanding.

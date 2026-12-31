@@ -24,6 +24,7 @@
 #include "video.h"
 #include "shelldialogs.h"
 #include "shellscreen.h"
+#include "shellscroll.h"
 
 #include <algorithm>
 #include <cmath>
@@ -51,10 +52,12 @@ int const TAB_ROWS = 2;
 int const COLUMNS = 3;
 int const ROWS = 5;
 
-float const TAB_Y = 328.0f;
-float const TAB_H = 72.0f;
+float const TAB_Y = SHELL_BODY_Y;
+float const TAB_H = SHELL_TAB_H;
 float const TAB_GAP = 12.0f;
 float const STRIP_H = 124.0f;
+float const STRIP_Y = TAB_Y + TAB_ROWS * TAB_H + (TAB_ROWS - 1) * TAB_GAP + 24.0f;
+float const GRID_TOP = STRIP_Y + STRIP_H + 24.0f;
 float const GRID_BOTTOM = 1900.0f;
 float const CARD_GAP = 20.0f;
 float const SCROLL_GUTTER = 40.0f;
@@ -330,28 +333,32 @@ std::string Where_Text(AchievementDefType const & def)
 }
 
 
+// The day of a catalog date (YYYY-MM-DDTHH:MM:SS) in the game's one date form.
+std::string Day_Text(std::string const & date)
+{
+	int year = 0;
+	int month = 0;
+	int day = 0;
+	if (sscanf(date.c_str(), "%4d-%2d-%2d", &year, &month, &day) != 3) return(std::string());
+	SYSTEMTIME time = {};
+	time.wYear = (WORD)year;
+	time.wMonth = (WORD)month;
+	time.wDay = (WORD)day;
+	return(Shell_Short_Date(time));
+}
+
+
 // The one status line of a card: the date earned, how far along, or that it is still locked.
 std::string Status_Text(AchievementDefType const & def, AchievementProgressType const & progress, bool sealed)
 {
 	if (progress.Unlocked) {
-		return("UNLOCKED " + (progress.Date.size() >= 10 ? progress.Date.substr(0, 10) : std::string(SHELL_EN_DASH)));
+		std::string const day = Day_Text(progress.Date);
+		return("UNLOCKED " + (day.empty() ? std::string(SHELL_EN_DASH) : day));
 	}
 	if (!sealed && def.Counter) {
 		return(Number(progress.Progress) + " / " + Number(def.Goal));
 	}
 	return("LOCKED");
-}
-
-
-void Render_Tooltip(ShellCanvasClass & canvas, float x, float y, char const * key)
-{
-	float label = canvas.Measure("HOTKEY", SHELL_FONT_MONO, 22.0f, 0.12f);
-	float keyw = std::max(52.0f, canvas.Measure(key, SHELL_FONT_MONO, 24.0f) + 28.0f);
-	float width = 18.0f + label + 16.0f + keyw + 18.0f;
-	x = std::min(x, SHELL_DESIGN_WIDTH - SHELL_MARGIN - width);
-	Shell_Popup_Ground(canvas, x, y, width, 64.0f);
-	canvas.Text(x + 18.0f, y + 20.0f, "HOTKEY", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-	canvas.Text(x + 18.0f + label + 16.0f + keyw / 2.0f, y + 18.0f, key, SHELL_FONT_MONO, 24.0f, SHELL_WHITE, SHELL_ALIGN_CENTER);
 }
 
 
@@ -362,9 +369,7 @@ class AchievementsScreenClass : public ShellScreenClass
 			Tab(0),
 			Filter(FILTER_ALL),
 			Scroll(0),
-			TotalRows(0),
-			TrackH(0.0f),
-			ThumbH(0.0f)
+			TotalRows(0)
 		{
 			Achievements_Refresh(true);
 			Achievements_Take_Notice(Notice);
@@ -375,9 +380,14 @@ class AchievementsScreenClass : public ShellScreenClass
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
+		virtual HoloRectType Navigation_Region(void) const override
+		{
+			return {SHELL_MARGIN, GRID_TOP, SHELL_CONTENT_W, GRID_BOTTOM - GRID_TOP};
+		}
 		virtual int Click(int id, int arg, int direction) override;
 		virtual int Key(int code, int key) override;
 		virtual void Drag(int id, int arg, float fraction) override;
+		virtual void Release(int, int) override {ScrollBar.Release();}
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual int Abandoned(void) override {return(0);}
 		virtual void Holo_Frame(double dt) override
@@ -391,7 +401,7 @@ class AchievementsScreenClass : public ShellScreenClass
 		}
 
 	private:
-		void Select_Tab(int tab);
+		void Select_Tab(int tab, int step = 0);
 		void Set_Filter(int filter);
 		void Scroll_To(int row);
 		std::vector<int> Visible(void) const;
@@ -406,17 +416,22 @@ class AchievementsScreenClass : public ShellScreenClass
 		int Scroll;
 		int TotalRows;
 		int Selected = -1;
-		float TrackH;
-		float ThumbH;
+		ShellRowScrollClass ScrollBar;
 		std::string Notice;
 };
 
 
-void AchievementsScreenClass::Select_Tab(int tab)
+void AchievementsScreenClass::Select_Tab(int tab, int step)
 {
 	tab = std::clamp(tab, 0, TAB_COUNT - 1);
 	if (tab != Tab) {
+		if (step == 0 && Tab / TAB_COLUMNS != tab / TAB_COLUMNS) {
+			Transition_Section(Tab / TAB_COLUMNS, tab / TAB_COLUMNS);
+		} else {
+			Transition_Tab(0, step != 0 ? step : tab - Tab);
+		}
 		Tab = tab;
+		Selected = -1;
 		Scroll = 0;
 	}
 }
@@ -424,7 +439,9 @@ void AchievementsScreenClass::Select_Tab(int tab)
 
 void AchievementsScreenClass::Set_Filter(int filter)
 {
+	Transition_Tab(Filter, filter);
 	Filter = (filter % FILTER_COUNT + FILTER_COUNT) % FILTER_COUNT;
+	Selected = -1;
 	Scroll = 0;
 }
 
@@ -492,14 +509,12 @@ int AchievementsScreenClass::Key(int code, int key)
 		case VK_BACK:
 			return(0);
 		case VK_LEFT:
-			Select_Tab(Tab == 0 ? TAB_COUNT - 1 : Tab - 1);
-			return(-1);
 		case VK_RIGHT:
-			Select_Tab((Tab + 1) % TAB_COUNT);
+		case VK_TAB: {
+			int const step = code == VK_LEFT || (code == VK_TAB && (key & WWKEY_SHIFT_BIT)) ? -1 : 1;
+			Select_Tab((Tab + TAB_COUNT + step) % TAB_COUNT, step);
 			return(-1);
-		case VK_TAB:
-			Select_Tab((Tab + ((key & WWKEY_SHIFT_BIT) != 0 ? TAB_COUNT - 1 : 1)) % TAB_COUNT);
-			return(-1);
+		}
 		case VK_UP:
 			Scroll_To(Scroll - 1);
 			return(-1);
@@ -537,11 +552,7 @@ int AchievementsScreenClass::Key(int code, int key)
 
 void AchievementsScreenClass::Drag(int id, int, float fraction)
 {
-	// The pointer holds the middle of the thumb, so grabbing it does not move the list.
-	if (id == HIT_SCROLL && TrackH > ThumbH) {
-		float const at = std::clamp((fraction * TrackH - ThumbH / 2.0f) / (TrackH - ThumbH), 0.0f, 1.0f);
-		Scroll_To((int)(at * std::max(0, TotalRows - ROWS) + 0.5f));
-	}
+	if (id == HIT_SCROLL) Scroll_To(ScrollBar.Drag(fraction));
 }
 
 
@@ -563,8 +574,7 @@ void AchievementsScreenClass::Render(ShellCanvasClass & canvas)
 	});
 
 	Render_Tabs(canvas, TAB_Y);
-	float const strip = TAB_Y + TAB_ROWS * TAB_H + (TAB_ROWS - 1) * TAB_GAP + 24.0f;
-	Render_Summary(canvas, strip, STRIP_H);
+	Render_Summary(canvas, STRIP_Y, STRIP_H);
 
 	// The import notice sits in the header row beside the title, so the list below keeps its size.
 	if (!Notice.empty()) {
@@ -572,22 +582,14 @@ void AchievementsScreenClass::Render(ShellCanvasClass & canvas)
 		Fit_Line(canvas, 1190.0f, SHELL_TITLE_Y + 16.0f, 1700.0f, Notice.c_str(), SHELL_FONT_MONO, 24.0f, SHELL_GREEN, SHELL_ALIGN_LEFT, 0.12f);
 	}
 
-	float const top = strip + STRIP_H + 24.0f;
-	Render_Grid(canvas, top, GRID_BOTTOM - top);
+	Render_Grid(canvas, GRID_TOP, GRID_BOTTOM - GRID_TOP);
 
 	bool const holo = Holo_Drawing(canvas);
 	float const by = SHELL_FOOT_Y;
-	float const backx = holo ? SHELL_MARGIN : (SHELL_MARGIN + SHELL_CONTENT_W - 560.0f);
-	Button(canvas, backx, by, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, !holo);
+	float const backx = holo ? SHELL_MARGIN : (SHELL_MARGIN + SHELL_CONTENT_W - SHELL_BACK_W);
+	Button(canvas, backx, by, SHELL_BACK_W, SHELL_FOOT_H, "BACK", HIT_BACK, 0, !holo);
 
-	// Hotkeys are given as tooltips, drawn last so nothing covers them.
-	if (Is_Hover(HIT_BACK, 0)) {
-		Render_Tooltip(canvas, backx + 120.0f, by - 76.0f, "ESC");
-	}
-	if (Is_Hover(HIT_FILTER, 0)) {
-		float const w = (SHELL_CONTENT_W - TAB_GAP * (TAB_COLUMNS - 1)) / TAB_COLUMNS;
-		Render_Tooltip(canvas, SHELL_MARGIN + SHELL_CONTENT_W - w + 80.0f, TAB_Y + TAB_H + TAB_GAP + TAB_H + 8.0f, "F");
-	}
+	Tip(backx, by, SHELL_BACK_W, SHELL_FOOT_H, "Back (Esc)");
 }
 
 
@@ -600,16 +602,9 @@ void AchievementsScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 		float ty = y + (tab / TAB_COLUMNS) * (TAB_H + TAB_GAP);
 		bool selected = tab == Tab;
 		bool hover = Is_Hover(HIT_TAB, tab);
-		unsigned ink = SHELL_WHITE;
-		unsigned soft = SHELL_MUTED;
-		if (selected) {
-			// The chosen tab's block is the focus mark (item 9).
-			ShellFocusInkType const mark = Shell_Focus(canvas, x, ty, w, TAB_H);
-			ink = mark.Ink;
-			soft = mark.InkSoft;
-		} else {
-			Shell_Quiet_Ground(canvas, x, ty, w, TAB_H, hover);
-		}
+		ShellFocusInkType const mark = Shell_Open_Tab(canvas, x, ty, w, TAB_H, selected, hover);
+		unsigned const ink = mark.Ink;
+		unsigned const soft = selected ? mark.Accent : mark.InkSoft;
 
 		int unlocked = 0;
 		int total = 0;
@@ -623,10 +618,13 @@ void AchievementsScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 		char count[24];
 		snprintf(count, sizeof(count), "%d/%d", unlocked, total);
 		float const cw = canvas.Measure(count, SHELL_FONT_MONO, 22.0f, 0.06f);
-		canvas.Text(x + w - 20.0f, ty + 22.0f, count, SHELL_FONT_MONO, 22.0f, soft, SHELL_ALIGN_RIGHT, 0.06f);
+		canvas.Text(x + w - 20.0f, ty + TAB_H / 2.0f - 14.0f, count, SHELL_FONT_MONO, 22.0f, soft, SHELL_ALIGN_RIGHT, 0.06f);
 		char const * label = tab == 0 ? "ALL" : Achievements_Category_Short(tab - 1);
-		float const lx = x + 72.0f;
-		Fit_Line(canvas, lx, ty + 20.0f, x + w - 20.0f - cw - 16.0f - lx, label, SHELL_FONT_DISPLAY, 26.0f, ink, SHELL_ALIGN_LEFT, 0.06f);
+		float const lx = x + 28.0f;
+		float const room = x + w - 20.0f - cw - 16.0f - lx;
+		float size = 26.0f;
+		while (size > 16.0f && canvas.Measure(label, SHELL_FONT_DISPLAY, size, 0.06f) > room) size -= 1.0f;
+		Fit_Line(canvas, lx, ty + TAB_H / 2.0f - 16.0f + (26.0f - size) * 0.5f, room, label, SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_LEFT, 0.06f);
 		if (unlocked > 0 && total > 0) {
 			Shell_Quiet_Ground(canvas, x, ty + TAB_H - 6.0f, w, 6.0f, true);
 			canvas.Fill(x, ty + TAB_H - 6.0f, w * unlocked / total, 6.0f, SHELL_GREEN);
@@ -638,31 +636,17 @@ void AchievementsScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 	float const fx = SHELL_MARGIN + (TAB_COUNT % TAB_COLUMNS) * (w + TAB_GAP);
 	float const fy = y + (TAB_COUNT / TAB_COLUMNS) * (TAB_H + TAB_GAP);
 	Cycler(canvas, fx, fy, w, TAB_H, _filters[Filter], HIT_FILTER, 0);
+	Tip(fx, fy, w, TAB_H, "Cycle achievement status (F)");
 }
 
 
-// How much of the whole catalog is held, as one readout, and how it divides by tier.
+// How many of each tier are held. The whole count stands on the tab of all categories.
 void AchievementsScreenClass::Render_Summary(ShellCanvasClass & canvas, float y, float h)
 {
-	int const total = Achievements_Count();
-	int const unlocked = Achievements_Unlocked_Count();
-	float const x = SHELL_MARGIN;
-	Panel(canvas, x, y, SHELL_CONTENT_W, h);
-	canvas.Fill(x, y, 6.0f, h, unlocked > 0 ? SHELL_GREEN : SHELL_RULE);
-	canvas.Text(x + 32.0f, y + 18.0f, "OVERALL PROGRESS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	Panel(canvas, SHELL_MARGIN, y, SHELL_CONTENT_W, h);
 	char text[48];
-	snprintf(text, sizeof(text), "%d / %d", unlocked, total);
-	float vw = canvas.Text(x + 32.0f, y + 50.0f, text, SHELL_FONT_DISPLAY, 56.0f, SHELL_WHITE);
-	snprintf(text, sizeof(text), "%d%%", total > 0 ? (unlocked * 100 + total / 2) / total : 0);
-	canvas.Text(x + 32.0f + vw + 28.0f, y + 70.0f, text, SHELL_FONT_MONO, 30.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.06f);
-
-	float const bx = x + 620.0f;
-	float const bw = 920.0f;
-	canvas.Fill(bx, y + h / 2.0f - 8.0f, bw, 16.0f, SHELL_BLACK);
-	if (total > 0) canvas.Fill(bx, y + h / 2.0f - 8.0f, bw * unlocked / total, 16.0f, SHELL_GREEN);
-
-	float tx = x + 1680.0f;
 	static int const _tiers[] = {ACH_TIER_GOLD, ACH_TIER_SILVER, ACH_TIER_BRONZE, ACH_TIER_SINGLE};
+	float tx = SHELL_MARGIN + 32.0f;
 	for (int tier : _tiers) {
 		int tier_done = 0;
 		int tier_total = Achievements_Tier_Count(tier, &tier_done);
@@ -670,7 +654,7 @@ void AchievementsScreenClass::Render_Summary(ShellCanvasClass & canvas, float y,
 		snprintf(text, sizeof(text), "%d / %d", tier_done, tier_total);
 		canvas.Text(tx + 84.0f, y + h / 2.0f - 36.0f, text, SHELL_FONT_DISPLAY, 34.0f, tier_done > 0 ? SHELL_WHITE : SHELL_MUTED);
 		canvas.Text(tx + 84.0f, y + h / 2.0f + 14.0f, Achievements_Tier_Name(tier), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-		tx += 460.0f;
+		tx += SHELL_CONTENT_W / 4.0f;
 	}
 }
 
@@ -681,6 +665,7 @@ void AchievementsScreenClass::Render_Grid(ShellCanvasClass & canvas, float y, fl
 	float const hero_w = holo ? 700.0f : 0.0f;
 	float const hero_gap = holo ? 28.0f : 0.0f;
 	float const area_w = SHELL_CONTENT_W - hero_w - hero_gap;
+	Motion_Panel(SHELL_MARGIN, y, area_w, h);
 	float const gridw = area_w - SCROLL_GUTTER;
 	int const cols = holo ? 2 : COLUMNS;
 	float const cardw = (gridw - CARD_GAP * (cols - 1)) / cols;
@@ -702,16 +687,20 @@ void AchievementsScreenClass::Render_Grid(ShellCanvasClass & canvas, float y, fl
 		return;
 	}
 
-	bool sel_in_shown = false;
-	for (int idx : shown) {
-		if (idx == Selected) { sel_in_shown = true; break; }
-	}
-	if (!sel_in_shown) {
+	if (std::find(shown.begin(), shown.end(), Selected) == shown.end()) {
 		Selected = shown.front();
-		for (int idx : shown) {
-			if (Achievements_Progress(idx).Unlocked) { Selected = idx; break; }
+		for (int slot = 0; slot < std::min((int)shown.size(), ROWS * cols); slot++) {
+			if (Achievements_Progress(shown[slot]).Unlocked) {
+				Selected = shown[slot];
+				break;
+			}
 		}
 	}
+
+	// The choice stays in view: scrolled past, it goes to the card at the edge in the same column.
+	int const chosen = (int)(std::find(shown.begin(), shown.end(), Selected) - shown.begin());
+	int const line = std::clamp(chosen / cols, Scroll, Scroll + ROWS - 1);
+	Selected = shown[std::min(line * cols + chosen % cols, (int)shown.size() - 1)];
 
 	for (int row = 0; row < ROWS; row++) {
 		for (int column = 0; column < cols; column++) {
@@ -721,19 +710,13 @@ void AchievementsScreenClass::Render_Grid(ShellCanvasClass & canvas, float y, fl
 			float cy = y + row * (cardh + CARD_GAP);
 			int index = shown[slot];
 			Hit(x, cy, cardw, cardh, HIT_CARD, index);
-			Render_Card(canvas, x, cy, cardw, cardh, index, Is_Hover(HIT_CARD, index) || (holo && index == Selected));
+			Render_Card(canvas, x, cy, cardw, cardh, index, Is_Hover(HIT_CARD, index));
 		}
 	}
 
-	if (TotalRows > ROWS) {
-		float tx = SHELL_MARGIN + area_w - 14.0f;
-		canvas.Fill(tx, y, 12.0f, h, SHELL_PANEL2);
-		float thumb = std::max(60.0f, h * ROWS / TotalRows);
-		TrackH = h;
-		ThumbH = thumb;
-		float at = y + (h - thumb) * Scroll / std::max(1, TotalRows - ROWS);
-		canvas.Fill(tx, at, 12.0f, thumb, Is_Hover_Id(HIT_SCROLL) ? SHELL_SOFT : SHELL_MUTED);
-		Hit(tx - 20.0f, y, 40.0f, h, HIT_SCROLL, 0, SHELL_HIT_DRAG);
+	float const right = SHELL_MARGIN + area_w;
+	if (ScrollBar.Draw(canvas, right, y, h, TotalRows, ROWS, Scroll, Is_Hover_Id(HIT_SCROLL))) {
+		Hit(right - ScrollBar.WIDTH, y, ScrollBar.WIDTH, h, HIT_SCROLL, 0, SHELL_HIT_DRAG);
 	}
 
 	if (holo && Selected >= 0) {
@@ -744,34 +727,31 @@ void AchievementsScreenClass::Render_Grid(ShellCanvasClass & canvas, float y, fl
 			bool const sealed = def->Hidden && !done;
 			float const hx = SHELL_MARGIN + area_w + hero_gap;
 			float const hw = hero_w;
-			unsigned const gold_trim = Holo_Page_Nod() ? 0xFF371Eu : 0xFFAD55u;
+			Motion_Panel(hx, y, hw, h);
+			// The medal, its name and how far along it is stand in the middle of the panel.
+			float const py = y + (h - 944.0f) / 2.0f;
+			unsigned const trim = Shell_Highlight(canvas);
 			canvas.Fill(hx, y, hw, h, 0x05090Bu, 186);
-			canvas.Fill_Radial_Gradient(hx + hw * 0.5f, y + 360.0f, 340.0f, 340.0f, done ? Tier_Color(def->Tier) : 0x31413Cu, done ? 46 : 26, 12, 0.58f, 0);
-			canvas.Fill(hx, y, hw, 3.0f, gold_trim);
-			canvas.Fill(hx, y + h - 3.0f, hw, 3.0f, gold_trim);
+			canvas.Fill_Radial_Gradient(hx + hw * 0.5f, py + 360.0f, 340.0f, 340.0f, done ? Tier_Color(def->Tier) : 0x31413Cu, done ? 46 : 26, 12, 0.58f, 0);
+			canvas.Fill(hx, y, hw, 3.0f, trim);
+			canvas.Fill(hx, y + h - 3.0f, hw, 3.0f, trim);
 			static unsigned const _ribbons[10] = {0xCC9428u, 0xBA251Eu, 0x7651ABu, 0x408364u, 0x476895u, 0x7A9D4Au, 0x218D96u, 0xAC612Fu, 0x618963u, 0x973C45u};
 			int const medal_tier = (def->Tier == ACH_TIER_GOLD) ? 2 : (def->Tier == ACH_TIER_SILVER ? 1 : (def->Tier == ACH_TIER_BRONZE ? 0 : 3));
 			unsigned const ribbon = _ribbons[std::abs((int)def->Category) % 10];
 			float const spin = 0.0f;
-			canvas.Draw_Sculpted_Medal(hx + hw * 0.5f, y + 368.0f, 168.0f, done ? medal_tier : 3, done ? ribbon : 0x2A3236u,
+			canvas.Draw_Sculpted_Medal(hx + hw * 0.5f, py + 368.0f, 168.0f, done ? medal_tier : 3, done ? ribbon : 0x2A3236u,
 				sealed ? "LOCK" : def->Glyph.c_str(), spin, true, 0, !done);
 			std::string const tag = sealed ? "HIDDEN COMMENDATION" : Tag_Text(*def);
-			canvas.Text(hx + hw * 0.5f, y + 610.0f, tag.c_str(), SHELL_FONT_MONO, 22.0f, done ? Tier_Color(def->Tier) : SHELL_MUTED, SHELL_ALIGN_CENTER, 0.16f);
+			canvas.Text(hx + hw * 0.5f, py + 610.0f, tag.c_str(), SHELL_FONT_MONO, 22.0f, done ? Tier_Color(def->Tier) : SHELL_MUTED, SHELL_ALIGN_CENTER, 0.16f);
 			char const * title = sealed ? "CLASSIFIED" : def->Name.c_str();
 			float tsz = 38.0f;
 			while (tsz > 22.0f && canvas.Measure(title, SHELL_FONT_DISPLAY, tsz, 0.04f) > hw - 96.0f) tsz -= 2.0f;
-			canvas.Text(hx + hw * 0.5f, y + 660.0f + (38.0f - tsz) * 0.5f, title, SHELL_FONT_DISPLAY, tsz, done ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_CENTER, 0.04f);
-			canvas.Fill(hx + 72.0f, y + 732.0f, hw - 144.0f, 2.0f, SHELL_RULE);
-			char const * desc = sealed ? "Conditions sealed until field observation." : def->Description.c_str();
-			std::vector<std::string> const lines = Shell_Wrap(canvas, desc, SHELL_FONT_BODY, 28.0f, hw - 104.0f);
-			for (size_t li = 0; li < lines.size() && li < 6; li++) {
-				canvas.Text(hx + hw * 0.5f, y + 768.0f + (float)li * 42.0f, lines[li].c_str(), SHELL_FONT_BODY, 28.0f, done ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_CENTER);
-			}
+			canvas.Text(hx + hw * 0.5f, py + 660.0f + (38.0f - tsz) * 0.5f, title, SHELL_FONT_DISPLAY, tsz, done ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_CENTER, 0.04f);
 			std::string const status = Status_Text(*def, prog, sealed);
-			canvas.Text(hx + hw * 0.5f, y + h - 104.0f, status.c_str(), SHELL_FONT_MONO, 26.0f, done ? SHELL_GREEN : SHELL_WHITE, SHELL_ALIGN_CENTER, 0.10f);
+			canvas.Text(hx + hw * 0.5f, py + 736.0f, status.c_str(), SHELL_FONT_MONO, 26.0f, done ? SHELL_GREEN : SHELL_WHITE, SHELL_ALIGN_CENTER, 0.10f);
 			if (def->Counter && !sealed && !done) {
-				canvas.Fill(hx + 72.0f, y + h - 54.0f, hw - 144.0f, 12.0f, SHELL_BLACK);
-				canvas.Fill(hx + 72.0f, y + h - 54.0f, (hw - 144.0f) * std::min(1.0f, prog.Progress / (float)std::max(1, def->Goal)), 12.0f, SHELL_BLUE);
+				canvas.Fill(hx + 72.0f, py + 788.0f, hw - 144.0f, 12.0f, SHELL_BLACK);
+				canvas.Fill(hx + 72.0f, py + 788.0f, (hw - 144.0f) * std::min(1.0f, prog.Progress / (float)std::max(1, def->Goal)), 12.0f, trim);
 			}
 		}
 	}
@@ -792,9 +772,11 @@ void AchievementsScreenClass::Render_Card(ShellCanvasClass & canvas, float x, fl
 	} else {
 		Shell_Open_Ground(canvas, x, y, w, h);
 	}
-	if (hover) Shell_Quiet_Ground(canvas, x, y, w, h);
-	if (done) {
-		canvas.Fill(x, y, 6.0f, h, SHELL_GREEN);
+	if (Holo_Drawing(canvas) && index == Selected) {
+		Shell_Focus(canvas, x, y, w, h);
+	} else {
+		if (hover) Shell_Quiet_Ground(canvas, x, y, w, h, true);
+		if (done) canvas.Fill(x, y, 6.0f, h, SHELL_GREEN);
 	}
 
 	// The emblem: the earned badge, as the unlock notice and the score screens draw it, or a dark
@@ -851,7 +833,7 @@ void AchievementsScreenClass::Render_Card(ShellCanvasClass & canvas, float x, fl
 	// all-or-nothing entry has none, so every earned card looks alike.
 	if (def->Counter && !sealed && !done) {
 		canvas.Fill(x + 2.0f, y + h - GAUGE_H - 2.0f, w - 4.0f, GAUGE_H, SHELL_BLACK);
-		canvas.Fill(x + 2.0f, y + h - GAUGE_H - 2.0f, (w - 4.0f) * std::min(1.0f, progress.Progress / (float)std::max(1, def->Goal)), GAUGE_H, SHELL_BLUE);
+		canvas.Fill(x + 2.0f, y + h - GAUGE_H - 2.0f, (w - 4.0f) * std::min(1.0f, progress.Progress / (float)std::max(1, def->Goal)), GAUGE_H, Shell_Highlight(canvas));
 	}
 }
 
@@ -917,23 +899,28 @@ void Shell_Draw_Earned_Panel(ShellCanvasClass & canvas, float x, float y, float 
 	Shell_Open_Ground(canvas, x, y, w, h);
 
 	// The head, as the other panels of the screen have it.
-	float const headh = 56.0f;
-	char const * code = "ACH";
-	float const codewidth = canvas.Measure(code, SHELL_FONT_MONO, 22.0f, 0.16f) + 48.0f;
-	canvas.Fill(x, y, codewidth, headh, SHELL_GREEN);
-	canvas.Text(x + 24.0f, y + 15.0f, code, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.16f);
-	canvas.Text(x + codewidth + 24.0f, y + 14.0f, "EARNED THIS MATCH", SHELL_FONT_DISPLAY, 24.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.1f);
-	char count[16];
-	snprintf(count, sizeof(count), "%d", (int)ids.size());
-	canvas.Text(x + w - 24.0f, y + 16.0f, count, SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.06f);
+	float headx = x + 20.0f;
+	if (canvas.Get_Skin() != nullptr) {
+		canvas.Fill(x, y + 18.0f, 6.0f, 32.0f, Shell_Highlight(canvas));
+	} else {
+		canvas.Fill(x, y, 12.0f, 68.0f, SHELL_GREEN);
+		headx = x + 36.0f;
+	}
+	canvas.Text(headx, y + 15.0f, "EARNED", SHELL_FONT_DISPLAY, 24.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.1f);
 
-	// As many as fit side by side, the last place saying how many more there are.
-	float const slotw = 440.0f;
-	int const slots = std::max(1, (int)((w - 24.0f) / slotw));
-	int const shown = (int)ids.size() > slots ? slots - 1 : (int)ids.size();
-	float const each = (w - 24.0f) / slots;
-	float const r = std::min(34.0f, (h - headh - 24.0f) / 2.0f);
-	float const cy = y + headh + (h - headh) / 2.0f;
+	// Up to three share the width, or two and a word of how many more there are. A medal with its ribbon stands
+	// 1.34 radii above its centre and 1.06 below.
+	float const top = y + 66.0f;
+	float const room = y + h - 10.0f - top;
+	int const count = (int)ids.size();
+	int const slots = std::min(count, 3);
+	int const shown = count > slots ? slots - 1 : count;
+	char more[32] = {};
+	if (shown < count) snprintf(more, sizeof(more), "+%d MORE", count - shown);
+	float const morew = shown < count ? canvas.Measure(more, SHELL_FONT_MONO, 26.0f, 0.08f) + 24.0f : 0.0f;
+	float const each = (w - 48.0f - morew) / shown;
+	float const r = std::min(48.0f, room / 2.4f);
+	float const cy = top + (room - r * 2.4f) / 2.0f + r * 1.34f;
 	for (int slot = 0; slot < shown; slot++) {
 		int index = -1;
 		for (int at = 0; at < Achievements_Count(); at++) {
@@ -942,18 +929,23 @@ void Shell_Draw_Earned_Panel(ShellCanvasClass & canvas, float x, float y, float 
 		AchievementDefType const * def = Achievements_Def(index);
 		if (def == nullptr) continue;
 		float const sx = x + 24.0f + slot * each;
-		Shell_Draw_Achievement_Badge(canvas, index, sx + r, cy, r);
-		float const tx = sx + r * 2.0f + 20.0f;
+		Shell_Draw_Achievement_Badge(canvas, index, sx + r * 1.2f, cy, r);
+		float const tx = sx + r * 2.4f + 24.0f;
 		float const tw = each - (tx - sx) - 24.0f;
-		float size = 28.0f;
-		std::string name = Shell_Achievement_Fit(canvas, def->Name.c_str(), SHELL_FONT_DISPLAY, size, 20.0f, tw);
-		canvas.Text(tx, cy - 32.0f, name.c_str(), SHELL_FONT_DISPLAY, size, SHELL_WHITE);
-		canvas.Text(tx, cy + 6.0f, Achievements_Tier_Name(def->Tier), SHELL_FONT_MONO, 18.0f, Tier_Color(def->Tier), SHELL_ALIGN_LEFT, 0.14f);
+		// The name, and under it what it was given for where that fits in two lines.
+		std::vector<std::string> const lines = Shell_Wrap(canvas, def->Description.c_str(), SHELL_FONT_BODY, 22.0f, tw);
+		bool const told = !def->Description.empty() && lines.size() <= 2;
+		float size = 30.0f;
+		std::string const name = Shell_Achievement_Fit(canvas, def->Name.c_str(), SHELL_FONT_DISPLAY, size, 20.0f, tw);
+		float ty = top + (room - 38.0f - (told ? lines.size() * 30.0f : 0.0f)) / 2.0f;
+		canvas.Text(tx, ty, name.c_str(), SHELL_FONT_DISPLAY, size, SHELL_WHITE);
+		ty += 40.0f;
+		for (size_t line = 0; told && line < lines.size(); line++, ty += 30.0f) {
+			canvas.Text(tx, ty, lines[line].c_str(), SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
+		}
 	}
-	if (shown < (int)ids.size()) {
-		char more[32];
-		snprintf(more, sizeof(more), "+%d MORE", (int)ids.size() - shown);
-		canvas.Text(x + 24.0f + shown * each + 12.0f, cy - 16.0f, more, SHELL_FONT_MONO, 26.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.08f);
+	if (shown < count) {
+		canvas.Text(x + 24.0f + shown * each + 24.0f, top + room / 2.0f - 16.0f, more, SHELL_FONT_MONO, 26.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.08f);
 	}
 }
 

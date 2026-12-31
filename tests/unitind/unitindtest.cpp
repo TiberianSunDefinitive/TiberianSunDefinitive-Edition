@@ -9,7 +9,11 @@
 
 // The decisions of the HD unit indicators (unitindlogic.h).
 
+#include "hudicons.h"
 #include "unitindlogic.h"
+
+#define OPENTS_UNITIND_TEST_ONLY 1
+#include "unitind.cpp"
 
 #include <cmath>
 #include <cstdio>
@@ -83,6 +87,12 @@ int main()
 	Check(Blocks_Filled(6, 0.0f) == 1 && Blocks_Filled(6, 0.01f) == 1, "a living object always shows one block");
 	Check(Blocks_Filled(6, 0.99f) == 5 && Blocks_Filled(6, 2.0f) == 6, "blocks lit round down and never exceed the count");
 
+	Check(Crowd_For(1) == CROWD_FEW && Crowd_For(5) == CROWD_FEW && Crowd_For(6) == CROWD_SQUAD && Crowd_For(15) == CROWD_SQUAD && Crowd_For(16) == CROWD_ARMY,
+		"five units are a few, fifteen a squad");
+	Check(Look_Shows_Bar(true, false, false, 1.0f, 0.5f, CROWD_FEW), "a few selected units always show their bars");
+	Check(!Look_Shows_Bar(true, false, false, 1.0f, 0.5f, CROWD_SQUAD) && Look_Shows_Bar(true, false, false, 0.9f, 0.5f, CROWD_SQUAD), "a squad shows only the hurt");
+	Check(!Look_Shows_Bar(true, false, false, 0.7f, 0.5f, CROWD_ARMY) && Look_Shows_Bar(true, false, false, 0.5f, 0.5f, CROWD_ARMY), "an army shows only the badly hurt");
+	Check(Look_Shows_Bar(true, true, false, 1.0f, 0.5f, CROWD_ARMY) && Look_Shows_Bar(true, false, true, 0.9f, 0.5f, CROWD_ARMY), "the pointer and a fresh hit bring the bar back");
 	Check(Opacity_Target(false, false, false) == OPACITY_IDLE, "an idle object's bar is translucent");
 	Check(Opacity_Target(true, false, false) == 1.0f && Opacity_Target(false, true, false) == 1.0f && Opacity_Target(false, false, true) == 1.0f,
 		"selected, hovered or newly hit is opaque");
@@ -220,6 +230,20 @@ int main()
 			"active cap eviction across 32-bit timestamp wraparound evicts oldest pre-wrap bars");
 	}
 
+	{
+		int const stride = 512;
+		std::vector<uint32_t> fill(2 * stride, 0), edge(2 * stride, 0);
+		fill[2] = fill[3] = fill[4] = 255u;
+		edge[stride] = fill[stride + 1] = fill[stride + 2] = 255u;
+		std::vector<TextRun> runs;
+		Coalesce_Text_Runs(fill.data(), edge.data(), 4, 2, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, runs, stride);
+		Check(runs.size() == 3
+			&& runs[0].Y == 0 && runs[0].X == 2 && runs[0].Width == 2
+			&& runs[1].Y == 1 && runs[1].X == 0 && runs[1].Width == 1 && runs[1].R == 0.0f
+			&& runs[2].Y == 1 && runs[2].X == 1 && runs[2].Width == 2 && runs[2].R == 1.0f,
+			"glyph fill and outline skip the unused pixels at the end of each canvas row");
+	}
+
 	// Coalesce_Text_Runs: pixel-exact equivalence between coalesced runs and per-pixel alpha/color output.
 	{
 		int const w = 8, h = 2;
@@ -246,6 +270,40 @@ int main()
 			&& std::fabs(runs[0].R - 1.0f) < 0.001f && std::fabs(runs[0].G - 0.5f) < 0.001f
 			&& std::fabs(runs[0].B - 0.25f) < 0.001f && std::fabs(runs[0].A - 1.0f) < 0.001f;
 		Check(exact, "text run coalescing merges identical horizontal pixels cleanly");
+	}
+
+	// Coalesce_Text_Runs: explicit stride == w and degenerate/null guard cases.
+	{
+		int const w = 4, h = 2;
+		std::vector<uint32_t> fill(w * h, 0), edge(w * h, 0);
+		fill[0] = fill[1] = 255u;
+		edge[w + 2] = fill[w + 3] = 255u;
+		std::vector<TextRun> runs;
+		Coalesce_Text_Runs(fill.data(), edge.data(), w, h, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, runs, w);
+		Check(runs.size() == 3
+			&& runs[0].Y == 0 && runs[0].X == 0 && runs[0].Width == 2 && runs[0].R == 1.0f
+			&& runs[1].Y == 1 && runs[1].X == 2 && runs[1].Width == 1 && runs[1].R == 0.0f
+			&& runs[2].Y == 1 && runs[2].X == 3 && runs[2].Width == 1 && runs[2].R == 1.0f,
+			"explicit stride equal to width coalesces tightly packed rows");
+
+		Coalesce_Text_Runs(fill.data(), edge.data(), 0, h, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, runs, 0);
+		Check(runs.empty(), "zero width clears runs and produces none");
+
+		runs.push_back({ 0, 0, 1, 1.0f, 1.0f, 1.0f, 1.0f });
+		Coalesce_Text_Runs(fill.data(), edge.data(), w, 0, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, runs, w);
+		Check(runs.empty(), "zero height clears runs and produces none");
+
+		runs.push_back({ 0, 0, 1, 1.0f, 1.0f, 1.0f, 1.0f });
+		Coalesce_Text_Runs(nullptr, edge.data(), w, h, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, runs, w);
+		Check(runs.empty(), "null fill buffer clears runs and produces none");
+
+		runs.push_back({ 0, 0, 1, 1.0f, 1.0f, 1.0f, 1.0f });
+		Coalesce_Text_Runs(fill.data(), nullptr, w, h, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, runs, w);
+		Check(runs.empty(), "null edge buffer clears runs and produces none");
+
+		runs.push_back({ 0, 0, 1, 1.0f, 1.0f, 1.0f, 1.0f });
+		Coalesce_Text_Runs(fill.data(), edge.data(), w, h, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, runs, w - 1);
+		Check(runs.empty(), "stride smaller than width clears runs and produces none");
 	}
 
 	float star[20] = {};
@@ -291,6 +349,223 @@ int main()
 		Check(sign_ok, "the folded star distance is negative exactly inside the star");
 		Check(std::fabs(Star_Signed_Distance(0.0f, -7.2f, 7.2f, 3.1f)) < 1e-4f, "the top tip lies on the star's outline");
 		Check(std::fabs(Star_Signed_Distance(0.0f, 0.0f, 7.2f, 3.1f) + 3.1f) < 1e-3f, "the centre lies inside by the inner radius (the inner corners are nearest)");
+	}
+
+	// Recorded zoomed indicators preserve 1:1 display-pixel strokes, stars, badges, brackets, and text runs
+	// across both magnified zoom submission (4x / 2.5x) and skipped-zoom 1x fallback submission.
+	{
+		struct TestVertex
+		{
+			float X, Y, U, V, Kind, P0, P1, P2, R, G, B, A;
+		};
+		std::vector<UnitIndRecorded::Primitive> list;
+		// 0: 8x1 display-pixel text glyph run anchored at world (100, 200).
+		list.push_back(UnitIndRecorded::Make_Anchored_Quad(100.0f, 200.0f,
+			-12.0f, -5.0f, -4.0f, -5.0f, -4.0f, -4.0f, -12.0f, -4.0f, 1.0f, 1.0f, 1.0f, 1.0f));
+		// 1: Elite rank star anchored at world (100.5, 200.5) with display-pixel radii.
+		list.push_back(UnitIndRecorded::Make_Star(100.5f, 200.5f, 3.6f, 1.588f, 0.75f, 0.9f, 0.6f, 0.1f, 1.0f));
+		// 2: Medic / veteran badge anchored stroke (6 px span, 0.75 px half-width in display pixels).
+		list.push_back(UnitIndRecorded::Make_Anchored_Line(100.5f, 200.5f, -3.0f, 0.0f, 3.0f, 0.0f, 0.75f, 1.0f, 0.2f, 0.2f, 1.0f));
+		// 3: Selection bracket world line (8 tactical px span, 0.60 display-px half-width, depth-tested).
+		list.push_back(UnitIndRecorded::Make_World_Line(90.5f, 180.5f, 98.5f, 180.5f, 0.60f, false, 1.0f, 1.0f, 1.0f, 1.0f, 12000.0f, 12020.0f));
+		// 4: World-scaled wrench stroke (10 tactical px span, 1.20 world-px half-width).
+		list.push_back(UnitIndRecorded::Make_World_Line(100.0f, 200.0f, 110.0f, 200.0f, 1.20f, true, 0.8f, 0.8f, 0.9f, 1.0f));
+		// 5: Health bar world quad (36x3 tactical px).
+		list.push_back(UnitIndRecorded::Make_World_Quad(81.0f, 172.0f, 117.0f, 172.0f, 117.0f, 175.0f, 81.0f, 175.0f, 0.2f, 0.9f, 0.2f, 1.0f));
+
+		std::vector<TestVertex> v_zoom, v_fb;
+		UnitIndRecorded::Project_Primitives(list, 40.0f, 20.0f, 4.0f, 4.0f, 7u, v_zoom);
+		UnitIndRecorded::Project_Primitives(list, 16.0f, 8.0f, 1.0f, 1.0f, 7u, v_fb);
+
+		Check(v_zoom.size() == 24 && v_fb.size() == 24, "both 4x zoom and 1x fallback emit all 6 indicator primitives");
+		// Text run remains 8x1 display pixels in both 4x zoom and 1x fallback.
+		Check(std::fabs((v_zoom[1].X - v_zoom[0].X) - 8.0f) < 1e-4f && std::fabs((v_zoom[2].Y - v_zoom[1].Y) - 1.0f) < 1e-4f,
+			"4x zoom text run keeps 8x1 display-pixel glyph dimensions");
+		Check(std::fabs((v_fb[1].X - v_fb[0].X) - 8.0f) < 1e-4f && std::fabs((v_fb[2].Y - v_fb[1].Y) - 1.0f) < 1e-4f
+			&& std::fabs(v_fb[0].X - (16.0f + 100.0f - 12.0f)) < 1e-4f,
+			"1x fallback text run keeps exact 8x1 display-pixel glyph dimensions without 4x shrinkage");
+		// Elite star radii stay 1:1 display pixels in both 4x zoom and 1x fallback.
+		Check(std::fabs(v_zoom[4].P0 - 3.6f) < 1e-4f && std::fabs(v_fb[4].P0 - 3.6f) < 1e-4f
+			&& std::fabs(v_fb[4].P1 - 1.588f) < 1e-4f && std::fabs(v_fb[4].P2 - 0.75f) < 1e-4f,
+			"elite rank star keeps 1:1 display-pixel outer, inner and outline radii on 1x fallback");
+		// Medic / veteran anchored stroke keeps 6 px span (P1 = len + 2 = 8) and 0.75 px half-width.
+		Check(std::fabs(v_zoom[8].P0 - 0.75f) < 1e-4f && std::fabs(v_zoom[8].P1 - 8.0f) < 1e-4f
+			&& std::fabs(v_fb[8].P0 - 0.75f) < 1e-4f && std::fabs(v_fb[8].P1 - 8.0f) < 1e-4f,
+			"anchored badge stroke keeps 1:1 display-pixel length and stroke width in 4x and 1x fallback");
+		// Selection bracket scales world span (32 px at 4x, 8 px at 1x) while keeping 0.60 px display stroke and depth test.
+		Check(std::fabs(v_zoom[12].P0 - 0.60f) < 1e-4f && std::fabs(v_zoom[12].P1 - 34.0f) < 1e-4f && std::fabs(v_zoom[12].Kind - 5.0f) < 1e-4f
+			&& std::fabs(v_fb[12].P0 - 0.60f) < 1e-4f && std::fabs(v_fb[12].P1 - 10.0f) < 1e-4f && std::fabs(v_fb[12].Kind - 5.0f) < 1e-4f,
+			"depth-tested bracket keeps 1:1 display stroke width across 4x zoom and 1x fallback");
+		// World-scaled wrench stroke scales half-width by zoom (4.80 px at 4x, 1.20 px at 1x).
+		Check(std::fabs(v_zoom[16].P0 - 4.80f) < 1e-4f && std::fabs(v_fb[16].P0 - 1.20f) < 1e-4f,
+			"world-sprite wrench stroke scales with 4x zoom and returns to 1x on fallback");
+		// World health bar quad scales by zoom (144x12 at 4x, 36x3 at 1x).
+		Check(std::fabs((v_zoom[21].X - v_zoom[20].X) - 144.0f) < 1e-4f && std::fabs((v_fb[21].X - v_fb[20].X) - 36.0f) < 1e-4f,
+			"world health bar quad scales to 4x when zoomed and 1x on fallback");
+
+		// #20/#40 Waypoint anchored diamond + marker + label keep constant display-space proportions across 1x and 4x zoom
+		// while world-projected path segments scale 4x.
+		std::vector<UnitIndRecorded::Primitive> wp;
+		wp.push_back(UnitIndRecorded::Make_Anchored_Line(100.5f, 200.5f, 0.0f, -3.3f, 5.5f, 0.0f, 0.85f, 1.0f, 1.0f, 1.0f, 1.0f));
+		wp.push_back(UnitIndRecorded::Make_Anchored_Quad(100.5f, 200.5f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f));
+		wp.push_back(UnitIndRecorded::Make_Anchored_Quad(100.0f, 200.0f, -3.5f, -18.0f, 4.5f, -18.0f, 4.5f, -10.0f, -3.5f, -10.0f, 1.0f, 1.0f, 1.0f, 1.0f));
+		wp.push_back(UnitIndRecorded::Make_World_Line(100.5f, 200.5f, 140.5f, 200.5f, 0.75f, false, 1.0f, 1.0f, 1.0f, 1.0f));
+		std::vector<TestVertex> wp_1x, wp_4x;
+		UnitIndRecorded::Project_Primitives(wp, 0.0f, 0.0f, 1.0f, 1.0f, 0xffff, wp_1x);
+		UnitIndRecorded::Project_Primitives(wp, 0.0f, 0.0f, 4.0f, 4.0f, 0xffff, wp_4x);
+		Check(wp_1x.size() == 16 && wp_4x.size() == 16
+			&& std::fabs(wp_1x[0].P1 - wp_4x[0].P1) < 1e-4f
+			&& std::fabs((wp_4x[8].Y - (4.0f * 200.0f)) - (-18.0f)) < 1e-4f
+			&& std::fabs((wp_4x[12].P1 - 2.0f) - 4.0f * (wp_1x[12].P1 - 2.0f)) < 1e-3f,
+			"waypoint diamond and label stay display-space anchored across zoom while path segments scale with world");
+	}
+
+	// #30 Grounded 3D selection footprint & floating health/rank bar above 3D mesh top.
+	{
+		float const flat_lo[3] = { -12.0f, -8.0f, 0.0f };
+		float const flat_hi[3] = {  12.0f,  8.0f, 12.0f };
+		float const tall_lo[3] = { -14.0f, -12.0f, 0.0f };
+		float const tall_hi[3] = {  14.0f,  12.0f, 52.0f };
+
+		float const flat_top = Projected_Top_Offset(flat_lo, flat_hi, 0.0f);
+		float const tall_top = Projected_Top_Offset(tall_lo, tall_hi, 0.0f);
+		Check(flat_top < 0.0f && tall_top < flat_top - 30.0f,
+			"projected 3D mesh top is higher (more negative) for tall walkers/domes than flat hulls");
+
+		// Low-profile tank stays at stock center Y; tall walker floats cleanly above mesh top.
+		int const flat_y = Floating_Unit_Center_Y(200, false, flat_top, 5, 4);
+		int const tall_y = Floating_Unit_Center_Y(200, false, tall_top, 5, 4);
+		Check(flat_y == 200, "flat 3D vehicle keeps stock health bar anchor Y");
+		Check(tall_y < 200 && (tall_y - 28 + 5) <= (200 + (int)std::floor(tall_top) - 4),
+			"tall 3D walker floats health bar cleanly above projected 3D mesh top");
+
+		// Viewport-top clamping prevents unit floating bar from clipping above TacticalRect top edge.
+		int const near_top_unit_y = Floating_Unit_Center_Y(40, false, tall_top, 5, 4, 2);
+		Check(near_top_unit_y - 28 == 2,
+			"floating unit bar clamps cleanly to viewport top edge near top of screen");
+		int const offscreen_unit_y = Floating_Unit_Center_Y(10, false, tall_top, 5, 4, 2);
+		Check(offscreen_unit_y == 10,
+			"unit already above viewport top is not lifted further or pushed downward");
+
+		// Footprint half-leptons scale cleanly with mesh extent and clamp to tactical bounds.
+		int const small_fp = Unit_Footprint_Half_Leptons(flat_lo, flat_hi);
+		float const huge_lo[3] = { -30.0f, -30.0f, 0.0f };
+		float const huge_hi[3] = {  30.0f,  30.0f, 60.0f };
+		int const huge_fp = Unit_Footprint_Half_Leptons(huge_lo, huge_hi);
+		Check(small_fp >= 88 && small_fp < huge_fp && huge_fp == 176,
+			"3D unit grounded footprint half-leptons scale with mesh span and clamp cleanly");
+
+		// Full slanted building & Core Defender block bar clearance (lowest block + side face + outline).
+		BlockBarVerticalBounds const b16 = Block_Bar_Vertical_Bounds(200, 16, 1.0f, false);
+		Check(b16.TopY < 200.0f && b16.BottomY > 234.0f,
+			"16-block slanted bar vertical bounds include lowest block, side face, and outline");
+
+		Check(Floating_Block_Bar_Lift(150, 6, 180, 1.0f, false, 4, 2) == 0,
+			"3D building block bar does not lift when complete slanted strip already clears mesh top");
+
+		int const lift_16 = Floating_Block_Bar_Lift(200, 16, 180, 1.0f, false, 4, 2);
+		BlockBarVerticalBounds const lifted_16 = Block_Bar_Vertical_Bounds(200 + lift_16, 16, 1.0f, false);
+		Check(lift_16 < -50 && (int)std::ceil(lifted_16.BottomY) <= 180 - 4 && (int)std::floor(lifted_16.TopY) >= 2,
+			"16-block slanted bar lifts so its lowest block and side face clear the 3D mesh top by 4 px");
+
+		// Tall spire requiring >96 px lift (previously clipped into mesh by hardcoded -96 cap) clears cleanly.
+		int const spire_lift = Floating_Block_Bar_Lift(320, 18, 220, 1.0f, false, 4, 2);
+		BlockBarVerticalBounds const lifted_spire = Block_Bar_Vertical_Bounds(320 + spire_lift, 18, 1.0f, false);
+		Check(spire_lift < -96 && (int)std::ceil(lifted_spire.BottomY) <= 220 - 4 && (int)std::floor(lifted_spire.TopY) >= 2,
+			"tall 3D spire lifts beyond 96 px so complete slanted strip clears mesh top cleanly");
+
+		// Viewport top clamping prevents building block bar from clipping above TacticalRect top edge.
+		int const clamped_lift = Floating_Block_Bar_Lift(40, 16, 20, 1.0f, false, 4, 2);
+		BlockBarVerticalBounds const clamped_bounds = Block_Bar_Vertical_Bounds(40 + clamped_lift, 16, 1.0f, false);
+		Check(clamped_lift < 0 && (int)std::floor(clamped_bounds.TopY) == 2,
+			"floating slanted block bar clamps cleanly to viewport top edge without clipping off-screen");
+
+		// A structure's bar rises only for what stands under it. The refinery's: 18 blocks from (-9, -84) down to (-77, -50) about
+		// the middle of its four by three cells, its stacks 71 px over that middle at x -42.
+		float const front = Block_Bar_Front_Line(-9, -84);
+		BlockBarVerticalBounds const refinery = Block_Bar_Vertical_Bounds(-84, 18);
+		Check(std::fabs(front - (refinery.BottomY + 0.5f * (-9.0f + 1.9f - 4.0f * 18.0f + 1.8f))) < 1e-3f,
+			"the slanted bar's front line runs through its lowest corner");
+		Check(Block_Bar_Lift_Over(-9, -84, 18, front + 4.5f, 1.0f, false, 4, -500) == 0
+			&& Block_Bar_Lift_Over(-9, -84, 18, front + 40.0f, 1.0f, false, 4, -500) == 0,
+			"a model below the bar's front line leaves the bar in its place");
+		int const over_stacks = Block_Bar_Lift_Over(-9, -84, 18, -71.0f - 21.0f, 1.0f, false, 4, -500);
+		Check(over_stacks <= -11 && over_stacks >= -13, "the refinery's stacks lift the bar by a dozen pixels, not by the height of its box");
+		Check(Block_Bar_Lift_Over(100, 40, 16, -300.0f, 1.0f, false, 4, 2) == clamped_lift, "a lifted bar stops at the viewport's top edge");
+
+		// The pips of buildings and the Core Defender lie on the ground along the near edge of the footprint.
+		int bpip_y = 0, bctr_y = 0;
+		Floating_Pip_And_Insignia_Y(STYLE_BLOCKS, 300, 330, -60, bpip_y, bctr_y, 2);
+		Check(bpip_y == 330 && bctr_y == 300,
+			"building and Core Defender pips and veterancy insignia keep their place under a lifted block bar");
+
+		int upip_y = 0, uctr_y = 0;
+		Floating_Pip_And_Insignia_Y(STYLE_UNIT, 200, 210, -26, upip_y, uctr_y, 2);
+		Check(upip_y == 200 - 26 - 18 && uctr_y == 200 - 26,
+			"standard 3D unit tucks pips under floating horizontal bar and lifts veterancy insignia");
+	}
+
+	// #39 Concave polygon triangulation (e.g. hudicons.h "REPAIR" open-jaw wrench).
+	{
+		// Concave L-shape (6 vertices) -> 4 triangles.
+		float const l_poly[12] = { 0.0f, 0.0f, 4.0f, 0.0f, 4.0f, 1.0f, 1.0f, 1.0f, 1.0f, 4.0f, 0.0f, 4.0f };
+		std::vector<int> tris;
+		Triangulate_Polygon(l_poly, 6, tris);
+		double area = 0.0;
+		for (size_t i = 0; i + 2 < tris.size(); i += 3) {
+			float const x0 = l_poly[tris[i] * 2], y0 = l_poly[tris[i] * 2 + 1];
+			float const x1 = l_poly[tris[i + 1] * 2], y1 = l_poly[tris[i + 1] * 2 + 1];
+			float const x2 = l_poly[tris[i + 2] * 2], y2 = l_poly[tris[i + 2] * 2 + 1];
+			area += 0.5 * std::fabs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0));
+		}
+		Check(tris.size() == 12 && std::fabs(area - 7.0) < 1e-4,
+			"concave polygon triangulation emits exact triangles matching true area without filling notches");
+
+		// Actual 14-vertex HudIcons[0] ("REPAIR") polygon in normal and reversed winding.
+		HudIconEntry const & repair_icon = HudIcons[0];
+		HudIconElement const & repair_elem = HudIconElements[repair_icon.First];
+		float const * const repair_pts = HudIconPoints + repair_elem.Start * 2;
+		int const repair_n = (int)repair_elem.Count;
+		double repair_poly_area2 = 0.0;
+		for (int i = 0; i < repair_n; ++i) {
+			int const j = (i + 1) % repair_n;
+			repair_poly_area2 += (double)repair_pts[i * 2] * (double)repair_pts[j * 2 + 1]
+				- (double)repair_pts[j * 2] * (double)repair_pts[i * 2 + 1];
+		}
+		double const repair_true_area = 0.5 * std::fabs(repair_poly_area2);
+
+		auto verify_repair_triangulation = [&](float const * pts, int n) -> bool {
+			std::vector<int> t;
+			Triangulate_Polygon(pts, n, t);
+			if (t.size() != (size_t)(n - 2) * 3u) return false;
+			double tri_area = 0.0;
+			for (size_t i = 0; i + 2 < t.size(); i += 3) {
+				int const a = t[i], b = t[i + 1], c = t[i + 2];
+				if (a < 0 || a >= n || b < 0 || b >= n || c < 0 || c >= n) return false;
+				double const ta = 0.5 * std::fabs(
+					(double)(pts[b * 2] - pts[a * 2]) * (double)(pts[c * 2 + 1] - pts[a * 2 + 1]) -
+					(double)(pts[c * 2] - pts[a * 2]) * (double)(pts[b * 2 + 1] - pts[a * 2 + 1]));
+				if (ta <= 1.0e-4) return false;
+				tri_area += ta;
+			}
+			return std::fabs(tri_area - repair_true_area) < 1.0e-3;
+		};
+
+		float repair_rev[28] = {};
+		for (int i = 0; i < repair_n && i < 14; ++i) {
+			repair_rev[i * 2] = repair_pts[(repair_n - 1 - i) * 2];
+			repair_rev[i * 2 + 1] = repair_pts[(repair_n - 1 - i) * 2 + 1];
+		}
+		Check(repair_n == 14 && verify_repair_triangulation(repair_pts, repair_n),
+			"HudIcons[0] REPAIR 14-vertex polygon triangulates into 12 non-degenerate triangles with exact area");
+		Check(repair_n == 14 && verify_repair_triangulation(repair_rev, repair_n),
+			"reversed-winding HudIcons[0] REPAIR polygon triangulates into 12 non-degenerate triangles with exact area");
+
+		// Degenerate collinear polygon emits zero triangles (including final-triangle degeneracy guard).
+		float const col_poly[8] = { 0.0f, 0.0f, 2.0f, 0.0f, 4.0f, 0.0f, 6.0f, 0.0f };
+		std::vector<int> deg_tris;
+		Triangulate_Polygon(col_poly, 4, deg_tris);
+		Check(deg_tris.empty(), "degenerate collinear polygon emits no zero-area triangles");
 	}
 
 	std::printf("%d failure(s)\n", Failures);

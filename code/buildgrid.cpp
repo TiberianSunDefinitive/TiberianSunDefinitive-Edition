@@ -24,6 +24,7 @@
 #include "_tactica.h"
 #include "_xmouse.h"
 #include "building.h"
+#include "buildlevelplan.h"
 #include "buildplan.h"
 #include "builtype.h"
 #include "cell.h"
@@ -51,6 +52,7 @@
 #include "techno.h"
 #include "terrain.h"
 #include "unit.h"
+#include "unitind.h"
 #include "wallreach.h"
 #include "unittype.h"
 #include "video.h"
@@ -98,6 +100,8 @@ GridRGB const BUILDGRID_FOOT_VALID = { 64, 232, 112 };
 GridRGB const BUILDGRID_FOOT_INVALID = { 236, 44, 36 };
 GridRGB const BUILDGRID_FOOT_CROSS = { 255, 232, 222 };
 GridRGB const BUILDGRID_FOOT_MOVABLE = { 255, 176, 40 };		// Held only by own or allied units that will move off.
+GridRGB const BUILDGRID_FOOT_LEVEL_CUT = { 255, 176, 40 };		// Sloped cell cut down to the foundation level.
+GridRGB const BUILDGRID_FOOT_LEVEL_FILL = { 72, 160, 255 };		// Sloped cell filled up to the foundation level.
 GridRGB const BUILDGRID_OUTLINE_VALID = { 150, 255, 176 };
 GridRGB const BUILDGRID_OUTLINE_INVALID = { 255, 84, 64 };
 
@@ -111,12 +115,12 @@ float const BUILDGRID_BOUNDARY_HALF_WIDTH = 0.75f;			// Pixels.
 float const BUILDGRID_EDGE_LINE_ALPHA = 0.16f;				// First cell past the area; fading to nothing over the fade cells.
 float const BUILDGRID_FAR_STRENGTH = 0.50f;					// Strength of the range grid at the edge of the area (1 beside the base).
 float const BUILDGRID_FOOT_VALID_ALPHA = 0.22f;
+float const BUILDGRID_FOOT_LEVEL_ALPHA = 0.28f;
 float const BUILDGRID_FOOT_INVALID_ALPHA = 0.30f;
 float const BUILDGRID_FOOT_CROSS_HALF_WIDTH = 0.75f;			// Pixels.
 float const BUILDGRID_FOOT_CROSS_ALPHA = 0.85f;
 float const BUILDGRID_OUTLINE_HALF_WIDTH = 1.00f;
 float const BUILDGRID_OUTLINE_ALPHA = 0.90f;
-int const BUILDGRID_GPU_FILL_BAND = 4;						// GPU world view: fill rows per quad.
 
 enum GridState : unsigned char {
 	GRID_BUILD,
@@ -168,6 +172,7 @@ struct FootCell {
 	Cell Where;
 	bool Valid;
 	bool Movable;
+	bool Affordable;
 };
 FootCell _Foot[BUILDGRID_MAX_FOOTPRINT];
 int _FootCount = 0;
@@ -217,7 +222,9 @@ bool Is_Cell_Clear(CellClass const * cellptr, BuildingTypeClass * type, bool fog
 		return(false);
 	}
 	if (fogged) {
-		return(cellptr->Is_Clear_To_Build(type->Speed, NULL, PlayerPtr) && !cellptr->Is_Set_Closed_To_Building());
+		bool const fog_level = BuildLevelPlan::Can_Use(PlayerPtr, type) && cellptr->Ramp != RAMP_NONE
+			&& BuildLevelPlan::Cell_Levelable_Fog(cellptr->CellID);
+		return(cellptr->Is_Clear_To_Build(type->Speed, NULL, PlayerPtr, fog_level) && !cellptr->Is_Set_Closed_To_Building());
 	}
 	if (cellptr->Is_Clear_To_Build(type->Speed, type, PlayerPtr)) {
 		return(true);
@@ -228,6 +235,11 @@ bool Is_Cell_Clear(CellClass const * cellptr, BuildingTypeClass * type, bool fog
 	// Pavement that levels may take a slope its levelling can reshape (paveplan.h).
 	if (type->ToTile != NULL && type->IsPaveLevels && RuleGate::Pavement_Levels() && cellptr->Ramp != RAMP_NONE
 		&& Can_Level_Cell(cellptr->CellID) && cellptr->Is_Clear_To_Build(type->Speed, type, PlayerPtr, true)) {
+		return(true);
+	}
+	// Ordinary structures under Definitive rules may level a slope their levelling can reshape (buildlevelplan.h).
+	if (BuildLevelPlan::Can_Use(PlayerPtr, type) && cellptr->Ramp != RAMP_NONE
+		&& BuildLevelPlan::Cell_Levelable(cellptr->CellID) && cellptr->Is_Clear_To_Build(type->Speed, type, PlayerPtr, true)) {
 		return(true);
 	}
 	bool hidden = false;
@@ -243,7 +255,9 @@ bool Is_Cell_Clear(CellClass const * cellptr, BuildingTypeClass * type, bool fog
 	if (!hidden) {
 		return(false);
 	}
-	return(cellptr->Is_Clear_To_Build(type->Speed, NULL, PlayerPtr) && !cellptr->Is_Set_Closed_To_Building());
+	bool const hidden_level = BuildLevelPlan::Can_Use(PlayerPtr, type) && cellptr->Ramp != RAMP_NONE
+		&& BuildLevelPlan::Cell_Levelable_Fog(cellptr->CellID);
+	return(cellptr->Is_Clear_To_Build(type->Speed, NULL, PlayerPtr, hidden_level) && !cellptr->Is_Set_Closed_To_Building());
 }
 
 
@@ -581,9 +595,11 @@ struct GridPen {
 
 
 // Where the grid is drawn: the locked tactical part of the composite (tactical pixels, 0,0 = the
-// view's top left), or the GPU overlay lists while the GPU draws the world.
+// view's top left), the GPU_FX_GROUND world-ground pass (underneath units and structures), or the
+// GPU overlay list (cursor footprint / wall run drawn over objects and shroud).
 struct GridTarget {
 	bool Gpu;
+	bool Ground;
 	bool Fast;				// 5-6-5 pixels: the one-multiply blend.
 	unsigned char * Base;
 	int Stride;
@@ -732,41 +748,26 @@ void Cpu_Stroke(GridTarget const & target, float x0, float y0, float x1, float y
 }
 
 
-// GPU world view: the quad's fill as translucent rectangles, a band of rows each (tactical pixels).
-void Gpu_Fill(float const px[4], float const py[4], GridPen const & pen, float alpha)
+// GPU world view: true 4-corner terrain-conforming fill. Ground-layer grids (build range, zones,
+// marks) emit a single 4-corner quad into GPU_FX_GROUND (beneath sprites/3D meshes); cursor
+// footprint/run overlays emit a single 4-corner quad into the GPU overlay layer.
+void Gpu_Fill(GridTarget const & target, float const px[4], float const py[4], GridPen const & pen, float alpha)
 {
-	float const top = std::max(std::min(std::min(py[0], py[1]), std::min(py[2], py[3])), 0.0f);
-	float const bottom = std::min(std::max(std::max(py[0], py[1]), std::max(py[2], py[3])), (float)TacticalRect.Height);
-	for (float band = std::floor(top); band < bottom; band += (float)BUILDGRID_GPU_FILL_BAND) {
-		float const y0 = std::max(band, top);
-		float const y1 = std::min(band + (float)BUILDGRID_GPU_FILL_BAND, bottom);
-		if (y1 <= y0) {
-			continue;
-		}
-		float const sy = (y0 + y1) * 0.5f;
-		float lo = 1.0e9f;
-		float hi = -1.0e9f;
-		for (int i = 0; i < 4; i++) {
-			int const j = (i + 1) & 3;
-			if ((py[i] <= sy) != (py[j] <= sy)) {
-				float const x = px[i] + (sy - py[i]) * (px[j] - px[i]) / (py[j] - py[i]);
-				lo = std::min(lo, x);
-				hi = std::max(hi, x);
-			}
-		}
-		lo = std::max(lo, 0.0f);
-		hi = std::min(hi, (float)TacticalRect.Width);
-		if (hi > lo) {
-			GpuPost_Add_Overlay_Rect(lo, y0, hi, y1, pen.R, pen.G, pen.B, alpha);
-		}
+	if (alpha <= 0.0f) {
+		return;
 	}
+	if (!target.Ground) {
+		GpuPost_Add_Overlay_Quad(px[0], py[0], px[1], py[1], px[2], py[2], px[3], py[3], pen.R, pen.G, pen.B, alpha);
+		return;
+	}
+	GpuPost_Fx_Quad(GPU_FX_GROUND, GPU_FX_ALPHA, px[0], py[0], px[1], py[1], px[2], py[2], px[3], py[3], pen.R, pen.G, pen.B, alpha);
 }
 
 
 void Draw_Fill(GridTarget const & target, float const px[4], float const py[4], GridPen const & pen, float alpha)
 {
 	if (target.Gpu) {
-		Gpu_Fill(px, py, pen, alpha);
+		Gpu_Fill(target, px, py, pen, alpha);
 	} else {
 		Cpu_Fill(target, px, py, pen, alpha);
 	}
@@ -775,7 +776,9 @@ void Draw_Fill(GridTarget const & target, float const px[4], float const py[4], 
 
 void Draw_Hairline(GridTarget const & target, float x0, float y0, float x1, float y1, GridPen const & pen, float alpha)
 {
-	if (target.Gpu) {
+	if (target.Ground) {
+		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, x0, y0, x1, y1, 0.5f, pen.R, pen.G, pen.B, alpha, alpha);
+	} else if (target.Gpu) {
 		GpuPost_Add_Overlay_Line(x0, y0, x1, y1, 0.5f, pen.R, pen.G, pen.B, alpha, GPU_WEATHER_ALPHA);
 	} else {
 		Cpu_Hairline(target, x0, y0, x1, y1, pen, alpha);
@@ -785,8 +788,11 @@ void Draw_Hairline(GridTarget const & target, float x0, float y0, float x1, floa
 
 void Draw_Stroke(GridTarget const & target, float x0, float y0, float x1, float y1, float half_width, GridPen const & pen, float alpha)
 {
-	if (target.Gpu) {
-		GpuPost_Add_Overlay_Line(x0, y0, x1, y1, half_width, pen.R, pen.G, pen.B, alpha, GPU_WEATHER_ALPHA);
+	if (target.Ground) {
+		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, x0, y0, x1, y1, half_width, pen.R, pen.G, pen.B, alpha, alpha);
+	} else if (target.Gpu) {
+		// Drawn after the zoom, in display pixels: the footprint's edges and crosses stay sharp instead of growing into steps.
+		UnitInd_Line(x0, y0, x1, y1, UnitInd_Is_Zoomed() ? half_width * UnitInd_Scale() : half_width, pen.R, pen.G, pen.B, alpha);
 	} else {
 		Cpu_Stroke(target, x0, y0, x1, y1, half_width, pen, alpha);
 	}
@@ -794,14 +800,16 @@ void Draw_Stroke(GridTarget const & target, float x0, float y0, float x1, float 
 
 
 /*
- * Opens the place the grid is drawn into. GPU world view (gpusprite.h GpuSprite_Skip_Cpu): the
- * composite holds no ground, so everything goes to the GPU overlay lists, which the presenter
- * draws with the interface, after every weather operation and the shroud. Normal display path:
- * the composite is locked at the tactical view's top left (a nested lock of the frame's own).
+ * Opens the place the grid is drawn into. GPU world view (gpusprite.h GpuSprite_Skip_Cpu):
+ * ground-layer grids go to GPU_FX_GROUND (drawn before sprites/3D meshes so units and buildings
+ * stand cleanly above the grid); cursor footprints and wall runs go to the GPU overlay list
+ * (above objects and shroud). Normal display path: the composite is locked at the tactical view's
+ * top left (a nested lock of the frame's own).
  */
-bool Open_Target(GridTarget & target, Surface & composite)
+bool Open_Target(GridTarget & target, Surface & composite, bool on_ground = false)
 {
 	target.Gpu = GpuSprite_Skip_Cpu;
+	target.Ground = target.Gpu && on_ground && GpuPost_Fx_Recording();
 	target.Fast = Pixel_Format().Is565;
 	target.Base = NULL;
 	target.Stride = 0;
@@ -865,13 +873,15 @@ inline void Quad_Point(float const px[4], float const py[4], float u, float v, f
 }
 
 
-// One cursor cell's fill and its mark: green, red with a cross, or amber with a diamond (movable).
-void Paint_Foot_Cell(GridTarget const & target, float const px[4], float const py[4], bool valid, bool movable)
+// One cursor cell's fill and its mark: green, amber/blue (levelled), red with a cross, or amber with a diamond (movable).
+void Paint_Foot_Cell(GridTarget const & target, float const px[4], float const py[4], bool valid, bool movable, int level_dir = 0)
 {
 	static GridPen const foot_valid(BUILDGRID_FOOT_VALID);
 	static GridPen const foot_invalid(BUILDGRID_FOOT_INVALID);
 	static GridPen const foot_cross(BUILDGRID_FOOT_CROSS);
 	static GridPen const foot_movable(BUILDGRID_FOOT_MOVABLE);
+	static GridPen const foot_cut(BUILDGRID_FOOT_LEVEL_CUT);
+	static GridPen const foot_fill(BUILDGRID_FOOT_LEVEL_FILL);
 	if (movable) {
 		Draw_Fill(target, px, py, foot_movable, BUILDGRID_FOOT_INVALID_ALPHA);
 		static float const diamond[4][2] = { { 0.5f, 0.28f }, { 0.72f, 0.5f }, { 0.5f, 0.72f }, { 0.28f, 0.5f } };
@@ -882,6 +892,10 @@ void Paint_Foot_Cell(GridTarget const & target, float const px[4], float const p
 			Quad_Point(px, py, diamond[j][0], diamond[j][1], bx, by);
 			Draw_Stroke(target, ax, ay, bx, by, BUILDGRID_FOOT_CROSS_HALF_WIDTH, foot_cross, BUILDGRID_FOOT_CROSS_ALPHA);
 		}
+		return;
+	}
+	if (valid && level_dir != 0) {
+		Draw_Fill(target, px, py, level_dir < 0 ? foot_cut : foot_fill, BUILDGRID_FOOT_LEVEL_ALPHA);
 		return;
 	}
 	Draw_Fill(target, px, py, valid ? foot_valid : foot_invalid, valid ? BUILDGRID_FOOT_VALID_ALPHA : BUILDGRID_FOOT_INVALID_ALPHA);
@@ -977,7 +991,7 @@ void BuildGrid_Draw(Surface & composite)
 	}
 
 	GridTarget target;
-	if (!Open_Target(target, composite)) {
+	if (!Open_Target(target, composite, true)) {
 		return;
 	}
 
@@ -1097,7 +1111,7 @@ void BuildGrid_Draw(Surface & composite)
 }
 
 
-bool BuildGrid_Footprint_Cell(CellClass const & cell, bool valid, bool after_objects, bool movable)
+bool BuildGrid_Footprint_Cell(CellClass const & cell, bool valid, bool after_objects, bool movable, int level_dir, bool affordable)
 {
 	movable = movable && !valid;
 	if (Debug_Map || PlayerPtr == NULL || TacticalMap == NULL || Map.PendingObject == NULL || Map.PendingObject->RTTI != RTTI_BUILDINGTYPE) {
@@ -1127,6 +1141,7 @@ bool BuildGrid_Footprint_Cell(CellClass const & cell, bool valid, bool after_obj
 			if (_Foot[index].Where == cell.CellID) {
 				_Foot[index].Valid = valid;
 				_Foot[index].Movable = movable;
+				_Foot[index].Affordable = affordable;
 				return(true);
 			}
 		}
@@ -1134,6 +1149,7 @@ bool BuildGrid_Footprint_Cell(CellClass const & cell, bool valid, bool after_obj
 			_Foot[_FootCount].Where = cell.CellID;
 			_Foot[_FootCount].Valid = valid;
 			_Foot[_FootCount].Movable = movable;
+			_Foot[_FootCount].Affordable = affordable;
 			_FootCount++;
 		}
 		return(true);
@@ -1151,7 +1167,7 @@ bool BuildGrid_Footprint_Cell(CellClass const & cell, bool valid, bool after_obj
 	};
 	bool waits = false;
 	for (int index = 0; index < _FootCount; index++) {
-		all_valid = all_valid && (_Foot[index].Valid || _Foot[index].Movable);
+		all_valid = all_valid && (_Foot[index].Valid || _Foot[index].Movable) && _Foot[index].Affordable;
 		waits = waits || _Foot[index].Movable;
 	}
 
@@ -1193,7 +1209,7 @@ bool BuildGrid_Footprint_Cell(CellClass const & cell, bool valid, bool after_obj
 		}
 	}
 	static GridPen const foot_movable(BUILDGRID_FOOT_MOVABLE);
-	Paint_Foot_Cell(target, px, py, valid, movable);
+	Paint_Foot_Cell(target, px, py, valid, movable, level_dir);
 
 	/*
 	 * The outline round the whole footprint: this cell's edges that face out of it, in the one
@@ -1304,7 +1320,7 @@ static void Draw_Zone_Cells(Surface & composite, int x0, int y0, int x1, int y1,
 	}
 
 	GridTarget target;
-	if (!Open_Target(target, composite)) {
+	if (!Open_Target(target, composite, true)) {
 		return;
 	}
 
@@ -1381,7 +1397,7 @@ void BuildGrid_Draw_Marks(Surface & composite, BuildGridMark const * marks, int 
 	static int const corner_py[4] = { 0, 0, CELL_LEPTON_H, CELL_LEPTON_H };
 
 	GridTarget target;
-	if (!Open_Target(target, composite)) {
+	if (!Open_Target(target, composite, true)) {
 		return;
 	}
 

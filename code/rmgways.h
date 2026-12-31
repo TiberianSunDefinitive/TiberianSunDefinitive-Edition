@@ -38,6 +38,11 @@ namespace RMGWays
 	constexpr int JOIN_LEAST = 6;		// the length of such a road, in cells
 	constexpr int JOIN_MOST = 62;
 	constexpr int PATH_MOST = 34;		// a longer one is no footpath
+	constexpr bool Takes_Traffic(Kind kind)
+	{
+		return(kind == Kind::WIDE || kind == Kind::NARROW);
+	}
+
 	constexpr int VILLAGE_LEAST = 8;	// cells of road that make a village
 
 	// How many places of a map of this size roads join: one to three.

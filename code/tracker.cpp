@@ -43,6 +43,7 @@
 #include "aircraft.h"
 #include "building.h"
 #include "infantry.h"
+#include "liveplay.h"
 #include "object.h"
 #include "partsys.h"
 #include "rules.h"
@@ -133,7 +134,11 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 		Tacitus::Detach(target, all);
 		TrigSound::Detach(target, all);
 		KamikazeTracker::Detach(target, all);
+		bool const returnable = LivePlay::Is_Returnable();	// Undo can bring it back to those who had it in mind.
 		for (index = 0; index < ObjectPtrTracker.Count(); index++) {
+			if (returnable && LivePlay::Keeps_In_Mind(*ObjectPtrTracker[index])) {
+				continue;
+			}
 			ObjectPtrTracker[index]->Detach(target, all);
 		}
 		if (TacticalMap != NULL) {

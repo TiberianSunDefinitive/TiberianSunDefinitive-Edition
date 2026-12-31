@@ -160,13 +160,13 @@ Scope::~Scope(void)
 }
 
 
-int Parts_For(int rows, int min_rows_per_part)
+int Parts_For(int rows, int min_rows_per_part, int parts_per_thread)
 {
 	if (_IsWorker || _Threads.empty() || _ScopeDepth <= 0 || _Running || rows <= 0) {
 		return(1);
 	}
 	int const by_rows = rows / std::max(1, min_rows_per_part);
-	return(std::clamp(by_rows, 1, (int)_Threads.size() + 1));
+	return(std::clamp(by_rows, 1, ((int)_Threads.size() + 1) * parts_per_thread));
 }
 
 

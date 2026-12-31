@@ -1,6 +1,6 @@
 ---
 title: Command bar and heads-up display
-summary: "The new in-match command bar, its chat panel, and the dropship bay panel Orbital Drop adds."
+summary: "The command bar, chat panel, scoreboard, and Orbital Drop bay during a match."
 category: interface-controls
 keys: []
 related:
@@ -11,6 +11,10 @@ related:
   - type: system
     id: starting-forces
 ---
+
+## Opening and closing panels
+
+The chat panel expands from the **Chat** button, the scoreboard from the top of the playfield, and the Orbital Drop bay from its tab on the left. Closing a panel returns it to the same place. Toggling it again during the animation reverses the movement. Choose **Options > Accessibility > Reduce flashes > Reduced** to open and close these panels immediately.
 
 ## Chat panel
 

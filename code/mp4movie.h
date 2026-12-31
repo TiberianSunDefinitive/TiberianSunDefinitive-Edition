@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 /// <summary>
 /// Resolves a replacement MP4 file matching a VQA movie name (e.g. "GDI01_SB.VQA" ->
@@ -36,6 +37,17 @@ class Mp4MoviePlayer
 		Mp4MoviePlayer & operator = (Mp4MoviePlayer const &) = delete;
 
 		bool Open(std::wstring const & path, int volume, bool allow_audio);
+		struct Nv12Frame {
+			std::vector<uint8_t> Planes;
+			int Width = 0;
+			int Height = 0;
+			bool Bt709 = true;
+			bool FullRange = false;
+			double Seconds = 0.0;
+		};
+
+		bool Open_Nv12(std::wstring const & path, int volume, bool allow_audio);
+		bool Walk_Nv12(Nv12Frame & frame, bool & finished);
 		void Close(void);
 		bool Reset(void);
 		bool Seek_To_Frame(int frame);
@@ -61,6 +73,7 @@ class Mp4MoviePlayer
 		bool Walk(LockFn lock_cb, UnlockFn unlock_cb, DrawFn draw_cb, void * user, bool & finished);
 
 	private:
+		bool Step(LockFn lock_cb, UnlockFn unlock_cb, DrawFn draw_cb, void * user, Nv12Frame * frame, bool & finished);
 		struct Impl;
 		Impl * Pimpl;
 };

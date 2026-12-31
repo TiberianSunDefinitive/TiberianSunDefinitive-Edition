@@ -12,6 +12,9 @@
 #include "vidscale.h"
 
 #include "dsurface.h"
+#include "globals.h"
+#include "goptions.h"
+#include "movieview.h"
 #include "rect.h"
 #include "surface.h"
 #include "video.h"
@@ -151,54 +154,18 @@ void Get_Logical_Cursor_Pos(HWND window, POINT & point)
 
 
 /// <summary>
-/// Calculates the FMV display rectangle that preserves the 4:3 theatrical aspect ratio.
-/// Tiberian Sun VQA movies (320x200 or 640x400) were produced for 4:3 CRT displays with non-square
-/// pixels. On modern widescreen (16:9, 16:10, 21:9) and 4K displays with square pixels, stretching
-/// directly by pixel dimensions distorts actors horizontally.
-/// This routine maps them into a centered 4:3 rectangle with proper pillarboxing or letterboxing.
+/// Calculates the centered full-screen movie destination rectangle under the chosen MovieView::Shape.
 /// </summary>
-/// <param name="movie_width">Width of the source movie in pixels.</param>
-/// <param name="movie_height">Height of the source movie in pixels.</param>
-/// <param name="screen_width">Width of the screen canvas.</param>
-/// <param name="screen_height">Height of the screen canvas.</param>
-/// <returns>Rect; Centered destination rectangle preserving 4:3 theatrical aspect ratio.</returns>
+Rect Video_Calculate_FMV_Rect(int movie_width, int movie_height, int screen_width, int screen_height, int shape)
+{
+	MovieView::Rect const r = MovieView::Compute_Rect(movie_width, movie_height, screen_width, screen_height, shape);
+	return(Rect(r.X, r.Y, r.Width, r.Height));
+}
+
+
 Rect Video_Calculate_FMV_Rect(int movie_width, int movie_height, int screen_width, int screen_height)
 {
-	if (movie_width <= 0 || movie_height <= 0 || screen_width <= 0 || screen_height <= 0) {
-		return Rect(0, 0, 0, 0);
-	}
-
-	// Standard theatrical aspect ratio for Tiberian Sun VQA cinematics
-	double target_dar = 4.0 / 3.0;
-
-	// Respect explicit non-standard / widescreen movies
-	double src_aspect = (double)movie_width / (double)movie_height;
-	if (std::abs(src_aspect - 1.6) > 0.05 && std::abs(src_aspect - (4.0 / 3.0)) > 0.05) {
-		target_dar = src_aspect;
-	}
-
-	double screen_aspect = (double)screen_width / (double)screen_height;
-	int dest_w = 0;
-	int dest_h = 0;
-
-	if (screen_aspect > target_dar) {
-		// Screen is wider than 4:3 (e.g. 16:9, 16:10, 21:9 widescreen) -> Pillarbox (bars on left/right)
-		dest_h = screen_height;
-		dest_w = (int)std::floor((double)dest_h * target_dar + 0.5);
-		if (dest_w > screen_width) dest_w = screen_width;
-		if (dest_w % 2 != 0) dest_w--; // Align to even boundary
-	} else {
-		// Screen is taller than 4:3 (e.g. 5:4 1280x1024) -> Letterbox (bars on top/bottom)
-		dest_w = screen_width;
-		dest_h = (int)std::floor((double)dest_w / target_dar + 0.5);
-		if (dest_h > screen_height) dest_h = screen_height;
-		if (dest_h % 2 != 0) dest_h--;
-	}
-
-	int dest_x = (screen_width - dest_w) / 2;
-	int dest_y = (screen_height - dest_h) / 2;
-
-	return Rect(dest_x, dest_y, dest_w, dest_h);
+	return(Video_Calculate_FMV_Rect(movie_width, movie_height, screen_width, screen_height, Options.MovieShape));
 }
 
 

@@ -289,6 +289,19 @@ namespace RMGUndergrowth
 	}
 
 
+	// The undergrowth of a wood changes no further from a field than its trees do. The open Badlands keep the wide belts.
+	constexpr int WOODS_CHANGED_REACH = 1;
+	constexpr int WOODS_TOUCHED_REACH = 3;
+
+	template<class Roll>
+	int Woods_Stage_Of(int distance, Roll && roll)
+	{
+		int const chance = (int)roll(0, 99);
+		if (distance <= WOODS_CHANGED_REACH) return(chance < 75 ? 2 : chance < 93 ? 1 : 0);
+		return(distance <= WOODS_TOUCHED_REACH && chance < 60 ? 1 : 0);
+	}
+
+
 	// The generator's trees, TREE01 to TREE20: conifers, but for two dead trunks and two arbutus.
 	constexpr int TREES = 20;
 	constexpr int TREE_ROOM = 2;			// cells between two of one picture,
@@ -322,10 +335,10 @@ namespace RMGUndergrowth
 
 	// How far Tiberium reaches into a wood, in hundredths of a cell: most trees are changed up to the first of them, most are touched
 	// up to the second, and single ones up to the last.
-	constexpr int TREES_CHANGED = 260;
-	constexpr int TREES_TOUCHED = 560;
-	constexpr int TREES_LAST = 860;
-	constexpr int TREE_REACH = 11;			// cells looked at round a tree, for the edge is ragged
+	constexpr int TREES_CHANGED = 150;
+	constexpr int TREES_TOUCHED = 320;
+	constexpr int TREES_LAST = 480;
+	constexpr int TREE_REACH = 5;			// cells looked at round a tree, for the edge is ragged
 
 	// The distance of two cells in hundredths of one.
 	constexpr int Distance(int x, int y)
@@ -372,14 +385,14 @@ namespace RMGUndergrowth
 
 	/*
 	 * What Tiberium at a distance in hundredths of a cell has made of a tree. The noise moves the edge of the belt by up
-	 * to 1.7 cells and a draw by half a cell more.
+	 * to 0.85 cells and a draw by another quarter cell.
 	 */
 	template<class Roll>
 	int Tree_Stage(int distance, int noise, Roll && roll)
 	{
-		int const jitter = (int)roll(-50, 50);
+		int const jitter = (int)roll(-25, 25);
 		int const chance = (int)roll(0, 99);
-		int const edge = distance + noise * 17 / 10 + jitter;
+		int const edge = distance + noise * 17 / 20 + jitter;
 		if (edge < TREES_CHANGED && chance < 72) return(2);
 		if (edge < TREES_TOUCHED && chance < 86) return(1);
 		return(edge < TREES_LAST && chance < 18 ? 1 : 0);

@@ -5121,7 +5121,29 @@ int Build_Hotkey_String(KeyNumType key, char * buffer)
 		lparam |= (1 << 24);
 	}
 
-	GetKeyNameText(lparam, key_name, sizeof(key_name));
+	// Without the extended bit Windows names these as their number pad twins.
+	switch (key & 0xFF) {
+		case VK_PRIOR: case VK_NEXT: case VK_END: case VK_HOME:
+		case VK_LEFT: case VK_UP: case VK_RIGHT: case VK_DOWN:
+		case VK_INSERT: case VK_DELETE: case VK_DIVIDE: case VK_NUMLOCK: case VK_APPS: case VK_CANCEL:
+			lparam |= (1 << 24);
+			break;
+		case VK_PAUSE:
+			// Windows maps Pause to no scan code; its name is under Num Lock's without the extended bit.
+			lparam |= (0x45 << 16);
+			break;
+	}
+
+	// The browser and media keys share their scan codes with letters and would be named as those.
+	bool const media = (key & 0xFF) >= VK_BROWSER_BACK && (key & 0xFF) <= VK_LAUNCH_APP2;
+	if (media || GetKeyNameText(lparam, key_name, sizeof(key_name)) <= 0) {
+		// The mouse's middle button has no scan code and so no name of its own.
+		if ((key & 0xFF) == VK_MBUTTON) {
+			strcpy(key_name, "Middle Mouse");
+		} else {
+			snprintf(key_name, sizeof(key_name), "Key %d", key & 0xFF);
+		}
+	}
 	strcat(buffer, key_name);
 
 	return(0);

@@ -371,15 +371,15 @@ int main()
 		{ 384 + 40, 1.6f, -28.9f, "folded, the pylon up" }, { 384 + 30, 3.7f, -20.4f, "folded, ten pixels down" }
 	};
 	for (auto const & lens : lenses) {
-		Spot const at = Gun_Lens(lens.Frame);
+		Spot const at = Gun_Lens(Gun_Pose(lens.Frame));
 		char what[96];
 		std::snprintf(what, sizeof(what), "the lens, %s", lens.What);
 		Check(std::hypot(at.X - lens.X, at.Y - lens.Y) < 0.3f, what);
 	}
 	bool steady = true;
 	for (int frame = GUN_FOLD + 1; frame < GUN_FRAMES / 2; frame++) {
-		Spot const a = Gun_Lens(frame - 1);
-		Spot const b = Gun_Lens(frame);
+		Spot const a = Gun_Lens(Gun_Pose(frame - 1));
+		Spot const b = Gun_Lens(Gun_Pose(frame));
 		steady = steady && std::hypot(b.X - a.X, b.Y - a.Y) < 4.0f;
 	}
 	Check(steady, "the lens moves with the lift, without a jump");
@@ -396,11 +396,11 @@ int main()
 			float const z = 50.0f;		// The middle of a unit over the ground.
 			Aim const aim = Aim_Along(x, y, z - GUN_LINE_LEPTONS);
 			int const frame = Gun_Frame(0.0f, Gun_Turn(aim.Heading, 0.0f, true), aim.Pitch);
-			Spot const lens = Gun_Lens(frame);
+			GunPose const pose = Gun_Pose(frame);
+			Spot const lens = Gun_Lens(pose);
 			// The target on the screen, a cell being 48 pixels wide and 24 high, and the ring's middle as the lens of a longer barrel.
 			float const to_x = (x - y) * 24.0f / 256.0f - lens.X;
 			float const to_y = (x + y) * 12.0f / 256.0f - z * 0.11482f - lens.Y;
-			GunPose const pose = Gun_Pose(frame);
 			float const ring_x = (GUN_RING - GUN_LENS) * std::cos(pose.Pitch) * std::cos(pose.Heading);
 			float const ring_y = -(GUN_RING - GUN_LENS) * (0.5f * std::cos(pose.Pitch) * std::sin(pose.Heading) + VIEW_RISE * std::sin(pose.Pitch));
 			worst = std::max(worst, std::fabs(to_x * ring_y - to_y * ring_x) / std::hypot(to_x, to_y));
@@ -412,24 +412,25 @@ int main()
 	// Its parts: whole, in order, and cut where the gun is in front.
 	bool whole = true;
 	for (int frame = 0; frame < GUN_FRAMES / 2; frame++) {
+		GunPose const pose = Gun_Pose(frame);
 		for (float length : { 0.01f, 3.0f, 9.0f, 60.0f, 400.0f }) {
 			BeamPart parts[BEAM_PARTS];
-			int const count = Beam_Parts(frame, length, 2.0f, parts);
+			int const count = Beam_Parts(pose, length, 2.0f, parts);
 			whole = whole && count >= 1 && count <= BEAM_PARTS && parts[0].From == -2.0f && parts[count - 1].To == length + 2.0f;
 			for (int i = 0; i < count; i++) {
 				whole = whole && parts[i].To > parts[i].From && (i == 0 || parts[i].From == parts[i - 1].To);
 			}
-			whole = whole && (length < 60.0f || !parts[count - 1].Behind) && (frame < GUN_FOLD || (count == 1 && !parts[0].Behind));
+			whole = whole && (length < 60.0f || !parts[count - 1].Behind) && (pose.Ready || (count == 1 && !parts[0].Behind));
 		}
 	}
 	Check(whole, "the parts of a beam make up all of it, and past the gun nothing covers it");
 	{
 		BeamPart parts[BEAM_PARTS];
-		Check(Beam_Parts(200, 60.0f, 2.0f, parts) == 3 && parts[1].Behind && std::fabs(parts[1].From - 7.3f) < 0.05f && std::fabs(parts[1].To - 9.3f) < 0.05f,
+		Check(Beam_Parts(Gun_Pose(200), 60.0f, 2.0f, parts) == 3 && parts[1].Behind && std::fabs(parts[1].From - 7.3f) < 0.05f && std::fabs(parts[1].To - 9.3f) < 0.05f,
 			"across the screen: only the ring's rim is in front of it");
-		Check(Beam_Parts(216, 60.0f, 2.0f, parts) == 4 && parts[0].Behind && std::fabs(parts[0].To - 1.7f) < 0.05f && parts[2].Behind && parts[2].From > 4.15f,
+		Check(Beam_Parts(Gun_Pose(216), 60.0f, 2.0f, parts) == 4 && parts[0].Behind && std::fabs(parts[0].To - 1.7f) < 0.05f && parts[2].Behind && parts[2].From > 4.15f,
 			"away from the viewer: the muzzle's edge covers its start, and the ring what lies behind it");
-		Check(Beam_Parts(248, 60.0f, 2.0f, parts) == 3 && parts[1].Behind && parts[1].To < 4.15f, "toward the viewer: it comes out through the ring's hole");
+		Check(Beam_Parts(Gun_Pose(248), 60.0f, 2.0f, parts) == 3 && parts[1].Behind && parts[1].To < 4.15f, "toward the viewer: it comes out through the ring's hole");
 	}
 
 	// The gun follows: the shorter way, never faster than told, and it arrives.

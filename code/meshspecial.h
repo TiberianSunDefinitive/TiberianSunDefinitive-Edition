@@ -10,6 +10,7 @@
 #pragma once
 
 #include "meshpose.h"
+#include "walkfeet.h"
 
 #include <algorithm>
 #include <cmath>
@@ -122,33 +123,33 @@ inline constexpr float CLAW_TOOL[2] = { 6.55f, -0.10f };
 inline constexpr float RAM_MAX = 4.0f;
 inline constexpr float LIFT = 1.2f;
 inline constexpr float NEAR_REACH = 16.0f;
-inline constexpr float POINT_Z = 10.0f;
-inline constexpr float POINT_R = 29.6f;
-inline constexpr float POINT_SLOPE = 0.3f;
+inline constexpr float POINT_Z = 14.5f;
+inline constexpr float POINT_R = 29.5f;
+inline constexpr float POINT_SLOPE = 0.25f;
 inline constexpr float OVER_HULL[4] = { -14.6f, 18.6f, 12.6f, 15.0f };
 inline constexpr float BESIDE = 9.0f;
 inline constexpr float COVERS[2] = { 14.2f, 11.9f };
 inline constexpr float BEAD[2] = { 0.35f, 0.8f };
 inline constexpr float UP_CLEAR = 2.0f;
-inline constexpr float CYCLE = 17.9f;
-inline constexpr float PULL = 5.0f;
-
-inline constexpr float FAR_KEYS[7][2] = {
-	{ 4.0f, 23.0f }, { 6.0f, 25.0f }, { 8.0f, 26.9f }, { 10.0f, 28.0f },
-	{ 12.0f, 28.8f }, { 14.0f, 29.3f }, { 18.0f, 29.3f }
+inline constexpr float FAR_KEYS[8][2] = {
+	{ 4.0f, 23.0f }, { 6.0f, 25.0f }, { 8.0f, 26.9f }, { 10.0f, 28.1f },
+	{ 12.0f, 29.0f }, { 14.0f, 29.8f }, { 16.0f, 30.3f }, { 20.0f, 30.5f }
 };
 
 inline constexpr float WINDOW[J_COUNT][2] = {
-	{ 0.00f, 0.20f }, { 0.14f, 0.56f }, { 0.30f, 0.78f }, { 0.32f, 0.84f },
-	{ 0.42f, 0.88f }, { 0.46f, 0.92f }, { 0.48f, 0.90f }, { 0.66f, 0.92f },
-	{ 0.72f, 0.96f }, { 0.74f, 1.00f }
+	{ 0.00f, 0.14f }, { 0.04f, 0.45f }, { 0.12f, 0.72f }, { 0.14f, 0.78f },
+	{ 0.20f, 0.84f }, { 0.24f, 0.88f }, { 0.22f, 0.84f }, { 0.42f, 0.86f },
+	{ 0.46f, 0.90f }, { 0.48f, 0.95f }
 };
 
 inline constexpr float SPEED[J_COUNT] = {
-	2.0f, 70.0f, 48.0f, 60.0f, 60.0f, 75.0f, 5.0f, 130.0f, 130.0f, 1.6f
+	6.5f, 220.0f, 150.0f, 185.0f, 185.0f, 215.0f, 15.0f, 300.0f, 300.0f, 5.2f
 };
 
-inline constexpr float WELDS[3][2] = { { 0.75f, 2.75f }, { 4.95f, 6.95f }, { 9.35f, 11.35f } };
+inline constexpr float CYCLE = 11.10f;
+inline constexpr float PULL = 11.0f;
+
+inline constexpr float WELDS[3][2] = { { 0.05f, 1.85f }, { 3.10f, 4.70f }, { 8.75f, 10.15f } };
 
 struct ScriptKey
 {
@@ -162,28 +163,47 @@ inline constexpr float W1[2] = { 0.9f, 3.5f };
 inline constexpr float W2[2] = { 0.2f, -3.6f };
 inline constexpr float GRIP[2] = { -1.4f, -1.2f };
 
+// Starts lowered on W0 so the welding arc strikes immediately on arrival; claw grip runs mid-cycle at ~5.6 s.
 inline constexpr ScriptKey KEYS[21] = {
-	{  0.0f, W0[0],   W0[1],   0.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{  0.5f, W0[0],   W0[1],   0.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{  2.8f, W0[0],   W0[1],   1.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{  3.3f, W0[0],   W0[1],   1.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{  4.2f, W1[0],   W1[1],   0.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{  4.7f, W1[0],   W1[1],   0.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{  7.0f, W1[0],   W1[1],   1.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{  7.5f, W1[0],   W1[1],   1.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{  8.6f, W2[0],   W2[1],   0.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{  9.1f, W2[0],   W2[1],   0.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{ 11.4f, W2[0],   W2[1],   1.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{ 11.9f, W2[0],   W2[1],   1.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
-	{ 13.0f, GRIP[0], GRIP[1], 0.0f, 1.3f, 1.0f,  0.0f, 46.0f, 0.0f },
-	{ 13.6f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f,  0.0f, 46.0f, 0.0f },
-	{ 14.1f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f,  0.0f, -4.0f, 0.0f },
-	{ 14.4f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f,  0.0f, -4.0f, 0.0f },
-	{ 15.5f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f, 90.0f, -4.0f, 0.0f },
-	{ 15.8f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f, 90.0f, -4.0f, 0.0f },
-	{ 16.3f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f, 90.0f, 46.0f, 0.0f },
-	{ 16.8f, GRIP[0], GRIP[1], 0.0f, 1.3f, 1.0f, 90.0f, 46.0f, 0.0f },
-	{ 17.9f, W0[0],   W0[1],   0.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f }
+	{  0.00f, W0[0],   W0[1],   0.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{  1.90f, W0[0],   W0[1],   1.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{  2.20f, W0[0],   W0[1],   1.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{  2.75f, W1[0],   W1[1],   0.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{  3.05f, W1[0],   W1[1],   0.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{  4.75f, W1[0],   W1[1],   1.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{  5.05f, W1[0],   W1[1],   1.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{  5.65f, GRIP[0], GRIP[1], 0.0f, 1.3f, 1.0f,  0.0f, 46.0f, 0.0f },
+	{  6.00f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f,  0.0f, 46.0f, 0.0f },
+	{  6.30f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f,  0.0f, -4.0f, 0.0f },
+	{  6.45f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f,  0.0f, -4.0f, 0.0f },
+	{  7.10f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f, 90.0f, -4.0f, 0.0f },
+	{  7.25f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f, 90.0f, -4.0f, 0.0f },
+	{  7.55f, GRIP[0], GRIP[1], 0.0f, 0.0f, 1.0f, 90.0f, 46.0f, 0.0f },
+	{  7.85f, GRIP[0], GRIP[1], 0.0f, 1.3f, 1.0f, 90.0f, 46.0f, 0.0f },
+	{  8.40f, W2[0],   W2[1],   0.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{  8.70f, W2[0],   W2[1],   0.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{ 10.20f, W2[0],   W2[1],   1.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{ 10.45f, W2[0],   W2[1],   1.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{ 10.85f, W0[0],   W0[1],   0.0f, 1.0f, 0.0f, 90.0f, 56.0f, 1.0f },
+	{ 11.10f, W0[0],   W0[1],   0.0f, 0.0f, 0.0f, 90.0f, 56.0f, 1.0f }
+};
+
+struct SurfaceGrid
+{
+	static constexpr int DIM = 24;
+	bool Valid = false;
+	float Lo[2] = {};
+	float Hi[2] = {};
+	float Z[DIM * DIM] = {};
+};
+
+struct ContactTarget
+{
+	float X = 25.0f;
+	float Y = 0.0f;
+	float Z = 10.0f;
+	float ShortGap = 0.0f;
+	bool Touching = false;
 };
 
 struct State
@@ -195,8 +215,15 @@ struct State
 	float Bearing = 0.0f;
 	float Reach = 34.0f;
 	float Height = 10.0f;
+	float TargetX = 25.0f;
+	float TargetY = 0.0f;
+	float TargetZ = 10.0f;
+	float ShortGap = 0.0f;
 	int PatientId = -1;
 	bool Active = false;
+	bool Approaching = false;
+	bool Touching = false;
+	bool HasTargetPoint = false;
 };
 
 struct Geometry
@@ -268,19 +295,47 @@ inline float Far_Reach(float height)
 	if (height <= FAR_KEYS[0][0]) {
 		return FAR_KEYS[0][1];
 	}
-	for (int i = 1; i < 7; ++i) {
+	for (int i = 1; i < 8; ++i) {
 		if (height < FAR_KEYS[i][0]) {
 			float const a = FAR_KEYS[i - 1][0], u = FAR_KEYS[i - 1][1];
 			float const b = FAR_KEYS[i][0], v = FAR_KEYS[i][1];
 			return u + (v - u) * (height - a) / (b - a);
 		}
 	}
-	return FAR_KEYS[6][1];
+	return FAR_KEYS[7][1];
 }
 
 inline float Cycle_Seconds(float bearing)
 {
-	return 2.8f + std::fabs(Special_WrapD(bearing)) / 60.0f;
+	return 0.58f + std::fabs(Special_WrapD(bearing)) / 320.0f;
+}
+
+inline float Sample_Surface(SurfaceGrid const & grid, float lx, float ly, float radius = 0.0f)
+{
+	if (!grid.Valid) {
+		return -1.0f;
+	}
+	float const dx = std::max(grid.Hi[0] - grid.Lo[0], 0.1f);
+	float const dy = std::max(grid.Hi[1] - grid.Lo[1], 0.1f);
+	if (lx + radius < grid.Lo[0] || lx - radius > grid.Hi[0] || ly + radius < grid.Lo[1] || ly - radius > grid.Hi[1]) {
+		return -1.0f;
+	}
+	int const x0 = std::clamp(int(std::floor((lx - radius - grid.Lo[0]) / dx * float(SurfaceGrid::DIM))), 0, SurfaceGrid::DIM - 1);
+	int const x1 = std::clamp(int(std::floor((lx + radius - grid.Lo[0]) / dx * float(SurfaceGrid::DIM))), 0, SurfaceGrid::DIM - 1);
+	int const y0 = std::clamp(int(std::floor((ly - radius - grid.Lo[1]) / dy * float(SurfaceGrid::DIM))), 0, SurfaceGrid::DIM - 1);
+	int const y1 = std::clamp(int(std::floor((ly + radius - grid.Lo[1]) / dy * float(SurfaceGrid::DIM))), 0, SurfaceGrid::DIM - 1);
+	float best = -1.0f;
+	for (int gy = y0; gy <= y1; ++gy) {
+		for (int gx = x0; gx <= x1; ++gx) {
+			best = std::max(best, grid.Z[gy * SurfaceGrid::DIM + gx]);
+		}
+	}
+	return best;
+}
+
+inline bool Inside_Own_Hull(float rx, float ry)
+{
+	return rx > -13.5f && rx < 17.5f && std::fabs(ry) < 12.2f;
 }
 
 inline float Burns(float work, float time_sec)
@@ -338,7 +393,7 @@ inline void Script(float time_sec, float & out, float & left, float & lifted, fl
 inline void Solve_Plane(float r, float z, float const tool[2], float away, float & j_boom, float & j_head, float & j_elbow, float & j_forearm, float & j_ram)
 {
 	Geometry const & g = Geom();
-	float const phi = Mix(-72.0f + 34.0f * Smooth_Step((r - 15.0f) / 15.0f), -24.0f, away);
+	float const phi = Mix(-72.0f + 46.0f * Smooth_Step((r - 15.0f) / 15.5f), -22.0f, away);
 	float const ram = RAM_MAX * Smooth_Step((r - 18.0f) / 9.0f);
 	float const px = r - (tool[0] * Special_CosD(phi) - tool[1] * Special_SinD(phi));
 	float const pz = z - FOOT[1] - LIFT - (tool[0] * Special_SinD(phi) + tool[1] * Special_CosD(phi));
@@ -383,21 +438,24 @@ inline float Cover_Lack(float turn, float boom, float head, float elbow, float r
 	return most;
 }
 
-inline void Compute_Joints(float work, float bearing, float reach, float height, float time_sec, float out_j[J_COUNT])
+inline void Solve_Contact_Joints(float work, float tx, float ty, float tz, float up, float claw, float roll, float opened, float lamp,
+	float out_j[J_COUNT], float * out_short = nullptr)
 {
-	float out_off, left, up, claw, roll, opened, lamp;
-	Script(time_sec, out_off, left, up, claw, roll, opened, lamp);
-	float const x = reach * Special_CosD(bearing) - FOOT[0];
-	float const y = reach * Special_SinD(bearing);
+	float const x = tx - FOOT[0];
+	float const y = ty;
 	float turn = std::atan2(y, x) * (180.0f / PI_F);
-	float const r0 = std::hypot(x, y) + out_off;
-	turn += ((left - BAR[2] * (1.0f - claw)) / std::max(r0, NEAR_REACH)) * (180.0f / PI_F);
-	float const most = Far_Reach(height);
+	float const r0 = std::hypot(x, y);
+	turn += ((-BAR[2] * (1.0f - claw)) / std::max(r0, NEAR_REACH)) * (180.0f / PI_F);
+	float const most = Far_Reach(tz);
 	float const sh = std::max(r0 - most, 0.0f);
+	if (out_short != nullptr) {
+		*out_short = sh;
+	}
 	float const away = Smooth_Step((sh - 1.0f) / 7.0f);
-	float const h = std::max(height, POINT_Z) + 1.0f + 0.5f * up;
-	float z = Mix(height + UP_CLEAR * up, h, away);
-	float const k = std::max(Mix(std::min(r0, most), std::min(r0, POINT_R + POINT_SLOPE * std::min(h - POINT_Z - 1.0f, 3.0f)), away), NEAR_REACH);
+	float const h = std::max(tz, POINT_Z) + 1.0f + 0.5f * up;
+	float z = Mix(tz + UP_CLEAR * up, h, away);
+	float const far_cap = std::min(Far_Reach(z), POINT_R + POINT_SLOPE * std::min(std::max(h - POINT_Z - 1.0f, 0.0f), 3.0f));
+	float const k = std::max(Mix(std::min(r0, most), std::min(r0, far_cap), away), NEAR_REACH);
 	float const px = FOOT[0] + k * Special_CosD(turn);
 	float const py = k * Special_SinD(turn);
 	float const over = std::min(
@@ -426,6 +484,169 @@ inline void Compute_Joints(float work, float bearing, float reach, float height,
 	}
 }
 
+// Resolves a real 3D armor contact spot on the patient (clamping weld/grip offsets onto solid metal
+// and avoiding tall-walker roofs) and outputs the articulated joint goals.
+inline ContactTarget Resolve_Surface_Contact(float pat_x, float pat_y, float pat_rel_yaw, float pat_dz,
+	SurfaceGrid const * pat_surface, float fallback_radius, float fallback_height, float time_sec)
+{
+	float out_off, left, up, claw, roll, opened, lamp;
+	Script(time_sec, out_off, left, up, claw, roll, opened, lamp);
+
+	float ax = pat_x, ay = pat_y, az = std::clamp(fallback_height + pat_dz, 3.8f, 19.5f);
+	bool const has_surface = (pat_surface != nullptr && pat_surface->Valid);
+	float const cy = std::cos(pat_rel_yaw);
+	float const sy = std::sin(pat_rel_yaw);
+
+	if (has_surface) {
+		float const dx = std::max(pat_surface->Hi[0] - pat_surface->Lo[0], 0.1f);
+		float const dy = std::max(pat_surface->Hi[1] - pat_surface->Lo[1], 0.1f);
+		float best_reach_d = 1.0e9f;
+		float best_reach[3] = {};
+		bool found_reach = false;
+		float best_near_d = -1.0f;
+		float best_near[3] = {};
+		bool found_near = false;
+		for (int gy = 0; gy < SurfaceGrid::DIM; ++gy) {
+			float const ly = pat_surface->Lo[1] + (float(gy) + 0.5f) / float(SurfaceGrid::DIM) * dy;
+			for (int gx = 0; gx < SurfaceGrid::DIM; ++gx) {
+				float const z = pat_surface->Z[gy * SurfaceGrid::DIM + gx];
+				if (z < 2.2f) {
+					continue;
+				}
+				float const lx = pat_surface->Lo[0] + (float(gx) + 0.5f) / float(SurfaceGrid::DIM) * dx;
+				float const rx = pat_x + cy * lx - sy * ly;
+				float const ry = pat_y + sy * lx + cy * ly;
+				if (Inside_Own_Hull(rx, ry)) {
+					continue;
+				}
+				float const d = std::hypot(rx - FOOT[0], ry);
+				if (d >= NEAR_REACH - 0.5f) {
+					if (d < best_reach_d) {
+						best_reach_d = d;
+						best_reach[0] = rx; best_reach[1] = ry; best_reach[2] = z;
+						found_reach = true;
+					}
+				} else if (d > best_near_d) {
+					best_near_d = d;
+					best_near[0] = rx; best_near[1] = ry; best_near[2] = z;
+					found_near = true;
+				}
+			}
+		}
+		if (found_reach || found_near) {
+			float const ex = found_reach ? best_reach[0] : best_near[0];
+			float const ey = found_reach ? best_reach[1] : best_near[1];
+			float const ez = found_reach ? best_reach[2] : best_near[2];
+			float const d_min = found_reach ? best_reach_d : best_near_d;
+			float const edge_z = ez + pat_dz;
+			float const ix = pat_x - ex;
+			float const iy = pat_y - ey;
+			float const ilen = std::hypot(ix, iy);
+			if (edge_z <= 19.5f && ilen > 0.5f) {
+				float const max_r = Far_Reach(std::clamp(edge_z, 4.0f, 20.0f));
+				float const spare = std::max(0.0f, max_r - d_min);
+				float const inward = std::clamp(spare * 0.65f, 0.0f, 2.5f);
+				ax = ex + (ix / ilen) * inward;
+				ay = ey + (iy / ilen) * inward;
+				az = std::clamp(edge_z + 0.35f, 3.8f, 19.5f);
+			} else {
+				ax = ex;
+				ay = ey;
+				az = std::clamp(edge_z, 12.0f, 18.0f);
+			}
+		}
+	} else {
+		float const vx = pat_x - FOOT[0];
+		float const vy = pat_y;
+		float const d_c = std::hypot(vx, vy);
+		float const edge_d = std::max(d_c - fallback_radius, NEAR_REACH);
+		float const max_r = Far_Reach(az);
+		float const inward = std::clamp((max_r - edge_d) * 0.65f, 0.0f, 2.0f);
+		float const use_d = std::min(d_c, edge_d + inward);
+		float const inv = (d_c > 1.0e-4f) ? (1.0f / d_c) : 0.0f;
+		ax = FOOT[0] + vx * inv * use_d;
+		ay = vy * inv * use_d;
+	}
+
+	float const adx = ax - FOOT[0];
+	float const ady = ay;
+	float const adr = std::max(std::hypot(adx, ady), 1.0e-4f);
+	float const ux = adx / adr;
+	float const uy = ady / adr;
+
+	float tx = ax;
+	float ty = ay;
+	float tz = az;
+	if (has_surface) {
+		float const anchor_max = Far_Reach(std::clamp(az, 4.0f, 20.0f));
+		bool const anchor_in_reach = adr <= anchor_max + 0.5f;
+		static constexpr float SCALES[4] = { 1.0f, 0.65f, 0.35f, 0.0f };
+		for (float const sc : SCALES) {
+			float const cx = ax + sc * (ux * out_off - uy * left);
+			float const cy_pt = ay + sc * (uy * out_off + ux * left);
+			if (sc > 0.0f && Inside_Own_Hull(cx, cy_pt)) {
+				continue;
+			}
+			float const tlx = cy * (cx - pat_x) + sy * (cy_pt - pat_y);
+			float const tly = -sy * (cx - pat_x) + cy * (cy_pt - pat_y);
+			float const h_near = Sample_Surface(*pat_surface, tlx, tly, 1.5f);
+			if (sc > 0.0f && h_near < 2.2f) {
+				continue;
+			}
+			float const h_wide = Sample_Surface(*pat_surface, tlx, tly, 3.2f);
+			float const raw_z = (h_near >= 2.2f) ? (std::max(h_near, h_wide - 2.0f) + pat_dz) : az;
+			float const cand_z = (raw_z > 19.5f) ? 16.0f : std::clamp(raw_z + 0.35f, 3.8f, 19.5f);
+			float const cand_r = std::hypot(cx - FOOT[0], cy_pt);
+			if (sc > 0.0f && anchor_in_reach && cand_r > Far_Reach(cand_z) + 0.75f) {
+				continue;
+			}
+			tx = cx;
+			ty = cy_pt;
+			tz = cand_z;
+			break;
+		}
+	} else {
+		tx = ax + ux * out_off - uy * left;
+		ty = ay + uy * out_off + ux * left;
+	}
+
+	float const sh = std::max(std::hypot(tx - FOOT[0], ty) - Far_Reach(tz), 0.0f);
+	return ContactTarget{ tx, ty, tz, sh, sh < 2.0f };
+}
+
+inline void Compute_Contact_Joints(float work, ContactTarget const & contact, float time_sec, float out_j[J_COUNT], float * out_short = nullptr)
+{
+	float out_off, left, up, claw, roll, opened, lamp;
+	Script(time_sec, out_off, left, up, claw, roll, opened, lamp);
+	Solve_Contact_Joints(work, contact.X, contact.Y, contact.Z, up, claw, roll, opened, lamp, out_j, out_short);
+}
+
+// Safe poised stance while rolling into the final cells beside a patient: post lifted and turntable
+// slewed toward the target while the upper arm stays tucked clear of the deck.
+inline void Compute_Ready_Joints(float pat_x, float pat_y, float out_j[J_COUNT])
+{
+	for (int i = 0; i < J_COUNT; ++i) {
+		out_j[i] = 0.0f;
+	}
+	float const turn = std::atan2(pat_y, pat_x - FOOT[0]) * (180.0f / PI_F);
+	out_j[J_LIFT] = 1.0f;
+	out_j[J_TURN] = Special_WrapD(turn);
+}
+
+inline void Compute_Joints(float work, float bearing, float reach, float height, float time_sec, float out_j[J_COUNT])
+{
+	float out_off, left, up, claw, roll, opened, lamp;
+	Script(time_sec, out_off, left, up, claw, roll, opened, lamp);
+	float const x = reach * Special_CosD(bearing) - FOOT[0];
+	float const y = reach * Special_SinD(bearing);
+	float const r = std::max(std::hypot(x, y), 1.0e-4f);
+	float const ux = x / r;
+	float const uy = y / r;
+	float const tx = FOOT[0] + ux * (r + out_off) - uy * left;
+	float const ty = uy * (r + out_off) + ux * left;
+	Solve_Contact_Joints(work, tx, ty, height, up, claw, roll, opened, lamp, out_j);
+}
+
 inline float Lowest(float const j[J_COUNT])
 {
 	return std::clamp(std::max(-j[J_BOOM] / 20.0f, -j[J_HEAD] / 30.0f), 0.0f, 1.0f);
@@ -433,14 +654,14 @@ inline float Lowest(float const j[J_COUNT])
 
 inline bool Arrived(float const now[J_COUNT], float const goal[J_COUNT])
 {
-	if (std::fabs(Special_WrapD(goal[J_TURN] - now[J_TURN])) >= 3.0f) {
+	if (std::fabs(Special_WrapD(goal[J_TURN] - now[J_TURN])) >= 5.0f) {
 		return false;
 	}
 	for (int i = 0; i < J_COUNT; ++i) {
 		if (i == J_TURN) {
 			continue;
 		}
-		float const tol = (i == J_LIFT || i == J_RAM || i == J_OUT) ? 0.3f : 5.0f;
+		float const tol = (i == J_LIFT || i == J_RAM || i == J_OUT) ? 0.35f : 7.0f;
 		if (std::fabs(goal[i] - now[i]) >= tol) {
 			return false;
 		}
@@ -448,7 +669,7 @@ inline bool Arrived(float const now[J_COUNT], float const goal[J_COUNT])
 	return true;
 }
 
-inline void Follow(float now[J_COUNT], float speed[J_COUNT], float const goal[J_COUNT], float dt)
+inline void Follow_Step(float now[J_COUNT], float speed[J_COUNT], float const goal[J_COUNT], float dt)
 {
 	float const off = Special_WrapD(goal[J_TURN] - now[J_TURN]);
 	float const high = Smooth_Step((std::fabs(off) - 18.0f) / 14.0f);
@@ -475,6 +696,19 @@ inline void Follow(float now[J_COUNT], float speed[J_COUNT], float const goal[J_
 	next_j[J_TURN] = Special_WrapD(next_j[J_TURN]);
 	std::copy(next_j, next_j + J_COUNT, now);
 	std::copy(next_v, next_v + J_COUNT, speed);
+}
+
+inline void Follow(float now[J_COUNT], float speed[J_COUNT], float const goal[J_COUNT], float dt)
+{
+	if (!(dt > 0.0f)) {
+		return;
+	}
+	float const clamped = std::min(dt, 0.2f);
+	int const steps = std::clamp(int(std::ceil(clamped / 0.025f)), 1, 8);
+	float const h = clamped / float(steps);
+	for (int s = 0; s < steps; ++s) {
+		Follow_Step(now, speed, goal, h);
+	}
 }
 
 inline float Hose_Angle(float boom)
@@ -574,6 +808,20 @@ inline constexpr float DSHP_SLIDE = 4.85f;
 
 inline float Dropship_Engine_Pitch(float land) { return -DSHP_TILT * Smooth_Step(land); }
 inline float Dropship_Door_Lift(float door) { return DSHP_SLIDE * Smooth_Step(door); }
+
+
+// Retract the Firehawk's gear toward its belly in hull space. False once it is stowed: the part is left out then.
+inline bool Pose_Firehawk_Gear(int height_agl, Mat34 & gear)
+{
+	if (height_agl >= 180) {
+		return false;
+	}
+	float const t = Smooth_Step(float(height_agl) / 180.0f);
+	Mat34 local = Mat34::Translation(0.0f, 0.0f, 4.9f * t);
+	local.M[0] = local.M[5] = local.M[10] = 1.0f - t;
+	gear = Multiply(gear, local);
+	return true;
+}
 
 // ============================================================================
 // Montauk (tools/vehicle_3d/montauk/pose.py)
@@ -938,7 +1186,8 @@ inline void Solve_Leg(float const hip[3], float const ankle[3], float const knee
 	B = Bone_Frame(qp, f);
 }
 
-inline void Place(Stance const & s, Mat34 out[CDN_COUNT])
+// ground: how the ground under either foot turns its sole, where that is known.
+inline void Place(Stance const & s, Mat34 out[CDN_COUNT], Mat34 const * ground = nullptr)
 {
 	Mat34 const H = Turn_YPR(s.Hull[0], s.Hull[1], s.Hull[2]);
 	float rp[3];
@@ -996,7 +1245,8 @@ inline void Place(Stance const & s, Mat34 out[CDN_COUNT])
 		float const kn = (side == 0) ? s.KneeL : s.KneeR;
 		float hip[3];
 		at_h(0.0f, d * HIP, PELVIS[2], hip);
-		Mat34 const F = Multiply(Mat34::RotZ(d * stp[0]), Mat34::RotY(-stp[1]));
+		Mat34 const flat = Multiply(Mat34::RotZ(d * stp[0]), Mat34::RotY(-stp[1]));
+		Mat34 const F = (ground != nullptr) ? Multiply(ground[side], flat) : flat;
 		float af[3];
 		F.Rotate_Vec(0.0f, 0.0f, ANKLE, af[0], af[1], af[2]);
 		float const an[3] = { foot[0] + af[0], foot[1] + af[1], foot[2] + af[2] };
@@ -1113,6 +1363,49 @@ inline void Step_Foot(float p, float & x, float & z, float & toe_up)
 	toe_up = t0 + (t1 - t0) * Smooth_Step(s * 1.25f);
 }
 
+// How far the foot's origin goes ahead and up as it rolls over its heel (toe up) or its toe.
+inline void Roll_Foot(float toe_up, float & ahead, float & up)
+{
+	float const edge = (toe_up > 0.0f) ? BACK : FRONT;
+	ahead = edge * (1.0f - std::cos(toe_up));
+	up = -edge * std::sin(toe_up);
+}
+
+// Its walk for walkfeet.h: the height over that roll and the toe's pitch at a foot's phase.
+inline constexpr float CLEAR = 3.2f;				// The highest of it.
+
+inline void Foot_Path(WalkGear const &, float q, float (&out)[4])
+{
+	float x, z, toe_up, ahead, up;
+	Step_Foot(std::clamp(q, 0.0f, 0.99999f), x, z, toe_up);
+	Roll_Foot(toe_up, ahead, up);
+	out[0] = std::clamp((z - up) / CLEAR, 0.0f, 1.0f);
+	out[1] = 0.0f;
+	out[2] = toe_up;
+	out[3] = 0.0f;
+}
+
+inline WalkGear Walk_Gear(void)
+{
+	constexpr double D = double(PI_F) / 180.0;
+	WalkGear gear;
+	double const rest[2][3] = { { 1.0, 16.2, -6.5 * D }, { 1.7, -17.5, 4.0 * D } };		// Stand_Stance's.
+	for (int side = 0; side < 2; ++side) {
+		for (int k = 0; k < 3; ++k) gear.Rest[side][k] = rest[side][k];
+		gear.Stand[side][0] = double(REACH) - 0.5 * double(DOWN) * double(STRIDE);
+		gear.Stand[side][1] = (side == 0) ? double(SIDE) : -double(SIDE);
+		gear.Stand[side][2] = ((side == 0) ? 8.0 : -8.0) * D;
+	}
+	gear.Duty = double(DOWN);
+	gear.Stride = double(STRIDE);
+	gear.Radius = 26.0;		// Of its own size: on a smaller circle it would stand on one foot through a third of a turn.
+	gear.Lift = gear.TurnLift = double(CLEAR);
+	gear.TurnBody = 0.35;		// Its shoulders sway by a tenth of its height: at the pace of a turn that would shake it.
+	gear.PhaseMs = 90.0;
+	gear.Path = Foot_Path;
+	return gear;
+}
+
 inline Stance Walking_Stance(float phase)
 {
 	constexpr float D = PI_F / 180.0f;
@@ -1195,10 +1488,7 @@ inline Stance Fire_Stance(float tick)
 
 inline Stance Walk_Or_Fire_Stance(float phase, float moving, bool firing, float tick)
 {
-	if (firing && moving <= 0.0f) {
-		return Fire_Stance(tick);
-	}
-	Stance const st = Stand_Stance();
+	Stance const st = firing ? Fire_Stance(tick) : Stand_Stance();		// It fires as its legs still come to rest, and walks on from there.
 	return (moving <= 0.0f) ? st : Blend(st, Walking_Stance(phase), Smooth_Step(moving));
 }
 
@@ -1313,6 +1603,28 @@ inline Stance Fold_Stance(float share)
 	return s;
 }
 
+// Brings the hull down as far as the longer of its two legs needs to stand on its foot; a raised one (lift) counts as if it stood, or the hull would jump up as it leaves.
+inline void Lower_Hull(Stance & s, float const (&lift)[2], Mat34 const (&ground)[2])
+{
+	Mat34 const hull = Turn_YPR(s.Hull[0], s.Hull[1], s.Hull[2]);
+	float const reach = (THIGH + SHIN) * 0.995f;
+	float const soft = 0.12f;
+	float sum = 1.0f;
+	for (int side = 0; side < 2; ++side) {
+		float const d = (side == 0) ? 1.0f : -1.0f;
+		float const * const foot = (side == 0) ? s.FootL : s.FootR;
+		float const * const turn = (side == 0) ? s.StepL : s.StepR;
+		float hip[3], ankle[3];
+		hull.Rotate_Vec(0.0f, d * HIP, 0.0f, hip[0], hip[1], hip[2]);
+		Multiply(ground[side], Multiply(Mat34::RotZ(d * turn[0]), Mat34::RotY(-turn[1]))).Rotate_Vec(0.0f, 0.0f, ANKLE, ankle[0], ankle[1], ankle[2]);
+		float const dx = foot[0] + ankle[0] - (s.Pos[0] + PELVIS[0] + hip[0]);
+		float const dy = foot[1] + ankle[1] - (s.Pos[1] + PELVIS[1] + hip[1]);
+		float const top = foot[2] - lift[side] + ankle[2] + std::sqrt(std::max(reach * reach - dx * dx - dy * dy, 1.0f));
+		sum += std::exp(std::clamp((s.Pos[2] + PELVIS[2] + hip[2] - top) / soft, -40.0f, 40.0f));
+	}
+	s.Pos[2] -= soft * std::log(sum);
+}
+
 struct PoseInput
 {
 	Mat34 Hull = Mat34::Identity();		// RotZ(yaw)
@@ -1320,12 +1632,66 @@ struct PoseInput
 	float Moving = 0.0f;
 	bool Firing = false;
 	float FireTick = 0.0f;
+	bool Held = false;					// The feet are where Feet has them (walkfeet.h), else where phase and moving put them.
+	HeldFoot Feet[2];
 };
+
+/*
+ * The arms' clock. The simulation counts a shot down to 0; the picture is behind that by so many ticks, so it shows a higher count.
+ * After it they come down in the time of the game, for the next shot can follow at once.
+ */
+struct ArmClock
+{
+	float Tick = -10.0f;
+
+	void Advance(int count, double behind, double ticks)
+	{
+		if (count >= 0) {
+			Tick = float(double(count) + behind);
+		} else if (Tick > -9.5f) {
+			Tick = std::max(-9.5f, Tick - float(ticks));
+		}
+	}
+	bool Fires(void) const { return Tick > -9.0f; }
+};
+
+inline void Pose_Walk(TwoFeet const & walk, PoseInput & in)
+{
+	float const phase = float(walk.Phase) + LAND + 0.5f;		// The left foot lands at 0 there.
+	in.Phase = phase - std::floor(phase);
+	in.Moving = float(walk.Weight);
+	in.Held = true;
+	TitanPoseInput feet;
+	walk.Pose(feet);
+	in.Feet[0] = feet.Feet[0];
+	in.Feet[1] = feet.Feet[1];
+}
 
 inline void Evaluate_Nodes(PoseInput const & in, Mat34 out_world[CDN_COUNT])
 {
 	Mat34 local[CDN_COUNT];
-	Place(Walk_Or_Fire_Stance(in.Phase, in.Moving, in.Firing, in.FireTick), local);
+	Stance s = Walk_Or_Fire_Stance(in.Phase, in.Moving, in.Firing, in.FireTick);
+	if (in.Held) {
+		Mat34 const ground[2] = { in.Feet[0].Ground_Turn(), in.Feet[1].Ground_Turn() };
+		for (int side = 0; side < 2; ++side) {
+			HeldFoot const & h = in.Feet[side];
+			float * const foot = (side == 0) ? s.FootL : s.FootR;
+			float * const turn = (side == 0) ? s.StepL : s.StepR;
+			float ahead, up;
+			Roll_Foot(h.ToeUp, ahead, up);
+			float to[3];
+			ground[side].Rotate_Vec(ahead * std::cos(h.Yaw), ahead * std::sin(h.Yaw), up, to[0], to[1], to[2]);
+			foot[0] = h.X + to[0];
+			foot[1] = h.Y + to[1];
+			foot[2] = h.Ground + h.Lift + to[2];
+			turn[0] = (side == 0) ? h.Yaw : -h.Yaw;
+			turn[1] = h.ToeUp;
+		}
+		Lower_Hull(s, { in.Feet[0].Lift, in.Feet[1].Lift }, ground);
+		Place(s, local, ground);
+	} else {
+		Place(s, local);
+	}
 	for (int n = 0; n < CDN_COUNT; ++n) {
 		out_world[n] = Multiply(in.Hull, local[n]);
 	}

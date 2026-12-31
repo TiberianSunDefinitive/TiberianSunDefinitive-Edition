@@ -62,29 +62,6 @@ namespace {
 		Check(rural_cap == 0, "Maps with <24 road cells do not spawn road traffic");
 	}
 
-	void Test_Signal_Complementarity_And_Emergency_Override(void)
-	{
-		using namespace RoadTrafficMath;
-
-		int green_ticks = 0;
-		int red_ticks = 0;
-		bool emergency_ever_stopped = false;
-		for (uint32_t f = 0u; f < static_cast<uint32_t>(SIGNAL_CYCLE_TICKS); ++f) {
-			bool const red = Is_Vehicle_Red_Light(f, 48, 72, false);
-			if (red) {
-				++red_ticks;
-			} else {
-				++green_ticks;
-			}
-			if (Is_Vehicle_Red_Light(f, 48, 72, true)) {
-				emergency_ever_stopped = true;
-			}
-		}
-		Check(green_ticks == VEHICLE_GREEN_TICKS, "Vehicle green window matches SimCrowd pedestrian hold ticks exactly");
-		Check(red_ticks == SIGNAL_CYCLE_TICKS - VEHICLE_GREEN_TICKS, "Vehicle red window matches SimCrowd pedestrian walk ticks exactly");
-		Check(!emergency_ever_stopped, "Emergency responders on active dispatch always override red lights");
-	}
-
 	void Test_Incident_Mapping_Standoff_Portals_And_Yield(void)
 	{
 		using namespace RoadTrafficMath;
@@ -96,7 +73,7 @@ namespace {
 		Check(Primary_Role_For_Incident(SimCrowdMath::INC_TIB_MELT) == ROLE_SWEEPER, "Tiberium melt dispatches Sweeper");
 		Check(Primary_Role_For_Incident(SimCrowdMath::INC_COMBAT_PANIC) == ROLE_POLICE, "Combat panic dispatches Police");
 		Check(Incident_Warrants_Police(SimCrowdMath::INC_FATALITY) && Incident_Warrants_Police(SimCrowdMath::INC_COLLAPSE), "Fatalities and collapses also warrant Police cordon");
-		Check(!Incident_Warrants_Police(SimCrowdMath::INC_INJURY), "Minor injury does not force extra Police cordon");
+		Check(Incident_Warrants_Police(SimCrowdMath::INC_INJURY) && Incident_Warrants_Police(SimCrowdMath::INC_COMBAT_PANIC), "Armed injury and combat panic warrant Police dispatch");
 
 		int sx = 0;
 		int sy = 0;
@@ -132,6 +109,33 @@ namespace {
 		Check(Mix_CRC(2166136261u, 10u) != Mix_CRC(2166136261u, 11u), "Mix_CRC reacts to state changes");
 	}
 
+	void Test_Death_Kept_For_Police(void)
+	{
+		using namespace RoadTrafficMath;
+
+		SimCrowdMath::SimIncident death;
+		death.Kind = SimCrowdMath::INC_FATALITY;
+		death.Severity = 10;	// The highest any incident is recorded with.
+		death.Frame = 1000u;
+		Check(Is_Death_Open(death, 1000u) && Is_Death_Open(death, 1000u + DEATH_KEPT_TICKS), "A death waits 20 seconds for a police car");
+		Check(!Is_Death_Open(death, 1001u + DEATH_KEPT_TICKS), "... and no longer");
+		Check(!Is_Death_Open(death, 999u), "A death from after the present tick does not count");
+		death.Severity |= SimCrowdMath::INCIDENT_ANSWERED_BIT;
+		Check(!Is_Death_Open(death, 1010u), "A death a car has set out for is not answered twice");
+		death.Severity = 0x80u | 6u;
+		Check(Is_Death_Open(death, 1010u), "The mark of the riot police is another one");
+		death.Kind = SimCrowdMath::INC_INJURY;
+		Check(!Is_Death_Open(death, 1010u), "Only deaths are kept");
+
+		Check(Crew_Way_There(4) == 0 && Crew_Way_Back(4) == 0, "By the road the time on the scene stays as it was");
+		bool there = true, back = true;
+		for (int cells = 5; cells <= POLICE_WALK_CELLS + 3; ++cells) {
+			there &= Crew_Way_There(cells) + ON_SCENE_DURATION_TICKS / 2 >= cells * LEPTONS_PER_CELL / SimCrowdMath::CREW_LEPTONS_PER_TICK;
+			back &= Crew_Way_Back(cells) * SimCrowdMath::FLEE_LEPTONS_PER_TICK >= cells * LEPTONS_PER_CELL;
+		}
+		Check(there && back, "Officers have half their time left at a distant scene and reach the car again before it leaves");
+	}
+
 	void Test_WaveB_Stations_Alert_And_Cordons(void)
 	{
 		using namespace RoadTrafficMath;
@@ -146,8 +150,11 @@ namespace {
 		Check(Classify_Station_Flag("TKCLINS", false) == PFLAG_HOSPITAL, "Tokyo Clinic classifies as Hospital");
 		Check(Classify_Station_Flag("CAHOSP", true) == PFLAG_HOSPITAL, "Stock Tech Hospital classifies as Hospital");
 		Check(Classify_Station_Flag("TKPRK1S", false) == PFLAG_GARAGE, "Tokyo Parking deck classifies as Garage");
-		Check(Classify_Station_Flag("TKWRHSS", false) == PFLAG_GARAGE, "Tokyo Parcel Warehouse classifies as Garage");
-		Check(Classify_Station_Flag("TKGRIDS", false) == PFLAG_GARAGE, "Tokyo Power Grid Substation classifies as Garage");
+		Check(Classify_Station_Flag("TKAPRK1S", false) == PFLAG_GARAGE, "Tokyo Airport parking structure classifies as Garage");
+		Check(Classify_Station_Flag("TKSUPR1S", false) == PFLAG_GARAGE, "Tokyo Supermarket parking lot classifies as Garage");
+		Check(Classify_Station_Flag("CAGAR1", false) == PFLAG_GARAGE, "Stock urban parking garage classifies as Garage");
+		Check(Classify_Station_Flag("TKWRHSS", false) == PFLAG_NONE, "Tokyo Parcel Warehouse is not a Garage");
+		Check(Classify_Station_Flag("TKGRIDS", false) == PFLAG_NONE, "Tokyo Power Grid Substation is not a Garage");
 		Check(Classify_Station_Flag("TKCRP1S", false) == PFLAG_NONE, "Generic office tower is not a dedicated station");
 
 		int32_t const s_koban = Score_Portal_For_Role(10, 50, PFLAG_POLICE_STATION | PFLAG_VALID, ROLE_POLICE, 35, 50, 5, true);
@@ -170,8 +177,8 @@ namespace {
 		Check(Compute_Civic_Alert_Level(0, 20, 1, false) == ALERT_LOCKDOWN, "High civilian casualties trigger LOCKDOWN");
 		Check(Compute_Civic_Alert_Level(0, 0, 0, true) == ALERT_LOCKDOWN, "Ion danger forces immediate LOCKDOWN");
 		Check(Alert_Cap_Percent(ALERT_CALM) == 100 && Alert_Cap_Percent(ALERT_CAUTION) == 75
-			&& Alert_Cap_Percent(ALERT_EMERGENCY) == 40 && Alert_Cap_Percent(ALERT_LOCKDOWN) == 0,
-			"Civic alert cap percentages step down cleanly 100/75/40/0");
+			&& Alert_Cap_Percent(ALERT_EMERGENCY) == 40 && Alert_Cap_Percent(ALERT_LOCKDOWN) == 15,
+			"Civic alert cap percentages step down cleanly 100/75/40/15");
 
 		Check(Is_Inside_Cordon(35, 35, 30, 30), "Cell within 7 cells of police cordon is blocked for ambient traffic");
 		Check(!Is_Inside_Cordon(42, 35, 30, 30), "Cell 12 cells away from police cordon stays open");
@@ -183,7 +190,7 @@ namespace {
 
 		uint8_t const stn = Classify_Station_Flag("TKSTN1S", false);
 		uint8_t const sub = Classify_Station_Flag("TKSUBWS", false);
-		Check((stn & PFLAG_TRANSIT_HUB) != 0u && (stn & PFLAG_GARAGE) != 0u, "Tokyo station classifies as transit hub + garage");
+		Check((stn & PFLAG_TRANSIT_HUB) != 0u && (stn & PFLAG_GARAGE) == 0u, "Tokyo station classifies as transit hub only");
 		Check((sub & PFLAG_TRANSIT_HUB) != 0u, "Tokyo subway entrance classifies as transit hub");
 
 		Check(Is_Transit_Vehicle_Name("TKTAXI") && Is_Transit_Vehicle_Name("TKSHTL") && Is_Transit_Vehicle_Name("BUS"),
@@ -201,6 +208,7 @@ namespace {
 	{
 		using namespace RoadTrafficMath;
 
+		Check(RIOT_CASUALTY_THRESHOLD == 1, "Single civilian murder/assault crosses Riot Police mobilization threshold");
 		Check(!Should_Deploy_Riot_Police(0, false, 0, 0u), "Peaceful house does not trigger Riot Police");
 		Check(!Should_Deploy_Riot_Police(RIOT_CASUALTY_THRESHOLD - 1, false, 0, 0u), "Below casualty threshold does not deploy Riot Police");
 		Check(Should_Deploy_Riot_Police(RIOT_CASUALTY_THRESHOLD, false, 0, 0u), "Crossing civilian casualty threshold mobilizes Riot Police");
@@ -226,11 +234,11 @@ int main(void)
 {
 	Test_Save_Stamp();
 	Test_Ambient_Caps_And_Ion_Evacuation();
-	Test_Signal_Complementarity_And_Emergency_Override();
 	Test_Incident_Mapping_Standoff_Portals_And_Yield();
 	Test_WaveB_Stations_Alert_And_Cordons();
 	Test_WaveC_Transit_And_Bailout();
 	Test_WaveE_Riot_Escalation();
+	Test_Death_Kept_For_Police();
 
 	if (g_failures > 0) {
 		std::fprintf(stderr, "RoadTrafficTest FAILED with %d failure(s)\n", g_failures);

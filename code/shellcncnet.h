@@ -20,6 +20,23 @@ int Shell_CnCNet_Lobby(void);
 // The same lobby for games on the local network, played straight between the machines.
 int Shell_Network_Lobby(bool lan);
 
+struct CnCNetMenuStatusType
+{
+	enum StateType { OFFLINE, CONNECTING, ONLINE } State = OFFLINE;
+	int OpenGames = 0;
+	bool operator==(CnCNetMenuStatusType const &) const = default;
+};
+
+std::string CnCNet_Profile_Nick(void);
+CnCNetMenuStatusType CnCNet_Menu_Update(void);
+void CnCNet_Menu_Close(void);
+
+// Selects a friend or room code before opening the lobby.
+bool Shell_Pick_Invite(void);
+
+// Follows a reviewed CnCNet invitation on the next lobby visit, or clears a pending one.
+void Shell_CnCNet_Invite(bool on, std::string const & code = {});
+
 // The player's online preferences, shared by the lobbies and the options screen and kept in
 // SUN.INI under [CnCNet].
 struct CnCNetSettingsType
@@ -29,16 +46,17 @@ struct CnCNetSettingsType
 	bool PingUnofficial = true;		// Ping the community's relays as well as CnCNet's own.
 	bool JoinQuitMessages = true;	// Say in the lobby chat when someone comes or goes.
 	bool HostedSound = true;		// Chime when a new game appears.
-	bool AutoConnect = true;		// Connect as soon as the CnCNet lobby opens.
+	bool AutoConnect = true;		// Connect when opening the lobby or the main menu with StayConnected.
 	bool OnlyThisVersion = false;	// List only games this build can join.
 	int RelayVersion = 3;			// The relay protocol picked automatically: 3, or 2 for legacy.
-	bool SkipLogin = false;			// Connect under the saved name without asking for it first.
-	bool NameConfirmed = false;		// A name was given once, so it is not asked for again.
-	bool StayConnected = false;		// Keep the CnCNet connection while away from the lobby.
+	bool SkipLogin = false;			// Kept for versions that prompt for a nickname.
+	bool NameConfirmed = false;
+	bool StayConnected = true;		// Keep the CnCNet connection while away from the lobby.
 	bool WriteInstallPath = true;	// Record where the game is, so other games' clients can join its rooms.
 	bool DiscordStatus = true;		// Show what the player is doing in Discord.
-	bool DiscordInvites = true;		// Let Discord friends join the player's room from their profile.
+	bool DiscordInvites = true;		// Allow Discord invitations to CnCNet rooms and Epic Private Play.
 	bool FriendsOnlyInvites = false;	// Take game invitations from friends only.
+	bool EpicInvites = false;		// Sign in to Epic in the menus, so Epic friends can invite the player.
 	bool NoMessagePopups = false;	// Private messages go to the chat without a notice.
 	int AllowMessages = 0;			// Private messages from 0 everyone, 1 the current channel, 2 friends, 3 nobody.
 	std::vector<std::string> ShownGames;	// Other games, by code, whose rooms are listed too.
@@ -96,6 +114,22 @@ CnCNetSettingsType & CnCNet_Settings(void);
 void CnCNet_Load_Settings(void);
 void CnCNet_Save_Settings(void);
 
+// CnCNet's relays of the protocol the player uses, pinged from this PC, the nearest first.
+struct CnCNetRelayType
+{
+	std::string Address;
+	int Port = 0;
+	std::string Name;
+	std::string Country;
+	int Ping = 0;
+};
+// Starts reading and pinging the relays; the result follows within a few seconds.
+void CnCNet_Survey_Relays(void);
+bool CnCNet_Surveyed_Relays(std::vector<CnCNetRelayType> & relays);
+// Games this player hosts use this relay from now on.
+void CnCNet_Choose_Relay(CnCNetRelayType const & relay);
+bool CnCNet_Is_Chosen_Relay(CnCNetRelayType const & relay);
+
 // The ports the local network lobby and its matches use, from the settings.
 int Shell_LAN_Lobby_Port(void);
 int Shell_LAN_Game_Port(void);
@@ -103,7 +137,16 @@ int Shell_LAN_Game_Port(void);
 // Test only (SPAWN.INI [Benchmark] LanRoom= of a background run): goes through the local network lobby without a
 // screen. Returns false when it did not get as far as a launch file; true at once when no such run was asked for.
 bool Shell_LAN_Room_Run(void);
+
+// The room that EpicRoom holds. Returns as Shell_Network_Lobby does.
+int Shell_Epic_Room(void);
+// The list of games at Epic and the rooms joined from it. EpicRoom holds the room of a match that is to start.
+int Shell_Epic_Lobby(void);
+// Lets go of that room and of the list.
+void Shell_Epic_Close(void);
 // Test only (-SHELLSHOT=): pictures of a hosted CnCNet room of eight and sixteen seats; never connects.
 void Shell_CnCNet_Shoot(char const * folder);
+// Test only (HoloShotSet=multiplayer), with a simulated friends list.
+void Shell_Invite_Holo_Shoot(void (*shoot)(void *, char const *), void * context);
 // Test only (HoloShot, HoloShotSet=p2a): the CnCNet and LAN lobbies and a room on the holotable, made-up data.
 void Shell_CnCNet_Holo_Shoot(char const * folder, char const * scheme);

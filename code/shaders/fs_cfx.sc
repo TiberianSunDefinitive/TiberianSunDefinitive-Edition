@@ -1,10 +1,11 @@
 $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
 
 #include <bgfx_shader.sh>
+#include "viewgrid.sh"
 
 /*
  * GPU world view combat effects (gpucfx.cpp / gpucfx.h, docs/gpu_combat_effects.md). Procedural:
- * no texture but the world depth (LIGHT list only). Render-only; every input was captured when
+ * reading world depth for the light and world lists. Render-only; every input was captured when
  * the frame was recorded (positions, ages, the smoothed game clock), so a paused game holds still.
  *
  *   v_texcoord0: xy = quad-local coordinates (see each kind), zw = p0, p1
@@ -47,7 +48,8 @@ $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
  *                 x / y, seed = screen wind angle (0..1 = -pi..pi), age = erosion 0..1
  * 24 crystal shard xy = (across px, along px from tip backwards), p0 length px, p1 half width px
  * 25 star glint    xy in radii, p0 sharpness, p1 rotation rad, age = flare pulse 0..1
- * 26 water splash  p2 < 0.5: upright impact plume (x -1..1, y 0 base..1 top, age 0..1); p2 >= 0.5: surface ripple & foam ring (xy in radii, age 0..1)
+ * 26 water splash  p2 < 0.5: upright impact plume (x -1..1, y 0 base..1 top, age 0..1); p2 >= 0.5: surface ripple & foam ring (xy in radii, age 0..1);
+ *                 p1 = the light on white water there (0 = daylight)
  * 27 lightning     xy = (across px, along px), p0 length, p1 core half width, p2 halo width, p3 jag amplitude, p4 ion share 0..1
  * 28 crate fx      upright x -1..1 across, y 0 (base) .. 1 (top), p0 mode (0 appear, 1 disappear, 2 capture), p1 width factor
  * 30 shock front   upright piece of an explosion's dust wall: x = angle round the blast (rad), y 0 (ground) .. 1 (top), p0 radius px
@@ -66,14 +68,15 @@ $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
  *                 width px and strength, age = share of the life gone, texcoord1.w = how torn it is 0..1 (an aircraft flew through); texcoord2.y = 1: a loose puff of it, xy in radii;
  *                 p4 = 64 (gpucfx.h GPU_CFX_FLIER): covered by the fliers too, p3 = what its depth among them is more than its own
  * 38 lamp dust     extremely light atmospheric air shimmer and drifting dust motes beneath visible lamp posts (structfx.cpp): xy in radii (-1..1),
- *                 p0 / p1 = screen wind drift speed, p2 = mode (0 twin intact, 1 twin damaged, 2 single street lamp), p3 = twinkle scale,
+ *                 p0 / p1 = integrated screen wind displacement (px), p2 = mode (0 twin intact, 1 twin damaged, 2 single street lamp), p3 = twinkle scale,
  *                 p4 = quad half-width px, age = quad half-height px
  * 39 bird          oriented silhouette (GpuCfx_Oriented): xy = (across px, along px forward), p0 = half wingspan px, p1 = flap [-1..1] (or < -50 for soft shadow),
  *                 p2 = species (0 jay, 1 raven, 2 gull, 3 eagle, 4 goose), p3 = bank roll [-1..1], p4 = accent strength [0..1] (or flap [-1..1] in shadow mode)
- * 40 emp dome      volumetric 3D electrical plasma ball / hemisphere expanding to the pulse's full effect area (shaderfx.cpp Draw_Emp_Pulses):
- *                 xy = normalized dome ground radii (-1.04..1.04, r == 1.0 exact outer boundary), p0 = current ball radius px,
- *                 p1 = secondary concentric surge wave radius (0..1.02), p2 = central detonation core radius (0..0.48),
- *                 p3 = flash scale (1 normal, 0.5 reduced flashes), p4 = boundary lock surge (0..1), age = normalized burst age (0..1)
+ * 40 emp pulse     the EM pulse's animations of 1999 (shaderfx.cpp Draw_Emp_Picture), age = the frame, counted as PULSEFX1's; p2 selects the part:
+ *                 p2 = 0: the flash (PULSEFX1, PULSEFX2), xy in px from its middle, p0 radius px, p1 = 1 for PULSEFX2's colours, p4 reach of its side points px
+ *                 p2 = 1: the disc on the ground, xy in ground px from its middle (not flattened), p0 radius px, p1 as above, p3 frames a bolt
+ *                 keeps its shape, p4 its radius over that of 1999
+ *                 p2 = 2: the ring of the mobile pulse (MEMPFX), xy in ground px, p0 radius px, p4 band width px
  * 41 nuke fx       multi-stage nuclear detonation demo shapes (shaderfx.cpp Draw_Nuke_Detonations, p2 selects submode):
  *                 p2 = 0: 3D boiling Ground Zero fireball hemisphere (xy in -1.04..1.04, p0 radius px, p1 cooling 0..1, p3 flash, p4 double-flash)
  *                 p2 = 1: full-AOE supersonic Mach shock dome & Wilson vapor cloud (xy in -1.04..1.04, p0 radius px, p1 Wilson vapor, p3 flash, p4 boundary surge)
@@ -89,6 +92,16 @@ $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
  *                 umbrella / burn flame overlay above a real pedestrian sprite x -1..1 y 0..1), p0 = height/size px, p1 = stride -1..1,
  *                 p3 = posture or death kind (0 calm/collapse, 1 sprint/fling, 2 cower/burn, 3 burning, 4 zap, 5 melt/squish),
  *                 p4 = umbrella & facing sign (abs > 0.15 carries umbrella, sign gives horizontal lean)
+ * 44 burrow ridge moving broken soil ridge (p2 < 7.5) and settling furrow ribbon (p2 >= 7.5) for subterranean units travelling underground
+ *                 (shaderfx.cpp Draw_Underground_Trails): p.x across -1..1, p.y along (-1..1 ridge, continuous travel units furrow),
+ *                 p0 = lift px, p1 = world travel coordinate (ridge) or relief share (furrow), p2 = mat (0..4) + 8 * is_furrow,
+ *                 p3 = sun azimuth rad, p4 = screen forward azimuth rad, age = activity (ridge) or settlement 0..1 (furrow).
+ * 45 track         vehicle ground track ribbon segment (partsys.cpp, trackmath.h; GpuCfx_Corners on GPU_CFX_GROUND):
+ *                 xy = (signed cross-strip coord -1..1 at contact edges + AA/snow berm pad, cumulative distance along path in leptons),
+ *                 p0 = snow drift-fill age 0..1, p1 = end_t 0..1 along segment, seed = strip hash 0..1,
+ *                 age = flags + 0.5 (bit 0 tracked, 1 join_start, 2 join_end, 3 snow displacement, 4 paved/bridge),
+ *                 time = wetness 0..1 (soil) or signed turn-plow bias -1..1 (snow),
+ *                 p2 = sun projection across strip -1..1, p3 = per-corner relief strength 0..1, p4 = night shade luma
  */
 SAMPLER2D(s_cfxDepth, 0);
 SAMPLER2D(s_cfxGround, 1);
@@ -97,14 +110,16 @@ SAMPLER2D(s_cfxAir, 3);		// The depth of what flies, alone (gpusprite.h GpuSprit
 uniform vec4 u_cfxAir;		// xy = where it lies on this target, zw = 1 / its size here, 0 = there is none this frame.
 uniform vec4 u_cfxDepth;	// xy = world target top left (frame pixels), zw = 1 / its size.
 uniform vec4 u_cfxMode;		// x = 1: test the clip depth against s_cfxDepth (LIGHT list); y = 1: glow cores keep their hue (Light blending not Additive);
-							// z = world pixels per target pixel (GROUND and WORLD lists; below 1 while HD art draws the world at 2x or 4x).
+							// z = world pixels per target pixel, w = 1 to read depth in the WORLD list.
 uniform vec4 u_cfxGround;	// xy = 1 / terrain copy size in world pixels, z = 1 when terrain copy is valid, w = 1 if originBottomLeft.
 
+// "precise": see water_common.sh Wc_Hash. Without it the noise can jump along the edge of a square of its grid.
 float Hash12(vec2 p)
 {
-	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	precise vec3 p3 = fract(vec3(p.xyx) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.x + p3.y) * p3.z);
+	precise float h = fract((p3.x + p3.y) * p3.z);
+	return h;
 }
 
 float Noise(vec2 p)
@@ -112,10 +127,13 @@ float Noise(vec2 p)
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	vec2 u = f * f * (3.0 - 2.0 * f);
+	precise vec2 ib = i + vec2(1.0, 0.0);
+	precise vec2 ic = i + vec2(0.0, 1.0);
+	precise vec2 id = i + vec2(1.0, 1.0);
 	float a = Hash12(i);
-	float b = Hash12(i + vec2(1.0, 0.0));
-	float c = Hash12(i + vec2(0.0, 1.0));
-	float d = Hash12(i + vec2(1.0, 1.0));
+	float b = Hash12(ib);
+	float c = Hash12(ic);
+	float d = Hash12(id);
 	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
@@ -132,8 +150,9 @@ float Bolt_Kink(float x, float s)
 {
 	float i = floor(x);
 	float f = x - i;
+	precise float j = i + 1.0;
 	float a = Hash12(vec2(i, s)) * 2.0 - 1.0;
-	float b = Hash12(vec2(i + 1.0, s)) * 2.0 - 1.0;
+	float b = Hash12(vec2(j, s)) * 2.0 - 1.0;
 	return mix(a, b, f);
 }
 
@@ -143,11 +162,12 @@ float Bit(float x, float i)
 	return mod(floor(x / exp2(i)), 2.0);
 }
 
-float Hash13(vec3 p3)
+float Hash13(vec3 p)
 {
-	p3 = fract(p3 * 0.1031);
+	precise vec3 p3 = fract(p * 0.1031);
 	p3 += dot(p3, p3.zyx + 31.32);
-	return fract((p3.x + p3.y) * p3.z);
+	precise float h = fract((p3.x + p3.y) * p3.z);
+	return h;
 }
 
 float Noise3(vec3 p)
@@ -155,14 +175,21 @@ float Noise3(vec3 p)
 	vec3 i = floor(p);
 	vec3 f = fract(p);
 	vec3 u = f * f * (3.0 - 2.0 * f);
+	precise vec3 i100 = i + vec3(1.0, 0.0, 0.0);
+	precise vec3 i010 = i + vec3(0.0, 1.0, 0.0);
+	precise vec3 i110 = i + vec3(1.0, 1.0, 0.0);
+	precise vec3 i001 = i + vec3(0.0, 0.0, 1.0);
+	precise vec3 i101 = i + vec3(1.0, 0.0, 1.0);
+	precise vec3 i011 = i + vec3(0.0, 1.0, 1.0);
+	precise vec3 i111 = i + vec3(1.0, 1.0, 1.0);
 	float n000 = Hash13(i);
-	float n100 = Hash13(i + vec3(1.0, 0.0, 0.0));
-	float n010 = Hash13(i + vec3(0.0, 1.0, 0.0));
-	float n110 = Hash13(i + vec3(1.0, 1.0, 0.0));
-	float n001 = Hash13(i + vec3(0.0, 0.0, 1.0));
-	float n101 = Hash13(i + vec3(1.0, 0.0, 1.0));
-	float n011 = Hash13(i + vec3(0.0, 1.0, 1.0));
-	float n111 = Hash13(i + vec3(1.0, 1.0, 1.0));
+	float n100 = Hash13(i100);
+	float n010 = Hash13(i010);
+	float n110 = Hash13(i110);
+	float n001 = Hash13(i001);
+	float n101 = Hash13(i101);
+	float n011 = Hash13(i011);
+	float n111 = Hash13(i111);
 	float nx00 = mix(n000, n100, u.x);
 	float nx10 = mix(n010, n110, u.x);
 	float nx01 = mix(n001, n101, u.x);
@@ -176,6 +203,209 @@ float Billow3(vec3 p)
 	float b0 = 1.0 - abs(2.0 * Noise3(p) - 1.0);
 	float b1 = 1.0 - abs(2.0 * Noise3(p * 2.13 + vec3(3.7, 7.1, 1.9)) - 1.0);
 	return 0.64 * b0 + 0.36 * b1;
+}
+
+// Round domes with creases between them: w = 1 on the middle of one, 0 where three meet; xyz = from the nearest middle to here.
+vec4 Domes(vec3 p)
+{
+	vec3 cell = floor(p - 0.5);
+	float near = 4.0;
+	vec3 out_of = vec3_splat(0.0);
+	for (int i = 0; i < 8; ++i) {
+		float fi = float(i);
+		vec3 c = cell + vec3(mod(fi, 2.0), mod(floor(fi * 0.5), 2.0), floor(fi * 0.25));
+		vec3 h = fract(c * vec3(0.1031, 0.1030, 0.0973));
+		h += dot(h, h.yxz + 33.33);
+		h = fract((h.xxy + h.yxx) * h.zyx);
+		vec3 to = p - (c + 0.5 + (h - 0.5) * 0.72);
+		float d = dot(to, to);
+		if (d < near) {
+			near = d;
+			out_of = to;
+		}
+	}
+	return vec4(out_of, clamp(1.0 - near * 1.35, 0.0, 1.0));
+}
+
+/*
+ * An explosion's fire on its way to smoke, marched from the front through solid noise. q = where the ray passes, in radii of the blast round its
+ * middle as it is seen (x right, y up), px = one target pixel in them; foot = how high the middle stands over the ground, in radii. The camera
+ * looks down by 30 degrees. tint keeps the fire's hue under the world's grade; bare = 1: the fire alone, without the smoke. Premultiplied.
+ */
+vec4 Fire_Ball(vec2 q, float px, float u, float seed, float flash, float foot, vec3 tint, float bare, float stop_z)
+{
+	float grow = 1.0 - pow(1.0 - u, 3.2);
+	float size = 0.20 + 0.47 * grow;
+	float reach = size * 1.58;
+	vec3 look = vec3(0.0, 0.5, 0.866);		// To the viewer: x right, y up from the ground, z along the ground.
+	vec3 sun = vec3(-0.55, 0.76, 0.35);
+	vec3 from = vec3(q.x, 0.866 * q.y - (0.12 + 0.36 * u * u + 0.12 * grow), -0.5 * q.y);
+	float b = dot(from, look);
+	float c = b * b - dot(from, from) + reach * reach;
+	if (c <= 0.0) {
+		return vec4_splat(0.0);
+	}
+	c = sqrt(c);
+	float z = c - b;
+	float last = max(stop_z, max(-b - c, -2.0 * (foot + 0.866 * q.y)));
+	vec3 shift = vec3(seed * 37.0, seed * 91.0 - 0.8 * u, seed * 53.0);
+	float scale = 1.70 / (0.42 + 0.58 * grow);
+	float torn = smoothstep(0.55, 1.0, u);
+	float cool = smoothstep(0.05, 0.92, u);
+	// Grains finer than a pixel would only flicker.
+	float g1 = 1.0 - smoothstep(0.5, 1.0, px * scale * 5.9);
+	float g2 = 1.0 - smoothstep(0.5, 1.0, px * scale * 12.7);
+	float left = 1.0;
+	vec3 sum = vec3_splat(0.0);
+	LOOP
+	for (int i = 0; i < 24; ++i) {
+		if (z < last || left < 0.03) {
+			break;
+		}
+		vec3 w = from + look * z;
+		float r = length(w);
+		vec3 k = w * scale + shift;
+		float bend = Noise3(k * 2.7 + vec3(5.1, 2.3, 7.7)) - 0.5;		// Without it the domes are balls.
+		k += vec3(0.55, -0.45, 0.50) * bend;
+		vec4 big = Domes(k);
+		vec4 mid = Domes(k.zxy * 2.31 + vec3(3.7, 7.1, 1.9) + bend);
+		float fine = 0.5 + 0.62 * g1 * (Noise3(k.yzx * 5.9 + vec3(1.3, 4.9, 8.2)) - 0.5) + 0.38 * g2 * (Noise3(k.zxy * 12.7 + vec3(6.1, 0.7, 3.4)) - 0.5);
+		float bump = 0.50 * big.w + 0.26 * mid.w + 0.24 * fine;
+		float d = r - size * (0.60 + 0.88 * bump) + torn * size * (1.0 - 1.1 * bump);
+		float dens = smoothstep(0.0, 0.16 * size, -d) * (1.0 - 0.72 * torn);
+		float go = clamp(d * 0.55, 0.028, 0.30);
+		if (dens > 0.01) {
+			float deep = clamp(-d / (0.70 * size), 0.0, 1.0);
+			float heat = 0.92 - 1.62 * cool + 1.55 * deep * (1.0 - 0.45 * cool) + 2.10 * (0.50 - bump) * (0.25 + 0.75 * cool) + 0.60 * (fine - 0.5);
+			// The sun on the ball as a whole, on each dome and on the small ones on it; the creases lie in shade.
+			vec3 on = big.xyz * 0.55 + mid.yzx * 0.22 + w * (0.62 / size);
+			float lit = clamp(0.34 + 0.66 * dot(on / max(length(on), 0.35), sun), 0.0, 1.0);
+			lit = (0.20 + 0.85 * lit) * (0.22 + 1.15 * bump);
+			vec3 soot = mix(vec3(0.33, 0.275, 0.235), vec3(0.50, 0.465, 0.43), smoothstep(0.40, 1.0, u)) * lit;
+			vec3 fire = mix(vec3(0.42, 0.045, 0.01), vec3(0.95, 0.26, 0.03), smoothstep(0.05, 0.40, heat));
+			fire = mix(fire, vec3(1.0, 0.63, 0.13), smoothstep(0.38, 0.88, heat));
+			fire = mix(fire, vec3(1.0, 0.95, 0.72), smoothstep(0.88, 1.60, heat));
+			float glow = smoothstep(0.02, 0.34, heat);
+			vec3 here = mix(soot * (1.0 - bare), min(fire * (0.86 + 0.30 * flash), vec3_splat(1.0)) * tint, glow);
+			float thick = 1.0 - exp(-dens * min(go, z - last) * mix(9.0, 22.0, cool) / max(size, 0.3));
+			sum += here * (left * thick);
+			left *= 1.0 - thick;
+		}
+		z -= go;
+	}
+	float gone = 1.0 - smoothstep(0.80, 1.0, u);
+	return vec4(sum * gone, (1.0 - left) * gone);
+}
+
+/*
+ * Water thrown up by something that strikes it: every drop on its own ballistic path, so the column opens into a fountain and falls back as
+ * curtains by itself. q = where the ray passes, in radii of the foot round the place of the hit as it is seen (x right, y up), px = one target
+ * pixel in them. The camera looks down by 30 degrees. rgb = the lit water, premultiplied.
+ */
+vec4 Water_Burst(vec2 q, float px, float u, float seed, float stop_z)
+{
+	vec3 look = vec3(0.0, 0.5, 0.866);		// To the viewer: x right, y up from the water, z along it.
+	vec3 sun = vec3(-0.55, 0.76, 0.35);
+	vec3 from = vec3(q.x, 0.866 * q.y, -0.5 * q.y);
+	float t = max(u, 0.03);
+	float fall = 9.0 * t;					// The fastest drop leaves with 9 and is back after 1.
+	float top = 9.0 * t * (1.06 - t) + 0.10;
+	float wide = min(0.34 + 1.75 * t, 1.36);
+	vec3 sum = vec3_splat(0.0);
+	float left = 1.0;
+	float side = wide * wide - q.x * q.x;
+	float gone = 1.0 - smoothstep(0.80, 1.0, u);
+	if (side > 0.0) {
+		side = sqrt(side);
+		// Sample the same planes in adjacent rays. Clamping the first
+		// sample to the ceiling or the water shifts the entire column
+		// across the jet at every step, striping the tips and the foam.
+		float step_z = 2.0 * wide / (32.0 * 0.866);
+		float first = min((0.5 * q.y + side) / 0.866, 2.0 * (top - from.y));
+		float last = max(stop_z, max((0.5 * q.y - side) / 0.866, -2.0 * from.y));
+		float z = (0.5 * q.y + wide) / 0.866;
+		z -= floor(max(z - first, 0.0) / step_z) * step_z;
+		vec2 way = vec2(seed * 41.0, seed * 73.0);
+		float grain = (1.0 - smoothstep(0.35, 0.9, px / (0.02 + t * 0.20))) * (1.0 - 0.75 * smoothstep(0.55, 0.80, t));		// Grains finer than a pixel or a step would only flicker.
+		float torn = smoothstep(0.12, 1.0, u);
+		LOOP
+		for (int i = 0; i < 32; ++i) {
+			if (z < last || left < 0.03) {
+				break;
+			}
+			float go = max(0.0, min(z, first) - max(z - step_z, last));
+			vec3 w = from + look * (min(z, first) - 0.5 * go);
+			float up = max(w.y, 0.0) / t + fall;		// How fast it left.
+			vec2 dir = w.xz / (t * up);					// Where to, as a slope.
+			float slope = length(dir);
+			float speed = up / 9.0;
+			// Noise finer than a step along the ray would show as dots.
+			float cell = t * up / max(step_z, 1.5 * px);
+			float f2 = smoothstep(18.0, 44.0, cell);
+			float f3 = smoothstep(40.0, 100.0, cell) * grain;
+			vec3 k1 = vec3(dir * 12.0 + way, speed * 1.7 + seed * 19.0);
+			vec3 k2 = vec3(dir * 29.0 + way.yx, speed * 4.5 - seed * 7.0);
+			// Near the mouth many directions meet inside a single step. Average
+			// the coarsest octave there too, including its lighting probe.
+			float f1 = smoothstep(6.0, 21.0, cell);
+			float n1 = mix(0.5, Noise3(k1), f1);
+			float n2 = mix(0.5, Noise3(k2), f2);
+			float n3 = mix(0.5, Noise3(vec3(dir * 71.0 - way, speed * 13.0)), f3);
+			float rough = mix(0.46, 0.26, torn) * n1 + mix(0.34, 0.40, torn) * n2 + mix(0.20, 0.34, torn) * n3;
+			// Each direction has its own fastest drop: jets of different height, thin at their tips. The slower water leaves at a flatter angle.
+			float reach = 0.38 + 0.46 * n1 + 0.42 * n2 + 0.16 * (n3 - 0.5) - 1.0 * max(slope - 0.08, 0.0) - speed;
+			float cone = mix(0.33, 0.21, clamp(speed, 0.0, 1.0)) * (0.45 + 0.68 * n1 + 0.42 * n2) - slope;
+			float body = min(reach * 2.2, cone * 7.0);
+			float foot = length(w.xz);
+			float dens = smoothstep(0.0, 0.60, body + (rough - 0.5) * (0.8 + 2.4 * torn) - 0.55 * torn * torn - 0.05) * (1.0 - smoothstep(0.86, 1.0, foot / wide));
+			dens *= mix(1.0, smoothstep(-0.05, 0.42, w.y + 0.30 * (n2 - 0.5)), smoothstep(0.30, 0.70, t));		// Where it falls back in, it frays.
+			// The foam round the foot.
+			float m1 = Noise3(vec3(w.xz * 5.5 + way, t * 3.0));
+			float mound = (0.12 + 0.30 * m1) * (1.0 - smoothstep(0.30, 1.0, foot / (0.26 + 0.66 * sqrt(t)))) * (1.0 - 0.70 * torn);
+			float froth = smoothstep(0.0, 0.12, mound - w.y) * (0.30 + 0.60 * m1);
+			dens = max(dens, froth);
+			// Mist over the water while the curtains come down.
+			float mist = (1.0 - smoothstep(0.10, 0.55, w.y)) * (1.0 - smoothstep(0.45, 1.05, foot)) * smoothstep(0.35, 0.75, t) * smoothstep(0.25, 0.70, m1);
+			dens = max(dens, 0.16 * mist);
+			dens *= smoothstep(-0.025, 0.060, w.y) * smoothstep(0.0, 0.12, top - w.y);
+			if (dens > 0.01) {
+				float thick = 1.0 - exp(-dens * go * mix(17.0, 8.0, torn));
+				// Each jet has a lit and a shaded side, and so has the whole.
+				vec2 to = vec2(-0.028, 0.018);
+				float b = 0.58 * (n1 - mix(0.5, Noise3(k1 + vec3(to * 12.0, 0.05)), f1)) + 0.42 * (n2 - mix(0.5, Noise3(k2 + vec3(to * 29.0, 0.12)), f2));
+				vec3 out_of = vec3(w.x, 0.22 + 0.25 * w.y, w.z);
+				float lit = 0.46 + 0.34 * dot(out_of / max(length(out_of), 0.30), sun) + 1.75 * b + 0.70 * (max(rough, max(froth, 0.75 * mist)) - 0.5);
+				vec3 here = mix(vec3(0.27, 0.44, 0.56), vec3(0.97, 0.99, 1.0), smoothstep(0.10, 1.02, lit));
+				sum += here * (left * thick);
+				left *= 1.0 - thick;
+			}
+			z -= step_z;
+		}
+	}
+	vec4 all = vec4(sum, 1.0 - left);
+	// Single drops on their paths.
+	for (int k = 0; k < 20; ++k) {
+		float fk = float(k);
+		float h0 = Hash12(vec2(fk * 3.7 + seed * 57.0, 1.3));
+		float h1 = Hash12(vec2(fk * 5.1 + seed * 31.0, 7.9));
+		float h2 = Hash12(vec2(fk * 2.3 + seed * 83.0, 4.6));
+		float angle = (fk + h0) * 0.3142;
+		float leave = 9.0 * (0.62 + 0.46 * h1);
+		float flat_ = leave * (0.16 + 0.24 * h2);
+		vec2 along = vec2(cos(angle), sin(angle)) * flat_;
+		float high = leave * t - 9.0 * t * t;
+		vec2 at = vec2(along.x * t, 0.866 * high - 0.5 * along.y * t);
+		vec2 run = vec2(along.x, 0.866 * (leave - 18.0 * t) - 0.5 * along.y);
+		run /= max(length(run), 0.001);
+		vec2 d = q - at;
+		d = vec2(dot(d, vec2(run.y, -run.x)), dot(d, run) * 0.48);
+		float big = max(0.024 + 0.034 * h2 * h0, px * 0.8);
+		float drop = (1.0 - smoothstep(big * 0.45, big, length(d))) * step(0.0, high) * smoothstep(0.10, 0.22, u) * 0.9;
+		float edge = min(1.42 - abs(q.x), min(q.y + 0.62, 3.05 - q.y));
+		drop *= smoothstep(0.0, 0.22, edge) * smoothstep(stop_z, stop_z + big, 0.5 * high + 0.866 * along.y * t);
+		all = vec4(all.rgb * (1.0 - drop) + vec3(0.84, 0.93, 0.99) * drop, all.a * (1.0 - drop) + drop);
+	}
+	return all * gone;
 }
 
 // Lightweight 1-octave 3D shadow density probe for Nuke_Mushroom_Field3D (avoids HLSL ?: evaluating all octaves).
@@ -536,7 +766,7 @@ float Burrow_Voronoi(vec2 p, float scale, float seed, out float plate_h)
 	vec2 best_c = ci;
 	for (int j = -1; j <= 1; ++j) {
 		for (int i = -1; i <= 1; ++i) {
-			vec2 cc = ci + vec2(float(i), float(j));
+			precise vec2 cc = ci + vec2(float(i), float(j));
 			vec2 fp = cc + vec2(0.15, 0.15) + 0.70 * vec2(Hash12(cc + vec2(1.7, 9.2)), Hash12(cc + vec2(8.3, 2.8)));
 			float dd = length(gp - fp);
 			if (dd < d1) {
@@ -641,6 +871,51 @@ float Burrow_Height(
 	return H;
 }
 
+// Cheap algebraic height profile for a subterranean moving soil ridge (is_furrow < 0.5) or settling furrow ribbon
+// (is_furrow >= 0.5), evaluated 3x for smooth relief normals while Voronoi fracture runs once per fragment.
+float Burrow_Ridge_Profile(
+	vec2 q,
+	float org_n,
+	float tear_n,
+	float age,
+	float is_furrow,
+	out float outer_fade,
+	out float prow_share,
+	out float ax_out,
+	out float along_env_out)
+{
+	if (is_furrow > 0.5) {
+		float settle = clamp(age, 0.0, 1.0);
+		float ax = abs(q.x) + org_n * 0.20 + tear_n * 0.07;
+		outer_fade = 1.0 - smoothstep(0.66, 0.95, ax);
+		float berm = exp(-pow((ax - 0.38) / 0.24, 2.0)) * outer_fade;
+		prow_share = 0.0;
+		ax_out = ax;
+		along_env_out = 1.0;
+		return berm * (0.72 + 0.28 * (1.0 - settle));
+	}
+	float y_org = q.y + org_n * 0.16 + tear_n * 0.08;
+	float prow_u = clamp((y_org - 0.04 + tear_n * 0.12) / 0.88, 0.0, 1.0);
+	float w_front = sqrt(max(1.0 - pow(prow_u, 1.50), 0.0));
+	float w_rear = mix(0.66, 0.96, smoothstep(-0.96, 0.04, y_org));
+	float w_edge = (y_org > 0.04) ? (w_front * 0.96) : w_rear;
+	float ax = (abs(q.x) + org_n * 0.15 + tear_n * 0.06) / max(w_edge, 0.06);
+
+	float along_back = smoothstep(-0.98, -0.45, y_org);
+	float along_tip = 1.0 - smoothstep(0.72, 0.95, y_org);
+	float along_env = along_back * along_tip;
+	outer_fade = (1.0 - smoothstep(0.70, 1.00, ax)) * along_env;
+
+	prow_share = smoothstep(-0.28, 0.22, y_org);
+	float crown_bump = 1.0 + 0.34 * smoothstep(-0.14, 0.34, y_org) * (1.0 - smoothstep(0.48, 0.88, y_org));
+	float mound_x = pow(max(1.0 - ax * ax, 0.0), 1.25);
+	float split_berm = exp(-pow((ax - 0.36) / 0.27, 2.0)) * 0.86;
+	float cross_h = mix(split_berm, mound_x, prow_share) * crown_bump;
+	ax_out = ax;
+	along_env_out = along_env;
+	return cross_h * outer_fade * (0.78 + 0.22 * clamp(age, 0.0, 1.0));
+}
+
 // Distance from point pt to line segment [a, b] (used by kind 39 crowd capsules).
 float Crowd_Seg_Dist(vec2 pt, vec2 a, vec2 b)
 {
@@ -650,14 +925,183 @@ float Crowd_Seg_Dist(vec2 pt, vec2 a, vec2 b)
 	return length(pt - a - ba * h);
 }
 
+// ---- The EM pulse (kind 40): PULSEFX1, PULSEFX2 and MEMPFX of 1999 at the view's own resolution. f is the animation's frame,
+// always counted as PULSEFX1's: PULSEFX2 is the same disc, six frames further on and in other colours (cyan = 1). ----
+
+// Colour by brightness: blue, violet, lilac, white; or smoke, slate, violet, cyan, white.
+vec3 Emp_Ramp(float l, float cyan)
+{
+	vec3 c = mix(vec3(0.008, 0.119, 0.683), vec3(0.111, 0.183, 0.921), smoothstep(0.10, 0.28, l));
+	c = mix(c, vec3(0.389, 0.294, 1.0), smoothstep(0.30, 0.46, l));
+	c = mix(c, vec3(0.683, 0.476, 1.0), smoothstep(0.48, 0.62, l));
+	c = mix(c, vec3(0.937, 0.746, 1.0), smoothstep(0.66, 0.82, l));
+	vec3 s = mix(vec3(0.063, 0.063, 0.087), vec3(0.206, 0.198, 0.333), smoothstep(0.10, 0.34, l));
+	s = mix(s, vec3(0.365, 0.333, 0.778), smoothstep(0.36, 0.52, l));
+	s = mix(s, vec3(0.508, 0.381, 1.0), smoothstep(0.52, 0.66, l));
+	s = mix(s, vec3(0.444, 0.937, 0.984), smoothstep(0.68, 0.82, l));
+	return mix(mix(c, s, cyan), vec3(1.0, 1.0, 1.0), smoothstep(0.86, 0.98, l));
+}
+
+// The flash: a ragged ball with a white heart, short points up, down and on the diagonals and a long thin one to each side.
+// p = pixels from its middle, side = the reach of the side points in pixels (0 = none yet).
+vec4 Emp_Flash(vec2 p, float f, float radius, float side, float cyan, float seed)
+{
+	float r = length(p);
+	vec2 dir = p / max(r, 0.001);
+	float st = floor(f);
+	float diag = abs(dir.x * dir.x - dir.y * dir.y);
+	float has_side = smoothstep(10.0, 60.0, side);
+	float points = exp(-abs(dir.x) * radius / 5.0) * 0.08 + exp(-diag * radius / 8.0) * 0.05 + exp(-abs(dir.y) * radius / 11.0) * 0.27 * has_side;
+	float ragged = (Fbm(dir * 3.3 + vec2(seed * 11.0 + st * 3.7, seed * 5.0)) - 0.5) * 0.16 + (Noise(dir * 12.0 + vec2(st * 5.1, seed * 9.0)) - 0.5) * 0.07;
+	float w = r / max(radius * (1.0 + points + ragged), 1.0);
+	float grain = (Noise(p * 0.55 + vec2(st * 7.0, seed * 19.0)) - 0.5) * 0.05;
+	float rays = exp(-abs(dir.x * dir.y) * r / 1.6) + exp(-diag * r / 3.2);
+	float body = 1.0 - smoothstep(0.985, 1.02, w);
+	float light = 1.12 - smoothstep(0.34, 1.02, w + grain) * 0.62 + rays * 0.10 * smoothstep(0.4, 0.7, w);
+
+	float left = max(1.0 - abs(p.x) / max(side, 1.0), 0.0);
+	float across = p.y / (0.6 + 4.6 * left * left);
+	float lance = exp(-across * across) * smoothstep(0.0, 0.12, left) * has_side;
+	light = max(light * step(w, 1.02), lance * (0.60 + 0.44 * left));
+
+	float cover = max(body, smoothstep(0.25, 0.6, lance)) * mix(1.0 - 0.14 * smoothstep(4.0, 8.0, f), 1.0, smoothstep(0.76, 0.96, light));
+	float halo = exp(-max(r - radius * 0.8, 0.0) / (radius * 0.30)) * mix(0.45, 0.28, cyan) * (1.0 - smoothstep(1.4, 1.9, r / radius));
+	// PULSEFX2's ball has a rim of thin smoke where the other is blue.
+	float smoke = cyan * smoothstep(0.68, 0.86, w + grain * 2.0) * (1.0 - lance);
+	vec3 body_c = mix(Emp_Ramp(clamp(light, 0.0, 1.0), 0.0), vec3(0.090, 0.085, 0.120), smoke);
+	cover *= 1.0 - 0.42 * smoke;
+	return vec4(body_c * cover + vec3(0.50, 0.34, 1.0) * halo * (1.0 - cover) * (1.0 - smoke), cover);
+}
+
+// The disc: foam with holes in it, bolts from the middle to the rim, two rings of them, and at the end only the blue foam round a
+// hole. g = pixels on the ground from its middle (not flattened), grown = its radius over that of 1999, hold = frames a bolt keeps
+// its shape.
+vec4 Emp_Disc(vec2 g, float f, float radius, float grown, float cyan, float seed, float hold)
+{
+	float r = length(g);
+	float d = r / max(radius, 1.0);
+	vec2 dir = (r > 0.001) ? (g / r) : vec2(1.0, 0.0);
+	float fs = pow(max(grown, 0.3), 0.72);		// What is in it grows less than the disc.
+	float r0 = r / fs;
+	vec2 q = g / fs;
+	float st = floor(f / max(hold, 1.0));
+	float drift = f * 0.16;
+	float edge = 1.0 + (Fbm(dir * 2.9 + vec2(seed * 17.0 + drift * 0.8, seed * 5.0)) - 0.5) * 0.16 + (Noise(dir * 13.0 + vec2(f * 0.6, seed * 9.0)) - 0.5) * 0.06;
+	float dd = d / edge;
+
+	// Foam.
+	vec2 warp = vec2(Fbm(q * 0.050 + vec2(seed * 41.0, drift)), Fbm(q * 0.050 + vec2(seed * 19.0 + 9.0, -drift))) - vec2(0.5, 0.5);
+	vec2 w = q + warp * 20.0;
+	float fine = Noise(w * 0.19 + vec2(seed * 7.0, drift * 2.0));
+	float foam = 0.40 * Noise(w * 0.085 + vec2(seed * 13.0, -drift)) + 0.31 * fine + 0.19 * Noise(q * 0.43 + vec2(drift * 3.0, seed * 29.0))
+		+ 0.10 * Noise(q * 0.93 + vec2(seed * 3.0, -drift * 4.0));
+	float violet = smoothstep(8.5, 12.0, f) * (1.0 - smoothstep(15.8, 18.8, f));
+	float far_side = 0.5 - 0.5 * (dir.x * 0.35 + dir.y * 0.94);
+	float level = 0.24 + 0.26 * violet * smoothstep(0.15, 0.75, dd) * (0.45 + 0.9 * far_side) + 0.18 * (1.0 - smoothstep(9.0, 12.0, f)) - 0.10 * smoothstep(17.0, 19.0, f)
+		- 0.15 * cyan + (foam - 0.5) * (2.1 - 0.9 * smoothstep(16.0, 19.0, f));
+	float over = max(level - mix(0.56, 0.44, cyan), 0.0);
+	level = level - over + 0.24 * (1.0 - exp(-over / 0.24));
+	float hole = smoothstep(15.0, 19.2, f);
+	float holes = 0.36 + hole * 0.40 * (1.0 - smoothstep(0.08 + 0.12 * hole, 0.34 + 0.44 * hole, dd)) + 0.12 * smoothstep(0.82, 1.0, dd);
+	float field = (1.0 - smoothstep(0.97, 1.015, dd)) * smoothstep(holes - 0.03, holes + 0.06, foam);
+
+	// Bolts, as thick on the screen in every direction although the disc lies flat.
+	float ang = atan2(g.y + 0.001, g.x);
+	float thin_r = 0.5 / sqrt(dir.x * dir.x + 0.25 * dir.y * dir.y);
+	float thin_t = 0.5 / sqrt(dir.y * dir.y + 0.25 * dir.x * dir.x);
+	float hw = (3.3 - 0.7 * smoothstep(12.0, 15.0, f)) * pow(max(grown, 0.3), 0.576);
+	float r_in = 0.12 + 0.46 * smoothstep(7.8, 13.2, f) * (1.0 - smoothstep(13.8, 18.4, f));
+	float bolt = 0.0;
+	float sheath = 0.0;
+	for (int i = 0; i < 5; ++i) {
+		float n = float(i);
+		// Young, five that jump about; later two that stand between the inner ring and the rim.
+		float late = step(12.6, f);
+		float young = smoothstep(7.6, 8.6, f) * (1.0 - smoothstep(12.4, 13.6, f)) * step(Hash12(vec2(n * 3.9 + st * 5.3, seed * 57.0 + 8.1)), 0.86);
+		float old = smoothstep(12.6, 13.6, f) * (1.0 - smoothstep(16.8 + 0.5 * min(n, 1.0), 17.8, f));
+		float stands = late * step(n, 1.5);
+		float on = mix(young, old, stands);
+		if (on > 0.01) {
+			float a0 = mix((n + 0.8 * Hash12(vec2(n * 7.3 + seed * 91.0, st * 3.1 + 1.7))) * 1.2566371, n * 2.3 - 1.35 + seed * 6.28 + 0.10 * (f - 13.0), stands);
+			float start = mix(0.06, r_in * 0.92, stands);
+			float stop = mix(0.99, 0.99 - 0.21 * n, stands);
+			float bent = (Bolt_Kink(r0 / 17.0 + n * 13.7, st * 0.7 + n * 5.1 + seed * 31.0) * 12.0 + Bolt_Kink(r0 / 6.5 + n * 3.1, st * 1.3 + n * 2.7 + seed * 11.0) * 4.0) * smoothstep(0.0, 16.0, r0);
+			float da = mod(ang - a0 + 3.14159265, 6.2831853) - 3.14159265;
+			float off = abs(da * r - bent * fs) * thin_r + step(1.4, abs(da)) * 1000.0;
+			float wide = hw * (0.70 + 0.60 * Noise(vec2(r0 * 0.11 + n * 5.0, st * 0.9 + n * 3.0)));
+			float span = smoothstep(start - 0.05, start + 0.02, d) * (1.0 - smoothstep(stop - 0.03, stop + 0.02, dd)) * on;
+			bolt = max(bolt, exp(-(off * off) / (wide * wide)) * span);
+			sheath = max(sheath, exp(-off / (hw * 1.8)) * span);
+		}
+	}
+	float turn = fract(ang / 6.2831853 + seed + 0.02 * f);
+	float winds = smoothstep(14.6, 16.6, f);		// The inner ring ends as a spiral into the middle.
+	float inner = r_in * (1.0 + winds * (0.9 * turn - 0.55));
+	float seam = mix(1.0, smoothstep(0.0, 0.06, turn) * (1.0 - smoothstep(0.94, 1.0, turn)), winds);
+	float wob = (Fbm(dir * 1.7 + vec2(seed * 3.0 + f * 0.10, seed * 8.0)) - 0.5) * 0.20 + (Noise(dir * 5.3 + vec2(st * 0.37, seed * 4.0)) - 0.5) * 0.07
+		+ (Noise(dir * 13.0 + vec2(st * 0.9, seed * 6.0)) - 0.5) * 0.03;
+	float gap_in = Noise(dir * 1.3 + vec2(20.0 + seed * 5.0, f * 0.22)) + 0.30 * smoothstep(13.6, 14.8, f) * (1.0 - smoothstep(15.4, 17.0, f));
+	float gap_rim = Noise(dir * 1.9 + vec2(40.0 + seed * 9.0, f * 0.25)) + 0.24 * smoothstep(11.4, 12.2, f) * (1.0 - smoothstep(13.4, 15.2, f));
+	float on_in = smoothstep(10.4, 11.6, f) * (1.0 - smoothstep(17.2, 18.0, f)) * smoothstep(0.26, 0.44, gap_in) * seam;
+	float on_rim = smoothstep(10.4, 11.8, f) * (1.0 - smoothstep(16.0, 18.8, f)) * smoothstep(0.44, 0.60, gap_rim);
+	float ring_w = hw * (0.55 + 0.90 * Noise(dir * 4.1 + vec2(7.0 + seed, st * 0.5)));
+	float off_in = abs(d - inner - wob * min(1.0, r_in * 2.2)) * radius * thin_t;
+	float off_rim = abs(dd - 0.955 - wob * 0.2) * radius * thin_t;
+	bolt = max(bolt, max(exp(-(off_in * off_in) / (ring_w * ring_w)) * on_in, exp(-(off_rim * off_rim) / (ring_w * ring_w)) * on_rim));
+	sheath = max(sheath, max(exp(-off_in / (hw * 1.8)) * on_in, exp(-off_rim / (hw * 1.8)) * on_rim));
+
+	// The heart the flash leaves behind, and the ember in the hole.
+	float heart = exp(-d * d * 14.4) * (1.0 - smoothstep(8.6, 10.8, f));
+	vec2 e = vec2(g.x, g.y * 0.625) / (8.0 * pow(max(grown, 0.3), 0.432));
+	float ember = exp(-dot(e, e)) * smoothstep(16.8, 17.8, f) * (1.0 - smoothstep(19.0, 20.2, f));
+
+	bolt = clamp(bolt * (0.72 + 0.60 * fine), 0.0, 1.0);
+	level = max(level + sheath * mix(0.46, 0.34, cyan) + heart * 0.9 + ember * 0.6, bolt * 1.05);
+	float light = clamp(max(bolt, max(heart, ember * 0.8)), 0.0, 1.0);
+	// The foam thins out in the steps of a translucent animation; what gives light keeps its strength.
+	float thick = 1.0 - 0.08 * smoothstep(4.0, 5.0, f) - 0.08 * smoothstep(8.5, 9.5, f) - 0.12 * smoothstep(12.5, 13.5, f) - 0.14 * smoothstep(13.5, 19.0, f);
+	float gone = 1.0 - smoothstep(19.0, 20.4, f);
+	float cover = max(field, smoothstep(0.12, 0.55, light)) * mix(thick, 1.0, light) * gone;
+	float glow = (sheath * 0.34 + light * 0.25) * gone;
+	vec3 rgb = Emp_Ramp(clamp(level, 0.0, 1.0), cyan) * cover + mix(vec3(0.62, 0.46, 1.0), vec3(0.42, 0.62, 1.0), cyan) * glow * (1.0 - cover);
+	return vec4(rgb, cover);
+}
+
+// The mobile pulse's ring: a violet band with sand coloured and dark flecks, band pixels wide.
+vec4 Emp_Ring(vec2 g, float f, float radius, float band, float seed)
+{
+	float r = length(g);
+	vec2 dir = g / max(r, 0.001);
+	float half_band = max(band * 0.5, 1.0);
+	float wob = (Fbm(dir * 2.3 + vec2(seed * 7.0, seed * 3.0)) - 0.5) * band * 0.55;
+	float u = (r - (radius - half_band) - wob) / half_band;		// -1 at the inner edge, 1 at the outer one.
+	float n1 = Noise(vec2(g.x * 0.13 + seed * 31.0 + f * 0.4, g.y * 0.30 - f * 0.3));
+	float n2 = Noise(vec2(g.x * 0.34 - f * 0.5, g.y * 0.62 + seed * 17.0));
+	float cover = (1.0 - smoothstep(0.72, 1.02, abs(u) + (n2 - 0.5) * 0.35)) * (0.95 - 0.35 * smoothstep(2.0, 8.0, f)) * (1.0 - smoothstep(10.8, 12.0, f));
+	vec3 c = mix(vec3(0.62, 0.43, 1.0), vec3(0.78, 0.58, 1.0), smoothstep(0.45, 0.70, 0.6 * n1 + 0.4 * n2));
+	c = mix(c, vec3(0.89, 0.79, 0.63), smoothstep(0.66, 0.80, n2) * 0.75);
+	c = mix(c, vec3(0.37, 0.10, 0.06), smoothstep(0.62, 0.80, 1.0 - n1) * 0.70);
+	float crest = (u - 0.45) / 0.28;
+	return vec4((c + vec3(0.25, 0.18, 0.35) * exp(-crest * crest)) * cover, cover);
+}
+
 void main()
 {
 	float kind = v_texcoord1.x;
-	if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0 && !(kind > 20.5 && kind < 21.5) && kind < 36.5) {
-		vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+	// The opaque scene cuts a ray through fire and water, or a chord through
+	// a cloud. Positive gap is empty space behind the effect's reference plane.
+	float gap = 65535.0;
+	bool world = u_cfxMode.w > 0.5;
+	bool test_light = u_cfxMode.x > 0.5 && !(kind > 20.5 && kind < 21.5) && (kind < 36.5 || (kind > 43.5 && kind < 44.5));
+	if ((world || test_light) && v_texcoord2.x > 0.0) {
+		vec2 pos = world ? gl_FragCoord.xy * u_cfxMode.z : Grid_Px(gl_FragCoord.xy);
+		vec2 uv = (pos - u_cfxDepth.xy) * u_cfxDepth.zw;
 		if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
-			float buf_z = texture2DLod(s_cfxDepth, uv, 0.0).r;
-			if (!(v_texcoord2.x < buf_z)) {
+			gap = (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0;
+			bool cloud = world && (abs(kind - 6.0) < 0.5 || abs(kind - 8.0) < 0.5);
+			bool burst = abs(kind - 29.0) < 0.5 && (v_texcoord2.y < 1.5 || v_texcoord2.y > 3.5);
+			bool water = abs(kind - 26.0) < 0.5 && v_texcoord2.y < 0.5;
+			if (gap <= 0.0 && !(cloud || burst || water)) {
 				discard;
 			}
 		}
@@ -668,7 +1112,7 @@ void main()
 		bool jet = kind > 14.5 && kind < 15.5 && v_texcoord2.y > 0.0;
 		bool other = v_texcoord2.w > 63.5 && v_texcoord2.w < 64.5 && ((kind > 6.5 && kind < 7.5) || (kind > 10.5 && kind < 11.5) || (kind > 34.5 && kind < 35.5));
 		if (jet || other) {
-			vec2 uv = (floor(gl_FragCoord.xy) - u_cfxAir.xy + 0.5) * u_cfxAir.zw;
+			vec2 uv = ((world ? gl_FragCoord.xy * u_cfxMode.z : Grid_Px(gl_FragCoord.xy)) - u_cfxAir.xy) * u_cfxAir.zw;
 			float own = v_texcoord2.x + (jet ? v_texcoord1.z : v_texcoord2.z) / 65535.0;
 			if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0 && !(own < texture2DLod(s_cfxAir, uv, 0.0).r)) {
 				discard;
@@ -686,14 +1130,20 @@ void main()
 	float p3 = v_texcoord2.z;
 	vec3 col = v_color0.rgb;
 	float a = 0.0;
-	float texel = abs(dFdx(v_texcoord0.x));		// Local x across one target pixel (kind 37), taken outside the branches.
+	vec2 grad_u = vec2(dFdx(v_texcoord0.x), dFdy(v_texcoord0.x));
+	float texel = abs(grad_u.x);		// Local x across one target pixel (kind 37), taken outside the branches.
+	// The narrowest core that no pixel row steps over, whichever way the quad lies: a finer line is drawn this wide and as much fainter.
+	float narrowest = 0.45 * dot(grad_u, grad_u);
+	float fw_u = abs(grad_u.x) + abs(grad_u.y);
+	float fw_v = abs(dFdx(v_texcoord0.y)) + abs(dFdy(v_texcoord0.y));
 
 	if (kind < 1.5) {
 		// Beams: hot white core, coloured glow falling off softly, energy flicker along the beam.
 		float d = abs(p.x);
 		float ends = Ends(p.y, p0, 1.5);
 		float rail = step(0.5, kind);
-		float core = (p1 > 0.0) ? exp(-(d * d) / max(p1 * p1, 0.04)) : 0.0;	// p1 <= 0: a halo only, no core (laser fence halo).
+		float wide = max(max(p1 * p1, 0.04), narrowest);
+		float core = (p1 > 0.0) ? exp(-(d * d) / wide) * sqrt(max(p1 * p1, 0.04) / wide) : 0.0;	// p1 <= 0: a halo only, no core (laser fence halo).
 		float glow = exp(-d / max(p2, 0.5));
 		float n = Noise(vec2(p.y * 0.08 - t * 9.0, seed * 37.0));
 		float flick = 1.0 + p3 * (n - 0.5) * 2.0 + p3 * 0.5 * sin(p.y * 0.45 - t * 55.0 + seed * 6.283);
@@ -771,7 +1221,8 @@ void main()
 		float shade = 1.0 - 0.28 * clamp(p.y + 0.3, 0.0, 1.0);	// Undersides darker (lit from above).
 		vec3 warm = vec3(1.0, 0.45, 0.12) * p3 * clamp(p.y + 0.2, 0.0, 1.0) * body;
 		col = col * shade + warm;
-		a = clamp(body, 0.0, 1.0);
+		float span = max(1.0, 0.58 * p0 * sqrt(max(0.0, 1.0 - d2)));
+		a = clamp(body, 0.0, 1.0) * smoothstep(-span, 0.18 * span, gap);
 	} else if (kind < 7.5) {
 		// Glow dot: soft additive point with a hot core.
 		float d2 = dot(p, p);
@@ -816,6 +1267,11 @@ void main()
 			float under = clamp((s.y - lobe.y) / lobe.w, 0.0, 1.0);
 			float light = (0.55 + 0.55 * diff) * (1.0 - 0.40 * clamp(occ, 0.0, 1.0)) * (1.0 - 0.18 * under) + 0.30 * rim;
 			float o = smoothstep(0.0, 0.45, th) * (0.55 + 0.45 * th);
+			// The local y axis points down the screen. The anchor is a third
+			// of a radius below the centre. Its depth changes by 1/3 per row.
+			float span = max(1.0, 0.57735 * p0 * lobe.w * th);
+			float room = gap + p0 * (0.3333 + 1.3333 * lobe.z + (s.y - lobe.y) / 3.0);
+			o *= smoothstep(-span, span, room);
 			float near = exp(2.5 * lobe.z + 1.2 * lobe.w);
 			dens += o;
 			wsum += o * near;
@@ -830,6 +1286,7 @@ void main()
 		float wn = Fbm(wq + vec2(Fbm(wq * 0.7 + vec2(t * 0.03, 0.0)), 0.0) * 1.4);
 		float wisp = smoothstep(0.52, 0.80, wn) * smoothstep(0.35, 0.65, rad) * (1.0 - smoothstep(0.70, 1.0, rad)) * 0.45;
 		float lw = 0.80 + 0.25 * clamp(dot(normalize(out_dir + vec2(0.0001, 0.0)), vec2(sun.x, -sun.y)), -1.0, 1.0);
+		wisp *= smoothstep(-0.7 * p0 - 1.0, 1.0, gap);
 		float total = dens + wisp;
 		col = (total > 0.0) ? (body * dens + col * lw * wisp) / total : col;
 		// The quad's border is never reached by a visible pixel.
@@ -858,14 +1315,20 @@ void main()
 		float across = exp(-(p.x * p.x) / (w * w));
 		a = across * u * u * rip * Ends(p.y, p0, 1.0);
 	} else if (kind < 12.5) {
-		// Spray: a few droplets scattered in the disc, thinning toward the rim.
-		vec2 cell = floor(p * (3.0 + 3.0 * p2) + vec2(seed * 11.0, seed * 5.0));
-		vec2 f = fract(p * (3.0 + 3.0 * p2) + vec2(seed * 11.0, seed * 5.0)) - 0.5;
-		float h = Hash12(cell);
-		vec2 off = vec2(Hash12(cell + 3.1), Hash12(cell + 7.7)) - 0.5;
-		float drop = 1.0 - smoothstep(0.12, 0.26, length(f - off * 0.5));
-		float keep = step(0.45 + 0.4 * dot(p, p), h);
-		a = drop * keep * clamp(1.0 - dot(p, p), 0.0, 1.0);
+		// Droplets share no lattice. Their centres travel with the spray.
+		float drops = 0.0;
+		LOOP
+		for (int i = 0; i < 14; ++i) {
+			vec2 id = vec2(float(i), seed * 73.0);
+			float angle = 6.2831853 * Hash12(id + 0.72);
+			float reach = sqrt(Hash12(id + 3.7)) * 0.87;
+			vec2 d = p - vec2(cos(angle), sin(angle)) * reach;
+			float r = (0.028 + 0.054 * Hash12(id + 5.2)) / (0.8 + 0.4 * p2);
+			float aa = max(texel, 0.004);
+			float spot = 1.0 - smoothstep(max(0.0, 0.5 * r - aa), r + 0.5 * aa, length(d));
+			drops = max(drops, spot * min(1.0, r / aa));
+		}
+		a = drops * clamp(1.0 - dot(p, p), 0.0, 1.0);
 	} else if (kind < 13.5) {
 		// Mote: small glow twinkling slowly.
 		float d2 = dot(p, p);
@@ -991,6 +1454,325 @@ void main()
 		vec3 rgb = (dcol * la + wcol * wa + trough_col * da) * scale_a;
 		gl_FragColor = vec4(rgb, alpha);
 		return;
+	} else if (kind > 44.5) {
+		// Vehicle ground tracks (partsys.cpp, trackmath.h): single-pass shaded soil/road rut ribbon,
+		// or screen-space drifted snow displacement (s_cfxGround) with smooth rock/road transition fading.
+		float is_tracked = Bit(age, 0.0);
+		float join_start = Bit(age, 1.0);
+		float join_end = Bit(age, 2.0);
+		float is_snow = Bit(age, 3.0);
+		float is_hard = Bit(age, 4.0);
+		float sun_ac = p2;
+		float relief = p3 * (1.0 - is_hard);
+		float n_luma = max(v_texcoord2.w, 0.12);
+
+		float end_mask = 1.0;
+		if (join_start < 0.5) {
+			end_mask *= smoothstep(0.0, 0.22, p1);
+		}
+		if (join_end < 0.5) {
+			end_mask *= 1.0 - smoothstep(0.78, 1.0, p1);
+		}
+
+		// Fade high-frequency tread/grain detail cleanly when zoomed out so it never shimmers.
+		float detail_vis = 1.0 - smoothstep(4.5, 13.0, fw_v);
+
+		if (is_snow > 0.5 && u_cfxGround.z > 0.5) {
+			// Soft drifted snow displacement + progressive drift fill-in + smooth snow/rock/road transition fade.
+			float track_age = clamp(p0, 0.0, 1.0);
+			float fill_k = clamp(1.0 - 0.78 * smoothstep(0.05, 0.98, track_age), 0.12, 1.0);
+			float age_fade = 1.0 - smoothstep(0.76, 1.0, track_age);
+			float weight = mix(0.78, 1.15, is_tracked);
+			float depth_k = weight * fill_k * end_mask;
+
+			// 5-tap neighborhood snow-depth probe on s_cfxGround (daylight-normalized) for silky rock/snow transitions.
+			vec2 frag_px = Cfx_Frag_Px(gl_FragCoord.xy);
+			vec3 g_c = texture2DLod(s_cfxGround, Cfx_Ground_Uv(frag_px), 0.0).rgb;
+			vec3 g_n = texture2DLod(s_cfxGround, Cfx_Ground_Uv(frag_px + vec2(0.0, -4.5)), 0.0).rgb;
+			vec3 g_s = texture2DLod(s_cfxGround, Cfx_Ground_Uv(frag_px + vec2(0.0, 4.5)), 0.0).rgb;
+			vec3 g_w = texture2DLod(s_cfxGround, Cfx_Ground_Uv(frag_px + vec2(-5.5, 0.0)), 0.0).rgb;
+			vec3 g_e = texture2DLod(s_cfxGround, Cfx_Ground_Uv(frag_px + vec2(5.5, 0.0)), 0.0).rgb;
+			vec3 lum_w = vec3(0.299, 0.587, 0.114);
+			float inv_day = 1.0 / max(n_luma, 0.20);
+			float l_loc = dot(g_c, lum_w) * inv_day;
+			float l_avg = (l_loc * 2.0 + (dot(g_n, lum_w) + dot(g_s, lum_w) + dot(g_w, lum_w) + dot(g_e, lum_w)) * inv_day) / 6.0;
+			float local_snow = smoothstep(0.28, 0.56, l_loc);
+			float smooth_snow = smoothstep(0.24, 0.56, l_avg);
+			float snow_depth = smooth_snow * mix(0.35, 1.0, local_snow) * clamp(relief, 0.0, 1.0);
+			float rock_trans_fade = mix(0.30, 1.0, smoothstep(0.14, 0.46, smooth_snow));
+
+			float sgn_u = (p.x >= 0.0) ? 1.0 : -1.0;
+			float side_tag = sgn_u * 3.7 + seed * 19.0;
+			float n_big = Fbm(vec2(p.y * 0.032 + seed * 41.0, side_tag + p.x * 0.65));
+			float n_med = Noise(vec2(p.y * 0.095 + seed * 13.0, p.x * 1.8 + seed * 29.0));
+			float clump = 0.66 * n_big + 0.34 * n_med;
+
+			// Gentle outer-turn snowbank boost + wind-softened pillows that widen and slump as snow drifts in.
+			float turn_bias = clamp(t, -1.0, 1.0);
+			float outer_turn = 1.0 + clamp(turn_bias * sgn_u, -0.25, 1.0) * 0.42;
+			float berm_center = mix(1.38, 1.50, track_age);
+			float berm_sigma = mix(0.58, 0.72, track_age);
+			float edge_j = (n_big - 0.5) * 0.26 * snow_depth;
+			float au = abs(p.x) + edge_j;
+
+			float tr_c = -(1.0 - smoothstep(0.58, 1.04, au)) * 0.92;
+			float bm_c = exp(-pow((au - berm_center) / berm_sigma, 2.0)) * 0.72 * (0.62 + 0.68 * clump) * outer_turn;
+			float H = (tr_c + bm_c) * depth_k;
+
+			float eps = 0.20;
+			float au_p = abs(p.x + eps) + edge_j;
+			float au_m = abs(p.x - eps) + edge_j;
+			float H_p = (-(1.0 - smoothstep(0.58, 1.04, au_p)) * 0.92 + exp(-pow((au_p - berm_center) / berm_sigma, 2.0)) * 0.72 * (0.62 + 0.68 * clump) * outer_turn) * depth_k;
+			float H_m = (-(1.0 - smoothstep(0.58, 1.04, au_m)) * 0.92 + exp(-pow((au_m - berm_center) / berm_sigma, 2.0)) * 0.72 * (0.62 + 0.68 * clump) * outer_turn) * depth_k;
+			float dH_du = (H_p - H_m) / (2.0 * eps);
+
+			float floor_m = (1.0 - smoothstep(0.62, 0.96, au)) * depth_k;
+			float cleat_h = 0.0;
+			float cleat_dv = 0.0;
+			if (is_tracked > 0.5) {
+				float bar = 0.5 + 0.5 * cos(p.y * 0.44);
+				cleat_h = (smoothstep(0.20, 0.82, bar) - 0.48) * 0.22 * floor_m * detail_vis;
+				cleat_dv = -sin(p.y * 0.44) * 0.26 * floor_m * detail_vis;
+			} else {
+				float chev = 0.5 + 0.5 * cos(p.y * 0.50 + au * 2.2);
+				cleat_h = (chev - 0.5) * 0.13 * floor_m * detail_vis;
+				cleat_dv = -sin(p.y * 0.50 + au * 2.2) * 0.16 * floor_m * detail_vis;
+			}
+			float H_tot = H + cleat_h;
+			float berm_env = exp(-pow((au - berm_center) / (berm_sigma * 1.15), 2.0));
+			float dH_dv = cleat_dv + (n_med - 0.5) * 0.34 * berm_env * depth_k * detail_vis;
+
+			// Screen-space terrain displacement: heave snow berms upward (-Y) and slightly outward; sink trench downward (+Y).
+			vec2 dir_u = grad_u / max(length(grad_u), 1.0e-5);
+			if (u_cfxGround.w > 0.5) {
+				dir_u.y = -dir_u.y;
+			}
+			float eff_lift = H_tot * 2.3 * snow_depth;
+			float eff_push = max(H_tot, 0.0) * 1.25 * snow_depth;
+			vec2 src_px = frag_px + vec2(-dir_u.x * sgn_u * eff_push, eff_lift - dir_u.y * sgn_u * eff_push);
+			vec3 disp_rgb = texture2DLod(s_cfxGround, Cfx_Ground_Uv(src_px), 0.0).rgb;
+
+			// Sunlit snow pillows + saturated cool sky-blue trench & outer drop shadow.
+			float u_to_sun = (sun_ac >= 0.0) ? p.x : -p.x;
+			float u_lee = -u_to_sun;
+			float sun_k = clamp(abs(sun_ac) * 1.15, 0.0, 1.0);
+			float slope_sun = (-dH_du * sun_ac) + dH_dv * 0.28;
+
+			float in_trench = (1.0 - smoothstep(0.75, 1.05, au)) * depth_k;
+			float trench_cast = smoothstep(-0.35, 0.72, u_to_sun) * in_trench * (0.45 + 0.55 * sun_k);
+			float outer_shadow = smoothstep(1.20, 1.64, u_lee) * (1.0 - smoothstep(1.72, 2.42, u_lee)) * sun_k * (0.55 + 0.45 * n_big) * outer_turn * depth_k;
+			float lit_slope = smoothstep(0.05, 1.15, slope_sun) * snow_depth * (0.45 + 0.55 * (berm_env + (1.0 - smoothstep(0.55, 1.15, abs(u_to_sun + 0.85)))));
+			float sh_slope = smoothstep(0.05, 1.25, -slope_sun);
+			float sparkle = smoothstep(0.84, 0.99, Noise(vec2(p.y * 0.65 + seed * 9.0, p.x * 8.5))) * lit_slope * berm_env * 0.18 * detail_vis;
+
+			vec3 sky_sh = vec3(0.42, 0.55, 0.75) * n_luma;
+			vec3 rock_sh = vec3(0.09, 0.10, 0.12) * n_luma;
+			vec3 sh_tint = mix(rock_sh, sky_sh, snow_depth);
+
+			float sh_amt = clamp(
+				in_trench * (0.30 + 0.14 * snow_depth)
+				+ trench_cast * (0.14 + 0.34 * snow_depth)
+				+ sh_slope * (0.12 + 0.34 * snow_depth)
+				+ outer_shadow * 0.28 * snow_depth
+				- cleat_h * 0.38,
+				0.0, 0.76);
+
+			float bright_amt = clamp(lit_slope * 0.31 + sparkle, 0.0, 0.52);
+			vec3 snow_hi = min(disp_rgb * 1.22 + vec3(0.11, 0.13, 0.16) * n_luma, vec3(0.99, 0.99, 1.0));
+
+			vec3 res = disp_rgb * (1.0 - sh_amt * (0.48 + 0.12 * snow_depth)) + sh_tint * (sh_amt * (0.08 + 0.26 * snow_depth));
+			res = mix(res, snow_hi, bright_amt);
+
+			// Shrink corridor smoothly back to the tire width when crossing onto bare rock/road so no wide halo bleeds over rock.
+			float corridor = smoothstep(2.58, 1.38, au) * end_mask;
+			float rock_body = (1.0 - smoothstep(0.92, 1.14, au)) * end_mask;
+			float footprint_mask = mix(rock_body, clamp(corridor + outer_shadow * snow_depth, 0.0, 1.0), smoothstep(0.05, 0.38, snow_depth));
+			float drift_vis = mix(0.24, 1.0, fill_k) * age_fade;
+
+			col = res;
+			a = clamp(footprint_mask * rock_trans_fade * drift_vis, 0.0, 1.0);
+		} else {
+			float wet = clamp(t, 0.0, 1.0);
+			float aa_u = clamp(fw_u * 0.85, 0.03, 0.45);
+			float along_n = p.y * 0.035 + seed * 41.0;
+			float edge_n = (Noise(vec2(along_n, seed * 17.0 + sign(p.x) * 3.1)) - 0.5) * 0.14 * (1.0 - is_hard);
+			float au = abs(p.x) + edge_n;
+			float body = 1.0 - smoothstep(1.0 - aa_u * 0.65, 1.0 + aa_u * 0.65, au);
+
+			float tread = 0.0;
+			if (is_tracked > 0.5) {
+				float bar = 0.5 + 0.5 * cos(p.y * 0.42);
+				float cleat = smoothstep(0.18, 0.86, bar);
+				float inner = 1.0 - smoothstep(0.68, 0.96, abs(p.x));
+				tread = (cleat - 0.48) * 0.50 * inner * detail_vis;
+			} else {
+				float chev = 0.5 + 0.5 * cos(p.y * 0.48 + abs(p.x) * 2.4);
+				float rib = 0.5 + 0.5 * cos(abs(p.x) * 6.2831853);
+				tread = ((chev - 0.5) * 0.30 + (rib - 0.5) * 0.16) * detail_vis;
+			}
+			float grain = (Noise(vec2(p.y * 0.11 + seed * 29.0, p.x * 2.8 + seed * 13.0)) - 0.5) * 0.24 * (1.0 - 0.65 * is_hard) * detail_vis;
+
+			// Pressed-in trough cross-section inside the tire width: sun-side wall in shadow, restrained far rim.
+			float u_sun = (sun_ac >= 0.0) ? p.x : -p.x;
+			float sun_k = clamp(abs(sun_ac) * 1.15, 0.0, 1.0) * relief;
+			float trough_floor = mix(0.80, 1.04, 1.0 - smoothstep(0.25, 0.92, abs(p.x)));
+			float shadow_wall = smoothstep(0.42, 0.84, u_sun) * (1.0 - smoothstep(0.88, 1.06, u_sun)) * sun_k;
+			float rim_band = smoothstep(-1.08 - aa_u * 0.4, -0.84, u_sun) * (1.0 - smoothstep(-0.78, -0.45, u_sun)) * sun_k;
+
+			float rut_mod = clamp(trough_floor + tread * (1.0 - 0.45 * is_hard) + grain + shadow_wall * 0.36, 0.25, 1.35);
+			float dark_a = body * rut_mod * (1.0 + 0.18 * wet * (1.0 - is_hard) * (1.0 - is_snow));
+			vec3 shadow_col = mix(vec3(0.05, 0.04, 0.03), vec3(0.14, 0.20, 0.30), is_snow) * n_luma;
+			vec3 rut_col = mix(col, shadow_col, clamp(shadow_wall * 0.55, 0.0, 0.65));
+			vec3 rim_col = mix(vec3(0.56, 0.48, 0.36), vec3(0.88, 0.92, 0.98), is_snow) * n_luma;
+			float rim_a = rim_band * (is_snow > 0.5 ? 0.30 : 0.16);
+
+			float total_a = clamp(dark_a + rim_a, 0.0, 1.0);
+			float w_rim = rim_a / max(dark_a + rim_a, 0.001);
+			col = mix(rut_col, rim_col, clamp(w_rim, 0.0, 0.85));
+			a = total_a * end_mask;
+			if (is_snow > 0.5) {
+				a *= 0.39 * clamp((1.0 - p0) / 0.65, 0.0, 1.0);		// TrackMath::PLAIN_SNOW_ALPHA and HOLD_SHARE.
+			}
+		}
+	} else if (kind > 43.5) {
+		// Subterranean moving broken soil ridge and settling furrow (kind 44, shaderfx.cpp Draw_Underground_Trails).
+		float mode = floor(p2 + 0.001);
+		float mat = mod(mode, 8.0);
+		float is_furrow = step(7.5, mode);
+		float lift_px = max(p0, 0.0);
+		float travel_u = p1;
+		float is_grass = step(0.5, mat) * (1.0 - step(1.5, mat));
+		float is_sand = step(1.5, mat) * (1.0 - step(2.5, mat));
+		float is_snow = step(2.5, mat) * (1.0 - step(3.5, mat));
+
+		if (abs(p.x) >= 1.04 || (is_furrow < 0.5 && (p.y < -1.04 || p.y > 1.04))) {
+			discard;
+		}
+		vec2 wuv = (is_furrow > 0.5) ? vec2(p.x * 1.35, p.y * 1.35) : vec2(p.x * 1.45, p.y * 1.45 + travel_u);
+		float ph1 = 0.5;
+		float v_scale = (is_snow > 0.5) ? 1.85 : 2.25;
+		float edge1 = Burrow_Voronoi(wuv, v_scale, seed, ph1);
+
+		float org_n = Fbm(wuv * 1.85 + vec2(seed * 17.0, seed * 7.0)) - 0.5;
+		float tear_freq = (is_grass > 0.5) ? 5.6 : (is_sand > 0.5 ? 2.8 : 4.2);
+		float tear_n = Noise(wuv * tear_freq + vec2(seed * 29.0, seed * 13.0)) - 0.5;
+		float rumple_n = Noise(wuv * 4.4 + vec2(seed * 11.0, seed * 37.0));
+		float rumple_x = Noise((wuv + vec2(0.16, 0.0)) * 4.4 + vec2(seed * 11.0, seed * 37.0));
+		float rumple_y = Noise((wuv + vec2(0.0, 0.16)) * 4.4 + vec2(seed * 11.0, seed * 37.0));
+		float rumple = 0.84 + 0.34 * rumple_n;
+		float plate_var = mix(0.94, 0.72 + 0.52 * ph1, smoothstep(0.0, 0.16, edge1));
+		float plate_h = mix(plate_var, 0.90 + 0.20 * ph1, is_sand);
+		float mat_crack = (is_sand > 0.5) ? 0.14 : ((is_snow > 0.5) ? 1.08 : 1.0);
+
+		float outer_fade = 0.0;
+		float prow_share = 0.0;
+		float ax = 0.0;
+		float along_env = 0.0;
+		float base_h = Burrow_Ridge_Profile(p, org_n, tear_n, age, is_furrow, outer_fade, prow_share, ax, along_env);
+
+		float eps = 0.045;
+		float d0 = 0.0;
+		float d1 = 0.0;
+		float d2 = 0.0;
+		float d3 = 0.0;
+		float bx = Burrow_Ridge_Profile(p + vec2(eps, 0.0), org_n, tear_n, age, is_furrow, d0, d1, d2, d3);
+		float by = Burrow_Ridge_Profile(p + vec2(0.0, eps), org_n, tear_n, age, is_furrow, d0, d1, d2, d3);
+
+		float settle = clamp(age, 0.0, 1.0);
+		float fine_cr = abs(2.0 * Noise(wuv * (v_scale * 2.15) + vec2(seed * 19.0, seed * 43.0)) - 1.0);
+		float crack = 0.0;
+		float spine = 0.0;
+		float outer_ao = 0.0;
+		if (is_furrow > 0.5) {
+			float w1 = mix(0.11, 0.055, settle);
+			float crack_env = 1.0 - smoothstep(0.42, 0.88, ax);
+			float c1 = (1.0 - smoothstep(w1 * 0.22, w1, edge1)) * crack_env;
+			float c2 = (1.0 - smoothstep(0.04, 0.16, fine_cr)) * crack_env * 0.58;
+			float center_split = (1.0 - smoothstep(0.04, 0.19, abs(p.x + org_n * 0.14))) * (1.0 - 0.45 * settle);
+			crack = clamp(max(max(c1, c2) * mat_crack, center_split * 0.72), 0.0, 1.0);
+			float trough = 1.0 - smoothstep(0.08, 0.34, ax);
+			spine = clamp(trough * (0.86 - 0.30 * settle) + base_h * 0.32 * smoothstep(0.42, 0.84, tear_n + 0.5), 0.0, 1.0) * outer_fade;
+			outer_ao = smoothstep(0.48, 0.74, ax) * (1.0 - smoothstep(0.76, 0.98, ax)) * (0.55 + 0.45 * ph1) * (1.0 - 0.75 * settle);
+		} else {
+			float y_org = p.y + org_n * 0.14;
+			float crack_env = (1.0 - smoothstep(0.48, 0.96, ax)) * along_env;
+			float w1 = mix(0.09, 0.135, prow_share) * (1.0 - 0.35 * smoothstep(0.20, 0.90, ax));
+			float c1 = (1.0 - smoothstep(w1 * 0.22, w1, edge1)) * crack_env;
+			float c2 = (1.0 - smoothstep(0.04, 0.18, fine_cr)) * crack_env * 0.62;
+			float spine_cleft = (1.0 - smoothstep(0.04, 0.22, abs(p.x + org_n * 0.12))) * smoothstep(-0.85, 0.55, y_org) * (1.0 - smoothstep(0.55, 0.86, y_org));
+			crack = clamp(max(max(c1, c2) * mat_crack, spine_cleft * 0.82), 0.0, 1.0);
+			float rear_trough = (1.0 - prow_share) * (1.0 - smoothstep(0.08, 0.34, ax));
+			spine = clamp(spine_cleft * 0.85 + rear_trough * 0.75 + base_h * 0.36 * smoothstep(0.38, 0.82, tear_n + 0.5), 0.0, 1.0) * outer_fade;
+			outer_ao = smoothstep(0.54, 0.80, ax) * (1.0 - smoothstep(0.82, 1.04, ax)) * along_env * (0.58 + 0.42 * ph1) * (1.0 - 0.68 * smoothstep(0.30, 0.82, y_org));
+		}
+
+		float H = max(0.0, base_h * plate_h * rumple * (1.0 - 0.35 * crack));
+		vec2 slope_loc = clamp(
+			vec2(base_h - bx, base_h - by) / eps * (plate_h * rumple)
+			+ vec2(rumple_n - rumple_x, rumple_n - rumple_y) * (2.6 * base_h),
+			vec2(-2.2, -2.2), vec2(2.2, 2.2));
+
+		float fwd_ang = v_texcoord2.w;
+		vec2 sfwd = vec2(cos(fwd_ang), sin(fwd_ang));
+		vec2 sright = vec2(-sfwd.y, sfwd.x);
+		vec2 slope_g = sright * slope_loc.x + sfwd * slope_loc.y;
+
+		float grain = Fbm(wuv * 4.5 + vec2(seed * 29.0, seed * 13.0));
+		float speck = Noise(wuv * 11.0 + vec2(seed * 41.0, seed * 7.0));
+		float clod_n = Noise(wuv * 8.5 + vec2(seed * 53.0, seed * 19.0));
+
+		float lift = H * lift_px;
+		float lat_sign = (p.x >= 0.0) ? 1.0 : -1.0;
+		vec2 peel = sright * vec2(1.0, 0.5) * (lat_sign * H * lift_px * mix(0.32, 0.20, is_sand));
+		vec2 frag_px = Cfx_Frag_Px(gl_FragCoord.xy);
+		vec3 surf = col;
+		if (u_cfxGround.z > 0.5) {
+			vec2 src_px = frag_px + vec2(-peel.x, lift - peel.y);
+			surf = texture2DLod(s_cfxGround, Cfx_Ground_Uv(src_px), 0.0).rgb;
+		}
+
+		vec2 sun2 = vec2(cos(p3), sin(p3));
+		float slope_dot = dot(slope_g, sun2) + (speck - 0.5) * 0.20;
+		float relief = clamp(1.0 + slope_dot * mix(0.44, 0.30, is_sand) * clamp(lift_px / 7.0, 0.25, 1.25), 0.66, 1.34);
+		vec3 crust_c = surf * relief;
+		if (is_snow > 0.5) {
+			crust_c += vec3(0.06, 0.07, 0.09) * clamp(slope_dot, 0.0, 1.0) * H;
+		}
+
+		float sub_lit = clamp(0.74 + 0.26 * grain + 0.22 * dot(sright * lat_sign, sun2), 0.52, 1.18);
+		vec3 sub_c = col * sub_lit * (0.86 + 0.26 * speck);
+
+		float spoil_clods = smoothstep(0.58, 0.85, clod_n * 0.68 + grain * 0.44) * smoothstep(0.04, 0.32, H + spine * 0.6);
+		float sub_mix = clamp(
+			spine * mix(0.78, 0.46, is_snow)
+			+ crack * mix(0.74, 0.50, is_snow)
+			+ spoil_clods * mix(0.62, 0.38, is_snow),
+			0.0, 1.0);
+		vec3 body_c = mix(crust_c, sub_c, sub_mix);
+		body_c *= 1.0 + spoil_clods * (0.18 * dot(sright * lat_sign, sun2) - 0.10);
+		body_c *= 1.0 - mix(0.40, 0.22, is_snow) * crack * (1.0 - 0.5 * is_sand);
+
+		float lee = 0.55 + 0.45 * clamp(-dot(sright * lat_sign, sun2), 0.0, 1.0);
+		float ao_k = outer_ao * lee * clamp(lift_px / 7.0, 0.20, 1.0) * mix(0.26, 0.16, is_sand);
+		body_c *= 1.0 - ao_k;
+
+		float edge_fade = (1.0 - smoothstep(0.70, 0.98, abs(p.x)));
+		if (is_furrow < 0.5) {
+			edge_fade *= (1.0 - smoothstep(0.84, 1.0, abs(p.y)));
+		}
+		float dist_cov = clamp(
+			smoothstep(0.03, 0.20, H)
+			+ crack * 0.88
+			+ spine * 0.82
+			+ spoil_clods * 0.72
+			+ outer_ao * 0.54,
+			0.0, 1.0);
+		float ground_a = dist_cov * edge_fade;
+		if (ground_a <= 0.005) {
+			discard;
+		}
+		col = body_c;
+		a = ground_a;
 	} else if (kind > 42.5) {
 		// Render-only urban pedestrian crowd figure, ground shadow, and fallen/blasted/squished casualty (gpucrowds.cpp).
 		float p4 = v_texcoord2.w;
@@ -1395,7 +2177,7 @@ void main()
 			}
 			float fade = 1.0;
 			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
-				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				vec2 uv = (Grid_Px(gl_FragCoord.xy) - u_cfxDepth.xy) * u_cfxDepth.zw;
 				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 					fade = smoothstep(-6.5, 6.5, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
 				}
@@ -1459,7 +2241,7 @@ void main()
 			}
 			float fade = 1.0;
 			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
-				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				vec2 uv = (Grid_Px(gl_FragCoord.xy) - u_cfxDepth.xy) * u_cfxDepth.zw;
 				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 					fade = smoothstep(-6.0, 6.0, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
 				}
@@ -1706,7 +2488,7 @@ void main()
 			float z_hit = (w_sum > 0.001) ? (z_weighted / w_sum) : 0.0;
 			float fade = 1.0;
 			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
-				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				vec2 uv = (Grid_Px(gl_FragCoord.xy) - u_cfxDepth.xy) * u_cfxDepth.zw;
 				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 					float z_shift = (z_hit * plume_hw_px * 0.55) / 65535.0;
 					float ray_clip_z = clamp(v_texcoord2.x - z_shift, 0.0, 1.0);
@@ -1733,7 +2515,7 @@ void main()
 			}
 			float fade = 1.0;
 			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
-				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				vec2 uv = (Grid_Px(gl_FragCoord.xy) - u_cfxDepth.xy) * u_cfxDepth.zw;
 				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 					fade = smoothstep(-6.5, 6.5, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
 				}
@@ -1806,7 +2588,7 @@ void main()
 			}
 			float fade = 1.0;
 			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
-				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				vec2 uv = (Grid_Px(gl_FragCoord.xy) - u_cfxDepth.xy) * u_cfxDepth.zw;
 				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 					fade = smoothstep(-6.0, 6.0, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
 				}
@@ -2038,7 +2820,7 @@ void main()
 			float z_hit = (w_sum > 0.001) ? (z_weighted / w_sum) : 0.0;
 			float fade = 1.0;
 			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
-				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				vec2 uv = (Grid_Px(gl_FragCoord.xy) - u_cfxDepth.xy) * u_cfxDepth.zw;
 				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 					float z_shift = (z_hit * plume_hw_px * 0.55) / 65535.0;
 					float ray_clip_z = clamp(v_texcoord2.x - z_shift, 0.0, 1.0);
@@ -2055,103 +2837,20 @@ void main()
 			return;
 		}
 	} else if (kind > 39.5) {
-		// Volumetric 3D electrical plasma ball / dome (shaderfx.cpp Draw_Emp_Pulses, GPU_CFX_EMP_DOME = 39):
-		// p in normalized dome radii where r == 1.0 is the exact expanding boundary reaching 100% of the pulse's effect area.
-		float r = length(p);
-		if (r >= 1.04) {
+		// The EM pulse (shaderfx.cpp Draw_Emp_Picture).
+		vec4 pulse;
+		if (p2 < 0.5) {
+			pulse = Emp_Flash(p, age, max(p0, 1.0), v_texcoord2.w, p1, seed);
+		} else if (p2 < 1.5) {
+			pulse = Emp_Disc(p, age, p0, v_texcoord2.w, p1, seed, p3);
+		} else {
+			pulse = Emp_Ring(p, age, p0, v_texcoord2.w, seed);
+		}
+		pulse *= v_color0.a;
+		if (max(pulse.a, max(max(pulse.r, pulse.g), pulse.b)) <= 0.003) {
 			discard;
 		}
-		float fade = 1.0;
-		if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
-			vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
-			if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
-				fade = smoothstep(-5.5, 5.5, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
-			}
-		}
-		if (fade <= 0.002) {
-			discard;
-		}
-
-		float u = clamp(age, 0.0, 1.0);
-		float flash_k = clamp(p3, 0.35, 1.2);
-		float lock_k = clamp(v_texcoord2.w, 0.0, 1.0);
-		float detail_k = clamp(p0 / 140.0, 0.90, 2.60);
-		float step_hz = mix(11.0, 26.0, clamp((flash_k - 0.5) * 2.0, 0.0, 1.0));
-		float jt = floor(t * step_hz) * 0.23;
-		float ang = atan2(p.y, p.x);
-
-		// Project 2D radial point onto the curved 3D hemisphere surface so plasma veins & arcs foreshorten around the 3D limb.
-		float rc = min(r, 1.0);
-		float zn = sqrt(max(1.0 - rc * rc, 0.0));
-		vec2 sp = p / (0.40 + 0.60 * zn);
-		vec2 sd = vec2(seed * 47.0, seed * 113.0);
-
-		// Crisp high-voltage rim flutter tightly anchored around r = 1.00 (exact effect-area boundary).
-		float rim_jit = (Noise(vec2(ang * 12.0 + sd.x, jt * 2.7 + sd.y)) - 0.5) * 0.022
-			+ (Noise(vec2(ang * 27.0 - sd.y, jt * 4.3 + sd.x)) - 0.5) * 0.012;
-		float rw = r + rim_jit;
-		float outer_cut = 1.0 - smoothstep(0.994, 1.032, rw);
-		if (outer_cut <= 0.002) {
-			discard;
-		}
-
-		// 1. 3D spherical plasma shell Fresnel limb + razor-sharp electric shock crest right at r = 0.985..1.000.
-		float shell_fresnel = pow(clamp(1.0 - zn, 0.0, 1.0), 2.15) * smoothstep(0.36, 0.94, rw);
-		float rim_crest = exp(-pow((rw - 0.982) / (0.022 - 0.005 * lock_k), 2.0));
-		float rim_sheath = exp(-pow((rw - 0.945) / 0.078, 2.0));
-		float rim_arc_n = 1.0 - abs(2.0 * Noise(vec2(ang * (9.0 + 4.0 * detail_k) + sd.x, jt * 2.3 + rw * 8.0)) - 1.0);
-		float rim_arcs = pow(clamp(rim_arc_n, 0.0, 1.0), 4.8) * exp(-pow((rw - 0.978) / 0.038, 2.0));
-
-		// 2. Domain-warped 3D ridged electrical filaments & Lichtenberg plasma cage spanning the entire hemisphere.
-		vec2 wq = sp * (2.05 * detail_k) + sd;
-		vec2 warp = vec2(
-			Fbm(wq * 0.95 + vec2(t * 0.95, -t * 0.75)) - 0.5,
-			Fbm(wq * 0.95 + vec2(-t * 0.80, t * 1.00) + vec2(5.3, 2.9)) - 0.5
-		) * 0.82;
-		float turb = Fbm(wq * 1.30 + warp - vec2(0.0, t * 1.2));
-		float r1 = 1.0 - abs(2.0 * Noise(wq * 2.55 + warp * 1.60 + vec2(jt * 1.05, -t * 2.1)) - 1.0);
-		float r2 = 1.0 - abs(2.0 * Noise(wq.yx * 4.20 - warp * 1.90 + vec2(-t * 2.7, jt * 1.55)) - 1.0);
-		float web_major = pow(clamp(r1, 0.0, 1.0), 6.8);
-		float web_minor = pow(clamp(r2, 0.0, 1.0), 7.5);
-		float web_nodes = pow(clamp(r1 * r2, 0.0, 1.0), 4.2);
-
-		// 3. Secondary concentric inner plasma surge wave (p1) & structured central plasma sphere (p2).
-		float w2_band = (p1 > 0.02 && p1 < 1.02)
-			? exp(-pow((rw - p1) / 0.048, 2.0)) * (0.35 + 0.85 * pow(clamp(r1, 0.0, 1.0), 2.8)) * smoothstep(0.02, 0.16, p1)
-			: 0.0;
-		float core_sheath = (p2 > 0.01)
-			? exp(-pow(r / max(p2 * 1.15, 0.05), 2.0) * 1.8) * (0.42 + 0.48 * pow(clamp(r1, 0.0, 1.0), 2.4))
-			: 0.0;
-		float core_hot = (p2 > 0.01)
-			? exp(-pow(r / max(p2 * 0.52, 0.03), 2.0) * 2.2) * 0.82 * flash_k
-			: 0.0;
-
-		// High-contrast chromatic separation: deep cobalt-violet 3D plasma dome framing crisp white-cyan electrical veins & rim crest.
-		float dome_aura = (0.06 + 0.11 * turb + 0.24 * shell_fresnel + 0.28 * rim_sheath) * (1.0 - 0.32 * u);
-		float veins = (web_major * 0.78 + web_minor * 0.42 + web_nodes * 1.15)
-			* (0.48 + 0.62 * shell_fresnel + 0.32 * (1.0 - u));
-		float rim_energy = rim_crest * (0.72 + 0.30 * lock_k) * (0.65 + 0.45 * turb) + rim_arcs * (1.05 + 0.35 * lock_k);
-
-		float hot = clamp(rim_arcs * 0.96 + rim_crest * 0.56 + web_nodes * 0.95 + web_major * 0.58 + core_hot * 0.92 + w2_band * 0.40, 0.0, 1.0);
-		float cyan_mix = clamp(shell_fresnel * 0.48 + veins * 0.68 + w2_band * 0.72 + rim_crest * 0.65 + core_sheath * 0.55, 0.0, 1.0);
-		float violet_swirl = smoothstep(0.26, 0.76, turb);
-
-		vec3 c_cobalt = vec3(0.11, 0.26, 1.00);
-		vec3 c_violet = vec3(0.48, 0.18, 1.00);
-		vec3 c_cyan = vec3(0.22, 0.76, 1.00);
-		vec3 c_white = vec3(0.92, 0.98, 1.00);
-
-		vec3 base_c = mix(c_cobalt, c_violet, violet_swirl * 0.62);
-		vec3 mid_c = mix(base_c, c_cyan, cyan_mix);
-		vec3 final_c = mix(mid_c, c_white, hot * mix(0.65, 0.95, flash_k));
-
-		float total_i = (dome_aura + veins + rim_energy + w2_band * 0.68 + core_sheath * 0.55 + core_hot * 0.85) * outer_cut;
-		float out_a = clamp(total_i * v_color0.a * fade, 0.0, 0.96);
-		if (out_a <= 0.003) {
-			discard;
-		}
-		vec3 out_rgb = min(final_c * min(total_i, 1.25) * v_color0.a * fade, vec3(1.0, 1.0, 1.0));
-		gl_FragColor = vec4(out_rgb, max(out_a, max(max(out_rgb.r, out_rgb.g), out_rgb.b) * 0.62));
+		gl_FragColor = pulse;
 		return;
 	} else if (kind > 38.5) {
 		// Ambient and reactive bird silhouettes (gpubirds.cpp, birdmath.h).
@@ -2304,7 +3003,7 @@ void main()
 		// Soft depth fade keeps foreground buildings, cliffs and vehicles cleanly in front without harsh cutouts.
 		float fade = 1.0;
 		if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
-			vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+			vec2 uv = (Grid_Px(gl_FragCoord.xy) - u_cfxDepth.xy) * u_cfxDepth.zw;
 			if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 				fade = smoothstep(-4.0, 4.0, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
 			}
@@ -2325,7 +3024,8 @@ void main()
 
 		// Layer 1: Feather-soft hooded downward Tyndall air shimmer directly beneath the lens panel(s).
 		float hood_mask = smoothstep(-0.88, -0.46, p.y);
-		vec2 drift_n = vec2(p0, p1) * (t * 2.2);
+		vec2 drift = vec2(p0, p1) / vec2(rx, ry);
+		vec2 drift_n = drift * vec2(2.6, 2.2);
 		float n_shimmer = Noise(p * vec2(2.6, 2.2) - drift_n + vec2(seed * 37.0, seed * 71.0));
 		float breath = mix(1.0, 0.84 + 0.32 * n_shimmer, 0.45 + 0.55 * twinkle_k);
 		float veil = 0.0;
@@ -2350,21 +3050,18 @@ void main()
 			float h3 = Hash12(vec2(fi * 9.7 + 2.9, seed * 431.0 + 4.3));
 			float h4 = Hash12(vec2(fi * 3.1 + 8.7, seed * 263.0 + 6.5));
 
-			float spd = 0.030 + 0.028 * h3;
 			float ph = h4 * 6.2831853;
-			float raw_x = (h1 * 2.0 - 1.0) + t * p0 * (0.65 + 0.60 * h3) + sin(t * (0.48 + 0.25 * h2) + ph) * (0.07 + 0.06 * h2);
-			float raw_y = h2 + t * (spd + p1 * 0.45) + cos(t * (0.38 + 0.20 * h1) + ph * 1.3) * 0.035;
-
-			float uy = fract(raw_y);
-			float ux = fract(raw_x * 0.5 + 0.5) * 2.0 - 1.0;
+			vec2 travel = drift * (0.65 + 0.60 * h3);
+			float ux = fract(h1 + travel.x * 0.5) * 2.0 - 1.0;
+			float uy = fract(h2 + travel.y / 1.44);
 			float cone_w = single_head ? mix(0.34, 0.80, uy) : mix(0.42, 0.86, uy);
-			vec2 mp = vec2(ux * cone_w, -0.66 + uy * 1.44);
+			vec2 mp = vec2(ux, -0.66 + uy * 1.44);
 
 			vec2 dpx = (p - mp) * vec2(rx, ry);
 			float rad = max(0.60 + 0.52 * h3, min_px);
 			float r2 = dot(dpx, dpx) / (rad * rad);
 			if (r2 < 14.0) {
-				float ex = max(0.0, 1.0 - ux * ux);
+				float ex = max(0.0, 1.0 - ux * ux / (cone_w * cone_w));
 				float top_f = smoothstep(0.0, 0.12, uy);
 				float bot_f = 1.0 - smoothstep(0.36, 1.0, uy);
 				float env = ex * ex * top_f * bot_f * bot_f;
@@ -2392,7 +3089,7 @@ void main()
 		// behind its mouth does not cut it.
 		float fade = 1.0;
 		if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
-			vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+			vec2 uv = (Grid_Px(gl_FragCoord.xy) - u_cfxDepth.xy) * u_cfxDepth.zw;
 			if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 				float soft = 1.5 + 0.16 * p0;
 				fade = smoothstep(-soft, soft, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
@@ -2866,58 +3563,21 @@ void main()
 		}
 	} else if (kind > 28.5) {
 		// Procedural blast & chem splash (shaderfx.cpp, GPU_CFX_BLAST = 29):
-		// p2 < 0.5: volumetric multi-billow blackbody fireball transitioning to rolling dark smoke
+		// p2 < 0.5: an explosion's fire on its way to smoke (Fire_Ball), p1 how high it stands over the ground in radii, the colour its fire's tint
+		// p2 = 4: that fire alone, for the LIGHT list
 		// p2 < 1.5: concussive billowing smoke / dirt burst (ARTYHE, XGRY*, S_TUMU*, S_BANG*, DIRTEXPL)
 		// p2 < 2.5: toxic-lime chemical splash spray crown (CHEMSPLT)
 		// p2 >= 2.5: ionized Blue Tiberium crystalline plasma fireball cooling to crystal vapor
 		float u = clamp(age, 0.0, 1.0);
 		float sd = seed * 37.0;
-		if (p2 < 0.5) {
-			// Multi-billow volumetric blackbody fireball -> cooling rolling dark soot smoke.
-			float expand = 0.34 + 0.66 * (1.0 - pow(1.0 - u, 2.0));
-			float rise = 0.24 * u;
-			vec2 bp = (p + vec2(0.0, rise)) / max(expand, 0.18);
-			float d = length(bp);
-			float edge_clip = 1.0 - smoothstep(0.76, 1.0, length(p));
-			float dens = 0.0;
-			float hot_sum = 0.0;
-			float wsum = 0.0;
-			for (int i = 0; i < 6; ++i) {
-				float fi = float(i);
-				float ang = fi * 1.0472 + sd * 0.7 + Hash12(vec2(fi, seed * 19.0)) * 0.9;
-				float off_r = (i == 0) ? 0.0 : (0.20 + 0.22 * Hash12(vec2(fi + 3.1, seed * 29.0))) * (0.65 + 0.45 * u);
-				float lift_i = (0.04 + 0.16 * Hash12(vec2(fi + 7.3, seed * 41.0))) * u;
-				vec2 lc = vec2(cos(ang) * off_r, sin(ang) * off_r * 0.75 - lift_i);
-				float lr = (i == 0) ? 0.56 : (0.34 + 0.16 * Hash12(vec2(fi + 11.7, seed * 53.0)));
-				vec2 ld = (bp - lc) / lr;
-				float r2 = dot(ld, ld);
-				if (r2 < 1.45) {
-					vec2 nq = ld * 1.6 + vec2(fi * 4.3 + sd, -t * 1.6 + u * 2.1);
-					vec2 warp = vec2(Fbm(nq * 1.2), Fbm(nq * 1.2 + vec2(3.7, 1.9))) - 0.5;
-					float turb = Fbm(nq + warp * 0.9);
-					float th = clamp(1.0 - r2 * (0.72 + 0.52 * turb), 0.0, 1.0);
-					float lobe_a = smoothstep(0.0, 0.36, th);
-					float shade = 0.78 + 0.28 * clamp(-ld.y, -0.5, 1.0) + 0.22 * (turb - 0.5);
-					float heat_l = clamp(th * (1.35 - 1.55 * u) + 0.35 * (turb - 0.35) * (1.0 - u), 0.0, 1.0);
-					dens += lobe_a;
-					hot_sum += lobe_a * heat_l;
-					wsum += lobe_a * shade;
-				}
-			}
-			float billow = (1.0 - exp(-1.55 * dens)) * edge_clip;
-			float heat = (dens > 0.001) ? clamp(hot_sum / dens, 0.0, 1.0) : 0.0;
-			float lit = (dens > 0.001) ? clamp(wsum / dens, 0.45, 1.25) : 0.8;
-			float smoke_fade = 1.0 - smoothstep(0.58, 1.0, u);
-			float fine = Noise(bp * 4.5 + vec2(sd, -t * 2.4)) - 0.5;
-			float temp = clamp(heat * (1.15 + 0.25 * fine) * (1.0 - 0.45 * smoothstep(0.35, 0.85, u)), 0.0, 1.0);
-
-			vec3 soot = vec3(0.11, 0.10, 0.10) * lit;
-			vec3 fire = mix(vec3(0.45, 0.05, 0.01), vec3(0.98, 0.28, 0.03), smoothstep(0.08, 0.38, temp));
-			fire = mix(fire, vec3(1.0, 0.72, 0.18), smoothstep(0.38, 0.68, temp));
-			fire = mix(fire, vec3(1.0, 0.96, 0.76), smoothstep(0.68, 0.95, temp));
-			float fire_share = smoothstep(0.08, 0.42, temp) * (1.0 - smoothstep(0.48, 0.88, u));
-			col = mix(soot, fire * (0.95 + 0.45 * p3 * fire_share), fire_share);
-			a = clamp(billow * mix(smoke_fade, 1.0, fire_share) * (1.0 - smoothstep(0.86, 1.0, d * 0.75)), 0.0, 0.96);
+		if (p2 < 0.5 || p2 > 3.5) {
+			float bare = (p2 > 3.5) ? 1.0 : 0.0;
+			// One ray unit comes 1/sqrt(3) rows closer. Both lists use
+			// the same plane through the impact and the same end of the ray.
+			float stop_z = -1.73205 * gap / max(p0, 1.0);
+			vec4 ball = Fire_Ball(vec2(p.x * 1.18, 0.14 - p.y * 1.08), texel * 1.18, u, seed, p3, p1, col, bare, stop_z);
+			a = max(ball.a, bare);
+			col = ball.rgb / max(a, 0.001);
 		} else if (p2 < 1.5) {
 			// Concussive billowing smoke / dirt burst (ARTYHE, XGRY*, S_TUMU*, S_BANG*, DIRTEXPL).
 			float expand = 0.28 + 0.72 * (1.0 - pow(1.0 - u, 2.2));
@@ -2940,7 +3600,8 @@ void main()
 					vec2 nq = ld * 1.8 + vec2(fi * 3.7 + sd, -t * 1.2 + u * 1.6);
 					float turb = Fbm(nq + (Fbm(nq * 1.3) - 0.5) * 0.75);
 					float th = clamp(1.0 - r2 * (0.74 + 0.54 * turb), 0.0, 1.0);
-					float lobe_a = smoothstep(0.0, 0.40, th);
+					float span = max(1.0, 0.58 * p0 * expand * lr * sqrt(th));
+					float lobe_a = smoothstep(0.0, 0.40, th) * smoothstep(-span, 0.2 * span, gap + p0 * expand * lc.y);
 					float shade = 0.74 + 0.30 * clamp(-ld.y + 0.2, -0.5, 1.0) + 0.20 * (turb - 0.5);
 					float under = clamp(1.0 - r2, 0.0, 1.0) * clamp(ld.y + 0.5, 0.0, 1.0);
 					dens += lobe_a;
@@ -3090,7 +3751,9 @@ void main()
 		}
 
 		float core_hw = max(p1 * (0.72 + 0.28 * (1.0 - after)), 0.18);
-		float core = exp(-(d * d) / max(core_hw * core_hw * 0.30, 0.04)) * (1.0 - 0.78 * after);
+		float thin = max(core_hw * core_hw * 0.30, 0.04);
+		float wide = max(thin, narrowest);
+		float core = exp(-(d * d) / wide) * sqrt(thin / wide) * (1.0 - 0.78 * after);
 		float sheath = exp(-d / max(p1 * 1.12, 0.35)) * (1.0 - 0.30 * after);
 		float halo = exp(-d / max(p2, 1.0));
 		float wide_halo = exp(-(d * d) / max(p2 * p2 * 1.85, 6.0));
@@ -3122,39 +3785,12 @@ void main()
 		gl_FragColor = vec4(rgb, lum);
 		return;
 	} else if (kind > 25.5) {
-		// Procedural water splash plume (p2 < 0.5, upright quad x -1..1, y 0..1) or surface ripple/wake ring (p2 >= 0.5).
+		// Water thrown up (p2 < 0.5: upright quad, p4 foot radius, x -1..1 times p0, y 0..1 from p1 to p3, in radii of its foot) or the ring it leaves on the water.
+		float water_light = (p1 > 0.0) ? p1 : 1.0;
 		if (p2 < 0.5) {
-			float u = clamp(age, 0.0, 1.0);
-			float k = max(p0, 0.5);
-			// Vertical splash profile rises quickly and drops back down under gravity.
-			float crest_h = (1.0 - pow(max(1.0 - min(u / 0.34, 1.0), 0.0), 2.0)) * (1.0 - smoothstep(0.42, 1.0, u) * 0.65);
-			float y_norm = p.y / max(crest_h, 0.08);
-			float base_w = mix(0.28, 0.42, min(u * 2.2, 1.0));
-			float col_w = base_w * (1.0 - 0.48 * clamp(y_norm, 0.0, 1.0));
-			float plume_mask = exp(-(p.x * p.x) / max(col_w * col_w, 0.01)) * step(0.0, p.y) * (1.0 - smoothstep(0.72, 1.05, y_norm));
-			float streak = Noise(vec2(abs(p.x) * 9.0 + seed * 19.0, y_norm * 4.5 - u * 7.0));
-			float spire = plume_mask * (0.45 + 0.75 * streak);
-
-			// Ballistic outward crown jets.
-			float spread = 0.22 + 0.52 * u;
-			float jet_y = 0.72 * crest_h * (1.0 - pow(max((abs(p.x) - spread * 0.35) / max(spread, 0.1), 0.0), 1.6));
-			float jet_dist = abs(p.y - max(jet_y, 0.0));
-			float fan = exp(-(jet_dist * jet_dist) / 0.018) * (1.0 - smoothstep(spread * 0.45, spread + 0.25, abs(p.x)));
-			float jet_noise = Noise(vec2(p.x * 11.0 + seed * 23.0, p.y * 8.0 - u * 8.5));
-			fan *= (0.35 + 0.85 * jet_noise);
-
-			// Droplets breaking off the crown and falling outward.
-			vec2 dcell = floor(p * vec2(7.0 * k, 6.0 * k) + vec2(seed * 13.0, -u * 5.0));
-			vec2 dfrac = fract(p * vec2(7.0 * k, 6.0 * k) + vec2(seed * 13.0, -u * 5.0)) - 0.5;
-			float dh = Hash12(dcell);
-			vec2 doff = vec2(Hash12(dcell + 2.3), Hash12(dcell + 6.7)) - 0.5;
-			float drop = (1.0 - smoothstep(0.10, 0.28, length(dfrac - doff * 0.45))) * step(0.55 + 0.28 * u, dh);
-			float drop_env = (1.0 - smoothstep(0.75, 1.0, abs(p.x))) * smoothstep(0.05, 0.35, p.y) * (1.0 - smoothstep(0.85, 1.05, y_norm + 0.12));
-
-			float fade = smoothstep(0.0, 0.06, u) * (1.0 - smoothstep(0.62, 1.0, u));
-			float white_k = clamp(spire * 0.65 + fan * 0.9 + drop * 0.8, 0.0, 1.0);
-			col = mix(col, vec3(0.95, 0.99, 1.0), white_k);
-			a = clamp((spire + fan * 0.85 + drop * drop_env * 0.95) * fade, 0.0, 0.95);
+			vec4 water = Water_Burst(vec2(p.x * p0, mix(p1, p3, p.y)), texel * p0, clamp(age, 0.0, 1.0), seed, -1.73205 * gap / max(v_texcoord2.w, 1.0));
+			a = water.a;
+			col *= water.rgb / max(a, 0.001);
 		} else {
 			// Soft pressed-water trough depression + broken turbulent outward spray foam (no crisp concentric white rings).
 			float u = clamp(age, 0.0, 1.0);
@@ -3169,8 +3805,8 @@ void main()
 			float trough = smoothstep(0.0, 0.14, d) * (1.0 - smoothstep(max(front - 0.18, 0.05), front + 0.04, d)) * 0.28 * (1.0 - u);
 			float rim_clip = (1.0 - smoothstep(0.80, 1.0, d)) * smoothstep(0.0, 0.06, d);
 			float env = smoothstep(0.0, 0.07, u) * (1.0 - smoothstep(0.45, 1.0, u));
-			vec3 trough_col = vec3(0.08, 0.24, 0.34);
-			vec3 foam_col = mix(col, vec3(0.92, 0.97, 1.0), clamp(foam * 0.85, 0.0, 1.0));
+			vec3 trough_col = vec3(0.08, 0.24, 0.34) * water_light;
+			vec3 foam_col = mix(col, vec3(0.92, 0.97, 1.0) * water_light, clamp(foam * 0.85, 0.0, 1.0));
 			float fa = (foam * 0.72 + swell * foam_n * 0.32) * rim_clip * env;
 			float ta = trough * rim_clip * env;
 			float sum_a = fa + ta;
@@ -3339,8 +3975,7 @@ void main()
 		// 5-tap soft depth fade against s_cfxDepth so units, legs, and foreground silhouettes blend softly.
 		float depth_fade = 1.0;
 		if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
-			vec2 at_d = floor(gl_FragCoord.xy) - u_cfxDepth.xy;
-			vec2 uv_d = (at_d + 0.5) * u_cfxDepth.zw;
+			vec2 uv_d = (Grid_Px(gl_FragCoord.xy) - u_cfxDepth.xy) * u_cfxDepth.zw;
 			if (uv_d.x >= 0.0 && uv_d.y >= 0.0 && uv_d.x < 1.0 && uv_d.y < 1.0) {
 				vec2 texel = u_cfxDepth.zw;
 				vec2 off = vec2(5.0, 3.5);
@@ -3443,14 +4078,28 @@ void main()
 	} else if (kind > 19.5) {
 		// Flame (shaderfx.cpp Flame_*), in place of a fire sprite or stream: domain-warped turbulent blackbody fire,
 		// dark soot-crimson fringes, orange body, golden crown, and white-hot core.
-		// p2 < 0.5: upright ground/burning fire; 0.5..1.5: fireball; p2 >= 1.5: continuous velocity-aligned stream.
+		// p2 = -1: platform flare; p2 = 0: upright ground/burning fire; 0.5..1.5: fireball; p2 >= 1.5: continuous velocity-aligned stream.
 		float sd = seed * 37.0;
 		float fl = (p2 > 1.5) ? clamp((p2 - 2.0) * 2.0, 0.0, 1.0) : clamp(v_texcoord2.w, 0.0, 1.0);
 		float heat = clamp(p3, 0.0, 1.0);
 		float f = 0.0;
 		float temp = 0.0;
 		float ember = 0.0;
-		if (p2 < 0.5) {
+		if (p2 < -0.5) {
+			// Platform flare. The axis leans with the wind on its way
+			// from the nozzle. The hotter gas is inside the torn mantle.
+			float y = p.y;
+			float x = (p.x * p0 - v_texcoord2.w * y) / 8.0;
+			vec2 q = vec2(x * 1.65 + sd, y * 3.7 - t * 3.5);
+			float roll = Fbm(q + vec2(0.0, Fbm(q * 1.8) - 0.5));
+			float tear = Noise(q * 2.8 + roll);
+			float axis = x - (roll - 0.5) * y * 0.78;
+			float width = 0.115 + 0.76 * smoothstep(0.0, 0.54, y);
+			float body = 1.0 - smoothstep(0.28, 1.04, abs(axis) / width);
+			float rim = y + 0.23 * abs(axis) + (0.5 - roll) * 0.55 + 0.20 * (0.5 - tear);
+			f = body * smoothstep(0.0, 0.055, y) * (1.0 - smoothstep(0.69, 1.0, rim)) * (1.0 - smoothstep(0.88, 1.0, y));
+			temp = clamp(f * (0.56 + 0.36 * roll - 0.18 * y + 0.12 * tear), 0.0, 1.0);
+		} else if (p2 < 0.5) {
 			float hw = max(p0, 1.0);
 			float hh = max(p1, 1.0);
 			vec2 px = vec2(p.x * hw, p.y * hh);
@@ -3464,14 +4113,14 @@ void main()
 			float y = p.y;
 			float sway = (Noise(vec2(t * 1.35 + sd, y * 1.5)) - 0.5) * 0.42 * pow(max(y, 0.0), 1.2) * (0.4 + 0.6 * fl);
 			float x = p.x - sway;
-			float width = 0.76 * pow(max(1.0 - y, 0.0), 0.55) + 0.04;
+			float width = (0.76 * pow(max(1.0 - y, 0.0), 0.55) + 0.04) * (0.28 + 0.72 * smoothstep(0.0, 0.21, y));
 			float lat = 1.0 - smoothstep(width * 0.34, width, abs(x) + (n2 - 0.5) * 0.34);
 			float reach = 0.48 + 0.48 * n1;
 			float vert = 1.0 - smoothstep(reach * 0.42, reach, y + (0.5 - n2) * 0.25 * (0.5 + 0.5 * fl));
-			float base = smoothstep(0.0, 0.07, y + 0.02);
+			float base = smoothstep(0.0, 0.14, y - 0.12 * x * x);
 			f = clamp(lat * vert * base * (0.75 + 0.60 * n1), 0.0, 1.0);
-			float core = (1.0 - smoothstep(0.0, 0.52, y)) * (1.0 - smoothstep(0.0, width * 0.72, abs(x)));
-			temp = clamp(f * (0.52 + 0.30 * heat) + core * f * 0.85 + 0.14 * n2 * f, 0.0, 1.0);
+			float core = (1.0 - smoothstep(0.0, 0.44, y)) * (1.0 - smoothstep(0.0, width * 0.72, abs(x)));
+			temp = clamp(f * (0.52 + 0.30 * heat) + core * f * 0.38 + 0.14 * n2 * f, 0.0, 1.0);
 			// Embers rising past the curling tips.
 			float colx = floor(px.x * 0.25);
 			float eh = Hash12(vec2(colx, sd));
@@ -3542,16 +4191,33 @@ void main()
 		gl_FragColor = vec4(rgb, alpha);
 		return;
 	} else if (kind > 18.5) {
-		// Earth thrown up by a digging unit (shaderfx.cpp Burrow_*). p2 = 0: a flung clod, xy in radii; p2 = 1: a heap
+		// p2 = -1: a broken plate (sun in local axes, p4 roll). Otherwise earth thrown up by a digging unit (shaderfx.cpp Burrow_*). p2 = 0: a flung clod, xy in radii; p2 = 1: a heap
 		// of loose soil standing on its base, x across -1 .. 1 and y 0 (base) .. 1 (top). Lit by the world sun;
 		// v_color0.rgb = soil colour, a = strength.
 		// p0, p1, p3 = the sun or moon in view axes (x right, y up the screen, z toward the viewer), p4 = its day or night level.
-		vec3 ldir = normalize(vec3(p0, p1, p3));
+		vec3 ldir = normalize(vec3(p0, p1, p3 + 0.0001));
 		float slevel = v_texcoord2.w;
 		vec2 sp = p * 3.1 + vec2(seed * 29.0, seed * 13.0);
 		float grain = Fbm(sp);
 		float speck = Noise(sp * 2.7 + vec2(5.3, 1.9));
-		if (p2 > 1.5) {
+		if (p2 < -0.5) {
+			// Broken plate turning about its long axis. The signed distances
+			// to the sheared ends and both flanks pick the bevel normal.
+			float c = cos(v_texcoord2.w);
+			float sn = sin(v_texcoord2.w);
+			float side = 0.23 + 0.48 * abs(c);
+			float shear = seed - 0.5;
+			vec2 q = vec2(p.x + p.y * shear * 0.38, p.y / side + p.x * shear * 0.25);
+			vec2 edge = abs(q) - vec2(0.76 - 0.24 * max(q.y, 0.0), 0.81 - 0.23 * q.x);
+			float d = max(edge.x, edge.y * side) + (speck - 0.5) * 0.055;
+			float aa = max(0.02, 0.65 * length(vec2(dFdx(d), dFdy(d))));
+			vec3 face = vec3(0.0, sn * clamp(5.0 * c, -1.0, 1.0), max(0.15, abs(c)));
+			vec3 bevel = edge.x > edge.y * side ? vec3(sign(q.x), 0.0, 0.25) : vec3(0.0, sign(q.y), 0.25);
+			vec3 n = normalize(mix(face, bevel, smoothstep(-0.24, -0.055, d)));
+			float lit = 0.48 + 0.69 * max(dot(n, ldir), 0.0) + 0.10 * n.y;
+			col *= lit * (0.69 + 0.36 * grain + 0.23 * speck);
+			a = 1.0 - smoothstep(-aa, aa, d);
+		} else if (p2 > 1.5) {
 			// Cracks split from the centre outward as the ground is pushed up: about seven jagged dark lines that branch, run
 			// out to 'age' of the radius and widen near the hole; p is in radii of the ground ellipse.
 			float r = length(p);

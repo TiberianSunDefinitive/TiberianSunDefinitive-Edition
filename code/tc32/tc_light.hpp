@@ -12,6 +12,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -34,10 +35,20 @@ struct TcLightScale {
 };
 
 // Per-converter lighting data. Lives on LightConvertClass (patched copy in engine_copy\patched).
+// Contract: callers should mutate scales/ramp_lut only through BuildFromSteps/BuildFromTint/
+// SetRampFromIndices16 (or call Touch() after direct edits) so GPU upload caches observe the change.
 struct TcLight {
     std::vector<TcLightScale> scales;  // one entry per intensity level
     uint8_t ramp[16][3] = {};          // ramp[p]: p = 0 darkest (palette index 31) .. 15 lightest (index 16)
     uint8_t ramp_lut[256][3] = {};     // by luma Y
+    uint64_t generation = 0;           // monotonic non-zero token bumped by BuildFromSteps / SetRampFromIndices16 / Touch
+
+    static uint64_t NextGeneration() {
+        static std::atomic<uint64_t> counter{1};
+        return counter.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void Touch() { generation = NextGeneration(); }
 
     int Levels() const { return (int)scales.size(); }
 
@@ -45,6 +56,7 @@ struct TcLight {
     // values that function computes: (int)(NORMAL_LIGHT*tint * (65536.0/(NORMAL_LIGHT*NORMAL_LIGHT))).
     void BuildFromSteps(int levels, int red_step, int green_step, int blue_step) {
         scales.assign(levels > 0 ? levels : 0, TcLightScale());
+        generation = NextGeneration();
         if (levels < 1) return;
         int level_count = levels - 1;
         int max_level = std::max(30 * levels / 200 - 1, 0);
@@ -82,6 +94,7 @@ struct TcLight {
             for (int c = 0; c < 3; ++c)
                 ramp_lut[y][c] = (i >= 15) ? ramp[15][c] : (uint8_t)((ramp[i][c] * (255 - f) + ramp[i + 1][c] * f + 127) / 255);
         }
+        generation = NextGeneration();
     }
 };
 

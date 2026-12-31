@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "halfcliff.h"
 #include "rmgroads.h"
 #include "rmgsize.h"
 #include "rmgsymmetry.h"
@@ -25,6 +26,20 @@
 
 namespace RMGRoadNet
 {
+	// Only further sets with actual road access can take an open lane.
+	constexpr bool Is_Road_Terminal(int set, int tile)
+	{
+		if (set == HalfCliff::FURTHER_SMALL_BRIDGES) {
+			int const road = HalfCliff::Road_Over_Bridge(tile - HalfCliff::FURTHER_SETS[set].FirstTile);
+			return(road == HalfCliff::FURTHER_WIDE_ROADS || road == HalfCliff::FURTHER_NARROW_ROADS);
+		}
+		return(set == HalfCliff::FURTHER_LIT_ROAD_TUNNELS || set == HalfCliff::FURTHER_ROCK_ROAD_TUNNELS
+			|| set == HalfCliff::FURTHER_SEA_WALLS
+			|| set == HalfCliff::FURTHER_QUAYS || set == HalfCliff::FURTHER_WHARVES
+			|| set == HalfCliff::FURTHER_FARM_TRACKS || set == HalfCliff::FURTHER_SUSPENSION_BRIDGES
+			|| HalfCliff::Is_Crosswalk_Set(set) || HalfCliff::Is_Airport_Ground(set));
+	}
+
 	// Exact integer floor square root.
 	constexpr int Integer_Sqrt(long long n)
 	{
@@ -427,6 +442,34 @@ namespace RMGRoadNet
 		}
 
 		return(result);
+	}
+
+
+	// ---- What to try when a planned road finds no way ----
+
+	constexpr int RETRY_PLACES = 3;
+
+	/*
+	 * The places to try instead for a place whose planned road found no way: the nearest few that belong to the network already.
+	 * Nets numbers what is joined so far, InNet tells whether a place's net is one that leads somewhere. The place that was tried
+	 * is left out, and so is whatever the place is joined to.
+	 */
+	inline std::vector<int> Next_Places(std::vector<Anchor> const & anchors, std::vector<int> const & nets, std::vector<bool> const & in_net,
+		int place, int tried, int reach, int count = RETRY_PLACES)
+	{
+		std::vector<std::pair<int, int>> near_places;
+		for (int i = 0; i < (int)anchors.size(); i++) {
+			if (i == place || i == tried || nets[i] == nets[place] || !in_net[i]) continue;
+			if (anchors[i].Component < 0 || anchors[i].Component != anchors[place].Component) continue;
+			int const away = Euclidean_Distance(anchors[place].X, anchors[place].Y, anchors[i].X, anchors[i].Y);
+			if (away <= reach) near_places.push_back({away, i});
+		}
+		std::sort(near_places.begin(), near_places.end());
+		std::vector<int> chosen;
+		for (int i = 0; i < (int)near_places.size() && i < count; i++) {
+			chosen.push_back(near_places[i].second);
+		}
+		return(chosen);
 	}
 
 

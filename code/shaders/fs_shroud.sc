@@ -1,6 +1,7 @@
 $input v_color0, v_texcoord0
 
 #include <bgfx_shader.sh>
+#include "viewgrid.sh"
 
 /*
  * Soft shroud and fog (shroudfx.cpp, bgfxbackend.cpp Submit_Shroud_Overlay). See
@@ -23,7 +24,7 @@ $input v_color0, v_texcoord0
  * u_shBorder x,y border fade width in pixels, z 1 when the border fade is on, w fog dimming
  * u_shRamp   x coverage where the ramp starts (c_lo), y where it is fully dark (c_hi), z dither
  * u_shApron  x 1 when the soft edge is drawn (0: the old border fade), y and z the real mask's texels and cells
- *            per side (s_mask; s_tex may be the noise tile past the mask)
+ *            per side, w relief fade width in pixels (zero on the noise tile past the mask)
  * u_shInner  where the soft edge's shroud starts, ground-level world pixels: left, right, top, bottom
  * u_shOuter  where it is complete
  * u_shOpen   1 on the sides the land goes on beyond (left, right, top, bottom; edgescenery.h): from u_shInner to
@@ -36,8 +37,7 @@ $input v_color0, v_texcoord0
  * the shroud closes from u_shInner (the Options border width further in) to it along straight lines, so no cell
  * shape shows in it. u_shEdge is the line through the centres of the outermost playable cells: past it the
  * explored and fogged state is the mask read on that line, so it carries straight outward under the edge.
- * The mask's alpha is the bottom side's ramp again, per column (shroudfx.cpp Bottom_Ramp_At): ground standing
- * high at the foot of the map is drawn lifted and the map has no cells for the room below it.
+ * The mask's alpha stores local relief relative to the four adjacent cells (128 on flat ground).
  */
 SAMPLER2D(s_tex, 0);
 SAMPLER2D(s_mask, 1);
@@ -116,7 +116,6 @@ vec4 Sample_Wide_Bspline(vec2 uv, float size)
 
 void main()
 {
-	vec4 m = Sample_Bspline(v_texcoord0, u_shMask.x);
 	vec2 cell = v_texcoord0 * u_shMask.y;
 
 	// Ground-level world position, and the distance in pixels to each side of the border box
@@ -126,6 +125,23 @@ void main()
 	float dy = min(w.y - u_shEdge.z, u_shEdge.w - w.y);
 
 	float apron = u_shApron.x;
+	vec2 projected = v_texcoord0;
+	if (u_shApron.w > 0.5) {
+		// Read cell centres so the correction spans a full cell regardless of mask supersampling.
+		vec2 grid = projected * u_shMask.y - 0.5;
+		vec2 base = (floor(grid) + 0.5) / u_shMask.y;
+		vec2 d = vec2_splat(1.0 / u_shMask.y);
+		vec2 f = fract(grid);
+		float top = mix(texture2DLod(s_mask, base, 0.0).a, texture2DLod(s_mask, base + vec2(d.x, 0.0), 0.0).a, f.x);
+		float bottom = mix(texture2DLod(s_mask, base + vec2(0.0, d.y), 0.0).a, texture2DLod(s_mask, base + d, 0.0).a, f.x);
+		float lift = (mix(top, bottom, f.y) * 255.0 - 128.0) / 248.0;
+		if (apron > 0.0) {
+			float inside = min(dx, 2.0 * dy) - u_shBorder.x;
+			lift *= smoothstep(0.0, u_shApron.w, inside);
+		}
+		projected += vec2_splat(lift / u_shMask.y);
+	}
+	vec4 m = Sample_Bspline(projected, u_shMask.x);
 	float shroud_cov = m.b;
 	float fog_cov = m.g;
 	// The wide tail's coverage (Soft edge width past 1.2), read where the mask is.
@@ -133,7 +149,7 @@ void main()
 	float wide_s = 0.0;
 	float wide_f = 0.0;
 	if (wide) {
-		vec4 mw = Sample_Wide_Bspline(v_texcoord0, u_shApron.y);
+		vec4 mw = Sample_Wide_Bspline(projected, u_shApron.y);
 		wide_s = mw.r;
 		wide_f = mw.g;
 	}
@@ -201,7 +217,7 @@ void main()
 	// would otherwise show contour lines. The noise is added to the result before it is rounded,
 	// 0 .. 1 level, with half a level taken back out of the haze to keep the mean. (The
 	// derivative is taken before the discard below so every pixel of a quad has one.)
-	float g = saturate(fwidth(alpha) * 80.0) * u_shRamp.z;
+	float g = saturate(fwidth(alpha) * Grid_Density() * 80.0) * u_shRamp.z;
 	if (alpha >= 0.99999 && dark <= 0.0) {
 		discard;
 	}

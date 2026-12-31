@@ -24,6 +24,7 @@
 #include "infantry.h"
 #include "renderinterp.h"
 #include "rules.h"
+#include "spawner.h"
 #include "stimer.h"
 #include "tactical.h"
 #include "unit.h"
@@ -161,7 +162,8 @@ namespace
 		uint32_t Seed = 0;
 		bool Cancelling = false;
 		int Lane = -1;
-		double CancelAt = 0.0;
+		double CancelledFor = 0.0;		// Milliseconds of real time since the cancel, without those of a pause,
+		unsigned Clock = 0;				// up to this one (Spawner_Render_Clock_Ms).
 		Pose CancelPose;
 		long long LastSubtleSlot = LLONG_MIN;
 		long long LastCharacterSlot = LLONG_MIN;
@@ -379,6 +381,29 @@ namespace
 	}
 
 
+	// How far the unit's body may play an animation: a hovering craft that has settled on the ground lies there (idleanim.h).
+	float Body_Share(UnitClass const & unit)
+	{
+		if (unit.Class->Locomotor != CLSID_HoverLocomotion || unit.IsInLimbo) {
+			return(1.0f);
+		}
+		return(Float_Share((float)unit.HeightAGL));
+	}
+
+
+	// Keeps of the list what such a craft can play now.
+	int Playable(int const * list, int count, bool lies, int (&out)[MAX_LIST])
+	{
+		int n = 0;
+		for (int i = 0; i < count && n < MAX_LIST; i++) {
+			if (!lies || Plays_On_Ground(list[i])) {
+				out[n++] = list[i];
+			}
+		}
+		return(n);
+	}
+
+
 	bool On_Level_Ground(UnitClass const & unit)
 	{
 		return(!unit.IsOnBridge && Map[unit.Get_Coord()].Ramp == RAMP_NONE);
@@ -419,12 +444,17 @@ namespace
 	{
 		uint32_t const id = (uint32_t)unit.ID;
 		double const idle = now - entry.IdleSince;
+		bool const lies = Body_Share(unit) < 0.5f;
+		int subtle[MAX_LIST];
+		int character[MAX_LIST];
+		int const subtle_count = Playable(type.Subtle, type.SubtleCount, lies, subtle);
+		int const character_count = Playable(type.Character, type.CharacterCount, lies, character);
 
 		if (_Settings.Test != IDLE_NONE) {
 			int list[MAX_LIST * 2];
 			int n = 0;
-			for (int i = 0; i < type.SubtleCount; i++) list[n++] = type.Subtle[i];
-			if (level >= 2) for (int i = 0; i < type.CharacterCount; i++) list[n++] = type.Character[i];
+			for (int i = 0; i < subtle_count; i++) list[n++] = subtle[i];
+			if (level >= 2) for (int i = 0; i < character_count; i++) list[n++] = character[i];
 			if (_Settings.Test != IDLE_COUNT) {
 				int const want = _Settings.Test;
 				n = (int)(std::find(list, list + n, want) != list + n) ? 1 : 0;
@@ -453,19 +483,19 @@ namespace
 			return;
 		}
 
-		if (level >= 2 && !red && type.CharacterCount > 0 && On_Level_Ground(unit)) {
+		if (level >= 2 && !red && character_count > 0 && On_Level_Ground(unit)) {
 			Slot const slot = Slot_At(id, now, _Settings.CharacterMin / rate, _Settings.CharacterMax / rate, SALT_CHARACTER);
 			if (slot.Index != entry.LastCharacterSlot && now >= slot.Start && now - slot.Start < START_WINDOW
 				&& slot.Start - entry.IdleSince >= _Settings.MinIdle && _Lanes.Free(slot.Start, _Settings.CharacterGap)) {
 				entry.LastCharacterSlot = slot.Index;
 				uint32_t const seed = Anim_Seed(id, slot.Index);
-				Begin(entry, type.Character[(seed >> 4) % (uint32_t)type.CharacterCount], slot.Start, seed, true);
+				Begin(entry, character[(seed >> 4) % (uint32_t)character_count], slot.Start, seed, true);
 				Notify_Start(unit, entry.Anim);
 				return;
 			}
 		}
 
-		if (type.SubtleCount > 0) {
+		if (subtle_count > 0) {
 			Slot const slot = Slot_At(id, now, _Settings.SubtleMin / rate, _Settings.SubtleMax / rate, SALT_SUBTLE);
 			if (red && (slot.Index & 1) != 0) {
 				return;
@@ -474,7 +504,7 @@ namespace
 				&& slot.Start - entry.IdleSince >= _Settings.MinIdle) {
 				entry.LastSubtleSlot = slot.Index;
 				uint32_t const seed = Anim_Seed(id, slot.Index);
-				Begin(entry, type.Subtle[(seed >> 4) % (uint32_t)type.SubtleCount], slot.Start, seed, false);
+				Begin(entry, subtle[(seed >> 4) % (uint32_t)subtle_count], slot.Start, seed, false);
 				Notify_Start(unit, entry.Anim);
 			}
 		}
@@ -579,6 +609,11 @@ DrawPose IdleAnim::Pose_For(UnitClass const & unit)
 	}
 
 	bool const unseen = entry.LastSeen < 0.0 || now - entry.LastSeen > SEEN_GAP;
+	unsigned const clock = Spawner_Render_Clock_Ms();
+	if (now > entry.LastSeen) {
+		entry.CancelledFor += (double)(clock - entry.Clock);	// Unsigned: right across the clock's wrap.
+	}
+	entry.Clock = clock;
 	bool const hit = unit.Strength < entry.LastStrength;
 	entry.LastStrength = unit.Strength;
 	bool const idle = !hit && Is_Idle(unit);
@@ -587,10 +622,11 @@ DrawPose IdleAnim::Pose_For(UnitClass const & unit)
 	}
 	entry.LastSeen = now;
 
+	float const share = Body_Share(unit);
 	if (entry.Anim != IDLE_NONE && !entry.Cancelling && (!idle || unseen || (entry.Character && level < 2))) {
-		entry.CancelPose = Mask(Evaluate(entry.Anim, (float)(now - entry.Start), entry.Seed), type.Caps);
+		entry.CancelPose = Grounded(Mask(Evaluate(entry.Anim, (float)(now - entry.Start), entry.Seed), type.Caps), share);
 		entry.Cancelling = true;
-		entry.CancelAt = now;
+		entry.CancelledFor = unseen ? CANCEL_MS : 0.0;
 		if (entry.Character) {
 			_Lanes.Release(entry.Lane, now);
 		}
@@ -599,26 +635,53 @@ DrawPose IdleAnim::Pose_For(UnitClass const & unit)
 	Pose pose;
 	if (entry.Anim != IDLE_NONE) {
 		if (entry.Cancelling) {
-			double const since = now - entry.CancelAt;
-			if (since >= CANCEL_SECONDS) {
+			if (entry.CancelledFor >= CANCEL_MS) {
 				End(entry);
 			} else {
-				pose = Cancelled(entry.CancelPose, since);
+				pose = Cancelled(entry.CancelPose, entry.CancelledFor);
 			}
 		} else if (now - entry.Start >= Info(entry.Anim).Duration) {
 			End(entry);
 		} else {
-			pose = Mask(Evaluate(entry.Anim, (float)(now - entry.Start), entry.Seed), type.Caps);
+			pose = Grounded(Mask(Evaluate(entry.Anim, (float)(now - entry.Start), entry.Seed), type.Caps), share);
 		}
 	}
 
 	if (entry.Anim == IDLE_NONE && idle) {
 		Try_Start(unit, entry, type, now, level);
 		if (entry.Anim != IDLE_NONE) {
-			pose = Mask(Evaluate(entry.Anim, (float)(now - entry.Start), entry.Seed), type.Caps);
+			pose = Grounded(Mask(Evaluate(entry.Anim, (float)(now - entry.Start), entry.Seed), type.Caps), share);
 		}
 	}
 	return(Resolve(unit, pose));
+}
+
+
+bool IdleAnim::Bench_Begin(UnitClass const & unit, int anim)
+{
+	if (unit.Class == nullptr || anim <= IDLE_NONE || anim >= IDLE_COUNT || Options.VehicleIdleAnimations <= 0) {
+		return(false);
+	}
+	if (!_Loaded) {
+		Load();
+	}
+	TypeData const & type = Type_Data(unit.Class);
+	if (type.Excluded || type.SubtleCount + type.CharacterCount == 0 || !Can_Play(anim, type.Caps) || !Is_Idle(unit)) {
+		return(false);
+	}
+
+	// The earliest moment a picture of this tick can show, so the next picture never lies before the start.
+	double const now = (static_cast<double>(Frame) - 1.0) / TICKS_PER_SECOND;
+	Entry & entry = _Entries[unit.ID];
+	if (entry.Object != &unit) {
+		entry = Entry();
+		entry.Object = &unit;
+	}
+	entry.LastStrength = unit.Strength;
+	entry.IdleSince = now;
+	entry.LastSeen = now;
+	Begin(entry, anim, now, Anim_Seed(static_cast<uint32_t>(unit.ID), 0), false);
+	return(true);
 }
 
 
@@ -653,11 +716,16 @@ int IdleAnim::Infantry_Draw_Lift(InfantryClass const & infantry)
 
 int IdleAnim::Infantry_Draw_Glance(InfantryClass const & infantry)
 {
-	return(Infantry_Standing_Idle(infantry) ? Infantry_Glance((uint32_t)infantry.ID, Clock()) : 0);
+	return(static_cast<int>(std::lround(Infantry_Draw_Glance_Turn(infantry))));
 }
 
 
 float IdleAnim::Infantry_Draw_Glance_Turn(InfantryClass const & infantry)
 {
-	return(Infantry_Standing_Idle(infantry) ? Infantry_Glance_Turn((uint32_t)infantry.ID, Clock()) : 0.0f);
+	if (!Infantry_Standing_Idle(infantry)) {
+		return(0.0f);
+	}
+	float const turn = Infantry_Glance_Turn(static_cast<uint32_t>(infantry.ID), Clock());
+	float const t = std::fabs(turn);
+	return(0.65f * turn * t * (3.0f - 2.0f * t));
 }

@@ -4120,7 +4120,7 @@ bool Horde::Is_Barred(ObjectTypeClass const * type)
 		case RTTI_BUILDINGTYPE: {
 			if (Config.SuperWeapons) return(false);
 			BuildingTypeClass const * btype = (BuildingTypeClass const *)type;
-			int const supers[2] = {btype->SuperWeapon, btype->SuperWeapon2};
+			int const supers[3] = {btype->SuperWeapon, btype->SuperWeapon2, btype->SuperWeapon3};
 			for (int super : supers) {
 				if (super != SUPER_NONE && (super < 0 || super >= SuperWeaponTypes.Count() || !SuperWeaponTypes[super]->IsSupportPower)) {
 					return(true);

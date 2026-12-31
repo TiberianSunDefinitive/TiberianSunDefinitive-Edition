@@ -7,4 +7,6 @@ when_omitted:
   value: "yes"
 ---
 
-Read from `[Discord]` in `sun.ini`. With it and `Status` on, a CnCNet or local network room the player hosts shows on their Discord profile with a Join button, the game listens for Discord join events and registers its launch command. `no` keeps the status but sends no party or ticket; the two players of a [Discord match](/using/discord-invites/) still find their room. It is mirrored to `[CnCNet] DiscordInvites`, and invites stay off while either key is off. The Discord invites row in the DISCORD group of the Interface page writes both back.
+In `SUN.INI`, `[Discord] Invites=yes` with Discord status enabled lets the game register its launch command and send and receive [Discord friend invites](/using/discord-invites/). **Invite a Friend** lets you select a friend for a CnCNet room. A [Private Play](/systems/private-play/) invitation leads to a two-player game and requires the Epic relay helper.
+
+`Invites=no` disables both kinds of Discord invitation and leaves status unchanged. The game also reads `[CnCNet] DiscordInvites`. Either section can turn invites off. The **Discord invites** switch under **Options > Online** writes both values.

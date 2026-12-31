@@ -37,6 +37,7 @@
 #include "teamtype.h"
 #include "techno.h"
 #include "techtype.h"
+#include "tertiary.h"
 #include "unit.h"
 #include "unittype.h"
 #include "warhead.h"
@@ -201,9 +202,24 @@ namespace
 
 	bool Can_Hurt(FootClass const * foot, TechnoClass const * enemy)
 	{
-		WeaponTypeClass const * weapon = foot->Get_Class_Weapon_Data(0)->Weapon;
-		return(weapon != NULL && weapon->WarheadPtr != NULL
-			&& Hurts_Enough(Verses_Percent(weapon->WarheadPtr, (int)enemy->TClass->Armor), Rule->AIOverhaul.DefenceHurt));
+		if (foot->May_Never_Hit_Target(enemy)) {
+			return(false);
+		}
+		int const slots[3] = { 0, 1, TertiaryWeapon::Slot };
+		for (int slot : slots) {
+			if (slot == TertiaryWeapon::Slot && (foot->RTTI != RTTI_UNIT || foot->TClass->IsTertiaryIndependent)) {
+				continue;
+			}
+			if (!foot->Weapon_May_Hit_Layer(enemy, slot)) {
+				continue;
+			}
+			WeaponTypeClass const * weapon = foot->Get_Class_Weapon_Data(slot)->Weapon;
+			if (weapon != NULL && weapon->WarheadPtr != NULL
+				&& Hurts_Enough(Verses_Percent(weapon->WarheadPtr, (int)enemy->TClass->Armor), Rule->AIOverhaul.DefenceHurt)) {
+				return(true);
+			}
+		}
+		return(false);
 	}
 
 	void Send(FootClass * foot, AbstractClass * anchor, TechnoClass const * enemy)

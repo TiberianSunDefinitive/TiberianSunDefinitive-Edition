@@ -480,6 +480,62 @@ void Test_Wide_NRD2_Crossing_And_Tokyo_Electrification(void)
 	CHECK(signals_ns == signals_ew);
 }
 
+// The parts of the ground no track gets from one to the other, and the bridge that joins two of them.
+void Test_Parts_And_Closed_Cells(void)
+{
+	Grid g = Make_Open_Grid(50, 30, 3);
+	for (int y = 0; y < 30; y++) {
+		for (int x = 25; x <= 31; x++) {
+			g.At(x, y).Flags |= x == 28 ? FLAG_WATER : FLAG_BLOCKED;
+		}
+	}
+	std::vector<int> parts = Parts_Of(g);
+	int const west = parts[(std::size_t)g.Index(0, 15)];
+	int const east = parts[(std::size_t)g.Index(49, 15)];
+	CHECK(west >= 0 && east >= 0 && west != east);
+	CHECK(parts[(std::size_t)g.Index(24, 0)] == west && parts[(std::size_t)g.Index(26, 5)] == -1 && parts[(std::size_t)g.Index(28, 5)] == -1);
+	SearchBounds bounds;
+	Corridor cor;
+	CHECK(!Plan_Path(g, Point{ 0, 15 }, 2, Point{ 49, 15 }, 2, MIN_STRAIGHT_RUN, bounds, cor.Nodes, cor.UsedJumps, 0));
+
+	ObstacleJump bridge;
+	bridge.Kind = JumpKind::TRUSS_BRIDGE;
+	bridge.Entry = Point{ 24, 15 };
+	bridge.Exit = Point{ 32, 15 };
+	bridge.Heading = 2;
+	bridge.BankHeight = 4;
+	bridge.Span = 5;
+	bridge.Cost = 90;
+	bridge.Origin = Point{ 26, 14 };
+	g.Jumps.push_back(bridge);
+	parts = Parts_Of(g);
+	CHECK(parts[(std::size_t)g.Index(0, 15)] == parts[(std::size_t)g.Index(49, 15)]);
+	cor = Corridor();
+	CHECK(Plan_Path(g, Point{ 0, 15 }, 2, Point{ 49, 15 }, 2, MIN_STRAIGHT_RUN, bounds, cor.Nodes, cor.UsedJumps, 0));
+
+	// A cliff four levels high parts the ground as well, and a step of one level does not.
+	Grid cliff = Make_Open_Grid(40, 20, 3);
+	for (int y = 0; y < 20; y++) {
+		for (int x = 20; x < 40; x++) cliff.At(x, y).Height = y == 10 ? 5 : 8;
+	}
+	parts = Parts_Of(cliff);
+	CHECK(parts[(std::size_t)cliff.Index(5, 5)] != parts[(std::size_t)cliff.Index(30, 5)]);
+	CHECK(parts[(std::size_t)cliff.Index(5, 5)] == parts[(std::size_t)cliff.Index(30, 10)]);
+
+	// Every node of a plan is open until something is built on it; a road straight across closes nothing.
+	Grid open = Make_Open_Grid(48, 48, 3);
+	PlanResult plan;
+	plan.Corridors.resize(1);
+	CHECK(Plan_Path(open, Point{ 0, 24 }, 2, Point{ 47, 24 }, 2, MIN_STRAIGHT_RUN, bounds, plan.Corridors[0].Nodes, plan.Corridors[0].UsedJumps, 0));
+	Point closed;
+	CHECK(!Find_Closed(plan, open, closed));
+	Point const middle = plan.Corridors[0].Nodes[plan.Corridors[0].Nodes.size() / 2].At;
+	open.At(middle.X, middle.Y).Flags |= FLAG_ROAD_NS;
+	CHECK(!Find_Closed(plan, open, closed));
+	open.At(middle.X, middle.Y).Flags |= FLAG_BLOCKED;
+	CHECK(Find_Closed(plan, open, closed) && closed == middle);
+}
+
 } // namespace
 
 int main(void)
@@ -492,6 +548,7 @@ int main(void)
 	Test_FourWay_Closed_Loop();
 	Test_Validator_Rejects_Violations();
 	Test_Wide_NRD2_Crossing_And_Tokyo_Electrification();
+	Test_Parts_And_Closed_Cells();
 
 	std::printf("RMGRailsTest: %d/%d passed\n", TestsRun - TestsFailed, TestsRun);
 	return(TestsFailed == 0 ? 0 : 1);

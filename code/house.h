@@ -882,9 +882,9 @@ class HouseClass : public AbstractClass
 		bool Is_Pad_Aircraft_Full(TechnoTypeClass const * type) const;
 		void Trim_Pad_Aircraft_Queue(void);
 	private:
-		int Slot_Buildings_Owned(bool airstrip) const;
-		int Slot_Aircraft_Owned(bool airstrip) const;
-		int Slot_Aircraft_Queued(bool airstrip) const;
+		int Slot_Buildings_Owned(bool airstrip, TechnoTypeClass const * filter = NULL) const;
+		int Slot_Aircraft_Owned(bool airstrip, TechnoTypeClass const * filter = NULL) const;
+		int Slot_Aircraft_Queued(bool airstrip, TechnoTypeClass const * filter = NULL) const;
 		void Trim_Slot_Queue(bool airstrip);
 	public:
 		static RTTIType Building_Place_RTTI(BuildingTypeClass const * type);

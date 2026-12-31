@@ -65,10 +65,7 @@ namespace StructFxMath
 
 	// The looks put to the owner: 0 the first drop (low and quick: the cubic Drop_Pose above, on game seconds), 1 higher
 	// and longer (26.12.14's default), 2 highest and longest, 3 look 1's height and length fading in all the way down,
-	// 4 look 1's height over stock Component Tower readiness (14 game ticks = AA_Delay, game seconds) fading in quickly
-	// and dropping right away (the default).
-	int const DROP_READY_TICKS = 14;
-	float const DROP_READY_S = static_cast<float>(DROP_READY_TICKS) / 15.0f;
+	// 4 look 1's height in 0.6 s (the default since the owner found look 1 too slow).
 	int const DROP_LOOK_COUNT = 5;
 	int const DROP_LOOK_DEFAULT = 4;
 	inline DropLook const DROP_LOOKS[DROP_LOOK_COUNT] = {
@@ -76,7 +73,7 @@ namespace StructFxMath
 		{ 1.4f, 96.0f, 0.18f, 0.30f, true },
 		{ 2.2f, 160.0f, 0.15f, 0.30f, true },
 		{ 1.4f, 96.0f, 0.60f, 0.0f, true },
-		{ DROP_READY_S, 96.0f, 0.14f, 0.04f, false },
+		{ 0.6f, 96.0f, 0.25f, 0.15f, true },
 	};
 
 	/*
@@ -105,15 +102,14 @@ namespace StructFxMath
 	}
 
 	// The pose t seconds (Drop_Clock) after the upgrade was installed, in look 'look', at strength 0 .. 2.
-	// seconds_override > 0 lets callers match a live ruleset tick count instead of the static look duration.
-	inline DropPose Drop_Pose_Look(float t, float strength, int look, float seconds_override)
+	inline DropPose Drop_Pose_Look(float t, float strength, int look)
 	{
 		int const index = Drop_Look_Index(look);
 		if (index == 0) {
 			return(Drop_Pose(t, strength));
 		}
 		DropLook const & l = DROP_LOOKS[index];
-		float const dur = (seconds_override > 0.0f) ? seconds_override : l.Seconds;
+		float const dur = l.Seconds;
 		DropPose pose;
 		if (!(strength > 0.0f) || !(t < dur) || t < 0.0f) {
 			return(pose);
@@ -126,11 +122,6 @@ namespace StructFxMath
 		float const lowered = d * d * (3.0f - 2.0f * d);
 		pose.LiftPx = l.LiftPx * std::min(strength, 2.0f) * (1.0f - lowered);
 		return(pose);
-	}
-
-	inline DropPose Drop_Pose_Look(float t, float strength, int look)
-	{
-		return(Drop_Pose_Look(t, strength, look, 0.0f));
 	}
 
 
@@ -156,7 +147,8 @@ namespace StructFxMath
 		VENT_FLARE = 2,					// A refinery flare stack: the art's own flame drawn as a shader flame.
 		VENT_DUMP = 3,					// A refinery stack that lets off light steam while a harvester unloads.
 		VENT_FACTORY = 4,				// A war factory's stacks that steam while it produces a unit.
-		VENT_YARD = 5					// A Construction Yard's stack that vents while it builds a structure.
+		VENT_YARD = 5,					// A Construction Yard's stack that vents while it builds a structure.
+		VENT_TORCH = 6					// The offshore platform's flare, which burns all the time; half destroyed it smokes.
 	};
 
 	struct VentSet
@@ -196,6 +188,39 @@ namespace StructFxMath
 		{ "GACNST", VENT_YARD, 1, { { 5.5f, -13.5f, 3.0f, -134.0f } } },
 	};
 
+	// Of structures that only have such a vent as a model; their pictures were painted with it. KeyPx as the model has it there.
+	inline VentSet const MESH_SETS[] = {
+		{ "GAOLLW", VENT_FACTORY, 2, { { 44.7f, -76.7f, 3.0f, -70.6f }, { 53.2f, -72.5f, 3.0f, -74.8f } } },
+		{ "CAPLATS", VENT_TORCH, 1, { { -31.9f, -125.7f, 1.5f, -63.9f } } },
+		{ "CAPLATE", VENT_TORCH, 1, { { -40.6f, -89.5f, 1.5f, -100.1f } } },
+		{ "CAPLATN", VENT_TORCH, 1, { { 31.9f, -85.2f, 1.5f, -104.4f } } },
+		{ "CAPLATW", VENT_TORCH, 1, { { 40.6f, -121.4f, 1.5f, -68.2f } } },
+		{ "CAPLAT", VENT_TORCH, 1, { { -31.9f, -125.7f, 1.5f, -63.9f } } },
+	};
+
+	inline VentSet const * Mesh_Vents_For(char const * graphic)
+	{
+		if (graphic == nullptr) {
+			return(nullptr);
+		}
+		for (VentSet const & set : MESH_SETS) {
+			size_t i = 0;
+			while (graphic[i] != '\0' && (i == 1 || std::toupper(static_cast<unsigned char>(graphic[i])) == set.Graphic[i])) {
+				i++;
+			}
+			if (graphic[i] == '\0' && set.Graphic[i] == '\0') {
+				return(&set);
+			}
+		}
+		return(nullptr);
+	}
+
+	// The flame of such a flare, in pixels from its mouth: CAPLATS_A showed one this large that leaned a little.
+	float const TORCH_HALF = 8.0f;
+	float const TORCH_HEIGHT = 30.0f;
+	float const TORCH_SMOKE_A = 0.75f;
+	float const TORCH_SMOKE_HALF = 3.5f;	// The mouth its smoke spreads as if from.
+
 	// The set of a table for a structure's art, or nullptr. The second letter is the theater's (NAPOWR, NTPOWR), so it is not compared.
 	template <size_t N>
 	inline VentSet const * Find_Set(VentSet const (&table)[N], char const * graphic)
@@ -226,6 +251,38 @@ namespace StructFxMath
 	inline VentSet const * Dump_Vents_For(char const * graphic)
 	{
 		return(Find_Set(DUMP_SETS, graphic));
+	}
+
+	/*
+	 * The same vents on the 3D models: the middle of each mouth projected from the model. A model has its own depth and not the
+	 * z-shape's, which is 60 to 110 keys nearer; with those a plume shows through what stands in front of the structure.
+	 */
+	inline VentSet const MODEL_SETS[] = {
+		{ "NAPOWR", VENT_STEAM, 1, { { 7.4f, -19.0f, 11.0f, -33.5f } } },
+		{ "NAAPWR", VENT_STEAM, 3, { { -16.6f, -6.8f, 11.0f, -45.8f }, { 2.0f, -3.4f, 6.0f, -29.1f }, { 20.2f, 5.2f, 6.0f, -35.4f } } },
+		{ "GAPOWR", VENT_STEAM, 1, { { 0.0f, -26.4f, 5.0f, -26.2f } } },
+		{ "NAREFN", VENT_FLARE, 1, { { -19.0f, -35.4f, 3.0f, -22.9f } } },
+		{ "NAWEAP", VENT_FACTORY, 2, { { -1.0f, -32.4f, 2.0f, -50.5f }, { -17.0f, -12.9f, 2.0f, -48.0f } } },
+		{ "GAWEAP", VENT_FACTORY, 2, { { -16.4f, -8.9f, 4.5f, -26.7f }, { -30.4f, -1.8f, 4.5f, -34.1f } } },
+		{ "GACNST", VENT_YARD, 1, { { 5.9f, -13.0f, 3.0f, -30.1f } } },
+	};
+
+	// The refinery's thin chimney behind the tall drum on its deck.
+	inline VentSet const MODEL_DUMP_SETS[] = {
+		{ "NAREFN", VENT_DUMP, 1, { { 8.7f, -14.1f, 1.5f, -43.7f } } },
+	};
+
+	// The set of a structure as it stands, by the set of its art: the model's own when it has one.
+	inline VentSet const * Model_Set_For(VentSet const * set)
+	{
+		VentSet const * const model = set != nullptr ? Find_Set(MODEL_SETS, set->Graphic) : nullptr;
+		return(model != nullptr ? model : set);
+	}
+
+	inline VentSet const * Model_Dump_For(VentSet const * dump)
+	{
+		VentSet const * const model = dump != nullptr ? Find_Set(MODEL_DUMP_SETS, dump->Graphic) : nullptr;
+		return(model != nullptr ? model : dump);
 	}
 
 	inline VentSet const * Factory_Vents_For(char const * graphic)

@@ -10,6 +10,7 @@
 #include "always.h"
 
 #include "collapsefx.h"
+#include "flightdynamics.h"
 
 #include "_convert.h"
 #include "_map.h"
@@ -27,6 +28,8 @@
 #include "animtype.h"
 #include "artfile.h"
 #include "building.h"
+#include "building3d.h"
+#include "buildingcover.h"
 #include "foundryart.h"
 #include "builtype.h"
 #include "ccfile.h"
@@ -44,22 +47,26 @@
 #include "globals.h"
 #include "goptions.h"
 #include "gpucfx.h"
+#include "cfxfragment.h"
 #include "gpulight.h"
 #include "gpumaterial.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
 #include "hdpictures.h"
+#include "hovertilt.h"
 #include "house.h"
 #include "ilocos.h"
 #include "ion.h"
 #include "isotype.h"
 #include "lightcon.h"
+#include "meshwreck.h"
 #include "renderinterp.h"
 #include "reversemove.h"
 #include "rules.h"
 #include "scenario.h"
 #include "scheme.h"
 #include "session.h"
+#include "shaderfx.h"
 #include "shapeset.h"
 #include "spritefx.h"
 #include "stimer.h"
@@ -82,6 +89,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -211,6 +219,8 @@ struct Collapse
 	CollapseSurf::Box Surf;				// The boxes the body breaks by; Variant VARIANT_NONE: today's upright slabs.
 	bool IsDam = false;					// Breaks as dambreakmath.h has it.
 	float DamLake = 0.0f;				// Leptons the lake behind the dam stands over its foot; 0 for none.
+	std::shared_ptr<Building3D::WreckModel const> Model;	// The 3D model it was drawn as, which breaks in the picture's place (building3d.h).
+	bool ModelBib = false;				// The bib was a picture under the model.
 };
 
 std::vector<Collapse> _Collapses;
@@ -902,10 +912,8 @@ void Draw_Debris_Fragments(Collapse const & c, float t, float now)
 			cs.G = df.G * (1.0f - scorch) + 0.07f * scorch;
 			cs.B = df.B * (1.0f - scorch) + 0.07f * scorch;
 			cs.A = 0.94f * std::min(1.0f, dt / 0.03f) * st.FadeShare;
-			cs.P[2] = 0.0f;
-			cs.Upright = st.Airborne;
-			Apply_Debris_Sun_Light(cs);
-			GpuCfx_Box(cs, cx + 0.5f, cy + 0.5f, rx, ry, cz);
+			float const spin = df.SpinRate * (dt - st.ImpactAge) + df.SpinPhase;
+			Cfx_Fragment(cs, cx + 0.5f, cy + 0.5f, cz, rx, ry, spin, spin * 1.32f, st.Airborne);
 		}
 
 		if (st.Airborne) {
@@ -957,7 +965,7 @@ void Draw_Debris_Fragments(Collapse const & c, float t, float now)
 
 void Draw_Voxel_Chunks(Collapse const & c, ConvertClass & convert, float t, int lean, int zlepton, float now)
 {
-	bool const riding = c.Surf.Variant != CollapseSurf::VARIANT_NONE;	// Draw_Surface_Picture draws the turret on its panel.
+	bool const riding = c.Surf.Variant != CollapseSurf::VARIANT_NONE && c.Model == nullptr;	// Draw_Surface_Picture draws the turret on its panel.
 	if (c.VoxelChunks.empty()) {
 		for (int i = 0; i < c.VoxelCount && !riding; i++) {
 			Draw_Voxel_Part(c, c.Voxels[i], convert, t, lean, zlepton + c.Voxels[i].ZAdjust - 2);
@@ -1019,8 +1027,31 @@ unsigned int Dissolve_Fade_Flags(float dissolve_u, bool & out_tagged_fx);
 
 void Draw_Picture(Collapse const & c, float t)
 {
+	float near_key = 0.0f;
+	bool const as_model = c.Model != nullptr && Building3D::Draw_Wreck(*c.Model, c.Draw, t, near_key);
+	if (as_model) {
+		Building3D::Note_Collapse_Cover(int(c.At.X), int(c.At.Y), c.W, c.H, c.Draw.Z, near_key);
+	}
+	if (c.Parts[0].Shape == nullptr) {
+		// A model alone has neither a palette nor a sprite fallback.
+		if (as_model) {
+			Draw_Debris_Fragments(c, t, Clock());
+		}
+		return;
+	}
 	ConvertClass * convert = Body_Converter(c);
 	if (convert == nullptr) {
+		return;
+	}
+	if (as_model) {
+		int const under = -Tactical::Z_Lepton_To_Pixel(c.Draw.Z);
+		for (int i = 1; i < c.PartCount && c.ModelBib; i++) {
+			if (c.Parts[i].IsGroundFlat) {
+				Draw_Band_Part(c, c.Parts[i], *convert, false, t, 0, under + c.Parts[i].ZAdjust - 2, false);
+			}
+		}
+		Draw_Debris_Fragments(c, t, Clock());
+		Draw_Voxel_Chunks(c, *convert, t, 0, under, Clock());
 		return;
 	}
 	if (c.Surf.Variant != CollapseSurf::VARIANT_NONE) {
@@ -1041,6 +1072,36 @@ void Draw_Picture(Collapse const & c, float t)
 	int const rise = (c.Bottom - c.Top) - CollapseMath::FOOT_PX_PER_CELL * (c.W + c.H);
 	int const lean = static_cast<int>(std::lround(CollapseMath::Lean_Px(c.Kind, mid, rise, c.Seed)));
 	float const now = Clock();
+
+	// Classic non-surface collapse: register front cover for the body while it has not finished sinking.
+	if (c.PartCount > 0 && c.Parts[0].Shape != nullptr && c.Parts[0].ZWrite && mid < 0.98f) {
+		Part const & body = c.Parts[0];
+		Rect const rect = body.Shape->Get_Rect(body.Frame);
+		if (rect.Width > 0 && rect.Height > 0) {
+			Point2D point(0, 0);
+			TacticalMap->Coord_To_Pixel(c.Draw, point);
+			int const px = point.X + body.Offset.X;
+			int const py = point.Y + body.Offset.Y;
+			int const bottom_y = py - body.Shape->Get_Height() / 2 + rect.Y + rect.Height - 1;
+			int const body_key = 0x8000 - bottom_y + zlepton + body.ZAdjust - 2;
+			float min_key = float(body_key) - float(std::max(0, rect.Height - 1)) / 3.0f;
+			ShapeSet const * zshape = c.ZShape ? static_cast<ShapeSet const *>(BuildingTypeClass::BuildingZShape) : nullptr;
+			if (zshape != nullptr) {
+				Rect const zrect = zshape->Get_Rect(0);
+				unsigned char const * zdata = static_cast<unsigned char const *>(zshape->Get_Data(0));
+				if (zdata != nullptr && zrect.Width > 0 && zrect.Height > 0) {
+					int const sx0 = px - body.Shape->Get_Width() / 2 + rect.X;
+					int const sy0 = py - body.Shape->Get_Height() / 2 + rect.Y;
+					int const zox = px + c.ZPoint.X - zshape->Get_Width() / 2 + zrect.X;
+					int const zoy = py + c.ZPoint.Y - zshape->Get_Height() / 2 + zrect.Y;
+					int const max_zs = BuildingCover::ZShape_Max_Byte(zdata, zrect.Width, zrect.Height,
+						sx0 - zox, sy0 - zoy, sx0 + rect.Width - zox, sy0 + rect.Height - zoy);
+					min_key = std::min(min_key, float(body_key - max_zs));
+				}
+			}
+			Building3D::Note_Collapse_Cover(int(c.At.X), int(c.At.Y), c.W, c.H, c.Draw.Z, min_key);
+		}
+	}
 
 	// The wreck look of the damage pass (fs_gpusprite.sc Damage_Colour) on the structure's own art.
 	float params[8] = {};
@@ -1157,17 +1218,17 @@ void Fan(Box const & box, Poly poly, float ox, float oy, float w, float h, float
 }
 
 
-/// A part's frame drawn piece by piece.
-void Draw_Piece(Collapse const & c, Part const & part, ConvertClass & convert, Poly const & poly, float const * A, V2 B, float cut, int z, int light,
+/// A part's frame drawn piece by piece. Returns true if at least one quad survived clipping.
+bool Draw_Piece(Collapse const & c, Part const & part, ConvertClass & convert, Poly const & poly, float const * A, V2 B, float cut, int z, int light,
 	unsigned int extra = 0)
 {
 	ShapeSet const * shape = part.Shape;
 	if (shape == nullptr) {
-		return;
+		return false;
 	}
 	Rect const rect = shape->Get_Rect(part.Frame);
 	if (rect.Width <= 0 || rect.Height <= 0) {
-		return;
+		return false;
 	}
 	float const ox = static_cast<float>(part.Offset.X + rect.X - shape->Get_Width() / 2);
 	float const oy = static_cast<float>(part.Offset.Y + rect.Y - shape->Get_Height() / 2);
@@ -1176,11 +1237,14 @@ void Draw_Piece(Collapse const & c, Part const & part, ConvertClass & convert, P
 	Point2D const at(point.X + part.Offset.X, point.Y + part.Offset.Y);
 	// The body writes depth as today's slabs do, so the glows behind it stay hidden (diag-collapse-2211 section 3).
 	ShapeFlags_Type const flags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD | (part.ZWrite ? SHAPE_ZWRITE : 0) | extra);
+	bool drew = false;
 	Fan(c.Surf, poly, ox, oy, static_cast<float>(rect.Width), static_cast<float>(rect.Height), A, B, cut, [&](float const * sv, float const * lv) {
+		drew = true;
 		GpuSprite_Set_Warp(sv, lv);
 		Draw_Shape(*LogicalSurface, convert, shape, part.Frame, at, TacticalRect, flags, nullptr, z, part.Grad, light);
 		GpuSprite_Clear_Warp();
 	});
+	return drew;
 }
 
 
@@ -1568,6 +1632,14 @@ void Draw_Surface_Picture(Collapse const & c, float t, ConvertClass & convert, f
 		}
 		if (pi == 0) {
 			// Draw apron first, then exterior panels (ZWrite), then charred interior core deeper behind gaps.
+			bool drew_z = false;
+			int min_panel_z = 0;
+			auto note_panel_z = [&](int pz) {
+				if (!drew_z || pz < min_panel_z) {
+					min_panel_z = pz;
+					drew_z = true;
+				}
+			};
 			for (int i = 0; i < n; i++) {
 				if (!ok[i] || panels[i].Face != F_APRON || flat_gone) {
 					continue;
@@ -1575,7 +1647,9 @@ void Draw_Surface_Picture(Collapse const & c, float t, ConvertClass & convert, f
 				V2 shift = shifts[i];
 				shift.y += sink * box.Zpx;
 				int const light = std::clamp(static_cast<int>(std::lround(part.Light * (1.0f - 0.50f * sink_u))), 160, 1450);
-				SurfDraw::Draw_Piece(c, part, *pconvert, regions[i], maps[i], shift, (sink <= 0.0f) ? -1.0f : margin, z0 + keys[i], light);
+				if (SurfDraw::Draw_Piece(c, part, *pconvert, regions[i], maps[i], shift, (sink <= 0.0f) ? -1.0f : margin, z0 + keys[i], light) && part.ZWrite) {
+					note_panel_z(z0 + keys[i]);
+				}
 			}
 			for (int i = 0; i < n; i++) {
 				if (!ok[i] || panels[i].Face == F_APRON) {
@@ -1584,7 +1658,16 @@ void Draw_Surface_Picture(Collapse const & c, float t, ConvertClass & convert, f
 				float const ps_u = (depth > 1.0f) ? std::clamp(panel_sinks[i] / depth, 0.0f, 1.0f) : sink_u;
 				float const lscale = Panel_Light_Scale(box, panels[i], sun_world, ps_u);
 				int const light = std::clamp(static_cast<int>(std::lround(part.Light * lscale)), 160, 1450);
-				SurfDraw::Draw_Piece(c, part, *pconvert, regions[i], maps[i], shifts[i], margins[i], z0 + keys[i], light);
+				if (SurfDraw::Draw_Piece(c, part, *pconvert, regions[i], maps[i], shifts[i], margins[i], z0 + keys[i], light) && part.ZWrite) {
+					note_panel_z(z0 + keys[i]);
+				}
+			}
+			if (drew_z) {
+				Point2D point(0, 0);
+				TacticalMap->Coord_To_Pixel(c.Draw, point);
+				int const bottom_y = point.Y + part.Offset.Y - part.Shape->Get_Height() / 2 + rect.Y + rect.Height - 1;
+				float const min_key = float(0x8000 - bottom_y + min_panel_z) - float(std::max(0, rect.Height - 1)) / 3.0f;
+				Building3D::Note_Collapse_Cover(int(c.At.X), int(c.At.Y), c.W, c.H, c.Draw.Z, min_key);
 			}
 			if (!flat_gone) {
 				Draw_Interior_Core(c, box, t, sink, margin, *pconvert, z0);
@@ -1977,8 +2060,8 @@ void Draw_Surface_Effects(Collapse const & c, float t, float now, float dr, floa
 	float const edge_g = (c.DamageMaterial == DamageLook::MATERIAL_WOOD) ? 0.12f : 0.10f;
 	float const edge_b = (c.DamageMaterial == DamageLook::MATERIAL_WOOD) ? 0.09f : 0.10f;
 
-	// 1. Extruded slab edge thickness strips along exposed broken wall top edges.
-	if (t > CL::DELAY_S * 0.65f && t < sink_start + SINK_S) {
+	// 1. Extruded slab edge thickness strips along exposed broken wall top edges. A model has edges of its own.
+	if (!(c.Model != nullptr && Building3D::Enabled()) && t > CL::DELAY_S * 0.65f && t < sink_start + SINK_S) {
 		float const bx = static_cast<float>(c.Body.X - c.ShapeW / 2);
 		float const by = static_cast<float>(c.Body.Y - c.ShapeH / 2);
 		float const bw = static_cast<float>(c.Body.Width);
@@ -2271,8 +2354,7 @@ void Draw_Surface_Effects(Collapse const & c, float t, float now, float dr, floa
 					clod.B = db * 0.50f;
 					clod.A = 0.85f * (1.0f - gu);
 					clod.P[2] = 0.0f;
-					Apply_Debris_Sun_Light(clod);
-					GpuCfx_Box(clod, gx, std::min(gy, iy + 8.0f), 2.8f, 2.4f, iz - 6.0f);
+					Cfx_Fragment(clod, gx, std::min(gy, iy + 8.0f), iz - 6.0f, 3.1f, 2.0f, clod.Seed * 6.28f, gu * 3.0f, true);
 				}
 			}
 		}
@@ -2306,13 +2388,14 @@ void Draw_Surface_Effects(Collapse const & c, float t, float now, float dr, floa
 					clod.Kind = GPU_CFX_SOIL;
 					clod.Seed = CollapseMath::Hash01(c.Seed, 3100u + static_cast<uint32_t>(e * 32 + k));
 					clod.Time = now;
-					clod.R = edge_r * 1.4f;
-					clod.G = edge_g * 1.4f;
-					clod.B = edge_b * 1.4f;
+					float const scatter = CollapseMath::Hash01(c.Seed, 3200u + static_cast<uint32_t>(e * 32 + k));
+					float const rad = 1.8f + 2.9f * clod.Seed;
+					clod.R = dr * 0.80f;
+					clod.G = dg * 0.78f;
+					clod.B = db * 0.73f;
 					clod.A = 0.78f * env;
-					clod.P[2] = 0.0f;
-					Apply_Debris_Sun_Light(clod);
-					GpuCfx_Box(clod, sx + (CollapseMath::Hash01(c.Seed, 3150u + static_cast<uint32_t>(e * 32 + k)) - 0.5f) * 14.0f, sy + 2.0f, 3.8f, 2.8f, sz - 3.0f);
+					Cfx_Fragment(clod, sx + (scatter - 0.5f) * 18.0f, sy + (clod.Seed - 0.3f) * 9.0f,
+						sz - 3.0f, rad, rad * 0.74f, scatter * 6.28f, clod.Seed * 1.14f, false);
 				}
 			}
 		}
@@ -2421,28 +2504,15 @@ void Draw_Dam_Effects(Collapse const & c, float t)
 			place(b.Mid[0] + 40.0f + 90.0f * u, b.Mid[1], b.Mid[2] - 40.0f * u, sx, sy, sz);
 			Lit_Puff(sx, sy, 9.0f + 17.0f * u, 0.46f * std::min(u / 0.12f, 1.0f) * (1.0f - u), 0.62f * day, 0.60f * day, 0.56f * day, seed + 1u, u, now, sz - 4.0f);
 		}
-		if (pose.Wet < 0.0f || pose.Wet > 0.75f || !seen(pose.At[0], pose.At[1])) {
+		if (pose.Wet < 0.0f || pose.Wet > 0.75f || (i % 2) != 0 || !seen(pose.At[0], pose.At[1])) {
 			continue;
 		}
 		if (pose.Wet < 0.20f && (i % 3) == 0) {
 			WaterDisp::Impact(WaterDisp::Key(WaterDisp::FALLEN, seed), (static_cast<float>(c.Draw.X) + pose.At[0]) / CELL_LEPTON,
 				(static_cast<float>(c.Draw.Y) + pose.At[1]) / CELL_LEPTON, 0.55f, 7.0f, 0.5f);
 		}
-		place(pose.At[0], pose.At[1], 0.0f, sx, sy, sz);
-		float const size = 0.75f + 0.6f * CollapseMath::Hash01(seed, 2u);
-		GpuCfxShape s;
-		s.List = GPU_CFX_WORLD;
-		s.Blend = GPU_CFX_ALPHA;
-		s.Kind = GPU_CFX_SPLASH;
-		s.Seed = CollapseMath::Hash01(seed, 3u);
-		s.Age = pose.Wet / 0.75f;
-		s.Time = now;
-		s.R = 0.60f * day;
-		s.G = 0.70f * day;
-		s.B = 0.76f * day;
-		s.A = 0.50f * day;
-		s.P[0] = 1.0f;
-		GpuCfx_Upright(s, sx, sy + 3.0f, 17.0f * size, 34.0f * size, sz - 6.0f);
+		Coord const wet(c.Draw.X + int(pose.At[0]), c.Draw.Y + int(pose.At[1]), 0);
+		ShaderFX::Water_Splash(seed, wet, 0.65f + 0.5f * CollapseMath::Hash01(seed, 2u), pose.Wet / 0.75f, now);
 	}
 }
 
@@ -3124,6 +3194,19 @@ void Draw_Dam_Breaks(void)
 
 bool Break_Deployed(BuildingClass const & building);
 
+
+uint32_t Collapse_Seed(BuildingClass const & building)
+{
+	return(static_cast<uint32_t>(building.ID) * 2654435761u + 0x5BD1E995u);
+}
+
+}
+
+
+bool CollapseFX::Is_Falling(BuildingClass const & building)
+{
+	uint32_t const seed = Collapse_Seed(building);
+	return(std::any_of(_Collapses.begin(), _Collapses.end(), [seed](Collapse const & c) { return(c.Seed == seed); }));
 }
 
 
@@ -3156,9 +3239,6 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 		body_zadjust = 0;
 		stock_zadjust = 0;
 	}
-	if (shape == nullptr || shape->Get_Count() <= 0) {
-		return;
-	}
 	Collapse c;
 	c.StartFrame = Frame;
 	c.Draw = building.Render_Coord();
@@ -3168,14 +3248,14 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	c.Type = &type;
 	c.W = std::max(1, type.Width());
 	c.H = std::max(1, type.Height());
-	c.Seed = static_cast<uint32_t>(building.ID) * 2654435761u + 0x5BD1E995u;
+	c.Seed = Collapse_Seed(building);
 	c.ZShape = type.Width() < 6;
 	c.ZPoint = Point2D(144, 172) + type.ZShapePointMove;
 	c.ZPoint -= TacticalMap->Coord_To_Pixel_Absolute(Coord(type.Width() * CELL_LEPTON - CELL_LEPTON, type.Height() * CELL_LEPTON - CELL_LEPTON, 0));
 
 	// The last picture the structure was drawn with (BuildingClass::Draw_It), lit as TechnoClass::Techno_Draw_Object lit it.
 	int shapenum = building.Shape_Number();
-	if (!unloading) {
+	if (!unloading && shape != nullptr) {
 		TurretSink::Body(&building, shape, shapenum);
 	}
 	if (CollapseMath::Body_Needs_Own_Copy(shape, type.BuildupData, type.IsDemandLoadBuildup, type.IsFreeBuildup)) {
@@ -3188,7 +3268,7 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	int const brightness = IonStormClass::Night_Object_Brightness(Map[c.At].Display_Object_Brightness() + type.ExtraLight);
 	Part & body = c.Parts[0];
 	body.Shape = shape;
-	body.Frame = (shapenum < shape->Get_Count() / 2) ? shapenum : shape->Get_Count() / 2;
+	body.Frame = shape != nullptr ? std::min(shapenum, shape->Get_Count() / 2) : 0;
 	body.ZAdjust = body_zadjust;
 	body.StockZAdjust = stock_zadjust;
 	body.Light = brightness;
@@ -3196,7 +3276,20 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	body.Wreck = true;
 	c.PartCount = 1;
 	if (!Read_Body(c)) {
-		return;
+		// The model can be here when the theater that carries the picture
+		// is not. Use the footprint and height only for dust and timing.
+		// This record will stand only if we can capture the actual model.
+		if (!Building3D::Enabled()) {
+			return;
+		}
+		body.Shape = nullptr;
+		int const half = 12 * (c.W + c.H);
+		int const rise = LEVEL_PIXEL_H_1 * std::max(1, type.ZHeight);
+		c.ShapeW = 2 * half;
+		c.ShapeH = 2 * (half + rise);
+		c.Body = Rect(0, 0, c.ShapeW, half + rise);
+		c.Bottom = c.Body.Height - 1;
+		body.Base.assign(c.ShapeW, static_cast<short>(c.Bottom));
 	}
 	bool const damaged = building.HealthRatio <= Rule->ConditionYellow;
 	// The bib (a war factory's front, laid over the vehicle leaving it) and, while a vehicle leaves, the floor under the
@@ -3296,9 +3389,24 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 			c.Surf.Left[0], c.Surf.Right[0], c.Surf.Right[1], c.Surf.Right[2], c.Surf.Right[3]);
 	}
 
-	DebugString("[COLLAPSE] %s %dx%d art %d px tall, kind %d, mode %d, fx %d, c4 %d, %d parts (bib %d, under door %d, door %d, anims %d, upgrades %d), %d voxels, %d debris\n",
+	if (!c.IsDam) {
+		c.Model = Building3D::Take_Wreck(building, static_cast<int>(c.Mode),
+			GpuMeshWreck::Times_Of(c.Mode, c.Kind, c.Surf.Variant, CollapseSurf::Is_Rigid_Topple(c.Surf), c.IsC4Kill), c.Seed);
+	}
+	if (c.Model == nullptr && body.Shape == nullptr) {
+		return;
+	}
+	if (c.Model != nullptr) {
+		c.ModelBib = bib && !Building3D::Hides_Bib(building);
+		if (Building3D::Hides_Voxel_Turret(building)) {
+			c.VoxelCount = 0;		// The gun is one of the model's.
+			c.VoxelChunks.clear();
+		}
+	}
+
+	DebugString("[COLLAPSE] %s %dx%d art %d px tall, kind %d, mode %d, fx %d, c4 %d, %d parts (bib %d, under door %d, door %d, anims %d, upgrades %d), %d voxels, %d debris, %s\n",
 		type.IniName.c_str(), c.W, c.H, c.Bottom - c.Top, static_cast<int>(c.Kind), static_cast<int>(c.Mode), static_cast<int>(c.Effect),
-		c.IsC4Kill ? 1 : 0, c.PartCount, bib ? 1 : 0, under ? 1 : 0, door ? 1 : 0, anims, building.UpgradeLevel, c.VoxelCount, static_cast<int>(c.Debris.size()));
+		c.IsC4Kill ? 1 : 0, c.PartCount, bib ? 1 : 0, under ? 1 : 0, door ? 1 : 0, anims, building.UpgradeLevel, c.VoxelCount, static_cast<int>(c.Debris.size()), c.Model != nullptr ? "as its model" : "as its picture");
 	if (static_cast<int>(_Collapses.size()) >= CL::MAX_COLLAPSES) {
 		_Collapses.erase(_Collapses.begin());
 	}
@@ -3321,6 +3429,7 @@ constexpr int MAX_HMEC_LAYERS = 16;
 
 struct ScrapPiece
 {
+	VoxelAnimTypeClass const * Type = nullptr;
 	VoxelDataStruct const * Data = nullptr;
 	int Layer = 0;
 	Coord Start;
@@ -3366,6 +3475,13 @@ struct VehicleDeath
 	float FwdX = 1.0f;
 	float FwdY = 0.0f;
 
+	// How a hovering craft comes down: from this height over the ground or the deck, as far along its skid as the ground goes on,
+	// onto this slope.
+	int HoverHeight = 0;
+	float SkidShare = 1.0f;
+	HoverTilt::Slope RestSlope;
+	bool OnDeck = false;
+
 	// Option 3A smoldering land husk occupancy-triggered fast-clear state (game-time only).
 	mutable bool FastClearLatched = false;
 	mutable float FastClearStartT = 0.0f;
@@ -3406,10 +3522,14 @@ struct VehicleDeath
 	int WalkerW = 0;
 	int WalkerH = 0;
 	float BlueTibLoad = 0.0f;	// 0..1 share of capacity filled with Blue Tiberium at destruction.
+	float FallPitch = 0.0f;		// Of an aircraft: how it came down on land.
+	float FallRoll = 0.0f;
 };
 
 struct AircraftCrash
 {
+	int Bank = 1;
+	float Airspeed = 0.0f;
 	int UnitId = 0;
 	int StartFrame = 0;
 	uint32_t Seed = 0;
@@ -3422,6 +3542,10 @@ struct AircraftCrash
 	float FwdY = 0.0f;
 	float SpeedLep = 160.0f;
 	float LastDrawnSeconds = -1.0f;
+	double HitAt = -1.0;		// RenderInterp::Wall_Seconds when its fall was first drawn.
+	float Yaw = 0.0f;			// How it was last drawn, on top of its heading.
+	float Pitch = 0.0f;
+	float Roll = 0.0f;
 };
 
 struct LiveSinkEntry
@@ -3777,8 +3901,7 @@ void Emit_Soil_Clod_Burst(Coord const & at, uint32_t seed, float t, float durati
 		cs.B = b;
 		cs.A = 0.88f * std::min(1.0f, t / 0.04f) * left;
 		cs.P[2] = 0.0f;
-		Apply_Debris_Sun_Light(cs);
-		GpuCfx_Box(cs, sx + 0.5f, sy + 0.5f, rad, rad * 0.90f, Depth(cpos, 10.0f));
+		Cfx_Fragment(cs, sx + 0.5f, sy + 0.5f, Depth(cpos, 10.0f), rad * 0.82f, rad * 0.58f, ang + fly_t * 6.0f, ang + fly_t * 10.0f, true);
 	}
 }
 
@@ -3800,7 +3923,7 @@ void Emit_Surface_Ring(Coord const & at, float rad_px, float r, float g, float b
 	ring.A = std::clamp(a, 0.0f, 1.0f);
 	ring.P[2] = 0.80f;
 	ring.P[3] = thick;
-	GpuCfx_Box(ring, rx + 0.5f, ry + 0.5f, rad_px, rad_px * 0.54f, Depth(at, zbias));
+	GpuCfx_Box(ring, rx + 0.5f, ry + 0.5f, rad_px, rad_px * 0.54f, Depth(at, std::max(4.0f, zbias)));
 }
 
 void Emit_Ice_Floes_And_Chips(Coord const & at, uint32_t seed, float t, VehicleDeathMath::ReactiveSinkPose const & sp, float scale, float now)
@@ -3830,31 +3953,15 @@ void Emit_Ice_Floes_And_Chips(Coord const & at, uint32_t seed, float t, VehicleD
 		crack.A = 0.62f * fx_fade;
 		crack.P[2] = 2.0f;
 		float const crad = 24.0f * scale;
-		GpuCfx_Box(crack, bx + 0.5f, by + 0.5f, crad, crad * 0.52f, Depth(at, 1.0f));
+		GpuCfx_Box(crack, bx + 0.5f, by + 0.5f, crad, crad * 0.52f, Depth(at, 4.0f));
 	}
-	// 7 angular pale-cyan floating ice floes pushed radially outward & bobbing gently.
-	for (int i = 0; i < 7; i++) {
-		float const ang = (6.2831853f * static_cast<float>(i) / 7.0f) + CollapseMath::Hash01(seed, 420u + i) * 0.45f;
-		float const dist = (11.0f + 22.0f * sp.IceFloeSpread + 5.0f * CollapseMath::Hash01(seed, 430u + i)) * scale;
-		float const bob = sp.IceFloeBobPx * std::sin(3.4f * t + static_cast<float>(i) * 1.1f);
-		float px = 0.0f, py = 0.0f;
-		Project(at, px, py);
-		px += std::cos(ang) * dist;
-		py += std::sin(ang) * dist * 0.54f - bob;
-		float const rsize = (4.2f + 2.8f * CollapseMath::Hash01(seed, 440u + i)) * scale;
-		GpuCfxShape floe;
-		floe.List = GPU_CFX_WORLD;
-		floe.Blend = GPU_CFX_ALPHA;
-		floe.Kind = GPU_CFX_SOIL;
-		floe.Seed = CollapseMath::Hash01(seed, 450u + i);
-		floe.Age = std::clamp(t / 4.8f, 0.0f, 1.0f);
-		floe.Time = now;
-		floe.R = 0.72f;
-		floe.G = 0.89f;
-		floe.B = 0.99f;
-		floe.A = 0.84f * std::min(1.0f, t / 0.08f) * fade;
-		floe.P[2] = 0.0f;
-		GpuCfx_Box(floe, px + 0.5f, py + 0.5f, rsize, rsize * 0.58f, Depth(at, 4.0f + std::sin(ang) * 2.0f));
+	Cell const cell = at.As_Cell();
+	if (Map.In_Radar(cell) && GpuTerrain_Cell_Is_Water(Map[cell])) {
+		Coord const centre = Map[cell].Cell_Coord();
+		float px, py;
+		Project(centre, px, py);
+		Cfx_Floe(px + 0.5f, py + 0.5f, Depth(centre, 4.0f), t, sp.IceFloeSpread,
+			std::min(1.0f, t / 0.08f) * fade, CollapseMath::Hash01(seed, 420u), CollapseMath::Hash01(seed, 440u));
 	}
 }
 
@@ -3887,7 +3994,7 @@ void Draw_Reactive_Water_FX(Coord const & pos, DeathEnvironment env, bool cold_w
 	if (env == DeathEnvironment::BrokenIce) {
 		Emit_Ice_Floes_And_Chips(water_pos, seed, t, sp, scale, now);
 		if (t < 0.75f) {
-			Emit_Soil_Clod_Burst(water_pos, seed + 51u, t, 0.75f, 8, 0.80f, 0.93f, 1.00f, 0.85f * scale, now);
+			Emit_Soil_Clod_Burst(water_pos, seed + 51u, t, 0.75f, 4, 0.80f, 0.93f, 1.00f, 0.85f * scale, now);
 		}
 	}
 
@@ -4376,6 +4483,8 @@ void Draw_Vehicle_Smoke_And_Scorch(VehicleDeath const & d, float t, float now, f
 	Emit_Impact_Sparks(d.Center, d.Seed + 91u, t, 0.42f, 9, 175.0f * d.Scale, d.EmBlast, now);
 }
 
+Vehicle3D::WreckLook Model_Look(VehicleDeath const & d, int brightness, float damage, float dissolve, int sunk_leptons);
+
 void Draw_Scrap_Pieces(VehicleDeath const & d, ConvertClass & convert, float t, float now)
 {
 	if (d.ScrapCount <= 0) {
@@ -4415,7 +4524,9 @@ void Draw_Scrap_Pieces(VehicleDeath const & d, ConvertClass & convert, float t, 
 		float const fade = std::clamp((dt - (VDL::SCRAP_LIFE_S - 0.30f)) / 0.30f, 0.0f, 1.0f);
 		unsigned int const lucent = Dissolve_Translucent_Flag(fade);
 		int const bright = Dissolve_Brightness(d.Brightness, fade);
-		Draw_Voxel_At(sp.Data, sp.Layer, 0, mtx, at, TacticalRect, *scrap_conv, bright, true, d.Center, d.Seed + 300u + static_cast<uint32_t>(i), 1.2f, lucent);
+		if (sp.Type == nullptr || !Vehicle3D::Draw_Wreck_Scrap(d.Model, *sp.Type, mtx, at, Model_Look(d, bright, 1.2f, fade, 0))) {
+			Draw_Voxel_At(sp.Data, sp.Layer, 0, mtx, at, TacticalRect, *scrap_conv, bright, true, d.Center, d.Seed + 300u + static_cast<uint32_t>(i), 1.2f, lucent);
+		}
 		if (bounced && dt >= t_hit && dt - t_hit < 0.22f) {
 			float const bi = (dt - t_hit) / 0.22f;
 			float bx = 0.0f, by = 0.0f;
@@ -4439,7 +4550,7 @@ Vehicle3D::WreckLook Model_Look(VehicleDeath const & d, int brightness, float da
 
 void Draw_Detached_Turret(VehicleDeath const & d, ConvertClass & convert, float turret_t, float now)
 {
-	if (!d.HasTurret || turret_t < 0.0f || turret_t > 2.40f || d.TurretData == nullptr) {
+	if (!d.HasTurret || turret_t < 0.0f || turret_t > 2.40f || (d.TurretData == nullptr && d.Model.Turret == 0u)) {
 		return;
 	}
 	float const ground_z = static_cast<float>(Map.Get_Height_GL(Coord(
@@ -4648,7 +4759,7 @@ void Draw_Voxel_Death(VehicleDeath const & d, float t, float now)
 			}
 			Vehicle3D::WreckLook afloat = Model_Look(d, Dissolve_Brightness(d.Brightness, shore_diss), 1.05f, shore_diss, 0);
 			afloat.Floats = true;
-			bool const as_model = Vehicle3D::Draw_Wreck(d.Model, hull_mtx, !d.Detachment.HasTurretPop, hull_at, afloat);
+			bool const as_model = Vehicle3D::Draw_Wreck(d.Model, hull_mtx, !d.Detachment.HasTurretPop || !d.HasTurret, hull_at, afloat);
 			if (!as_model) {
 				Draw_Voxel_At(d.HullData, -1, d.HullFrame, hull_mtx, hull_at, clip, *convert,
 					Dissolve_Brightness(d.Brightness, shore_diss), true, d.Center, d.Seed, 1.05f, Dissolve_Translucent_Flag(shore_diss), nullptr, shore_diss);
@@ -4713,10 +4824,20 @@ void Draw_Voxel_Death(VehicleDeath const & d, float t, float now)
 				}
 			} else if (d.Archetype == UnitArchetype::Hovercraft) {
 				VehicleDeathMath::HoverFailurePose const hp =
-					VehicleDeathMath::Evaluate_Hover_Failure(t, d.Seed, d.MovingAtDeath, d.SpeedNorm);
-				hull_at.X += static_cast<int>(d.FwdX * hp.SkidX - d.FwdY * hp.SkidY);
-				hull_at.Y += static_cast<int>(d.FwdY * hp.SkidX + d.FwdX * hp.SkidY);
-				hull_at.Z = std::max(Map.Get_Height_GL(hull_at) - 10, hull_at.Z + static_cast<int>(hp.DropZ));
+					VehicleDeathMath::Evaluate_Hover_Failure(t, d.Seed, d.MovingAtDeath, d.SpeedNorm, static_cast<float>(d.HoverHeight));
+				hull_at.X += static_cast<int>((d.FwdX * hp.SkidX - d.FwdY * hp.SkidY) * d.SkidShare);
+				hull_at.Y += static_cast<int>((d.FwdY * hp.SkidX + d.FwdX * hp.SkidY) * d.SkidShare);
+				// All the way down, over the ground it slides across; its floor ends a little in the dirt.
+				int const down = d.HoverHeight + static_cast<int>(hp.DropZ);
+				int const floor_z = d.OnDeck ? (d.Pos.Z - d.HoverHeight) : Map.Get_Height_GL(hull_at);
+				hull_at.Z = std::max(floor_z - 10, floor_z + down - 10 * (d.HoverHeight - down) / std::max(d.HoverHeight, 1));
+				if (d.RestSlope.Angle > 0.0f) {
+					Matrix3D slope(true);
+					slope.Rotate_Z(d.RestSlope.Toward);
+					slope.Rotate_Y(d.RestSlope.Angle * HoverTilt::Share(static_cast<float>(down)));
+					slope.Rotate_Z(-d.RestSlope.Toward);
+					hull_mtx = slope * hull_mtx;
+				}
 				hull_mtx.Rotate_Z(hp.YawSpinRad);
 				hull_mtx.Rotate_Y(hp.PitchNoseDownRad);
 				hull_mtx.Rotate_X(hp.RollRad);
@@ -4747,8 +4868,8 @@ void Draw_Voxel_Death(VehicleDeath const & d, float t, float now)
 				hull_at.Y += static_cast<int>(d.FwdY * ab.SkidX + d.FwdX * ab.SkidY);
 				hull_at.Z = Map.Get_Height_GL(hull_at);
 				hull_mtx.Rotate_Z(ab.YawRad);
-				hull_mtx.Rotate_Y(ab.PitchRad);
-				hull_mtx.Rotate_X(ab.RollRad);
+				hull_mtx.Rotate_Y(ab.PitchRad + d.FallPitch * ab.Settling);
+				hull_mtx.Rotate_X(ab.RollRad + d.FallRoll * ab.Settling);
 				if (ab.DustIntensity > 0.05f && Visible(hull_at)) {
 					float px = 0.0f, py = 0.0f;
 					Project(hull_at, px, py);
@@ -4907,7 +5028,21 @@ void Draw_Walker_Death(VehicleDeath const & d, float t, float now)
 		bool const still_above = (d.Env == DeathEnvironment::ShallowShore)
 			? (t < VDL::SHORE_LINGER_S + VDL::HUSK_DISSOLVE_S)
 			: (sp.SinkFraction < 0.995f);
-		if (still_above && d.WalkerBody.Shape != nullptr) {
+		if (still_above && d.Model.Walks) {
+			// Its 3D model goes under as it stood, as a hull does (Draw_Voxel_Death).
+			float const fade = (d.Env == DeathEnvironment::ShallowShore)
+				? std::clamp((t - VDL::SHORE_LINGER_S) / VDL::HUSK_DISSOLVE_S, 0.0f, 1.0f) : 0.0f;
+			Matrix3D list(true);
+			list.Rotate_Y(sp.ListPitchRad);
+			list.Rotate_X(sp.RollRad);
+			Coord at = d.Pos;
+			int const water_z = Map.Get_Height_GL(d.Pos);
+			float const over = static_cast<float>(std::max(0, d.Pos.Z - water_z)) * (1.0f - std::clamp(t / 0.28f, 0.0f, 1.0f));
+			at.Z = water_z + static_cast<int>(std::lround(over)) - static_cast<int>(std::lround(sp.SinkFraction * 40.0f * d.Scale)) * 12;
+			Vehicle3D::WreckLook afloat = Model_Look(d, Dissolve_Brightness(d.Brightness, fade), 1.05f, fade, 0);
+			afloat.Floats = true;
+			Vehicle3D::Draw_Wreck(d.Model, list, true, at, afloat);
+		} else if (still_above && d.WalkerBody.Shape != nullptr) {
 			int const sink_px = static_cast<int>(std::lround(sp.SinkFraction * 30.0f));
 			Point2D pt(0, 0);
 			TacticalMap->Coord_To_Pixel(d.Pos, pt);
@@ -4938,7 +5073,7 @@ void Draw_Walker_Death(VehicleDeath const & d, float t, float now)
 	VehicleDeathMath::WalkerWaistTopplePose const pose =
 		VehicleDeathMath::Evaluate_Walker_Waist_Topple(t, d.Seed, d.HasWalkerTurret || d.BarrelData != nullptr);
 
-	if (hs.Visible && d.WalkerBody.Shape != nullptr) {
+	if (hs.Visible && (d.WalkerBody.Shape != nullptr || d.Model.Walks)) {
 		float ax = 0.0f, ay = 0.0f;
 		Project(d.Center, ax, ay);
 		float params[8] = {};
@@ -4950,8 +5085,16 @@ void Draw_Walker_Death(VehicleDeath const & d, float t, float now)
 		unsigned int const lucent = Dissolve_Fade_Flags(hs.DissolveFraction, tagged_fx);
 		int const bright = Dissolve_Brightness(d.Brightness, hs.DissolveFraction);
 
+		if (d.Model.Walks) {
+			int const sunk = static_cast<int>(std::lround(hs.SinkFraction * 24.0f * d.Scale)) * 12;
+			Coord at = d.Pos;
+			at.Z -= sunk;
+			Vehicle3D::Draw_Walker_Wreck(d.Model, t, at, Model_Look(d, bright, params[0], hs.DissolveFraction, sunk));
+		}
 		GpuSprite_Set_Damage((lucent == 0) ? params : nullptr);
-		Draw_Walker_Waist_Topple_Part(d, d.WalkerBody, *convert, pose, hs.SinkFraction, bright, lucent);
+		if (d.WalkerBody.Shape != nullptr) {
+			Draw_Walker_Waist_Topple_Part(d, d.WalkerBody, *convert, pose, hs.SinkFraction, bright, lucent);
+		}
 		if (d.HasWalkerTurret && d.WalkerTurret.Shape != nullptr && !pose.TurretPopped) {
 			Draw_Walker_Waist_Topple_Part(d, d.WalkerTurret, *convert, pose, hs.SinkFraction, bright, lucent);
 		}
@@ -5167,6 +5310,7 @@ void Populate_Unit_Scrap(VehicleDeath & d, UnitTypeClass const & type, int max_c
 			break;
 		}
 		ScrapPiece & sp = d.Scrap[d.ScrapCount++];
+		sp.Type = vt;
 		sp.Data = &vt->Voxel;
 		sp.Layer = vt->VoxelIndex;
 		sp.Start = d.Center + Coord(0, 0, 48);
@@ -5220,6 +5364,44 @@ LiveSinkEntry & Upsert_Live_Sink(UnitClass const & unit)
 	return _LiveSinks.back();
 }
 
+// Where a hovering craft that has lost its cushion comes to lie (Draw_Voxel_Death).
+void Hover_Way_Down(VehicleDeath & d, UnitClass const & unit)
+{
+	int const STEPS = 8;
+	int const STEP_MOST = 40;		// Leptons of height from one step to the next: more is a cliff, and it stops before that.
+	d.OnDeck = unit.IsOnBridge;
+	d.HoverHeight = std::max(static_cast<int>(unit.HeightAGL), 0);
+	d.HullMatrix.Make_Identity();		// Level: the slope is added as it comes down, as it was drawn (Hover_Hull in unit.cpp).
+	d.HullMatrix.Rotate_Z(static_cast<float>(VoxelFacing::Exact_Radian(unit.PrimaryFacing.Current())));
+	if (d.OnDeck) {
+		return;
+	}
+	VehicleDeathMath::HoverFailurePose const end =
+		VehicleDeathMath::Evaluate_Hover_Failure(60.0f, d.Seed, d.MovingAtDeath, d.SpeedNorm, static_cast<float>(d.HoverHeight));
+	int height = Map.Get_Height_GL(d.Pos);
+	Coord rest = d.Pos;
+	d.SkidShare = 0.0f;
+	for (int step = 1; step <= STEPS; step++) {
+		float const share = static_cast<float>(step) / static_cast<float>(STEPS);
+		Coord at = d.Pos;
+		at.X += static_cast<int>((d.FwdX * end.SkidX - d.FwdY * end.SkidY) * share);
+		at.Y += static_cast<int>((d.FwdY * end.SkidX + d.FwdX * end.SkidY) * share);
+		if (!Map.Is_Valid(at.As_Cell())) {
+			break;
+		}
+		int const next = Map.Get_Height_GL(at);
+		if (std::abs(next - height) > STEP_MOST) {
+			break;
+		}
+		height = next;
+		rest = at;
+		d.SkidShare = share;
+	}
+	Coord const east(HoverTilt::PROBE, 0, 0);
+	Coord const south(0, HoverTilt::PROBE, 0);
+	d.RestSlope = HoverTilt::Of_Ground(Map.Get_Height_GL(rest + east) - Map.Get_Height_GL(rest - east), Map.Get_Height_GL(rest + south) - Map.Get_Height_GL(rest - south));
+}
+
 /*
  * A deployed machine that is drawn as its 3D model (vehicle3d.h) breaks as the machine does, not as a structure: false for all others.
  * With vehicle destruction off it is simply gone, as a machine is.
@@ -5252,6 +5434,22 @@ bool Break_Deployed(BuildingClass const & building)
 		return true;
 	}
 
+	if (building.Class->IsTickTank && d.Model.Turret != 0u) {
+		// Its turret comes off as that of the driving one. The model's nodes stand as they were aimed, so the turret's frame is the hull's.
+		d.HasTurret = true;
+		d.Detachment.HasTurretPop = true;
+		d.Model.TurretFrame = GpuMeshPose::Mat34::Identity();
+		float const tang = CollapseMath::Hash01(d.Seed, 31u) * 6.2831853f;
+		float const tspd = VDL::TURRET_VXY_MIN + (VDL::TURRET_VXY_MAX - VDL::TURRET_VXY_MIN) * CollapseMath::Hash01(d.Seed, 32u);
+		d.TurretStart = d.Pos + Coord(0, 0, 72);
+		d.TurretVx = std::cos(tang) * tspd;
+		d.TurretVy = std::sin(tang) * tspd;
+		d.TurretVz = VDL::TURRET_VZ_MIN + (VDL::TURRET_VZ_MAX - VDL::TURRET_VZ_MIN) * CollapseMath::Hash01(d.Seed, 33u);
+		d.TurretWx = (CollapseMath::Hash01(d.Seed, 34u) * 2.0f - 1.0f) * 6.5f;
+		d.TurretWy = (CollapseMath::Hash01(d.Seed, 35u) * 2.0f - 1.0f) * 6.5f;
+		d.TurretWz = (CollapseMath::Hash01(d.Seed, 36u) * 2.0f - 1.0f) * 5.0f;
+	}
+
 	UnitTypeClass const & type = *building.Class->UndeploysInto;
 	if (type.IsVoxel && type.Voxel.VoxLib != nullptr && !type.Voxel.VoxLib->Load_Failed()) {
 		d.HullData = &type.Voxel;		// Should the 3D models be switched off while the wreck lies there.
@@ -5262,7 +5460,7 @@ bool Break_Deployed(BuildingClass const & building)
 	if (static_cast<int>(_VehicleDeaths.size()) >= VDL::MAX_DEATHS) {
 		_VehicleDeaths.erase(_VehicleDeaths.begin());
 	}
-	Ambience::On_Vehicle_Death(d.Center, static_cast<int>(d.Archetype), static_cast<int>(d.Env), static_cast<int>(d.Warhead), false);
+	Ambience::On_Vehicle_Death(d.Center, static_cast<int>(d.Archetype), static_cast<int>(d.Env), static_cast<int>(d.Warhead), d.Detachment.HasTurretPop);
 	_VehicleDeaths.push_back(std::move(d));
 	return true;
 }
@@ -5295,7 +5493,13 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 	VehicleDeath d;
 	d.StartFrame = Frame;
 	d.Pos = unit.Render_Coord();
-	d.Center = center;
+	// One that rolled round instead of turning on the spot is wrecked where it is seen (driveturn.h).
+	unsigned short veer_16 = 0;
+	unsigned short turret_veer_16 = 0;
+	RenderInterp::Rolled_Aside(&unit, d.Pos, veer_16, &turret_veer_16);
+	double const veer = double(static_cast<short>(veer_16)) * 3.14159265358979323846 / 32768.0;		// Clockwise.
+	double const turret_veer = double(static_cast<short>(turret_veer_16)) * 3.14159265358979323846 / 32768.0;
+	d.Center = center + (d.Pos - unit.Render_Coord());
 	d.At = unit.PositionCoord.As_Cell();
 	d.Scheme = (unit.House != nullptr) ? unit.House->Scheme : -1;
 	d.Seed = static_cast<uint32_t>(unit.ID) * 2654435761u ^ static_cast<uint32_t>(Frame) * 0x5BD1E995u;
@@ -5323,7 +5527,7 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 	// Snapshot motion vector and heading (read-only).
 	d.MovingAtDeath = (unit.Locomotion != nullptr && unit.Locomotion->Is_Moving());
 	int const app_spd = (unit.Locomotion != nullptr) ? unit.Locomotion->Apparent_Speed() : 0;
-	double const heading_rad = unit.PrimaryFacing.Current().As_Radian();
+	double const heading_rad = unit.PrimaryFacing.Current().As_Radian() - veer;
 	float const rev_sign = unit.IsReverseDriving ? -1.0f : 1.0f;
 	d.FwdX = static_cast<float>(std::cos(heading_rad)) * rev_sign;
 	d.FwdY = static_cast<float>(-std::sin(heading_rad)) * rev_sign;
@@ -5342,11 +5546,16 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 	bright += Rule->ExtraUnitLight;
 	d.Brightness = unit.Apparent_Brightness(bright);
 
+	bool shown = false;		// It has the turn below already.
 	if (unit.Locomotion != nullptr) {
 		d.HullMatrix = unit.Locomotion->Draw_Matrix(nullptr);
+		shown = Vehicle3D::Shown_Hull(unit, d.HullMatrix);
 	} else {
 		d.HullMatrix.Make_Identity();
 		d.HullMatrix.Rotate_Z(unit.PrimaryFacing.Current().As_Radian32());
+	}
+	if (veer != 0.0 && !shown) {
+		d.HullMatrix.Rotate_Z(static_cast<float>(-veer));
 	}
 
 	bool const has_ifv_tur = (type.IsGunner && unit.TurretIndex > 0 && unit.TurretIndex < 8 && Ifv_Turret_Voxel(unit.TurretIndex) != nullptr);
@@ -5377,6 +5586,9 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 
 	d.Archetype = VehicleDeathMath::Classify_Archetype(up);
 	d.Detachment = VehicleDeathMath::Evaluate_Turret_Detachment(up, d.Archetype);
+	if (d.Archetype == UnitArchetype::Hovercraft) {
+		Hover_Way_Down(d, unit);
+	}
 
 	// 1. SAPC instant subterranean explosion OR light-vehicle ThermalEnergy vaporization.
 	if (VehicleDeathMath::Should_Bypass_Husk(type.IniName) || VehicleDeathMath::Should_Vaporize_Husk(d.Archetype, d.Warhead)) {
@@ -5436,7 +5648,7 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 			d.HasTurret = true;
 			d.TurretData = turret_vox;
 			d.TurretOffX = static_cast<float>(type.TurretOffset) / 8.0f;
-			d.TurretYawRad = VoxelFacing::Turret_Relative(&unit);
+			d.TurretYawRad = VoxelFacing::Turret_Relative(&unit) + static_cast<float>(veer - turret_veer);
 			d.BarrelPitchRad = unit.BarrelPitch.Current().As_Radian32();
 			if (has_vox_brl) {
 				d.BarrelData = &type.AuxVoxel2;
@@ -5458,7 +5670,9 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 			d.TurretWz = (CollapseMath::Hash01(d.Seed, 36u) * 2.0f - 1.0f) * 5.0f;
 		}
 		Vehicle3D::Take_Wreck(unit, d.HullMatrix, d.Pos, d.HasTurret, d.TurretOffX, d.TurretYawRad, d.IsWater, d.Model);
-	} else {
+	} else if (!Vehicle3D::Take_Walker_Wreck(unit, d.Pos, (CollapseMath::Hash01(d.Seed, 81u) < 0.5f) ? -1.0f : 1.0f,
+		CollapseMath::Hash01(d.Seed, 85u), CollapseMath::Hash01(d.Seed, 82u), d.Model)) {
+		// The old picture, for a walker without a model.
 		ShapeSet const * shape = static_cast<ShapeSet const *>(unit.Get_Image_Data());
 		if (shape == nullptr || shape->Get_Count() <= 0) {
 			return;
@@ -5555,7 +5769,8 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 	if (static_cast<int>(_VehicleDeaths.size()) >= VDL::MAX_DEATHS) {
 		_VehicleDeaths.erase(_VehicleDeaths.begin());
 	}
-	Ambience::On_Vehicle_Death(d.Center, static_cast<int>(d.Archetype), static_cast<int>(d.Env), static_cast<int>(d.Warhead), d.Detachment.HasTurretPop);
+	Ambience::On_Vehicle_Death(d.Center, static_cast<int>(d.Archetype), static_cast<int>(d.Env), static_cast<int>(d.Warhead),
+		d.Detachment.HasTurretPop && !d.Model.Walks);		// Its model falls in one piece.
 	_VehicleDeaths.push_back(std::move(d));
 }
 
@@ -5587,11 +5802,34 @@ void CollapseFX::Aircraft_Crashing(AircraftClass const & aircraft, WarheadTypeCl
 	ac.FwdX = static_cast<float>(std::cos(heading));
 	ac.FwdY = static_cast<float>(-std::sin(heading));
 	int const spd = (aircraft.Locomotion != nullptr) ? aircraft.Locomotion->Apparent_Speed() : static_cast<int>(aircraft.Class->MaxSpeed) * 2;
+	ac.Airspeed = std::clamp(float(spd) / std::max(float(aircraft.Class->MaxSpeed), 1.0f), 0.0f, 1.0f);
+	ac.Bank = aircraft.RockingSidewaysPerFrame < 0.0f ? -1 : 1;
 	ac.SpeedLep = std::clamp(static_cast<float>(spd) * 14.0f, 80.0f, 340.0f);
 	if (Visible(aircraft.Center_Coord())) {
 		Ambience::On_Aircraft_Crash_Start(static_cast<unsigned>(aircraft.ID), aircraft.PositionCoord);
 	}
 	_AircraftCrashes.push_back(ac);
+}
+
+
+static void Record_Crash_Bank(int id, int bank)
+{
+	for (AircraftCrash & crash : _AircraftCrashes) {
+		if (crash.UnitId == id) {
+			crash.Bank = bank;
+			break;
+		}
+	}
+}
+
+
+static bool const _CrashBankBound = (FlightDynamics::Note_Crash_Bank = Record_Crash_Bank, true);
+
+
+bool CollapseFX::Is_Aircraft_Spiraling(AircraftClass const & aircraft)
+{
+	return Options.VehicleDestruction && std::any_of(_AircraftCrashes.begin(), _AircraftCrashes.end(),
+		[&](AircraftCrash const & crash) { return crash.UnitId == aircraft.ID; });
 }
 
 
@@ -5609,25 +5847,49 @@ void CollapseFX::Update_Aircraft_Crash(AircraftClass const & aircraft, Coord con
 	}
 	if (found == nullptr) {
 		Aircraft_Crashing(aircraft, nullptr);
-		if (_AircraftCrashes.empty()) {
+		if (_AircraftCrashes.empty() || _AircraftCrashes.back().UnitId != aircraft.ID) {
 			return;
 		}
 		found = &_AircraftCrashes.back();
 	}
 	float const t = Crash_Seconds(found->StartFrame);
-	VehicleDeathMath::AircraftSpiralPose const sp =
-		VehicleDeathMath::Evaluate_Aircraft_Spiral(t, found->Seed, found->IsRotorcraft);
+	VehicleDeathMath::AircraftSpiralPose sp =
+		VehicleDeathMath::Evaluate_Aircraft_Spiral(t, found->Seed, found->IsRotorcraft, found->Airspeed, found->Bank);
+	// It falls out of the lean it flew with.
+	double const now = RenderInterp::Wall_Seconds();
+	if (found->HitAt < 0.0) {
+		found->HitAt = now;
+	}
+	float lean_pitch = 0.0f;
+	float lean_roll = 0.0f;
+	float bob = 0.0f;
+	if (RenderInterp::Flight_Pose(&aircraft, lean_pitch, lean_roll, bob)) {
+		float const left = std::exp(-static_cast<float>(now - found->HitAt) / 0.12f);
+		sp.PitchNoseDownRad += left * (lean_pitch - VehicleDeathMath::Evaluate_Aircraft_Spiral(0.0f, found->Seed, found->IsRotorcraft).PitchNoseDownRad);
+		sp.RollRad += left * lean_roll;
+	}
 	in_out_matrix.Rotate_Z(sp.YawSpinRad);
 	in_out_matrix.Rotate_Y(sp.PitchNoseDownRad);
 	in_out_matrix.Rotate_X(sp.RollRad);
+	found->Yaw = sp.YawSpinRad;
+	found->Pitch = sp.PitchNoseDownRad;
+	found->Roll = sp.RollRad;
 
+	// The way it falls, which bends away from its heading.
+	float const way_x = static_cast<float>(render_coord.X - found->LastCoord.X);
+	float const way_y = static_cast<float>(render_coord.Y - found->LastCoord.Y);
+	float const way = std::hypot(way_x, way_y);
+	if (way > 1.0f && way < 256.0f) {
+		float const x = found->FwdX + 0.25f * (way_x / way - found->FwdX);
+		float const y = found->FwdY + 0.25f * (way_y / way - found->FwdY);
+		float const length = std::max(std::hypot(x, y), 0.01f);
+		found->FwdX = x / length;
+		found->FwdY = y / length;
+	}
 	found->LastCoord = render_coord;
 	if (Visible(render_coord)) {
 		Ambience::On_Aircraft_Crash_Move(static_cast<unsigned>(aircraft.ID), render_coord);
 	}
-	double const heading = aircraft.PrimaryFacing.Current().As_Radian();
-	found->FwdX = static_cast<float>(std::cos(heading));
-	found->FwdY = static_cast<float>(-std::sin(heading));
 	if (aircraft.Locomotion != nullptr) {
 		int const app_spd = aircraft.Locomotion->Apparent_Speed();
 		if (app_spd > 0) {
@@ -5641,8 +5903,20 @@ void CollapseFX::Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeCl
 {
 	WarheadEffect wh = Classify_Warhead_Ptr(warhead, source);
 	float prev_speed = 180.0f;
+	bool fell = false;
+	float way_x = 0.0f;
+	float way_y = 0.0f;
+	float yaw = 0.0f;
+	float pitch = 0.0f;
+	float roll = 0.0f;
 	for (size_t i = 0; i < _AircraftCrashes.size(); i++) {
 		if (_AircraftCrashes[i].UnitId == aircraft.ID) {
+			fell = true;
+			way_x = _AircraftCrashes[i].FwdX;
+			way_y = _AircraftCrashes[i].FwdY;
+			yaw = _AircraftCrashes[i].Yaw;
+			pitch = _AircraftCrashes[i].Pitch;
+			roll = _AircraftCrashes[i].Roll;
 			if (warhead == nullptr) {
 				wh = _AircraftCrashes[i].Warhead;
 			}
@@ -5683,18 +5957,27 @@ void CollapseFX::Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeCl
 	d.IsWater = (d.Env != DeathEnvironment::SolidLand);
 	d.ForwardSpeedLep = prev_speed;
 	double const heading = aircraft.PrimaryFacing.Current().As_Radian();
-	d.FwdX = static_cast<float>(std::cos(heading));
-	d.FwdY = static_cast<float>(-std::sin(heading));
+	d.FwdX = fell ? way_x : static_cast<float>(std::cos(heading));
+	d.FwdY = fell ? way_y : static_cast<float>(-std::sin(heading));
+	// It skids on round the way it was turning.
+	for (int i = 0; i < 8 && yaw != 0.0f
+		&& (VehicleDeathMath::Evaluate_Aircraft_Skid_Breakup(1.0f, d.Seed, d.ForwardSpeedLep).YawRad < 0.0f) != (yaw < 0.0f); i++) {
+		d.Seed += 0x9E3779B9u;
+	}
 	d.MovingAtDeath = true;
 	d.SpeedNorm = 1.0f;
 
 	int const cell_bright = Map.In_Radar(d.At) ? Map[d.At].Display_Object_Brightness() : NORMAL_LIGHT;
 	d.Brightness = std::clamp(cell_bright + Rule->ExtraAircraftLight, 150, 2000);
-	if (aircraft.Locomotion != nullptr) {
-		d.HullMatrix = aircraft.Locomotion->Draw_Matrix(nullptr);
+	// It lies the way it came down.
+	d.HullMatrix.Make_Identity();
+	d.HullMatrix.Rotate_Z(static_cast<float>(VoxelFacing::Exact_Radian(aircraft.SecondaryFacing.Current())) + yaw);
+	if (d.IsWater) {
+		d.HullMatrix.Rotate_Y(pitch);
+		d.HullMatrix.Rotate_X(roll);
 	} else {
-		d.HullMatrix.Make_Identity();
-		d.HullMatrix.Rotate_Z(aircraft.PrimaryFacing.Current().As_Radian32());
+		d.FallPitch = pitch - VehicleDeathMath::Evaluate_Aircraft_Skid_Breakup(0.0f, d.Seed, d.ForwardSpeedLep).PitchRad;
+		d.FallRoll = VehicleDeathMath::Roll_Left_To_Upright(roll);
 	}
 	d.HullData = &type.Voxel;
 	d.HullFrame = 0;
@@ -5705,6 +5988,7 @@ void CollapseFX::Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeCl
 		if (piece_type != nullptr) {
 			for (int s = 0; s < 3; s++) {
 				ScrapPiece & sp = d.Scrap[d.ScrapCount++];
+				sp.Type = piece_type;
 				sp.Data = &piece_type->Voxel;
 				sp.Layer = piece_type->VoxelIndex;
 				sp.Start = d.Center + Coord(0, 0, 56);

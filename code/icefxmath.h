@@ -42,15 +42,6 @@ struct SelectionProfile {
 	bool ForceAttack = false;
 };
 
-struct MarkVisual {
-	uint8_t Red = 0;
-	uint8_t Green = 0;
-	uint8_t Blue = 0;
-	float FillAlpha = 0.0f;
-	float EdgeAlpha = 0.0f;
-	bool Cross = false;
-};
-
 struct CellXY {
 	int X = 0;
 	int Y = 0;
@@ -145,15 +136,6 @@ inline HoverRisk Evaluate_Hover_Risk(TileKind tile, bool on_bridge, SelectionPro
 	return HoverRisk::SafeIce;
 }
 
-inline bool Is_Active_Risk(HoverRisk risk)
-{
-	return risk == HoverRisk::WillCrack
-		|| risk == HoverRisk::ColumnBreak
-		|| risk == HoverRisk::WillBreak
-		|| risk == HoverRisk::WeaponCrack
-		|| risk == HoverRisk::WeaponBreak;
-}
-
 inline char const * Tooltip_Text(TileKind tile, HoverRisk risk)
 {
 	switch (risk) {
@@ -196,34 +178,6 @@ inline char const * Cursor_Tag(TileKind tile, HoverRisk risk)
 		default:
 			return nullptr;
 	}
-}
-
-inline MarkVisual Mark_Style(HoverRisk risk, float pulse_01, bool reduce_flashes)
-{
-	float const p = reduce_flashes ? 0.5f : std::clamp(pulse_01, 0.0f, 1.0f);
-	switch (risk) {
-		case HoverRisk::WillBreak:
-		case HoverRisk::WeaponBreak:
-			return { 255, 68, 56, 0.20f + 0.14f * p, 0.78f + 0.18f * p, true };
-		case HoverRisk::ColumnBreak:
-			return { 255, 148, 42, 0.17f + 0.10f * p, 0.74f + 0.16f * p, false };
-		case HoverRisk::WillCrack:
-			return { 255, 204, 64, 0.14f + 0.08f * p, 0.68f + 0.16f * p, false };
-		case HoverRisk::WeaponCrack:
-			return { 112, 224, 255, 0.14f + 0.08f * p, 0.72f + 0.16f * p, false };
-		case HoverRisk::CrackedNeutral:
-			return { 235, 92, 82, 0.10f, 0.56f, false };
-		case HoverRisk::SafeIce:
-		case HoverRisk::None:
-		default:
-			return {};
-	}
-}
-
-inline MarkVisual Nearby_Cracked_Style(float pulse_01, bool reduce_flashes)
-{
-	float const p = reduce_flashes ? 0.5f : std::clamp(pulse_01, 0.0f, 1.0f);
-	return { 245, 76, 62, 0.11f + 0.07f * p, 0.54f + 0.14f * p, true };
 }
 
 inline unsigned Tag_RGB(HoverRisk risk)

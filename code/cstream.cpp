@@ -163,7 +163,12 @@ HRESULT CStreamClass::Link_Stream(IUnknown *stream)
 /// returned as it stands.</returns>
 HRESULT CStreamClass::Unlink_Stream(IUnknown **stream)
 {
-	Compress();
+	// A stream whose last block never reached the storage is not whole, whatever its commit says.
+	HRESULT const flushed = Compress();
+	if (FAILED(flushed)) {
+		StreamPtr = nullptr;
+		return(flushed);
+	}
 
 	if (StreamPtr == NULL) {
 		return(E_FAIL);

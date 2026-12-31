@@ -45,6 +45,9 @@ class PriorityQueueClass
 
 		int Count(void) const { return(ActiveCount); }
 
+		// Traversing in heap order preserves the order of equal scores when the queue is rebuilt.
+		T const * Node_At(int index) const {return index >= 0 && index < ActiveCount ? Heap[index + 1] : nullptr;}
+
 		/*
 		 * Carries the queue to or from a save game. The heap holds pointers into the
 		 * caller's node array, so each slot travels as its index into that array and the

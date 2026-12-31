@@ -44,6 +44,7 @@
 #include "wallsight.h"
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -92,7 +93,7 @@ namespace
 
 	// Ground travel between the map's declared starts, shared by every house (the preview shows the map's shape),
 	// filled one start per frame and copied into each record when its search starts.
-	int Table[MAX_STARTS][MAX_STARTS];
+	std::array<std::array<int, MAX_STARTS>, MAX_STARTS> Table;
 	unsigned TableDone = 0;
 	unsigned TableDeclared = 0;
 	bool TableKnown = false;
@@ -735,6 +736,12 @@ void AISearchControl::Reset(void)
 	ZoneMemo.clear();
 	WalkGround.clear();
 	(void)Registered;
+}
+
+
+std::function<void()> AISearchControl::Keep_Table(void)
+{
+	return(Keep_State(Table, TableDone, TableDeclared, TableKnown, TableFrame, ZoneMemo));
 }
 
 

@@ -68,6 +68,10 @@ class VocClass
 
 		VocType Voc_Type(void);
 
+		// The sound's .AUD image (NULL when it is not loaded) and its level in the sound list.
+		void const * Sample_Data(void) const {return(FilePtr);}
+		float Rating(void) const {return(Volume);}
+
 		static VocType From_Name(char const * name);
 		friend VocClass *VocClass_From_Name(char const * name);
 		friend char const * Voc_Name(VocType voc);

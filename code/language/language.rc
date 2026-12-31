@@ -1781,7 +1781,7 @@ BEGIN
     TXT_OFF                 "Off"
     TXT_MULTIPLAYER_GAME    "Multiplayer Game"
     TXT_SCRNCAP             "Screen Capture"
-    TXT_SCRNCAP_DESC        "Take a snapshot of the game screen. (Saved as 'SCRNxxxx.PCX' file in Tiberian Sun run directory.)"
+    TXT_SCRNCAP_DESC        "Take a snapshot of the screen. Saved as a PNG file in the Screenshots folder."
     TXT_SENDING_GO          "Sending GO request - Please Wait..."
     TXT_WAITING_GO          "Waiting for GO response - Please Wait..."
 END
@@ -2411,6 +2411,7 @@ BEGIN
     TXT_BIOME_MUTATED       "Mutated"
     TXT_BIOME_PACIFICNW     "Pacific Northwest"
     TXT_BIOME_TOKYO         "Tokyo"
+    TXT_BIOME_BADLANDS      "Badlands"
     TXT_WDT_INVALID_MISSING "Invalid/Missing"
     TXT_WDT_INFO_CORRUPT    "The World Domination Tour information was either not downloaded or is corrupt."
     TXT_WDT_NAME_DESC_RANK  "%s\n%s\nRank : %d"

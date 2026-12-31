@@ -56,6 +56,9 @@ class KnockbackLocomotionClass : public LocomotionClass, public IPiggyback
 		void Reimpulse(InfantryPhysics::KnockbackState const & state, int source_house, int source_id);
 		InfantryPhysics::KnockbackState const & Get_State(void) const { return(State); }
 
+		// The locomotor that waits below this one, if there is any.
+		ILocomotion * Carried(void) const { return(Piggybacker.GetInterfacePtr()); }
+
 	private:
 		TechnoClass * Resolve_Source(void) const;
 		void Handle_Ground_Touch(int ground_z, Cell const & cur_cell);

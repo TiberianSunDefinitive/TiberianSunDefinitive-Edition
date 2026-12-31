@@ -114,6 +114,47 @@ public:
 	}
 
 	int Count(void) const { return int(At.size()); }
+	int Entry_Count(void) const { return int(Entries.size()); }
+	uint64_t Bytes(void) const { return TotalBytes; }
+
+	/// Compacts loaded shard buffers down to only the entries flagged in `keep`, preserving entry indices for kept entries.
+	void Keep_Only(std::vector<uint8_t> const & keep)
+	{
+		uint64_t kept_bytes = 0u;
+		for (size_t i = 0; i < Entries.size(); ++i) {
+			if (i < keep.size() && keep[i] != 0u && EntryBuffer[i] < Buffers.size()) {
+				HdTerrain::HdpEntryRef const & e = Entries[i];
+				kept_bytes += uint64_t(e.MipBytes[0]) + e.MipBytes[1] + e.MipBytes[2];
+			}
+		}
+		std::vector<uint8_t> compacted;
+		if (kept_bytes > 0u) {
+			compacted.reserve(size_t(kept_bytes));
+		}
+		for (size_t i = 0; i < Entries.size(); ++i) {
+			HdTerrain::HdpEntryRef & e = Entries[i];
+			if (i < keep.size() && keep[i] != 0u && EntryBuffer[i] < Buffers.size()) {
+				uint64_t const bytes = uint64_t(e.MipBytes[0]) + e.MipBytes[1] + e.MipBytes[2];
+				uint8_t const * const src = Buffers[EntryBuffer[i]].data() + e.DataOffset;
+				e.DataOffset = uint32_t(compacted.size());
+				compacted.insert(compacted.end(), src, src + size_t(bytes));
+				EntryBuffer[i] = 0u;
+			} else {
+				EntryBuffer[i] = 0xFFFFu;
+				e.DataOffset = 0u;
+				e.MipBytes[0] = e.MipBytes[1] = e.MipBytes[2] = 0u;
+			}
+		}
+		std::erase_if(At, [this](auto const & kv) {
+			return size_t(kv.second) >= EntryBuffer.size() || EntryBuffer[size_t(kv.second)] == 0xFFFFu;
+		});
+		std::vector<std::vector<uint8_t>> fresh;
+		if (!compacted.empty()) {
+			fresh.push_back(std::move(compacted));
+		}
+		Buffers.swap(fresh);
+		TotalBytes = Buffers.empty() ? 0u : uint64_t(Buffers[0].size());
+	}
 
 	/// The map of a picture of that name (in capitals), slot, part and size; -1 when it rests.
 	int Find(char const * name, int slot, int part, int w, int h) const
@@ -141,7 +182,7 @@ public:
 	/// Takes a map out of the pack, w x h texels large, half a page's density. False when it cannot be unpacked.
 	bool Read(int index, int density, UnpackFunction unpack, std::vector<uint8_t> & map, int & w, int & h) const
 	{
-		if (index < 0 || size_t(index) >= Entries.size()) {
+		if (index < 0 || size_t(index) >= Entries.size() || EntryBuffer[size_t(index)] >= Buffers.size()) {
 			return false;
 		}
 		HdTerrain::HdpEntryRef const & entry = Entries[size_t(index)];

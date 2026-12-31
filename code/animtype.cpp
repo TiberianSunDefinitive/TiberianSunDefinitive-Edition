@@ -54,9 +54,11 @@
 #include "dbgprint.h"
 #include "findmake.h"
 #include "globals.h"
+#include "gpumaterial.h"
 #include "incdec.h"
 #include "mixfile.h"
 #include "overtype.h"
+#include "signpicture.h"
 #include "ptype.h"
 #include "rules.h"
 #include "savestamps.h"
@@ -618,6 +620,9 @@ void AnimTypeClass::Read_Local_Presentation(CCINIClass const & ini)
 	if (ini.Section_Present(IniName)) {
 		ZAdjust = ini.Get_Int(Name(), "ZAdjust", ZAdjust);
 		IsShadow = ini.Get_Bool(Name(), "Shadow", IsShadow);
+		IsWeatherForecast = ini.Get_Bool(Name(), "WeatherForecast", IsWeatherForecast);
+		IsScreenNoise = ini.Get_Bool(Name(), "ScreenNoise", IsScreenNoise);
+		IsNeonFlicker = ini.Get_Bool(Name(), "NeonFlicker", IsNeonFlicker);
 		char layer_name[32] = {};
 		if (ini.Get_String(Name(), "Layer", "", layer_name, sizeof(layer_name)) > 0) {
 			Layer = AnimStyle::Parse_Layer_Name(layer_name, Layer);
@@ -908,7 +913,12 @@ void const * AnimTypeClass::Get_Image_Data(void) const
 		ArtFileClass file(fullname);
 		((void const *&)ImageData) = Load_Alloc_Data(file);
 		if (ImageData != NULL) {
+			// A sign waiting for its sheet is placed on its building by its map; other late animations stay as they were.
+			if (SignPicture::Is_Panel(*this)) {
+				GpuMaterial_On_Shp_Retrieved(fullname, ImageData);
+			}
 			Tc32_On_Shp_Demand_Loaded(fullname, ImageData);
+			Tc32_Draw_Sprite(static_cast<ShapeSet const *>(ImageData), -1);		// Its true-colour art is on its way before it is drawn.
 		} else {
 			char temperate[MAX_PATH];
 			temperate[0] = '\0';

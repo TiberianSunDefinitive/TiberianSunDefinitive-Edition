@@ -31,6 +31,10 @@ std::size_t constexpr ADDRESSES_MAX = 32;			// A computer's own addresses.
 std::uint32_t constexpr SILENCE_MS = 12000;			// Four heartbeats without a line give the name back.
 std::uint32_t constexpr ADDRESS_HOLD_MS = 4000;		// Another address counts once the known one has been quiet this long.
 std::uint32_t constexpr CLASH_MS = 4000;			// Two keys that use one name for longer than this are spoken of.
+std::uint32_t constexpr REORDER_HOLD_MS = 120;		// How long a gap waits for an overtaken line before moving on.
+std::size_t constexpr REORDER_WINDOW = 16;			// At most this many lines held per key.
+std::uint32_t constexpr REORDER_SPAN = 32;			// A larger jump flushes at once instead of waiting.
+std::size_t constexpr REORDER_KEYS_MAX = 64;		// At most this many keys held at once.
 
 using AddressesType = std::vector<std::uint32_t>;	// Network byte order.
 
@@ -262,6 +266,13 @@ class RosterClass
 			return(nullptr);
 		}
 
+		// The highest number already taken for this key, or 0 if it has not been heard yet.
+		std::uint32_t Last_Number(std::string const & key) const
+		{
+			for (EntryType const & entry : Entries) if (entry.Key == key) return(entry.Number);
+			return(0);
+		}
+
 		std::size_t Names(void) const
 		{
 			return(static_cast<std::size_t>(std::count_if(Entries.begin(), Entries.end(), [](EntryType const & entry) {return(entry.Holds);})));
@@ -344,6 +355,146 @@ class RosterClass
 
 		std::string OwnName;
 		std::vector<EntryType> Entries;
+};
+
+
+// A signed line waiting briefly so a burst reordered on the wire still reaches the roster in order.
+struct PendingLineType
+{
+	std::string Key;
+	std::string ID;
+	std::uint32_t Number = 0;
+	std::uint32_t Address = 0;
+	std::string Text;
+	LineType Parts;
+};
+
+
+class OrderClass
+{
+	public:
+		bool Empty(void) const {return(Queues.empty());}
+
+		bool Is_Held(std::string const & key, std::uint32_t number) const
+		{
+			for (KeyQueueType const & queue : Queues) {
+				if (queue.Key != key) continue;
+				for (PendingLineType const & item : queue.Held) if (item.Number == number) return(true);
+				return(false);
+			}
+			return(false);
+		}
+
+		void Push(PendingLineType line, std::uint32_t known, std::uint32_t now, std::vector<PendingLineType> & ready)
+		{
+			if (known > 0 && line.Number <= known) return;
+			if (known == 0 || (known < UINT32_MAX && line.Number == known + 1)) {
+				std::uint32_t next = line.Number;
+				std::string const key = line.Key;
+				ready.push_back(std::move(line));
+				auto const it = Find(key);
+				if (it != Queues.end()) Drain(*it, next, now, ready);
+				return;
+			}
+			if (line.Number - known > REORDER_SPAN) {
+				auto const it = Find(line.Key);
+				if (it != Queues.end()) {
+					for (PendingLineType & item : it->Held) if (item.Number < line.Number) ready.push_back(std::move(item));
+					Queues.erase(it);
+				}
+				ready.push_back(std::move(line));
+				return;
+			}
+
+			auto it = Find(line.Key);
+			if (it == Queues.end()) {
+				if (Queues.size() >= REORDER_KEYS_MAX) Flush_Oldest(now, ready);
+				Queues.push_back({line.Key, now, {}});
+				it = Queues.end() - 1;
+			}
+			auto const pos = std::lower_bound(it->Held.begin(), it->Held.end(), line.Number,
+				[](PendingLineType const & item, std::uint32_t number) {return(item.Number < number);});
+			if (pos != it->Held.end() && pos->Number == line.Number) return;
+			it->Held.insert(pos, std::move(line));
+			if (it->Held.size() > REORDER_WINDOW) {
+				PendingLineType first = std::move(it->Held.front());
+				it->Held.erase(it->Held.begin());
+				std::uint32_t const next = first.Number;
+				ready.push_back(std::move(first));
+				Drain(*it, next, now, ready);
+			}
+		}
+
+		void Flush_Due(std::uint32_t now, std::vector<PendingLineType> & ready)
+		{
+			for (std::size_t at = 0; at < Queues.size();) {
+				KeyQueueType & queue = Queues[at];
+				if (queue.Held.empty()) {
+					Queues.erase(Queues.begin() + static_cast<std::ptrdiff_t>(at));
+					continue;
+				}
+				if (now - queue.WaitingSince < REORDER_HOLD_MS) {
+					at++;
+					continue;
+				}
+				PendingLineType first = std::move(queue.Held.front());
+				queue.Held.erase(queue.Held.begin());
+				std::uint32_t const next = first.Number;
+				ready.push_back(std::move(first));
+				Drain_At(at, next, now, ready);
+			}
+		}
+
+	private:
+		struct KeyQueueType
+		{
+			std::string Key;
+			std::uint32_t WaitingSince = 0;
+			std::vector<PendingLineType> Held;
+		};
+
+		std::vector<KeyQueueType>::iterator Find(std::string const & key)
+		{
+			return(std::find_if(Queues.begin(), Queues.end(), [&](KeyQueueType const & queue) {return(queue.Key == key);}));
+		}
+
+		void Drain(KeyQueueType & queue, std::uint32_t delivered, std::uint32_t now, std::vector<PendingLineType> & ready)
+		{
+			std::size_t at = static_cast<std::size_t>(&queue - Queues.data());
+			Drain_At(at, delivered, now, ready);
+		}
+
+		void Drain_At(std::size_t & at, std::uint32_t delivered, std::uint32_t now, std::vector<PendingLineType> & ready)
+		{
+			KeyQueueType & queue = Queues[at];
+			while (!queue.Held.empty() && queue.Held.front().Number <= delivered) {
+				queue.Held.erase(queue.Held.begin());
+			}
+			while (!queue.Held.empty() && delivered < UINT32_MAX && queue.Held.front().Number == delivered + 1) {
+				delivered = queue.Held.front().Number;
+				ready.push_back(std::move(queue.Held.front()));
+				queue.Held.erase(queue.Held.begin());
+			}
+			if (queue.Held.empty()) {
+				Queues.erase(Queues.begin() + static_cast<std::ptrdiff_t>(at));
+			} else {
+				queue.WaitingSince = now;
+				at++;
+			}
+		}
+
+		void Flush_Oldest(std::uint32_t now, std::vector<PendingLineType> & ready)
+		{
+			if (Queues.empty()) return;
+			auto oldest = Queues.begin();
+			for (auto it = Queues.begin() + 1; it != Queues.end(); ++it) {
+				if (now - it->WaitingSince > now - oldest->WaitingSince) oldest = it;
+			}
+			for (PendingLineType & item : oldest->Held) ready.push_back(std::move(item));
+			Queues.erase(oldest);
+		}
+
+		std::vector<KeyQueueType> Queues;
 };
 
 }

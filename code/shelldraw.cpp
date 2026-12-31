@@ -2796,7 +2796,7 @@ bool ShellCanvasClass::Tile_Image(char const * name, float x, float y, float wid
 /// Blends the whole canvas toward black.
 /// </summary>
 /// <param name="alpha">How much black to blend in, 0 to 255.</param>
-void ShellCanvasClass::Darken(int alpha)
+void ShellCanvasClass::Darken(int alpha, bool preserve_alpha)
 {
 	DrawTimerType timer(STAT_DARKEN);
 	Sync();
@@ -2804,7 +2804,7 @@ void ShellCanvasClass::Darken(int alpha)
 	if (Alpha) {
 		unsigned veil = (unsigned)std::clamp(alpha, 0, 255);
 		for (uint32_t & pixel : Pixels) {
-			pixel = ShellBlend::Darken(pixel, veil);
+			pixel = ShellBlend::Darken(pixel, veil, preserve_alpha);
 		}
 		return;
 	}

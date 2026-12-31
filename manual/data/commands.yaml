@@ -1468,7 +1468,7 @@ registered_commands:
   route_id: screencapture
   kind: registered
   title: Screen Capture
-  description: Take a snapshot of the game screen. (Saved as 'SCRNxxxx.PCX' file in Tiberian Sun run directory.)
+  description: Take a snapshot of the screen. Saved as a PNG file in the Screenshots folder.
   category: Interface
   audience: player
   availability:
@@ -1478,6 +1478,68 @@ registered_commands:
   _provenance:
     source: code/init.cpp
     class: ScreenCaptureCommandClass
+    guard: null
+- id: ScreenCaptureClean
+  route_id: screencaptureclean
+  kind: registered
+  title: Clean Screenshot
+  description: Take a screenshot of the battlefield without the interface. Saved as a PNG file in the
+    Screenshots folder.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: ScreenCaptureCleanCommandClass
+    guard: null
+- id: ScreenCaptureArea
+  route_id: screencapturearea
+  kind: registered
+  title: Area Screenshot
+  description: Drag a rectangle on screen to save a cropped PNG file in the Screenshots folder.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: ScreenCaptureAreaCommandClass
+    guard: null
+- id: ClipRecordToggle
+  route_id: cliprecordtoggle
+  kind: registered
+  title: Record Video Clip
+  description: Start or stop recording an MP4 gameplay clip saved in the Clips folder.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: ClipRecordToggleCommandClass
+    guard: null
+- id: ClipSaveBuffer
+  route_id: clipsavebuffer
+  kind: registered
+  title: Save Instant Replay Clip
+  description: Save the last 15, 30, or 60 seconds from the rolling replay buffer into the Clips folder
+    (when enabled in Options).
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: ClipSaveBufferCommandClass
     guard: null
 - id: PrevTheme
   route_id: prevtheme
@@ -1836,8 +1898,8 @@ registered_commands:
   route_id: dropemergencyflare
   kind: registered
   title: Drop emergency flare
-  description: Click explored ground to toss a burning crimson emergency flare that marks a distress rally
-    point, pings allied radar, and lights nearby terrain for 30 seconds.
+  description: Click explored ground to toss a burning emergency flare that marks a distress rally point,
+    pings allied radar, and lights nearby terrain for 30 seconds.
   category: Interface
   audience: player
   availability:
@@ -2224,21 +2286,6 @@ registered_commands:
   _provenance:
     source: code/init.cpp
     class: SidebarTab4CommandClass
-    guard: null
-- id: VisualMode
-  route_id: visualmode
-  kind: registered
-  title: Visual mode
-  description: Toggles between the Modern HD and Classic 1999 visual modes.
-  category: Interface
-  audience: player
-  availability:
-    builds:
-    - release
-    - debug
-  _provenance:
-    source: code/init.cpp
-    class: VisualModeCommandClass
     guard: null
 - id: ToggleScoreboard
   route_id: togglescoreboard

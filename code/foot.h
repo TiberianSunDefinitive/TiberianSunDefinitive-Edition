@@ -221,8 +221,7 @@ class FootClass : public TechnoClass
 		/*
 		**	Where a guarding unit took up its post, and whether it has left the post to chase
 		**	something. A guard chases no further than its leash (see Do_MISSION_GUARD) and walks
-		**	back to the post once the chase is over. Re-taken whenever a guard order starts; not
-		**	saved, so a loaded game takes the post where the unit stands.
+		**	back to the post once the chase is over. Re-taken whenever a guard order starts.
 		*/
 		Cell GuardOrigin = Cell(0, 0);
 		bool GuardChased = false;
@@ -277,7 +276,8 @@ class FootClass : public TechnoClass
 		 * while NavCom is that cell. IsReverseDriving says the hull leads with its rear on the
 		 * track or step under way. The locomotor sets it when it starts a track or step and keeps
 		 * it to the end, so an order that ends part way never swings the hull round in one tick.
-		 * Both saved from save format 0x000218.
+		 * A vehicle that backs by itself (Can_Back_Out) has it set while it waits for its next
+		 * step too. Both saved from save format 0x000218.
 		 */
 		CellClass * ReverseCell = nullptr;
 		bool IsReverseDriving = false;
@@ -322,6 +322,18 @@ class FootClass : public TechnoClass
 
 		/// Is the next track or step to be driven rear first? Ends the order if the path enters a tube.
 		bool Decide_Reverse_Step(void);
+
+		/// May this vehicle back up by itself where its route begins behind it (backout.h, [General] VehiclesBackOut)?
+		bool Can_Back_Out(void) const;
+
+		/// The speed it may go on its way to that cell without running up to a friend ahead of it (keepdistance.h, [General] VehiclesKeepDistance).
+		/// Leptons a tick: before is what it went in the last one, speed what it would go now.
+		int Speed_Behind(Coord const & head, FacingType const * route, int before, int speed) const;
+		FootClass const * Friend_Ahead(Coord const & head, FacingType const * route, int & ahead) const;
+		void Look_For_A_Way_Past(Coord const & goal);
+
+		/// Does it back all that is left of its way by itself, rather than to turn round on it?
+		bool Backs_To_Its_Goal(void) const;
 
 		/// The direction the unit travels or is about to travel: the hull's facing, flipped while it reverses.
 		DirType Travel_Facing(void) const;
@@ -627,7 +639,7 @@ class FootClass : public TechnoClass
 		virtual int Get_Z_Adjust(void) const override;
 		virtual ZGradientType Get_Z_Gradient(void) const override;
 		virtual void Draw_Action_Line(void) const override;
-		void Draw_Navigation_Queue_Lines(Coord const & from) const;
+		void Draw_Navigation_Queue_Lines(AbstractClass const * from) const;
 		virtual void Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int key, VoxelIndexClass * cache, Rect const & cliprect, Point2D const & point, Matrix3D const & matrix, int brightness, ShapeFlags_Type flags) const override;
 		void Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, int layer_index, int key, VoxelIndexClass * cache, Rect const & cliprect, Point2D const & point, Matrix3D const & matrix, bool force_cache) const;
 		virtual void Draw_Object(ShapeSet const * shapefile, int shapenum, Point2D const & xy, Rect const & rect, Dir256 rotation=DIR_N, int scale=0x0100, int zadjust=0, ZGradientType zgrad=ZGRAD_GROUND, bool=false, int brightness=0, ShapeSet const * zshapefile=0, int zshapenum=0, Point2D zoff=Point2D(0,0), ShapeFlags_Type flags=SHAPE_NORMAL) const;

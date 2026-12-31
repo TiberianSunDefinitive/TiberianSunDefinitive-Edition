@@ -371,7 +371,8 @@ function renderedReferenceRow(relative, keyRoute) {
 		.map((match) => match[0])
 		.find((candidate) => candidate.includes(href));
 	if (!row) throw new Error(`${relative} has no row for ${href}`);
-	return row;
+	// Newer Astro versions write `<` inside an attribute as `&lt;`; both mean the same.
+	return row.replaceAll('&lt;', '<');
 }
 
 const rulesImageRow = renderedReferenceRow('reference/rules/objecttype/index.html', 'image');
@@ -768,7 +769,13 @@ if (!usingNav.includes(`href="${base}/using/command-line/"`)) {
 const discordInvite = 'https://opents.net/discord';
 const discordPages = readdirSync(resolve('dist'), { recursive: true })
 	.filter((path) => path.endsWith('.html'))
-	.filter((path) => readFileSync(resolve('dist', path), 'utf8').includes(discordInvite));
+	.filter((path) => {
+		const html = readFileSync(resolve('dist', path), 'utf8');
+		for (const match of html.matchAll(/\bhref="([^"]+)"/g)) {
+			if (match[1] === discordInvite) return true;
+		}
+		return false;
+	});
 if (isDemoPublication && discordPages.length > 0) {
 	throw new Error('Demo publication includes the Discord link in ' + discordPages[0]);
 }

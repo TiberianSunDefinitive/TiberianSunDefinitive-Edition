@@ -13,10 +13,13 @@
 #include "loco.h"
 
 class CRCEngine;
+namespace LivePlay {class DetailSnapshot;}
 
 
 class JumpjetLocomotionClass : public LocomotionClass
 {
+		friend class LivePlay::DetailSnapshot;
+
 		typedef LocomotionClass BASECLASS;
 
 	public:

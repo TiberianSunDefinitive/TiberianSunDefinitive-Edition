@@ -14,11 +14,13 @@
  */
 
 #include "airjet.h"
+#include "carrierwalkmath.h"
 #include "gpumuzzle.h"
 #include "leapfxmath.h"
 #include "meshdeploy.h"
 #include "meshformat.h"
 #include "meshvehicle.h"
+#include "transportexit.h"
 
 #include <algorithm>
 #include <array>
@@ -1194,6 +1196,21 @@ void Test_Muzzles(void)
 		Check(std::equal(again, again + 3, seen[0]), "and then the first once more");
 	}
 
+	MuzzlePlace const * const nose = Find_Muzzle("HMEC", false, 3);
+	MuzzlePlace const * const missiles = Find_Muzzle("HMEC", false, 0);
+	Check(nose != nullptr && missiles != nullptr && nose != missiles && std::strcmp(nose->Node[0], "head") == 0, "the Mk. II's small gun is not one of its missile tubes");
+
+	// A machine that was not drawn: hull to the left, turret straight on, as the drawn one would have it.
+	int const parents[] = { -1, 0, 1 };
+	float const pivots[][3] = { { 0.0f, 0.0f, 1.0f }, { -2.0f, 0.0f, 9.0f }, { 5.0f, 0.0f, 2.0f } };
+	float const tip[3] = { 10.0f, 1.0f, 0.0f };
+	float at[3];
+	float const quarter = std::acos(0.0f);
+	Standing_Point(2, 1, parents, pivots, quarter, -quarter, tip, at);
+	Check(Near(at[0], 15.0f) && Near(at[1], -1.0f) && Near(at[2], 12.0f), "a muzzle on a turned turret is where the turret points");
+	Standing_Point(2, -1, parents, pivots, quarter, -quarter, tip, at);
+	Check(Near(at[0], -1.0f) && Near(at[1], 13.0f) && Near(at[2], 12.0f), "and without a turret where the hull points");
+
 	Check(Shift_Left(0.0, 700.0) == 1.0f && Shift_Left(700.0, 700.0) == 0.0f && Shift_Left(9000.0, 700.0) == 0.0f && Shift_Left(0.0, 0.0) == 0.0f, "a shot starts at the muzzle and ends on its true path");
 	float worst = 0.0f;
 	for (int k = 1; k <= 100; ++k) {
@@ -1491,6 +1508,12 @@ void Test_Used_Texels(void)
 	std::vector<uint8_t> chain(GpuMeshFormat::Mip_Chain_Bytes(4, 4));
 	GpuMeshFormat::Build_Mip_Chain(src.data(), {}, 4, 4, false, chain.data());
 	Check(chain[4u * 4u * 4u] == 64u, "without marks every texel counts toward the smaller level");
+
+	// A night picture's lit window next to the black between the islands: marked, it keeps its light in every level.
+	std::vector<uint8_t> marked(4u * 4u, 0u);
+	marked[0] = 1u;
+	GpuMeshFormat::Build_Mip_Chain(src.data(), marked, 4, 4, true, chain.data());
+	Check(chain[4u * 4u * 4u] == 255u && chain[4u * 4u * 4u + 2u * 2u * 4u] == 255u, "black that no triangle wears does not dim a lit window");
 }
 
 // A crusher's two drums: named, on their pivots' axes, both fronts toward the gap between them, whatever the hull does.
@@ -1499,6 +1522,7 @@ void Test_Harvesters(void)
 	Check(std::strcmp(Harvester_Look("HARV", false), "HARV") == 0 && std::strcmp(Harvester_Look("HORV", false), "HORV") == 0, "GDI has its tanker and empty bed");
 	Check(std::strcmp(Harvester_Look("HARV", true), "NHARV") == 0 && std::strcmp(Harvester_Look("HORV", true), "NHORV") == 0, "Nod keeps the stock truck at the refinery");
 	Check(Harvester_Look("HARVEST", true) == nullptr && Harvester_Look("HVR", false) == nullptr, "other graphics keep their looks");
+	Check(std::strcmp(Harvester_Tank("HORV"), "HARV_TANK") == 0 && std::strcmp(Harvester_Tank("NHORV"), "NHARV_TANK") == 0 && Harvester_Tank("HARV") == nullptr, "each emptied truck has its tank, a full one carries it");
 
 	for (bool stock : { false, true }) {
 		TestVehicle v;
@@ -1537,6 +1561,75 @@ void Test_Harvesters(void)
 	}
 }
 
+// A turret that hangs on another part than the hull stands and turns where the model has it.
+void Test_Firehawk(void)
+{
+	TestVehicle v;
+	int const hull = v.Node("hull", -1, 0.0f, 0.0f, 0.0f);
+	int const gear = v.Node("gear", hull, 0.0f, 0.0f, 0.0f);
+	v.Vert(hull, 0.0f, 0.0f, 4.9f);
+	v.Vert(gear, -4.0f, 3.0f, 0.0f);
+	v.Measure();
+	VehiclePoseInput in;
+	in.Hull = Multiply(Mat34::Translation(2.0f, 1.0f, 8.0f), Mat34::RotY(-0.3f));
+	auto const nodes = v.Pose(in);
+	struct Sample { int Height; float Retraction; };
+	constexpr Sample samples[] = { { -1, 0.0f }, { 0, 0.0f }, { 45, 0.15625f }, { 90, 0.5f }, { 179, 0.99991f } };
+	for (Sample const & s : samples) {
+		Mat34 leg = nodes[gear];
+		Check(Pose_Firehawk_Gear(s.Height, leg), "Firehawk gear remains visible below 180 leptons");
+		Point const wheel = Apply(leg, -4.0f, 3.0f, 0.0f);
+		Point const expected = Apply(nodes[hull], -4.0f * (1.0f - s.Retraction), 3.0f * (1.0f - s.Retraction), 4.9f * s.Retraction);
+		Check(Apart(wheel, expected) < 0.001f, "Firehawk gear retracts smoothly toward the pitched fuselage");
+	}
+	for (int height : { 180, 500 }) {
+		Mat34 leg = nodes[gear];
+		Check(!Pose_Firehawk_Gear(height, leg), "Firehawk gear is hidden at and above 180 leptons");
+	}
+
+	LampPlace const * lamps = Find_Lamps("FHAWK");
+	Check(lamps && lamps->Head.One && Near(lamps->Head.X, 17.8f) && Near(lamps->Head.Y, 0.0f) && Near(lamps->Head.Z, 3.22f),
+		"Firehawk landing light is centered under the nose");
+	Check(lamps && lamps->Tail.One && Near(lamps->Tail.X, -17.3f) && Near(lamps->Tail.Y, 0.0f) && Near(lamps->Tail.Z, 7.10f),
+		"Firehawk beacon sits above the tail");
+	if (lamps) {
+		float left[3], right[3], aim;
+		Lamp_Points(lamps->Wing, hull, v.Parents.data(), v.Pivot_Table(), nodes.data(), left, right, aim);
+		Check(Apart({ left[0], left[1], left[2] }, Apply(nodes[hull], -9.3f, 19.15f, 3.78f)) < 0.001f
+			&& Apart({ right[0], right[1], right[2] }, Apply(nodes[hull], -9.3f, -19.15f, 3.78f)) < 0.001f,
+			"Firehawk navigation lamps follow opposite wingtips");
+	}
+}
+
+
+void Test_Turret_On_A_Base(void)
+{
+	TestVehicle v;
+	int const hull = v.Node("hull", -1, 0.0f, 0.0f, 0.0f);
+	int const base = v.Node("base", hull, 8.0f, 0.0f, 8.0f);
+	int const turret = v.Node("turret", base, 0.0f, 0.0f, 1.0f);
+	int const barrel = v.Node("barrel", turret, 3.0f, 0.0f, 3.2f);
+	v.Measure();
+	VehiclePoseInput in;
+	in.Hull = Multiply(Mat34::RotZ(0.6f), Mat34::RotY(0.2f));
+	in.TurretX = 8.0f;		// art.ini TurretOffset=64.
+	std::vector<Mat34> const bare = v.Pose(in);
+	in.HasTurret = true;
+	in.Turret = Multiply(in.Hull, Mat34::Translation(in.TurretX, 0.0f, 0.0f));
+	std::vector<Mat34> const ahead = v.Pose(in);
+	bool same = true;
+	for (int n : { base, turret, barrel }) {
+		for (int k = 0; k < 12; ++k) {
+			same = same && Near(ahead[size_t(n)].M[k], bare[size_t(n)].M[k], 1.0e-4f);
+		}
+	}
+	Check(same, "straight ahead, a turret on a base of its own is where the model has it");
+	in.Turret = Multiply(in.Turret, Mat34::RotZ(0.7f));
+	std::vector<Mat34> const aside = v.Pose(in);
+	Check(Near(aside[size_t(turret)].M[3], bare[size_t(turret)].M[3], 1.0e-4f) && Near(aside[size_t(turret)].M[11], bare[size_t(turret)].M[11], 1.0e-4f)
+		&& !Near(aside[size_t(barrel)].M[3], bare[size_t(barrel)].M[3], 0.1f), "and it turns on the spot there");
+}
+
 void Test_Drums(void)
 {
 	Check(Node_Role("drum_u") == ROLE_DRUM_UPPER && Node_Role("drum_l") == ROLE_DRUM_LOWER && Node_Role("drum_x") == ROLE_RIDE, "the drums go by their names");
@@ -1572,6 +1665,10 @@ void Test_Muzzle_Turns(void)
 		Check(Find_Muzzle(model, false) != nullptr && Find_Muzzle(model, true) == nullptr, "Nod's first four have their muzzles");
 	}
 	unsigned shot = 0;
+	MuzzlePlace const * const bay = Find_Muzzle("ORCAB", false);
+	MuzzlePlace const * const bay_2 = Find_Muzzle("ORCAB_2", false);
+	Check(bay != nullptr && bay_2 != nullptr && bay != bay_2 && bay != Find_Muzzle("ORCA", false), "each look of the bomber has its own bay");
+	Check(Muzzle_Side(*bay, 0, 0u, shot) != Muzzle_Side(*bay, 0, 1u, shot), "its bombs leave the two sides of the bay in turn");
 	MuzzlePlace const & bike = *Find_Muzzle("BIKE", false);
 	Check(Muzzle_Side(bike, 0, 0u, shot) == 0 && Muzzle_Side(bike, 0, 1u, shot) == 1 && Muzzle_Side(bike, 0, 2u, shot) == 0, "single missiles leave the two pods in turn");
 	MuzzlePlace const & stealth = *Find_Muzzle("STNK", false);
@@ -1657,16 +1754,73 @@ void Test_Lamps(void)
 		Check(place.Tail.Z == 0.0f || place.Tail.X < 0.0f || std::strcmp(place.Model, "ORCAB") == 0, "taillights are behind");
 		for (LampSpot const & spot : { place.Head, place.Tail, place.Wing }) {
 			Check(spot.Z == 0.0f || spot.One || spot.Y > 0.0f, "a pair is some way apart");
+			Check(!spot.OnTurret || spot.Node == nullptr, "and on one part of the machine");
 		}
 	}
 	Check(Find_Lamps("NONE") == nullptr, "a machine without a row keeps the voxel's places");
 	Check(Find_Lamps("ORCA_2") != nullptr && Find_Lamps("ORCA_2") == Find_Lamps("ORCA"), "a second look has its type's lamps");
 	Check(Find_Lamps("ORCAB_2") != nullptr && Find_Lamps("ORCAB") != nullptr && Find_Lamps("ORCAB_2") != Find_Lamps("ORCAB"), "or its own");
+
+	// A lamp goes where its node goes.
+	int const parents[2] = { -1, 0 };
+	float const pivots[2][3] = { { 0.0f, 0.0f, 0.0f }, { -2.0f, 0.0f, 20.0f } };
+	LampSpot const spot{ 8.0f, 6.0f, 25.0f, false, true };
+	Mat34 nodes[2] = { Mat34::Identity(), Mat34::Translation(-2.0f, 0.0f, 20.0f) };
+	float left[3];
+	float right[3];
+	float aim = 1.0f;
+	Lamp_Points(spot, 1, parents, pivots, nodes, left, right, aim);
+	Check(Near(left[0], 8.0f) && Near(left[1], 6.0f) && Near(left[2], 25.0f) && Near(right[0], 8.0f) && Near(right[1], -6.0f) && Near(aim, 0.0f), "at rest the lamps are where the table has them");
+	nodes[1] = Multiply(nodes[1], Mat34::RotZ(0.5f * PI_F));
+	Lamp_Points(spot, 1, parents, pivots, nodes, left, right, aim);
+	Check(Near(left[0], -8.0f) && Near(left[1], 10.0f) && Near(right[0], 4.0f) && Near(right[1], 10.0f) && Near(aim, 0.5f * PI_F), "they go round with the turret");
+	nodes[0] = Mat34::RotY(-0.5f);
+	Lamp_Points({ 20.0f, 0.0f, 0.0f, true }, 0, parents, pivots, nodes, left, right, aim);
+	Check(Near(left[0], 20.0f * std::cos(0.5f)) && Near(left[2], 20.0f * std::sin(0.5f)) && Near(right[2], left[2]) && Near(aim, 0.0f), "and rise with the nose of a hull on a slope");
+
+	// Exact flare projection aligns with vs_gpumesh tactical coordinates minus the 0.5 pixel-center offset.
+	float px[2] = {};
+	float const origin[3] = { 0.0f, 0.0f, 0.0f };
+	Project_Lamp_Px(100.0f, 200.0f, origin, px);
+	Check(Near(px[0], 99.5f) && Near(px[1], 199.5f), "lamp projection centers on the draw point");
+	float const off[3] = { 10.0f, 4.0f, 8.0f };
+	Project_Lamp_Px(100.0f, 200.0f, off, px);
+	float const expect_x = 100.0f + INV_SQRT2 * (off[0] + off[1]) - 0.5f;
+	float const expect_y = 200.0f - (0.5f * INV_SQRT2 * (-off[0] + off[1]) + SIN_60 * off[2]) - 0.5f;
+	Check(Near(px[0], expect_x) && Near(px[1], expect_y), "lamp projection matches the mesh isometric projection");
 }
 
 // A rotor in the open is no lift duct, and it is seen to turn the way it turns.
 void Test_Rotor(void)
 {
+	TestVehicle tandem;
+	int const body = tandem.Node("hull", -1, 0, 0, 0);
+	int const front = tandem.Node("fan_fore3", body, 11, 0, 14);
+	int const rear = tandem.Node("fan_aft3", body, -13, 0, 17);
+	tandem.Vert(body, 0, 0, 0);
+	for (int n : {front, rear}) {
+		tandem.Vert(n, 16, 0, 0);
+		tandem.Vert(n, -8, 13.86f, 0);
+		tandem.Vert(n, -8, -13.86f, 0);
+	}
+	tandem.Measure();
+	VehiclePoseInput flying;
+	flying.FanRad = 0.4f;
+	auto const pose = tandem.Pose(flying);
+	Check(tandem.Parts.HasRotor && tandem.Parts.DuctCount == 0 && tandem.Parts.Blades == 3, "tandem rotors produce no jet");
+	Check(Near(pose[front].M[3], 11) && Near(pose[rear].M[3], -13) && Near(pose[rear].M[11], 17), "the rear mast stands higher");
+	Check(Near(pose[front].M[1], -pose[rear].M[1]) && std::abs(pose[front].M[1]) > .3f, "tandem rotors counter-rotate");
+	tandem.Names[front] = "fan_main4";
+	tandem.Names[rear] = "tailfan_port";
+	tandem.Measure();
+	Check(tandem.Parts.Blades == 4 && tandem.Parts.Role[rear] == ROLE_TAILFAN, "a tail rotor turns across the fuselage");
+	tandem.Names[front] = "fan_main5";
+	tandem.Vert(front, 0, -16, 0);
+	tandem.Measure();
+	Check(Near(tandem.Parts.Side[front], 0) && Near(tandem.Pose(flying)[front].M[1], pose[front].M[1]),
+		"asymmetric blade extents do not reverse the main rotor");
+	Check(tandem.Parts.Blades == 5, "the assault helicopter uses five blades");
+
 	float const LOW = -0.45f;
 	TestVehicle v;
 	int const hull = v.Node("hull", -1, 0.0f, 0.0f, 0.0f);
@@ -1713,6 +1867,20 @@ void Test_Stand(void)
 		Check(at - 2.29f >= -STAND_DEEP - 1.0e-5f, "and is never deeper in it");
 		before = at;
 	}
+}
+
+// The middle of a machine by which it is set on a helipad: that of its body, however far its rotor reaches.
+void Test_Middle(void)
+{
+	TestVehicle v;
+	int const hull = v.Node("hull", -1, 0.0f, 0.0f, 0.0f);
+	int const rotor = v.Node("fan_main", hull, 4.0f, 0.0f, 9.0f);
+	v.Vert(hull, -20.0f, -6.0f, 0.0f);
+	v.Vert(hull, 12.0f, 8.0f, 5.0f);
+	v.Vert(rotor, 30.0f, 0.0f, 0.0f);
+	v.Vert(rotor, -30.0f, 1.0f, 0.0f);
+	v.Measure();
+	Check(v.Parts.Role[rotor] == ROLE_FAN && Near(v.Parts.MidX, -4.0f) && Near(v.Parts.MidY, 1.0f), "the middle of an aircraft is that of its body without the rotor");
 }
 
 // One fan in the middle of a machine: one jet, and a trail on either side of it.
@@ -1795,6 +1963,32 @@ void Test_Cards(void)
 		Check(under >= 1.5f && under <= 4.5f, "a picture ends just under its box");
 	}
 
+	// The box a node covers in the view: exact as it was made, never too small however it is turned.
+	NodeSpan span;
+	std::vector<std::array<float, 3>> corners;
+	for (int k = 0; k < 50; ++k) {
+		corners.push_back({ 9.0f * std::sin(1.7f * float(k)), 21.0f * std::sin(2.9f * float(k) + 1.0f), 4.0f + 6.0f * std::cos(4.1f * float(k)) });
+		span.Take(corners.back().data());
+	}
+	for (int turn = 0; turn < 24; ++turn) {
+		float const a = 0.2617994f * float(turn);
+		float const row[3][4] = { { std::cos(a), -std::sin(a), 0.0f, 5.0f }, { std::sin(a), std::cos(a), 0.0f, -3.0f }, { 0.0f, 0.0f, 1.0f, 2.0f } };
+		float box[4] = { 1.0e9f, 1.0e9f, -1.0e9f, -1.0e9f };
+		float seen[4] = { 1.0e9f, 1.0e9f, -1.0e9f, -1.0e9f };
+		span.Add_To(box, row);
+		for (std::array<float, 3> const & p : corners) {
+			NodeSpan::Widen(seen, row[0][0] * p[0] + row[0][1] * p[1] + row[0][3], row[1][0] * p[0] + row[1][1] * p[1] + row[1][3], p[2] + row[2][3]);
+		}
+		for (int side = 0; side < 4; ++side) {
+			float const more = (side < 2) ? seen[side] - box[side] : box[side] - seen[side];
+			Check(more > -1.0e-3f && (turn > 0 || more < 1.0e-3f), "a node lies inside its box in the view");
+		}
+	}
+	float none[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
+	float const still[3][4] = { { 1.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f, 0.0f } };
+	NodeSpan().Add_To(none, still);
+	Check(none[0] == 1.0f && none[3] == 4.0f, "a node without corners takes no room");
+
 	CardShelf shelf;
 	shelf.Size = 100;
 	std::vector<std::array<int, 4>> places;
@@ -1864,6 +2058,9 @@ void Test_Deploy(void)
 		Check(Near(Build_Up_Share(tick / 3, 3 - tick % 3, 3, 0, 16), float(tick) / 45.0f), "the build-up unfolds evenly");
 	}
 	Check(Near(Build_Up_Share(20, 3, 3, 5, 16), 1.0f) && Near(Build_Up_Share(0, 1, 1, 0, 1), 1.0f), "and ends deployed");
+	Check(Build_Up_Waits(true, false, 0) && Build_Up_Waits(true, false, 3), "a build-up that is only ordered has not begun");
+	Check(Build_Up_Waits(false, true, 0) && !Build_Up_Waits(false, true, 1), "nor has one that has not taken its first step");
+	Check(!Build_Up_Waits(false, false, 0), "and a building that stands is whole");
 
 	DeployStep from;
 	DeployStep to;
@@ -2354,7 +2551,7 @@ void Test_Deployed_More(void)
 
 void Test_Special_Models(void)
 {
-	// Repair Vehicle articulated crane
+	// Repair Vehicle articulated crane: responsiveness, 3D surface contact, pre-aim, and claw cycle
 	{
 		float j0[RepairArm::J_COUNT] = {};
 		float v0[RepairArm::J_COUNT] = {};
@@ -2370,6 +2567,87 @@ void Test_Special_Models(void)
 		bool ok = true;
 		for (float c : tip) ok = ok && std::isfinite(c);
 		Check(ok && RepairArm::Burns(1.0f, 1.5f) > 0.9f && RepairArm::Burns(0.5f, 1.5f) == 0.0f, "RepairArm solves, follows, and burns during weld");
+		Check(RepairArm::Burns(1.0f, 0.0f) == 0.0f && RepairArm::Burns(1.0f, 0.25f) > 0.9f, "RepairArm ignites immediately after arrival, never at t=0");
+		Check(RepairArm::Burns(1.0f, 6.6f) == 0.0f, "RepairArm lamp stays dark during mid-cycle claw grip");
+		Check(RepairArm::Cycle_Seconds(90.0f) < 1.0f, "RepairArm broadside unfold cycle is responsive");
+
+		// Solid hull heightfield for a Tick Tank parked broadside 1 cell left of Repair.
+		RepairArm::SurfaceGrid tank_surf;
+		tank_surf.Valid = true;
+		tank_surf.Lo[0] = -18.0f; tank_surf.Hi[0] = 18.0f;
+		tank_surf.Lo[1] = -12.0f; tank_surf.Hi[1] = 12.0f;
+		std::fill(tank_surf.Z, tank_surf.Z + RepairArm::SurfaceGrid::DIM * RepairArm::SurfaceGrid::DIM, 13.0f);
+
+		RepairArm::ContactTarget const c_near = RepairArm::Resolve_Surface_Contact(0.0f, 34.0f, 0.0f, 0.0f, &tank_surf, 12.0f, 10.0f, 0.5f);
+		Check(c_near.Touching && c_near.ShortGap < 0.01f && c_near.Z > 12.5f && c_near.Z < 14.5f,
+			"RepairArm resolves physical armor contact on broadside patient surface");
+
+		// Full unfold + follow arrives quickly and places the lamp tip right on the tank's armor.
+		float jc[RepairArm::J_COUNT] = {};
+		float vc[RepairArm::J_COUNT] = {};
+		float work = 0.0f;
+		float const rate = RepairArm::Cycle_Seconds(90.0f);
+		float elapsed = 0.0f;
+		bool arrived = false;
+		for (int step = 0; step < 120; ++step) {
+			float const dt = 1.0f / 60.0f;
+			elapsed += dt;
+			work = std::min(1.0f, work + dt / rate);
+			RepairArm::Compute_Contact_Joints(work, c_near, 0.5f, goal);
+			RepairArm::Follow(jc, vc, goal, dt);
+			if (work >= 1.0f && RepairArm::Arrived(jc, goal)) {
+				arrived = true;
+				break;
+			}
+		}
+		Check(arrived && elapsed < 1.25f, "RepairArm unfolds and arrives at broadside contact within 1.25s");
+		RepairArm::Matrices(jc, mats);
+		RepairArm::Tip_Point(mats, tip);
+		float const tip_err = std::sqrt((tip[0] - c_near.X) * (tip[0] - c_near.X)
+			+ (tip[1] - c_near.Y) * (tip[1] - c_near.Y) + (tip[2] - c_near.Z) * (tip[2] - c_near.Z));
+		Check(tip_err < 1.5f, "RepairArm lamp tip physically meets the resolved armor contact point");
+
+		// Narrow Recon Bike: lateral weld offset W1 stays clamped on solid bike metal.
+		RepairArm::SurfaceGrid bike_surf;
+		bike_surf.Valid = true;
+		bike_surf.Lo[0] = -14.0f; bike_surf.Hi[0] = 14.0f;
+		bike_surf.Lo[1] = -6.0f; bike_surf.Hi[1] = 6.0f;
+		std::fill(bike_surf.Z, bike_surf.Z + RepairArm::SurfaceGrid::DIM * RepairArm::SurfaceGrid::DIM, 9.0f);
+		RepairArm::ContactTarget const c_bike = RepairArm::Resolve_Surface_Contact(0.0f, 34.0f, 0.5f * PI_F, 0.0f, &bike_surf, 8.0f, 8.0f, 3.5f);
+		Check(c_bike.Touching && std::fabs(c_bike.X) <= 7.0f, "RepairArm clamps lateral weld spots onto narrow bike hull");
+
+		// Tall walker (Titan Z=48): welds reachable flank instead of sky.
+		RepairArm::SurfaceGrid tall_surf = tank_surf;
+		std::fill(tall_surf.Z, tall_surf.Z + RepairArm::SurfaceGrid::DIM * RepairArm::SurfaceGrid::DIM, 48.0f);
+		RepairArm::ContactTarget const c_tall = RepairArm::Resolve_Surface_Contact(0.0f, 34.0f, 0.0f, 0.0f, &tall_surf, 12.0f, 10.0f, 0.5f);
+		Check(c_tall.Touching && c_tall.Z <= 19.5f && c_tall.Z >= 12.0f, "RepairArm contacts reachable side armor on tall walkers");
+
+		// 2-cell patient reports out-of-contact cleanly and extends arm clearly past front bumper within RAM_MAX.
+		RepairArm::ContactTarget const c_far = RepairArm::Resolve_Surface_Contact(0.0f, 68.0f, 0.0f, 0.0f, &tank_surf, 12.0f, 10.0f, 0.5f);
+		Check(!c_far.Touching && c_far.ShortGap > 2.0f, "RepairArm reports non-contact for 2-cell fallback patient");
+		RepairArm::ContactTarget const c_far_fwd = RepairArm::Resolve_Surface_Contact(68.0f, 0.0f, 0.0f, 0.0f, &tank_surf, 12.0f, 10.0f, 0.5f);
+		float far_goal[RepairArm::J_COUNT] = {};
+		RepairArm::Compute_Contact_Joints(1.0f, c_far_fwd, 0.5f, far_goal);
+		RepairArm::Matrices(far_goal, mats);
+		RepairArm::Tip_Point(mats, tip);
+		Check(far_goal[RepairArm::J_RAM] <= RepairArm::RAM_MAX + 1e-4f && tip[0] > 19.0f && tip[2] > 13.5f,
+			"RepairArm 2-cell fallback extends clearly past front nose inside IK envelope");
+
+		// Pre-aim poised stance keeps boom stowed while lifting and turning turntable.
+		float ready[RepairArm::J_COUNT] = {};
+		RepairArm::Compute_Ready_Joints(0.0f, 34.0f, ready);
+		Check(Near(ready[RepairArm::J_LIFT], 1.0f, 1e-4f) && ready[RepairArm::J_TURN] > 60.0f && Near(ready[RepairArm::J_BOOM], 0.0f, 1e-4f),
+			"RepairArm pre-aim lifts and slews turntable while keeping upper arm stowed");
+
+		// Sub-stepped Follow remains finite and converges even with large 0.2s frame dt.
+		float jl[RepairArm::J_COUNT] = {};
+		float vl[RepairArm::J_COUNT] = {};
+		for (int i = 0; i < 15; ++i) {
+			RepairArm::Follow(jl, vl, goal, 0.2f);
+		}
+		bool finite_large_dt = true;
+		for (float x : jl) finite_large_dt = finite_large_dt && std::isfinite(x);
+		Check(finite_large_dt && RepairArm::Arrived(jl, goal), "RepairArm sub-stepped Follow stays stable at large dt");
 	}
 	// Dropship & Montauk
 	Check(Near(Dropship_Engine_Pitch(0.0f), 0.0f) && Near(Dropship_Engine_Pitch(1.0f), -0.5f * PI_F), "Dropship engine tilts -90 deg");
@@ -2409,6 +2687,41 @@ void Test_Special_Models(void)
 	}
 	// Barrel recoil scaling and muzzle/lamp table entries
 	Check(Near(Barrel_Recoil_Scale("TDJEEP"), 0.4f) && Near(Barrel_Recoil_Scale("TDM113"), 0.4f), "MG barrel recoil scale 0.4");
+	Check(Near(Barrel_Recoil_Scale("BGGY"), 0.4f), "the buggy's guns kick as little as the Humvee's");
+	{
+		// The buggy's guns turn on their stand, though the voxel has no axis for them, and their mouths go round with them.
+		float const pivots[3][3] = { { 0.0f, 0.0f, 0.0f }, { BGGY_STAND, 0.0f, 15.87f }, { BGGY_PIN - BGGY_STAND, 0.0f, 0.73f } };
+		int const parents[3] = { -1, 0, 1 };
+		VehicleParts parts;
+		parts.Role[1] = ROLE_TURRET;
+		parts.Role[2] = ROLE_BARREL;
+		parts.HasTurret = parts.HasBarrel = true;
+		VehiclePoseInput in;
+		in.HasTurret = true;
+		in.TurretX = Turret_Axis("BGGY", 0.0f);
+		MuzzlePlace const & guns = *Find_Muzzle("BGGY", false);
+		bool stands = true;
+		bool reaches = true;
+		for (int k = 0; k < 8; k++) {
+			float const turned = float(k) * PI_F / 4.0f;
+			in.Turret = Multiply(Mat34::Translation(in.TurretX, 0.0f, 0.0f), Mat34::RotZ(turned));
+			Mat34 world[RIG_NODES_MAX];
+			Evaluate_Vehicle_Nodes(parts, pivots, parents, 3, in, world);
+			stands = stands && Near(world[1].M[3], BGGY_STAND) && Near(world[1].M[7], 0.0f);
+			float mouth[2][3];
+			for (int side = 0; side < 2; side++) {
+				float local[3];
+				Muzzle_Point(guns, side, 0u, local);
+				world[2].Transform_Point(local[0], local[1], local[2], mouth[side][0], mouth[side][1], mouth[side][2]);
+			}
+			float const x = 0.5f * (mouth[0][0] + mouth[1][0]) - BGGY_STAND;
+			float const y = 0.5f * (mouth[0][1] + mouth[1][1]);
+			reaches = reaches && Near(x, 7.23f * std::cos(turned)) && Near(y, 7.23f * std::sin(turned)) && Near(mouth[0][2], 17.0f);
+		}
+		Check(stands, "the buggy's turret stays on its stand, whichever way it turns");
+		Check(reaches, "and the shots leave where its guns point");
+		Check(Turret_Axis("HVR", -8.0f) == -8.0f && Turret_Axis(nullptr, 1.0f) == 1.0f, "every other turret turns where art.ini has it");
+	}
 	Check(Near(Barrel_Recoil_Scale("TDMLRS"), 0.5f) && Near(Barrel_Recoil_Scale("HVR"), 0.5f), "MLRS/HVR barrel recoil scale 0.5");
 	Check(Near(Barrel_Recoil_Scale("TD1TNK"), 2.0f) && Near(Barrel_Recoil_Scale("TTNK"), 2.0f), "Light tank/TTNK recoil scale 2.0");
 	Check(Near(Barrel_Recoil_Scale("TD2TNK"), 2.5f) && Near(Barrel_Recoil_Scale("TD4TNK"), 2.5f) && Near(Barrel_Recoil_Scale("4TNK"), 2.5f), "Medium/Mammoth recoil scale 2.5");
@@ -2507,6 +2820,368 @@ void Test_Special_Models(void)
 	}
 }
 
+void Test_Transport_Doors(void)
+{
+	// Case-insensitive rear and front ramp / door node detection and unrelated node exclusion.
+	for (char const * match : { "ramp", "RAMP", "Ramp", "rear_door", "REAR_DOOR", "Rear_Door", "door", "DOOR", "hatch", "HATCH", "rear_ramp", "Rear_Hatch", "front_ramp", "FRONT_DOOR", "bow_ramp" }) {
+		Check(Is_Transport_Door_Node(match), "transport ramp/door node name matched case-insensitively");
+	}
+	for (char const * unrelated : { "", "hull", "turret", "barrel", "wheel_rl", "drill", "flank_doors", "door_l", "door_r", "fan_l" }) {
+		Check(!Is_Transport_Door_Node(unrelated), "unrelated vehicle node name excluded from transport door hinge");
+	}
+	Check(!Is_Transport_Door_Node(nullptr), "null node name excluded from transport door hinge");
+
+	// Hinge rotation at TransportDoor = 0.0, 0.5, 1.0 across all supported rear door node names,
+	// verifying hull, turret, barrel, cupola hatch on turret, wheel_rl, and drill never hinge.
+	for (char const * door_name : { "ramp", "Rear_Door", "DOOR", "Hatch" }) {
+		TestVehicle apc;
+		int const hull = apc.Node("hull", -1, 0.0f, 0.0f, 0.0f);
+		int const turret = apc.Node("turret", hull, 0.0f, 0.0f, 14.9f);
+		int const barrel = apc.Node("barrel", turret, 2.6f, 0.0f, 3.0f);
+		int const cupola = apc.Node("hatch", turret, 0.0f, 1.5f, 2.0f);
+		int const wheel_rl = apc.Node("wheel_rl", hull, -11.0f, 8.0f, 3.2f);
+		int const drill = apc.Node("drill", hull, 17.0f, 0.0f, 7.6f);
+		int const rear_door = apc.Node(door_name, hull, -19.43f, 0.0f, 4.30f);
+		apc.Vert(hull, 0.0f, 0.0f, 0.0f);
+		apc.Vert(wheel_rl, 3.0f, 0.0f, 0.0f);
+		apc.Vert(rear_door, 0.0f, 0.0f, 9.90f);
+		apc.Measure();
+
+		Check(apc.Parts.HasTransportDoor, "hull-mounted rear door node detected");
+		Check((apc.Parts.TransportDoorNodes & (1u << unsigned(rear_door))) != 0u, "rear door node bit set");
+		for (int other : { hull, turret, barrel, cupola, wheel_rl, drill }) {
+			Check((apc.Parts.TransportDoorNodes & (1u << unsigned(other))) == 0u, "unrelated or turret-parented node not marked as transport door");
+		}
+
+		VehiclePoseInput in0, in_half, in_full;
+		in0.HasTurret = in_half.HasTurret = in_full.HasTurret = true;
+		in0.TransportDoor = 0.0f;
+		in_half.TransportDoor = 0.5f;
+		in_full.TransportDoor = 1.0f;
+
+		std::vector<Mat34> const w0 = apc.Pose(in0);
+		std::vector<Mat34> const wh = apc.Pose(in_half);
+		std::vector<Mat34> const wf = apc.Pose(in_full);
+
+		// Hinge pivot stays pinned while upper door tip swings backward (-X) and downward (-Z) onto the ground.
+		Check(Apart(Apply(w0[rear_door], 0.0f, 0.0f, 0.0f), Point{ -19.43f, 0.0f, 4.30f }) < 1.0e-4f, "closed door hinge at pivot");
+		Check(Apart(Apply(wh[rear_door], 0.0f, 0.0f, 0.0f), Point{ -19.43f, 0.0f, 4.30f }) < 1.0e-4f, "half-open door hinge stays pinned");
+		Check(Apart(Apply(wf[rear_door], 0.0f, 0.0f, 0.0f), Point{ -19.43f, 0.0f, 4.30f }) < 1.0e-4f, "open door hinge stays pinned");
+
+		Point const tip0 = Apply(w0[rear_door], 0.0f, 0.0f, 9.90f);
+		Point const tiph = Apply(wh[rear_door], 0.0f, 0.0f, 9.90f);
+		Point const tipf = Apply(wf[rear_door], 0.0f, 0.0f, 9.90f);
+		Check(Near(tip0.X, -19.43f) && Near(tip0.Z, 14.20f), "closed door tip stands upright at lintel");
+		Check(tiph.X < -27.0f && tiph.Z < 11.0f && tiph.Z > 5.0f, "half-open door tip swings aft and midway down");
+		Check(tipf.X < -28.5f && tipf.Z < 1.5f, "fully open door tip lowers onto ground behind hull");
+		Check(Near(tiph.X, -19.43f + 9.90f * std::sin(Transport_Door_Rad(0.5f)), 1.0e-3f)
+			&& Near(tiph.Z, 4.30f + 9.90f * std::cos(Transport_Door_Rad(0.5f)), 1.0e-3f), "half-open hinge matches RotY");
+		Check(Near(tipf.X, -19.43f + 9.90f * std::sin(Transport_Door_Rad(1.0f)), 1.0e-3f)
+			&& Near(tipf.Z, 4.30f + 9.90f * std::cos(Transport_Door_Rad(1.0f)), 1.0e-3f), "full-open hinge matches RotY");
+
+		float worst_other = 0.0f;
+		for (int other : { hull, turret, barrel, cupola, wheel_rl, drill }) {
+			for (int k = 0; k < 12; ++k) {
+				worst_other = std::max(worst_other, std::fabs(w0[size_t(other)].M[k] - wh[size_t(other)].M[k]));
+				worst_other = std::max(worst_other, std::fabs(w0[size_t(other)].M[k] - wf[size_t(other)].M[k]));
+			}
+		}
+		Check(worst_other < 1.0e-6f, "hull, turret, barrel, cupola hatch, wheels, and drill are untouched by TransportDoor");
+	}
+
+	// Measured TSM hull doorway table entries & ground-aware rigged ramp opening angle (bow for APC/APCW, stern for others).
+	Check(Near(Transport_Door_Rad(1.0f), -TRANSPORT_DOOR_OPEN_RAD, 1.0e-5f), "default Transport_Door_Rad(-108 deg) preserved when unspecified");
+	Check(Near(Transport_Door_Rad(1.0f, static_cast<TransportDoorPlace const *>(nullptr)), -TRANSPORT_DOOR_OPEN_RAD, 1.0e-5f), "null TransportDoorPlace falls back to -108 deg");
+	for (char const * model : { "APC", "APC_2", "APCW" }) {
+		TransportDoorPlace const * const place = Find_Transport_Door(model);
+		Check(place != nullptr && place->Front && place->HingeX > 13.0f && place->LeanX > 0.0f && place->HalfWidth >= 3.5f
+			&& place->TopZ > place->HingeZ && place->HingeZ >= place->GroundZ, "front bow TRANSPORT_DOOR_PLACES entry valid");
+		if (place != nullptr) {
+			float const full_rad = Transport_Door_Full_Open_Rad(*place);
+			Check(full_rad >= TRANSPORT_DOOR_FRONT_MIN_OPEN_RAD - 1.0e-5f && full_rad <= TRANSPORT_DOOR_FRONT_MAX_OPEN_RAD + 1.0e-5f && full_rad > 0.0f,
+				"bow ramp full-open angle has positive RotY sign within [+25 deg, +125 deg]");
+			Check(Near(Transport_Door_Rad(1.0f, *place), full_rad, 1.0e-5f)
+				&& Near(Transport_Door_Rad(0.5f, place), 0.5f * full_rad, 1.0e-5f),
+				"Transport_Door_Rad preserves positive bow ramp opening angle");
+		}
+	}
+	for (char const * model : { "SAPC", "TDM113", "MNTK" }) {
+		TransportDoorPlace const * const place = Find_Transport_Door(model);
+		Check(place != nullptr && !place->Front && place->HingeX < -13.0f && place->HalfWidth > 3.5f
+			&& place->TopZ > place->HingeZ && place->HingeZ >= place->GroundZ, "stern TRANSPORT_DOOR_PLACES entry valid");
+		if (place != nullptr) {
+			float const full_rad = Transport_Door_Full_Open_Rad(*place);
+			Check(full_rad <= TRANSPORT_DOOR_MAX_OPEN_RAD + 1.0e-5f && full_rad >= TRANSPORT_DOOR_MIN_OPEN_RAD - 1.0e-5f && full_rad < 0.0f,
+				"stern ground-aware full-open angle clamped within [-125 deg, -85 deg] with negative RotY sign");
+			Check(Near(Transport_Door_Rad(1.0f, *place), full_rad, 1.0e-5f)
+				&& Near(Transport_Door_Rad(0.5f, place), 0.5f * full_rad, 1.0e-5f),
+				"Transport_Door_Rad scales stern hull-specific ground-contact angle cleanly");
+		}
+	}
+
+	// Ground-contact accuracy of rigged front bow ramp (APC, APCW) and stern ramp (SAPC, TDM113, MNTK).
+	for (char const * model : { "APC", "APCW", "SAPC", "TDM113", "MNTK" }) {
+		TransportDoorPlace const * const place = Find_Transport_Door(model);
+		Check(place != nullptr, "transport place lookup succeeds for ground-contact test");
+		if (place == nullptr) {
+			continue;
+		}
+		float const dz = place->TopZ - place->HingeZ;
+		float const ramp_len = std::hypot(place->LeanX, dz);
+		TestVehicle hull_rig;
+		int const hull = hull_rig.Node("hull", -1, 0.0f, 0.0f, 0.0f);
+		int const ramp = hull_rig.Node("ramp", hull, place->HingeX, 0.0f, place->HingeZ);
+		hull_rig.Vert(hull, 0.0f, 0.0f, place->GroundZ);
+		hull_rig.Vert(ramp, place->LeanX, 0.0f, dz);
+		hull_rig.Measure();
+
+		VehiclePoseInput in_closed, in_open;
+		in_closed.TransportDoor = 0.0f;
+		in_open.TransportDoor = 1.0f;
+		in_open.TransportDoorOpenRad = Transport_Door_Full_Open_Rad(*place);
+		std::vector<Mat34> const closed = hull_rig.Pose(in_closed);
+		std::vector<Mat34> const posed = hull_rig.Pose(in_open);
+
+		Point const hng = Apply(posed[ramp], 0.0f, 0.0f, 0.0f);
+		Point const tip0 = Apply(closed[ramp], place->LeanX, 0.0f, dz);
+		Point const tip = Apply(posed[ramp], place->LeanX, 0.0f, dz);
+		Check(Apart(hng, Point{ place->HingeX, 0.0f, place->HingeZ }) < 1.0e-4f, "ground-aware ramp hinge stays pinned");
+		Check(Near(tip0.X, place->HingeX + place->LeanX, 1.0e-3f) && Near(tip0.Z, place->TopZ, 1.0e-3f), "closed ramp tip sits on bow/stern lip");
+		if (place->Front) {
+			Check(tip.X > place->HingeX + 0.70f * ramp_len && tip.X > tip0.X, "bow ramp tip folds forward ahead of hull");
+			Check(Near(tip.Z, place->GroundZ + 0.25f, 0.05f) && tip.Z >= place->GroundZ, "bow ramp tip reaches ground/waterline cleanly without plunging");
+		} else {
+			Check(tip.X < place->HingeX - 0.80f * ramp_len, "stern ramp tip folds aft behind hull");
+			Check(Near(tip.Z, place->GroundZ + 0.25f, 0.05f), "stern ramp tip touches ground lip cleanly without floating or plunging");
+		}
+	}
+
+	// Straight fallback exit slide stays strictly on the door side and never slides soldiers across the hull.
+	{
+		TransportDoorPlace const * const apc = Find_Transport_Door("APC");
+		TransportDoorPlace const * const sapc = Find_Transport_Door("SAPC");
+		Check(apc != nullptr && sapc != nullptr, "APC and SAPC places found for slide check");
+		if (apc != nullptr && sapc != nullptr) {
+			Check(Transport_Exit_Slide_Clear(*apc, 34.0f, 0.0f), "APC front cell allows bow exit slide");
+			Check(Transport_Exit_Slide_Clear(*apc, 24.0f, 24.0f) && Transport_Exit_Slide_Clear(*apc, 24.0f, -24.0f), "APC front flanks allow bow exit slide");
+			Check(!Transport_Exit_Slide_Clear(*apc, 0.0f, 34.0f) && !Transport_Exit_Slide_Clear(*apc, 0.0f, -34.0f), "APC side cells block cross-hull slide");
+			Check(!Transport_Exit_Slide_Clear(*apc, -24.0f, 24.0f) && !Transport_Exit_Slide_Clear(*apc, -34.0f, 0.0f), "APC rear cells block cross-hull slide");
+
+			Check(Transport_Exit_Slide_Clear(*sapc, -34.0f, 0.0f) && Transport_Exit_Slide_Clear(*sapc, -24.0f, 24.0f), "SAPC rear cells allow stern exit slide");
+			Check(!Transport_Exit_Slide_Clear(*sapc, 0.0f, 34.0f) && !Transport_Exit_Slide_Clear(*sapc, 34.0f, 0.0f), "SAPC side/front cells block cross-hull slide");
+		}
+	}
+
+	// CarrierWalkMath: APC boards and exits over bow ramp and routes around hull when placed beside/behind; SAPC stays aft.
+	{
+		CarrierWalkMath::Carrier apc_c, sapc_c;
+		Check(CarrierWalkMath::Find("APC", apc_c) && apc_c.Front && apc_c.SillX > 0.0f && apc_c.Foot > apc_c.BoxFront && apc_c.TipX > apc_c.SillX,
+			"CarrierWalkMath configures APC at the bow");
+		Check(CarrierWalkMath::Find("SAPC", sapc_c) && !sapc_c.Front && sapc_c.SillX < 0.0f && sapc_c.Foot < sapc_c.BoxRear && sapc_c.TipX < sapc_c.SillX,
+			"CarrierWalkMath keeps SAPC at the stern");
+
+		auto const Inside_Solid_Apc = [](CarrierWalkMath::Place const & p) {
+			return p.X > -19.5f && p.X < 19.5f && std::fabs(p.Y) < 11.0f;
+		};
+
+		// Boarding APC from behind the stern walks around the hull to the bow ramp and climbs aboard.
+		{
+			CarrierWalkMath::Man man;
+			man.At = { -34.0f, 0.5f, 0.0f };
+			man.Aboard = true;
+			bool door_opened = false;
+			bool clipped_hull = false;
+			for (int step = 0; step < 240 && man.Way != CarrierWalkMath::Leg::ABOARD; ++step) {
+				CarrierWalkMath::Advance(man, apc_c, man.At, 0.02f);
+				if (man.Way == CarrierWalkMath::Leg::TO_RAMP && Inside_Solid_Apc(man.At)) clipped_hull = true;
+				if (CarrierWalkMath::Needs_Door(man, apc_c)) door_opened = true;
+			}
+			Check(man.Way == CarrierWalkMath::Leg::ABOARD && door_opened && !clipped_hull,
+				"APC boarding from stern walks around hull, opens bow ramp, and climbs aboard cleanly");
+		}
+
+		// Leaving APC to front, side, and behind (e.g. blocked front / Classic rules) exits bow ramp and never cuts through hull.
+		for (CarrierWalkMath::Place target : {
+			CarrierWalkMath::Place{ 34.0f, 0.0f, 0.0f },
+			CarrierWalkMath::Place{ 0.0f, 34.0f, 0.0f },
+			CarrierWalkMath::Place{ -34.0f, 0.0f, 0.0f },
+			CarrierWalkMath::Place{ -6.0f, 13.5f, 0.0f } }) {
+			CarrierWalkMath::Man man;
+			man.At = { apc_c.SillX - CarrierWalkMath::WITHIN, 0.0f, apc_c.Sill };
+			man.Way = CarrierWalkMath::Leg::OUTSIDE;
+			man.Heads = 0.0f;
+			bool clipped = false;
+			bool saw_bow_foot = false;
+			for (int step = 0; step < 300 && man.Way != CarrierWalkMath::Leg::THERE; ++step) {
+				CarrierWalkMath::Advance(man, apc_c, target, 0.02f);
+				if (man.Way == CarrierWalkMath::Leg::HOME) {
+					if (man.At.X > apc_c.BoxFront) saw_bow_foot = true;
+					if (Inside_Solid_Apc(man.At)) clipped = true;
+				}
+			}
+			Check(man.Way == CarrierWalkMath::Leg::THERE && saw_bow_foot && !clipped,
+				"APC exit walks down bow ramp and reaches target around hull without cutting through it");
+		}
+	}
+
+	// TransportExit: front-first symmetric ring order vs stock rear-first sweep, and bow-facing Desired_Load_Dir scoring.
+	{
+		for (int hull = 0; hull < 8; ++hull) {
+			int seen_front[8] = {};
+			int seen_rear[8] = {};
+			int const stock_rear = (hull + 4) & 7;
+			int const expected_front[8] = {
+				hull, (hull + 1) & 7, (hull + 7) & 7, (hull + 2) & 7,
+				(hull + 6) & 7, (hull + 3) & 7, (hull + 5) & 7, (hull + 4) & 7
+			};
+			for (int k = 0; k < 8; ++k) {
+				int const f = TransportExit::Exit_Facing_At(hull, stock_rear, true, k);
+				int const r = TransportExit::Exit_Facing_At(hull, stock_rear, false, k);
+				Check(f == expected_front[k], "front unload tries bow first then symmetric neighbours round to stern");
+				Check(r == ((stock_rear + k) & 7), "rear unload preserves stock clockwise sweep starting behind hull");
+				seen_front[f]++;
+				seen_rear[r]++;
+			}
+			for (int d = 0; d < 8; ++d) {
+				Check(seen_front[d] == 1 && seen_rear[d] == 1, "exit order covers all 8 cells once so blocked front never blocks unload");
+			}
+
+			// Desired_Load_Dir front scoring: open front cell always wins (including FACING_S = 128) with bow facing exit.
+			int const bow_dir256 = hull << 5;
+			int best_dir = -1;
+			int best_val = -1000;
+			for (int c = 0; c < 8; ++c) {
+				int const v = TransportExit::Front_Load_Score(true, c, bow_dir256);
+				if (v > best_val) { best_val = v; best_dir = c; }
+			}
+			Check(best_dir == hull && TransportExit::Unload_Hull_Facing(best_dir, true) == hull,
+				"open front cell wins Desired_Load_Dir for every bow facing including south without turning around");
+
+			// Blocked front selects nearest flanking neighbour (+1 or -1) and turns bow toward it; rear turns stern toward it.
+			int blk_dir = -1;
+			int blk_val = -1000;
+			for (int c = 0; c < 8; ++c) {
+				bool const passable = (c != hull);
+				int const v = TransportExit::Front_Load_Score(passable, c, bow_dir256);
+				if (v > blk_val) { blk_val = v; blk_dir = c; }
+			}
+			Check((blk_dir == ((hull + 1) & 7) || blk_dir == ((hull + 7) & 7)) && blk_val > 0,
+				"blocked front picks nearest passable front neighbour");
+			Check(TransportExit::Unload_Hull_Facing(blk_dir, true) == blk_dir
+				&& TransportExit::Unload_Hull_Facing(blk_dir, false) == ((blk_dir + 4) & 7),
+				"front unload turns bow toward exit cell while rear unload turns stern toward it");
+		}
+	}
+
+	// Timing curve math: open 0.14s ease-out, hold 0.55s, close 0.26s stationary / 0.16s moving, snap-free reopen mid-close (H2).
+	{
+		TransportDoorMotion idle_door;
+		Check(!idle_door.Active() && idle_door.Open == 0.0f, "door starts closed and inactive");
+		idle_door.Trigger();
+		Check(idle_door.Active() && idle_door.State == TransportDoorMotion::PHASE_OPENING && idle_door.Open == 0.0f, "trigger enters opening at 0");
+
+		float prev = 0.0f;
+		for (int step = 1; step <= 14; ++step) {
+			idle_door.Advance(0.01f, false);
+			Check(idle_door.Open >= prev - 1.0e-5f, "door opens monotonically");
+			prev = idle_door.Open;
+			if (step == 7) {
+				Check(idle_door.Open > 0.80f && idle_door.Open < 0.96f, "0.07s midpoint shows fast cubic ease-out (>0.80)");
+			}
+			if (step == 13) {
+				Check(idle_door.State == TransportDoorMotion::PHASE_OPENING, "door still opening at 13 * 0.01s");
+			}
+		}
+		Check(idle_door.Open == 1.0f && idle_door.State == TransportDoorMotion::PHASE_HOLDING, "14 * 0.01f reaches PHASE_HOLDING deterministically without IEEE-754 undershoot");
+
+		// Hold for 0.55s stationary.
+		idle_door.Advance(0.54f, false);
+		Check(idle_door.Open == 1.0f && idle_door.State == TransportDoorMotion::PHASE_HOLDING, "door still holding open at 0.54s of hold");
+		idle_door.Advance(0.01f, false);
+		Check(idle_door.State == TransportDoorMotion::PHASE_CLOSING && Near(idle_door.Open, 1.0f, 1.0e-3f), "door begins closing after 0.55s hold");
+
+		// Stationary close over exact 0.26s (0.13 + 0.12 + 0.01).
+		idle_door.Advance(0.13f, false);
+		Check(Near(idle_door.Open, 0.5f, 0.02f) && idle_door.Active(), "stationary close is halfway shut at 0.13s");
+		idle_door.Advance(0.12f, false);
+		Check(idle_door.Open > 0.0f && idle_door.Open < 0.05f && idle_door.Active(), "stationary close nearly shut at 0.25s");
+		idle_door.Advance(0.01f, false);
+		Check(idle_door.Open == 0.0f && !idle_door.Active() && idle_door.State == TransportDoorMotion::PHASE_CLOSED, "stationary close finishes at exact 0.26s");
+
+		// Exact single-step phase durations (0.14f, 0.55f, 0.26f / 0.16f) and full single-jump consumption.
+		{
+			TransportDoorMotion single_idle;
+			single_idle.Trigger();
+			single_idle.Advance(0.14f, false);
+			Check(single_idle.Open == 1.0f && single_idle.State == TransportDoorMotion::PHASE_HOLDING, "single-step 0.14f enters PHASE_HOLDING");
+			single_idle.Advance(0.55f, false);
+			Check(single_idle.Open == 1.0f && single_idle.State == TransportDoorMotion::PHASE_CLOSING, "single-step 0.55f enters PHASE_CLOSING");
+			single_idle.Advance(0.26f, false);
+			Check(single_idle.Open == 0.0f && !single_idle.Active() && single_idle.State == TransportDoorMotion::PHASE_CLOSED, "single-step 0.26f enters PHASE_CLOSED");
+
+			TransportDoorMotion single_jump;
+			single_jump.Trigger();
+			single_jump.Advance(0.14f + 0.55f + 0.26f, false);
+			Check(single_jump.Open == 0.0f && !single_jump.Active() && single_jump.State == TransportDoorMotion::PHASE_CLOSED, "large single-step jump consumes all phases cleanly");
+		}
+
+		// Multi-step 0.01f transitions across OPENING (14) -> HOLDING (55) -> CLOSING (26 idle / 16 moving) -> CLOSED.
+		for (bool moving_case : { false, true }) {
+			TransportDoorMotion step_door;
+			step_door.Trigger();
+			for (int i = 0; i < 14; ++i) {
+				step_door.Advance(0.01f, moving_case);
+			}
+			Check(step_door.State == TransportDoorMotion::PHASE_HOLDING && step_door.Open == 1.0f, "multi-step 0.01f reaches PHASE_HOLDING at step 14");
+			for (int i = 0; i < 54; ++i) {
+				step_door.Advance(0.01f, moving_case);
+			}
+			Check(step_door.State == TransportDoorMotion::PHASE_HOLDING && step_door.Open == 1.0f, "multi-step 0.01f remains in PHASE_HOLDING through step 54");
+			step_door.Advance(0.01f, moving_case);
+			Check(step_door.State == TransportDoorMotion::PHASE_CLOSING && Near(step_door.Open, 1.0f, 1.0e-3f), "multi-step 0.01f transitions HOLDING -> CLOSING at step 55");
+
+			int const close_steps = moving_case ? 16 : 26;
+			for (int i = 0; i < close_steps - 1; ++i) {
+				step_door.Advance(0.01f, moving_case);
+			}
+			Check(step_door.State == TransportDoorMotion::PHASE_CLOSING && step_door.Open > 0.0f, "multi-step 0.01f still closing one step before end");
+			step_door.Advance(0.01f, moving_case);
+			Check(step_door.State == TransportDoorMotion::PHASE_CLOSED && step_door.Open == 0.0f && !step_door.Active(), "multi-step 0.01f transitions CLOSING -> CLOSED on exact final step");
+		}
+
+		// Moving close over 0.16s + hold reset on re-trigger.
+		TransportDoorMotion move_door;
+		move_door.Trigger();
+		move_door.Advance(0.14f, true);
+		move_door.Advance(0.30f, true);
+		move_door.Trigger();	// Second passenger boards 0.30s into hold -> resets full 0.55s hold!
+		move_door.Advance(0.40f, true);
+		Check(move_door.Open == 1.0f && move_door.State == TransportDoorMotion::PHASE_HOLDING, "re-trigger during hold extends hold to 0.55s from last event");
+		move_door.Advance(0.15f, true);
+		Check(move_door.State == TransportDoorMotion::PHASE_CLOSING, "moving door enters close after extended 0.55s hold");
+		move_door.Advance(0.08f, true);
+		Check(Near(move_door.Open, 0.5f, 0.02f), "moving close is halfway shut at 0.08s");
+		move_door.Advance(0.08f, true);
+		Check(move_door.Open == 0.0f && !move_door.Active() && move_door.State == TransportDoorMotion::PHASE_CLOSED, "moving close finishes briskly at exact 0.16s");
+
+		// Re-trigger while closing reopens smoothly without snapping.
+		TransportDoorMotion reopen_door;
+		reopen_door.Trigger();
+		reopen_door.Advance(0.14f + 0.55f + 0.14f, false);
+		Check(reopen_door.State == TransportDoorMotion::PHASE_CLOSING && reopen_door.Open > 0.35f && reopen_door.Open < 0.55f, "mid-close before re-trigger");
+		float const before_trigger = reopen_door.Open;
+		reopen_door.Trigger();
+		Check(Near(reopen_door.Open, before_trigger, 1.0e-6f) && reopen_door.State == TransportDoorMotion::PHASE_OPENING, "re-trigger mid-close has zero position snap");
+		float last_open = reopen_door.Open;
+		for (int i = 0; i < 16; ++i) {
+			reopen_door.Advance(0.01f, false);
+			Check(reopen_door.Open >= last_open - 1.0e-5f, "re-triggered door reopens smoothly without drop");
+			last_open = reopen_door.Open;
+		}
+		Check(reopen_door.Open == 1.0f && reopen_door.State == TransportDoorMotion::PHASE_HOLDING, "re-triggered door reaches full open and holds");
+	}
+}
+
 }	// namespace
 
 int Vehicle_Tests(void)
@@ -2519,12 +3194,15 @@ int Vehicle_Tests(void)
 	Test_Reaper();
 	Test_Muzzles();
 	Test_Harvesters();
+	Test_Turret_On_A_Base();
+	Test_Firehawk();
 	Test_Drums();
 	Test_Muzzle_Turns();
 	Test_Looks();
 	Test_Lamps();
 	Test_Rotor();
 	Test_Stand();
+	Test_Middle();
 	Test_Cards();
 	Test_Zoom_Depth();
 	Test_Stacked();
@@ -2536,5 +3214,6 @@ int Vehicle_Tests(void)
 	Test_Deployers_Move();
 	Test_Deployed_More();
 	Test_Special_Models();
+	Test_Transport_Doors();
 	return g_vehicle_fails;
 }

@@ -26,12 +26,24 @@ inline constexpr int LAT_MASK_W = 768;
 inline constexpr int LAT_MASK_H = 384;
 
 inline constexpr int SCALE = 4;
+
+constexpr int World_Supersample(float zoom)
+{
+	return zoom > 3.001f ? 4 : zoom > 2.001f ? 3 : zoom > 1.001f ? 2 : 1;
+}
+
+// The sheet packs contain only 1x, 2x and 4x streams.
+constexpr int Sheet_Density(int world_ss) { return world_ss >= 3 ? 4 : std::max(world_ss, 1); }
+
 inline constexpr int PAGE_1X = 512;
 inline constexpr int PAGE_4X = PAGE_1X * SCALE;
 inline constexpr int GRID_COLS = 8;
 inline constexpr int GRID_ROWS = 4;
 inline constexpr int MAX_LAYERS = GRID_COLS * GRID_ROWS;
-inline constexpr int STOCK_Y_OFFSET = GRID_ROWS * PAGE_1X;
+inline constexpr int MAX_PAGES = 2 * MAX_LAYERS;		// Of pictures, on a map with sheets (Plan_Tile_Layers).
+// Doubling the RG8 origin leaves room below each non-sheet tile for its shore or snow mask.
+constexpr int Tile_Atlas_Y(int hd_y) { return 2 * hd_y; }
+inline constexpr int STOCK_Y_OFFSET = Tile_Atlas_Y(GRID_ROWS * PAGE_1X);
 inline constexpr int PAD_1X = 2;
 inline constexpr int PAD_4X = PAD_1X * SCALE;
 inline constexpr int MIP_COUNT = 3;
@@ -46,8 +58,8 @@ inline constexpr uint32_t HDP_ENTRIES_MAX = 262144;	// An index of 12 MB, which 
 inline constexpr int HDP_PACKS_MAX = 16;				// Numbered terrain packs: terrain.hdp, terrain_2.hdp .. terrain_16.hdp.
 inline constexpr uint16_t THING_MAX_1X = 1024;		// Largest 1x sprite dimension for glow_things*.hdp (drawn via sprite atlas, not tile atlas).
 
-// The largest files taken: a theatre's pack, and the loose picture of one tile.
-inline constexpr uint64_t HDP_BYTES_MAX = 0x7FFFFFFFu;
+// The largest files taken: a theatre's pack (bounded by 32-bit unsigned DataOffset on 64-bit, signed 32-bit on 32-bit), and the loose picture of one tile.
+inline constexpr uint64_t HDP_BYTES_MAX = (sizeof(size_t) >= 8) ? uint64_t(0xFFFFFFFFu) : uint64_t(0x7FFFFFFFu);
 inline constexpr uint64_t LOOSE_BYTES_MAX = 64u * 1024u * 1024u;
 inline constexpr int LOOSE_SLOT_MAX = 1024;
 
@@ -76,15 +88,15 @@ public:
 		Side = std::clamp(side, PAGE_1X, PAGE_4X);
 		Columns = GRID_COLS * PAGE_1X / Side;
 		ShelvesMax = MAX_SHELVES_PER_PAGE * (Side / PAGE_1X);
-		MaxLayers = std::clamp(max_layers, 0, MAX_LAYERS);
-		for (int i = 0; i < MAX_LAYERS; ++i) {
+		MaxLayers = std::clamp(max_layers, 0, MAX_PAGES);
+		for (int i = 0; i < MAX_PAGES; ++i) {
 			Pages[i] = PageState{};
 		}
 	}
 
 	void Reset_Layer(int layer)
 	{
-		if (layer >= 0 && layer < MAX_LAYERS) {
+		if (layer >= 0 && layer < MAX_PAGES) {
 			Pages[layer] = PageState{};
 		}
 	}
@@ -184,7 +196,7 @@ private:
 	int Columns = GRID_COLS;
 	int ShelvesMax = MAX_SHELVES_PER_PAGE;
 	int MaxLayers = MAX_LAYERS;
-	PageState Pages[MAX_LAYERS];
+	PageState Pages[MAX_PAGES];
 };
 
 // Maps a 1x _TileAtlas base + local sub-texel coordinate to (u, v, layer) in s_hdTileAtlas.
@@ -193,6 +205,7 @@ inline bool Map_1x_To_Array_Uv(float base_x, float base_y, float sub_x, float su
 	if (base_x < 0.0f || base_y < 0.0f || base_x >= float(GRID_COLS * PAGE_1X) || base_y >= float(STOCK_Y_OFFSET)) {
 		return false;
 	}
+	base_y *= 0.5f;	// Undo Tile_Atlas_Y, as in Hd_Sample_Rgba.
 	int const qx = int(std::floor(base_x / float(PAGE_1X)));
 	int const qy = int(std::floor(base_y / float(PAGE_1X)));
 	int const layer = qx + qy * GRID_COLS;
@@ -331,10 +344,10 @@ inline std::string Hdp_Pack_Name(int pack)
 	return (pack <= 0) ? std::string("terrain.hdp") : ("terrain_" + std::to_string(pack + 1) + ".hdp");
 }
 
-// True when `filename` is a shard of `<stem>.hdp` ("<stem>_<tag>.hdp", printable ASCII, case-insensitive).
+// True when `filename` is a shard of `<stem>.hdp` ("<stem>_<tag>.hdp", printable ASCII, case-insensitive), or of a file with another ending (ext, in capitals).
 // Excludes "<stem>.hdp" itself, empty tags ("<stem>_.hdp"), and "glow_things*.hdp" when stem is "glow".
 template <typename CHAR>
-inline bool Is_Pack_Shard_Name(std::basic_string_view<CHAR> filename, std::string_view stem)
+inline bool Is_Pack_Shard_Name(std::basic_string_view<CHAR> filename, std::string_view stem, std::string_view ext = ".HDP")
 {
 	std::string up;
 	up.reserve(filename.size());
@@ -353,7 +366,6 @@ inline bool Is_Pack_Shard_Name(std::basic_string_view<CHAR> filename, std::strin
 		up_stem.push_back(char(std::toupper(static_cast<unsigned char>(c))));
 	}
 	std::string const prefix = up_stem + "_";
-	constexpr std::string_view ext = ".HDP";
 	if (up_stem.empty() || up.size() <= prefix.size() + ext.size()) {
 		return false;
 	}
@@ -369,9 +381,9 @@ inline bool Is_Pack_Shard_Name(std::basic_string_view<CHAR> filename, std::strin
 	return true;
 }
 
-inline bool Is_Pack_Shard_Name(std::string_view filename, std::string_view stem)
+inline bool Is_Pack_Shard_Name(std::string_view filename, std::string_view stem, std::string_view ext = ".HDP")
 {
-	return Is_Pack_Shard_Name<char>(filename, stem);
+	return Is_Pack_Shard_Name<char>(filename, stem, ext);
 }
 
 struct HdpPackEntry
@@ -463,13 +475,19 @@ inline bool Parse_Hdp_Index(uint8_t const * data, size_t size, std::vector<HdpEn
 	return Parse_Hdp_Index(data, size, uint64_t(size), HDP_VERSION, out_entries);
 }
 
-// Exact _TileAtlas / PagePacker row reservation for an HD subtile record of a theater, matching Ensure_Tile_In_Atlas:
+// Loose records have no dimensions until decoded.
+constexpr uint32_t Planned_Hd_Rows(bool is_extra, uint16_t h_1x)
+{
+	return (h_1x > 0) ? uint32_t(h_1x) : (is_extra ? 72u : 24u);
+}
+
+// Maximum RG8 rows written by Ensure_Tile_In_Atlas for a record:
 // - A snow theater: only water-mask sets (W-*, WCLIFF*, WCAVE*, WSLOPE*, and MM equivalents) double rows (2 * h_1x).
 // - Every other theater: only 48x24 diamonds (!is_extra && w_1x == 48 && h_1x == 24) can double rows for Precompute_Shore_Diamond;
 //   extra images never double rows.
 inline uint32_t Planned_Atlas_Rows(char const * filename, bool is_extra, uint16_t w_1x, uint16_t h_1x, TheaterTraitsType const & theater)
 {
-	uint32_t const h = (h_1x > 0) ? uint32_t(h_1x) : (is_extra ? 72u : 24u);
+	uint32_t const h = Planned_Hd_Rows(is_extra, h_1x);
 	if (theater.IsSnow) {
 		if (filename != nullptr) {
 			char up[16] = {};
@@ -491,29 +509,42 @@ inline uint32_t Planned_Atlas_Rows(char const * filename, bool is_extra, uint16_
 	return h;
 }
 
-inline int Choose_Layer_Count(uint64_t total_padded_1x_area)
+inline int Choose_Layer_Count(uint64_t total_padded_1x_area, int most = MAX_LAYERS)
 {
 	if (total_padded_1x_area == 0) {
 		return 0;
 	}
 	uint64_t const usable_per_page = uint64_t(PAGE_1X) * uint64_t(PAGE_1X) * 75u / 100u;
 	int const needed = int((total_padded_1x_area + usable_per_page - 1u) / usable_per_page);
-	return std::clamp(std::max(needed + 1, 2), 2, MAX_LAYERS);
+	return std::clamp(std::max(needed + 1, 2), 2, most);
 }
 
 /*
  * Ground of sheets (ground.hdg of a theatre's HD folder): 2048 x 2048 pictures at 4x that repeat over the map, each the lit colour of one
- * ground with its height in the alpha. The place (x, y) of the map, in cells and with its level taken out, reads every sheet at
+ * ground and its height. The place (x, y) of the map, in cells and with its level taken out, reads every sheet at
  * Sheet_Texel, so a sheet runs on over all tiles; the tiles' pictures (terrain.hdp version 2) lie over it. ground_sheets.sh does the same
  * sums in the shader, with the numbers of SheetLook.
  */
 inline constexpr uint8_t HDG_MAGIC[4] = { 'T', 'H', 'D', 'G' };
-inline constexpr uint16_t HDG_VERSION = 1;
+inline constexpr uint16_t HDG_VERSION = 1;		// RGBA8, the height in the alpha.
+inline constexpr uint16_t HDG_VERSION_BC = 2;	// BC7 colour, then BC4 height, each with all its levels (tools/ground_compress makes it from version 1).
 inline constexpr size_t HDG_HEADER_BYTES = 16;
 inline constexpr size_t HDG_ENTRY_BYTES = 32;
 inline constexpr int SHEETS_MAX = 32;
 inline constexpr size_t HDG_INDEX_BYTES_MAX = HDG_HEADER_BYTES + size_t(SHEETS_MAX) * HDG_ENTRY_BYTES;
 inline constexpr uint32_t SHEET_BYTES = uint32_t((PAGE_4X * PAGE_4X + PAGE_4X / 2 * PAGE_4X / 2 + PAGE_1X * PAGE_1X) * 4);
+inline constexpr int SHEET_LEVELS = MIP_COUNT + 1;		// The levels that are read; version 1 has no last one, which is averaged from the one above.
+
+// The 4 x 4 blocks of a level of a sheet, and of all its levels.
+inline constexpr uint32_t Sheet_Blocks(int level)
+{
+	return uint32_t((PAGE_4X >> level) / 4) * uint32_t((PAGE_4X >> level) / 4);
+}
+inline constexpr uint32_t SHEET_BLOCKS = Sheet_Blocks(0) + Sheet_Blocks(1) + Sheet_Blocks(2) + Sheet_Blocks(3);
+static_assert(SHEET_LEVELS == 4);
+inline constexpr uint32_t BC7_BLOCK_BYTES = 16;
+inline constexpr uint32_t BC4_BLOCK_BYTES = 8;
+inline constexpr uint32_t SHEET_BYTES_BC = SHEET_BLOCKS * (BC7_BLOCK_BYTES + BC4_BLOCK_BYTES);
 inline constexpr uint16_t HDG_SHINES = 1;		// Entry flag: the greener a texel, the less the dusk and the night darken it.
 
 enum SheetRole
@@ -592,15 +623,25 @@ struct SheetRef
 	uint8_t Role = 0;
 	uint8_t Index = 0;
 	bool Shines = false;
+	bool Packed = false;	// HDG_VERSION_BC.
 	uint32_t DataOffset = 0;
+	uint8_t File = 0;		// 0 is ground.hdg, the others are the files beside it that replace single sheets (Put_Sheets).
 };
 
-// Validates and parses the index of a 'THDG' file of file_size bytes from its first bytes. Refused without clear ground or open water, whose cells would have nothing to show.
-inline bool Parse_Hdg_Index(uint8_t const * head, size_t head_size, uint64_t file_size, std::vector<SheetRef> & out_sheets)
+/*
+ * Validates and parses the index of a 'THDG' file of file_size bytes from its first bytes. Refused without clear ground or open water, whose cells
+ * would have nothing to show, unless it only replaces sheets of another file (whole false).
+ */
+inline bool Parse_Hdg_Index(uint8_t const * head, size_t head_size, uint64_t file_size, std::vector<SheetRef> & out_sheets, bool whole = true)
 {
 	out_sheets.clear();
-	if (head == nullptr || head_size < HDG_HEADER_BYTES || std::memcmp(head, HDG_MAGIC, 4) != 0 || Read_U16_LE(head + 4) != HDG_VERSION
-		|| Read_U16_LE(head + 6) != uint16_t(PAGE_4X) || Read_U16_LE(head + 10) != uint16_t(MIP_COUNT)) {
+	if (head == nullptr || head_size < HDG_HEADER_BYTES || std::memcmp(head, HDG_MAGIC, 4) != 0) {
+		return false;
+	}
+	bool const packed = Read_U16_LE(head + 4) == HDG_VERSION_BC;
+	uint32_t const sheet_bytes = packed ? SHEET_BYTES_BC : SHEET_BYTES;
+	if ((!packed && Read_U16_LE(head + 4) != HDG_VERSION) || Read_U16_LE(head + 6) != uint16_t(PAGE_4X)
+		|| Read_U16_LE(head + 10) != uint16_t(packed ? SHEET_LEVELS : MIP_COUNT)) {
 		return false;
 	}
 	size_t const count = Read_U16_LE(head + 8);
@@ -616,20 +657,37 @@ inline bool Parse_Hdg_Index(uint8_t const * head, size_t head_size, uint64_t fil
 		ref.Role = e[16];
 		ref.Index = e[17];
 		ref.Shines = (Read_U16_LE(e + 18) & HDG_SHINES) != 0;
+		ref.Packed = packed;
 		ref.DataOffset = Read_U32_LE(e + 20);
-		if (ref.Role == ROLE_NONE || ref.Role >= ROLE_COUNT || seen[ref.Role][ref.Index] || Read_U32_LE(e + 24) != SHEET_BYTES
-			|| ref.DataOffset < table_end || uint64_t(ref.DataOffset) + SHEET_BYTES > file_size) {
+		if (ref.Role == ROLE_NONE || ref.Role >= ROLE_COUNT || seen[ref.Role][ref.Index] || Read_U32_LE(e + 24) != sheet_bytes
+			|| ref.DataOffset < table_end || uint64_t(ref.DataOffset) + sheet_bytes > file_size) {
 			out_sheets.clear();
 			return false;
 		}
 		seen[ref.Role][ref.Index] = true;
 		out_sheets.push_back(ref);
 	}
-	if (!seen[ROLE_CLEAR][0] || !seen[ROLE_WATER][0]) {
+	if (whole && (!seen[ROLE_CLEAR][0] || !seen[ROLE_WATER][0])) {
 		out_sheets.clear();
 		return false;
 	}
 	return true;
+}
+
+// Puts the sheets of a further file (ground_<name>.hdg) in the place of those of the same role and number, which are no longer read. A sheet ground.hdg does not have is left out: the video memory is planned for its own; so is one of the other version, for all sheets lie in one texture.
+inline int Put_Sheets(std::vector<SheetRef> & sheets, std::vector<SheetRef> const & more, uint8_t file)
+{
+	int put = 0;
+	for (SheetRef const & sheet : more) {
+		for (SheetRef & own : sheets) {
+			if (own.Role == sheet.Role && own.Index == sheet.Index && own.Packed == sheet.Packed) {
+				own = sheet;
+				own.File = file;
+				++put;
+			}
+		}
+	}
+	return put;
 }
 
 // Leaves out the sheets of fields, for a map without any: each layer they take is one fewer for the tiles' pictures.
@@ -687,7 +745,7 @@ inline void Sheet_Texel(double x, double y, int & out_x, int & out_y)
 struct SheetLook
 {
 	static constexpr float RISE = 0.9f;
-	static constexpr float BAND = 0.12f;
+	static constexpr float BAND = 0.05f;
 	static constexpr float WATER_HEIGHT = 0.45f;		// Open water's height at its bank.
 	static constexpr float BED_R = 0.50f, BED_G = 0.60f, BED_B = 0.54f;	// The gravel seen through shallow water ...
 	static constexpr float BED_SHARE = 0.8f;			// ... its share at the water line ...
@@ -764,14 +822,24 @@ inline void Height_Mix(float const * shares, float const * heights, int count, f
 inline void Slope_Light(float rise_x, float rise_y, float out_rgb[3])
 {
 	typedef SheetLook L;
-	float const nx = -rise_x * L::LEVEL_RISE;
-	float const ny = -rise_y * L::LEVEL_RISE;
+	float const ax = std::abs(rise_x);
+	float const ay = std::abs(rise_y);
+	float const max_r = std::max(ax, ay);
+	float const diag = (max_r > 1.0e-4f) ? std::clamp(std::min(ax, ay) / max_r, 0.0f, 1.0f) : 0.0f;
+	float const rise_scale = L::LEVEL_RISE * (1.0f + 0.35f * diag);
+	float const nx = -rise_x * rise_scale;
+	float const ny = -rise_y * rise_scale;
 	float const up = 1.0f / std::sqrt(nx * nx + ny * ny + 1.0f);
-	float const lit = std::max((nx * L::SUN_X + ny * L::SUN_Y + L::SUN_UP) * up, 0.0f);
+	float const sx_raw = L::SUN_X - 0.28f * diag;
+	float const slen = std::sqrt(sx_raw * sx_raw + L::SUN_Y * L::SUN_Y + L::SUN_UP * L::SUN_UP);
+	float const sx = sx_raw / slen;
+	float const sy = L::SUN_Y / slen;
+	float const sz = L::SUN_UP / slen;
+	float const lit = std::max((nx * sx + ny * sy + sz) * up, 0.0f);
 	float const sun[3] = { L::SUN_R, L::SUN_G, L::SUN_B };
 	float const sky[3] = { L::SKY_R, L::SKY_G, L::SKY_B };
 	for (int c = 0; c < 3; ++c) {
-		out_rgb[c] = std::pow((sun[c] * lit + sky[c] * (0.5f + 0.5f * up)) / (sun[c] * L::SUN_UP + sky[c]), 1.0f / 2.2f);
+		out_rgb[c] = std::pow(std::max((sun[c] * lit + sky[c] * (0.5f + 0.5f * up)) / (sun[c] * sz + sky[c]), 1.0e-4f), 1.0f / 2.2f);
 	}
 }
 
@@ -989,10 +1057,12 @@ private:
 };
 
 /*
- * Video memory of a theatre with sheets. A layer of the tile array holds one sheet, or a page of pictures; the driver keeps the whole chain of
- * mips. A page holds its pictures at the density of the view (4, 2 or 1 texels a 1x pixel), so zoomed out it has room for 4 or 16 times as
- * many, and what a view needs stays much the same: up to 6 pages at 1080p and 12 at 4K between mountains. The array has at most
- * SHEET_ARRAY_LAYERS (878 MB with the tile atlas) and leaves MEMORY_SPARED of what is free to everything else.
+ * Video memory of a theatre with sheets. A layer of the tile array holds a page of pictures, two arrays beside it hold the colours and the heights
+ * of the sheets (Sheet_Card_Bytes); the driver keeps the whole chain of mips. A page holds its pictures at 4 texels a 1x pixel and, as its next
+ * levels, at 2 and 1, so every zoom step finds what it reads in the same place. At 4K a view of a map full of cliffs takes 6 pages at 2x and 16 at 1x, one of the Pacific Northwest up to 31; with too few pages the
+ * pictures are held at half the density (PageDensity), and a zoom past that border reads them all again. Pages and sheets take at most
+ * SHEET_ARRAY_LAYERS layers' worth (878 MB with the tile atlas); there are up to MAX_LAYERS pages where MEMORY_AMPLE is free and MAX_PAGES where
+ * MEMORY_LAVISH is. MEMORY_SPARED of what is free is left to everything else.
  */
 inline constexpr uint64_t LAYER_BYTES = 22369620u;
 inline constexpr int SHEET_ARRAY_LAYERS = 37;
@@ -1000,14 +1070,247 @@ inline constexpr int SHEET_PAGES_MIN = 4;
 inline constexpr int SHEET_PAGES_MAX = 20;
 inline constexpr int SHEET_ATLAS_ROWS = 4096;		// The rows of the tile atlas the pages lie in.
 inline constexpr uint64_t MEMORY_SPARED = 384u * 1024u * 1024u;
+inline constexpr uint64_t MEMORY_AMPLE = 6ull * 1024u * 1024u * 1024u;
+inline constexpr uint64_t MEMORY_LAVISH = 10ull * 1024u * 1024u * 1024u;
 
-// The pages for pictures beside `sheets` sheets when those of the map would fill `wanted`; 0 when the free memory (negative: not known) is too little for the ground at all.
-inline int Plan_Tile_Layers(int sheets, int wanted, int64_t free_bytes)
+// Dynamic colour table (gputerrain.cpp): 16 slots of 256 x 64 texels per band of rows; starts small and doubles on demand.
+inline constexpr int LUT_SLOT_W = 256;
+inline constexpr int LUT_ROWS_PER_SLOT = 64;
+inline constexpr int LUT_SLOTS_PER_ROW = 16;
+inline constexpr int LUT_MAX_SLOTS = 2048;
+inline constexpr int LUT_FIRST_BANDS = 1;
+inline constexpr int LUT_MAX_BANDS = LUT_MAX_SLOTS / LUT_SLOTS_PER_ROW;
+
+constexpr int Lut_Slots_For_Bands(int bands)
 {
-	int most = std::min(SHEET_ARRAY_LAYERS - sheets, SHEET_PAGES_MAX);
+	return std::clamp(bands, 0, LUT_MAX_BANDS) * LUT_SLOTS_PER_ROW;
+}
+
+constexpr int Lut_Rows_For_Bands(int bands)
+{
+	return std::clamp(bands, 0, LUT_MAX_BANDS) * LUT_ROWS_PER_SLOT;
+}
+
+constexpr int Lut_Bands_For_Slots(int slots)
+{
+	int bands = LUT_FIRST_BANDS;
+	while (bands < LUT_MAX_BANDS && bands * LUT_SLOTS_PER_ROW < slots) {
+		bands *= 2;
+	}
+	return std::min(bands, LUT_MAX_BANDS);
+}
+
+constexpr int Lut_Next_Bands(int bands)
+{
+	return std::min(std::max(bands, LUT_FIRST_BANDS) * 2, LUT_MAX_BANDS);
+}
+
+constexpr int64_t Lut_Texture_Bytes(int bands, bool true_colour)
+{
+	return int64_t(LUT_SLOT_W * LUT_SLOTS_PER_ROW) * int64_t(Lut_Rows_For_Bands(bands)) * (true_colour ? 4 : 2);
+}
+
+// Pages sized for the heaviest widest-zoom view on the map (never more than the whole map would fill).
+// Keeps the peak view at or under PageDensity::FIT_AGAIN (0.60 = 0.75 packer fill * 0.80 active pages under Sheets_Keep_Room) plus 2 pages of look-ahead headroom.
+inline int Choose_View_Layer_Count(uint64_t peak_view_area, int whole_map_layers, int most = MAX_PAGES)
+{
+	int const cap = std::min(std::clamp(whole_map_layers, SHEET_PAGES_MIN, most), most);
+	if (peak_view_area == 0u) {
+		return std::min(SHEET_PAGES_MIN, cap);
+	}
+	uint64_t const usable = uint64_t(PAGE_1X) * uint64_t(PAGE_1X) * 60u / 100u;
+	int const needed = int((peak_view_area + usable - 1u) / usable) + 2;
+	return std::clamp(needed, SHEET_PAGES_MIN, cap);
+}
+
+/*
+ * Single-pass widest-view area scanner over screen-projected (u = x - y, v = x + y) cell coordinates.
+ * Buckets items into coarse B x B blocks, deduplicates per block, and slides a conservative (ceil(win/B) + 1)-block window
+ * across the map in serpentine order to upper-bound the unique tile area any continuous camera placement can see at once.
+ */
+class ViewWindowScanner
+{
+public:
+	void Reset(int u_min, int u_max, int v_min, int v_max, int win_u, int win_v, int block_size = 0)
+	{
+		Entries.clear();
+		ItemArea.clear();
+		FixedArea = 0;
+		UMin = u_min;
+		VMin = v_min;
+		int const span_u = std::max(u_max - u_min, 0);
+		int const span_v = std::max(v_max - v_min, 0);
+		int const max_span = std::max(span_u, span_v);
+		if (block_size > 0) {
+			Block = block_size;
+		} else if (max_span <= 640) {
+			Block = 4;
+		} else if (max_span <= 960) {
+			Block = 8;
+		} else {
+			Block = 12;
+		}
+		Cols = span_u / Block + 1;
+		Rows = span_v / Block + 1;
+		WinCols = std::clamp((std::max(win_u, 1) + Block - 1) / Block + 1, 1, Cols);
+		WinRows = std::clamp((std::max(win_v, 1) + Block - 1) / Block + 1, 1, Rows);
+	}
+
+	void Set_Fixed_Area(uint64_t area) { FixedArea = area; }
+
+	void Reserve(size_t entries, size_t items = 0)
+	{
+		Entries.reserve(entries);
+		if (items > ItemArea.size()) {
+			ItemArea.reserve(items);
+		}
+	}
+
+	void Add(int u, int v, uint32_t item_id, uint32_t area)
+	{
+		if (area == 0u || Cols <= 0 || Rows <= 0) {
+			return;
+		}
+		if (item_id >= ItemArea.size()) {
+			ItemArea.resize(size_t(item_id) + 1u, 0u);
+		}
+		if (area > ItemArea[item_id]) {
+			ItemArea[item_id] = area;
+		}
+		int const bu = std::clamp((u - UMin) / Block, 0, Cols - 1);
+		int const bv = std::clamp((v - VMin) / Block, 0, Rows - 1);
+		Entries.push_back(Entry{ uint32_t(bv * Cols + bu), item_id });
+	}
+
+	uint64_t Peak_Area(void)
+	{
+		if (Entries.empty() || Cols <= 0 || Rows <= 0) {
+			return FixedArea;
+		}
+		if (WinCols >= Cols && WinRows >= Rows) {
+			std::vector<uint8_t> seen(ItemArea.size(), 0u);
+			uint64_t total = 0u;
+			for (Entry const & e : Entries) {
+				if (seen[e.Item] == 0u) {
+					seen[e.Item] = 1u;
+					total += ItemArea[e.Item];
+				}
+			}
+			return total + FixedArea;
+		}
+
+		std::sort(Entries.begin(), Entries.end(), [](Entry const & a, Entry const & b) {
+			return (a.Block != b.Block) ? (a.Block < b.Block) : (a.Item < b.Item);
+		});
+		Entries.erase(std::unique(Entries.begin(), Entries.end(), [](Entry const & a, Entry const & b) {
+			return a.Block == b.Block && a.Item == b.Item;
+		}), Entries.end());
+
+		size_t const num_blocks = size_t(Cols) * size_t(Rows);
+		std::vector<uint32_t> block_off(num_blocks + 1u, 0u);
+		for (Entry const & e : Entries) {
+			++block_off[size_t(e.Block) + 1u];
+		}
+		for (size_t b = 1; b <= num_blocks; ++b) {
+			block_off[b] += block_off[b - 1u];
+		}
+
+		std::vector<uint32_t> counts(ItemArea.size(), 0u);
+		uint64_t cur = 0u;
+		auto const add_block = [&](int bx, int by) {
+			uint32_t const b = uint32_t(by * Cols + bx);
+			uint32_t const end = block_off[b + 1u];
+			for (uint32_t i = block_off[b]; i < end; ++i) {
+				uint32_t const id = Entries[i].Item;
+				if (counts[id]++ == 0u) {
+					cur += ItemArea[id];
+				}
+			}
+		};
+		auto const sub_block = [&](int bx, int by) {
+			uint32_t const b = uint32_t(by * Cols + bx);
+			uint32_t const end = block_off[b + 1u];
+			for (uint32_t i = block_off[b]; i < end; ++i) {
+				uint32_t const id = Entries[i].Item;
+				if (--counts[id] == 0u) {
+					cur -= ItemArea[id];
+				}
+			}
+		};
+
+		for (int by = 0; by < WinRows; ++by) {
+			for (int bx = 0; bx < WinCols; ++bx) {
+				add_block(bx, by);
+			}
+		}
+		uint64_t peak = cur;
+		int c = 0;
+		for (int r = 0; r <= Rows - WinRows; ++r) {
+			if (r > 0) {
+				for (int bx = c; bx < c + WinCols; ++bx) {
+					sub_block(bx, r - 1);
+					add_block(bx, r + WinRows - 1);
+				}
+				peak = std::max(peak, cur);
+			}
+			if ((r & 1) == 0) {
+				while (c + WinCols < Cols) {
+					for (int by = r; by < r + WinRows; ++by) {
+						sub_block(c, by);
+						add_block(c + WinCols, by);
+					}
+					++c;
+					peak = std::max(peak, cur);
+				}
+			} else {
+				while (c > 0) {
+					for (int by = r; by < r + WinRows; ++by) {
+						sub_block(c + WinCols - 1, by);
+						add_block(c - 1, by);
+					}
+					--c;
+					peak = std::max(peak, cur);
+				}
+			}
+		}
+		return peak + FixedArea;
+	}
+
+private:
+	struct Entry
+	{
+		uint32_t Block = 0;
+		uint32_t Item = 0;
+	};
+
+	int UMin = 0;
+	int VMin = 0;
+	int Block = 4;
+	int Cols = 0;
+	int Rows = 0;
+	int WinCols = 0;
+	int WinRows = 0;
+	uint64_t FixedArea = 0;
+	std::vector<uint32_t> ItemArea;
+	std::vector<Entry> Entries;
+};
+
+// What a sheet takes of the video memory: BC7 and BC4, or RGBA8 and R8.
+inline constexpr uint64_t Sheet_Card_Bytes(bool packed)
+{
+	return packed ? LAYER_BYTES * 3u / 8u : LAYER_BYTES * 5u / 4u;
+}
+
+// The pages for pictures beside `sheets` sheets of sheet_bytes each when those of the map would fill `wanted`; 0 when the free memory (negative: not known) is too little for the ground at all.
+inline int Plan_Tile_Layers(int sheets, int wanted, int64_t free_bytes, uint64_t sheet_bytes = LAYER_BYTES)
+{
+	int const taken = int((uint64_t(sheets) * sheet_bytes + LAYER_BYTES - 1u) / LAYER_BYTES);		// Layers the sheets stand for.
+	bool const ample = free_bytes >= 0 && uint64_t(free_bytes) >= MEMORY_AMPLE;
+	bool const lavish = free_bytes >= 0 && uint64_t(free_bytes) >= MEMORY_LAVISH;
+	int most = lavish ? MAX_PAGES : (ample ? MAX_LAYERS : std::min(SHEET_ARRAY_LAYERS - taken, SHEET_PAGES_MAX));
 	if (free_bytes >= 0) {
 		uint64_t const usable = (uint64_t(free_bytes) > MEMORY_SPARED) ? uint64_t(free_bytes) - MEMORY_SPARED : 0u;
-		most = std::min(most, int(usable / LAYER_BYTES) - sheets);
+		most = std::min(most, int(usable / LAYER_BYTES) - taken);
 	}
 	if (most < SHEET_PAGES_MIN) {
 		return 0;
@@ -1033,7 +1336,7 @@ inline int Page_Side(int density)
 inline int Page_Count(int layers, int density)
 {
 	int const side = Page_Side(density);
-	return std::min(std::min(layers, MAX_LAYERS), (GRID_COLS * PAGE_1X / side) * (SHEET_ATLAS_ROWS / side));
+	return std::min(std::min(layers, MAX_PAGES), (GRID_COLS * PAGE_1X / side) * (SHEET_ATLAS_ROWS / side));
 }
 
 // The share of those pages that pictures of this area (1x pixels, with their borders) take.
@@ -1062,9 +1365,9 @@ inline uint32_t Picture_Offset(uint32_t const bytes[3], int density)
 }
 
 /*
- * The density of the pages: that of the view, which its supersampling gives. Pages keep what has long left the view beside what is in it, so
- * full pages are packed anew. Where the pictures of a view take more than the pages hold (little video memory), all are held at half the
- * density until they take less. So a view always has all its pictures, if need be less sharp ones.
+ * The density of the pages: the highest, whatever density the view reads, for the lower ones are their next levels. Pages keep what has long left
+ * the view beside what is in it, so full pages are packed anew. Where the pictures of a view take more than the pages hold (little video memory),
+ * all are held at half the density until they take less. So a view always has all its pictures, if need be less sharp ones.
  */
 class PageDensity
 {
@@ -1076,19 +1379,22 @@ public:
 
 	int Now(void) const { return Density; }
 
-	/// Once a frame before anything is drawn. `full`: the last frame found no room for a picture or left none for the next one; `area`: what its pictures take (Page_Share). True: the pages are to be emptied, they have the density Now() from here on.
-	bool Step(uint32_t frame, int view, bool full, uint64_t area, int layers)
+	/// Once a frame before anything is drawn. `view`: the density the view reads; `full`: the last frame found no room for a picture or left none for the next one; `area`: what its pictures take (Page_Share), or `resized`, for the view is wider or closer now, what those of the new one will. True: the pages are to be emptied, they have the density Now() from here on.
+	bool Step(uint32_t frame, int view, bool full, uint64_t area, int layers, bool resized = false)
 	{
 		uint32_t const age = frame - Since;
 		bool const fits = Page_Share(area, layers, Density) <= FIT;
-		if (view != View) {
+		if (view != View || resized) {
 			int const before = (View != 0) ? Density : 0;
-			View = view;
-			Density = view;
-			while (Density > 1 && Page_Share(area, layers, Density) > FIT) {
-				Density /= 2;
+			int most = SCALE;
+			while (most > 1 && Page_Share(area, layers, most) > FIT) {
+				most /= 2;
 			}
-			TooMuch = (Density < view) ? area : UINT64_MAX;
+			View = view;
+			if (before == 0 || most < Density || view > Density) {
+				Density = most;
+				TooMuch = (Density < view) ? area : UINT64_MAX;
+			}
 			if (Density == before) {
 				Since = frame;
 				return false;
@@ -1114,6 +1420,69 @@ private:
 	int Density = 1;
 	uint32_t Since = 0;
 	uint64_t TooMuch = UINT64_MAX;	// The area that did not fit at twice the density.
+};
+
+// Side-effect-free look-ahead room check: true when another picture may be placed without exceeding PageDensity::FIT_AGAIN
+// or consuming the blank pages reserved for Sheets_Keep_Room. Sets `out_evict_page` to an idle page only when no spare blank page exists.
+inline bool Can_Place_Ahead(uint64_t ahead_area, int layers, int density, int pages,
+	uint32_t frame, uint32_t const * page_use, uint64_t const * page_filled,
+	int & out_evict_page, uint32_t idle_age = 240u)
+{
+	out_evict_page = -1;
+	if (Page_Share(ahead_area, layers, density) > PageDensity::FIT_AGAIN) {
+		return false;
+	}
+	int blank = 0;
+	int oldest = -1;
+	uint32_t age = idle_age;
+	for (int i = 0; i < pages; ++i) {
+		uint32_t const unused = frame - page_use[i];
+		if (page_filled[i] == 0u) {
+			++blank;
+		} else if (unused > age) {
+			age = unused;
+			oldest = i;
+		}
+	}
+	if (blank > pages / 5 + 1) {
+		return true;
+	}
+	out_evict_page = oldest;
+	return oldest >= 0;
+}
+
+// Bounds look-ahead unpack requests in one sweep so a round never asks workers for more than a share of the unpacked LRU limit.
+struct LookAheadBudget
+{
+	static constexpr uint64_t SHARE_NUM = 3u;
+	static constexpr uint64_t SHARE_DEN = 4u;
+
+	uint64_t RequestedBytes = 0u;
+
+	void Reset(void) { RequestedBytes = 0u; }
+
+	static constexpr uint64_t Cap(uint64_t unpacked_limit)
+	{
+		return unpacked_limit * SHARE_NUM / SHARE_DEN;
+	}
+
+	bool Can_Request(uint64_t raw_bytes, uint64_t unpacked_limit) const
+	{
+		if (unpacked_limit == 0u || raw_bytes == 0u) {
+			return false;
+		}
+		uint64_t const cap = Cap(unpacked_limit);
+		return raw_bytes <= cap && RequestedBytes <= cap - raw_bytes;
+	}
+
+	bool Try_Take(uint64_t raw_bytes, uint64_t unpacked_limit)
+	{
+		if (!Can_Request(raw_bytes, unpacked_limit)) {
+			return false;
+		}
+		RequestedBytes += raw_bytes;
+		return true;
+	}
 };
 
 // Shader-equivalent linear HD lighting (neutral HD RGB * base drawer tint * band_f / mid_row * cell_tint).

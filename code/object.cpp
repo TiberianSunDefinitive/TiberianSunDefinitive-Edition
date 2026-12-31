@@ -118,13 +118,16 @@
 #include "conquer.h"
 #include "damagekeys.h"
 #include "foot.h"
+#include "globals.h"
 #include "house.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "index.h"
 #include "inline.h"
+#include "liveplay.h"
 #include "logic.h"
 #include "map.h"
+#include "mapsession.h"
 #include "paradropvalidate.h"
 #include "mono.h"
 #include "objtype.h"
@@ -1081,7 +1084,12 @@ bool ObjectClass::Select(void)
 {
 	assert(this != NULL);
 
-	if (!Debug_Map && (IsInLimbo || IsSelected || !Class_Of()->IsSelectable)) {
+	bool const editor_select = LivePlay::Editing() && MapSession::Is_Open() && static_cast<int>(Frame) == 0;
+	bool const editor_building = editor_select && RTTI == RTTI_BUILDING
+		&& static_cast<BuildingClass const *>(this)->Class != NULL
+		&& !static_cast<BuildingClass const *>(this)->Class->IsLaserFence;
+
+	if (!Debug_Map && (IsInLimbo || IsSelected || (!Class_Of()->IsSelectable && !editor_building))) {
 		return(false);
 	}
 
@@ -1092,12 +1100,12 @@ bool ObjectClass::Select(void)
 	/*
 	**	An observer watches the match and takes nothing in hand.
 	*/
-	if (!Debug_Map && Session.Type != GAME_NORMAL && PlayerPtr != NULL && PlayerPtr->IsObserver) {
+	if (!Debug_Map && !editor_select && Session.Type != GAME_NORMAL && PlayerPtr != NULL && PlayerPtr->IsObserver) {
 		return(false);
 	}
 
 	TechnoClass * techno = Dynamic_Cast<TechnoClass *>(this);
-	if (!Debug_Map && Can_Player_Move() && techno && techno->IsALoaner) {
+	if (!Debug_Map && !editor_select && Can_Player_Move() && techno && techno->IsALoaner) {
 		return(false);
 	}
 
@@ -1112,7 +1120,7 @@ bool ObjectClass::Select(void)
 	**	If selecting an object of a different house than the player's, make sure that
 	**	the entire selection list is cleared.
 	*/
-	if (CurrentObject.Count() > 0) {
+	if (!editor_select && CurrentObject.Count() > 0) {
 		HouseClass * tryhptr = Owner_HouseClass();
 		HouseClass * oldhptr = CurrentObject[0]->Owner_HouseClass();
 		if (oldhptr->Is_Player_Control() != tryhptr->Is_Player_Control() || !oldhptr->Is_Player_Control()) {

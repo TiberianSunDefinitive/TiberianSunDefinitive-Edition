@@ -75,7 +75,7 @@
 /// </summary>
 /// <param name="window">Handle to the game window that the mouse is bound to.</param>
 WWMouseClass::WWMouseClass(HWND window) :
-	MouseState(-1),
+	MouseState(0),
 	IsCaptured(false),
 	Window(window),
 	ConfiningRect(RECT_NONE)
@@ -189,11 +189,11 @@ void WWMouseClass::Show_Mouse(void)
 		if (MouseState > 0) MouseState = 0;
 		return;
 	}
+	MouseState++;
+	if (MouseState > 0) MouseState = 0;
 	if (!Is_Captured()) {
 		ShowCursor(TRUE);
 	} else {
-		MouseState++;
-		if (MouseState > 0) MouseState = 0;
 		Win_Cursor_Set_Visible(!Is_Hidden());
 	}
 }
@@ -220,10 +220,10 @@ void WWMouseClass::Hide_Mouse(void)
 		MouseState--;
 		return;
 	}
+	MouseState--;
 	if (!Is_Captured()) {
 		ShowCursor(FALSE);
 	} else {
-		MouseState--;
 		Win_Cursor_Set_Visible(!Is_Hidden());
 	}
 }
@@ -259,7 +259,6 @@ void WWMouseClass::Capture_Mouse(void)
 			MouseState = 0;
 			return;
 		}
-		Hide_Mouse();
 		IsCaptured = true;
 
 		/*
@@ -280,7 +279,7 @@ void WWMouseClass::Capture_Mouse(void)
 			ClipCursor(&clip_rect);
 		}
 
-		Show_Mouse();
+		Win_Cursor_Set_Visible(!Is_Hidden());
 	}
 }
 
@@ -314,12 +313,10 @@ void WWMouseClass::Release_Mouse(void)
 			IsCaptured = false;
 			return;
 		}
-		Hide_Mouse();
 		IsCaptured = false;
 		ClipCursor(NULL);
 		if (GetCapture() == Window) ReleaseCapture();
 		while (ShowCursor(TRUE) < 0) {}
-		Show_Mouse();
 	}
 }
 

@@ -588,7 +588,7 @@ void Dropship_Screen(void)
 	LogicalSurface = HiddenSurface;
 	Keyboard->Clear();
 
-	ThemeType const loadout_theme = DropshipUI::Select_Theme(Theme.From_Name("DSHPLOAD"), Theme.From_Name("MAPS"));
+	ThemeType const loadout_theme = DropshipUI::Select_Theme(Theme.Playlist_Theme("DSHPLOAD"), Theme.Playlist_Theme("MAPS"));
 	if (loadout_theme != THEME_NONE) {
 		Theme.Queue_Song(loadout_theme);
 	}

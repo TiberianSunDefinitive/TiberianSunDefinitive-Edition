@@ -44,13 +44,16 @@
 #include "mplayer.h"
 #include "netshare.h"
 #include "msgbox.h"
+#include "rmgbench.h"
 #include "rmgsymmetry.h"
 #include "packetseal.h"
+#include "previewfilm.h"
 #include "rulesmatch.h"
 #include "saveload.h"
 #include "savever.h"
 #include "scenario.h"
 #include "session.h"
+#include "sockethandover.h"
 #include "gamemode.h"
 #include "shellcncnet.h"
 #include "keyhold.h"
@@ -77,6 +80,7 @@ static_assert(HOUSE_NAME_MAX == MPLAYER_NAME_MAX,
 static bool SpawnRequested = false;
 static bool SpawnConsumed = false;
 static SpawnerConfigClass SpawnConfig;
+static int SpawnLifeformsOverride = -1;
 
 /*
  * Benchmark harness switches from SPAWN.INI [Benchmark]. They are kept out of the launch
@@ -100,6 +104,9 @@ static bool AudioLogMode = false;
 static volatile bool BackgroundQuit = false;
 static int BackgroundWaitSeconds = 90;
 
+// Never deleted at exit, where its thread could outlive what it uses.
+static P2P::SocketHolderClass * LinkHolder = nullptr;
+
 /*
  * [Benchmark] Phase1Opt=no runs the original render code paths instead of the Phase 1
  * byte-identical optimisations, so their frame checksums can be compared. Defined in tactical.cpp.
@@ -118,7 +125,8 @@ extern bool Phase2_Optimisations;
  */
 static bool Spawner_Is_Loopback_Only(SpawnerConfigClass const & cfg)
 {
-	if (cfg.TunnelPort != 0) {
+	// A background test run may reach the other copies through a relay on this machine.
+	if (cfg.TunnelPort != 0 && (!BackgroundMode || cfg.TunnelAddress != "127.0.0.1")) {
 		return(false);
 	}
 	for (int index = 0; index < cfg.HumanCount && index < SpawnerConfigClass::SLOT_COUNT; index++) {
@@ -224,6 +232,9 @@ int Spawner_AI_Seat(NodeNameType const * seat)
 /// </summary>
 unsigned Spawner_Render_Clock_Ms(void)
 {
+	if (PreviewFilm::Running) {
+		return(PreviewFilm::Ms());
+	}
 	if (FrameChecksum) {
 		return(static_cast<unsigned>(Frame) * (1000u / TICKS_PER_SECOND));
 	}
@@ -776,6 +787,21 @@ static void Spawner_Bind_Options(void)
 	Session.Options.AITakeover = !SpawnConfig.AutoSurrender;
 
 	Session.Options.HarvTruce = SpawnConfig.HarvesterTruce;
+	if (Session.Type == GAME_SKIRMISH) {
+		Scenario_Set_Lifeforms_Override(SpawnLifeformsOverride);
+		if (SpawnLifeformsOverride >= 0) {
+			bool const life_on = (SpawnLifeformsOverride > 0);
+			Special.IsVisceroid = life_on;
+			if (Scen != NULL) {
+				Scen->Special.IsVisceroid = life_on;
+			}
+			RandomMapGen.SeedData.TiberiumWildlife = life_on
+				? std::max(RandomMapGen.SeedData.TiberiumWildlife, 30)
+				: 0;
+		}
+	} else {
+		Scenario_Set_Lifeforms_Override(-1);
+	}
 
 	// These live outside the session's option block.
 	Options.GameSpeed = SpawnConfig.GameSpeed;
@@ -863,6 +889,14 @@ static void Spawner_Bind_Master(void)
 /// </summary>
 void Spawner_Announce_Master(void)
 {
+	// Loading is over, and the match does not use the link yet.
+	if (LinkHolder != nullptr) {
+		LinkHolder->Close();
+		DebugString("[Spawner] Link closed after loading; %u datagrams received\n", LinkHolder->Received());
+		delete LinkHolder;
+		LinkHolder = nullptr;
+	}
+
 	if (Spawner_Is_Active() && SpawnConfig.IsHost && Session.Type == GAME_INTERNET) {
 		Session.Announce_Master();
 	}
@@ -895,7 +929,7 @@ static bool Spawner_Wire_Network(void)
 {
 	if (SpawnConfig.TunnelPort != 0 && SpawnConfig.TunnelVersion == 3) {
 		Ipx.Configure_Tunnel_V3(SpawnConfig.TunnelId3,
-			inet_addr(SpawnConfig.TunnelAddress.c_str()), htons((unsigned short)SpawnConfig.TunnelPort));
+			inet_addr(SpawnConfig.TunnelAddress.c_str()), htons((unsigned short)SpawnConfig.TunnelPort), (unsigned)SpawnConfig.GameID);
 	} else if (SpawnConfig.TunnelPort != 0) {
 		Ipx.Configure_Tunnel(htons((unsigned short)SpawnConfig.TunnelId),
 			inet_addr(SpawnConfig.TunnelAddress.c_str()), htons((unsigned short)SpawnConfig.TunnelPort));
@@ -1076,6 +1110,25 @@ void Spawner_Request(void)
 }
 
 
+void Spawner_Take_Link(void)
+{
+	std::uintptr_t const pipe = P2P::Find_Pipe_Argument(GetCommandLineA());
+	if (pipe == 0 || LinkHolder != nullptr) {
+		return;
+	}
+	LinkHolder = new P2P::SocketHolderClass;
+	P2P::SocketHolderClass::ResultType const result = LinkHolder->Take(pipe, P2P::KeepAliveClass::Unpack);
+	if (result == P2P::SocketHolderClass::ResultType::NONE) {
+		delete LinkHolder;
+		LinkHolder = nullptr;
+		DebugString("[Spawner] No link was handed over\n");
+	} else {
+		DebugString("[Spawner] Link taken over from the lobby%s\n",
+			result == P2P::SocketHolderClass::ResultType::REBOUND ? " on a new socket" : "");
+	}
+}
+
+
 /// <summary>
 /// Did a client ask the game to launch what its file describes?
 /// </summary>
@@ -1140,6 +1193,14 @@ bool Spawner_Prepare(bool & gameloaded)
 	CCINIClass ini;
 	ini.Load(file, false);
 	SpawnConfig.Read_INI(ini);
+	SpawnLifeformsOverride = -1;
+	if (ini.Is_Present("Settings", "Visceroids")) {
+		SpawnLifeformsOverride = ini.Get_Bool("Settings", "Visceroids", false) ? 1 : 0;
+	} else if (ini.Is_Present("Settings", "Lifeforms")) {
+		SpawnLifeformsOverride = ini.Get_Bool("Settings", "Lifeforms", false) ? 1 : 0;
+	} else if (ini.Is_Present("Settings", "TiberiumWildlife")) {
+		SpawnLifeformsOverride = ini.Get_Int("Settings", "TiberiumWildlife", 0) > 0 ? 1 : 0;
+	}
 	if (SpawnConfig.ScenarioName == SpawnerConfigClass::REFUSED_SCENARIO) {
 		DebugString("[Spawner] The scenario SPAWN.INI names is not a file on this machine.\n");
 	}
@@ -1212,7 +1273,7 @@ bool Spawner_Prepare(bool & gameloaded)
 		Spawner_Setup_Session();
 	}
 
-	if (Spawner_RMG_Bench(ini)) {
+	if (Spawner_RMG_Bench(ini) || RMGBench::Run(ini)) {
 		return(false);
 	}
 

@@ -148,6 +148,7 @@ class BulletClass : public ObjectClass
 		int ShaderShellKind = 0;
 
 		int Resolve_Shader_Shell_Kind(void) const;
+		bool Is_Hover_Rocket(void) const;
 
 	private:
 		/*

@@ -120,6 +120,7 @@ class ScenarioClass {
 		void Compute_CRC(CRCEngine & crc) const;
 
 		bool Is_Campaign_Base_AI(void) const;
+		bool Allows_Tiberium_Lifeforms(void) const;
 
 		Cell Get_Waypoint_Cell(WAYPOINT waypoint) const;
 		Coord Get_Waypoint_Coord(WAYPOINT waypoint) const;
@@ -636,6 +637,8 @@ ScenarioState Read_Scenario_INI(char const * root, bool fresh=true);
 TheaterType Map_File_Theater(char const * filename);
 std::string Theater_Missing_Text(char const * map, TheaterType theater);
 ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen=false);
+bool Parse_Scenario_Text(char const * bytes, int length, char const * filename, CCINIClass & ini);
+ScenarioState Reload_Scenario_INI(CCINIClass const & ini, char const * filename);
 int Scan_Place_Object(ObjectClass * obj, Cell const & cell, int min_dist = 1, int max_dist = 31);
 void Assign_Houses(void);
 
@@ -649,6 +652,9 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign);
 bool Start_Scenario_Went_Back(void);
 HousesType Select_House(void);
 void Clear_Scenario(void);
+void Scenario_Set_Lifeforms_Override(int mode);
+int Scenario_Get_Lifeforms_Override(void);
+bool Scenario_Leaves_Out_Lifeforms(void);
 void Do_Lose(void);
 void Do_Win(void);
 void Do_Restart(void);

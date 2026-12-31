@@ -12,8 +12,8 @@
 // Mask layout: the texture covers cell space [0, N) x [0, N) (N = PlayRect width + height + 2,
 // which bounds every In_Radar / In_Local_Radar cell) at S texels per cell along each axis, so a
 // texel centre sits at ((i + 0.5) / S) cells and the GPU's bilinear filter interpolates between
-// them. Each texel is BGRA8: r the haze noise, g the fog coverage, b the shroud coverage (a is
-// unused). Coverage is the cells' eased levels (0..255) blurred with a smooth compact kernel (see
+// them. Each texel is BGRA8: r the haze noise, g the fog coverage, b the shroud coverage,
+// a the elevation relative to nearby cells. Coverage is the cells' eased levels (0..255) blurred with a smooth compact kernel (see
 // Build_Tables); fs_shroud.sc reconstructs it with a cubic B-spline and turns it into darkness per
 // pixel (docs/shroud_edge_smoothing.md). It used to hold the finished transmission and haze.
 //
@@ -522,13 +522,12 @@ void Mark_Dirty_Around(int cx, int cy)
 
 
 /// <summary>
-/// One mask texel: r haze noise (0 .. 1), g fog coverage, b shroud coverage (both 0 .. 1), a zero (the straight
-/// top and bottom soft edge ramps are evaluated per pixel in fs_shroud.sc).
+/// RGB stores haze noise, fog and shroud. Alpha stores the local relief biased by 128.
 /// </summary>
-inline unsigned int Pack(float noise, float fog, float shroud)
+inline unsigned int Pack(float noise, float fog, float shroud, unsigned int elevation)
 {
 	auto const q = [](float v) { return((unsigned int)(std::min(std::max(v, 0.0f), 1.0f) * 255.0f + 0.5f)); };
-	return((q(noise) << 16) | (q(fog) << 8) | q(shroud));
+	return((elevation << 24) | (q(noise) << 16) | (q(fog) << 8) | q(shroud));
 }
 
 
@@ -567,7 +566,17 @@ void Rebuild_Cell(int cx, int cy)
 		}
 	}
 
-	unsigned int * row = &_Texels[(cy * _S) * _TW + cx * _S];
+	unsigned int * row = &_Texels[(size_t)cy * (size_t)_S * (size_t)_TW + (size_t)cx * (size_t)_S];
+	Cell const cell(cx, cy);
+	// Sight_From has already shifted a plateau. Bend only where the terrain rises or falls.
+	unsigned int elevation = 128u;
+	if (Map.In_Local_Radar(cell, false)) {
+		int const h = Map[cell].Height;
+		auto const height = [h](Cell const & n) { return Map.In_Local_Radar(n, false) ? int(Map[n].Height) : h; };
+		int const relief = 4 * h - height(Cell(cx - 1, cy)) - height(Cell(cx + 1, cy))
+			- height(Cell(cx, cy - 1)) - height(Cell(cx, cy + 1));
+		elevation = unsigned(128 + 31 * std::clamp(relief, -4, 4));
+	}
 
 	/*
 	 * Away from any change in level the blurred coverage is the level itself (the kernel sums
@@ -578,7 +587,7 @@ void Rebuild_Cell(int cx, int cy)
 		float const f_cov = (float)f_level[0] * (1.0f / 255.0f);
 		for (int sy = 0; sy < _S; sy++) {
 			for (int sx = 0; sx < _S; sx++) {
-				row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov, s_cov);
+				row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov, s_cov, elevation);
 			}
 		}
 		return;
@@ -594,7 +603,7 @@ void Rebuild_Cell(int cx, int cy)
 				s_cov += (float)s_level[k] * w[k];
 				f_cov += (float)f_level[k] * w[k];
 			}
-			row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov * (1.0f / 255.0f), s_cov * (1.0f / 255.0f));
+			row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov * (1.0f / 255.0f), s_cov * (1.0f / 255.0f), elevation);
 		}
 	}
 }
@@ -648,7 +657,7 @@ void Rebuild_Wide_Cell(int cx, int cy)
 			uniform = uniform && s_level[idx] == s_level[0] && f_level[idx] == f_level[0];
 		}
 	}
-	unsigned short * row = &_WideTexels[(size_t)(cy * _S) * _TW + cx * _S];
+	unsigned short * row = &_WideTexels[(size_t)cy * (size_t)_S * (size_t)_TW + (size_t)cx * (size_t)_S];
 	if (uniform) {
 		unsigned short const t = Pack_Wide(f_level[0] * (1.0f / 255.0f), s_level[0] * (1.0f / 255.0f));
 		for (int sy = 0; sy < _S; sy++) {
@@ -1393,7 +1402,7 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 		_EdgeLeft, _EdgeRight, _EdgeTop, _EdgeBottom,
 		_BorderPxX, _BorderPxY, _HasBorder ? 1.0f : 0.0f, FOG_DIM,
 		_RampLow, _RampHigh, 1.0f, (_WideRadius > 0 && _WideTexture && !_WideTexels.empty()) ? 1.0f : 0.0f,	// u_shRamp.w: the wide tail.
-		_WorldClip ? 1.0f : 0.0f, (float)_TW, (float)_N, 0.0f,
+		_WorldClip ? 1.0f : 0.0f, (float)_TW, (float)_N, float(ISO_TILE_PIXEL_W),
 		_SoftInner[0], _SoftInner[1], _SoftInner[2], _SoftInner[3],
 		_SoftOuter[0], _SoftOuter[1], _SoftOuter[2], _SoftOuter[3],
 		_SoftOpen[0], _SoftOpen[1], _SoftOpen[2], _SoftOpen[3],

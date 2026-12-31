@@ -18,6 +18,10 @@ remains under its own license and copyright notices.
 | [xBR shaders (Hyllian)](https://github.com/libretro/slang-shaders/tree/master/edge-smoothing/xbr) | Experimental xBR-lv2 zoom filters | MIT |
 | [xBRZ freescale](https://github.com/libretro/slang-shaders/tree/master/edge-smoothing/xbrz) | Experimental xBRZ zoom filter | GPL-3.0 and MIT |
 | [hqx shaders](https://github.com/libretro/slang-shaders/tree/master/edge-smoothing/hqx) | Experimental HQ2x and HQ4x zoom filters and their look-up tables | LGPL-2.1-or-later |
+| [4x-ClearRealityV1 & SPAN](https://github.com/hongyuanyu/SPAN) | GPU cutscene upscaling model weights and architecture | Apache-2.0 |
+| [miniupnpc](https://github.com/miniupnp/miniupnp) | UPnP IGD port mapping response parsers for Private Play | BSD-3-Clause |
+| [Monocypher](https://monocypher.org/) | Authenticated encryption for LAN rooms, Private Play, and Epic relays | BSD-2-Clause or CC0-1.0 |
+| [libsecp256k1](https://github.com/bitcoin-core/secp256k1) | BIP-340 Schnorr signing for Private Play Nostr invitations | MIT |
 
 The source checkout keeps the license texts under `thirdparty/`. Binary
 packages reproduce the license texts for the components used by OpenTS under

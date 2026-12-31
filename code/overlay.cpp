@@ -46,6 +46,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "_theater.h"
 #include "anim.h"
 #include "bsurface.h"
 #include "building.h"
@@ -54,6 +55,7 @@
 #include "dbgprint.h"
 #include "draw.h"
 #include "globals.h"
+#include "gpumesh.h"
 #include "house.h"
 #include "ini.h"
 #include "inline.h"
@@ -63,6 +65,7 @@
 #include "overtype.h"
 #include "overlaypack.h"
 #include "rulegate.h"
+#include <string>
 #include <vector>
 #include "rules.h"
 #include "savestream.h"
@@ -675,6 +678,60 @@ Point2D Overlay_Draw_Offset(OverlayType overlay)
 	}
 
 	return(offset);
+}
+
+
+/// <summary>
+/// Finds the model a loose prop or a loose rock is drawn from.
+/// A prop is the same thing in every theater, so its model may only have a winter version (NAME_W). A rock is not: each
+/// theater has a stone of another shape in another place, so its model belongs to the theater the picture comes from,
+/// NAME for TEM, NAME_W for SNO and NAME_SUF for any other, and a theater without one keeps the picture.
+/// </summary>
+/// <param name="overlay">The prop or rock.</param>
+/// <param name="winter">Is the winter version of a prop wanted, if there is one?</param>
+/// <param name="name">Receives the model's name.</param>
+/// <param name="size">The room in name.</param>
+/// <returns>Is there such a model?</returns>
+bool Overlay_Model_Name(OverlayType overlay, bool winter, char * name, int size)
+{
+	char const * const stem = OverlayTypes[overlay]->Name();
+
+	if (Overlay_Is_Loose_Rock(overlay)) {
+		if (Scen == NULL || Scen->Theater < THEATER_FIRST || Scen->Theater >= THEATER_COUNT) {
+			return(false);
+		}
+
+		// The lookup may ask the disk whether a file is there, and this runs for every rock in every picture.
+		static TheaterType _theater = THEATER_NONE;
+		static char const * _suffix[OVERLAY_CLEAR_ROCK_05 - OVERLAY_SAND_ROCK_01 + 1];
+		static std::string _graphic[ARRAY_SIZE(_suffix)];
+		if (_theater != Scen->Theater) {
+			_theater = Scen->Theater;
+			for (auto & entry : _suffix) entry = nullptr;
+		}
+		int const index = overlay - OVERLAY_SAND_ROCK_01;
+		char const * const graphic = OverlayTypes[overlay]->Graphic_Name();
+		if (!_suffix[index] || _graphic[index] != graphic) {
+			_graphic[index] = graphic;
+			_suffix[index] = Theater_Art_Suffix(graphic, _theater);
+		}
+		char const * const suffix = _suffix[index];
+		if (stricmp(suffix, Theaters[THEATER_TEMPERATE].Suffix) == 0) {
+			snprintf(name, size, "%s", stem);
+		} else {
+			snprintf(name, size, "%s_%s", stem, stricmp(suffix, Theaters[THEATER_SNOW].Suffix) == 0 ? "W" : suffix);
+		}
+		return(GpuMesh_Has_Model(name));
+	}
+
+	if (winter) {
+		snprintf(name, size, "%s_W", stem);
+		if (GpuMesh_Has_Model(name)) {
+			return(true);
+		}
+	}
+	snprintf(name, size, "%s", stem);
+	return(GpuMesh_Has_Model(name));
 }
 
 

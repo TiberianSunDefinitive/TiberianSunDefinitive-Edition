@@ -19,6 +19,10 @@
     -HeapFill CD,00,AB                        OPENTS_HEAP_FILL per copy, to flush out uninitialised state
     -Seal                                     hands each copy keys for the others, so the match's datagrams carry a seal
     -LanRoom [-LanRoomPassword X]             the copies meet in the local network lobby first and start from its room
+    -EpicRoom [-EpicDir X]                    the copies meet and play through the Epic relay helper, over a simulated Epic
+                                              network (epichub.py); -Loss, -Delay, -Jitter, -Reorder, -Blackout and -Cut act on that
+    -EpicRoom -EpicLobby                      the copies meet in the lobby at the simulated Epic
+    -LanRoomMode DeathMatch                   the mode the room of -LanRoom or -EpicRoom is set to (default the standard game)
     -DropInstance K -DropAfterSec S           stops copy K (one this script started) S seconds in
 
   This script starts games, so it runs only through the private desktop of
@@ -63,6 +67,11 @@ param(
     [switch]$Seal,                  # hands each copy keys for the others, so the match's datagrams carry a seal
     [switch]$LanRoom,               # copy 0 hosts a room in the local network lobby, the others join it, and the room starts the match
     [string]$LanRoomPassword = '',
+    [string]$LanRoomMode = '',      # a mode's ID; more than eight copies need one that seats them
+    [switch]$EpicRoom,              # like -LanRoom, through the Epic relay helper and a simulated Epic network
+    [switch]$EpicLobby,             # with -EpicRoom: the copies meet through the lobby at the simulated Epic
+    [string]$EpicDir = '',          # tools\epicrelay's build folder: Release\epicrelay.exe and simulator\Release\EOSSDK-Win64-Shipping.dll
+    [int]$EpicSignInSec = 0,        # the simulated sign-in lasts this long; 0 keeps it good for the whole run
     [int]$DropInstance = -1,
     [int]$DropAfterSec = 60,
     [int]$ReconnectTicks = 900,
@@ -126,8 +135,23 @@ $relay = ($Loss -gt 0 -or $Delay -gt 0 -or $Jitter -gt 0 -or $Reorder -gt 0 -or 
 $GameBase = $BasePort
 $RelayBase = $BasePort + 100
 $LobbyBase = $BasePort + 400
-if ($LanRoom -and ($relay -or $Seal)) { throw '-LanRoom goes with neither the relay nor -Seal: the room chooses the ports and makes the keys itself.' }
-if ($LanRoom -and $Instances -gt 8) { throw 'A room of the local network lobby seats eight.' }
+$HubPort = $BasePort + 500
+if ($EpicLobby -and -not $EpicRoom) { throw '-EpicLobby goes with -EpicRoom.' }
+if ($EpicRoom) {
+    if ($LanRoom -or $Seal) { throw '-EpicRoom goes without -LanRoom and -Seal.' }
+    $LanRoom = $true
+    $EpicVariables = 'CLIENT_ID', 'CLIENT_SECRET', 'DEPLOYMENT_ID', 'ENCRYPTION_KEY', 'PRODUCT_ID', 'SANDBOX_ID' | ForEach-Object { "OPENTS_EOS_$_" }
+    $EpicFiles = @('Release\epicrelay.exe', 'simulator\Release\EOSSDK-Win64-Shipping.dll' | ForEach-Object { Join-Path $EpicDir $_ })
+    foreach ($f in $EpicFiles) { if (-not $EpicDir -or -not (Test-Path -LiteralPath $f)) { throw "-EpicDir: $f is missing; build tools\epicrelay first." } }
+}
+if ($LanRoom -and -not $EpicRoom -and ($relay -or $Seal)) { throw '-LanRoom goes with neither the relay nor -Seal: the room chooses the ports and makes the keys itself.' }
+if ($LanRoom -and $Instances -gt 8 -and -not $LanRoomMode) { throw 'The standard game seats eight; name a mode for more with -LanRoomMode.' }
+# Without a lobby two copies meet by a friend code. More are a group, and a folder says who belongs to it.
+$EpicGroup = if ($EpicRoom -and -not $EpicLobby -and $Instances -gt 2) { Join-Path $Run 'group' } else { '' }
+if ($EpicGroup) {
+    New-Item -ItemType Directory -Force -Path $EpicGroup | Out-Null
+    Get-ChildItem -LiteralPath $EpicGroup -File | Remove-Item -Force
+}
 
 function Get-PeerPort([int]$From, [int]$To) {
     if ($relay) { return $RelayBase + $From * 16 + $To }
@@ -246,6 +270,15 @@ for ($i = 0; $i -lt $Instances; $i++) {
         $ports = @($i) + @(0..($Instances - 1) | Where-Object { $_ -ne $i }) | ForEach-Object { $LobbyBase + $_ }
         $text += "LanRoom=$(if ($i -eq 0) { 'host' } else { 'join' })`r`nLanRoomSeats=$Instances`r`nLanRoomPorts=$($ports -join ',')`r`nLanRoomMap=$Map`r`n"
         if ($LanRoomPassword -ne '') { $text += "LanRoomPassword=$LanRoomPassword`r`n" }
+        if ($LanRoomMode -ne '') { $text += "LanRoomMode=$LanRoomMode`r`n" }
+        if ($EpicRoom) {
+            $text += "LanRoomEpic=$HubPort`r`n"
+            $text += if ($EpicLobby) { "LanRoomLobby=1`r`n" } elseif ($EpicGroup) { "LanRoomGroup=$EpicGroup`r`n" }
+                else { "LanRoomInvite=$(Join-Path $Run 'invite.txt')`r`n" }
+            $epicTo = Join-Path $instExe 'Epic'
+            New-Item -ItemType Directory -Force -Path $epicTo | Out-Null
+            $EpicFiles | ForEach-Object { Copy-Item -LiteralPath $_ $epicTo -Force }
+        }
     }
     $text += "[Soak]`r`nInjectEvery=$InjectEvery`r`nInjectSeed=$($Seed + $i)`r`n"
     if ($InjectFriendlyFire) { $text += "InjectFriendlyFire=yes`r`n" }
@@ -275,6 +308,16 @@ function Start-Instance($d) {
     if ($DryRun) { return $null }
     if ($heap -ne '') { $env:OPENTS_HEAP_FILL = $heap } else { Remove-Item Env:OPENTS_HEAP_FILL -ErrorAction SilentlyContinue }
     if ($Seal) { $env:OPENTS_MATCH_KEYS = Get-SealKeys $d.Index } else { Remove-Item Env:OPENTS_MATCH_KEYS -ErrorAction SilentlyContinue }
+    if ($EpicRoom) {
+        # Made-up values: the simulator takes any, and Epic's own servers are never asked.
+        foreach ($v in $EpicVariables) { Set-Item "Env:$v" 'fixture' }
+        $env:OPENTS_SIM_EPIC = "$HubPort;$('{0:x32}' -f ($d.Index + 1))" + $(if ($EpicSignInSec -gt 0) { ";$EpicSignInSec" })
+        if ($EpicLobby) {
+            # A display name, and the copy before this one as a friend.
+            if ($EpicSignInSec -le 0) { $env:OPENTS_SIM_EPIC += ';' }
+            $env:OPENTS_SIM_EPIC += ";Tester $($d.Index + 1);$('{0:x32}' -f (($d.Index + $Instances - 1) % $Instances + 1))"
+        }
+    }
     try { $p = Start-Process -FilePath $d.Exe -ArgumentList $launchArgs -WorkingDirectory $d.ExeDir -PassThru }
     finally { Remove-Item Env:OPENTS_HEAP_FILL, Env:OPENTS_MATCH_KEYS -ErrorAction SilentlyContinue }
     $null = $Started.Add($p)
@@ -285,9 +328,10 @@ $relayProc = $null
 $procs = @{}
 $start = Get-Date
 try {
-    if ($relay) {
-        $relayArgs = @('-I', ('"' + (Join-Path $ToolDir 'relay.py') + '"'), '--peers', $Instances, '--listen-base', $RelayBase, '--game-base', $GameBase,
-            '--loss', $Loss, '--delay', $Delay, '--jitter', $Jitter, '--reorder', $Reorder, '--seed', $Seed,
+    if ($relay -or $EpicRoom) {
+        $relayArgs = if ($EpicRoom) { @('-I', ('"' + (Join-Path $ToolDir 'epichub.py') + '"'), '--port', $HubPort) }
+            else { @('-I', ('"' + (Join-Path $ToolDir 'relay.py') + '"'), '--peers', $Instances, '--listen-base', $RelayBase, '--game-base', $GameBase) }
+        $relayArgs += @('--loss', $Loss, '--delay', $Delay, '--jitter', $Jitter, '--reorder', $Reorder, '--seed', $Seed,
             '--stats', ('"' + (Join-Path $Run 'relay_stats.json') + '"'))
         if ($Blackout -ne '') { $relayArgs += @('--blackout', $Blackout) }
         # -Cut 'I-J,START[,LENGTH];I-J,...': a dead route between two copies; the other routes stay up. ItoJ: only what I sends to J.
@@ -381,11 +425,11 @@ foreach ($d in $dirs) {
     }
 }
 $statsFile = Join-Path $Run 'relay_stats.json'
-if ($relay) {
+if ($relay -or $EpicRoom) {
     if (Test-Path $statsFile) {
         $st = Get-Content $statsFile -Raw | ConvertFrom-Json
         $recv = 0; $drop = 0; $sent = 0
-        foreach ($prop in $st.PSObject.Properties) { $recv += $prop.Value.received; $drop += $prop.Value.dropped; $sent += $prop.Value.sent }
+        foreach ($route in $(if ($EpicRoom) { $st } else { $st.PSObject.Properties.Value })) { $recv += $route.received; $drop += $route.dropped; $sent += $route.sent }
         Write-Host ("[$Label] relay datagrams: received {0}, dropped {1}, forwarded {2}" -f $recv, $drop, $sent)
     } else {
         Write-Warning "[$Label] relay_stats.json was not written"

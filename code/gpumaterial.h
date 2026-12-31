@@ -284,6 +284,13 @@ struct GpuMaterialFrame {
 /// or art that does not match: canvas or frame count different). Never an error.
 bool GpuMaterial_Find_Frame(void const * shp_memory, int frame, GpuMaterialFrame & out);
 
+/// Conservative O(1) preflight for whether a drawn SHP frame may have a baked material entry,
+/// without reading or decompressing pack data. Returns false immediately for unmapped shapes,
+/// header/bounds mismatches, MAT_NONE entries, or already-decoded empty frames; undecoded pack
+/// entries return true until decoded, so callers must confirm via GpuMaterial_Find_Frame.
+/// When key_out is non-null, writes a stable non-zero (entry, frame) key on true, or 0 on false.
+bool GpuMaterial_Has_Frame(void const * shp_memory, int frame, uint64_t * key_out = nullptr);
+
 /// The same for a further form of a HD picture (tc32/tc_registry.hpp), which has no art file: its entry is found by name, "TREE01~B.PNW".
 /// Canvas and frame count are those of the art file it stands for.
 bool GpuMaterial_Find_Named(char const * name, int canvas_w, int canvas_h, int frames, int frame, GpuMaterialFrame & out);

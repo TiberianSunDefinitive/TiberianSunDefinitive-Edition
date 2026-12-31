@@ -7,6 +7,8 @@ when_omitted:
   value: "yes"
 ---
 
-The caption carries the name alone, wrapped to the width of the slot and broken at spaces and hyphens. The price moves with the setting rather than disappearing: with captions on, the tooltip reports the price by itself; with captions off, it reports the name and the price together. A superweapon's tooltip is its name either way.
+The caption carries the name alone, in capitals, on one line and in one letter size for every card. A name wider than the card is shortened: the names of the game's own types have fixed short forms, and any other name has its common words abbreviated and is cut with dots only if that is not enough. Both forms follow the type's `Name=`, so a type renamed by a map or a mod shows its new name. The tooltip always gives the full name and the price.
+
+On displays with fewer than 700 lines, which keep the original sidebar, the caption is wrapped at spaces and hyphens onto at most two lines.
 
 The in-game options dialog carries the same switch and writes the choice back to `sun.ini`.

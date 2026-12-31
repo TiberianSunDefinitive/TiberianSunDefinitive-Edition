@@ -10,12 +10,14 @@
  *  seed    0 .. 1, another one for every shot
  *  soft    1x pixels one pixel of the target covers: nothing is drawn finer
  * Returns heat (about 0 .. 2) in x and the glow around the flame (0 .. 1) in y.
+ * "precise" in its noise: see water_common.sh Wc_Hash.
  */
 float Muzzle_Hash(vec2 p)
 {
-	vec3 q = fract(vec3(p.x, p.y, p.x) * 0.1031);
+	precise vec3 q = fract(vec3(p.x, p.y, p.x) * 0.1031);
 	q += dot(q, q.yzx + 33.33);
-	return fract((q.x + q.y) * q.z);
+	precise float h = fract((q.x + q.y) * q.z);
+	return h;
 }
 
 float Muzzle_Noise(vec2 p)
@@ -23,8 +25,11 @@ float Muzzle_Noise(vec2 p)
 	vec2 i = floor(p);
 	vec2 f = p - i;
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(Muzzle_Hash(i), Muzzle_Hash(i + vec2(1.0, 0.0)), f.x),
-		mix(Muzzle_Hash(i + vec2(0.0, 1.0)), Muzzle_Hash(i + vec2(1.0, 1.0)), f.x), f.y);
+	precise vec2 ib = i + vec2(1.0, 0.0);
+	precise vec2 ic = i + vec2(0.0, 1.0);
+	precise vec2 id = i + vec2(1.0, 1.0);
+	return mix(mix(Muzzle_Hash(i), Muzzle_Hash(ib), f.x),
+		mix(Muzzle_Hash(ic), Muzzle_Hash(id), f.x), f.y);
 }
 
 vec2 Muzzle_Flame(vec2 at, float len, float radius, float facing, float age, float seed, float soft)

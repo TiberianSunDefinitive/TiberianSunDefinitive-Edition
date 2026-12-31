@@ -46,6 +46,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -69,9 +70,18 @@ struct FameType
 	int Side;
 };
 
+// The names of the missions stand behind the table in the same file, one for each entry; the old screen reads past
+// them and writes none, and entries it wrote have an empty name.
+int const FAME_MISSION_LENGTH = 64;
 
-// How the debrief is dressed for each side, in the briefing's terms: GDI's report goes back
-// up EVA's uplink, Nod's to CABAL.
+struct FameRowType
+{
+	FameType Entry = {};
+	char Mission[FAME_MISSION_LENGTH] = {};
+};
+
+
+// How the debrief is dressed for each side, in the briefing's terms.
 struct DebriefThemeType
 {
 	unsigned Accent;
@@ -79,19 +89,15 @@ struct DebriefThemeType
 	char const * Side;
 	char const * Logo;
 	char const * Title;
-	char const * Source;
 	char const * Won;
 	char const * Lost;
-	char const * Friendly;
-	char const * Enemy;
-	char const * Logged;
 };
 
 DebriefThemeType const _Themes[2] = {
-	{SHELL_AMBER, SHELL_RED, "GDI", "GDI.PNG", "MISSION DEBRIEF", "GDI COMMAND " SHELL_DOT " EVA UPLINK",
-		"MISSION ACCOMPLISHED", "MISSION FAILED", "GDI FORCES", "HOSTILE FORCES", "DEBRIEF LOGGED WITH GDI COMMAND"},
-	{SHELL_RED, SHELL_AMBER, "NOD", "NOD.PNG", "MISSION REPORT", "BROTHERHOOD OF NOD " SHELL_DOT " CABAL RELAY",
-		"DIRECTIVE FULFILLED", "DIRECTIVE FAILED", "FORCES OF NOD", "HOSTILE FORCES", "REPORT TRANSMITTED TO CABAL"},
+	{SHELL_AMBER, SHELL_RED, "GDI", "GDI.PNG", "MISSION DEBRIEF",
+		"MISSION ACCOMPLISHED", "MISSION FAILED"},
+	{SHELL_RED, SHELL_AMBER, "NOD", "NOD.PNG", "MISSION REPORT",
+		"DIRECTIVE FULFILLED", "DIRECTIVE FAILED"},
 };
 
 
@@ -115,23 +121,13 @@ std::string Number(long value)
 }
 
 
-// Hours, minutes and seconds, as the old screen printed the mission time.
-std::string Clock(int seconds)
-{
-	seconds = std::clamp(seconds, 0, 359999);
-	char text[32];
-	snprintf(text, sizeof(text), "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
-	return(text);
-}
-
-
 std::string Short_Clock(int seconds)
 {
 	char text[32];
 	if (seconds >= 3600) {
 		snprintf(text, sizeof(text), "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
 	} else {
-		snprintf(text, sizeof(text), "%02d:%02d", seconds / 60, seconds % 60);
+		snprintf(text, sizeof(text), "%02d:%02d", std::max(seconds, 0) / 60, std::max(seconds, 0) % 60);
 	}
 	return(text);
 }
@@ -186,7 +182,7 @@ class DebriefScreenClass : public ShellScreenClass
 			holo.Add_Page();
 			PageMarquees.Pass();
 			if (BannerSpinActive) {
-				holo.Add_Spinning_Emblem(15, !GDI, BannerSpinX, BannerSpinY, BannerSpinSize, true, Won ? 1.0f : 0.65f);
+				holo.Add_Spinning_Emblem(15, !GDI, BannerSpinX, BannerSpinY, BannerSpinSize, false, Won ? 1.0f : 0.65f);
 			}
 		}
 		// Test only (HoloShotSet=s3001w/s3001l): stills once the figures have grown in, then the way on.
@@ -214,9 +210,7 @@ class DebriefScreenClass : public ShellScreenClass
 		float BannerSpinSize = 0.0f;
 		DebriefThemeType Theme;
 		int Seconds;
-		int Mission;
 		std::string Name;
-		std::string Campaign;
 		std::string Difficulty;
 
 		int Efficiency;
@@ -235,8 +229,9 @@ class DebriefScreenClass : public ShellScreenClass
 		std::vector<ShellScoreMomentType> Moments;
 		std::vector<bool> MomentFriendly;
 
-		FameType Fame[FAME_NAMES];
-		int FameEntry;
+		std::vector<FameRowType> Fame;
+		int FameEntry;		// The mission just won, or -1.
+		int Fame_Rows(void) const;
 
 		DWORD Opened;
 		DWORD Seen = 0;		// the clock of the last Tick (test-only Poll reads it, no clock read of its own)
@@ -249,9 +244,7 @@ DebriefScreenClass::DebriefScreenClass(bool won) :
 	GDI(Scen == nullptr || Scen->IsGDI),
 	Theme(_Themes[GDI ? 0 : 1]),
 	Seconds(Scen != nullptr ? (int)(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0),
-	Mission(Scen != nullptr ? std::max(Scen->Scenario, 1) : 1),
 	Name(),
-	Campaign(),
 	Difficulty(),
 	Efficiency(0),
 	Preserved(0.0f),
@@ -267,11 +260,10 @@ DebriefScreenClass::DebriefScreenClass(bool won) :
 	HostileArmy(),
 	Moments(),
 	MomentFriendly(),
+	Fame(),
 	FameEntry(-1),
 	Opened(GetTickCount())
 {
-	memset(Fame, 0, sizeof(Fame));
-
 	if (Scen != nullptr && Scen->ScorePlayerColor.has_value()) {
 		Theme.Accent = Pack_Shell_Color(*Scen->ScorePlayerColor);
 	}
@@ -280,12 +272,9 @@ DebriefScreenClass::DebriefScreenClass(bool won) :
 	}
 
 	if (Scen != nullptr && Scen->Description[0] != '\0') {
-		Name = Shell_Upper(Shell_From_Ansi(Scen->Description).c_str());
+		Name = Shell_Upper(Shell_Mission_Name(Shell_From_Ansi(Scen->Description)).c_str());
 	} else if (Scen != nullptr) {
 		Name = Shell_Upper(Scen->ScenarioName);
-	}
-	if (Scen != nullptr && Scen->Campaign != CAMPAIGN_NONE && (int)Scen->Campaign < Campaigns.Count() && Campaigns[Scen->Campaign] != nullptr) {
-		Campaign = Shell_Upper(Shell_From_Ansi(Campaigns[Scen->Campaign]->Description).c_str());
 	}
 
 	// Named the way the briefing names it.
@@ -307,8 +296,8 @@ DebriefScreenClass::DebriefScreenClass(bool won) :
 
 /// <summary>
 /// Works out the figures. The efficiency rating, the credits left and the losses on each side
-/// are reckoned exactly as the old score screen reckoned them; the rest come from the houses'
-/// own tallies and the score watcher.
+/// are reckoned as the old score screen reckoned them, but neither half of the rating counts for
+/// more than all; the rest come from the houses' own tallies and the score watcher.
 /// </summary>
 void DebriefScreenClass::Calculate(void)
 {
@@ -336,7 +325,7 @@ void DebriefScreenClass::Calculate(void)
 	Harvested = (long)PlayerPtr->HarvestedCredits;
 	Spent = (long)PlayerPtr->CreditsSpent;
 	long funds = Harvested + Initial;
-	Retained = funds > 0 ? (float)Credits / (float)funds : 0.0f;
+	Retained = funds > 0 ? std::clamp((float)Credits / (float)funds, 0.0f, 1.0f) : 0.0f;
 	Efficiency = (int)(unsigned)(((Retained + Preserved) / 2.0) * 100.0);
 
 	ShellScoreRecordType record;
@@ -349,12 +338,12 @@ void DebriefScreenClass::Calculate(void)
 		for (int index = 0; index < 20; index++) sum += table[index];
 		return(sum);
 	};
-	MirrorRowType ubuilt = {"NEW UNITS", 0, 0};
+	MirrorRowType ubuilt = {"UNITS BUILT", 0, 0};
 	MirrorRowType ukilled = {"UNITS KILLED", 0, 0};
 	MirrorRowType ulost = {"UNITS LOST", 0, 0};
-	MirrorRowType sbuilt = {"NEW STRUCTURES", 0, 0};
-	MirrorRowType skilled = {"STRUCT DESTROYED", 0, 0};
-	MirrorRowType slost = {"STRUCT LOST", 0, 0};
+	MirrorRowType sbuilt = {"BUILDINGS BUILT", 0, 0};
+	MirrorRowType skilled = {"BUILDINGS DESTROYED", 0, 0};
+	MirrorRowType slost = {"BUILDINGS LOST", 0, 0};
 	for (int index = 0; index < Houses.Count(); index++) {
 		HouseClass * house = Houses[index];
 		if (house == nullptr) continue;
@@ -413,61 +402,79 @@ void DebriefScreenClass::Calculate(void)
 		for (ShellScoreMomentType const & moment : Moments) {
 			MomentFriendly.push_back(moment.House >= 0 && moment.House < Houses.Count() && Is_Friendly(Houses[moment.House]));
 		}
-		// The outcome closes the log, in sentence case like the other moments.
-		std::string outcome = Won ? Theme_Of().Won : Theme_Of().Lost;
-		for (size_t at = 1; at < outcome.size(); at++) {
-			outcome[at] = (char)tolower((unsigned char)outcome[at]);
-		}
-		if (Won && Cheats::Match_Unrated()) {
-			outcome += " " SHELL_EN_DASH " unrated, cheats used";
-		}
-		Moments.push_back({Seconds, (int)PlayerPtr->HeapID, outcome});
-		MomentFriendly.push_back(true);
 	}
 }
 
 
 /// <summary>
-/// Reads the best scores the old screen keeps. A won mission takes its place among them under
-/// the player's profile name, by the old screen's rule, and the list is written back.
+/// Reads the best scores. A won mission takes its place among them under the player's profile
+/// name, once for each player and mission, and the list is written back. Entries that name no
+/// mission stand below those that do and are the first to leave a full list.
 /// </summary>
 void DebriefScreenClass::Hall_Of_Fame(void)
 {
 	static_assert(sizeof(FameType) == FAME_NAME_LENGTH + 3 * sizeof(int), "The best scores file layout has changed.");
 
+	FameType table[FAME_NAMES] = {};
+	char missions[FAME_NAMES][FAME_MISSION_LENGTH] = {};
 	CCFileClass file(FAME_FILE_NAME);
-	if (file.Is_Available()) {
-		file.Read(Fame, sizeof(Fame));
+	// Held open for both reads: a closed file is opened by each read and starts again at the top.
+	if (file.Is_Available() && file.Open(FileClass::READ)) {
+		file.Read(table, sizeof(table));
+		if (file.Read(missions, sizeof(missions)) != sizeof(missions)) memset(missions, 0, sizeof(missions));
 		file.Close();
 	}
-	for (FameType & entry : Fame) {
-		entry.Name[FAME_NAME_LENGTH - 1] = '\0';
-	}
-	// A match that used cheats is unrated and takes no place (cheats.h).
-	if (!Won || PlayerPtr == nullptr || Cheats::Match_Unrated()) return;
-
-	int total = Efficiency;
-	if (Fame[FAME_NAMES - 1].Score >= total) {
-		Fame[FAME_NAMES - 1].Score = 0;
-	}
 	for (int index = 0; index < FAME_NAMES; index++) {
-		if (total > Fame[index].Score) {
-			for (int move = FAME_NAMES - 1; move > index; move--) {
-				Fame[move] = Fame[move - 1];
-			}
-			memset(&Fame[index], 0, sizeof(Fame[index]));
-			std::string name = Profiles.Name().empty() ? std::string("COMMANDER") : Profiles.Name();
-			strncpy(Fame[index].Name, name.c_str(), FAME_NAME_LENGTH - 1);
-			Fame[index].Score = total;
-			Fame[index].Level = Scen->Scenario;
-			Fame[index].Side = PlayerPtr->Class->Side;
-			FameEntry = index;
-			break;
-		}
+		if (table[index].Score <= 0) continue;
+		FameRowType row;
+		row.Entry = table[index];
+		row.Entry.Name[FAME_NAME_LENGTH - 1] = '\0';
+		memcpy(row.Mission, missions[index], sizeof(row.Mission));
+		row.Mission[FAME_MISSION_LENGTH - 1] = '\0';
+		Fame.push_back(row);
 	}
+	auto const better = [](FameRowType const & a, FameRowType const & b) {
+		if ((a.Mission[0] != '\0') != (b.Mission[0] != '\0')) return(a.Mission[0] != '\0');
+		return(a.Entry.Score > b.Entry.Score);
+	};
+	std::stable_sort(Fame.begin(), Fame.end(), better);
 
+	// A match that used cheats is unrated and takes no place (cheats.h).
+	if (!Won || PlayerPtr == nullptr || Scen == nullptr || Efficiency <= 0 || Cheats::Match_Unrated()) return;
+
+	FameRowType mine;
+	std::string const player = Profiles.Name().empty() ? std::string("COMMANDER") : Profiles.Name();
+	std::string const mission = Shell_Mission_Name(Scen->Description[0] != '\0' ? Scen->Description : Scen->ScenarioName);
+	snprintf(mine.Entry.Name, sizeof(mine.Entry.Name), "%s", player.c_str());
+	snprintf(mine.Mission, sizeof(mine.Mission), "%s", mission.c_str());
+	mine.Entry.Score = Efficiency;
+	mine.Entry.Level = Scen->Scenario;
+	mine.Entry.Side = PlayerPtr->Class->Side;
+	auto const same = [&mine](FameRowType const & row) {
+		return(row.Entry.Side == mine.Entry.Side && strcmp(row.Mission, mine.Mission) == 0 && strcmp(row.Entry.Name, mine.Entry.Name) == 0);
+	};
+
+	auto const held = std::find_if(Fame.begin(), Fame.end(), same);
+	if (held != Fame.end() && held->Entry.Score >= Efficiency) {
+		FameEntry = (int)(held - Fame.begin());
+		return;
+	}
+	if (held != Fame.end()) Fame.erase(held);
+	Fame.insert(std::upper_bound(Fame.begin(), Fame.end(), mine, better), mine);
+	if (Fame.size() > FAME_NAMES) Fame.resize(FAME_NAMES);
+	auto const placed = std::find_if(Fame.begin(), Fame.end(), same);
+	if (placed == Fame.end()) return;
+	FameEntry = (int)(placed - Fame.begin());
+
+	memset(table, 0, sizeof(table));
+	memset(missions, 0, sizeof(missions));
+	for (size_t index = 0; index < Fame.size(); index++) {
+		table[index] = Fame[index].Entry;
+		memcpy(missions[index], Fame[index].Mission, sizeof(missions[index]));
+	}
 	if (file.Open(FAME_FILE_NAME, FileClass::WRITE)) {
-		file.Write(Fame, sizeof(Fame));
+		file.Write(table, sizeof(table));
+		file.Write(missions, sizeof(missions));
 		file.Close();
 	}
 }
@@ -534,16 +541,10 @@ void DebriefScreenClass::Render(ShellCanvasClass & canvas)
 	float grow = std::clamp((GetTickCount() - Opened) / 1000.0f, 0.0f, 1.0f);
 	grow = 1.0f - (1.0f - grow) * (1.0f - grow) * (1.0f - grow);
 
-	std::vector<ShellTileType> tiles = {
-		{"SIDE", theme.Side, theme.Accent, SHELL_BLACK},
-		{"DIFFICULTY", Difficulty.empty() ? std::string(SHELL_EN_DASH) : Difficulty, SHELL_WHITE, SHELL_BLACK},
-		{"MISSION TIME", Clock(Seconds), SHELL_WHITE, SHELL_BLACK},
-		{"RESULT", Won ? std::string("SUCCESS") : std::string("FAILED"), Won ? SHELL_GREEN : SHELL_RED, SHELL_BLACK, Won ? SHELL_ICON_ONLINE : SHELL_ICON_WARNING},
-	};
-	char number[16];
-	snprintf(number, sizeof(number), "MSN %02d", Mission);
-	std::string code = std::string(theme.Side) + " " + number + " " SHELL_DOT " " + Name;
-	Header(canvas, theme.Title, code.c_str(), tiles);
+	std::vector<ShellTileType> tiles;
+	if (!Difficulty.empty()) tiles.push_back({"DIFFICULTY", Difficulty, SHELL_WHITE, SHELL_BLACK});
+	tiles.push_back({"MISSION TIME", Short_Clock(Seconds), SHELL_WHITE, SHELL_BLACK});
+	Header(canvas, theme.Title, "", tiles);
 
 	float top = SHELL_BODY_Y;
 	float bottom = SHELL_FOOT_Y - 24.0f;
@@ -563,39 +564,44 @@ void DebriefScreenClass::Render(ShellCanvasClass & canvas)
 	float fy = sy + sh + 24.0f;
 	Render_Forces(canvas, SHELL_MARGIN, fy, lw, bottom - fy, grow);
 
-	float graphh = 620.0f;
-	float fameh = 470.0f;
-	Render_Graph(canvas, rx, top, rw, graphh);
+	// The graph, what happened, what was earned and the best scores; a mission without moments leaves their room to
+	// the graph.
+	float const gap = 24.0f;
 	std::vector<std::string> const earned = Achievements_Match_Earned();
-	float const earnedh = earned.empty() ? 0.0f : 150.0f + 24.0f;
-	Render_Moments(canvas, rx, top + graphh + 24.0f, rw, bottom - top - graphh - fameh - 48.0f - earnedh);
-	Shell_Draw_Earned_Panel(canvas, rx, bottom - fameh - 24.0f - 150.0f, rw, 150.0f, earned);
-	Render_Fame(canvas, rx, bottom - fameh, rw, fameh);
-
-	// The way on.
-	float buttons = Won ? 436.0f : (CanLoad ? 300.0f + 24.0f : 0.0f) + 300.0f + 24.0f + 436.0f;
-	float bw = SHELL_CONTENT_W - buttons - 24.0f;
-	Panel(canvas, SHELL_MARGIN, SHELL_FOOT_Y, bw, SHELL_FOOT_H);
-	Icon(canvas, SHELL_ICON_ONLINE, SHELL_MARGIN + 50.0f, SHELL_FOOT_Y + SHELL_FOOT_H / 2.0f, 15.0f, theme.Accent);
-	std::string status = std::string(theme.Logged) + " " SHELL_DOT " " + (Won ? "PRESS ENTER TO CONTINUE" : (CanLoad ? "ENTER RETRIES THE MISSION, L LOADS A SAVE" : "PRESS ENTER TO RETRY THE MISSION"));
-	Marquee(canvas, SHELL_MARGIN + 86.0f, SHELL_FOOT_Y + 40.0f, bw - 118.0f, status.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_SOFT, 0.14f);
-	float bx = SHELL_MARGIN + bw + 24.0f;
-	if (Won) {
-		Button(canvas, bx, SHELL_FOOT_Y, 436.0f, SHELL_FOOT_H, "CONTINUE", DEBRIEF_CONTINUE, 0, true);
-	} else {
-		Button(canvas, bx, SHELL_FOOT_Y, 300.0f, SHELL_FOOT_H, "MAIN MENU", DEBRIEF_MENU, 0, false);
-		if (CanLoad) {
-			bx += 324.0f;
-			Button(canvas, bx, SHELL_FOOT_Y, 300.0f, SHELL_FOOT_H, "LOAD GAME", DEBRIEF_LOAD, 0, false);
-		}
-		Button(canvas, bx + 324.0f, SHELL_FOOT_Y, 436.0f, SHELL_FOOT_H, "RETRY MISSION", DEBRIEF_RETRY, 0, true);
+	float const earnedh = earned.empty() ? 0.0f : SHELL_EARNED_H + gap;
+	int const famerows = Fame_Rows();
+	float const fameh = famerows == 0 ? 0.0f : 84.0f + famerows * (earned.empty() ? 43.0f : 37.0f) + gap;
+	float const room = bottom - top - fameh - earnedh;
+	float const graphh = Moments.empty() ? room : (earned.empty() ? 620.0f : 460.0f);
+	Render_Graph(canvas, rx, top, rw, graphh);
+	if (!Moments.empty()) {
+		Render_Moments(canvas, rx, top + graphh + gap, rw, room - graphh - gap);
 	}
+	if (!earned.empty()) {
+		float const ey = bottom - fameh - SHELL_EARNED_H;
+		Motion_Panel(rx, ey, rw, SHELL_EARNED_H);
+		Shell_Draw_Earned_Panel(canvas, rx, ey, rw, SHELL_EARNED_H, earned);
+	}
+	Render_Fame(canvas, rx, bottom - fameh + gap, rw, fameh - gap);
+
+	// The way on at the right, the way out at the left.
+	float const right = SHELL_MARGIN + SHELL_CONTENT_W;
+	if (Won) {
+		Button(canvas, right - SHELL_MAIN_W, SHELL_FOOT_Y, SHELL_MAIN_W, SHELL_FOOT_H, "CONTINUE", DEBRIEF_CONTINUE, 0, true);
+		return;
+	}
+	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, SHELL_BACK_W, SHELL_FOOT_H, "MAIN MENU", DEBRIEF_MENU, 0, false);
+	if (CanLoad) {
+		Button(canvas, right - SHELL_MAIN_W - gap - SHELL_SECOND_W, SHELL_FOOT_Y, SHELL_SECOND_W, SHELL_FOOT_H, "LOAD GAME", DEBRIEF_LOAD, 0, false);
+	}
+	Button(canvas, right - SHELL_MAIN_W, SHELL_FOOT_Y, SHELL_MAIN_W, SHELL_FOOT_H, "RETRY MISSION", DEBRIEF_RETRY, 0, true);
 }
 
 
 // The outcome, large, in the side's colour when the mission was won.
 void DebriefScreenClass::Render_Banner(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
+	Motion_Panel(x, y, w, h);
 	DebriefThemeType const & theme = Theme_Of();
 	bool const holo = Holo_Drawing(canvas);
 	unsigned block = Won ? theme.Accent : SHELL_PANEL2;
@@ -648,19 +654,15 @@ void DebriefScreenClass::Render_Banner(ShellCanvasClass & canvas, float x, float
 
 	float tx = x + 48.0f;
 	float tw = w - 96.0f - logo;
-	std::string source = theme.Source;
-	if (!Campaign.empty()) source += " " SHELL_DOT " " + Campaign;
-	if (Cheats::Match_Unrated()) source += " " SHELL_DOT " UNRATED: CHEATS WERE USED";
-	Marquee(canvas, tx, y + 32.0f, tw, source.c_str(), SHELL_FONT_MONO, 22.0f, (Won && !holo) ? SHELL_BLACK : theme.Accent, 0.16f);
-	Marquee(canvas, tx, y + 84.0f, tw, Won ? theme.Won : theme.Lost, SHELL_FONT_DISPLAY, 88.0f, ink, 0.1f);
-	char number[16];
-	snprintf(number, sizeof(number), "MSN %02d", Mission);
-	float nw = canvas.Text(tx, y + h - 72.0f, number, SHELL_FONT_MONO, 26.0f, ink, SHELL_ALIGN_LEFT, 0.14f);
-	Marquee(canvas, tx + nw + 32.0f, y + h - 78.0f, tw - nw - 32.0f, Name.c_str(), SHELL_FONT_DISPLAY, 34.0f, ink, 0.06f);
+	if (Cheats::Match_Unrated()) {
+		Marquee(canvas, tx, y + 24.0f, tw, "UNRATED: CHEATS WERE USED", SHELL_FONT_MONO, 22.0f, (Won && !holo) ? SHELL_BLACK : theme.Accent, 0.16f);
+	}
+	Marquee(canvas, tx, y + 66.0f, tw, Won ? theme.Won : theme.Lost, SHELL_FONT_DISPLAY, 88.0f, ink, 0.1f);
+	Marquee(canvas, tx, y + h - 96.0f, tw, Name.c_str(), SHELL_FONT_DISPLAY, 34.0f, ink, 0.06f);
 }
 
 
-// The old screen's headline: the efficiency rating, with the two halves it is made of.
+// The efficiency rating, with the two halves it is the average of.
 void DebriefScreenClass::Render_Efficiency(ShellCanvasClass & canvas, float x, float y, float w, float h, float grow)
 {
 	DebriefThemeType const & theme = Theme_Of();
@@ -670,12 +672,9 @@ void DebriefScreenClass::Render_Efficiency(ShellCanvasClass & canvas, float x, f
 	char percent[16];
 	snprintf(percent, sizeof(percent), "%d%%", (int)(Efficiency * grow + 0.5f));
 	Digits(canvas, x + 40.0f, ty + 36.0f, percent, SHELL_FONT_DISPLAY, 120.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
-	char const * rating = Efficiency >= 90 ? "OUTSTANDING" : (Efficiency >= 70 ? "COMMENDABLE" : (Efficiency >= 40 ? "ADEQUATE" : "COSTLY"));
-	canvas.Text(x + w - 40.0f, ty + 56.0f, rating, SHELL_FONT_MONO, 22.0f, theme.Accent, SHELL_ALIGN_RIGHT, 0.16f);
-
 	struct { char const * Label; float Value; } parts[] = {
-		{"FORCES PRESERVED", Preserved},
-		{"FUNDS RETAINED", Retained},
+		{"FORCES KEPT", Preserved},
+		{"CREDITS KEPT", Retained},
 	};
 	float py = ty + 230.0f;
 	for (auto const & part : parts) {
@@ -695,15 +694,15 @@ void DebriefScreenClass::Render_Efficiency(ShellCanvasClass & canvas, float x, f
 void DebriefScreenClass::Render_Economy(ShellCanvasClass & canvas, float x, float y, float w, float h, float grow)
 {
 	Panel(canvas, x, y, w, h);
-	float ty = Panel_Head(canvas, x, y, w, "CR", "ECONOMY", SHELL_TIBERIUM);
+	float ty = Panel_Head(canvas, x, y, w, "CR", "CREDITS", SHELL_TIBERIUM);
 
-	canvas.Text(x + 40.0f, ty + 28.0f, "CREDITS REMAINING", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
+	canvas.Text(x + 40.0f, ty + 28.0f, "LEFT", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 	Digits(canvas, x + 40.0f, ty + 64.0f, Number((long)(Credits * grow)).c_str(), SHELL_FONT_HUD_NUM, 84.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
 
 	struct { char const * Label; long Value; } lines[] = {
-		{"STARTING FUNDS", Initial},
-		{"CREDITS HARVESTED", Harvested},
-		{"CREDITS SPENT", Spent},
+		{"AT THE START", Initial},
+		{"HARVESTED", Harvested},
+		{"SPENT", Spent},
 	};
 	float ly = ty + 214.0f;
 	float rowh = (y + h - 20.0f - ly) / 3.0f;
@@ -721,7 +720,7 @@ void DebriefScreenClass::Render_Forces(ShellCanvasClass & canvas, float x, float
 {
 	DebriefThemeType const & theme = Theme_Of();
 	Panel(canvas, x, y, w, h);
-	float ty = Panel_Head(canvas, x, y, w, "CAS", "FORCES AND CASUALTIES", theme.Accent);
+	float ty = Panel_Head(canvas, x, y, w, "CAS", "FORCES", theme.Accent);
 
 	float mid = 360.0f;
 	float col = (w - mid) / 2.0f;
@@ -730,10 +729,9 @@ void DebriefScreenClass::Render_Forces(ShellCanvasClass & canvas, float x, float
 
 	float headh = 76.0f;
 	canvas.Fill(lx - 32.0f - 12.0f, ty + 24.0f, 12.0f, 28.0f, theme.Accent);
-	canvas.Text(lx - 32.0f - 36.0f, ty + 22.0f, theme.Friendly, SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT, 0.06f);
-	canvas.Text(x + col + mid / 2.0f, ty + 26.0f, "VS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.2f);
+	canvas.Text(lx - 32.0f - 36.0f, ty + 22.0f, theme.Side, SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT, 0.06f);
 	canvas.Fill(rx + 32.0f, ty + 24.0f, 12.0f, 28.0f, theme.Hostile);
-	canvas.Text(rx + 32.0f + 36.0f, ty + 22.0f, theme.Enemy, SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
+	canvas.Text(rx + 32.0f + 36.0f, ty + 22.0f, "ENEMY", SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
 
 	if (Rows.empty()) return;
 	float ry = ty + headh + 2.0f;
@@ -768,11 +766,11 @@ void DebriefScreenClass::Render_Graph(ShellCanvasClass & canvas, float x, float 
 {
 	DebriefThemeType const & theme = Theme_Of();
 	Panel(canvas, x, y, w, h);
-	Panel_Head(canvas, x, y, w, "ARMY VALUE", "", SHELL_BLUE);
+	Panel_Head(canvas, x, y, w, "ARM", "ARMY VALUE", SHELL_BLUE);
 
 	// The key, right-aligned in the head.
 	float kx = x + w - 28.0f;
-	float tw = canvas.Text(kx, y + 22.0f, "HOSTILE", SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+	float tw = canvas.Text(kx, y + 22.0f, "ENEMY", SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT);
 	kx -= tw + 12.0f + 28.0f;
 	canvas.Fill(kx, y + 32.0f, 28.0f, 6.0f, theme.Hostile);
 	kx -= 28.0f;
@@ -811,12 +809,12 @@ void DebriefScreenClass::Render_Graph(ShellCanvasClass & canvas, float x, float 
 	int tick = minutes <= 6 ? 1 : (minutes <= 18 ? 3 : (minutes <= 36 ? 6 : (minutes <= 90 ? 15 : 30)));
 	for (int m = 0; m * 60 <= span; m += tick) {
 		char text[16];
-		snprintf(text, sizeof(text), "T+%d", m);
+		snprintf(text, sizeof(text), (m + tick) * 60 > span ? "%d MIN" : "%d", m);
 		canvas.Text(gx + gw * (m * 60.0f / span), gy + gh + 30.0f, text, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER);
 	}
 
 	if (Times.size() < 2) {
-		canvas.Text(gx + gw / 2.0f, gy + gh / 2.0f - 16.0f, "NOT ENOUGH OF THE MISSION WAS SEEN", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
+		canvas.Text(gx + gw / 2.0f, gy + gh / 2.0f - 16.0f, "TOO SHORT FOR A GRAPH", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
 		return;
 	}
 
@@ -843,11 +841,6 @@ void DebriefScreenClass::Render_Moments(ShellCanvasClass & canvas, float x, floa
 	Panel(canvas, x, y, w, h);
 	float top = Panel_Head(canvas, x, y, w, "LOG", "KEY MOMENTS", SHELL_WHITE);
 
-	if (Moments.empty()) {
-		canvas.Text(x + 32.0f, top + 40.0f, "NOTHING OF NOTE WAS RECORDED", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-		return;
-	}
-
 	// The most recent moments that fit, oldest first.
 	float rowh = 60.0f;
 	int fit = std::max(1, (int)((y + h - top - 24.0f) / rowh));
@@ -856,7 +849,7 @@ void DebriefScreenClass::Render_Moments(ShellCanvasClass & canvas, float x, floa
 	for (int index = first; index < (int)Moments.size(); index++) {
 		ShellScoreMomentType const & moment = Moments[index];
 		unsigned color = moment.House < 0 ? SHELL_MUTED : (MomentFriendly[index] ? theme.Accent : theme.Hostile);
-		canvas.Text(x + 32.0f, my + 12.0f, ("T+" + Short_Clock(moment.Seconds)).c_str(), SHELL_FONT_HUD_NUM, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
+		canvas.Text(x + 32.0f, my + 12.0f, Short_Clock(moment.Seconds).c_str(), SHELL_FONT_HUD_NUM, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
 		canvas.Fill(x + 212.0f, my + 20.0f, 20.0f, 20.0f, color);
 		Marquee(canvas, x + 260.0f, my + 10.0f, w - 292.0f, moment.Text.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
 		my += rowh;
@@ -864,44 +857,51 @@ void DebriefScreenClass::Render_Moments(ShellCanvasClass & canvas, float x, floa
 }
 
 
-// The best efficiency ratings, kept across missions the way the old screen kept them.
+// The best efficiency ratings: the mission, whose they are when several players have one, and the rating.
+/// <summary>
+/// How many entries of the best scores are shown. Those the old screen wrote name no mission and were reckoned
+/// differently, so they stay in the file and out of the list; they stand behind the others.
+/// </summary>
+int DebriefScreenClass::Fame_Rows(void) const
+{
+	return((int)std::count_if(Fame.begin(), Fame.end(), [](FameRowType const & row) {return(row.Mission[0] != '\0');}));
+}
+
+
 void DebriefScreenClass::Render_Fame(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
+	int const rows = Fame_Rows();
+	if (rows == 0) return;
 	DebriefThemeType const & theme = Theme_Of();
 	Panel(canvas, x, y, w, h);
-	float top = Panel_Head(canvas, x, y, w, "TOP", "BEST SCORES", theme.Accent);
+	float const top = Panel_Head(canvas, x, y, w, "TOP", "BEST EFFICIENCY", theme.Accent);
 
-	float rowh = (y + h - 16.0f - top - 12.0f) / FAME_NAMES;
-	float ry = top + 12.0f;
-	bool any = false;
-	for (int index = 0; index < FAME_NAMES; index++) {
-		FameType const & entry = Fame[index];
-		if (entry.Score <= 0) continue;
-		any = true;
-		float cy = ry + index * rowh;
-		bool mine = index == FameEntry;
+	std::set<std::string> players;
+	for (int index = 0; index < rows; index++) players.insert(Fame[index].Entry.Name);
+	float const playerw = players.size() > 1 ? 420.0f : 0.0f;
+	float const scorew = 140.0f;
+	float const namex = x + 72.0f;
+	float const right = x + w - 32.0f;
+	float const size = 26.0f;
+	float const rowh = (y + h - 16.0f - top) / rows;
+	for (int index = 0; index < rows; index++) {
+		FameRowType const & row = Fame[index];
+		bool const nod = row.Entry.Side == SIDE_NOD;
+		float const cy = top + index * rowh;
+		bool const mine = index == FameEntry;
 		if (mine) {
 			canvas.Fill(x + 2.0f, cy, w - 4.0f, rowh - 4.0f, theme.Accent, 40);
 			canvas.Fill(x + 2.0f, cy, 8.0f, rowh - 4.0f, theme.Accent);
 		}
-		unsigned ink = mine ? SHELL_WHITE : SHELL_SOFT;
-		float ty = cy + rowh / 2.0f - 16.0f;
-		char rank[8];
-		snprintf(rank, sizeof(rank), "%02d", index + 1);
-		canvas.Text(x + 32.0f, ty, rank, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT);
-		unsigned side = entry.Side == SIDE_NOD ? SHELL_RED : SHELL_AMBER;
-		canvas.Fill(x + 100.0f, cy + rowh / 2.0f - 8.0f, 16.0f, 16.0f, side);
-		std::string name = entry.Name[0] != '\0' ? Shell_From_Ansi(entry.Name) : std::string(SHELL_EN_DASH);
-		Marquee(canvas, x + 140.0f, ty, w - 140.0f - 360.0f, name.c_str(), SHELL_FONT_BODY_BOLD, 26.0f, ink);
-		char level[16];
-		snprintf(level, sizeof(level), "MSN %02d", entry.Level);
-		canvas.Text(x + w - 200.0f, ty, level, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.1f);
-		char score[16];
-		snprintf(score, sizeof(score), "%d%%", entry.Score);
-		canvas.Text(x + w - 32.0f, ty - 2.0f, score, SHELL_FONT_MONO, 26.0f, ink, SHELL_ALIGN_RIGHT);
-	}
-	if (!any) {
-		canvas.Text(x + 32.0f, top + 40.0f, "NO SCORES RECORDED YET", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
+		unsigned const ink = mine ? SHELL_WHITE : SHELL_SOFT;
+		float const mid = cy + (rowh - 4.0f) / 2.0f;
+		float const ty = mid - size * 0.62f;
+		canvas.Fill(x + 32.0f, mid - 8.0f, 16.0f, 16.0f, nod ? SHELL_RED : SHELL_AMBER);
+		Marquee(canvas, namex, ty, right - scorew - playerw - 24.0f - namex, Shell_From_Ansi(row.Mission).c_str(), SHELL_FONT_BODY_BOLD, size, ink);
+		if (playerw > 0.0f) {
+			Marquee(canvas, right - scorew - playerw, ty, playerw - 24.0f, Shell_From_Ansi(row.Entry.Name).c_str(), SHELL_FONT_BODY, size, SHELL_MUTED);
+		}
+		canvas.Text(right, ty, (std::to_string(std::min(row.Entry.Score, 100)) + "%").c_str(), SHELL_FONT_BODY_BOLD, size, ink, SHELL_ALIGN_RIGHT);
 	}
 }
 
@@ -917,7 +917,7 @@ int Shell_Debrief_Screen(bool won)
 	// The old screen played the score theme over a won mission's results.
 	bool music = false;
 	if (won) {
-		ThemeType score = Theme.From_Name("SCORE");
+		ThemeType score = Theme.Playlist_Theme("SCORE");
 		if (score != THEME_NONE) {
 			Theme.Stop();
 			Theme.Play_Song(score);

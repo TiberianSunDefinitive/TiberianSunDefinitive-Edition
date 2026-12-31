@@ -10,10 +10,13 @@
 #include "_map.h"
 #include "_tactica.h"
 #include "cell.h"
+#include "building3d.h"
 #include "ccfile.h"
 #include "damagefx.h"
 #include "data.h"
 #include "globals.h"
+#include "gpumesh.h"
+#include "gputerrain.h"
 #include "halfcliff.h"
 #include "inline.h"
 #include "isotype.h"
@@ -24,6 +27,7 @@
 #include "renderinterp.h"
 #include "scenario.h"
 #include "tactical.h"
+#include "tc32/tc_read_policy.hpp"
 #include "tc_engine_glue.h"
 #include "_theater.h"
 
@@ -337,23 +341,31 @@ ShapeSet const * NarrowHigh::Wreck_Shapes(int lanes)
 	_makepath(fullname, NULL, NULL, _names[lanes - 1], Theater_Art_Suffix(_names[lanes - 1], Scen->Theater));
 	CCFileClass file(fullname);
 	ShapeSet const * shapes = file.Is_Available() ? (ShapeSet const *)Load_Alloc_Data(file) : NULL;
-	Tc32_On_Shp_Loaded(fullname, shapes);
+	Tc32_On_Shp_Demand_Loaded(fullname, shapes);
 	_loaded.push_back({ Scen->Theater, lanes, shapes });
 	return(shapes);
 }
 
 
 /// <summary>
-/// Reads the wreck pictures of every kind of elevated bridge on the map, their HD art too. One kind of those is a hundred
-/// megabytes, so it is read with the map and not in the frame in which the first span falls.
+/// Reads the wreck pictures of every kind of elevated bridge on the map, their HD art too, when no 3D bridge model draws the
+/// collapse. One kind of those is a hundred megabytes, so when 2D wrecks are needed it is read with the map and not on collapse.
 /// </summary>
 void NarrowHigh::Read_Wrecks(void)
 {
+	bool const mesh_on = GpuTerrain_World_View_Active() && GpuMesh_Available();
+	bool const b3d_on = Building3D::Enabled();
+	bool const narrow_3d = tc32::BridgeWreckHas3D(mesh_on, b3d_on, Debug_Map, Building3D::Bridge_Ending("NHRD01"), false);
+	bool const wide_3d = tc32::BridgeWreckHas3D(mesh_on, b3d_on, Debug_Map, Building3D::Bridge_Ending("BRIDGE"), false);
+	if (narrow_3d && wide_3d) {
+		return;
+	}
 	bool stands[WRECK_RAIL + 1] = {};
 	Map.Reset_Iterator();
 	for (CellClass * cell = Map.Iterate(); cell != NULL; cell = Map.Iterate()) {
 		int lanes = 0;
-		if (Piece(*cell, &lanes) != PIECE_NONE) {
+		if (IsometricTileTypeClass::Further_Set(cell->ITType) != HalfCliff::FURTHER_SUSPENSION_BRIDGES
+			&& Piece(*cell, &lanes) != PIECE_NONE) {
 			stands[lanes] = true;
 		} else if (cell->Is_Tile_Train_Bridge()) {
 			stands[WRECK_RAIL] = true;
@@ -362,7 +374,8 @@ void NarrowHigh::Read_Wrecks(void)
 		}
 	}
 	for (int kind = 1; kind <= WRECK_RAIL; kind++) {
-		if (stands[kind]) {
+		bool const has_3d = (kind <= 2) ? narrow_3d : wide_3d;
+		if (stands[kind] && !has_3d) {
 			Tc32_Sprite(Wreck_Shapes(kind));	// The shapes stay for the session, their HD art only while its theatre is played.
 		}
 	}
@@ -513,7 +526,7 @@ void NarrowHigh::Stock_Deck_Falls(CellClass const & deck)
 		return;
 	}
 	Note_Piece_Fall(deck);
-	DamageFX::Span_Piece_Fell(deck.CellID, false, 0.0f, false);
+	DamageFX::Span_Piece_Fell(deck.CellID, 3, 0.0f, false);
 	Cell const across = deck.IsBridgeEastWest ? Cell(0, 1) : Cell(1, 0);
 	for (int row = -1; row <= 1; row++) {
 		Cell const at = (row < 0) ? deck.CellID - across : (row > 0) ? deck.CellID + across : deck.CellID;
@@ -541,7 +554,7 @@ static void Start_Fall(SpanStruct const & span, int hit)
 	}), _Falls.end());
 	_Falls.push_back({ span.From, hit, Frame });
 	for (int index = 0; index < span.Length; index++) {
-		DamageFX::Span_Piece_Fell(span.Deck_Cell(index), span.Lanes == 1, Fall_Delay(span, hit, index), index == 0 || index == span.Length - 1);
+		DamageFX::Span_Piece_Fell(span.Deck_Cell(index), span.Lanes, Fall_Delay(span, hit, index), index == 0 || index == span.Length - 1);
 	}
 }
 

@@ -88,6 +88,14 @@ int main(int, char **)
 		scheme.Rule = 0x232B32; scheme.Rule2 = 0x2C353E; scheme.Muted = 0x7F8D89; scheme.Soft = 0xBFC9C5;
 		scheme.White = 0xF4F6F5; scheme.Gdi = 0xD4A134; scheme.Red = 0xC62828; scheme.Green = 0x63D297;
 		ShellSkin::SkinType const skin = HudSkin::Build(scheme);
+		CHECK(skin.Signal == scheme.Green && skin.WashInk == scheme.Green);
+		// Launch and Resume use Shell_Focus. Its edge and wash must survive without changing status green.
+		scheme.Signal = 0xFFCC5C;
+		scheme.WashInk = 0xE8541C;
+		scheme.WashAlpha = 82;
+		ShellSkin::SkinType const focus = HudSkin::Build(scheme);
+		CHECK(focus.Signal == scheme.Signal && focus.WashInk == scheme.WashInk && focus.WashAlpha == scheme.WashAlpha);
+		CHECK(HudSkin::Map(&focus, SHELL_GREEN) == scheme.Green);
 		unsigned const keys[] = {SHELL_BLACK, SHELL_PANEL, SHELL_GRID, SHELL_PANEL2, SHELL_RULE, SHELL_RULE2, SHELL_MUTED,
 			SHELL_SOFT, SHELL_WHITE, SHELL_AMBER, SHELL_RED, SHELL_GREEN};
 		unsigned const want[] = {0x050708, 0x0E1216, 0x12171C, 0x1A2128, 0x232B32, 0x2C353E, 0x7F8D89, 0xBFC9C5, 0xF4F6F5,
@@ -111,7 +119,7 @@ int main(int, char **)
 		CHECK(HudSkin::DISABLED_ALPHA > 150 && HudSkin::DISABLED_ALPHA < 255);
 
 		// HUD colours at Side (round 2, H4): the menu's values, and none of them a key the skin would change.
-		CHECK(HudSkin::NOD_HOT == 0xFF8A2A && HudSkin::NOD_LINE == 0xE8501E);
+		CHECK(HudSkin::NOD_HOT == 0xFFB238 && HudSkin::NOD_LINE == 0xE8501E);
 		HudSkin::SideAccentType const gdi = HudSkin::Side_Accent(false);
 		HudSkin::SideAccentType const nod = HudSkin::Side_Accent(true);
 		CHECK(gdi.Block == SHELL_AMBER && gdi.Hi == SHELL_AMBER && gdi.Line == SHELL_AMBER);

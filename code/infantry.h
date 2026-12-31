@@ -277,6 +277,9 @@ class InfantryClass : public FootClass
 		virtual bool Ready_To_Commence(void) override;
 		virtual int Do_MISSION_ATTACK(void) override;
 		virtual int Do_MISSION_GUARD(void) override;
+		virtual int Do_MISSION_GUARD_AREA(void) override;
+		bool Is_Wild_Fiend_At_Home(void) const;
+		int Wild_Fiend_AI(int delay);
 		virtual int Do_MISSION_MOVE(void) override;
 		virtual int Do_MISSION_UNLOAD(void) override;
 		virtual void Berzerk(void) override;

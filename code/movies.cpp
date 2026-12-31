@@ -16,9 +16,12 @@
 #include "captions.h"
 #include "dsaudio.h"
 #include "dsurface.h"
+#include "goptions.h"
+#include "gpumovie.h"
 #include "hud.h"
 #include "movieskip.h"
 #include "moviestill.h"
+#include "movieview.h"
 #include "mp4movie.h"
 #include "surface.h"
 #include "theme.h"
@@ -29,12 +32,17 @@
 #include "vidscale.h"
 #include "bgfxbackend.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 
 DynamicVectorClass<char const *> Movies;
 
 VQHandle *CurrentVQ = NULL;
+// Embedded movies need the decoder callbacks without taking ownership of the display.
+static VQHandle * _FrameMovie = nullptr;
 int MovieInt1 = 0;
 
 static std::string _ShotPath;
@@ -59,15 +67,16 @@ void Movie_Shot_Request(char const * path, int frame)
 /// <returns>Returns with a pointer to the locked surface memory.</returns>
 void * Movie_Lock_Surface(void)
 {
-	Surface *surf = CurrentVQ->DrawSurface;
+	VQHandle * movie = _FrameMovie != nullptr ? _FrameMovie : CurrentVQ;
+	Surface *surf = movie->DrawSurface;
 	void *buffptr = surf->Lock();
-	VQAClass * vqa = CurrentVQ->VQA;
+	VQAClass * vqa = movie->VQA;
 
 	vqa->Set_Draw_Buffer(0,
 		surf->Stride() / surf->Bytes_Per_Pixel(),
 		surf->Get_Height(),
-		CurrentVQ->InitialRect.X,
-		CurrentVQ->InitialRect.Y
+		movie->InitialRect.X,
+		movie->InitialRect.Y
 	);
 
 	return(buffptr);
@@ -82,7 +91,7 @@ void * Movie_Lock_Surface(void)
 /// <returns>bool; Was the surface released?</returns>
 bool Movie_Unlock_Surface(void)
 {
-	return(CurrentVQ->DrawSurface->Unlock());
+	return((_FrameMovie != nullptr ? _FrameMovie : CurrentVQ)->DrawSurface->Unlock());
 }
 
 
@@ -92,8 +101,144 @@ bool Movie_Unlock_Surface(void)
 /// fullscreen, so each frame appears as soon as it is decoded instead of waiting on the
 /// game's own screen update.
 /// </summary>
+namespace {
+
+void Decode_16Bit_Pixel(uint16_t p, bool rgb555, int & r, int & g, int & b)
+{
+	if (rgb555) {
+		int const r5 = (p >> 10) & 0x1F;
+		int const g5 = (p >> 5) & 0x1F;
+		int const b5 = p & 0x1F;
+		r = (r5 << 3) | (r5 >> 2);
+		g = (g5 << 3) | (g5 >> 2);
+		b = (b5 << 3) | (b5 >> 2);
+	} else {
+		int const r5 = (p >> 11) & 0x1F;
+		int const g6 = (p >> 5) & 0x3F;
+		int const b5 = p & 0x1F;
+		r = (r5 << 3) | (r5 >> 2);
+		g = (g6 << 2) | (g6 >> 4);
+		b = (b5 << 3) | (b5 >> 2);
+	}
+}
+
+// Extracts premultiplied RGBA8 from MovieSkip::Draw_Overlay by rendering onto black and white scratch surfaces.
+void Update_Gpu_Skip_Overlay(Rect const & area)
+{
+	if (!MovieSkip::Has_Overlay() || !area.Is_Valid()) {
+		GpuMovie_Clear_Skip_Overlay();
+		return;
+	}
+
+	int const sw = std::min(area.Width, 640);
+	int const sh = std::min(area.Height, 128);
+	if (sw <= 0 || sh <= 0) {
+		GpuMovie_Clear_Skip_Overlay();
+		return;
+	}
+
+	DSurface on_black(sw, sh);
+	DSurface on_white(sw, sh);
+	if (on_black.Bytes_Per_Pixel() != 2 || on_white.Bytes_Per_Pixel() != 2) {
+		GpuMovie_Clear_Skip_Overlay();
+		return;
+	}
+
+	on_black.Fill(0);
+	on_white.Fill(0xFFFFu);
+	Rect const local(0, 0, sw, sh);
+	MovieSkip::Draw_Overlay(on_black, local);
+	MovieSkip::Draw_Overlay(on_white, local);
+
+	uint16_t const * pb = static_cast<uint16_t const *>(on_black.Lock());
+	uint16_t const * pw = static_cast<uint16_t const *>(on_white.Lock());
+	if (pb == nullptr || pw == nullptr) {
+		if (pb != nullptr) on_black.Unlock();
+		if (pw != nullptr) on_white.Unlock();
+		GpuMovie_Clear_Skip_Overlay();
+		return;
+	}
+
+	bool const rgb555 = !Video_Frame_Is_565();
+	int const pitch_b = on_black.Stride() / 2;
+	int const pitch_w = on_white.Stride() / 2;
+	static std::vector<uint8_t> s_skip_rgba;
+	s_skip_rgba.resize((size_t)sw * (size_t)sh * 4u);
+
+	for (int y = 0; y < sh; y++) {
+		uint16_t const * row_b = pb + (ptrdiff_t)y * pitch_b;
+		uint16_t const * row_w = pw + (ptrdiff_t)y * pitch_w;
+		uint8_t * dst = s_skip_rgba.data() + (size_t)y * (size_t)sw * 4u;
+		for (int x = 0; x < sw; x++, dst += 4) {
+			int rb, gb, bb;
+			int rw, gw, bw;
+			Decode_16Bit_Pixel(row_b[x], rgb555, rb, gb, bb);
+			Decode_16Bit_Pixel(row_w[x], rgb555, rw, gw, bw);
+			int const trans = std::clamp(((rw - rb) + (gw - gb) + (bw - bb) + 1) / 3, 0, 255);
+			dst[0] = (uint8_t)rb;
+			dst[1] = (uint8_t)gb;
+			dst[2] = (uint8_t)bb;
+			dst[3] = (uint8_t)(255 - trans);
+		}
+	}
+
+	on_black.Unlock();
+	on_white.Unlock();
+	GpuMovie_Set_Skip_Overlay(area.X, area.Y, sw, sh, s_skip_rgba.data());
+}
+
+bool Try_Present_Gpu_Movie(Rect const & area)
+{
+	if (!GpuMovie_Is_Active() || !Video_Movie_Available() || !area.Is_Valid()) {
+		return(false);
+	}
+
+	if (!GpuMovie_Raw_Submitted_This_Present()) {
+		Surface & src = *CurrentVQ->DrawSurface;
+		Rect const & r = CurrentVQ->InitialRect;
+		if (src.Bytes_Per_Pixel() != 2 || !r.Is_Valid()) {
+			return(false);
+		}
+		uint16_t const * pixels = static_cast<uint16_t const *>(src.Lock(Point2D(r.X, r.Y)));
+		if (pixels == nullptr) {
+			return(false);
+		}
+		bool const ok = GpuMovie_Upload_Fallback(pixels, src.Stride() / 2, r.Width, r.Height,
+			DSurface::Get_Primary_Color_Mode() == COLORMODE_555);
+		src.Unlock();
+		if (!ok) {
+			return(false);
+		}
+	}
+
+	Update_Gpu_Skip_Overlay(area);
+
+	if (CurrentVQ->VQA != NULL) {
+		Rect cap_rect;
+		bool cap_changed = false;
+		static std::vector<uint8_t> s_cap_rgba;
+		if (Caption_Movie_Overlay(area, *CurrentVQ->VQA, VisibleSurface->Get_Height(), cap_rect, s_cap_rgba, cap_changed)) {
+			if (cap_changed) {
+				GpuMovie_Set_Caption_Overlay(cap_rect.X, cap_rect.Y, cap_rect.Width, cap_rect.Height, s_cap_rgba.data());
+			}
+		} else if (cap_changed) {
+			GpuMovie_Clear_Caption_Overlay();
+		}
+	} else {
+		GpuMovie_Clear_Caption_Overlay();
+	}
+
+	GpuMovie_Set_Present(area.X, area.Y, area.Width, area.Height, Options.MovieFilter, 0.0f);
+	Video_Present_Movie();
+	return(true);
+}
+
+}	// namespace
+
+
 void Movie_Blit_To_Screen(void)
 {
+	if (CurrentVQ == nullptr) return;
 	Movie_Parity_Frame_Done(*CurrentVQ->DrawSurface, CurrentVQ->InitialRect);
 
 	Movie_Still_Frame(*CurrentVQ->DrawSurface, CurrentVQ->InitialRect);
@@ -103,18 +248,20 @@ void Movie_Blit_To_Screen(void)
 		area.Set(CurrentVQ->StretchRect.X, CurrentVQ->StretchRect.Y,
 			CurrentVQ->StretchRect.Width, CurrentVQ->StretchRect.Height);
 
-		Video_Scale_Smooth(
-			*VisibleSurface,
-			area,
-			*CurrentVQ->DrawSurface,
-			CurrentVQ->InitialRect
-		);
+		if (!Try_Present_Gpu_Movie(area)) {
+			Video_Scale_Smooth(
+				*VisibleSurface,
+				area,
+				*CurrentVQ->DrawSurface,
+				CurrentVQ->InitialRect
+			);
 
-		MovieSkip::Draw_Overlay(*VisibleSurface, area);
-		if (CurrentVQ->VQA != NULL) {
-			Caption_Movie_Draw(*VisibleSurface, area, *CurrentVQ->VQA);
+			MovieSkip::Draw_Overlay(*VisibleSurface, area);
+			if (CurrentVQ->VQA != NULL) {
+				Caption_Movie_Draw(*VisibleSurface, area, *CurrentVQ->VQA);
+			}
+			Video_Present_If_Dirty();
 		}
-		Video_Present_If_Dirty();
 	}
 
 	if (!_ShotPath.empty() && ++_ShotCount == _ShotFrame) {
@@ -246,7 +393,7 @@ void Movie_Destroy(VQHandle * handle)
 /// short?</param>
 void Movie_Play(VQHandle *movie, bool hide_mouse, ThemeType theme, bool user_break_not_allowed)
 {
-	if (CurrentVQ == NULL) {
+	if (CurrentVQ == NULL && _FrameMovie == nullptr) {
 		movie->IsInitialized = true;
 		CurrentVQ = movie;
 		int start_frame = 0;
@@ -315,12 +462,12 @@ void Movie_Play(VQHandle *movie, bool hide_mouse, ThemeType theme, bool user_bre
 /// <returns>bool; Was a new frame drawn?</returns>
 bool Movie_Advance_Frame(VQHandle * handle, bool &finished)
 {
-	if (CurrentVQ != NULL) {
+	if (CurrentVQ != NULL || _FrameMovie != nullptr) {
 		return(false);
 	}
-	CurrentVQ = handle;
+	_FrameMovie = handle;
 	bool res = handle->VQA->Advance_Frame(finished);
-	CurrentVQ = NULL;
+	_FrameMovie = nullptr;
 	return(res);
 }
 

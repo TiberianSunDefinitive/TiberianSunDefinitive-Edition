@@ -44,8 +44,8 @@ struct Layer
 	float KeepHeight;
 	float Viscosity;		// Takes the grid's own short ripples out.
 };
-constexpr Layer FAST = { 0.18f, 0.989f, 0.9960f, 0.030f };
-constexpr Layer SLOW = { 0.034f, 0.995f, 0.9976f, 0.020f };
+constexpr Layer FAST = { 0.18f, 0.975f, 0.9960f, 0.030f };
+constexpr Layer SLOW = { 0.034f, 0.985f, 0.9976f, 0.020f };
 
 constexpr float SHOAL_SPEED = 0.45f;		// Share of the speed at the bank of a beach.
 constexpr float SHOAL_CELLS = 1.4f;
@@ -137,6 +137,14 @@ inline int Side_For(float span_cells)
 		}
 	}
 	return 0;
+}
+
+
+// The same for a view that can grow to widest_cells: the field is as large as that one needs, so zooming does not make it anew.
+inline int Side_For(float span_cells, float widest_cells)
+{
+	int const need = Side_For(span_cells);
+	return need > 0 ? std::max(need, Side_For(widest_cells)) : 0;
 }
 
 

@@ -353,4 +353,17 @@ namespace WheeledTurn
 			CAR_TURN_EASE_FLOOR_Q8, 256);
 		return((std::max)(1, (scaled_max * CAR_TURN_SPEED_Q8 * ease_q8) >> 16));
 	}
+
+	// A forward U-turn must not swing out onto a cell that can trip a scenario trigger.
+	inline constexpr bool UTurn_Side_Cell_Safe(bool has_tag, bool horizontal_line, bool vertical_line)
+	{
+		return(!has_tag && !horizontal_line && !vertical_line);
+	}
+
+	// Fire cell triggers mid-segment only when entering a cell that is neither the step origin nor head-to cell.
+	inline constexpr bool Needs_Intermediate_Cell_Triggers(bool changed_cell, bool is_head_to_cell,
+		bool is_origin_cell, bool already_fired)
+	{
+		return(changed_cell && !is_head_to_cell && !is_origin_cell && !already_fired);
+	}
 }

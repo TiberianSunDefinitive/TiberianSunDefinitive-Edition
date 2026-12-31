@@ -10,6 +10,7 @@
 // The support power cards at the centre left (hudsuperpack.h): packing, collapse, key numbers, grid and slide.
 
 #include "hudsuperpack.h"
+#include "hudmotion.h"
 
 #include <cmath>
 #include <cstdio>
@@ -32,8 +33,58 @@ static bool Near(float a, float b, float within = 0.5f)
 // The battlefield's centre at 2160 lines: the screen less the 96 u command bar, halved.
 static float const MID = 1032.0f;
 
+static void Test_Panel_Motion()
+{
+	HudMotion::Shift shift;
+	shift.Begin(3, 180);
+	Check(shift.Pixels(180, 24, false) == 24 && shift.Pixels(255, 24, false) == 12, "new content travels in from the right");
+	shift.Begin(-1, 300);
+	Check(shift.Pixels(300, 24, false) == -24 && !shift.Pixels(450, 24, false), "the return travels in from the left");
+	shift.Begin(1, 500);
+	Check(!shift.Pixels(500, 24, true) && !shift.Pixels(520, 24, false), "reduced motion also clears unfinished shifts");
+	bool covered = true;
+	for (bool vertical : {false, true}) {
+		for (int offset = -32; offset <= 32; ++offset) {
+			auto const crop = HudMotion::Cameo_Crop(offset, vertical, 117, 88);
+			float const edge = vertical ? crop.Y : crop.X;
+			float const centre = vertical ? crop.X : crop.Y;
+			covered = covered && crop.W == crop.H && crop.W > 0 && crop.X >= 0 && crop.Y >= 0 &&
+				crop.X + crop.W <= 1.0f && crop.Y + crop.H <= 1.0f &&
+				Near(centre + crop.W * 0.5f, 0.5f, 1e-6f) &&
+				Near(edge, offset < 0 ? 1.0f - crop.W : 0.0f, 1e-6f) &&
+				Near((1.0f / crop.W - 1.0f) * (vertical ? 88 : 117), (float)std::abs(offset), 0.0001f);
+		}
+	}
+	Check(covered, "production art fills its card in either direction without sampling neighbouring atlas frames");
+	HudMotion::Motion motion;
+	Check(motion.Sample(false, 0, false) == 0, "the closed panel starts hidden");
+	Check(motion.Sample(true, 1000, false) == 0, "a panel opens at its button");
+	float const partial = motion.Sample(true, 1070, false);
+	Check(partial > 0 && partial < 0.5f, "opening follows the panel clock");
+	Check(Near(motion.Sample(false, 1070, false), partial, 1e-6f), "closing mid-flight retraces the same path");
+	Check(motion.Sample(false, 1140, false) == 0, "a reversed panel takes only the elapsed time to close");
+	Check(motion.Sample(true, 1140, true) == 1 && motion.Sample(false, 1140, true) == 0, "reduced motion skips both directions");
+	HudMotion::Motion wrap;
+	wrap.Sample(true, 0xFFFFFFC0u, false);
+	Check(wrap.Sample(true, 0xFFFFFFC0u + 200u, false) == 1, "panel motion survives timer wrap");
+	Rect const origin(3, 320, 190, 32);
+	Rect const target(3, 35, 590, 940);
+	Check(HudMotion::Between(origin, target, 0) == origin && HudMotion::Between(origin, target, 1) == target, "drawer starts and ends at exact pixel bounds");
+	for (int i = 0; i <= 100; i++) {
+		auto const area = HudMotion::Between(origin, target, i / 100.0f);
+		auto const sample = HudMotion::Sample_Area(area, target.Width, target.Height);
+		if (area.X != origin.X || sample.X < 0 || sample.Y < 0 || sample.X + sample.Width > target.Width
+			|| sample.Y + sample.Height > target.Height || std::abs(sample.Width * area.Height - sample.Height * area.Width) > area.Width) {
+			Check(false, "drawer stays docked and preserves the sampled aspect ratio");
+			break;
+		}
+	}
+}
+
+
 int main()
 {
+	Test_Panel_Motion();
 	using namespace HudSuperPack;
 
 	// Grid: four to a row, the second row above the first, the block centred on the battlefield.
@@ -75,6 +126,14 @@ int main()
 	hidden = Pack(cards, 5, false, places);
 	Check(hidden == 2 && places[0].Shown && places[0].Key == 1 && places[2].Key == 2 && places[3].Key == 3, "the aimed card is shown and numbered in list order with the READY ones");
 
+	// An active draining superweapon (e.g. Firestorm Defense) stays uncollapsed while active.
+	cards[4].Active = true;
+	hidden = Pack(cards, 5, false, places);
+	Check(hidden == 1 && places[4].Shown && places[4].Slot == 3 && places[4].Key == 4, "an active superweapon card stays shown while collapsed and drops the hidden count");
+	cards[4].Active = false;
+	hidden = Pack(cards, 5, false, places);
+	Check(hidden == 2 && !places[4].Shown && places[4].Key == 0, "once no longer active, the superweapon collapses again cleanly");
+
 	// Revealed: every card in its own slot, numbered in list order.
 	hidden = Pack(cards, 5, true, places);
 	Check(hidden == 2, "revealed: the count still reports what the collapsed form hides");
@@ -91,6 +150,31 @@ int main()
 	bool any = false;
 	for (int index = 0; index < 8; index++) any = any || places[index].Shown;
 	Check(hidden == 8 && !any, "no card READY: every card hidden");
+
+	// A GDI base of 26.12.21 with every power: ten cards, Firestorm the ninth. A limit of eight had left it out.
+	int const TEN = 10;
+	int const FIRESTORM = 8;
+	Check(TEN <= MAX && Rows(TEN) == 3, "ten powers all have a card, in three rows");
+	Card many[MAX] = {};
+	hidden = Pack(many, TEN, true, places);
+	Check(places[FIRESTORM].Shown && places[FIRESTORM].Slot == FIRESTORM && Near(Slot_Box(FIRESTORM, TEN).X, CARDS_X), "revealed: the ninth power opens the third row");
+	bool apart = true;
+	for (int a = 0; a < MAX; a++) {
+		for (int b = a + 1; b < MAX; b++) {
+			Box const one = Slot_Box(a, MAX);
+			Box const two = Slot_Box(b, MAX);
+			apart = apart && (one.X + one.W <= two.X || two.X + two.W <= one.X || one.Y + one.H <= two.Y || two.Y + two.H <= one.Y);
+		}
+	}
+	Check(apart, "no two cards of a full list overlap");
+	Check(Block_Height(Rows(MAX)) < 2.0f * MID, "a full list still fits the battlefield's height");
+	many[FIRESTORM].Ready = true;
+	hidden = Pack(many, TEN, false, places);
+	Check(hidden == 9 && places[FIRESTORM].Shown && Key_To_Index(places, TEN, 1) == FIRESTORM, "collapsed: READY, the ninth power comes out and key 1 starts it");
+	many[FIRESTORM].Ready = false;
+	many[FIRESTORM].Active = true;
+	hidden = Pack(many, TEN, false, places);
+	Check(hidden == 9 && places[FIRESTORM].Shown && Key_To_Index(places, TEN, 1) == FIRESTORM, "collapsed: running, it stays out and key 1 stops it");
 
 	// The slide: 240 ms, ease-out cubic (the preview's shares at 25 / 50 / 75 %).
 	Check(Near(Ease_Out(0.25f), 0.578f, 0.001f) && Near(Ease_Out(0.5f), 0.875f, 0.001f) && Near(Ease_Out(0.75f), 0.984f, 0.001f), "ease-out cubic matches the preview's 0.578 / 0.875 / 0.984");

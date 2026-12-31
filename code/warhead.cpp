@@ -403,7 +403,7 @@ bool WarheadTypeClass::Read_INI(CCINIClass const & ini)
 		}
 		IsOrganic = ArmorRegistry::Effective_Organic(ExplicitOrganic, Modifier[ARMOR_STEEL]);
 
-		if (Session.Type != GAME_NORMAL && strcmp(Name(), "ARTYHE") == 0) {
+		if (&ini == RuleINI && Session.Type != GAME_NORMAL && strcmp(Name(), "ARTYHE") == 0) {
 			ProneDamage = .3;
 			Modifier[ARMOR_NONE] = .4;
 			Modifier[ARMOR_WOOD] = .85;

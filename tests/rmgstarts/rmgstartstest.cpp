@@ -155,6 +155,9 @@ int main()
 		Check(!RMGStarts::Is_Taken(none, none, last, cells), "a terrain the starts do not fit on is never taken");
 		Check(RMGStarts::Too_Bare(200, 199, cells) == 0 && RMGStarts::Too_Bare(201, 60, cells) == 201 && RMGStarts::Too_Bare(200, 200, cells) == 200, "slits are let pass, a large hole is not");
 		Check(RMGStarts::Too_Bare(700, 60, 350 * 350) == 0 && RMGStarts::Too_Bare(200, 200, 350 * 350) == 200, "a larger map may have more slits, but no larger one");
+		Verdict const cut{true, 0, 0, 0, 4};
+		Check(RMGStarts::Too_Cut(2) == 0 && RMGStarts::Too_Cut(3) == 3, "two cuts through the shores are let pass, three are not");
+		Check(!RMGStarts::Is_Taken(cut, none, 0, cells) && RMGStarts::Is_Better(cut, bare) && RMGStarts::Is_Better(good, cut), "cuts in the shores count less than bare ground");
 		int const huge = RMGStarts::Bare_Retries(350 * 350);
 		Check(RMGStarts::Bare_Retries(60 * 60) == last && RMGStarts::Bare_Retries(cells) == last && huge < last && huge > 0, "larger maps are laid out again for holes less often");
 		Check(RMGStarts::Is_Taken(bare, none, huge, 350 * 350) && !RMGStarts::Is_Taken(off, none, huge, 350 * 350), "which does not hold for a start cut off");

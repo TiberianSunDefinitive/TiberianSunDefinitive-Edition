@@ -43,7 +43,7 @@ int main()
 		int tundra_bliz = 0, taiga_bliz = 0;
 		int desert_warm_dust = 0, desert_night_dust = 0;
 
-		for (int biome = BIOME_TUNDRA; biome <= BIOME_TOKYO; ++biome) {
+		for (int biome = BIOME_TUNDRA; biome <= BIOME_BADLANDS; ++biome) {
 			for (int band = BAND_NIGHT; band <= BAND_DUSK; ++band) {
 				int prev = SYS_CLEAR;
 				for (unsigned k = 0; k < 2500u; ++k) {
@@ -127,7 +127,7 @@ int main()
 		Initial_System(BIOME_TOKYO, true, false, START_BLIZZARD, 42u, t, len, inten, TPM);
 		Check(t == SYS_HEAVY, "scripted Blizzard is heavy rain in Tokyo");
 		int t7 = 0, l7 = 0, i7 = 0;
-		Initial_System(BIOME_TOKYO + 1, true, true, START_AUTO, 7u, t7, l7, i7, TPM);
+		Initial_System(BIOME_BADLANDS + 1, true, true, START_AUTO, 7u, t7, l7, i7, TPM);
 		Initial_System(BIOME_TEMPERATE, true, true, START_AUTO, 7u, t, len, inten, TPM);
 		Check(t7 == t && l7 == len && i7 == inten, "an unknown biome starts as Temperate does");
 	}

@@ -115,6 +115,7 @@ struct CoastWay
 	Kind Is = Kind::PATH;
 	std::vector<Cell> Cells;		// of the way on the wall, on every side of the map
 	std::vector<Cell> Links;		// of the roads at its ends
+	std::vector<std::vector<Cell>> Sides;	// the same, for each side of a symmetric map by itself
 	std::vector<Cell> Ends;			// where these begin, on the side that decides
 };
 
@@ -421,7 +422,8 @@ void Add_Anchor_Gates_Near(std::vector<Gate> & gates, Kind kind, Cell const & ce
 				continue;
 			}
 			CellClass const & ground = Map[cell];
-			if (Overlay_Is_Any_Low_Bridge(ground.Overlay) && Low_Bridge_Family(ground.Overlay) != LowBridgeFamily::Wide && ground.OverlayData == 0) {
+			if (Overlay_Is_Any_Low_Bridge(ground.Overlay) && Low_Bridge_Family(ground.Overlay) != LowBridgeFamily::Wide && ground.OverlayData == 0
+				&& (kind != Kind::WIDE || Low_Bridge_Family(ground.Overlay) == LowBridgeFamily::Narrow)) {
 				bool const is_x = Low_Bridge_Is_EW(ground.Overlay);
 				for (int const side : {is_x ? WEST : NORTH, is_x ? EAST : SOUTH}) {
 					Cell const head = Beside(cell, side);
@@ -474,11 +476,7 @@ bool Plan_Link(Kind kind, Cell const & end, int inland, Travel const & travel, s
 
 	if (modern_vehicular) {
 		// Vehicular links never terminate in open ground: try valid anchors (buildings, bridges, map edge), else lay nothing.
-		order.To.clear();
-		bool has_edge = false;
-		Add_Anchor_Gates_Near(order.To, kind, first, reach, &travel, has_edge);
-		order.MayLeave = has_edge;
-		return(!order.To.empty() && Plan_Road(order, plan));
+		return(Plan_To_Anchor(order, first, reach, travel, plan));
 	}
 
 	order.To.clear();
@@ -587,10 +585,17 @@ std::vector<CoastWay> Lay_Coast_Ways(void)
 				}
 			}
 		}
+		way.Sides.resize(Copies());
 		for (Plan const & plan : plans) {
 			std::vector<Cell> const cells = Lay_Road(plan);
-			way.Links.insert(way.Links.end(), cells.begin(), cells.end());
-			way.Ends.push_back(cells.front());
+			if (!cells.empty()) {
+				way.Links.insert(way.Links.end(), cells.begin(), cells.end());
+				size_t const own = cells.size() / way.Sides.size();
+				for (size_t copy = 0; copy < way.Sides.size(); copy++) {
+					way.Sides[copy].insert(way.Sides[copy].end(), cells.begin() + own * copy, cells.begin() + own * (copy + 1));
+				}
+				way.Ends.push_back(cells.front());
+			}
 		}
 		laid.insert(laid.end(), way.Cells.begin(), way.Cells.end());
 		ways.push_back(way);
@@ -1023,7 +1028,7 @@ void Lay_Foot_Roads(void)
 		if (along < RMGWays::WALL_LEAST) {
 			continue;		// It would run by corners only, and get no wall.
 		}
-		Lay_Road(plan);
+		if (Lay_Road(plan).empty()) continue;
 		is_done[foot.Of] = 1;
 		laid++;
 		DebugString("[WAYS] %s of %d cells along the foot of a half cliff, for a wall of %d cells, from %d,%d to %d,%d\n", order.Is == Kind::PATH ? "path" : "road", plan.Length, along,
@@ -1070,6 +1075,7 @@ void Find_Villages(std::vector<Place> & places, bool include_all_vehicular = fal
 {
 	std::vector<unsigned char> is_seen((size_t)MapCellStride * MapCellStride);
 	for (Cell const & first : Roads_In(Rect(0, 0, MapCellStride, MapCellStride))) {
+		if (include_all_vehicular && Map[first].Is_Tile_Footpath()) continue;
 		if (is_seen[Index(first)] != 0) {
 			continue;
 		}
@@ -1078,6 +1084,7 @@ void Find_Villages(std::vector<Place> & places, bool include_all_vehicular = fal
 		for (size_t i = 0; i < roads.size(); i++) {
 			Cell const cell = roads[i];
 			for (Cell const & next : Roads_In(Rect(cell.X - 1, cell.Y - 1, 3, 3))) {
+				if (include_all_vehicular && Map[next].Is_Tile_Footpath()) continue;
 				if (is_seen[Index(next)] == 0) {
 					is_seen[Index(next)] = 1;
 					roads.push_back(next);
@@ -1189,6 +1196,15 @@ void Find_Edge(std::vector<Place> & places)
 std::vector<Gate> Gates_Of(Place const & place, Kind kind)
 {
 	std::vector<Gate> gates = place.Heads;
+	// A single lane can leave either plank. Two lanes must start at the first plank of a two-lane deck.
+	if (kind == Kind::WIDE) {
+		std::erase_if(gates, [](Gate const & gate) {
+			if (gate.Is != Gate::What::OPEN) return(false);
+			Cell const at = Beside(Cell(gate.X, gate.Y), Opposite(gate.Side));
+			return(My_In_Radar(at) && Overlay_Is_Any_Low_Bridge(Map[at].Overlay)
+				&& (Low_Bridge_Family(Map[at].Overlay) == LowBridgeFamily::Single || Map[at].OverlayData != 0));
+		});
+	}
 	Add_Joints(gates, kind, place.Roads);
 	Add_Beside_Roads(gates, kind, place.Roads);
 	return(gates);
@@ -1209,7 +1225,7 @@ int Join(Place const & from, Place const & to, int cells)
 	if (!Plan_Road(order, plan)) {
 		return(0);
 	}
-	Lay_Road(plan);
+	if (Lay_Road(plan).empty()) return(0);
 	DebugString("[WAYS] %s of %d cells from %s to %s, %d pieces from %d,%d to %d,%d\n", order.Is == Kind::PATH ? "path" : "road", plan.Length, Name_Of(from), Name_Of(to),
 		(int)plan.Pieces.size(), plan.Pieces.front().X, plan.Pieces.front().Y, plan.Pieces.back().X, plan.Pieces.back().Y);
 	return(plan.Length);
@@ -1417,10 +1433,10 @@ RMGRoadNet::AnchorKind Anchor_Kind_Of(Place const & place)
 }
 
 
-int Join_Modern(Place const & from, Place const & to, Kind preferred_kind, int max_length)
+int Join_Modern(Place const & from, Place const & to, Kind preferred_kind, int max_length, std::vector<Cell> * laid = nullptr)
 {
 	Kind const kinds[2] = {preferred_kind, preferred_kind == Kind::WIDE ? Kind::NARROW : Kind::WIDE};
-	int const attempts = preferred_kind == Kind::WIDE ? 2 : 1;
+	int const attempts = preferred_kind == Kind::WIDE || from.Is == Place::What::BRIDGE || to.Is == Place::What::BRIDGE ? 2 : 1;
 	for (int k = 0; k < attempts; k++) {
 		Kind const kind = kinds[k];
 		if (!Is_Kind_There(kind)) continue;
@@ -1438,20 +1454,36 @@ int Join_Modern(Place const & from, Place const & to, Kind preferred_kind, int m
 			prune_wide(order.From);
 			prune_wide(order.To);
 		}
-		if (order.From.empty() || order.To.empty()) continue;
+		auto refused = [&](char const * why) {
+			if (k + 1 == attempts && !from.Cells.empty() && !to.Cells.empty()) {
+				DebugString("[ROADNET] refused %s at %d,%d to %s at %d,%d, %d lanes: %s\n", Name_Of(from),
+					from.Cells.front().X, from.Cells.front().Y, Name_Of(to), to.Cells.front().X, to.Cells.front().Y, Cells_Wide(kind), why);
+			}
+		};
+		if (order.From.empty() || order.To.empty()) {
+			refused(order.From.empty() ? "no departure" : "no arrival");
+			continue;
+		}
+		order.AlongCliffs = kind == Kind::NARROW;
 		order.Least = 3;
 		order.Most = max_length;
 		order.MayLeave = (from.Is == Place::What::EDGE || to.Is == Place::What::EDGE);
 		order.AllowWaterBridges = true;
 		Plan plan;
 		if (Plan_Road(order, plan)) {
-			Lay_Road(plan);
+			std::vector<Cell> const cells = Lay_Road(plan);
+			if (cells.empty()) {
+				refused("bridge rejected on laying");
+				continue;
+			}
+			if (laid != nullptr) *laid = cells;
 			DebugString("[ROADNET] %s of %d cells (%d bridges) from %s to %s, %d pieces from %d,%d to %d,%d\n",
 				kind == Kind::WIDE ? "wide trunk" : "narrow road", plan.Length, (int)plan.Bridges.size(),
 				Name_Of(from), Name_Of(to), (int)plan.Pieces.size(),
 				plan.Pieces.front().X, plan.Pieces.front().Y, plan.Pieces.back().X, plan.Pieces.back().Y);
 			return(plan.Length);
 		}
+		refused(plan.Refusal ? plan.Refusal : "no road set");
 	}
 	return(0);
 }
@@ -1465,11 +1497,33 @@ void Join_Places_RoadNet(std::vector<CoastWay> const & ways)
 {
 	std::vector<Place> places;
 	Find_Villages(places, true);
+
+	// The roads at both ends of a coast way are one place, for the way joins them. The field of road at one end alone is no village
+	// beside it, and one that reaches further is joined to it already.
+	std::vector<Place> coasts;
 	for (CoastWay const & way : ways) {
-		Place place;
-		place.Is = Place::What::COAST;
-		place.Roads = way.Links;
-		places.push_back(place);
+		if (!RMGWays::Takes_Traffic(way.Is)) continue;
+		for (std::vector<Cell> const & links : way.Sides) {
+			if (links.empty()) continue;
+			Place place;
+			place.Is = Place::What::COAST;
+			place.Roads = links;
+			coasts.push_back(place);
+		}
+	}
+	auto shared = [](Place const & place, Place const & coast) {
+		return(std::count_if(place.Roads.begin(), place.Roads.end(), [&](Cell const & cell) { return(std::find(coast.Roads.begin(), coast.Roads.end(), cell) != coast.Roads.end()); }));
+	};
+	std::erase_if(places, [&](Place const & place) {
+		return(place.Is == Place::What::VILLAGE && std::any_of(coasts.begin(), coasts.end(), [&](Place const & coast) { return(shared(place, coast) == (std::ptrdiff_t)place.Roads.size()); }));
+	});
+	std::vector<std::pair<int, int>> at_coast;
+	int const villages = (int)places.size();
+	for (Place const & coast : coasts) {
+		for (int i = 0; i < villages; i++) {
+			if (shared(places[i], coast) > 0) at_coast.push_back({(int)places.size(), i});
+		}
+		places.push_back(coast);
 	}
 	Find_Lonely_Houses(places);
 	Find_Bridges(places);
@@ -1561,22 +1615,187 @@ void Join_Places_RoadNet(std::vector<CoastWay> const & ways)
 		}
 	};
 
+	for (auto const & [coast, village] : at_coast) {
+		mark_laid_orbit(coast, village);
+	}
+	std::vector<int> by_coast(n_places);
+	for (int i = 0; i < n_places; i++) {
+		by_coast[i] = find_laid(i);
+	}
+
 	int laid = 0;
 	int chords_laid = 0;
+
+	// The roads laid so far, one entry for each side of a symmetric map, with a place each belongs to.
+	struct LaidRoad
+	{
+		int At;
+		std::vector<Cell> Cells;
+	};
+	std::vector<LaidRoad> laid_roads;
+	std::vector<bool> has_road(n_places, false);
+
+	// A place with the roads that lead there already, those of them on the side of another place. A house and a way out of the
+	// map get one road of their own; the next one joins it, or it would begin on the other side of the house and lead on nowhere.
+	auto with_roads = [&](int i, int towards) {
+		int const REACH = 8;
+		Place place = places[i];
+		int const away = REACH + RMGRoadNet::Euclidean_Distance(anchors[i].X, anchors[i].Y, anchors[towards].X, anchors[towards].Y);
+		for (LaidRoad const & road : laid_roads) {
+			if (find_laid(road.At) != find_laid(i)) continue;
+			for (Cell const & cell : road.Cells) {
+				if (std::max(abs(cell.X - anchors[towards].X), abs(cell.Y - anchors[towards].Y)) <= away) place.Roads.push_back(cell);
+			}
+		}
+		if (has_road[i] && (place.Is == Place::What::HOUSE || place.Is == Place::What::EDGE)) {
+			place.Heads.clear();
+		}
+		return(place);
+	};
+	auto lay = [&](int from, Place const & start, Place const & goal, Kind kind) {
+		std::vector<Cell> cells;
+		if (Join_Modern(start, goal, kind, max_len, &cells) == 0) {
+			return(std::vector<Cell>());
+		}
+		laid++;
+		size_t const own = cells.size() / copies;
+		for (int copy = 0; copy < copies; copy++) {
+			laid_roads.push_back({twins[from][copy], std::vector<Cell>(cells.begin() + own * copy, cells.begin() + own * (copy + 1))});
+			has_road[twins[from][copy]] = true;
+		}
+		cells.resize(own);
+		return(cells);
+	};
+	auto join = [&](int from, int to, Kind kind) {
+		// A loop within the net runs from place to place, else it would join itself.
+		bool const is_loop = find_laid(from) == find_laid(to);
+		if (lay(from, is_loop ? places[from] : with_roads(from, to), is_loop ? places[to] : with_roads(to, from), kind).empty()) {
+			return(false);
+		}
+		for (int copy = 0; copy < copies; copy++) {
+			has_road[twins[to][copy]] = true;
+		}
+		mark_laid_orbit(from, to);
+		return(true);
+	};
+
+	std::vector<RMGRoadNet::PlannedEdge> between_houses;
+	std::vector<RMGRoadNet::PlannedEdge> without_way;
 	for (RMGRoadNet::PlannedEdge const & edge : planned) {
-		if (Join_Modern(places[edge.From], places[edge.To], edge.RoadKind, max_len) > 0) {
-			laid++;
+		if (by_coast[edge.From] == by_coast[edge.To]) {
+			continue;
+		}
+		if (places[edge.From].Is == Place::What::HOUSE && places[edge.To].Is == Place::What::HOUSE) {
+			between_houses.push_back(edge);
+			continue;
+		}
+		if (join(edge.From, edge.To, edge.RoadKind)) {
 			if (edge.IsChord) chords_laid++;
-			mark_laid_orbit(edge.From, edge.To);
+		} else if (!edge.IsChord) {
+			without_way.push_back(edge);
 		}
 	}
 
-	// Ensure every pre-existing village/hamlet not yet linked into a multi-settlement network or map-edge portal
+	// Where a planned road found no way, its places look for one to the nearest places of the network, or to a road that already
+	// leads there. All of these are the goals of one search. Roads laid here may open a way for others, so there are two rounds.
+	constexpr int ROAD_REACH = 48;
+	int retried = 0;
+	int retried_laid = 0;
+	auto retry = [&](int place, int tried) {
+		if (copies > 1 && !anchors[place].IsCanonical) {
+			return(false);
+		}
+		std::vector<int> nets(n_places);
+		std::vector<bool> in_net(n_places);
+		for (int i = 0; i < n_places; i++) {
+			nets[i] = find_laid(i);
+			in_net[i] = comp_network[nets[i]];
+		}
+		std::vector<int> const goals = RMGRoadNet::Next_Places(anchors, nets, in_net, place, tried, max_len);
+		// An isolated group may still be near the middle of a long road. Check that road even if both towns are out of reach.
+		Place target;
+		if (!goals.empty()) target = places[goals[0]];
+		std::vector<std::pair<int, std::vector<Cell>>> reached;		// what lies where, to tell afterwards which was taken
+		for (int goal : goals) {
+			Place const & at = places[goal];
+			if (goal != goals.front()) {
+				target.Roads.insert(target.Roads.end(), at.Roads.begin(), at.Roads.end());
+				target.Heads.insert(target.Heads.end(), at.Heads.begin(), at.Heads.end());
+				if (at.Is == Place::What::EDGE) target.Is = at.Is;
+			}
+			std::vector<Cell> cells = at.Cells;
+			cells.insert(cells.end(), at.Roads.begin(), at.Roads.end());
+			for (Gate const & gate : at.Heads) cells.push_back(Cell(gate.X, gate.Y));
+			reached.push_back({goal, cells});
+		}
+		for (LaidRoad const & road : laid_roads) {
+			if (nets[road.At] == nets[place] || !in_net[road.At]) continue;
+			std::vector<Cell> cells;
+			for (Cell const & cell : road.Cells) {
+				if (std::max(abs(cell.X - anchors[place].X), abs(cell.Y - anchors[place].Y)) <= ROAD_REACH) cells.push_back(cell);
+			}
+			target.Roads.insert(target.Roads.end(), cells.begin(), cells.end());
+			if (!cells.empty()) reached.push_back({road.At, cells});
+		}
+
+		if (reached.empty()) return(false);
+		if (goals.empty()) target.Cells = {target.Roads.front()};
+		retried++;
+		int const nearest_goal = reached.front().first;
+		std::vector<Cell> const cells = lay(place, with_roads(place, nearest_goal), target, RMGRoadNet::Edge_Road_Kind(anchors[place].Kind, anchors[nearest_goal].Kind));
+		if (cells.empty()) {
+			return(false);
+		}
+		int nearest = INT_MAX;
+		int joined = nearest_goal;
+		for (auto const & [at, there] : reached) {
+			for (Cell const & cell : there) {
+				int const away = std::max(abs(cell.X - cells.back().X), abs(cell.Y - cells.back().Y));
+				if (away < nearest) {
+					nearest = away;
+					joined = at;
+				}
+			}
+		}
+		mark_laid_orbit(place, joined);
+		// Its goals belonged to the network, so it does now.
+		for (int copy = 0; copy < copies; copy++) {
+			comp_network[find_laid(twins[place][copy])] = true;
+		}
+		retried_laid++;
+		return(true);
+	};
+	for (int round = 0; round < 2 && !without_way.empty(); round++) {
+		int const before = retried_laid;
+		for (auto edge = without_way.begin(); edge != without_way.end();) {
+			int const from = edge->From;
+			int const to = edge->To;
+			if (find_laid(from) != find_laid(to)) {
+				bool const is_from_in = comp_network[find_laid(from)];
+				bool const is_to_in = comp_network[find_laid(to)];
+				if (!is_from_in) retry(from, to);
+				if (!is_to_in) retry(to, from);
+				if (is_from_in && is_to_in && !retry(from, to)) retry(to, from);
+			}
+			bool const is_done = comp_network[find_laid(from)] && comp_network[find_laid(to)];
+			edge = is_done ? without_way.erase(edge) : edge + 1;
+		}
+		if (retried_laid == before) {
+			break;
+		}
+	}
+
+	// Ensure every pre-existing village/hamlet, and every shore road, not yet linked into a multi-settlement network or map-edge portal
 	// (including hamlets that only linked to an adjacent lonely house) actively links into the network or edge.
+	auto is_settled = [&](Place const & place) {
+		Road road;
+		return(place.Is == Place::What::VILLAGE
+			|| (place.Is == Place::What::COAST && !place.Roads.empty() && Find_Road(place.Roads.front(), road) && road.Is != Kind::PATH));
+	};
 	int hamlet_rescues = 0;
 	std::vector<Place> fallback_edge;
 	for (int i = 0; i < n_places; i++) {
-		if (places[i].Is != Place::What::VILLAGE || comp_network[find_laid(i)]) continue;
+		if (!is_settled(places[i]) || comp_network[find_laid(i)]) continue;
 		if (copies > 1 && !anchors[i].IsCanonical) continue;
 
 		// Build candidate non-house targets sorted by distance (preferring already-connected network anchors and portals).
@@ -1600,10 +1819,8 @@ void Join_Places_RoadNet(std::vector<CoastWay> const & ways)
 		for (int t = 0; t < max_tries && !connected; t++) {
 			int const j = cands[t].Idx;
 			Kind const rkind = RMGRoadNet::Edge_Road_Kind(anchors[i].Kind, anchors[j].Kind);
-			if (Join_Modern(places[i], places[j], rkind, max_len) > 0) {
-				laid++;
+			if (join(i, j, rkind)) {
 				hamlet_rescues++;
-				mark_laid_orbit(i, j);
 				connected = true;
 			}
 		}
@@ -1622,8 +1839,39 @@ void Join_Places_RoadNet(std::vector<CoastWay> const & ways)
 		}
 	}
 
-	DebugString("[ROADNET] %d anchors (%d portals wanted), %d planned edges, %d laid (%d chordal loops, %d hamlet rescues), diag=%d max_len=%d\n",
-		(int)anchors.size(), wanted_portals, (int)planned.size(), laid, chords_laid, hamlet_rescues, diag, max_len);
+	// Give a chain with no road a way in before working along it. Never lay a road between two cut-off houses.
+	int const limit = retried + 4;
+	for (auto const & edge : between_houses) {
+		if (retried >= limit) break;
+		if (!comp_network[find_laid(edge.From)] && !comp_network[find_laid(edge.To)]) {
+			if (!retry(edge.From, edge.To)) retry(edge.To, edge.From);
+		}
+	}
+
+	// Lone houses are joined outwards from the network. Two of them cut off from it get no road between them, as it would lead nowhere.
+	bool is_growing = true;
+	while (is_growing) {
+		is_growing = false;
+		for (auto edge = between_houses.begin(); edge != between_houses.end();) {
+			if (!comp_network[find_laid(edge->From)] && !comp_network[find_laid(edge->To)]) {
+				++edge;
+				continue;
+			}
+			if (join(edge->From, edge->To, edge->RoadKind)) {
+				if (edge->IsChord) chords_laid++;
+				is_growing = true;
+			}
+			edge = between_houses.erase(edge);
+		}
+	}
+
+	DebugString("[ROADNET] %d anchors (%d portals wanted), %d planned edges, %d laid (%d chordal loops, %d of %d on another try, %d hamlet rescues), %d between cut-off houses left out, diag=%d max_len=%d\n",
+		(int)anchors.size(), wanted_portals, (int)planned.size(), laid, chords_laid, retried_laid, retried, hamlet_rescues, (int)between_houses.size(), diag, max_len);
+	int reached = 0;
+	int cells = 0;
+	for (int i = 0; i < n_places; i++) reached += comp_network[find_laid(i)] ? 1 : 0;
+	for (LaidRoad const & road : laid_roads) cells += (int)road.Cells.size();
+	DebugString("[ROADNET] %d of %d places are on the network, %d cells of road\n", reached, n_places, cells);
 }
 
 
@@ -1711,6 +1959,14 @@ void Join_Places(int wanted, std::vector<CoastWay> const & ways)
 	DebugString("[WAYS] %d places, %d pairs near to each other, %d looked at, %d of %d roads laid\n", (int)places.size(), (int)pairs.size(), tries, laid, wanted);
 }
 
+}
+
+
+bool RMGRoads::Plan_To_Anchor(Order & order, Cell const & center, int reach, RMGTravel::Travel const & travel, Plan & plan)
+{
+	order.To.clear();
+	Add_Anchor_Gates_Near(order.To, order.Is, center, reach, &travel, order.MayLeave);
+	return(!order.To.empty() && Plan_Road(order, plan));
 }
 
 

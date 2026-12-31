@@ -272,6 +272,8 @@ class UnitClass : public FootClass
 		virtual void Unit_Draw_Voxel(Point2D xyoff, Rect rect, int intensity) const;
 		virtual void Unit_Draw_Shape(Point2D xyoff, Rect rect, int intensity) const;
 		bool Shows_Own_Flame(void) const;	// Drawn as a 3D vehicle with its own muzzle flames (gpumesh.h). Render-only.
+		static void Forget_Draw_State(int id);	// Drops cached render-only walker/wheel motion when a unit is moved or put down.
+		static void Clear_Draw_State(void);
 		ShapeSet const * Creature_Shape(int & shapenum) const;		// A Floater's or visceroid's picture now.
 		bool Is_Creature_Pictured(void) const;					// Is it one of those, with a true-colour picture that will be drawn?
 
@@ -287,6 +289,8 @@ class UnitClass : public FootClass
 		*/
 		virtual ActionType What_Action(Cell const &, bool check_fog = false, bool disallow_force = false) const override;
 		virtual ActionType What_Action(ObjectClass const *, bool disallow_force = false) const override;
+		bool Is_Mine_Layer(void) const;
+		virtual bool Can_Deploy_Now(void) const override;
 		virtual bool Active_Click_With(ActionType action, ObjectClass * object, bool) override;
 		virtual bool Active_Click_With(ActionType , Cell const &, bool) override;
 		virtual bool Is_Renovator(void) const override;

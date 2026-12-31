@@ -1,10 +1,9 @@
 ---
 key: MultiplayerOnly
-summary: Parsed flag that restricts nothing.
-no_effect: true
+summary: Includes a loose scenario in the Custom map list in Skirmish.
 when_omitted:
   kind: value
   value: "no"
 ---
 
-The name promises a scenario that may be played only in a multiplayer game. The flag is stored from the map's `[Basic]` section and written back out by the map editor — as a number rather than a switch, which is why the shipped missions carry `MultiplayerOnly=0` — and nothing reads it back. Neither the campaign progression nor the lobby's map list consults it, so no gameplay path reads it.
+Set this flag to `yes` in `[Basic]` to list a loose `.MAP` file as a custom map in [Skirmish](/systems/v2-shell/). The game also accepts maps with a `[Multiplay]` section and maps installed in `Maps\Custom`. The flag does not bar the map from a campaign.

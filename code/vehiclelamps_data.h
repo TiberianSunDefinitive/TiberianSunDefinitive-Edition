@@ -110,4 +110,17 @@ static VehicleLampDef const VehicleLampDefs[] = {
 	{ "JPEXP1", 168, 30, 36, 0, 5 },	// Limited express lead cab
 	{ "JPLOC1", 162, 30, 36, 0, 5 },	// Suburban regional lead railcar
 	{ "JPFRTL", 162, 32, 38, 0, 5 },	// JRF electric freight locomotive
+	// Pass 5 audit: 7 ground vehicles (VXL bounds) + 5 Tokyo infantry (PCACHE SHP standing height)
+	{ "3TNK", 99, 37, 48, 0, 4 },	// voxel bounds
+	{ "MNLY", 94, 37, 79, 0, 4 },	// voxel bounds
+	{ "MNTK", 265, 80, 165, 0, 4 },	// voxel bounds
+	{ "MRJ", 105, 41, 70, 0, 4 },	// voxel bounds
+	{ "OH07", 121, 78, 66, 0, 4 },	// voxel bounds
+	{ "TRUCK2", 99, 30, 61, 0, 4 },	// voxel bounds
+	{ "TRUK", 110, 30, 75, 0, 4 },	// voxel bounds
+	{ "TKFIRE", 30, 0, 148, 0, 0 },	// infantry sprite height
+	{ "TKPARA", 30, 0, 148, 0, 0 },	// infantry sprite height
+	{ "TKPOLC", 30, 0, 148, 0, 0 },	// infantry sprite height
+	{ "TKCSTR", 30, 0, 148, 0, 0 },	// infantry sprite height
+	{ "TKMANT", 30, 0, 148, 0, 0 },	// infantry sprite height
 };

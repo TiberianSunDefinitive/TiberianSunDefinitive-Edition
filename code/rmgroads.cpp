@@ -24,7 +24,9 @@
 #include "mapgen.h"
 #include "narrowhigh.h"
 #include "overlay.hh"
+#include "rmgcity.h"
 #include "rmgcoast.h"
+#include "rmgnearcells.h"
 #include "gamemode.h"
 #include "rmgplace.h"
 #include "session.h"
@@ -66,6 +68,38 @@ int Copies(void)
 }
 
 
+struct PlannedSpan
+{
+	Rect Area;
+	bool Horizontal;
+};
+
+
+bool Collect_Spans(Plan const & plan, std::vector<PlannedSpan> & spans)
+{
+	std::vector<Rect> planned;
+	for (BridgeSpan const & span : plan.Bridges) {
+		for (int copy = 0; copy < Copies(); ++copy) {
+			BridgeSpan const own = Turned(span, Symmetry_Sum(), Symmetry(), copy);
+			Rect const rect(own.X, own.Y, own.Width, own.Height);
+			bool const horizontal = Is_Along_X(own.Dir);
+			auto const same = std::find_if(spans.begin(), spans.end(), [&](PlannedSpan const & other) {
+				Rect const & r = other.Area;
+				return r.X == rect.X && r.Y == rect.Y && r.Width == rect.Width && r.Height == rect.Height;
+			});
+			if (same != spans.end()) {
+				if (same->Horizontal != horizontal) return false;
+				continue;
+			}
+			if (!RMG_Can_Stamp_Water_Bridge(rect, horizontal, planned)) return false;
+			spans.push_back({rect, horizontal});
+			planned.push_back(rect);
+		}
+	}
+	return true;
+}
+
+
 // Is this cell road of any make? A bridge is none, nor is a quay or a wharf, and the way on a sea wall can be joined only at its ends.
 bool Is_Any_Road(Cell const & cell)
 {
@@ -74,6 +108,11 @@ bool Is_Any_Road(Cell const & cell)
 	}
 	CellClass const & ground = Map[cell];
 	int const set = IsometricTileTypeClass::Further_Set(ground.ITType);
+	if (ground.Is_Tile_Pavement() || ground.Is_Tile_Misc_Pavement()
+		|| Is_In_Tiles(ground, IsometricTileTypeClass::ClearToPaveLat, LAT_TILES)
+		|| set == HalfCliff::FURTHER_QUARANTINE_PAD) return false;
+	// Even a clear cell at the fading tip belongs to the approach. Keep abutments, piers and rail out of the road net.
+	if (ground.Is_Tile_Narrow_Bridge()) return(NarrowHigh::Piece(ground) == NarrowHigh::PIECE_ROAD);
 	return(ground.Land_Type() == LAND_ROAD && !ground.IsUnderBridge && !ground.IsBridgeDeck && !Overlay_Is_Any_Low_Bridge(ground.Overlay)
 		&& !HalfCliff::Is_Airport_Ground(set)
 		&& set != HalfCliff::FURTHER_SEA_WALLS && set != HalfCliff::FURTHER_SEA_PATHS && set != HalfCliff::FURTHER_QUAYS && set != HalfCliff::FURTHER_WHARVES
@@ -81,8 +120,8 @@ bool Is_Any_Road(Cell const & cell)
 }
 
 
-// Ground that a road can be laid on: plain, level or a simple slope, with nothing on it.
-bool Is_Open(Cell const & cell, bool may_leave)
+// Ground that a road can be laid on: plain, level or a simple slope, with nothing on it. Beside a cliff only where the road is wanted there.
+bool Is_Open(Cell const & cell, bool may_leave, bool may_touch_cliff, bool along_cliffs, int & extra)
 {
 	if (!My_In_Radar(cell) || (!may_leave && !Map.In_Local_Radar(cell))) {
 		return(false);
@@ -91,7 +130,36 @@ bool Is_Open(Cell const & cell, bool may_leave)
 	if (HalfCliff::Is_Curved_Ramp(IsometricTileTypeClass::Further_Set(ground.ITType))) {
 		return(false);
 	}
-	return((ground.Is_Tile_Clear() || ground.Is_Tile_Ramp()) && ground.Ramp <= RAMP_SOUTH && ground.Overlay == OVERLAY_NONE && ground.Smudge == SMUDGE_NONE
+	if (RMG_Is_Tokyo_Park_Cell(cell.X, cell.Y) || RMG_Is_Tokyo_Plaza_Cell(cell.X, cell.Y)) return false;
+	if (!may_touch_cliff && RMG_Is_Urban_Setback(cell.X, cell.Y) && ground.Ramp == RAMP_NONE) {
+		bool approach = false;
+		for (int side = 0; side < 4 && !approach; ++side) {
+			for (int d = 1; d <= 2; ++d) {
+				Cell const other = cell + Cell(Step(side).X * d, Step(side).Y * d);
+				if (!My_In_Radar(other) || Map[other].Is_Tile_Cliff()) break;
+				if (Map[other].Is_Tile_Ramp() && Map[other].Ramp >= RAMP_WEST && Map[other].Ramp <= RAMP_SOUTH
+					&& (Map[other].Ramp & 1) == (side & 1)) {
+					approach = true;
+					break;
+				}
+			}
+		}
+		if (!approach) {
+			if (!along_cliffs) return(false);
+			// The town keeps two or three cells free for buildings. A road can pass with one level cell to spare.
+			for (int y = -1; y <= 1; y++) {
+				for (int x = -1; x <= 1; x++) {
+					Cell const beside = cell + Cell(x, y);
+					if (!My_In_Radar(beside) || Map[beside].Height != ground.Height || Map[beside].Is_Tile_Cliff()) return(false);
+				}
+			}
+			extra = 5;
+		}
+	}
+	bool const sidewalk = ground.Ramp == RAMP_NONE && !ground.WasUnderBridge
+		&& (ground.Is_Tile_Pavement() || Is_In_Tiles(ground, IsometricTileTypeClass::ClearToPaveLat, LAT_TILES))
+		&& MapRegionClass::CellData::Is_Not_Inviolate(cell);
+	return((ground.Is_Tile_Clear() || ground.Is_Tile_Ramp() || sidewalk) && ground.Ramp <= RAMP_SOUTH && ground.Overlay == OVERLAY_NONE && ground.Smudge == SMUDGE_NONE
 		&& ground.Cell_Occupier() == NULL && !ground.IsUnderBridge && !ground.IsBridgeDeck && !RMG_Is_On_Farm(cell) && !RMG_Is_On_Airport(cell));
 }
 
@@ -114,7 +182,7 @@ int Dear_At(Cell const & cell)
 			is_tiberium = is_tiberium || Map[other].Tiberium_Type_Here() != TIBERIUM_NONE;
 			is_tree = is_tree || (is_beside && Map[other].Cell_Terrain(false) != NULL);
 			is_house = is_house || (is_beside && Map[other].Cell_Building() != NULL);
-			if (Map[other].Land_Type() == LAND_ROAD) {
+			if (Map[other].Land_Type() == LAND_ROAD && Is_Any_Road(other)) {
 				road = std::max(road, is_beside ? DEAR_ROAD : DEAR_ROAD_NEAR);
 			}
 		}
@@ -124,7 +192,7 @@ int Dear_At(Cell const & cell)
 
 
 // A cell as a road sees it. On a symmetric map every copy of the cell has to be alike, and the dearest counts.
-Ground Look_At(Cell const & cell, std::vector<Cell> const & starts, bool may_leave)
+Ground Look_At(Cell const & cell, std::vector<Cell> const & starts, bool may_leave, bool may_touch_cliff, bool along_cliffs)
 {
 	Ground ground;
 	if (!My_In_Radar(cell)) {
@@ -133,25 +201,29 @@ Ground Look_At(Cell const & cell, std::vector<Cell> const & starts, bool may_lea
 	CellClass const & own = Map[cell];
 	ground.Height = own.Height;
 	ground.High = (signed char)(own.Ramp == RAMP_NONE || own.Ramp > RAMP_SOUTH ? NO_SIDE : own.Ramp & 3);
-	if (RMG_Is_Planned_Rail(cell)) {
-		bool const can_cross = RMG_Can_Road_Cross_Rail(cell, NORTH) || RMG_Can_Road_Cross_Rail(cell, EAST);
-		if (!can_cross) {
-			return(ground);
-		}
-	}
 	int cost = 1;
 	for (int copy = 0; copy < Copies(); copy++) {
 		Cell const place = Copy_Of(cell, 1, 1, copy);
 		int const near_start = Nearest(place, starts);
-		if (!Is_Open(place, may_leave) || near_start <= START_SHUT || Map[place].Height != own.Height) {
+		int extra = 0;
+		if (!Is_Open(place, may_leave, may_touch_cliff, along_cliffs, extra) || near_start <= START_SHUT || Map[place].Height != own.Height) {
 			return(ground);
 		}
 		int const ramp = Map[place].Ramp;
 		if (Turned(ground.High, copy) != (ramp == RAMP_NONE ? NO_SIDE : ramp & 3)) {
 			return(ground);
 		}
-		int const rail_penalty = RMG_Is_Planned_Rail(place) ? 14 : 0;
-		cost = std::max(cost, 1 + Dear_At(place) + rail_penalty + (near_start <= START_REACH ? DEAR_START : 0));
+		int rail_penalty = 0;
+		if (RMG_Is_Planned_Rail(place)) {
+			bool const ns = RMG_Can_Road_Cross_Rail(place, Turned(NORTH, copy));
+			bool const ew = RMG_Can_Road_Cross_Rail(place, Turned(EAST, copy));
+			if (!ns && !ew) return(ground);
+			int const crossing = ns ? NORTH : EAST;
+			if (ground.Crossing != NO_SIDE && ground.Crossing != crossing) return(ground);
+			ground.Crossing = (signed char)crossing;
+			rail_penalty = 14;
+		}
+		cost = std::max(cost, 1 + extra + Dear_At(place) + rail_penalty + (near_start <= START_REACH ? DEAR_START : 0));
 	}
 	ground.Cost = (unsigned char)cost;
 	return(ground);
@@ -162,6 +234,7 @@ void Look_Over(Field & field, Order const & order)
 {
 	std::vector<unsigned char> is_shut(field.Cells.size());
 	std::vector<unsigned char> is_liked(field.Cells.size());
+	std::vector<unsigned char> is_by_cliff(field.Cells.size());
 	auto mark = [&](std::vector<Cell> const & cells, std::vector<unsigned char> & marks) {
 		for (Cell const & cell : cells) {
 			for (int copy = 0; copy < Copies(); copy++) {
@@ -174,6 +247,7 @@ void Look_Over(Field & field, Order const & order)
 	};
 	mark(order.KeepOff, is_shut);
 	mark(order.Liked, is_liked);
+	mark(order.ByCliff, is_by_cliff);
 
 	bool const allow_bridges = order.AllowWaterBridges && order.Is != Kind::PATH
 		&& Rulesets::Is_Definitive() && RandomMapGen.SeedData.Is_Mended() && !Session.IsWDT;
@@ -188,11 +262,12 @@ void Look_Over(Field & field, Order const & order)
 		}
 	}
 
+	NearCells const by_bridge(existing_bridges, BRIDGE_APART - 1);
 	std::vector<Cell> const starts = Start_Cells();
 	for (size_t i = 0; i < field.Cells.size(); i++) {
 		Cell const cell(field.X + (int)i % field.Width, field.Y + (int)i / field.Width);
 		Ground & ground = field.Cells[i];
-		ground = Look_At(cell, starts, order.MayLeave);
+		ground = Look_At(cell, starts, order.MayLeave, is_by_cliff[i] != 0, order.AlongCliffs);
 		if (is_shut[i] != 0) {
 			ground.Cost = 0;
 			ground.NearBridge = true;
@@ -204,7 +279,7 @@ void Look_Over(Field & field, Order const & order)
 			for (int copy = 0; copy < Copies() && !near_bridge; copy++) {
 				Cell const place = Copy_Of(cell, 1, 1, copy);
 				if (!My_In_Radar(place) || !Map.In_Local_Radar(place) || MapRegionClass::Get_Cell_Data(place).Inviolate
-					|| Nearest(place, starts) <= START_SHUT || Nearest(place, existing_bridges) < BRIDGE_APART) {
+					|| Nearest(place, starts) <= START_SHUT || by_bridge.Is_Near(place)) {
 					near_bridge = true;
 				}
 			}
@@ -269,7 +344,14 @@ int Piece_At(Cell const & cell, Road & road)
 	if (piece >= PATH_PIECES) {
 		return(NO_PIECE);
 	}
-	int const width = Piece_Size(piece, Cells_Wide(road.Is)).Width;
+	road.Extent = Piece_Size(piece, Cells_Wide(road.Is));
+	if (road.IsAtBridge) {
+		auto const * type = IsometricTileTypes[ground.ITType];
+		type->Get_Image_Data();
+		road.Extent = {type->Width, type->Height};
+		if (road.Extent.Width <= 0 || road.Extent.Height <= 0) return(NO_PIECE);
+	}
+	int const width = road.Extent.Width;
 	road.At = cell - Cell(ground.SubTile % width, ground.SubTile / width);
 	road.Open = Open_Sides(piece);
 	road.IsSlope = Is_Slope(piece);
@@ -280,11 +362,11 @@ int Piece_At(Cell const & cell, Road & road)
 // Does this very piece lie on every side of a symmetric map?
 bool Is_On_All_Sides(Road const & road, int piece)
 {
-	Size const size = Piece_Size(piece, Cells_Wide(road.Is));
+	Size const size = road.Extent;
 	for (int copy = 1; copy < Copies(); copy++) {
 		Road other;
 		Cell const place = Copy_Of(road.At, size.Width, size.Height, copy);
-		if (Piece_At(place, other) != Turned_Piece(piece, copy) || other.Is != road.Is || other.At != place) {
+		if (Piece_At(place, other) != Turned_Piece(piece, copy) || other.Is != road.Is || other.At != place || other.IsAtBridge != road.IsAtBridge) {
 			return(false);
 		}
 	}
@@ -380,6 +462,11 @@ void Add_Joints(std::vector<Gate> & gates, Kind kind, std::vector<Cell> const & 
 		if (piece == NO_PIECE || piece >= SLOPES || road.Is != kind || road.At != cell || road.Open == ALL_SIDES || !Is_On_All_Sides(road, piece)) {
 			continue;
 		}
+		bool crossing = false;
+		for (int i = 0; i < wide * wide && !crossing; i++) {
+			crossing = RMG_Is_Planned_Rail(cell + Cell(i % wide, i / wide));
+		}
+		if (crossing) continue;
 		if (piece <= 1) {
 			Cell const step = piece == 0 ? Cell(1, 0) : Cell(0, 1);
 			bool is_straight = true;
@@ -392,7 +479,11 @@ void Add_Joints(std::vector<Gate> & gates, Kind kind, std::vector<Cell> const & 
 		}
 		for (int side = 0; side < SIDES; side++) {
 			if ((road.Open & Bit(side)) == 0) {
-				Add_New(gates, {Gate::What::JOINT, cell.X, cell.Y, side, cost, road.Open});
+				if (road.IsAtBridge && piece > 1) {
+					Add_New(gates, Bridge_Joint(cell.X, cell.Y, road.Extent, wide, road.Open, side, cost));
+				} else {
+					Add_New(gates, {Gate::What::JOINT, cell.X, cell.Y, side, cost, road.Open});
+				}
 			}
 		}
 	}
@@ -405,7 +496,7 @@ void Add_Beside_Roads(std::vector<Gate> & gates, Kind kind, std::vector<Cell> co
 	for (Cell const & cell : roads) {
 		Road road;
 		int const piece = Piece_At(cell, road);
-		if (!Is_Any_Road(cell) || Map[cell].Ramp != RAMP_NONE || (piece != NO_PIECE && road.Is == kind)) {
+		if (!Is_Any_Road(cell) || Map[cell].Ramp != RAMP_NONE || (piece != NO_PIECE && (road.Is == kind || (road.IsAtBridge && kind != Kind::PATH)))) {
 			continue;
 		}
 		bool is_there = true;
@@ -417,6 +508,7 @@ void Add_Beside_Roads(std::vector<Gate> & gates, Kind kind, std::vector<Cell> co
 				continue;
 			}
 			int const verge = piece == NO_PIECE ? Verge_At(cell, side) : 0;
+			if (kind != Kind::PATH && (verge != 0 || Map[cell].Is_Tile_Dirt_Road() || Map[cell].Is_Tile_Footpath())) continue;
 			Cell const last(cell.X + Step(side).X * verge, cell.Y + Step(side).Y * verge);
 			Cut const first = Cut_From(last.X, last.Y, side, 1);
 			if (kind == Kind::NARROW && piece != NO_PIECE && road.Is == Kind::WIDE && piece <= 1 && is_there) {
@@ -452,6 +544,7 @@ bool Plan_Road(Order const & order, Plan & plan)
 		}
 	}
 	if (goals.empty()) {
+		plan.Refusal = "out of reach";
 		return(false);
 	}
 	int left = order.From[0].X;
@@ -478,39 +571,19 @@ bool Plan_Road(Order const & order, Plan & plan)
 	bool const allow_bridges = order.AllowWaterBridges && order.Is != Kind::PATH
 		&& Rulesets::Is_Definitive() && RandomMapGen.SeedData.Is_Mended() && !Session.IsWDT;
 	bool found = Find_Way(field, order.Is, order.From, goals, order.Most, plan, allow_bridges) && plan.Length >= order.Least;
-	if (found && !plan.Bridges.empty()) {
-		std::vector<Rect> planned_rects;
-		bool bridges_ok = true;
-		for (BridgeSpan const & span : plan.Bridges) {
-			for (int copy = 0; copy < Copies() && bridges_ok; copy++) {
-				BridgeSpan const own = Turned(span, Symmetry_Sum(), Symmetry(), copy);
-				Rect const rect(own.X, own.Y, own.Width, own.Height);
-				bool const horiz = Is_Along_X(own.Dir);
-				bool seen = false;
-				for (Rect const & prev : planned_rects) {
-					if (prev.X == rect.X && prev.Y == rect.Y && prev.Width == rect.Width && prev.Height == rect.Height) {
-						seen = true;
-						break;
-					}
-				}
-				if (!seen) {
-					if (!RMG_Can_Stamp_Water_Bridge(rect, horiz, planned_rects)) {
-						bridges_ok = false;
-					} else {
-						planned_rects.push_back(rect);
-					}
-				}
-			}
-		}
-		if (!bridges_ok) {
-			plan = Plan();
-			found = Find_Way(field, order.Is, order.From, goals, order.Most, plan, false) && plan.Length >= order.Least;
-		}
+	std::vector<PlannedSpan> spans;
+	if (found && !Collect_Spans(plan, spans)) {
+		plan = Plan();
+		found = Find_Way(field, order.Is, order.From, goals, order.Most, plan, false) && plan.Length >= order.Least;
 	}
 	if (!found) {
+		char const * why = plan.Refusal ? plan.Refusal : plan.Length < order.Least ? "too short" : "bridge spacing";
 		plan = Plan();
+		plan.Refusal = why;
 		return(false);
 	}
+	Join_Approach(plan.Pieces, order.From[plan.From], Cells_Wide(plan.Is), true);
+	Join_Approach(plan.Pieces, goals[plan.To], Cells_Wide(plan.Is), false);
 	plan.To = numbers[plan.To];
 
 	// The road of one side of a symmetric map keeps away from the others.
@@ -520,6 +593,7 @@ bool Plan_Road(Order const & order, Plan & plan)
 		for (size_t k = own; k < cells.size(); k++) {
 			if (abs(cells[i].X - cells[k].X) + abs(cells[i].Y - cells[k].Y) <= 1) {
 				plan = Plan();
+				plan.Refusal = "overlaps its copy";
 				return(false);
 			}
 		}
@@ -549,6 +623,18 @@ std::vector<Cell> Lay_Road(Plan const & plan)
 {
 	int const wide = Cells_Wide(plan.Is);
 	int const first = HalfCliff::FURTHER_SETS[(int)plan.Is].FirstTile;
+	std::vector<Cell> const cells = Cells_Of(plan);
+	struct OldTile {
+		IsometricTileType Tile;
+		int SubTile;
+	};
+	std::vector<OldTile> previous;
+	if (!plan.Bridges.empty()) {
+		previous.reserve(cells.size());
+		for (Cell const & cell : cells) {
+			previous.push_back({Map[cell].ITType, Map[cell].SubTile});
+		}
+	}
 	for (int copy = 0; copy < Copies(); copy++) {
 		for (Piece const & piece : plan.Pieces) {
 			Piece const own = Turned(piece, wide, Symmetry_Sum(), Symmetry(), copy);
@@ -559,7 +645,61 @@ std::vector<Cell> Lay_Road(Plan const & plan)
 		}
 	}
 
-	std::vector<Cell> const cells = Cells_Of(plan);
+	// Check both banks again with the approach tiles in place.
+	auto restore_road = [&]() {
+		for (size_t i = 0; i < previous.size(); ++i) Set_Tile(cells[i], previous[i].Tile, previous[i].SubTile);
+	};
+	std::vector<PlannedSpan> spans;
+	if (!Collect_Spans(plan, spans)) {
+		restore_road();
+		return {};
+	}
+	struct OldOverlay {
+		Cell At;
+		OverlayType Overlay;
+		unsigned char Data;
+		bool Inviolate;
+	};
+	std::vector<OldOverlay> saved;
+	int const first_hut = Buildings.Count();
+	for (PlannedSpan const & span : spans) {
+		Rect const & rect = span.Area;
+		// A hut can be two cells off the deck and clears one more cell around it.
+		for (int y = rect.Y - 3; y < rect.Y + rect.Height + 3; ++y) {
+			for (int x = rect.X - 3; x < rect.X + rect.Width + 3; ++x) {
+				Cell const c(x, y);
+				if (My_In_Radar(c)) saved.push_back({c, Map[c].Overlay, Map[c].OverlayData, MapRegionClass::Get_Cell_Data(c).Inviolate});
+			}
+		}
+		if (!RMG_Stamp_Water_Bridge(rect, span.Horizontal)) {
+			while (Buildings.Count() > first_hut) {
+				BuildingClass * const hut = Buildings[Buildings.Count() - 1];
+				hut->Limbo();
+				delete hut;
+			}
+			for (auto it = saved.rbegin(); it != saved.rend(); ++it) {
+				CellClass & cell = Map[it->At];
+				cell.Overlay = it->Overlay;
+				cell.OverlayData = it->Data;
+				MapRegionClass::Get_Cell_Data(it->At).Inviolate = it->Inviolate;
+				cell.Recalc_Attributes(-1);
+			}
+			restore_road();
+			return {};
+		}
+	}
+	for (PlannedSpan const & span : spans) {
+		Rect const & rect = span.Area;
+		for (int y = rect.Y - 1; y <= rect.Y + rect.Height; ++y) {
+			for (int x = rect.X - 1; x <= rect.X + rect.Width; ++x) {
+				Cell const around(x, y);
+				if (My_In_Radar(around)) {
+					MapRegionClass::Get_Cell_Data(around).HillFlat = true;
+					RMG_Clear_Beach(around);
+				}
+			}
+		}
+	}
 	for (Cell const & cell : cells) {
 		MapRegionClass::CellData::Set_Inviolate(cell);
 		for (int y = -1; y <= 1; y++) {
@@ -567,36 +707,6 @@ std::vector<Cell> Lay_Road(Plan const & plan)
 				if (My_In_Radar(cell + Cell(x, y))) {
 					MapRegionClass::Get_Cell_Data(cell + Cell(x, y)).HillFlat = true;
 					RMG_Clear_Beach(cell + Cell(x, y));
-				}
-			}
-		}
-	}
-
-	if (!plan.Bridges.empty()) {
-		std::vector<Rect> stamped;
-		for (BridgeSpan const & span : plan.Bridges) {
-			for (int copy = 0; copy < Copies(); copy++) {
-				BridgeSpan const own = Turned(span, Symmetry_Sum(), Symmetry(), copy);
-				Rect const rect(own.X, own.Y, own.Width, own.Height);
-				bool seen = false;
-				for (Rect const & prev : stamped) {
-					if (prev.X == rect.X && prev.Y == rect.Y && prev.Width == rect.Width && prev.Height == rect.Height) {
-						seen = true;
-						break;
-					}
-				}
-				if (seen) continue;
-				if (RMG_Stamp_Water_Bridge(rect, Is_Along_X(own.Dir))) {
-					stamped.push_back(rect);
-					for (int y = rect.Y - 1; y <= rect.Y + rect.Height; y++) {
-						for (int x = rect.X - 1; x <= rect.X + rect.Width; x++) {
-							Cell const around(x, y);
-							if (My_In_Radar(around)) {
-								MapRegionClass::Get_Cell_Data(around).HillFlat = true;
-								RMG_Clear_Beach(around);
-							}
-						}
-					}
 				}
 			}
 		}

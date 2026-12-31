@@ -225,17 +225,27 @@ namespace TurretSinkLogic
 		return pose.BodyFrame >= 0 ? std::min(sale_frame, pose.BodyFrame) : sale_frame;
 	}
 
-	// The lift's step for a sink amount: STEP_READY until the gun has turned, then down to 0.
-	inline int Lift_Step(float sink)
+	// Where the lift stands for a sink amount: at STEP_READY until the gun has turned, then down to 0. A 3D model stands between two steps too.
+	inline float Lift_Place(float sink)
 	{
 		float const down = Clamp01((Clamp01(sink) - AIM_SHARE) / (1.0f - AIM_SHARE));
-		return static_cast<int>(std::lround((1.0f - down) * static_cast<float>(STEP_READY)));
+		return (1.0f - down) * static_cast<float>(STEP_READY);
 	}
 
-	// The sink amount at which the lift stands at a step.
+	inline int Lift_Step(float sink)
+	{
+		return static_cast<int>(std::lround(Lift_Place(sink)));
+	}
+
+	// The sink amount at which the lift stands at a place, and at a step.
+	inline float Sink_At_Place(float place)
+	{
+		return AIM_SHARE + (1.0f - AIM_SHARE) * (1.0f - Clamp01(place / static_cast<float>(STEP_READY)));
+	}
+
 	inline float Sink_At_Step(int step)
 	{
-		return AIM_SHARE + (1.0f - AIM_SHARE) * (1.0f - Clamp01(static_cast<float>(step) / static_cast<float>(STEP_READY)));
+		return Sink_At_Place(static_cast<float>(step));
 	}
 
 	// The step a build-up frame stands for, in construction and (played backward) in a sale.
@@ -249,11 +259,15 @@ namespace TurretSinkLogic
 	 * target, then body and gun go down with the sale's own build-up frame. A lowered turret stays as it is
 	 * until the sale passes it.
 	 */
-	inline float Sale_Sink(float sink, int sale_frame, float dt, Profile const & profile)
+	inline float Sale_Sink(float sink, float sale, float dt)
 	{
 		sink = Clamp01(sink);
-		float const sale = Sink_At_Step(Buildup_Step(sale_frame, profile));
 		return std::max(sink, std::min(sale, sink + std::max(dt, 0.0f) / FAST_RISE_SECONDS));
+	}
+
+	inline float Sale_Sink(float sink, int sale_frame, float dt, Profile const & profile)
+	{
+		return Sale_Sink(sink, Sink_At_Step(Buildup_Step(sale_frame, profile)), dt);
 	}
 
 	// The pose with the pictures of the lift. BodyFrame is then the rise set's.
@@ -339,6 +353,12 @@ namespace TurretSinkLogic
 		return std::fabs(to - from) <= step ? to : from + std::copysign(std::max(step, 0.0f), to - from);
 	}
 
+	// The pitch the ready gun is drawn at; it levels as it turns to where it folds.
+	inline float Gun_Tilt(float sink, float pitch)
+	{
+		return std::clamp(pitch * (1.0f - Aim_Turned(sink)), static_cast<float>(GUN_PITCH_MIN), static_cast<float>(GUN_PITCH_MAX));
+	}
+
 	// The gun set's frame for a sink amount; pitch is the drawn gun's in 32nds of a turn, up positive.
 	inline int Gun_Frame(float sink, float turn, float pitch)
 	{
@@ -351,26 +371,36 @@ namespace TurretSinkLogic
 		return (tilt - GUN_PITCH_MIN) * GUN_FACINGS + facing;
 	}
 
-	// The gun as a frame of its set shows it. Angles in radians: the heading counter-clockwise from the right of the screen.
+	// The gun as it is drawn. Angles in radians: the heading counter-clockwise from the right of the screen.
 	struct GunPose
 	{
 		float Heading;
 		float Pitch;
 		float Reach;	// How far barrel and ring are run out, 0 to 1.
 		float Down;		// Pixels the lift is down.
+		bool Ready;		// It is up and level.
 	};
 
-	inline GunPose Gun_Pose(int frame)
+	// At a place of the lift, looking along a heading in 64ths of a turn and, when it is ready, a pitch in 32nds.
+	inline GunPose Gun_Pose(float place, float heading, float pitch)
 	{
 		constexpr float TURN = 6.2831853f;
-		auto const heading = [](int facing) { return static_cast<float>(facing) * TURN / static_cast<float>(GUN_FACINGS) - TURN / 8.0f; };
-		if (frame < GUN_FOLD) {
-			return GunPose{ heading(frame % GUN_FACINGS), static_cast<float>(frame / GUN_FACINGS + GUN_PITCH_MIN) * TURN / 32.0f, 1.0f, 0.0f };
+		float const way = heading * TURN / static_cast<float>(GUN_FACINGS) - TURN / 8.0f;
+		if (place >= static_cast<float>(STEP_READY)) {
+			return GunPose{ way, pitch * TURN / 32.0f, 1.0f, 0.0f, true };
 		}
-		int const step = frame - GUN_FOLD;
-		float const level = static_cast<float>(step - STEP_BODY) / static_cast<float>(STEP_READY - STEP_BODY);
-		return GunPose{ heading(GUN_STOW), GUN_FOLD_PITCH * TURN / 360.0f * (1.0f - Ease((level - 0.12f) / 0.88f)), Ease(1.25f * level),
-			static_cast<float>(std::clamp(STEP_BODY - step, 0, STEP_BODY - 10)) };
+		float const level = (place - static_cast<float>(STEP_BODY)) / static_cast<float>(STEP_READY - STEP_BODY);
+		return GunPose{ way, GUN_FOLD_PITCH * TURN / 360.0f * (1.0f - Ease((level - 0.12f) / 0.88f)), Ease(1.25f * level),
+			std::clamp(static_cast<float>(STEP_BODY) - place, 0.0f, static_cast<float>(STEP_BODY - 10)), false };
+	}
+
+	// As a frame of the gun set shows it.
+	inline GunPose Gun_Pose(int frame)
+	{
+		if (frame < GUN_FOLD) {
+			return Gun_Pose(static_cast<float>(STEP_READY), static_cast<float>(frame % GUN_FACINGS), static_cast<float>(frame / GUN_FACINGS + GUN_PITCH_MIN));
+		}
+		return Gun_Pose(static_cast<float>(frame - GUN_FOLD), static_cast<float>(GUN_STOW), 0.0f);
 	}
 
 	struct Spot
@@ -379,10 +409,9 @@ namespace TurretSinkLogic
 		float Y;
 	};
 
-	// Where a frame of the gun set has the lens, from the middle of the picture, y down.
-	inline Spot Gun_Lens(int frame)
+	// Where the gun has its lens, from the middle of its picture, y down.
+	inline Spot Gun_Lens(GunPose const & pose)
 	{
-		GunPose const pose = Gun_Pose(frame);
 		float const along = GUN_LENS_IN + (GUN_LENS - GUN_LENS_IN) * pose.Reach;
 		float const out = along * std::cos(pose.Pitch) - GUN_LINE * std::sin(pose.Pitch);
 		float const up = along * std::sin(pose.Pitch) + GUN_LINE * std::cos(pose.Pitch);
@@ -403,12 +432,12 @@ namespace TurretSinkLogic
 	constexpr int BEAM_PARTS = 5;
 
 	/*
-	 * Cuts a beam of a length on the screen, with pad more at both ends, where the gun of a frame covers it, and returns how
+	 * Cuts a beam of a length on the screen, with pad more at both ends, where the gun covers it, and returns how
 	 * many parts that makes. The edge of the muzzle covers its start when the gun looks away from the viewer, and the near side
 	 * of the ring a stretch before, at or behind the ring: both lie round the beam's own line, so all of it follows from
 	 * how far that line points at the viewer. A gun on its lift covers nothing.
 	 */
-	inline int Beam_Parts(int frame, float length, float pad, BeamPart (&parts)[BEAM_PARTS])
+	inline int Beam_Parts(GunPose const & pose, float length, float pad, BeamPart (&parts)[BEAM_PARTS])
 	{
 		float at = -pad;
 		float const end = length + pad;
@@ -420,8 +449,7 @@ namespace TurretSinkLogic
 				at = to;
 			}
 		};
-		if (frame < GUN_FOLD) {
-			GunPose const pose = Gun_Pose(frame);
+		if (pose.Ready) {
 			float const toward = 0.5f * std::sin(pose.Pitch) - VIEW_RISE * std::cos(pose.Pitch) * std::sin(pose.Heading);
 			float const across = std::sqrt(std::max(0.0f, 1.0f - toward * toward));
 			if (toward < 0.0f) {

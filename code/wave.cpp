@@ -332,11 +332,14 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 
 		if (cptr->Overlay != OVERLAY_NONE) {
 			OverlayTypeClass *optr = OverlayTypes[cptr->Overlay];
-			if (optr->IsChainReaction) {
+			if (optr != NULL && optr->IsChainReaction) {
 				Cell cell = cptr->CellID;
 				Chain_Reaction_Damage(cell);
 			}
-			if (optr->IsWall) {
+			if (warhead != NULL && warhead->IsTiberiumDestroyer && optr != NULL && optr->IsTiberium) {
+				cptr->Reduce_Tiberium(int(cptr->OverlayData) + 1);
+			}
+			if (optr != NULL && optr->IsWall) {
 				cptr->Reduce_Wall(weapon->AmbientDamage);
 			}
 		}
@@ -1360,7 +1363,7 @@ void WaveClass::Build_Wave_Shape(Coord const & source_coord, Coord const & targe
 	double dx = end_coord.X - start_coord.X;
 	double dy = end_coord.Y - start_coord.Y;
 	float dx_f = dx;
-	double dist = std::sqrt(dy * dy + dx_f * dx_f);
+	double dist = std::sqrt(dy * dy + (double)dx_f * (double)dx_f);
 
 	if (dist < dx) dx = dist;
 	if (-dx > dist) dx = -dist;

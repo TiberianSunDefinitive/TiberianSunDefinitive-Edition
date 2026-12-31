@@ -148,7 +148,7 @@ GraphicMenu * _Graphic_Menu(INIClass const & ini, const char * name)
 	if (pt.Y < 0) pt.Y = 0;
 
 	if (has_background) {
-		strncat(buffer, ".VQA", sizeof(buffer));
+		strncat(buffer, ".VQA", sizeof(buffer) - strlen(buffer) - 1);
 		MSAnim * anim = NULL;
 		if (CCFileClass(buffer).Is_Available()) {
 			anim = new MSVQAnim(buffer, AlternateSurface, menu->Engine.Get_Anims(), true);
@@ -239,7 +239,7 @@ void GraphicMenu::Set_Item_Enabled(int id, bool enabled)
 /// <returns>Returns with the identifier of the menu item the player chose.</returns>
 int GraphicMenu::Presentation(void)
 {
-	Theme.Play_Song(Theme.From_Name(ThemeName.Peek()));
+	Theme.Play_Song(Theme.Playlist_Theme(ThemeName.Peek()));
 
 	OwnerDraw::Capture_Mouse();
 

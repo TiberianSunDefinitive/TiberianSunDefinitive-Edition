@@ -41,7 +41,7 @@ An IsoMapPack5 cell record carries the cell coordinate, isometric tile type, sub
 
 IsoMapPack5 accepts at most the LZO block storage required for one record per map cell and the terminating `CELL_NONE`. A section that reaches beyond that bound is damaged. The readers for revisions 1 through 4 each accept up to 512,000 Base64-decoded bytes.
 
-An LZO pack is damaged when a block does not decompress, when it expands to a length other than its header claims, when the compressed bytes run out mid-block, or when the records end before the terminating `CELL_NONE`. The last of those catches a pack cut on a block boundary, where every surviving block still decompresses cleanly.
+An LZO pack is damaged when a block does not decompress, when it expands to a length other than its header claims, when the compressed bytes run out mid-block, or when the decompressed stream stops mid-record. A clean end between two cell records without a trailing `CELL_NONE` is accepted.
 
 An LCW pack is a sequence of blocks that each begin with their compressed and uncompressed byte counts and expand to at most 8 KiB. It is damaged when a block's header claims no bytes, more output than that, or more compressed bytes than the compressor can produce from one block, and when a block does not expand to the length its header claims. A pack that merely ends early is not damaged, and the cells after its end take nothing from it.
 

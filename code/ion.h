@@ -10,6 +10,7 @@
 #pragma once
 
 #include "coord.h"
+#include "keepstate.h"
 
 #include "theme.hh"
 
@@ -120,7 +121,8 @@ class IonStormClass
 		 * Dynamic Atmospheric Weather System
 		 */
 		static void Weather_Init(void);
-		static void Weather_AI(void);
+		static void Weather_AI(bool held = false);
+		static void Weather_Show(void);							// The weather and the light of this frame while no tick runs (the map editor).
 		static void Weather_Render(Surface & surface, Rect const & tactical_rect);
 		static void Weather_Set_Spore_Sources(Coord const * sources, uint8_t const * species, int count, int tiberium_cells, unsigned int time_ms, int total_view_cells = -1);
 		static void Set_Weather(WeatherType type, int intensity = 50);
@@ -151,6 +153,11 @@ class IonStormClass
 		static int Sim_Wind_Speed(void);						// Sim: wind speed 0..1024, pure integer function of Frame and weather state.
 		static int Sim_Wetness(void);							// Sim: surface wetness 0..1024 (0 on snow maps).
 		static int Sim_Snow_Cover(void);						// Sim: accumulated snow cover 0..1024 on snow maps (0 otherwise).
+
+		// How wet and how snowed over the ground is, and how much of the wet the picture shows yet. A load works the first two
+		// out anew in coarser steps, and starts the last from dry ground (keepstate.h).
+		static std::function<void()> Keep_Sim_Ground(void);
+
 		static int Render_Night_Level(void);					// Render-only: 0 day .. 1024 night.
 		static int Night_Lamp_Level(void);						// How much of their light lamps that shine by night only give, 0 by day .. 1024.
 		static float Render_Storm_Darkness(void);				// Render-only: 0 clear .. 1 ion storm, heavy rain/snow or dust storm (drives headlights).
@@ -178,6 +185,7 @@ class IonStormClass
 		static float Render_Wind_Storm(void);					// Render-only: light wind storm 0..1 with its gusts (a pure function of Frame, weather seed and [Weather] WindStorms); 0 most of the time.
 		static void Bench_Set_Atmosphere(char const * env, char const * kind, int level, int hour, int mode);	// Bench only (viewdiag.cpp): force environment, pinned event, level 0..100, hour and atmosphere mode.
 		static void Bench_Set_Moon(int phase);							// Bench only (viewdiag.cpp): force tonight's moon phase (lunar.h).
+		static void Bench_Hold_Hour(float hour);						// Bench only (previewfilm.cpp): hold the day clock at this hour, below zero lets it run.
 		static void Bench_Force_Flash(int frame);						// Bench only (viewdiag.cpp): start the pinned event's sky flash at this game frame.
 		static void Bench_Harmless_Bolt(Cell cell, unsigned seed);		// Bench only (viewdiag.cpp): fire a render-only harmless lightning strike at cell.
 		static void Render_Atmosphere_Sea(float & wind, float & rain, float & dust);	// Render-only: the environment atmosphere's wind, drizzle and dust as sea state inputs 0..1 (atmosphere.h).
@@ -202,6 +210,7 @@ class IonStormClass
 		static StormPaletteType const & Storm_Palette(StormKindType kind);	// The fixed palette of one storm kind; STORM_KIND_TIBERIUM gives the map's own kind of ion storm.
 		static float Render_Tiberium_Charge(void);				// Render-only: storm kind 0 ordinary .. 1 Tiberium-charged (any ion storm), eased over seconds of game time.
 		static float Render_Tiberium_Reach(void);				// Render-only: how far the light of Tiberium reaches on the ground, as a share of its usual reach (atmosphere.h TiberiumLess).
+		static int Render_Noon_Ambient(void);					// Render-only: the ambient, percent, of a clear noon on this map, never below the one every map without a colour has at noon.
 		static float Render_Tiberium_Share(bool added);			// Render-only: Tiberium's brightness in an ion storm as a share of its storm-free brightness, 1 without a storm. added: for its haze and light, which are drawn after the storm's dim and so take that too.
 		static void Render_Ground_Film(float & dew, float & dust);	// Render-only: dew and dust of the atmosphere options on open ground now, 0..1 (Temperate dawn, Desert day).
 		static float Render_Storm_Cast(float green[3], float amber[3]);	// Render-only: the ion storm's colour on the scene: its share now (0 without a storm) and the two colours it drifts between, each a multiply per channel at full share and at luma 1.

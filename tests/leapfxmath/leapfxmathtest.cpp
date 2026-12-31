@@ -25,8 +25,65 @@ static void Check(bool ok, char const * what)
 }
 
 
+// A vehicle that drops down a cliff, as it is drawn at each moment (LeapFX::Hull_Pose).
+static void Check_Drop(int levels, int span)
+{
+	constexpr int LEVEL = 104;
+	CliffLeap::Point const from{0, 0, levels * LEVEL};
+	CliffLeap::Point const to{span * 256, 0, 0};
+	CliffLeap::Flight const flight = CliffLeap::Plan(CliffLeap::STYLE_DROP, to.X, 0, -levels * LEVEL, LEVEL);
+	float const land = (float)flight.Ticks();
+	auto const pitch = [&](float t, float pace) {
+		Body const body = (t >= land) ? Crash(Crash_Time(t - land, pace), 1.0f, 1.0f) : Run_Up(t, flight.Lead);
+		return(Hull_Pitch(body.Pitch, t, flight, from, to));
+	};
+	for (float pace : {1.0f, Crash_Pace(16.0f)}) {
+		float last = pitch(0.0f, pace);
+		float most = 0.0f;
+		for (float t = 0.01f; t < land + 50.0f; t += 0.01f) {
+			float const now = pitch(t, pace);
+			most = std::max(most, std::fabs(now - last));
+			last = now;
+		}
+		Check(most < 0.01f, "the hull never snaps over, at the edge or at the landing");
+		Check(last == 0.0f, "and stands level in the end");
+		Check(pitch(land - 0.01f, pace) < -0.5f, "it falls with its nose down");
+		Check(pitch(land + 1.0f, pace) < -0.1f, "it is not level for a moment as it lands");
+		Check(pitch(land + 0.5f, pace) > pitch(land, pace) + 0.02f, "its tail comes down from the first moment on");
+		Check(pitch(land + TILT_TICKS, pace) > -0.05f, "and is down after a slap");
+	}
+	Check(pitch((float)flight.Lead, 1.0f) == RUNUP_PITCH && pitch((float)flight.Lead + 1.5f, 1.0f) > RUNUP_PITCH, "its nose is up at the edge and rises as it leaves");
+}
+
+
 int main(void)
 {
+	for (int levels = 2; levels <= 4; levels++) {
+		for (int span = 1; span <= CliffLeap::SPAN_MAX; span++) {
+			Check_Drop(levels, span);
+		}
+	}
+	for (float tick_ms : {7.0f, 16.0f, 40.0f, 1000.0f / 15.0f, 200.0f}) {
+		float const pace = Crash_Pace(tick_ms);
+		float took = 0.0f;
+		float last = 0.0f;
+		while (Crash_Time(took, pace) < CRASH_TICKS) {
+			took += 0.01f;
+			Check(Crash_Time(took, pace) > last, "the bump goes on all the time");
+			last = Crash_Time(took, pace);
+		}
+		Check(took * tick_ms > CRASH_MS - 1.0f, "the bump can be seen at every game speed");
+		Check(took * tick_ms < std::max(CRASH_MS, CRASH_TICKS * tick_ms) + 5.0f, "and is no longer than it was at the slow ones");
+		Check(Crash_Time(TILT_TICKS, pace) == TILT_TICKS, "the slap goes with the ticks");
+	}
+	Check(Crash_Pace(0.0f) == 1.0f, "ticks of unknown length");
+	for (float height : {0.0f, 20.0f, 60.0f}) {
+		for (float nose = -0.6f; nose < 0.3f; nose += 0.1f) {
+			float const rise = Nose_Rise(nose, height, 75.0f);
+			Check(height + rise + 75.0f * std::sin(nose) > -0.01f, "the nose does not go into the ground");
+			Check(rise == 0.0f || height + rise + 75.0f * std::sin(nose) < 0.01f, "and the hull is raised no farther than that");
+		}
+	}
 	constexpr int LEAD = 5;
 	for (float power : {0.5f, 1.0f, 1.25f}) {
 		Body const hit = Crash(0.0f, power, 1.0f);

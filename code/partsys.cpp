@@ -37,6 +37,8 @@
 #include "ion.h"
 #include "laser.h"
 #include "light.h"
+#include "lowbridge.h"
+#include "lowbridge3d.h"
 #include "maprules.h"
 #include "matrix3d.h"
 #include "mechprint.h"
@@ -46,18 +48,22 @@
 #include "particle.h"
 #include "psystype.h"
 #include "ptype.h"
+#include "renderinterp.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "shaderfx.h"
 #include "sun.h"
 #include "tactical.h"
 #include "techno.h"
 #include "techtype.h"
 #include "tracker.h"
+#include "trackmath.h"
 #include "unit.h"
 #include "unittype.h"
 #include "vector.h"
 #include "vehicledustmath.h"
 #include "vehicle3d.h"
+#include "renderinterp.h"
 #include "voxlib.h"
 #include "wave.h"
 
@@ -71,6 +77,14 @@
 #include <vector>
 
 extern short SineTable[];
+
+// The second visual core shares the first one's spawn tick, endpoint and lifetime.
+// Only the stock particle system participates in damage, RNG, attachment and rearm.
+static std::unordered_map<int, Coord> _TwinRails;
+void Note_Twin_Rail(ParticleSystemClass const & system, Coord const & other)
+{
+	_TwinRails.insert_or_assign(system.ID, other);
+}
 
 
 /// <summary>
@@ -170,6 +184,7 @@ ParticleSystemClass::ParticleSystemClass(void) :
 /// </summary>
 ParticleSystemClass::~ParticleSystemClass(void)
 {
+	_TwinRails.erase(ID);
 	Detach_This_From_All(this);
 	Limbo();
 
@@ -618,7 +633,7 @@ void ParticleSystemClass::Railgun_AI(void)
 			float num_particles_f = (float)num_particles;
 			do {
 				float frac = (float)i / num_particles_f;
-				double angle = dist_f * frac * Class->SpiralDeltaPerCoord;
+				double angle = (double)dist_f * (double)frac * Class->SpiralDeltaPerCoord;
 
 				double sine = std::sin(angle);
 				double cosine = std::cos(angle);
@@ -645,10 +660,19 @@ void ParticleSystemClass::Railgun_AI(void)
 			} while (i < num_particles);
 		}
 
+		auto const twin = _TwinRails.find(ID);
 		if (Class->IsLaser) {
-			LaserDrawClass * const rail_core = new LaserDrawClass(PositionCoord, SpawnCoord, 0, true, Class->LaserColor, RGBClass(0, 0, 0), RGBClass(0, 0, 0), 10, false, true, 0.5f, 0.0f);
-			rail_core->FxStyle = LaserDrawClass::FX_RAIL;	// Render-only (shaderfx.h).
+			auto core = [&](Coord const & origin, bool light) {
+				auto * beam = new LaserDrawClass(origin, SpawnCoord, 0, true, Class->LaserColor,
+					RGBClass(0, 0, 0), RGBClass(0, 0, 0), 10, false, true, 0.5f, 0.0f, light);
+				beam->FxStyle = LaserDrawClass::FX_RAIL;
+			};
+			core(PositionCoord, true);
+			if (twin != _TwinRails.end()) {
+				core(twin->second, false);
+			}
 		}
+		if (twin != _TwinRails.end()) _TwinRails.erase(twin);
 
 		IsMarkedForDeletion = true;
 	}
@@ -973,6 +997,9 @@ ObjectTypeClass const * ParticleSystemClass::Class_Of(void) const
 
 GroundMarkEntry GroundMarkSystem::Marks[GroundMarkSystem::MAX_MARKS] = {};
 int GroundMarkSystem::Head = 0;
+static MechPrint::Profile _PrintProfiles[GroundMarkSystem::MAX_MARKS];
+struct PrintStance { unsigned Raised = 0; int Seen = -1; MechPrint::Footfall Last; };
+static std::unordered_map<int, PrintStance> _PrintStances;
 
 namespace {
 
@@ -1010,6 +1037,7 @@ static VisualPuffEntry _VisualPuffs[MAX_VISUAL_PUFFS] = {};
 static int _VisualPuffHead = 0;
 static bool _GpuDrawsVehicleDust = false;
 static int _LastGroundMarkUpdateFrame = -1;
+static float _SnowfallAge = 0.0f;		// Part of a tick by which falling snow has aged the tracks.
 static uint32_t _VisualVfxRng = 0xA53C9E21u;
 
 static inline int Vfx_Visual_Random(int range)
@@ -1299,10 +1327,9 @@ static void Vfx_Gpu_Segment(float ox, float oy, int x0, int y0, int x1, int y1, 
 /*
  * One contact strip of a vehicle track: a band from (x0, y0) to (x1, y1) in composite pixels, half pixels either side
  * of that line, with its groove walls on the band's edges. A band wider than a line is pressed earth rather than a
- * stroke, so its middle is drawn up to 30% lighter than a one pixel mark. Joined ends trim half a pixel so consecutive
- * segments meet across GpuPost_Fx_Line's 1px end fade without doubling opacity.
+ * stroke, so its middle is drawn up to 30% lighter than a one pixel mark.
  */
-static void Vfx_Gpu_Band(float ox, float oy, float x0, float y0, float x1, float y1, float half, int r, int g, int b, int alpha_256, bool join_start = false, bool join_end = false)
+static void Vfx_Gpu_Band(float ox, float oy, float x0, float y0, float x1, float y1, float half, int r, int g, int b, int alpha_256)
 {
 	if (alpha_256 <= 0) return;
 	half = std::max(half, 0.5f);
@@ -1310,24 +1337,6 @@ static void Vfx_Gpu_Band(float ox, float oy, float x0, float y0, float x1, float
 	float sy = y0 - oy + 0.5f;
 	float ex = x1 - ox + 0.5f;
 	float ey = y1 - oy + 0.5f;
-	if (join_start || join_end) {
-		float const dx = ex - sx;
-		float const dy = ey - sy;
-		float const len = std::sqrt(dx * dx + dy * dy);
-		if (len <= 0.1f) return;
-		float const max_trim = std::max(0.0f, len - 0.25f) * 0.5f;
-		float const trim = std::min(0.5f, max_trim);
-		float const ux = dx / len;
-		float const uy = dy / len;
-		if (join_start) {
-			sx += ux * trim;
-			sy += uy * trim;
-		}
-		if (join_end) {
-			ex -= ux * trim;
-			ey -= uy * trim;
-		}
-	}
 	float const a = static_cast<float>(std::min(alpha_256, 256)) / 256.0f;
 	float const fill = a * std::clamp(1.15f - 0.3f * half, 0.7f, 1.0f);
 	Vfx_Gpu_Groove(sx, sy, ex, ey, a, half);
@@ -1412,11 +1421,11 @@ static inline void Vfx_Ground_To_Screen(float x, float y, float & sx, float & sy
  * A walker's footfall (MechPrint): each pad a band from its start along its own direction, (cx, cy) the footfall's
  * centre in composite pixels and radians the foot's facing (as the track marks take it).
  */
-static void Vfx_Gpu_Mech_Print(float ox, float oy, float cx, float cy, float radians, int size, int r, int g, int b, int alpha_256)
+static void Vfx_Gpu_Mech_Print(float ox, float oy, float cx, float cy, float radians, int size, int r, int g, int b, int alpha_256, MechPrint::Profile profile, bool left)
 {
 	if (alpha_256 <= 0) return;
 	MechPrint::Pad pads[MechPrint::MAX_PADS];
-	int const count = MechPrint::Pads(size, pads);
+	int const count = MechPrint::Pads(size, pads, profile, left);
 	for (int i = 0; i < count; i++) {
 		MechPrint::Pad const & p = pads[i];
 		float const fx = std::cos(radians), fy = -std::sin(radians);	// Facing on the ground.
@@ -1445,25 +1454,326 @@ static void Vfx_Gpu_Mech_Print(float ox, float oy, float cx, float cy, float rad
 // Gauges measured so far, by voxel body; each client measures its own model files.
 static std::unordered_map<VoxelLibrary const *, TrackGauge> _TrackGauges;
 
+// Gauges of the types whose models were seen. A model is only posed within the view, and a track must not change its width at the edge of it.
+static std::unordered_map<TechnoTypeClass const *, TrackGauge> _ModelGauges;
+
+static constexpr uint8_t TRACK_FLAG_TRACKED    = 1u << 0;
+static constexpr uint8_t TRACK_FLAG_HARD       = 1u << 1;
+static constexpr uint8_t TRACK_FLAG_BRIDGE     = 1u << 2;
+static constexpr uint8_t TRACK_FLAG_START_HARD = 1u << 3;
+
 struct TrackPrevState {
 	Coord Location;
 	Dir256 Facing;
 	int LastFrame;
 	int Slot;
 	unsigned int Serial;
+	float AccumDist;
+	float PrevDx;
+	float PrevDy;
+	TrackGauge Gauge;
+	Coord LatestLocation;
+	Dir256 LatestFacing;
+	int LatestLifetime;
+	int LastRamp;
+	int LastHeight;
+	uint8_t LastSurface;
+	uint8_t Seed;
 	bool OnBridge;
 	bool HasSlot;
+	bool IsTracked;
+	bool HasPending;
 };
 
 static std::unordered_map<int, TrackPrevState> _TrackPrev;
 static unsigned int _NextTrackSerial = 0;
 
-static constexpr float TRACK_MIN_SEG_LEPTONS = 40.0f;
-static constexpr float TRACK_TURN_SEG_LEPTONS = 16.0f;
-static constexpr int TRACK_TURN_STEP_DIR256 = 10;
-static constexpr float TRACK_MAX_CHAIN_LEPTONS = 192.0f;
-static constexpr int TRACK_MAX_CHAIN_GAP_FRAMES = 10;
-static constexpr int TRACK_MAX_TURN_DIR256 = 64;
+static uint8_t Track_Seed_Byte(int vehicle_id)
+{
+	uint32_t const h = static_cast<uint32_t>(vehicle_id) * 2654435761u;
+	return static_cast<uint8_t>(((h >> 24) ^ (h >> 16)) & 0xFFu);
+}
+
+static uint8_t Track_Surface_Kind(CellClass const & cellptr, bool on_bridge, bool snow_theater)
+{
+	if (on_bridge || Overlay_Is_Any_Low_Bridge(cellptr.Overlay) || Low_Bridge_End_Index(cellptr.Overlay) > 0) {
+		return TrackMath::SURFACE_BRIDGE;
+	}
+	LandType const land = cellptr.Land_Type();
+	if (land == LAND_ROAD || land == LAND_RAILROAD) {
+		return TrackMath::SURFACE_PAVED;
+	}
+	return snow_theater ? TrackMath::SURFACE_SNOW : TrackMath::SURFACE_SOIL;
+}
+
+static double Track_Ground_Z(double cx, double cy, bool on_bridge, double fallback_z, bool & out_on_slope)
+{
+	Cell const cell(
+		static_cast<short>(std::floor(cx / TrackMath::CELL_LEPTON_D)),
+		static_cast<short>(std::floor(cy / TrackMath::CELL_LEPTON_D)));
+	if (!Map.In_Radar(cell)) {
+		out_on_slope = false;
+		return fallback_z;
+	}
+	CellClass const & cellptr = Map[cell];
+	Coord const at(static_cast<int>(std::lround(cx)), static_cast<int>(std::lround(cy)), 0);
+	if (on_bridge) {
+		out_on_slope = false;
+		if (cellptr.IsUnderBridge) {
+			return static_cast<double>(Map.Get_Height_GL(at) + cellptr.Bridge_Height_Leptons(at));
+		}
+		return fallback_z;
+	}
+	double gz = static_cast<double>(Map.Get_Height_GL(at));
+	bool const soft_meshed = GpuTerrain_Soft_Cell_Meshed(cell.X, cell.Y);
+	if (soft_meshed) {
+		gz += static_cast<double>(GpuTerrain_Soft_Delta_Levels(at.X, at.Y)) * TrackMath::LEVEL_LEPTON_D;
+	}
+	int const low_lift = (Overlay_Is_Any_Low_Bridge(cellptr.Overlay) || Low_Bridge_End_Index(cellptr.Overlay) > 0)
+		? LowBridge3D::Lift_Leptons(cellptr, at.X & 0xFF, at.Y & 0xFF)
+		: 0;
+	gz += static_cast<double>(low_lift);
+	if (std::fabs(gz - fallback_z) > TrackMath::MAX_DROP_LEPTONS) {
+		out_on_slope = false;
+		return fallback_z;
+	}
+	out_on_slope = (cellptr.Ramp != 0) || soft_meshed || (low_lift > 0);
+	return gz;
+}
+
+static void Commit_Track_Segment(
+	int vehicle_id, TrackPrevState & prev, Coord const & stamped, Dir256 facing,
+	TrackGauge const & gauge, int lifetime, bool on_bridge, uint8_t surf, bool is_tracked,
+	int ramp, int height, int stamp_frame)
+{
+	float const dx = static_cast<float>(stamped.X - prev.Location.X);
+	float const dy = static_cast<float>(stamped.Y - prev.Location.Y);
+	float const dist = std::hypot(dx, dy);
+	int const turn = TrackMath::Abs_Turn_Dir256(static_cast<int>(prev.Facing), static_cast<int>(facing));
+	float const seg_len = std::max(dist, TrackMath::Pivot_Arc_Leptons(turn, gauge.Left, gauge.Right));
+
+	int const slot = GroundMarkSystem::Head;
+	unsigned int serial = ++_NextTrackSerial;
+	if (serial == 0) serial = ++_NextTrackSerial;
+
+	bool joined_from = false;
+	if (prev.HasSlot && prev.Slot >= 0 && prev.Slot < GroundMarkSystem::MAX_MARKS) {
+		GroundMarkEntry & prev_entry = GroundMarkSystem::Marks[prev.Slot];
+		if (prev_entry.Active && prev_entry.Type == GROUND_MARK_TRACK && prev_entry.Serial == prev.Serial) {
+			prev_entry.JoinedTo = true;
+			joined_from = true;
+		}
+	}
+
+	uint8_t flags = 0;
+	if (is_tracked) flags |= TRACK_FLAG_TRACKED;
+	if (surf == TrackMath::SURFACE_PAVED || surf == TrackMath::SURFACE_BRIDGE) flags |= TRACK_FLAG_HARD;
+	if (on_bridge) flags |= TRACK_FLAG_BRIDGE;
+	if (prev.LastSurface == TrackMath::SURFACE_PAVED || prev.LastSurface == TrackMath::SURFACE_BRIDGE) flags |= TRACK_FLAG_START_HARD;
+
+	GroundMarkEntry & entry = GroundMarkSystem::Marks[slot];
+	entry.Location = stamped;
+	entry.StartLocation = prev.Location;
+	entry.Facing = facing;
+	entry.StartFacing = prev.Facing;
+	entry.Serial = serial;
+	entry.Type = GROUND_MARK_TRACK;
+	entry.InitialLifetime = lifetime;
+	entry.RemainingFrames = lifetime;
+	entry.Width = gauge.Contact;
+	entry.Gauge = gauge;
+	entry.StartDist = prev.AccumDist;
+	entry.EndDist = prev.AccumDist + seg_len;
+	entry.VehicleID = vehicle_id;
+	entry.TrackFlags = flags;
+	entry.TrackSeed = prev.Seed;
+	entry.LeftFoot = false;
+	entry.HasSegment = true;
+	entry.JoinedFrom = joined_from;
+	entry.JoinedTo = false;
+	entry.Active = true;
+
+	GroundMarkSystem::Head = (slot + 1) % GroundMarkSystem::MAX_MARKS;
+	prev.Location = stamped;
+	prev.Facing = facing;
+	prev.LastFrame = stamp_frame;
+	prev.Slot = slot;
+	prev.Serial = serial;
+	prev.AccumDist += seg_len;
+	prev.PrevDx = (dist >= 1.0f) ? dx : 0.0f;
+	prev.PrevDy = (dist >= 1.0f) ? dy : 0.0f;
+	prev.Gauge = gauge;
+	prev.LatestLocation = stamped;
+	prev.LatestFacing = facing;
+	prev.LatestLifetime = lifetime;
+	prev.LastRamp = ramp;
+	prev.LastHeight = height;
+	prev.LastSurface = surf;
+	prev.OnBridge = on_bridge;
+	prev.HasSlot = true;
+	prev.IsTracked = is_tracked;
+	prev.HasPending = false;
+}
+
+static void Commit_Pending_Track_Tail(int vehicle_id, TrackPrevState & prev)
+{
+	if (!prev.HasPending || prev.LatestLifetime <= 0) {
+		prev.HasPending = false;
+		return;
+	}
+	float const dx = static_cast<float>(prev.LatestLocation.X - prev.Location.X);
+	float const dy = static_cast<float>(prev.LatestLocation.Y - prev.Location.Y);
+	float const dist_sq = dx * dx + dy * dy;
+	int const pending_turn = TrackMath::Abs_Turn_Dir256(static_cast<int>(prev.Facing), static_cast<int>(prev.LatestFacing));
+	bool const pending_pivot = prev.IsTracked && (prev.Gauge.Left != prev.Gauge.Right) && (pending_turn >= 4);
+	if ((!pending_pivot && dist_sq < TrackMath::STOP_COMMIT_LEPTONS * TrackMath::STOP_COMMIT_LEPTONS) ||
+	    dist_sq > TrackMath::MAX_CHAIN_LEPTONS * TrackMath::MAX_CHAIN_LEPTONS) {
+		prev.HasPending = false;
+		return;
+	}
+	if (prev.HasSlot && TrackMath::Is_Reversal(prev.PrevDx, prev.PrevDy, dx, dy)) {
+		prev.HasPending = false;
+		return;
+	}
+	Cell const cell = prev.LatestLocation.As_Cell();
+	if (!Map.In_Radar(cell)) {
+		prev.HasPending = false;
+		return;
+	}
+	CellClass const & cellptr = Map[cell];
+	bool const snow_theater = (Scen != NULL && Scen->Theater == THEATER_SNOW);
+	uint8_t const surf = Track_Surface_Kind(cellptr, prev.OnBridge, snow_theater);
+	Commit_Track_Segment(
+		vehicle_id, prev, prev.LatestLocation, prev.LatestFacing,
+		prev.Gauge, prev.LatestLifetime, prev.OnBridge, surf, prev.IsTracked,
+		cellptr.Ramp, cellptr.Height, prev.LastFrame);
+}
+
+struct TrackStripDraw {
+	double C0X, C0Y, C0Z, Rad0;
+	double C1X, C1Y, C1Z, Rad1;
+	float StartDist, EndDist;
+	float OffsetLeptons, ContactLeptons;
+	float StartAlpha, EndAlpha;
+	float StartRelief, EndRelief;
+	float TrackAge;
+	float Seed;
+	float Wetness;
+	float SunX, SunY;
+	float BaseR, BaseG, BaseB;
+	float NightLuma;
+	bool JoinStart;
+	bool JoinEnd;
+	bool IsTracked;
+	bool IsHard;
+	bool IsSnow;
+	bool OnBridge;
+	int Quality;
+	int ViewW, ViewH;
+	double TacX, TacY;
+};
+
+static void Vfx_Gpu_Track_Strip(TrackStripDraw const & d)
+{
+	if ((d.StartAlpha <= 0.004f && d.EndAlpha <= 0.004f) || d.Quality == TrackMath::QUALITY_OFF) return;
+	bool const snow_disp = d.IsSnow && !d.IsHard && d.Quality == TrackMath::QUALITY_HIGH;
+	TrackMath::StripGroundCorners const g = TrackMath::Build_Strip_Ground(
+		d.C0X, d.C0Y, d.Rad0, d.C1X, d.C1Y, d.Rad1, d.OffsetLeptons, d.ContactLeptons, snow_disp);
+
+	float vx[4], vy[4], z_direct[4], z_cfx[4];
+	float min_x = 1.0e9f, max_x = -1.0e9f, min_y = 1.0e9f, max_y = -1.0e9f;
+	for (int k = 0; k < 4; ++k) {
+		double const fallback_z = (k < 2) ? d.C0Z : d.C1Z;
+		bool on_slope = false;
+		double const wz = Track_Ground_Z(g.X[k], g.Y[k], d.OnBridge, fallback_z, on_slope);
+		TrackMath::Project_World(g.X[k], g.Y[k], wz, d.TacX, d.TacY, vx[k], vy[k]);
+		min_x = std::min(min_x, vx[k]);
+		max_x = std::max(max_x, vx[k]);
+		min_y = std::min(min_y, vy[k]);
+		max_y = std::max(max_y, vy[k]);
+
+		double const gy0 = TrackMath::Ground_Row_At_Zero(g.X[k], g.Y[k], d.TacY);
+		bool have_tile_depth = false;
+		int stored_z = 0;
+		if (!d.OnBridge) {
+			Cell const cc(
+				static_cast<short>(std::floor(g.X[k] / TrackMath::CELL_LEPTON_D)),
+				static_cast<short>(std::floor(g.Y[k] / TrackMath::CELL_LEPTON_D)));
+			if (Map.In_Radar(cc) && !GpuTerrain_Soft_Cell_Meshed(cc.X, cc.Y)) {
+				have_tile_depth = GpuTerrain_Ground_Depth(
+					cc.X, cc.Y,
+					static_cast<int>(std::floor(vx[k])),
+					static_cast<int>(std::floor(vy[k])),
+					&stored_z);
+			}
+		}
+		float const margin = on_slope ? TrackMath::DEPTH_MARGIN_SLOPE : TrackMath::DEPTH_MARGIN_FLAT;
+		z_direct[k] = TrackMath::Corner_Depth_Direct(gy0, have_tile_depth, stored_z, margin);
+		z_cfx[k] = TrackMath::Corner_Depth_Cfx_Offset(z_direct[k], vy[k]);
+	}
+
+	if (max_x < -48.0f || min_x > static_cast<float>(d.ViewW) + 48.0f ||
+	    max_y < -48.0f || min_y > static_cast<float>(d.ViewH) + 48.0f) {
+		return;
+	}
+
+	float const sun0 = TrackMath::Sun_Across(d.Rad0, d.SunX, d.SunY);
+	float const sun1 = TrackMath::Sun_Across(d.Rad1, d.SunX, d.SunY);
+	float const end_t[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+
+	if (d.Quality == TrackMath::QUALITY_HIGH && GpuCfx_Recording() && GpuCfx_Can_Record(1)) {
+		float const v_dist[4] = { d.StartDist, d.StartDist, d.EndDist, d.EndDist };
+		float const sun_ac[4] = { sun0, sun0, sun1, sun1 };
+		float const relief_c[4] = { d.StartRelief, d.StartRelief, d.EndRelief, d.EndRelief };
+		float const alpha_c[4] = { d.StartAlpha, d.StartAlpha, d.EndAlpha, d.EndAlpha };
+		float const aux_t = snow_disp ? TrackMath::Turn_Plow_Bias(d.Rad0, d.Rad1) : d.Wetness;
+		int flags = 0;
+		if (d.IsTracked) flags |= 1;
+		if (d.JoinStart) flags |= 2;
+		if (d.JoinEnd)   flags |= 4;
+		if (snow_disp)   flags |= 8;
+		if (d.IsHard)    flags |= 16;
+
+		GpuCfxCorner corners[4];
+		for (int k = 0; k < 4; ++k) {
+			corners[k].X = vx[k];
+			corners[k].Y = vy[k];
+			corners[k].Z = z_cfx[k];
+			corners[k].T0[0] = g.U[k];
+			corners[k].T0[1] = v_dist[k];
+			corners[k].T0[2] = d.TrackAge;
+			corners[k].T0[3] = end_t[k];
+			corners[k].T1[0] = d.Seed;
+			corners[k].T1[1] = static_cast<float>(flags) + 0.5f;
+			corners[k].T1[2] = aux_t;
+			corners[k].T2[0] = sun_ac[k];
+			corners[k].T2[1] = relief_c[k];
+			corners[k].T2[2] = d.NightLuma;
+			corners[k].Rgba[0] = d.BaseR;
+			corners[k].Rgba[1] = d.BaseG;
+			corners[k].Rgba[2] = d.BaseB;
+			corners[k].Rgba[3] = alpha_c[k];
+		}
+		GpuCfx_Corners(GPU_CFX_GROUND, GPU_CFX_ALPHA, GPU_CFX_TRACK, corners);
+		return;
+	}
+
+	int sflags = 0;
+	if (d.JoinStart) sflags |= 1;
+	if (d.JoinEnd)   sflags |= 2;
+	if (d.IsSnow)    sflags |= 4;
+	float const r0 = d.StartRelief * d.NightLuma;
+	float const r1 = d.EndRelief * d.NightLuma;
+	float const sun_scaled[4] = { sun0 * r0, sun0 * r0, sun1 * r1, sun1 * r1 };
+	float const drifted = snow_disp ? TrackMath::PLAIN_SNOW_ALPHA * std::clamp((1.0f - d.TrackAge) / (1.0f - TrackMath::HOLD_SHARE), 0.0f, 1.0f) : 1.0f;
+	float const avg_alpha = 0.5f * (d.StartAlpha + d.EndAlpha) * drifted;
+	GpuPost_Fx_Ribbon(
+		GPU_FX_GROUND, GPU_FX_ALPHA,
+		vx, vy, g.U, end_t,
+		static_cast<float>(sflags) + 0.5f,
+		sun_scaled, z_direct,
+		d.BaseR, d.BaseG, d.BaseB, avg_alpha);
+}
 
 /*
  * Finds where a voxel body meets the ground: the lowest voxel of every column (first animation frame applied), the
@@ -1642,13 +1952,17 @@ static TrackGauge Fixed_Track_Gauge(TechnoClass const * vehicle)
 
 void GroundMarkSystem::Clear(void)
 {
+	_LastGroundMarkUpdateFrame = -1;
+	_SnowfallAge = 0.0f;
 	std::memset(Marks, 0, sizeof(Marks));
 	Head = 0;
 	std::memset(_VisualPuffs, 0, sizeof(_VisualPuffs));
 	_VisualPuffHead = 0;
 	_GpuDrawsVehicleDust = false;
 	_TrackGauges.clear();
+	_ModelGauges.clear();
 	_TrackPrev.clear();
+	_PrintStances.clear();
 	_NextTrackSerial = 0;
 }
 
@@ -1664,8 +1978,11 @@ TrackGauge GroundMarkSystem::Track_Gauge(TechnoClass const * vehicle)
 		g.Left = static_cast<short>(ml);
 		g.Right = static_cast<short>(mr);
 		g.Contact = static_cast<short>(mc);
+		_ModelGauges[vehicle->TClass] = g;
 		return g;
 	}
+	auto const seen = _ModelGauges.find(vehicle->TClass);
+	if (seen != _ModelGauges.end()) return seen->second;
 	if (vehicle->TClass == NULL || !vehicle->TClass->IsVoxel || vehicle->TClass->Voxel.VoxLib == NULL) {
 		return Fixed_Track_Gauge(vehicle);
 	}
@@ -1681,13 +1998,26 @@ TrackGauge GroundMarkSystem::Track_Gauge(TechnoClass const * vehicle)
 }
 
 
-void GroundMarkSystem::Add_Track(Coord const & coord, Dir256 facing, TrackGauge const & gauge, int lifetime, int vehicle_id)
+// A shore piece is beach to the rules in every part, also where its picture is water: nothing is pressed into that.
+static bool Is_Mark_Under_Water(Coord const & at, LandType land)
+{
+	return land == LAND_WATER || GpuTerrain_Water_Share_At(at.X, at.Y) > 0.5f;
+}
+
+
+void GroundMarkSystem::Add_Track(Coord const & coord, Dir256 facing, TrackGauge const & gauge, int lifetime, int vehicle_id, bool is_tracked)
 {
 	if (lifetime <= 0) return;
 
 	Cell cell = coord.As_Cell();
 	if (!Map.In_Radar(cell)) {
-		if (vehicle_id >= 0) _TrackPrev.erase(vehicle_id);
+		if (vehicle_id >= 0) {
+			auto const it = _TrackPrev.find(vehicle_id);
+			if (it != _TrackPrev.end()) {
+				Commit_Pending_Track_Tail(vehicle_id, it->second);
+				_TrackPrev.erase(it);
+			}
+		}
 		return;
 	}
 
@@ -1695,20 +2025,33 @@ void GroundMarkSystem::Add_Track(Coord const & coord, Dir256 facing, TrackGauge 
 	int ground_z = Map.Get_Height_GL(coord);
 	bool on_bridge = cellptr->IsUnderBridge && (coord.Z >= ground_z + (cellptr->Bridge_Height_Leptons(coord) / 2));
 
-	if (!on_bridge) {
-		LandType land = cellptr->Land_Type();
-		if (land == LAND_WATER || land == LAND_TUNNEL || cellptr->Is_Tile_Cliff()) {
-			if (vehicle_id >= 0) _TrackPrev.erase(vehicle_id);
-			return;
+	LandType const land = cellptr->Land_Type();
+	if (TrackMath::Cell_Blocks_Tracks(on_bridge, Is_Mark_Under_Water(coord, land), land == LAND_TUNNEL, land == LAND_ROCK, cellptr->Is_Tile_Cliff(), cellptr->Ramp)) {
+		if (vehicle_id >= 0) {
+			auto const it = _TrackPrev.find(vehicle_id);
+			if (it != _TrackPrev.end()) {
+				Commit_Pending_Track_Tail(vehicle_id, it->second);
+				_TrackPrev.erase(it);
+			}
 		}
+		return;
 	}
+
+	bool const snow_theater = (Scen != NULL && Scen->Theater == THEATER_SNOW);
+	uint8_t const surf = Track_Surface_Kind(*cellptr, on_bridge, snow_theater);
 
 	Coord stamped = coord;
 	if (!on_bridge) {
-		stamped.Z = ground_z;
+		bool dummy_slope = false;
+		stamped.Z = static_cast<int>(std::lround(Track_Ground_Z(static_cast<double>(coord.X), static_cast<double>(coord.Y), false, static_cast<double>(ground_z), dummy_slope)));
 	}
 
 	if (vehicle_id < 0) {
+		uint8_t flags = 0;
+		if (is_tracked) flags |= TRACK_FLAG_TRACKED;
+		if (surf == TrackMath::SURFACE_PAVED || surf == TrackMath::SURFACE_BRIDGE) flags |= TRACK_FLAG_HARD;
+		if (on_bridge) flags |= TRACK_FLAG_BRIDGE;
+
 		GroundMarkEntry & entry = Marks[Head];
 		entry.Location = stamped;
 		entry.StartLocation = stamped;
@@ -1721,6 +2064,11 @@ void GroundMarkSystem::Add_Track(Coord const & coord, Dir256 facing, TrackGauge 
 		entry.RemainingFrames = lifetime;
 		entry.Width = gauge.Contact;
 		entry.Gauge = gauge;
+		entry.StartDist = 0.0f;
+		entry.EndDist = 52.0f;
+		entry.VehicleID = -1;
+		entry.TrackFlags = flags;
+		entry.TrackSeed = 0;
 		entry.LeftFoot = false;
 		entry.HasSegment = false;
 		entry.JoinedFrom = false;
@@ -1730,9 +2078,34 @@ void GroundMarkSystem::Add_Track(Coord const & coord, Dir256 facing, TrackGauge 
 		return;
 	}
 
+	auto const make_fresh = [&]() -> TrackPrevState {
+		TrackPrevState st{};
+		st.Location = stamped;
+		st.Facing = facing;
+		st.LastFrame = Frame;
+		st.Slot = -1;
+		st.Serial = 0;
+		st.AccumDist = 0.0f;
+		st.PrevDx = 0.0f;
+		st.PrevDy = 0.0f;
+		st.Gauge = gauge;
+		st.LatestLocation = stamped;
+		st.LatestFacing = facing;
+		st.LatestLifetime = lifetime;
+		st.LastRamp = cellptr->Ramp;
+		st.LastHeight = cellptr->Height;
+		st.LastSurface = surf;
+		st.Seed = Track_Seed_Byte(vehicle_id);
+		st.OnBridge = on_bridge;
+		st.HasSlot = false;
+		st.IsTracked = is_tracked;
+		st.HasPending = false;
+		return st;
+	};
+
 	auto const found = _TrackPrev.find(vehicle_id);
 	if (found == _TrackPrev.end()) {
-		_TrackPrev.emplace(vehicle_id, TrackPrevState{ stamped, facing, Frame, -1, 0, on_bridge, false });
+		_TrackPrev.emplace(vehicle_id, make_fresh());
 		return;
 	}
 
@@ -1741,54 +2114,39 @@ void GroundMarkSystem::Add_Track(Coord const & coord, Dir256 facing, TrackGauge 
 	float const dx = static_cast<float>(stamped.X - prev.Location.X);
 	float const dy = static_cast<float>(stamped.Y - prev.Location.Y);
 	float const dist_sq = dx * dx + dy * dy;
-	int const turn = std::abs(static_cast<int>(static_cast<signed char>(static_cast<unsigned char>(facing - prev.Facing))));
+	int const turn = TrackMath::Abs_Turn_Dir256(static_cast<int>(prev.Facing), static_cast<int>(facing));
+	bool const reversed = prev.HasSlot && TrackMath::Is_Reversal(prev.PrevDx, prev.PrevDy, dx, dy);
 
-	if (frame_gap < 0 || frame_gap > TRACK_MAX_CHAIN_GAP_FRAMES ||
+	if (frame_gap < 0 || frame_gap > TrackMath::MAX_CHAIN_GAP_FRAMES ||
 	    prev.OnBridge != on_bridge ||
-	    dist_sq > TRACK_MAX_CHAIN_LEPTONS * TRACK_MAX_CHAIN_LEPTONS ||
-	    turn > TRACK_MAX_TURN_DIR256) {
-		prev = TrackPrevState{ stamped, facing, Frame, -1, 0, on_bridge, false };
+	    dist_sq > TrackMath::MAX_CHAIN_LEPTONS * TrackMath::MAX_CHAIN_LEPTONS ||
+	    turn > TrackMath::MAX_TURN_DIR256 ||
+	    reversed) {
+		if (frame_gap >= 0 && prev.HasPending) {
+			Commit_Pending_Track_Tail(vehicle_id, prev);
+		}
+		prev = make_fresh();
 		return;
 	}
 
 	prev.LastFrame = Frame;
-	float const min_dist = (turn >= TRACK_TURN_STEP_DIR256) ? TRACK_TURN_SEG_LEPTONS : TRACK_MIN_SEG_LEPTONS;
-	if (dist_sq < min_dist * min_dist) {
+	prev.LatestLocation = stamped;
+	prev.LatestFacing = facing;
+	prev.LatestLifetime = lifetime;
+	prev.Gauge = gauge;
+	prev.IsTracked = is_tracked;
+	prev.HasPending = true;
+
+	bool const slope_or_surface_changed = (prev.LastRamp != cellptr->Ramp || prev.LastHeight != cellptr->Height || prev.LastSurface != surf);
+	float const min_dist = TrackMath::Min_Segment_Distance(turn, slope_or_surface_changed);
+	bool const pivot_commit = is_tracked && (gauge.Left != gauge.Right) && (turn >= TrackMath::PIVOT_STEP_DIR256);
+	if (dist_sq < min_dist * min_dist && !pivot_commit) {
 		return;
 	}
 
-	int const slot = Head;
-	unsigned int serial = ++_NextTrackSerial;
-	if (serial == 0) serial = ++_NextTrackSerial;
-
-	bool joined_from = false;
-	if (prev.HasSlot && prev.Slot >= 0 && prev.Slot < MAX_MARKS) {
-		GroundMarkEntry & prev_entry = Marks[prev.Slot];
-		if (prev_entry.Active && prev_entry.Type == GROUND_MARK_TRACK && prev_entry.Serial == prev.Serial) {
-			prev_entry.JoinedTo = true;
-			joined_from = true;
-		}
-	}
-
-	GroundMarkEntry & entry = Marks[slot];
-	entry.Location = stamped;
-	entry.StartLocation = prev.Location;
-	entry.Facing = facing;
-	entry.StartFacing = prev.Facing;
-	entry.Serial = serial;
-	entry.Type = GROUND_MARK_TRACK;
-	entry.InitialLifetime = lifetime;
-	entry.RemainingFrames = lifetime;
-	entry.Width = gauge.Contact;
-	entry.Gauge = gauge;
-	entry.LeftFoot = false;
-	entry.HasSegment = true;
-	entry.JoinedFrom = joined_from;
-	entry.JoinedTo = false;
-	entry.Active = true;
-
-	Head = (Head + 1) % MAX_MARKS;
-	prev = TrackPrevState{ stamped, facing, Frame, slot, serial, on_bridge, true };
+	Commit_Track_Segment(
+		vehicle_id, prev, stamped, facing, gauge, lifetime,
+		on_bridge, surf, is_tracked, cellptr->Ramp, cellptr->Height, Frame);
 }
 
 
@@ -1826,6 +2184,77 @@ int GroundMarkSystem::Walker_Footprint_Size(TechnoClass const * walker)
 }
 
 
+static void Stamp_Walker(UnitClass const & unit, Coord at, int leg, float scale, DirType heading)
+{
+	if (unit.CurrentTube >= 0 || unit.HeightAGL != 0 || unit.IsOnBridge || !GroundMarkSystem::Can_Leave_Marks(&unit)) return;
+	int const slot = GroundMarkSystem::Head;
+	int const size = std::clamp(int(GroundMarkSystem::Walker_Footprint_Size(&unit) * scale + 0.5f), 10, 28);
+	GroundMarkSystem::Add_Footprint(at, heading.As_Dir256(), (leg & 1) == 0, 800, size);
+	if (slot == GroundMarkSystem::Head) return;
+	char const * name = unit.Class->IniName;
+	_PrintProfiles[slot] = _stricmp(name, "HMEC") == 0 ? MechPrint::Heavy :
+		_stricmp(name, "REAPER") == 0 ? MechPrint::Spider :
+		_stricmp(name, "DEFENDER") == 0 ? MechPrint::Defender :
+		_stricmp(name, "MMCH") == 0 ? MechPrint::Titan :
+		_stricmp(name, "JUGG") == 0 ? MechPrint::Juggernaut :
+		_stricmp(name, "SMECH") == 0 ? MechPrint::Wolverine : MechPrint::Claws;
+}
+
+void MechPrint::Observe(UnitClass const & unit, int leg, bool lifted, float x, float y)
+{
+	if (_PrintStances.size() > 4096) _PrintStances.clear();
+	PrintStance & stance = _PrintStances[unit.ID];
+	if (int(Frame) - stance.Seen > 4 || int(Frame) < stance.Seen) stance.Raised = 0;
+	stance.Seen = Frame;
+	unsigned const bit = 1u << leg;
+	if (lifted) {
+		stance.Raised |= bit;
+	} else if (stance.Raised & bit) {
+		stance.Raised &= ~bit;
+		float side, scale, stride;
+		if (!Vehicle3D::Walker_Foot(unit, side, scale, stride)) scale = 1.0f;
+		Coord at = unit.Center_Coord();
+		unsigned short heading = static_cast<unsigned short>(unit.PrimaryFacing.Current().As_Int());
+		RenderInterp::Lerp(&unit, at, &heading);
+		constexpr float leptons = 256.0f / 33.9411255f;
+		at.X += int(std::lround(x * leptons));
+		at.Y -= int(std::lround(y * leptons));
+		stance.Last = { stance.Last.Count + 1, at.X, at.Y, at.Z };
+		Stamp_Walker(unit, at, leg, scale, DirType(heading));
+	}
+}
+
+MechPrint::Footfall const * MechPrint::Last_Footfall(int id)
+{
+	auto const found = _PrintStances.find(id);
+	if (found == _PrintStances.end() || int(Frame) < found->second.Seen || int(Frame) - found->second.Seen > 4) return(NULL);
+	return(&found->second.Last);
+}
+
+void MechPrint::Sprite_Step(UnitClass const & unit, int before, int after)
+{
+	if (unit.Class == NULL) return;
+	auto const shown = _PrintStances.find(unit.ID);
+	if (shown != _PrintStances.end() && int(Frame) - shown->second.Seen <= 4) return;
+	int const cycle = unit.Class->WalkFrames > 1 ? int(unit.Class->WalkFrames) :
+		(_stricmp(unit.Class->IniName, "HMEC") == 0 ? 34 : 16);
+	int const legs = (_stricmp(unit.Class->IniName, "HMEC") == 0 || _stricmp(unit.Class->IniName, "REAPER") == 0) ? 4 : 2;
+	int const size = GroundMarkSystem::Walker_Footprint_Size(&unit);
+	int const facing = int(unit.PrimaryFacing.Current().As_Dir256());
+	while (before != after) {
+		before += after > before ? 1 : -1;
+		int const phase = (before % cycle + cycle) % cycle;
+		for (int leg = 0; leg < legs; ++leg) {
+			int const strike = legs == 4 && _stricmp(unit.Class->IniName, "HMEC") == 0
+				? (leg & 1) * cycle / 2 + (leg >= 2 ? cycle / 10 : 0) : leg * cycle / legs;
+			if (phase != strike) continue;
+			Coord at = Move_Coord(unit.PositionCoord, DirType(Dir256((facing + ((leg & 1) ? 64 : 192)) & 255)), 3 * size);
+			if (legs == 4) at = Move_Coord(at, DirType(Dir256((facing + (leg >= 2 ? 128 : 0)) & 255)), 4 * size);
+			Stamp_Walker(unit, at, leg, 1.0f, unit.PrimaryFacing.Current());
+		}
+	}
+}
+
 void GroundMarkSystem::Add_Footprint(Coord const & coord, Dir256 facing, bool left_foot, int lifetime, int size)
 {
 	if (lifetime <= 0) return;
@@ -1839,7 +2268,7 @@ void GroundMarkSystem::Add_Footprint(Coord const & coord, Dir256 facing, bool le
 	if (on_bridge) return;
 
 	LandType land = cellptr->Land_Type();
-	if (land == LAND_WATER || land == LAND_ROCK || land == LAND_WALL ||
+	if (Is_Mark_Under_Water(coord, land) || land == LAND_ROCK || land == LAND_WALL ||
 	    land == LAND_TUNNEL || land == LAND_RAILROAD || land == LAND_ROAD || cellptr->Is_Tile_Cliff()) {
 		return;
 	}
@@ -1852,6 +2281,7 @@ void GroundMarkSystem::Add_Footprint(Coord const & coord, Dir256 facing, bool le
 	entry.StartFacing = facing;
 	entry.Serial = 0;
 	entry.Type = GROUND_MARK_FOOTPRINT;
+	_PrintProfiles[Head] = MechPrint::Claws;
 	entry.InitialLifetime = lifetime;
 	entry.RemainingFrames = lifetime;
 	entry.Width = std::clamp(size, 3, 28);
@@ -1866,6 +2296,41 @@ void GroundMarkSystem::Add_Footprint(Coord const & coord, Dir256 facing, bool le
 }
 
 
+// Sample the path even at a track end, during a pivot or when the next drive step starts from rest.
+// A hidden tick, a change of deck or a jump breaks the chain. No mark is placed for a parked vehicle.
+static void Vfx_Sample_Tracks(void)
+{
+	for (int i = 0; i < Units.Count(); ++i) {
+		UnitClass const * const u = Units[i];
+		if (u == nullptr || !u->IsActive || u->IsInLimbo || u->Class == nullptr || u->Class->IsTrain || u->IsFalling
+			|| u->CurrentTube >= 0 || !u->Considered_Vehicle() || u->HeightAGL != 0
+			|| (u->Class->Locomotor != CLSID_DriveLocomotion && !Is_Wheeled_Locomotion(u->Class->Locomotor))) {
+			continue;
+		}
+		if (!GroundMarkSystem::Can_Leave_Marks(u)) {
+			continue;
+		}
+		int const id = u->Fetch_ID();
+		// Where it is drawn, which is beside its place while it rolls round instead of turning on the spot.
+		Coord pos = u->PositionCoord;
+		unsigned short heading = static_cast<unsigned short>(u->PrimaryFacing.Current().As_Int());
+		Dir256 const facing = RenderInterp::Rolled_Aside(u, pos, heading) ? DirType(static_cast<int>(heading)).As_Dir256()
+			: u->PrimaryFacing.Current().As_Dir256();
+		auto const it = _TrackPrev.find(id);
+		if (it != _TrackPrev.end()) {
+			TrackPrevState & state = it->second;
+			if (state.LastFrame == Frame - 1 && state.LatestLocation.X == pos.X && state.LatestLocation.Y == pos.Y && state.LatestFacing == facing) {
+				Commit_Pending_Track_Tail(id, state);
+				state.LastFrame = Frame;
+				continue;
+			}
+		}
+		bool const is_tracked = u->Class->Speed == SPEED_TRACK || u->Class->Speed == SPEED_AMPHIBIOUS;
+		GroundMarkSystem::Add_Track(pos, facing, GroundMarkSystem::Track_Gauge(u), 900, id, is_tracked);
+	}
+}
+
+
 void GroundMarkSystem::Update(void)
 {
 	if (_LastGroundMarkUpdateFrame >= 0 && (Frame < _LastGroundMarkUpdateFrame || Frame == 0)) {
@@ -1875,13 +2340,38 @@ void GroundMarkSystem::Update(void)
 		return;
 	}
 	_LastGroundMarkUpdateFrame = Frame;
+	if (TrackMath::Clamp_Quality(Options.TrackQuality) == TrackMath::QUALITY_OFF) {
+		_TrackPrev.clear();
+	} else {
+		Vfx_Sample_Tracks();
+	}
+	int track_age = 1;
+	if (Scen != nullptr && Scen->Theater == THEATER_SNOW) {
+		float wet, rain, snow, film;
+		IonStormClass::Render_Surface_State(wet, rain, snow, film);
+		_SnowfallAge += ShaderFxLook::Prints::SNOWFALL_RATE * std::clamp(snow, 0.0f, 1.0f);
+		track_age += int(_SnowfallAge);
+		_SnowfallAge -= int(_SnowfallAge);
+	}
 	float east, north;
 	IonStormClass::Render_Wind(east, north);
+
+	for (auto it = _TrackPrev.begin(); it != _TrackPrev.end(); ) {
+		int const idle = Frame - it->second.LastFrame;
+		if (idle >= 2 && it->second.HasPending) {
+			Commit_Pending_Track_Tail(it->first, it->second);
+		}
+		if (idle > TrackMath::MAX_CHAIN_GAP_FRAMES) {
+			it = _TrackPrev.erase(it);
+		} else {
+			++it;
+		}
+	}
 
 	for (int i = 0; i < MAX_MARKS; i++) {
 		GroundMarkEntry & m = Marks[i];
 		if (!m.Active) continue;
-		m.RemainingFrames--;
+		m.RemainingFrames -= (m.Type == GROUND_MARK_TRACK) ? track_age : 1;
 		if (m.RemainingFrames <= 0) {
 			m.Active = false;
 		}
@@ -1920,7 +2410,6 @@ void GroundMarkSystem::Update(void)
 
 void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 {
-	if (Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) return;
 	if (TacticalMap == NULL) return;
 
 	/*
@@ -1950,25 +2439,215 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 
 	int stride = gpu ? 0 : surf->Stride();
 	bool snow_theater = (Scen != NULL && Scen->Theater == THEATER_SNOW);
+	int const track_quality = TrackMath::Clamp_Quality(Options.TrackQuality);
 
-	int track_r = snow_theater ? 92 : 40;
-	int track_g = snow_theater ? 108 : 34;
-	int track_b = snow_theater ? 128 : 26;
+	int track_r = snow_theater ? 54 : 40;
+	int track_g = snow_theater ? 72 : 34;
+	int track_b = snow_theater ? 96 : 26;
+
+	float wet_state = 0.0f, rain_state = 0.0f, snow_state = 0.0f, dust_state = 0.0f;
+	IonStormClass::Render_Surface_State(wet_state, rain_state, snow_state, dust_state);
+	float const night_luma = NightShade::Luma(_GpuShade);
+	GpuSunState sun_state;
+	bool const has_sun = GpuSprite_Get_Sun(sun_state);
+	float const sun_x = has_sun ? sun_state.Ground[0] : -0.45f;
+	float const sun_y = has_sun ? sun_state.Ground[1] : -0.50f;
+	float const track_relief = std::clamp(Dev_Look(DEVLOOK_RELIEF) * (has_sun ? 1.0f : 0.65f), 0.0f, 1.5f);
+	double const tac_x = static_cast<double>(TacticalMap->TacPixelX);
+	double const tac_y = static_cast<double>(TacticalMap->TacPixelY);
+	int const view_w = TacticalRect.Width;
+	int const view_h = TacticalRect.Height;
+
+	float const gpu_tr_r = (snow_theater ? 0.34f : 0.16f) * _GpuShade[0];
+	float const gpu_tr_g = (snow_theater ? 0.42f : 0.135f) * _GpuShade[1];
+	float const gpu_tr_b = (snow_theater ? 0.52f : 0.105f) * _GpuShade[2];
+
+	struct LiveTail {
+		TrackPrevState const * Prev;
+		Coord EndCoord;
+		double EndRad;
+		float Dist;
+		uint8_t Surface;
+	};
+	std::vector<LiveTail> live_tails;
+	unsigned int live_serial[MAX_MARKS] = {};		// Of the mark at each place that a live tail goes on from.
+	if (gpu && track_quality != TrackMath::QUALITY_OFF && !_TrackPrev.empty()) {
+		live_tails.reserve(16);
+		for (int i = 0; i < Units.Count(); ++i) {
+			UnitClass const * u = Units[i];
+			if (u == NULL || !u->IsActive || u->IsInLimbo || u->HeightAGL > 0 || u->CurrentTube >= 0) continue;
+			if (!u->Considered_Vehicle() || u->TClass == NULL || u->TClass->IsTrain) continue;
+			auto const it = _TrackPrev.find(u->Fetch_ID());
+			if (it == _TrackPrev.end()) continue;
+			TrackPrevState const & prev = it->second;
+			if (Frame < prev.LastFrame || Frame - prev.LastFrame > 2) continue;
+			if (!Can_Leave_Marks(u)) continue;
+
+			Coord end_coord = u->Center_Coord();
+			unsigned short heading16 = 0;
+			double end_rad = u->PrimaryFacing.Current().As_Radian();
+			if (RenderInterp::Lerp(u, end_coord, &heading16)) {
+				end_rad = DirType(static_cast<int>(heading16)).As_Radian();
+			}
+
+			Cell const end_cell = end_coord.As_Cell();
+			if (!Map.In_Radar(end_cell) || !Vfx_Is_Cell_Revealed_For_Marks(end_cell)) continue;
+			CellClass const & end_cellptr = Map[end_cell];
+			int const end_gz = Map.Get_Height_GL(end_coord);
+			bool const end_bridge = end_cellptr.IsUnderBridge && (end_coord.Z >= end_gz + (end_cellptr.Bridge_Height_Leptons(end_coord) / 2));
+			if (end_bridge != prev.OnBridge || end_bridge) continue;	// The deck is drawn over the ground's marks.
+			LandType const end_land = end_cellptr.Land_Type();
+			if (TrackMath::Cell_Blocks_Tracks(end_bridge, Is_Mark_Under_Water(end_coord, end_land), end_land == LAND_TUNNEL, end_land == LAND_ROCK, end_cellptr.Is_Tile_Cliff(), end_cellptr.Ramp)) {
+				continue;
+			}
+
+			float const dx = static_cast<float>(end_coord.X - prev.Location.X);
+			float const dy = static_cast<float>(end_coord.Y - prev.Location.Y);
+			float const dist = std::hypot(dx, dy);
+			float const d_rad = static_cast<float>(std::fabs(std::remainder(end_rad - DirType(prev.Facing).As_Radian(), 6.283185307179586)));
+			float const max_off = (prev.Gauge.Left != prev.Gauge.Right)
+				? static_cast<float>(std::max(std::abs(prev.Gauge.Left), std::abs(prev.Gauge.Right)))
+				: 0.0f;
+			float const eff_dist = std::max(dist, (prev.IsTracked && d_rad < 1.05f) ? (max_off * d_rad) : 0.0f);
+			if (eff_dist < TrackMath::LIVE_MIN_LEPTONS || dist > TrackMath::MAX_CHAIN_LEPTONS || d_rad >= 1.05f) continue;
+			if (prev.HasSlot && TrackMath::Is_Reversal(prev.PrevDx, prev.PrevDy, dx, dy)) continue;
+
+			if (!end_bridge) {
+				bool dummy_slope = false;
+				end_coord.Z = static_cast<int>(std::lround(Track_Ground_Z(static_cast<double>(end_coord.X), static_cast<double>(end_coord.Y), false, static_cast<double>(end_gz), dummy_slope)));
+			}
+			live_tails.push_back(LiveTail{ &prev, end_coord, end_rad, eff_dist, Track_Surface_Kind(end_cellptr, end_bridge, snow_theater) });
+			if (prev.HasSlot && prev.Slot >= 0 && prev.Slot < MAX_MARKS) {
+				live_serial[prev.Slot] = prev.Serial;
+			}
+		}
+	}
+
+	auto const track_peak_alpha = [snow_theater, track_quality](bool on_bridge, bool is_hard) -> float {
+		if (on_bridge || is_hard) {
+			return 0.19f;
+		}
+		if (snow_theater && track_quality == TrackMath::QUALITY_HIGH) {
+			return 1.0f;	// Displaced snow composites displaced ground colour; drift fill-in scales via TrackAge.
+		}
+		return snow_theater ? TrackMath::PLAIN_SNOW_ALPHA : 0.35f;
+	};
+
+	// Where its middle line lies decides about a mark far outside the view, before any height of the ground is looked up.
+	auto const near_view = [=](Coord const & from, Coord const & to) -> bool {
+		constexpr float REACH = 64.0f;
+		float ax, ay, bx, by;
+		TrackMath::Project_World(from.X, from.Y, from.Z, tac_x, tac_y, ax, ay);
+		TrackMath::Project_World(to.X, to.Y, to.Z, tac_x, tac_y, bx, by);
+		return std::max(ax, bx) > -REACH && std::min(ax, bx) < static_cast<float>(view_w) + REACH &&
+			std::max(ay, by) > -REACH && std::min(ay, by) < static_cast<float>(view_h) + REACH;
+	};
 
 	for (int step = 0; step < MAX_MARKS; step++) {
 		int idx = (Head + step) % MAX_MARKS;
 		GroundMarkEntry const & m = Marks[idx];
 		if (!m.Active || m.RemainingFrames <= 0 || m.InitialLifetime <= 0) continue;
+		if (m.Type == GROUND_MARK_TRACK) {
+			if (track_quality == TrackMath::QUALITY_OFF) continue;
+			// A deck is drawn over the ground's marks, and one that fell leaves none in the air.
+			if (gpu && ((m.TrackFlags & TRACK_FLAG_BRIDGE) != 0 || !near_view(m.StartLocation, m.Location))) continue;
+		}
 
 		Cell cell = m.Location.As_Cell();
 		if (!Vfx_Is_Cell_Revealed_For_Marks(cell)) continue;
 
 		CellClass const * cellptr = &Map[cell];
 		int ground_z = Map.Get_Height_GL(m.Location);
-		bool on_bridge = cellptr->IsUnderBridge && (m.Location.Z >= ground_z + (BRIDGE_LEPTON_HEIGHT / 2));
-		if (!on_bridge) {
-			LandType land = cellptr->Land_Type();
+		bool on_bridge = cellptr->IsUnderBridge && (m.Location.Z >= ground_z + (cellptr->Bridge_Height_Leptons(m.Location) / 2));
+		LandType const land = cellptr->Land_Type();
+		if (m.Type == GROUND_MARK_TRACK) {
+			if (TrackMath::Cell_Blocks_Tracks(on_bridge, land == LAND_WATER, land == LAND_TUNNEL, land == LAND_ROCK, cellptr->Is_Tile_Cliff(), cellptr->Ramp)) continue;
+		} else if (!on_bridge) {
 			if (land == LAND_WATER || cellptr->Is_Tile_Cliff()) continue;
+		}
+
+		if (m.Type == GROUND_MARK_TRACK && gpu) {
+			uint8_t const surf = Track_Surface_Kind(*cellptr, on_bridge, snow_theater);
+			bool const end_hard = ((m.TrackFlags & TRACK_FLAG_HARD) != 0) || (surf == TrackMath::SURFACE_PAVED || surf == TrackMath::SURFACE_BRIDGE);
+			bool const start_hard = m.HasSegment ? ((m.TrackFlags & TRACK_FLAG_START_HARD) != 0) : end_hard;
+			bool const both_hard = start_hard && end_hard;
+			bool const is_tracked = ((m.TrackFlags & TRACK_FLAG_TRACKED) != 0);
+			float const fade = TrackMath::Fade_Factor(m.RemainingFrames, m.InitialLifetime);
+			bool const snow_high = snow_theater && track_quality == TrackMath::QUALITY_HIGH && !both_hard;
+			float const snow_age = snow_high ? TrackMath::Snow_Drift_Age(m.RemainingFrames, m.InitialLifetime, 0.0f) : 0.0f;	// Update ages it faster while it snows.
+			float const start_a = snow_high
+				? (start_hard ? 0.24f : 1.0f)
+				: (track_peak_alpha(on_bridge, start_hard) * fade);
+			float const end_a = snow_high
+				? (end_hard ? 0.24f : 1.0f)
+				: (track_peak_alpha(on_bridge, end_hard) * fade);
+			if ((start_a <= 0.008f && end_a <= 0.008f) || (snow_high && snow_age >= 0.995f)) continue;
+
+			int const strips = (m.Gauge.Left == m.Gauge.Right) ? 1 : 2;
+			float const seed = static_cast<float>(m.TrackSeed) / 255.0f;
+
+			TrackStripDraw draw{};
+			draw.ContactLeptons = static_cast<float>(m.Gauge.Contact);
+			draw.StartAlpha = start_a;
+			draw.EndAlpha = end_a;
+			draw.StartRelief = start_hard ? 0.0f : track_relief;
+			draw.EndRelief = end_hard ? 0.0f : track_relief;
+			draw.TrackAge = snow_age;
+			draw.Seed = seed;
+			draw.Wetness = wet_state;
+			draw.SunX = sun_x;
+			draw.SunY = sun_y;
+			draw.BaseR = gpu_tr_r;
+			draw.BaseG = gpu_tr_g;
+			draw.BaseB = gpu_tr_b;
+			draw.NightLuma = night_luma;
+			draw.IsTracked = is_tracked;
+			draw.IsHard = both_hard;
+			draw.IsSnow = snow_theater;
+			draw.OnBridge = on_bridge;
+			draw.Quality = track_quality;
+			draw.ViewW = view_w;
+			draw.ViewH = view_h;
+			draw.TacX = tac_x;
+			draw.TacY = tac_y;
+
+			if (m.HasSegment) {
+				bool const join_end = m.JoinedTo || (m.VehicleID >= 0 && m.Serial != 0 && live_serial[idx] == m.Serial);
+				draw.C0X = static_cast<double>(m.StartLocation.X);
+				draw.C0Y = static_cast<double>(m.StartLocation.Y);
+				draw.C0Z = static_cast<double>(m.StartLocation.Z);
+				draw.Rad0 = DirType(m.StartFacing).As_Radian();
+				draw.C1X = static_cast<double>(m.Location.X);
+				draw.C1Y = static_cast<double>(m.Location.Y);
+				draw.C1Z = static_cast<double>(m.Location.Z);
+				draw.Rad1 = DirType(m.Facing).As_Radian();
+				draw.StartDist = m.StartDist;
+				draw.EndDist = m.EndDist;
+				draw.JoinStart = m.JoinedFrom;
+				draw.JoinEnd = join_end;
+			} else {
+				double const rad = DirType(m.Facing).As_Radian();
+				double const fx = std::cos(rad) * 26.0;
+				double const fy = -std::sin(rad) * 26.0;
+				draw.C0X = static_cast<double>(m.Location.X) - fx;
+				draw.C0Y = static_cast<double>(m.Location.Y) - fy;
+				draw.C0Z = static_cast<double>(m.Location.Z);
+				draw.Rad0 = rad;
+				draw.C1X = static_cast<double>(m.Location.X) + fx;
+				draw.C1Y = static_cast<double>(m.Location.Y) + fy;
+				draw.C1Z = static_cast<double>(m.Location.Z);
+				draw.Rad1 = rad;
+				draw.StartDist = 0.0f;
+				draw.EndDist = 52.0f;
+				draw.JoinStart = false;
+				draw.JoinEnd = false;
+			}
+
+			for (int side = 0; side < strips; ++side) {
+				draw.OffsetLeptons = static_cast<float>(side == 0 ? m.Gauge.Left : m.Gauge.Right);
+				Vfx_Gpu_Track_Strip(draw);
+			}
+			continue;
 		}
 
 		Point2D center_px;
@@ -1976,11 +2655,12 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 		if (gpu) Vfx_Set_Mark_Depth(m.Location, center_px, on_bridge, 6.0f);
 
 		if (m.Type == GROUND_MARK_TRACK) {
-			int max_alpha = on_bridge ? 52 : (snow_theater ? 92 : 84);
-			if (!on_bridge && cellptr->Land_Type() == LAND_ROAD) {
+			int max_alpha = on_bridge ? 52 : (snow_theater ? 155 : 84);
+			if (!on_bridge && land == LAND_ROAD) {
 				max_alpha = 48;
 			}
-			int alpha = (max_alpha * m.RemainingFrames) / m.InitialLifetime;
+			float const kept = snow_theater ? MechPrint::Fade(m.RemainingFrames, m.InitialLifetime) : TrackMath::Fade_Factor(m.RemainingFrames, m.InitialLifetime);
+			int const alpha = static_cast<int>(static_cast<float>(max_alpha) * kept);
 			if (alpha <= 2) continue;
 
 			int const strips = (m.Gauge.Left == m.Gauge.Right) ? 1 : 2;
@@ -2014,16 +2694,6 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 				float const cy0 = static_cast<float>(start_px.Y + cliprect.Y);
 				float const cx1 = static_cast<float>(center_px.X + cliprect.X);
 				float const cy1 = static_cast<float>(center_px.Y + cliprect.Y);
-				if (gpu) {
-					for (int side = 0; side < strips; side++) {
-						float const off = static_cast<float>(side == 0 ? m.Gauge.Left : m.Gauge.Right);
-						Vfx_Gpu_Band(gox, goy,
-							cx0 + left0_x * off, cy0 + left0_y * off,
-							cx1 + left1_x * off, cy1 + left1_y * off,
-							band * 0.5f, track_r, track_g, track_b, alpha, m.JoinedFrom, m.JoinedTo);
-					}
-					continue;
-				}
 				int const lines = std::clamp(static_cast<int>(band + 0.5f), 1, 6);
 				int minx = INT_MAX;
 				int miny = INT_MAX;
@@ -2048,32 +2718,17 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 				continue;
 			}
 
-			/*
-			 * Each contact strip is a band along the facing, as wide as the strip, both laid out on the ground in
-			 * leptons and carried to the screen by the 2:1 projection, so the marks keep the vehicle's own gauge at
-			 * every facing.
-			 */
 			double const radians = DirType(m.Facing).As_Radian();
 			float const fwd_x = static_cast<float>(std::cos(radians));
 			float const fwd_y = static_cast<float>(-std::sin(radians));
-			float half_x, half_y;		// Half a segment (26 leptons) along the facing.
+			float half_x, half_y;
 			Vfx_Ground_To_Screen(fwd_x * 26.0f, fwd_y * 26.0f, half_x, half_y);
-			float left_x, left_y;		// One lepton to the vehicle's left, as Move_Coord has facing + 192.
+			float left_x, left_y;
 			Vfx_Ground_To_Screen(fwd_y, -fwd_x, left_x, left_y);
 			float const half_len = std::sqrt(half_x * half_x + half_y * half_y);
 			float const band = (half_len > 0.0f) ? std::abs(half_x * left_y - half_y * left_x) / half_len * m.Gauge.Contact : 1.0f;
 			float const cx = static_cast<float>(center_px.X + cliprect.X);
 			float const cy = static_cast<float>(center_px.Y + cliprect.Y);
-			if (gpu) {
-				for (int side = 0; side < strips; side++) {
-					float const off = static_cast<float>(side == 0 ? m.Gauge.Left : m.Gauge.Right);
-					float const mx = cx + left_x * off;
-					float const my = cy + left_y * off;
-					Vfx_Gpu_Band(gox, goy, mx - half_x, my - half_y, mx + half_x, my + half_y, band * 0.5f, track_r, track_g, track_b, alpha);
-				}
-				continue;
-			}
-			// One pixel lines laid across the strip, about a pixel apart.
 			int const lines = std::clamp(static_cast<int>(band + 0.5f), 1, 6);
 			int minx = INT_MAX;
 			int miny = INT_MAX;
@@ -2096,28 +2751,26 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 			}
 			CompositeDirty_Mark_Surface(surf, Intersect(clip, Rect(minx - 2, miny - 2, maxx - minx + 5, maxy - miny + 5)));
 		} else {
-			int max_alpha = snow_theater ? 78 : 68;
+			int max_alpha = snow_theater ? 135 : 68;
 			bool big_foot = (m.Width >= 10);
 			if (gpu && big_foot) {
 				// A walker's foot: hard-edged pads that keep their shape while they fade (MechPrint).
-				int const pad_alpha = static_cast<int>(static_cast<float>(max_alpha * 2) * MechPrint::Fade(m.RemainingFrames, m.InitialLifetime));
+				int const peak = snow_theater ? max_alpha : max_alpha * 2;
+				int const pad_alpha = int(peak * MechPrint::Fade(m.RemainingFrames, m.InitialLifetime));
 				if (pad_alpha <= 2) continue;
-				DirType const side(static_cast<Dir256>((static_cast<int>(m.Facing) + (m.LeftFoot ? 192 : 64)) & 0xFF));
-				Point2D foot_p;
-				TacticalMap->Coord_To_Pixel(Move_Coord(m.Location, side, m.Width * 3), foot_p);
-				Vfx_Gpu_Mech_Print(gox, goy, static_cast<float>(foot_p.X + cliprect.X), static_cast<float>(foot_p.Y + cliprect.Y),
-					static_cast<float>(DirType(m.Facing).As_Radian()), m.Width, track_r, track_g, track_b, pad_alpha);
+				Vfx_Gpu_Mech_Print(gox, goy, float(center_px.X + cliprect.X), float(center_px.Y + cliprect.Y),
+					static_cast<float>(DirType(m.Facing).As_Radian()), m.Width, track_r, track_g, track_b, pad_alpha, _PrintProfiles[idx], m.LeftFoot);
 				continue;
 			}
-			int alpha = (max_alpha * m.RemainingFrames) / m.InitialLifetime;
+			int alpha = snow_theater ? int(max_alpha * MechPrint::Fade(m.RemainingFrames, m.InitialLifetime)) : (max_alpha * m.RemainingFrames) / m.InitialLifetime;
 			if (alpha <= 2) continue;
 
 			DirType side_dir(static_cast<Dir256>((static_cast<int>(m.Facing) + (m.LeftFoot ? 192 : 64)) & 0xFF));
 			DirType fwd_dir(m.Facing);
 			DirType back_dir(static_cast<Dir256>((static_cast<int>(m.Facing) + 128) & 0xFF));
-			int side_off = big_foot ? (m.Width * 3) : 18;
+			int side_off = big_foot ? 0 : 18;
 			int half_len = big_foot ? (m.Width * 3) : 12;
-			if (big_foot) alpha = std::min(255, alpha + (alpha >> 1));
+			if (big_foot && !snow_theater) alpha = std::min(255, alpha + (alpha >> 1));
 
 			Coord boot_c = Move_Coord(m.Location, side_dir, side_off);
 			Coord toe_c = Move_Coord(boot_c, fwd_dir, half_len);
@@ -2168,6 +2821,59 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 	}
 
 	/*
+	 * Render continuous live track tails from each moving vehicle's last committed knot
+	 * right up to its smoothed current pose, eliminating chunk pop-in behind wheels/treads.
+	 */
+	for (LiveTail const & lt : live_tails) {
+		TrackPrevState const & prev = *lt.Prev;
+		bool const start_hard = (prev.LastSurface == TrackMath::SURFACE_PAVED || prev.LastSurface == TrackMath::SURFACE_BRIDGE);
+		bool const end_hard = (lt.Surface == TrackMath::SURFACE_PAVED || lt.Surface == TrackMath::SURFACE_BRIDGE);
+		bool const both_hard = start_hard && end_hard;
+		bool const snow_high = snow_theater && track_quality == TrackMath::QUALITY_HIGH && !both_hard;
+		int const strips = (prev.Gauge.Left == prev.Gauge.Right) ? 1 : 2;
+		TrackStripDraw draw{};
+		draw.C0X = static_cast<double>(prev.Location.X);
+		draw.C0Y = static_cast<double>(prev.Location.Y);
+		draw.C0Z = static_cast<double>(prev.Location.Z);
+		draw.Rad0 = DirType(prev.Facing).As_Radian();
+		draw.C1X = static_cast<double>(lt.EndCoord.X);
+		draw.C1Y = static_cast<double>(lt.EndCoord.Y);
+		draw.C1Z = static_cast<double>(lt.EndCoord.Z);
+		draw.Rad1 = lt.EndRad;
+		draw.StartDist = prev.AccumDist;
+		draw.EndDist = prev.AccumDist + lt.Dist;
+		draw.ContactLeptons = static_cast<float>(prev.Gauge.Contact);
+		draw.StartAlpha = snow_high ? (start_hard ? 0.24f : 1.0f) : track_peak_alpha(prev.OnBridge, start_hard);
+		draw.EndAlpha = snow_high ? (end_hard ? 0.24f : 1.0f) : track_peak_alpha(prev.OnBridge, end_hard);
+		draw.StartRelief = start_hard ? 0.0f : track_relief;
+		draw.EndRelief = end_hard ? 0.0f : track_relief;
+		draw.TrackAge = 0.0f;
+		draw.Seed = static_cast<float>(prev.Seed) / 255.0f;
+		draw.Wetness = wet_state;
+		draw.SunX = sun_x;
+		draw.SunY = sun_y;
+		draw.BaseR = gpu_tr_r;
+		draw.BaseG = gpu_tr_g;
+		draw.BaseB = gpu_tr_b;
+		draw.NightLuma = night_luma;
+		draw.JoinStart = prev.HasSlot;
+		draw.JoinEnd = false;
+		draw.IsTracked = prev.IsTracked;
+		draw.IsHard = both_hard;
+		draw.IsSnow = snow_theater;
+		draw.OnBridge = prev.OnBridge;
+		draw.Quality = track_quality;
+		draw.ViewW = view_w;
+		draw.ViewH = view_h;
+		draw.TacX = tac_x;
+		draw.TacY = tac_y;
+		for (int side = 0; side < strips; ++side) {
+			draw.OffsetLeptons = static_cast<float>(side == 0 ? prev.Gauge.Left : prev.Gauge.Right);
+			Vfx_Gpu_Track_Strip(draw);
+		}
+	}
+
+	/*
 	 * Render expanding ground-plane rotor-wash dust rings and water wake ripples
 	 * beneath hovering/low-flying rotorcraft before airborne puffs.
 	 */
@@ -2214,10 +2920,6 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 
 void GroundMarkSystem::Render_Particles(Rect const & cliprect)
 {
-	if (Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) {
-		_GpuDrawsVehicleDust = false;
-		return;
-	}
 	if (TacticalMap == NULL) return;
 
 	// GPU world view: the puffs go to the GPU's world list (over the sprites), once per frame.
@@ -2407,7 +3109,7 @@ void Spawn_Vehicle_Dust(TechnoClass * vehicle, Coord const & coord, Dir256 facin
 	if (on_bridge) return;
 
 	LandType land = cellptr->Land_Type();
-	if (land == LAND_WATER || land == LAND_ROCK || land == LAND_WALL ||
+	if (Is_Mark_Under_Water(coord, land) || land == LAND_ROCK || land == LAND_WALL ||
 	    land == LAND_TUNNEL || land == LAND_RAILROAD) {
 		return;
 	}

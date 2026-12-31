@@ -27,17 +27,23 @@
 #include "isotype.h"
 #include "overlay.hh"
 #include "overtype.h"
+#include "quarantine.h"
+#include "rmgcity.h"
 #include "rmgplace.h"
+#include "rmgroads.h"
 #include "rmgroadside.h"
 #include "rmgsymmetry.h"
 #include "scenario.h"
 #include "session.h"
 #include "terrain.h"
+#include "terrainlight.h"
 #include "terrtype.h"
+#include "trafficsignal.h"
 
 #include "ramp.hh"
 
 #include <algorithm>
+#include <cstring>
 #include <map>
 #include <string>
 #include <string_view>
@@ -83,6 +89,11 @@ std::vector<unsigned char> IsKnownType;		// by terrain type
 struct Spot
 {
 	bool IsRoad = false;
+	bool Restricted = false;
+	bool PadEdge = false;
+	unsigned char RoadWidth = 0;
+	unsigned char RoadOpen = 0;
+	unsigned char RoadSubTile = 0;
 	bool IsEnd = false;			// of a road, at a bridge
 	bool IsFree = false;
 	bool IsApproach = false;		// free as well, but beside the way up to a bridge: for rails only
@@ -172,6 +183,14 @@ int Cells_Between(Cell const & a, Cell const & b)
 bool Is_By_House(Cell const & cell, int reach)
 {
 	return(Nearest(cell, Homes) <= reach);
+}
+
+
+int Count_Nearby_Houses(Cell const & cell, int reach)
+{
+	return int(std::count_if(Homes.begin(), Homes.end(), [&](Cell const & home) {
+		return Cells_Between(cell, home) <= reach;
+	}));
 }
 
 
@@ -270,11 +289,48 @@ void Look_At_Ground(void)
 		if (is_rail) {
 			rails.push_back(cell);
 		}
-		bool const is_tokyo_sidewalk = is_tokyo && Is_Urban_Sidewalk_Pavement(*cptr);
-		Spot_At(cell).IsRoad = !is_bridge && !is_rail && !is_tokyo_sidewalk && cptr->Land_Type() == LAND_ROAD;
+		Spot & spot = Spot_At(cell);
+		TerrainClass const * tree = cptr->Cell_Terrain(false);
+		if (cptr->Tiberium_Type_Here() != TIBERIUM_NONE || cptr->Land_Type() == LAND_TIBERIUM
+			|| (tree && tree->Class && (tree->Class->IsTiberiumSpawn || !_strnicmp(tree->Class->IniName, "TIBTRE", 6)))) {
+			for (int dy = -2; dy <= 2; ++dy) {
+				for (int dx = -2; dx <= 2; ++dx) {
+					Cell const other = cell + Cell(dx, dy);
+					if (My_In_Radar(other)) Spot_At(other).Restricted = true;
+				}
+			}
+		}
+		bool const pad = IsometricTileTypeClass::Further_Set(cptr->ITType) == HalfCliff::FURTHER_QUARANTINE_PAD;
+		bool const garden = RMG_Is_Tokyo_Park_Cell(cell.X, cell.Y) || RMG_Is_Tokyo_Plaza_Cell(cell.X, cell.Y);
+		spot.Restricted = spot.Restricted || pad || garden;
+		spot.PadEdge = pad && !garden && !is_bridge && !cptr->Ramp && cptr->Overlay == OVERLAY_NONE
+			&& cptr->Cell_Occupier() == nullptr && Map.In_Local_Radar(cell) && Nearest(cell, starts) > START_REACH
+			&& MapRegionClass::CellData::Is_Not_Inviolate(cell);
+		spot.IsRoad = !is_bridge && !is_rail && !Is_Urban_Sidewalk_Pavement(*cptr) && cptr->Land_Type() == LAND_ROAD;
+		if (spot.IsRoad) {
+			int const set = IsometricTileTypeClass::Further_Set(cptr->ITType);
+			if (set == HalfCliff::FURTHER_WIDE_ROADS || set == HalfCliff::FURTHER_NARROW_ROADS || HalfCliff::Is_Crosswalk_Set(set)) {
+				int const piece = (int)cptr->ITType - HalfCliff::FURTHER_SETS[set].FirstTile;
+				bool const wide = set == HalfCliff::FURTHER_WIDE_ROADS || set == HalfCliff::FURTHER_WIDE_CROSSWALKS;
+				spot.RoadWidth = wide ? 2 : 1;
+				spot.RoadSubTile = cptr->SubTile;
+				if (HalfCliff::Is_Crosswalk_Set(set)) {
+					bool const along_x = piece <= 1 || piece == 4 || piece == 6 || piece == 7;
+					spot.RoadOpen = (unsigned char)RMGRoads::Open_Sides(along_x ? 0 : 1);
+				} else {
+					spot.RoadOpen = (unsigned char)RMGRoads::Open_Sides(piece);
+				}
+			}
+		}
 		bool const is_free = !is_rail && Is_Free_Ground(cell) && Nearest(cell, starts) > START_REACH;
 		Spot_At(cell).IsFree = is_free && MapRegionClass::CellData::Is_Not_Inviolate(cell);
 		Spot_At(cell).IsApproach = is_free && !Spot_At(cell).IsFree;
+	}
+	for (Cell const & cell : cells) {
+		Spot & spot = Spot_At(cell);
+		if (!spot.Restricted) continue;
+		spot.IsRoad = spot.IsFree = spot.IsApproach = false;
+		spot.RoadWidth = spot.RoadOpen = 0;
 	}
 	ActiveMaxThings = RMGRoadside::Max_Things(playable_cells, is_tokyo);
 	ActiveMaxLamps = RMGRoadside::Max_Lamps(playable_cells, is_tokyo);
@@ -296,6 +352,7 @@ void Look_At_Ground(void)
 						if (Spot_At(margin).IsFree && Map[margin].Land_Type() != LAND_RAILROAD) {
 							Spot_At(margin).IsRailMargin = true;
 						}
+						Spot_At(margin).PadEdge = false;
 						Spot_At(margin).IsFree = false;
 						Spot_At(margin).IsApproach = false;
 					}
@@ -315,6 +372,7 @@ void Look_At_Ground(void)
 				for (int x = -ring; x <= ring; x++) {
 					Cell const cell = building.Get_Cell() + *part + Cell(x, y);
 					if (My_In_Radar(cell)) {
+						Spot_At(cell).PadEdge = false;
 						Spot_At(cell).IsFree = false;
 						Spot_At(cell).IsApproach = false;
 						Spot_At(cell).IsRailMargin = false;
@@ -337,6 +395,18 @@ void Look_At_Ground(void)
 
 	for (Cell const & cell : cells) {
 		Spot & spot = Spot_At(cell);
+		for (Cell const step : {Cell(1, 0), Cell(0, 1)}) {
+			auto road_at = [&](int distance) {
+				Cell const other = cell + Cell(step.X * distance, step.Y * distance);
+				return My_In_Radar(other) && Spot_At(other).IsRoad;
+			};
+			if ((road_at(-1) && (road_at(1) || road_at(2))) || (road_at(-2) && road_at(1))) {
+				spot.IsFree = false;
+				spot.IsApproach = false;
+				spot.IsRailMargin = false;
+				break;
+			}
+		}
 		bool is_end = false;
 		for (int side = 0; (spot.IsFree || spot.IsApproach) && side < SIDES; side++) {
 			Cell const first = Beside(cell, (Way)side);
@@ -388,7 +458,8 @@ Way Axis_At(Cell const & road)
 unsigned Places_At(Cell const & cell, Way side)
 {
 	Cell const road = Road_At(cell, side);
-	unsigned places = Is_By_House(cell, TOWN_REACH) ? RMGRoadside::TOWN : Is_Dirt(road) ? RMGRoadside::DIRT : RMGRoadside::PAVED;
+	bool const town = Is_Urban_Sidewalk_Pavement(Map[cell]) || Count_Nearby_Houses(cell, TOWN_REACH) >= 2;
+	unsigned places = town ? RMGRoadside::TOWN : Is_Dirt(road) ? RMGRoadside::DIRT : RMGRoadside::PAVED;
 	if (Spot_At(road).IsEnd) {
 		places |= RMGRoadside::BRIDGE;
 	}
@@ -501,9 +572,51 @@ int Set_Down(int line, Cell const & at, int copies, bool is_lone)
 }
 
 
+bool By_Water(Cell const & at)
+{
+	for (int dy = -2; dy <= 2; ++dy) {
+		for (int dx = -2; dx <= 2; ++dx) {
+			Cell const c = at + Cell(dx, dy);
+			if (!My_In_Radar(c)) continue;
+			CellClass const & g = Map[c];
+			if (g.Is_Tile_With_Water() || g.Is_Tile_Creek() || g.Is_Bridge_Here() || g.Is_Tile_High_Bridge()) return true;
+		}
+	}
+	return false;
+}
+
+
+bool Fits_Verge(Thing const & thing, Cell const & at, Way side, unsigned places = 0)
+{
+	if (thing.Kind != "pole" && thing.Kind != "lamp") return true;
+	if (!Spot_At(at).IsFree || !Spot_At(at).Sides[int(side)] || Is_Lone_Near(at, 1)) return false;
+	if (!places) places = Places_At(at, side);
+	if (!(places & thing.Places)) return false;
+	if (thing.Kind == "pole") return !(places & RMGRoadside::TOWN) || (thing.Places & RMGRoadside::TOWN);
+	int number = 0;
+	if (TrafficSignal::Match_Prefix_Number(thing.Name.c_str(), "TKYLMP", 9, 12, number) && !By_Water(at)) return false;
+	int ax = 0, ay = 0;
+	if (!TerrainLight::Lamp_Arm(thing.Name.c_str(), ax, ay)) return true;
+	Offset const toward = RMGRoadside::Step(side);
+	if (Spot_At(at).Sides[int(side)] != 1 || ax != toward.X || ay != toward.Y) return false;
+	Cell const road = Road_At(at, side);
+	if (Is_Dirt(road) || Map[road].Height != Map[at].Height) return false;
+	unsigned const open = Spot_At(road).RoadOpen;
+	if (open) return open == RMGRoads::Open_Sides(ax ? 1 : 0);
+	return Axis_At(road) == (ax ? Way::Y : Way::X);
+}
+
+
 int Set_By_Road(int line, Cell const & at, Way side, bool is_lone)
 {
-	return(line >= 0 ? Set_Down(line, at, Copies_At(at, KnownTypes[line].Width, KnownTypes[line].Height, side, Known[line].Faces), is_lone) : 0);
+	if (line < 0) return 0;
+	Type const & type = KnownTypes[line];
+	int const copies = Copies_At(at, type.Width, type.Height, side, Known[line].Faces);
+	for (int copy = 0; copy < copies; ++copy) {
+		int const sister = RMGRoadside::Find_Sister(Known, line, RMGRoadside::Turned(Known[line].Faces, copy));
+		if (sister < 0 || !Fits_Verge(Known[sister], Copy_Of(at, type.Width, type.Height, copy), RMGRoadside::Turned(side, copy))) return 0;
+	}
+	return Set_Down(line, at, copies, is_lone);
 }
 
 
@@ -600,25 +713,28 @@ void Set_Row(Verges const & verges, std::string_view kind)
 		std::vector<Verge> spots = verges[at];
 		std::stable_partition(spots.begin(), spots.end(), [&](Verge const & verge) { return(Spot_At(verge.At).Sides[(int)verge.Side] == (is_lamps ? 1 : 2)); });
 		int set = 0;
+		int gap = family.Gap;
 		for (Verge const & verge : spots) {
-			if (is_lamps && (!Is_By_House(verge.At, LAMP_REACH) || Is_Kind_Full(kind))) {
-				continue;
-			}
-
-			// Another row may end here, or on a symmetric map the copies of one may stand here.
-			if (Is_Kind_Near(verge.At, kind, family.Gap / 2)) {
-				continue;
-			}
+			if (is_lamps && (Is_Kind_Full(kind) || (!Is_By_House(verge.At, LAMP_REACH) && !Is_Urban_Sidewalk_Pavement(Map[verge.At])))) continue;
+			if (Is_Kind_Near(verge.At, kind, family.Gap / 2)) continue;
 			Way const axis = Axis_At(Road_At(verge.At, verge.Side));
-			set = Set_By_Road(Choose_Thing([&](int, Thing const & thing) {
-				return(is_make(thing) && thing.Gap == family.Gap && thing.Weight == family.Weight && RMGRoadside::Is_Facing(thing.Faces, verge.Side, axis));
-			}), verge.At, verge.Side, false);
+			unsigned const places = Places_At(verge.At, verge.Side);
+			auto fits = [&](int, Thing const & thing) {
+				return is_make(thing) && (thing.Places & places) && RMGRoadside::Is_Facing(thing.Faces, verge.Side, axis)
+					&& Fits_Verge(thing, verge.At, verge.Side, places);
+			};
+			int line = Choose_Thing([&](int n, Thing const & thing) {
+				return thing.Gap == family.Gap && thing.Weight == family.Weight && fits(n, thing);
+			});
+			if (line < 0) line = Choose_Thing(fits);
+			set = Set_By_Road(line, verge.At, verge.Side, false);
 			if (set > 0) {
+				gap = Known[line].Gap;
 				break;
 			}
 		}
 		count += set;
-		at += set > 0 ? family.Gap + 1 : 1;
+		at += set > 0 ? gap + 1 : 1;
 	}
 }
 
@@ -746,6 +862,48 @@ void Set_Rails(std::vector<Cell> cells)
 }
 
 
+void Set_Pad_Perimeters(void)
+{
+	if (!Is_Tokyo_Theater()) return;
+	int const first = HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_QUARANTINE_PAD].FirstTile;
+	auto axis = [&](Cell const & c) {
+		if (!My_In_Radar(c) || !Spot_At(c).PadEdge) return Way::ANY;
+		switch (int(Map[c].ITType) - first) {
+		case Quarantine::PAD_EDGE_N:
+		case Quarantine::PAD_EDGE_S: return Way::X;
+		case Quarantine::PAD_EDGE_E:
+		case Quarantine::PAD_EDGE_W: return Way::Y;
+		default: return Way::ANY;
+		}
+	};
+	int const copies = RMGSymmetry::Copy_Count(Symmetry());
+	Map.Reset_Iterator();
+	for (CellClass const * ground = Map.Iterate(); ground; ground = Map.Iterate()) {
+		Cell const at = ground->CellID;
+		Way const edge = axis(at);
+		if (edge == Way::ANY || !Is_Own_Half(at)) continue;
+		auto const group = Find_Places(at, 1, 1);
+		if (group.Count != copies || !Are_Places_Apart(group, 1, 1)) continue;
+		bool clear = true;
+		for (int copy = 0; copy < copies; ++copy) {
+			Cell const place = Copy_Of(at, 1, 1, copy);
+			if (axis(place) != RMGRoadside::Turned(edge, copy) || Map[place].Cell_Occupier()
+				|| Is_Lone_Near(place, 2) || !Is_Way_Left(place, Single_Rock(), true)) {
+				clear = false;
+				break;
+			}
+		}
+		if (!clear) continue;
+		int const line = Choose_Thing([&](int i, Thing const & thing) {
+			return (thing.Name.starts_with("TKQCRB") || thing.Name.starts_with("TKQWNG") || thing.Name.starts_with("TKQTAP")
+				|| thing.Name.starts_with("TKQMON") || (thing.Name.starts_with("TKQ") && thing.Kind == "beacon"))
+				&& thing.Faces == edge && KnownTypes[i].Width == 1 && KnownTypes[i].Height == 1;
+		});
+		if (line >= 0) Put_Down(line, at, copies, true);
+	}
+}
+
+
 int Find_Line_By_Name(std::string_view name)
 {
 	for (int i = 0; i < (int)Known.size(); i++) {
@@ -804,8 +962,9 @@ bool Place_Signal_At(char const * name, Cell const & at, Way road_side, bool all
 		}
 		return(false);
 	}
-	if (allow_rail_margin) {
-		if (Place_Direct_Thing(name, at, true, level_ref, line)) {
+	// Reflections reverse handedness. Each Tokyo junction supplies its own authored corners.
+	if (allow_rail_margin || Is_Tokyo_Theater()) {
+		if (Place_Direct_Thing(name, at, allow_rail_margin, level_ref, line)) {
 			Tallied.Signals++;
 			return(true);
 		}
@@ -821,6 +980,40 @@ bool Place_Signal_At(char const * name, Cell const & at, Way road_side, bool all
 }
 
 
+// Follow the original road pieces even when a previous junction has already marked the pavement.
+bool Has_Long_Arm(Cell const & junction, int side, int width, int length = 0)
+{
+	constexpr int MIN_ARM = 5;
+	Cell visited[MIN_ARM + 1] = {junction};
+	auto follow = [&](auto && self, RMGRoads::Cut const & cut, int cells, int count) -> bool {
+		Cell const edge(cut.X, cut.Y);
+		if (!My_In_Radar(edge)) return false;
+		Spot const & road = Spot_At(edge);
+		int const back = RMGRoads::Opposite(cut.Dir);
+		if (road.RoadWidth != width || !(road.RoadOpen & RMGRoads::Bit(back))) return false;
+		bool const straight = road.RoadOpen == (RMGRoads::Bit(cut.Dir) | RMGRoads::Bit(back));
+		int const depth = straight ? 1 : width;
+		Cell const at = edge - Cell(cut.Dir == RMGRoads::WEST ? depth - 1 : 0, cut.Dir == RMGRoads::NORTH ? depth - 1 : 0);
+		if (std::find(visited, visited + count, at) != visited + count) return false;
+		visited[count] = at;
+		int const columns = RMGRoads::Is_Along_X(cut.Dir) ? depth : width;
+		for (int i = 0; i < depth * width; ++i) {
+			Cell const part = at + Cell(i % columns, i / columns);
+			if (!My_In_Radar(part)) return false;
+			Spot const & other = Spot_At(part);
+			if (other.RoadWidth != width || other.RoadOpen != road.RoadOpen || other.RoadSubTile != i) return false;
+		}
+		if (cells + depth >= MIN_ARM) return true;
+		for (int next = 0; next < SIDES; ++next) {
+			if (next == back || !(road.RoadOpen & RMGRoads::Bit(next))) continue;
+			if (self(self, RMGRoads::Cut_From(at.X, at.Y, next, depth), cells + depth, count + 1)) return true;
+		}
+		return false;
+	};
+	return follow(follow, RMGRoads::Cut_From(junction.X, junction.Y, side, width), length, 1);
+}
+
+
 bool Can_Stamp_Road_Tile(Cell const & origin, int w, int h, int expected_tile)
 {
 	for (int dy = 0; dy < h; dy++) {
@@ -831,7 +1024,7 @@ bool Can_Stamp_Road_Tile(Cell const & origin, int w, int h, int expected_tile)
 			}
 			CellClass const & g = Map[c];
 			Spot const & s = Spot_At(c);
-			if (s.IsStamped || (int)g.ITType != expected_tile || (int)g.SubTile != dy * w + dx
+			if (!s.IsRoad || s.IsStamped || (int)g.ITType != expected_tile || (int)g.SubTile != dy * w + dx
 				|| g.Ramp != RAMP_NONE || g.IsUnderBridge || g.IsBridgeDeck) {
 				return(false);
 			}
@@ -859,35 +1052,35 @@ void Place_Traffic_Signals_And_Crossings(unsigned terrain_seed)
 	if (!Rulesets::Is_Definitive() || !RandomMapGen.SeedData.Is_Mended() || Session.IsWDT) {
 		return;
 	}
+	bool const use_tokyo = Is_Tokyo_Theater();
+	bool const use_pnw = Scen != nullptr && Scen->Theater == THEATER_PACIFICNW;
+	if (!use_tokyo && !use_pnw) return;
 	bool const has_xwalk_wide = IsometricTileTypeClass::FurtherSetCounts[HalfCliff::FURTHER_WIDE_CROSSWALKS] >= 10;
 	bool const has_xwalk_narrow = IsometricTileTypeClass::FurtherSetCounts[HalfCliff::FURTHER_NARROW_CROSSWALKS] >= 10;
-	bool const has_pnw_trf = TerrainTypeClass::From_Name("PNWTRF01") != TERRAIN_NONE;
+	bool const has_pnw_trf = use_pnw && TerrainTypeClass::From_Name("PNWTRF01") != TERRAIN_NONE;
 	bool const has_tky_sign = TerrainTypeClass::From_Name("TKYSIGN01") != TERRAIN_NONE;
 	bool const has_tky_sig1 = TerrainTypeClass::From_Name("TKYSIG01") != TERRAIN_NONE;
 	bool const has_tky_sig5 = TerrainTypeClass::From_Name("TKYSIG05") != TERRAIN_NONE;
-	bool const has_tky_trf = has_tky_sign || has_tky_sig1 || has_tky_sig5;
+	bool const has_tky_trf = use_tokyo && (has_tky_sign || has_tky_sig1 || has_tky_sig5);
 	bool const has_trf = has_pnw_trf || has_tky_trf;
 
-	bool const has_pnw_xng = TerrainTypeClass::From_Name("PNWXNG01") != TERRAIN_NONE;
+	bool const has_pnw_xng = use_pnw && TerrainTypeClass::From_Name("PNWXNG01") != TERRAIN_NONE;
 	bool const has_tky_xng4 = TerrainTypeClass::From_Name("TKYXNG01") != TERRAIN_NONE;
 	bool const has_jpsb_xng = TerrainTypeClass::From_Name("JPSB61") != TERRAIN_NONE && TerrainTypeClass::From_Name("JPSB62") != TERRAIN_NONE;
-	bool const has_tky_xng = has_tky_xng4 || has_jpsb_xng;
+	bool const has_tky_xng = use_tokyo && (has_tky_xng4 || has_jpsb_xng);
 	bool const has_xng = has_pnw_xng || has_tky_xng;
 
 	bool const has_tky_stop4 = TerrainTypeClass::From_Name("TKYSTOP01") != TERRAIN_NONE;
 	bool const has_tky_sgn12 = TerrainTypeClass::From_Name("TKYSGN01") != TERRAIN_NONE && TerrainTypeClass::From_Name("TKYSGN02") != TERRAIN_NONE;
-	bool const has_tky_stop = has_tky_stop4 || has_tky_sgn12;
+	bool const has_tky_stop = use_tokyo && (has_tky_stop4 || has_tky_sgn12);
 
-	bool const has_pnw_ped = TerrainTypeClass::From_Name("PNWPED01") != TERRAIN_NONE;
+	bool const has_pnw_ped = use_pnw && TerrainTypeClass::From_Name("PNWPED01") != TERRAIN_NONE;
 	bool const has_tky_ped4 = TerrainTypeClass::From_Name("TKYPED01") != TERRAIN_NONE;
 	bool const has_tky_sig9 = TerrainTypeClass::From_Name("TKYSIG09") != TERRAIN_NONE;
-	bool const has_tky_ped = has_tky_ped4 || has_tky_sig9;
+	bool const has_tky_ped = use_tokyo && (has_tky_ped4 || has_tky_sig9);
 	bool const has_ped = has_pnw_ped || has_tky_ped;
 
-	bool const has_spx = TerrainTypeClass::From_Name("PNWSPX01") != TERRAIN_NONE;
-	bool const use_tokyo = Is_Tokyo_Theater()
-		|| (!has_pnw_trf && !has_pnw_xng && (has_tky_trf || has_tky_xng || has_tky_stop || has_tky_ped));
-	if (!has_trf && !has_xng && !has_tky_stop && !has_ped && !has_spx) {
+	if (!has_trf && !has_xng && !has_tky_stop && !has_ped) {
 		return;
 	}
 
@@ -899,10 +1092,12 @@ void Place_Traffic_Signals_And_Crossings(unsigned terrain_seed)
 	int const pxwlk_first = HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_WIDE_CROSSWALKS].FirstTile;
 	int const pxnrw_first = HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_NARROW_CROSSWALKS].FirstTile;
 
-	auto is_nrd_any = [&](Cell const & c, int first) {
-		if (!My_In_Radar(c)) return(false);
-		int const t = (int)Map[c].ITType;
-		return(t >= first && t < first + 15);
+	auto minor_approach = [](Cell const & j, int toward_major) {
+		Cell const major = Beside(j, (Way)toward_major);
+		if (!My_In_Radar(major) || Spot_At(major).RoadWidth != 2) return false;
+		unsigned const across = RMGRoads::Open_Sides(RMGRoads::Is_Along_X(toward_major) ? 1 : 0);
+		return (Spot_At(major).RoadOpen & across) == across && Count_Nearby_Houses(j, 8) >= 3
+			&& Has_Long_Arm(j, RMGRoads::Opposite(toward_major), 1, 1);
 	};
 
 	// Direction quartet index: [0]=E (+x), [1]=N (-y), [2]=W (-x), [3]=S (+y).
@@ -928,40 +1123,19 @@ void Place_Traffic_Signals_And_Crossings(unsigned terrain_seed)
 			}
 			return;
 		}
-		if (!Is_By_House(j, 9)) {
-			if (h < 60) {
-				out[0] = "PNWTRF05"; out[1] = "PNWTRF06"; out[2] = "PNWTRF07"; out[3] = "PNWTRF08";
-			} else if (h < 82) {
-				out[0] = "PNWTRF09"; out[1] = "PNWTRF10"; out[2] = "PNWTRF11"; out[3] = "PNWTRF12";
-			} else {
-				out[0] = "PNWTRF13"; out[1] = "PNWTRF14"; out[2] = "PNWTRF15"; out[3] = "PNWTRF16";
-			}
-			return;
-		}
-		if (h < 72) {
+		if (h < 88) {
 			out[0] = "PNWTRF01"; out[1] = "PNWTRF02"; out[2] = "PNWTRF03"; out[3] = "PNWTRF04";
-		} else if (h < 88) {
-			out[0] = "PNWTRF05"; out[1] = "PNWTRF06"; out[2] = "PNWTRF07"; out[3] = "PNWTRF08";
 		} else {
 			out[0] = "PNWTRF09"; out[1] = "PNWTRF10"; out[2] = "PNWTRF11"; out[3] = "PNWTRF12";
 		}
 	};
 
-	auto pick_minor_stop_quartet = [&](Cell const & j, char const * out[4]) {
-		if (use_tokyo && has_tky_stop) {
-			if (has_tky_stop4) {
-				out[0] = "TKYSTOP01"; out[1] = "TKYSTOP02"; out[2] = "TKYSTOP03"; out[3] = "TKYSTOP04";
-			} else {
-				// TKYSGN01 stands beside X-axis (N/S side) streets; TKYSGN02 stands beside Y-axis (E/W side) streets.
-				out[0] = "TKYSGN02"; out[1] = "TKYSGN01"; out[2] = "TKYSGN02"; out[3] = "TKYSGN01";
-			}
-			return;
+	auto pick_minor_stop_quartet = [&](char const * out[4]) {
+		if (has_tky_stop4) {
+			out[0] = "TKYSTOP01"; out[1] = "TKYSTOP02"; out[2] = "TKYSTOP03"; out[3] = "TKYSTOP04";
+		} else {
+			out[0] = "TKYSGN02"; out[1] = "TKYSGN01"; out[2] = "TKYSGN02"; out[3] = "TKYSGN01";
 		}
-		if (has_pnw_trf) {
-			out[0] = "PNWTRF05"; out[1] = "PNWTRF06"; out[2] = "PNWTRF07"; out[3] = "PNWTRF08";
-			return;
-		}
-		pick_signal_quartet(j, out);
 	};
 
 	auto tky_ped_name = [&](int dir_idx) -> char const * {
@@ -1087,9 +1261,18 @@ void Place_Traffic_Signals_And_Crossings(unsigned terrain_seed)
 		}
 	}
 
+	auto long_arms = [](Cell const & j, int piece, int width) {
+		std::string arms;
+		for (int side = 0; side < SIDES; ++side) {
+			if ((RMGRoads::Open_Sides(piece) & RMGRoads::Bit(side)) && Has_Long_Arm(j, side, width)) {
+				arms.push_back("NESW"[side]);
+			}
+		}
+		return arms;
+	};
+
 	// Pass T2: Automatic road-hierarchy intersection control (Major x Major -> signals; Minor x Major / Minor x Minor -> stop signs).
 	if (has_trf || has_tky_stop) {
-		static char const * const OPEN_SIDES[5] = { "NEW", "NES", "ESW", "NSW", "NESW" };
 		Map.Reset_Iterator();
 		for (CellClass const * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
 			Cell const j = cptr->CellID;
@@ -1100,16 +1283,16 @@ void Place_Traffic_Signals_And_Crossings(unsigned terrain_seed)
 			int const lev = cptr->Height;
 			if (t >= nrd2_first + 6 && t <= nrd2_first + 10 && has_trf
 				&& RMGRoadside::Classify_Junction_Control(RMGRoadside::RoadTier::MAJOR, RMGRoadside::RoadTier::MAJOR, false) == RMGRoadside::ControlKind::TRAFFIC_SIGNAL) {
-				std::string_view const open_s = OPEN_SIDES[t - (nrd2_first + 6)];
+				if (Count_Nearby_Houses(j, 8) < 3) continue;
+				auto const open_s = long_arms(j, t - nrd2_first, 2);
+				if (open_s.size() < 3) continue;
 				char const * q[4] = {};
 				pick_signal_quartet(j, q);
 				cross_locs.push_back(j);
 				if (open_s.find('W') != std::string_view::npos && has_xwalk_wide && Can_Stamp_Road_Tile(j + Cell(-1, 0), 1, 2, nrd2_first + 0)) {
 					Stamp_Road_Tile(j + Cell(-1, 0), 1, 2, pxwlk_first + 0);
 					if (use_tokyo) {
-						if (!Place_Signal_At(q[3], j + Cell(-1, -1), Way::SOUTH, false, lev)) {
-							Place_Signal_At(q[1], j + Cell(-1, 2), Way::NORTH, false, lev);
-						}
+						Place_Signal_At(q[3], j + Cell(2, -1), Way::SOUTH, false, lev);
 					} else {
 						Place_Signal_At(q[1], j + Cell(-1, 2), Way::NORTH, false, lev);
 					}
@@ -1117,9 +1300,7 @@ void Place_Traffic_Signals_And_Crossings(unsigned terrain_seed)
 				if (open_s.find('E') != std::string_view::npos && has_xwalk_wide && Can_Stamp_Road_Tile(j + Cell(2, 0), 1, 2, nrd2_first + 0)) {
 					Stamp_Road_Tile(j + Cell(2, 0), 1, 2, pxwlk_first + 1);
 					if (use_tokyo) {
-						if (!Place_Signal_At(q[1], j + Cell(2, 2), Way::NORTH, false, lev)) {
-							Place_Signal_At(q[3], j + Cell(2, -1), Way::SOUTH, false, lev);
-						}
+						Place_Signal_At(q[1], j + Cell(-1, 2), Way::NORTH, false, lev);
 					} else {
 						Place_Signal_At(q[3], j + Cell(2, -1), Way::SOUTH, false, lev);
 					}
@@ -1127,9 +1308,7 @@ void Place_Traffic_Signals_And_Crossings(unsigned terrain_seed)
 				if (open_s.find('N') != std::string_view::npos && has_xwalk_wide && Can_Stamp_Road_Tile(j + Cell(0, -1), 2, 1, nrd2_first + 1)) {
 					Stamp_Road_Tile(j + Cell(0, -1), 2, 1, pxwlk_first + 2);
 					if (use_tokyo) {
-						if (!Place_Signal_At(q[2], j + Cell(2, -1), Way::WEST, false, lev)) {
-							Place_Signal_At(q[0], j + Cell(-1, -1), Way::EAST, false, lev);
-						}
+						Place_Signal_At(q[2], j + Cell(2, 2), Way::WEST, false, lev);
 					} else {
 						Place_Signal_At(q[0], j + Cell(-1, -1), Way::EAST, false, lev);
 					}
@@ -1137,186 +1316,120 @@ void Place_Traffic_Signals_And_Crossings(unsigned terrain_seed)
 				if (open_s.find('S') != std::string_view::npos && has_xwalk_wide && Can_Stamp_Road_Tile(j + Cell(0, 2), 2, 1, nrd2_first + 1)) {
 					Stamp_Road_Tile(j + Cell(0, 2), 2, 1, pxwlk_first + 3);
 					if (use_tokyo) {
-						if (!Place_Signal_At(q[0], j + Cell(-1, 2), Way::EAST, false, lev)) {
-							Place_Signal_At(q[2], j + Cell(2, 2), Way::WEST, false, lev);
-						}
+						Place_Signal_At(q[0], j + Cell(-1, -1), Way::EAST, false, lev);
 					} else {
 						Place_Signal_At(q[2], j + Cell(2, 2), Way::WEST, false, lev);
 					}
 				}
-			} else if (t >= nrd1_first + 6 && t <= nrd1_first + 10
+			} else if (has_tky_stop && t >= nrd1_first + 6 && t <= nrd1_first + 10
 				&& RMGRoadside::Classify_Junction_Control(RMGRoadside::RoadTier::MINOR, RMGRoadside::RoadTier::MINOR, false) == RMGRoadside::ControlKind::STOP_SIGN) {
-				std::string_view const open_s = OPEN_SIDES[t - (nrd1_first + 6)];
+				if (Count_Nearby_Houses(j, 8) < 3) continue;
+				auto const open_s = long_arms(j, t - nrd1_first, 1);
+				if (open_s.size() < 3) continue;
 				char const * q[4] = {};
-				pick_minor_stop_quartet(j, q);
+				pick_minor_stop_quartet(q);
 				cross_locs.push_back(j);
 				if (open_s.find('W') != std::string_view::npos && has_xwalk_narrow && Can_Stamp_Road_Tile(j + Cell(-1, 0), 1, 1, nrd1_first + 0)) {
 					Stamp_Road_Tile(j + Cell(-1, 0), 1, 1, pxnrw_first + 0);
-					if (use_tokyo) {
-						if (!Place_Signal_At(q[3], j + Cell(-1, -1), Way::SOUTH, false, lev)) {
-							Place_Signal_At(q[1], j + Cell(-1, 1), Way::NORTH, false, lev);
-						}
-					} else {
-						Place_Signal_At(q[1], j + Cell(-1, 1), Way::NORTH, false, lev);
-					}
+					Place_Signal_At(q[3], j + Cell(-1, -1), Way::SOUTH, false, lev);
 				}
 				if (open_s.find('E') != std::string_view::npos && has_xwalk_narrow && Can_Stamp_Road_Tile(j + Cell(1, 0), 1, 1, nrd1_first + 0)) {
 					Stamp_Road_Tile(j + Cell(1, 0), 1, 1, pxnrw_first + 1);
-					if (use_tokyo) {
-						if (!Place_Signal_At(q[1], j + Cell(1, 1), Way::NORTH, false, lev)) {
-							Place_Signal_At(q[3], j + Cell(1, -1), Way::SOUTH, false, lev);
-						}
-					} else {
-						Place_Signal_At(q[3], j + Cell(1, -1), Way::SOUTH, false, lev);
-					}
+					Place_Signal_At(q[1], j + Cell(1, 1), Way::NORTH, false, lev);
 				}
 				if (open_s.find('N') != std::string_view::npos && has_xwalk_narrow && Can_Stamp_Road_Tile(j + Cell(0, -1), 1, 1, nrd1_first + 1)) {
 					Stamp_Road_Tile(j + Cell(0, -1), 1, 1, pxnrw_first + 2);
-					if (use_tokyo) {
-						if (!Place_Signal_At(q[2], j + Cell(1, -1), Way::WEST, false, lev)) {
-							Place_Signal_At(q[0], j + Cell(-1, -1), Way::EAST, false, lev);
-						}
-					} else {
-						Place_Signal_At(q[0], j + Cell(-1, -1), Way::EAST, false, lev);
-					}
+					Place_Signal_At(q[2], j + Cell(1, -1), Way::WEST, false, lev);
 				}
 				if (open_s.find('S') != std::string_view::npos && has_xwalk_narrow && Can_Stamp_Road_Tile(j + Cell(0, 1), 1, 1, nrd1_first + 1)) {
 					Stamp_Road_Tile(j + Cell(0, 1), 1, 1, pxnrw_first + 3);
-					if (use_tokyo) {
-						if (!Place_Signal_At(q[0], j + Cell(-1, 1), Way::EAST, false, lev)) {
-							Place_Signal_At(q[2], j + Cell(1, 1), Way::WEST, false, lev);
-						}
-					} else {
-						Place_Signal_At(q[2], j + Cell(1, 1), Way::WEST, false, lev);
-					}
+					Place_Signal_At(q[0], j + Cell(-1, 1), Way::EAST, false, lev);
 				}
-			} else if (t == nrd1_first + 1 && has_xwalk_narrow
+			} else if (has_tky_stop && t == nrd1_first + 1 && has_xwalk_narrow
 				&& RMGRoadside::Classify_Junction_Control(RMGRoadside::RoadTier::MINOR, RMGRoadside::RoadTier::MAJOR, false) == RMGRoadside::ControlKind::STOP_SIGN) {
 				// Minor NS lane joining Major EW arterial: major arterial keeps free-flow priority, minor approach gets a STOP sign.
-				if (is_nrd_any(j + Cell(0, 1), nrd2_first) && Can_Stamp_Road_Tile(j, 1, 1, nrd1_first + 1)) {
+				if (minor_approach(j, RMGRoads::SOUTH) && Can_Stamp_Road_Tile(j, 1, 1, nrd1_first + 1)) {
 					char const * q[4] = {};
-					pick_minor_stop_quartet(j, q);
+					pick_minor_stop_quartet(q);
 					cross_locs.push_back(j);
 					Stamp_Road_Tile(j, 1, 1, pxnrw_first + 2);
-					if (use_tokyo) {
-						if (!Place_Signal_At(q[2], j + Cell(1, 0), Way::WEST, false, lev)) {
-							Place_Signal_At(q[0], j + Cell(-1, 0), Way::EAST, false, lev);
-						}
-					} else {
-						Place_Signal_At(q[0], j + Cell(-1, 0), Way::EAST, false, lev);
-					}
-				} else if (is_nrd_any(j + Cell(0, -1), nrd2_first) && Can_Stamp_Road_Tile(j, 1, 1, nrd1_first + 1)) {
+					Place_Signal_At(q[2], j + Cell(1, 0), Way::WEST, false, lev);
+				} else if (minor_approach(j, RMGRoads::NORTH) && Can_Stamp_Road_Tile(j, 1, 1, nrd1_first + 1)) {
 					char const * q[4] = {};
-					pick_minor_stop_quartet(j, q);
+					pick_minor_stop_quartet(q);
 					cross_locs.push_back(j);
 					Stamp_Road_Tile(j, 1, 1, pxnrw_first + 3);
-					if (use_tokyo) {
-						if (!Place_Signal_At(q[0], j + Cell(-1, 0), Way::EAST, false, lev)) {
-							Place_Signal_At(q[2], j + Cell(1, 0), Way::WEST, false, lev);
-						}
-					} else {
-						Place_Signal_At(q[2], j + Cell(1, 0), Way::WEST, false, lev);
-					}
+					Place_Signal_At(q[0], j + Cell(-1, 0), Way::EAST, false, lev);
 				}
-			} else if (t == nrd1_first + 0 && has_xwalk_narrow
+			} else if (has_tky_stop && t == nrd1_first + 0 && has_xwalk_narrow
 				&& RMGRoadside::Classify_Junction_Control(RMGRoadside::RoadTier::MINOR, RMGRoadside::RoadTier::MAJOR, false) == RMGRoadside::ControlKind::STOP_SIGN) {
 				// Minor EW lane joining Major NS arterial: major arterial keeps free-flow priority, minor approach gets a STOP sign.
-				if (is_nrd_any(j + Cell(1, 0), nrd2_first) && Can_Stamp_Road_Tile(j, 1, 1, nrd1_first + 0)) {
+				if (minor_approach(j, RMGRoads::EAST) && Can_Stamp_Road_Tile(j, 1, 1, nrd1_first + 0)) {
 					char const * q[4] = {};
-					pick_minor_stop_quartet(j, q);
+					pick_minor_stop_quartet(q);
 					cross_locs.push_back(j);
 					Stamp_Road_Tile(j, 1, 1, pxnrw_first + 0);
-					if (use_tokyo) {
-						if (!Place_Signal_At(q[3], j + Cell(0, -1), Way::SOUTH, false, lev)) {
-							Place_Signal_At(q[1], j + Cell(0, 1), Way::NORTH, false, lev);
-						}
-					} else {
-						Place_Signal_At(q[1], j + Cell(0, 1), Way::NORTH, false, lev);
-					}
-				} else if (is_nrd_any(j + Cell(-1, 0), nrd2_first) && Can_Stamp_Road_Tile(j, 1, 1, nrd1_first + 0)) {
+					Place_Signal_At(q[3], j + Cell(0, -1), Way::SOUTH, false, lev);
+				} else if (minor_approach(j, RMGRoads::WEST) && Can_Stamp_Road_Tile(j, 1, 1, nrd1_first + 0)) {
 					char const * q[4] = {};
-					pick_minor_stop_quartet(j, q);
+					pick_minor_stop_quartet(q);
 					cross_locs.push_back(j);
 					Stamp_Road_Tile(j, 1, 1, pxnrw_first + 1);
-					if (use_tokyo) {
-						if (!Place_Signal_At(q[1], j + Cell(0, 1), Way::NORTH, false, lev)) {
-							Place_Signal_At(q[3], j + Cell(0, -1), Way::SOUTH, false, lev);
-						}
-					} else {
-						Place_Signal_At(q[3], j + Cell(0, -1), Way::SOUTH, false, lev);
-					}
+					Place_Signal_At(q[1], j + Cell(0, 1), Way::NORTH, false, lev);
 				}
 			}
 		}
 	}
 
-	// Pass T3: Mid-block pedestrian crosswalks in towns (PNW PNWPED/PNWSPX or Tokyo TKYPED01..04 / TKYSIG09..12).
-	if (has_ped || has_spx) {
-		auto far_from_crossings = [&](Cell const & c) {
-			return(std::all_of(cross_locs.begin(), cross_locs.end(), [&](Cell const & o) { return(Cells_Between(c, o) >= 7); }));
+	// Keep the landings open. The two masts stand one cell along the curb from the zebra.
+	if (!has_ped) return;
+	Map.Reset_Iterator();
+	for (CellClass const * cptr = Map.Iterate(); cptr; cptr = Map.Iterate()) {
+		Cell const p = cptr->CellID;
+		if (!My_In_Radar(p) || cptr->SubTile || !Spot_At(p).IsRoad || !Is_By_House(p, 12)) continue;
+		int const lanes = Spot_At(p).RoadWidth;
+		if (lanes == 2 ? !has_xwalk_wide : (lanes != 1 || !has_xwalk_narrow || !has_tky_ped)) continue;
+		int const base = lanes == 2 ? nrd2_first : nrd1_first;
+		int const piece = int(cptr->ITType) - base;
+		if (piece != 0 && piece != 1) continue;
+		if (std::any_of(cross_locs.begin(), cross_locs.end(), [&](Cell const & o) { return Cells_Between(p, o) < 18; })) continue;
+		bool const ew = piece == 0;
+		int const w = ew ? 1 : lanes;
+		int const h = ew ? lanes : 1;
+		Cell const along(ew ? 1 : 0, ew ? 0 : 1);
+		Cell const across(ew ? 0 : 1, ew ? 1 : 0);
+		bool straight = true;
+		for (int d = -2; d <= 2 && straight; ++d) {
+			Cell const c = p + Cell(along.X * d, along.Y * d);
+			straight = Can_Stamp_Road_Tile(c, w, h, base + piece) && Map[c].Height == cptr->Height;
+			if (straight && lanes == 2) straight = Map[c + across].Height == cptr->Height;
+		}
+		if (!straight) continue;
+		auto landing = [&](Cell const & c) {
+			return My_In_Radar(c) && Spot_At(c).IsFree && Is_Way(c) && Map[c].Height == cptr->Height
+				&& !Map[c].Is_Tile_Cliff() && !Map[c].Ramp && !Map[c].Is_Tile_With_Water();
 		};
-		Map.Reset_Iterator();
-		for (CellClass const * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
-			Cell const p = cptr->CellID;
-			if (!My_In_Radar(p) || cptr->SubTile != 0 || !Is_By_House(p, 12) || !far_from_crossings(p)) {
-				continue;
-			}
-			int const lev = cptr->Height;
-			bool const tib = Is_Tiberium_Near(p);
-			bool const pick_spx = !use_tokyo && has_spx && (!has_ped || troll(0, 1) == 1);
-			if (has_xwalk_wide
-				&& Can_Stamp_Road_Tile(p + Cell(-1, 0), 1, 2, nrd2_first + 0)
-				&& Can_Stamp_Road_Tile(p, 1, 2, nrd2_first + 0)
-				&& Can_Stamp_Road_Tile(p + Cell(1, 0), 1, 2, nrd2_first + 0)) {
-				if ((My_In_Radar(p + Cell(0, 2)) && Spot_At(p + Cell(0, 2)).IsFree)
-					|| (My_In_Radar(p + Cell(0, -1)) && Spot_At(p + Cell(0, -1)).IsFree)) {
-					Stamp_Road_Tile(p, 1, 2, pxwlk_first + 4);
-					cross_locs.push_back(p);
-					if (use_tokyo && has_tky_ped) {
-						Place_Signal_At(tky_ped_name(1), p + Cell(0, 2), Way::NORTH, false, lev);
-						Place_Signal_At(tky_ped_name(3), p + Cell(0, -1), Way::SOUTH, false, lev);
-					} else if (pick_spx) {
-						Place_Signal_At(tib ? "PNWSPX04" : "PNWSPX02", p + Cell(0, 2), Way::NORTH, false, lev);
-					} else if (has_pnw_ped) {
-						Place_Signal_At(tib ? "PNWPED06C" : "PNWPED02", p + Cell(0, 2), Way::NORTH, false, lev);
-						Place_Signal_At(tib ? "PNWPED06" : "PNWPED04", p + Cell(0, -1), Way::SOUTH, false, lev);
-					}
-				}
-			} else if (has_xwalk_wide
-				&& Can_Stamp_Road_Tile(p + Cell(0, -1), 2, 1, nrd2_first + 1)
-				&& Can_Stamp_Road_Tile(p, 2, 1, nrd2_first + 1)
-				&& Can_Stamp_Road_Tile(p + Cell(0, 1), 2, 1, nrd2_first + 1)) {
-				if ((My_In_Radar(p + Cell(-1, 0)) && Spot_At(p + Cell(-1, 0)).IsFree)
-					|| (My_In_Radar(p + Cell(2, 0)) && Spot_At(p + Cell(2, 0)).IsFree)) {
-					Stamp_Road_Tile(p, 2, 1, pxwlk_first + 5);
-					cross_locs.push_back(p);
-					if (use_tokyo && has_tky_ped) {
-						Place_Signal_At(tky_ped_name(0), p + Cell(-1, 0), Way::EAST, false, lev);
-						Place_Signal_At(tky_ped_name(2), p + Cell(2, 0), Way::WEST, false, lev);
-					} else if (pick_spx) {
-						Place_Signal_At(tib ? "PNWSPX03" : "PNWSPX01", p + Cell(-1, 0), Way::EAST, false, lev);
-					} else if (has_pnw_ped) {
-						Place_Signal_At(tib ? "PNWPED05C" : "PNWPED01", p + Cell(-1, 0), Way::EAST, false, lev);
-						Place_Signal_At(tib ? "PNWPED05" : "PNWPED03", p + Cell(2, 0), Way::WEST, false, lev);
-					}
-				}
-			} else if (has_xwalk_narrow && has_ped
-				&& Can_Stamp_Road_Tile(p + Cell(-1, 0), 1, 1, nrd1_first + 0)
-				&& Can_Stamp_Road_Tile(p, 1, 1, nrd1_first + 0)
-				&& Can_Stamp_Road_Tile(p + Cell(1, 0), 1, 1, nrd1_first + 0)
-				&& My_In_Radar(p + Cell(0, 1)) && Spot_At(p + Cell(0, 1)).IsFree) {
-				Stamp_Road_Tile(p, 1, 1, pxnrw_first + 4);
-				cross_locs.push_back(p);
-				Place_Signal_At((use_tokyo && has_tky_ped) ? tky_ped_name(1) : (tib ? "PNWPED06" : "PNWPED02"), p + Cell(0, 1), Way::NORTH, false, lev);
-			} else if (has_xwalk_narrow && has_ped
-				&& Can_Stamp_Road_Tile(p + Cell(0, -1), 1, 1, nrd1_first + 1)
-				&& Can_Stamp_Road_Tile(p, 1, 1, nrd1_first + 1)
-				&& Can_Stamp_Road_Tile(p + Cell(0, 1), 1, 1, nrd1_first + 1)
-				&& My_In_Radar(p + Cell(-1, 0)) && Spot_At(p + Cell(-1, 0)).IsFree) {
-				Stamp_Road_Tile(p, 1, 1, pxnrw_first + 5);
-				cross_locs.push_back(p);
-				Place_Signal_At((use_tokyo && has_tky_ped) ? tky_ped_name(0) : (tib ? "PNWPED05" : "PNWPED01"), p + Cell(-1, 0), Way::EAST, false, lev);
-			}
+		Cell const a = p - across;
+		Cell const b = p + Cell(across.X * lanes, across.Y * lanes);
+		if (!landing(a) || !landing(b) || int(Standing.size()) + 2 > ActiveMaxThings) continue;
+		auto pole_line = [&](int facing) {
+			char const * name = use_tokyo ? tky_ped_name(facing) : TrafficSignal::PNW_Pedestrian_Pole(lanes, facing);
+			return name ? Find_Line_By_Name(name) : -1;
+		};
+		int const first = pole_line(ew ? 3 : 0);
+		int const second = pole_line(ew ? 1 : 2);
+		if (first < 0 || second < 0) continue;
+		for (int sign : {1, -1}) {
+			Cell const offset(along.X * sign, along.Y * sign);
+			Cell const left = a + offset;
+			Cell const right = b - offset;
+			if (!landing(left) || !landing(right) || !Is_Room(left, 1, 1, 1) || !Is_Room(right, 1, 1, 1)) continue;
+			Tallied.Signals += Put_Down(first, left, 1, true);
+			Tallied.Signals += Put_Down(second, right, 1, true);
+			Spot_At(a).IsFree = Spot_At(b).IsFree = false;
+			Stamp_Road_Tile(p, w, h, (lanes == 2 ? pxwlk_first : pxnrw_first) + 4 + piece);
+			cross_locs.push_back(p);
+			break;
 		}
 	}
 }
@@ -1347,7 +1460,7 @@ void Set_Things(std::vector<Cell> cells, int town_goal, int road_goal)
 
 		Way const axis = Axis_At(Road_At(cell, side));
 		auto fits = [&](int line, Thing const & thing) {
-			return(!RMGRoadside::Is_Rail(thing.Kind) && !RMGRoadside::Is_Traffic_Kind(thing.Kind) && !RMGRoadside::Is_In_Rows(thing) && (thing.Places & places) != 0
+			return(!thing.Name.starts_with("TKQ") && !RMGRoadside::Is_Rail(thing.Kind) && !RMGRoadside::Is_Traffic_Kind(thing.Kind) && !RMGRoadside::Is_In_Rows(thing) && (thing.Places & places) != 0
 				&& RMGRoadside::Is_Facing(thing.Faces, side, axis) && !Is_Kind_Full(thing.Kind) && !Is_Like_Near(cell, line, NAME_ROOM, RMGRoadside::Kind_Room(thing.Kind)));
 		};
 		int line = Choose_Thing([&](int number, Thing const & thing) { return((thing.Places & places & SPECIAL) != 0 && fits(number, thing)); });
@@ -1375,7 +1488,7 @@ void Set_Things(std::vector<Cell> cells, int town_goal, int road_goal)
 			unsigned const here = Places_At(candidate, side);
 			Way const turn = Axis_At(Road_At(candidate, side));
 			if (Set_By_Road(Choose_Thing([&](int, Thing const & thing) {
-				return(thing.Kind == lead.Kind && thing.Most == lead.Most && (thing.Places & here) != 0 && RMGRoadside::Is_Facing(thing.Faces, side, turn));
+				return(!thing.Name.starts_with("TKQ") && thing.Kind == lead.Kind && thing.Most == lead.Most && (thing.Places & here) != 0 && RMGRoadside::Is_Facing(thing.Faces, side, turn));
 			}), candidate, side, false) == 0) {
 				break;
 			}
@@ -1472,9 +1585,11 @@ void Find_Types(void)
 	KnownTypes.clear();
 	IsKnownType.assign(TerrainTypes.Count(), 0);
 	for (Thing const & thing : Listed) {
+		if ((_strnicmp(thing.Name.c_str(), "TKY", 3) == 0 || _strnicmp(thing.Name.c_str(), "JPSB", 4) == 0) && !Is_Tokyo_Theater()) continue;
+		if (_strnicmp(thing.Name.c_str(), "PNW", 3) == 0 && (Scen == nullptr || Scen->Theater != THEATER_PACIFICNW)) continue;
 		Type type;
 		type.Id = TerrainTypeClass::From_Name(thing.Name.c_str());
-		if (type.Id == TERRAIN_NONE) {
+		if (type.Id == TERRAIN_NONE || thing.Name.starts_with("PNWSPX")) {
 			continue;
 		}
 		for (Cell const * part = TerrainTypes[type.Id]->Occupy_List(); *part != REFRESH_EOL; part++) {
@@ -1580,6 +1695,7 @@ void RMG_Place_Roadside(unsigned terrain_seed)
 	}
 
 	Place_Traffic_Signals_And_Crossings(terrain_seed);
+	Set_Pad_Perimeters();
 	Set_Rows();
 	Set_Rails(close);
 	Set_Things(verges, RMGRoadside::Things_For_Town(town), RMGRoadside::Things_For_Road(roads - town));

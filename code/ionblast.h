@@ -12,9 +12,12 @@
 #include "coord.h"
 
 template<class T> class DynamicVectorClass;
+namespace LivePlay {class DetailSnapshot;}
 
 class IonBlastClass
 {
+		friend class LivePlay::DetailSnapshot;
+
 	public:
 		IonBlastClass(Coord coord, int house = -1);
 		~IonBlastClass(void);

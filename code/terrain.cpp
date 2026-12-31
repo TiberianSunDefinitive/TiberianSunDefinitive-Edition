@@ -67,21 +67,30 @@
 #include "ccrand.h"
 #include "cell.h"
 #include "combat.h"
+#include "daylift.h"
 #include "draw.h"
 #include "findmake.h"
 #include "gasvents.h"
 #include "globals.h"
+#include "gpumesh.h"
+#include "tiberium3d.h"
 #include "gpusprite.h"
+#include "gputerrain.h"
+#include "hdpictures.h"
+#include "treemesh.h"
 #include "groundblock.h"
 #include "incdec.h"
 #include "inline.h"
 #include "ion.h"
+#include "isotype.h"
 #include "gamemode.h"
 #include "light.h"
+#include "renderinterp.h"
 #include "trafficsignal.h"
 #include "weathersurface.h"
 #include "lightcon.h"
 #include "picturerow.h"
+#include "plantfall.h"
 #include "raindouse.h"
 #include "rect.h"
 #include "rules.h"
@@ -112,12 +121,15 @@
 #include "ramp.hh"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <unordered_map>
 #include <vector>
 
 // How much brighter than its art a living plant that seeds Tiberium glows at full night.
 static constexpr float SEEDER_GLOW = 1.0f;
 static constexpr float SEEDER_LIFT = 0.35f;		// And how much of the color of its light comes on top.
+static constexpr float TRODDEN_DOWN = 0.75f;	// So much of its height the model of low growth loses under a unit.
 
 
 char const * const TerrainClass::INI_NAME = "Terrain";
@@ -246,6 +258,7 @@ ResultType TerrainClass::Take_Damage(int & damage, int distance, WarheadTypeClas
 				Start_To_Crumble();
 			}
 
+			PlantFall::Destroyed(*this, source);	// Presentation only: it is seen falling (plantfall.h).
 			TacticalMap->Register_Dirty_Area(Get_Render_Rect(), false);
 
 			/*
@@ -287,7 +300,16 @@ TerrainClass::TerrainClass(TerrainTypeClass const * type, Cell const & cell) :
 	TiberiumExposure(0),
 	TiberiumThreshold(0),
 	RenderPixelPos(0,0),
-	LightSource(NULL)
+	LightSource(NULL),
+	CachedRectValid(false),
+	CachedRectLoadCount(-1),
+	CachedRectClass(NULL),
+	CachedRectShape(NULL),
+	CachedRectCoord(COORD_NONE),
+	CachedRectTile(-1),
+	CachedRectSubTile(0),
+	CachedAbsPoint(0, 0),
+	CachedAbsRect(RECT_NONE)
 {
 	Create_ID();
 	Strength = Class->MaxStrength;
@@ -317,7 +339,16 @@ TerrainClass::TerrainClass(void) :
 	TiberiumExposure(0),
 	TiberiumThreshold(0),
 	RenderPixelPos(0,0),
-	LightSource(NULL)
+	LightSource(NULL),
+	CachedRectValid(false),
+	CachedRectLoadCount(-1),
+	CachedRectClass(NULL),
+	CachedRectShape(NULL),
+	CachedRectCoord(COORD_NONE),
+	CachedRectTile(-1),
+	CachedRectSubTile(0),
+	CachedAbsPoint(0, 0),
+	CachedAbsRect(RECT_NONE)
 {
 	Terrains.Add(this);
 	TargetTracker.Add_Index(Fetch_ID(), this);
@@ -477,6 +508,47 @@ static int Picture_Form(TerrainTypeClass const & type, Cell const & cell)
 }
 
 
+struct TroddenGrowth { double Seconds; float Share; };
+static std::unordered_map<int, TroddenGrowth> _growths;
+
+void TerrainClass::Clear_Trodden(void)
+{
+	_growths.clear();
+}
+
+/// <summary>
+/// How far is the low growth of a cell trodden down? It gives way at once when a unit comes and gets up again slowly. Picture only.
+/// </summary>
+static float Trodden_Share(Cell const & cell, bool is_trodden)
+{
+	double const now = RenderInterp::Game_Seconds();
+	int const key = (int(cell.X) << 16) | (int(cell.Y) & 0xFFFF);
+	auto found = _growths.find(key);
+	if (found == _growths.end()) {
+		if (!is_trodden) {
+			return(0.0f);
+		}
+		if (_growths.size() >= 1024) {
+			_growths.clear();
+		}
+		found = _growths.emplace(key, TroddenGrowth{now, 0.0f}).first;
+	}
+	TroddenGrowth & growth = found->second;
+	double const passed = now - growth.Seconds;
+	growth.Seconds = now;
+	if (passed < 0.0 || passed > 2.0) {
+		growth.Share = is_trodden ? 1.0f : 0.0f;		// Out of sight since, or of another match.
+	} else {
+		growth.Share = std::clamp(growth.Share + float(passed) * (is_trodden ? 6.0f : -0.7f), 0.0f, 1.0f);
+	}
+	float const share = growth.Share;
+	if (share <= 0.0f && !is_trodden) {
+		_growths.erase(found);
+	}
+	return(share * share * (3.0f - 2.0f * share));
+}
+
+
 int TerrainClass::Shown_Form(void) const
 {
 	return(Picture_Form(*Class, Get_Coord().As_Cell()));
@@ -539,7 +611,7 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		}
 
 		Point2D drawpoint = point;
-		int zadjust = -TacticalMap->Z_Lepton_To_Pixel(Height);
+		int zadjust = -TacticalMap->Z_Lepton_To_Pixel(Height) + RenderInterp::DrawZAdjust;
 
 		if (cellptr.Drawer == NULL) {
 			cellptr.Init_Drawer();
@@ -589,6 +661,87 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			}
 		}
 
+		int const picture_form = Picture_Form(*Class, cell);
+		// One that seeds Tiberium stands in the light of its own field, which would drown its glow at night.
+		float const night = (is_living && Class->IsTiberiumSpawn) ? std::clamp(float(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f) : 0.0f;
+
+		/*
+		**	GPU world view: an object that has a model is one in every state (treemesh.h). Its signals alone are still lit in the picture.
+		*/
+		bool mesh_drawn = false;
+		float mesh_front = 0.0f;		// How much nearer than its upright picture the model comes, depth keys.
+		TreeMesh::Model model;
+		if (!is_signal && GpuSprite_Skip_Cpu && GpuTerrain_World_View_Active() && !GpuSprite_Ghost_Open() && GpuMesh_Has_Room()
+			&& GpuMesh_Remaining_Room() > TreeMesh::ROOM_FOR_OTHERS && TreeMesh::Find(*Class, picture_form, model)) {
+			GpuMeshInstance plant;
+			Point2D const place = cliprect.Top_Left() - TacticalRect.Top_Left() + point - Point2D(0, lift);
+			plant.DrawX = float(place.X);
+			plant.DrawY = float(place.Y);
+			plant.ClipX0 = cliprect.X - TacticalRect.X;
+			plant.ClipY0 = cliprect.Y - TacticalRect.Y;
+			plant.ClipX1 = plant.ClipX0 + cliprect.Width;
+			plant.ClipY1 = plant.ClipY0 + cliprect.Height;
+			plant.ZAdjust = zadjust - Class->Draw_Fudge() / 3 - 1;
+			plant.SteppedDepthKey = float(0x8000 - place.Y + plant.ZAdjust);
+			plant.CastShadow = false; // Keep the moving, leaf-cut shadow below. Projected building shadows overlap in groves.
+			float light = std::clamp(float(tint) / 1000.0f, 0.0f, 2.0f);
+			if (Class->IsTheater) {
+				float day[4];		// The theatre gives its own art more light by day (daylift.h).
+				TheaterDayLift.Row(1.0f - float(IonStormClass::Render_Night_Level()) / 1024.0f, day);
+				light *= day[0];
+			}
+			for (float & channel : plant.Light) channel = light;
+			if (base_drawer) {
+				bool const ion = base_drawer->UseIonLighting;
+				plant.Light[0] *= float(ion ? base_drawer->IonRedTint : base_drawer->NormalRedTint) / 1000.0f;
+				plant.Light[1] *= float(ion ? base_drawer->IonGreenTint : base_drawer->NormalGreenTint) / 1000.0f;
+				plant.Light[2] *= float(ion ? base_drawer->IonBlueTint : base_drawer->NormalBlueTint) / 1000.0f;
+			}
+			plant.FixtureScale = TreeMesh::Glow(*Class, int(cell.X), int(cell.Y)) * (1.0f + SEEDER_GLOW * night);
+
+			if (Scen->Theater == THEATER_BADLANDS) {
+				bool bank = cellptr.Land_Type() == LAND_BEACH;
+				bool contaminated = TiberiumFlora::Stage(Class) > 0 || cellptr.Tiberium_Value() > 0;
+				for (FacingType facing = FACING_FIRST; facing < FACING_COUNT && !(bank && contaminated); facing++) {
+					CellClass const & near_cell = cellptr.Adjacent_Cell(facing);
+					bank |= near_cell.Land_Type() == LAND_WATER || near_cell.Land_Type() == LAND_BEACH;
+					contaminated |= near_cell.Tiberium_Value() > 0;
+				}
+				plant.TreeStress = TreeMesh::Stress(int(cell.X), int(cell.Y), bank, contaminated);
+			}
+			// What is hit loses leaves, and what burns loses them as far as the fire has come.
+			plant.TreeStress = std::clamp(plant.TreeStress + ((Strength < 2) ? 1.0f : 0.5f * float(1.0 - Get_Health_Ratio())), 0.0f, 1.0f);
+			float burn[8];
+			if (ShaderFX::Tree_Burn_Look(*this, burn)) {
+				float const burnt = std::clamp(burn[4] / std::max(burn[6], 1.0f), 0.0f, 1.0f);
+				plant.TreeStress = std::max(plant.TreeStress, burnt);
+				plant.Burnt = 1.2f * burnt;
+				plant.BurntSeed = burn[1] - std::floor(burn[1]);
+			}
+
+			if (is_living) {
+				plant.Round = (float(moment.Frame) + moment.Share) / float(std::max(shapedata->Get_Count() / 2, 1));
+			} else if (Class->IsAnimated) {
+				plant.Round = 0.5f * float(shapenum) / float(std::max(shapedata->Get_Count() / 2 - 1, 1));		// A puff opens and closes it once.
+			}
+			GpuMeshPose::Mat34 root = GpuMeshPose::Mat34::Identity();
+			root.M[10] = 1.0f - TRODDEN_DOWN * Trodden_Share(cell, is_flat);
+			plant.Parts = &root;
+
+			WeatheringState const weather = Gpu_Weathering_For_Overlay(false);
+			WeatheringScope const film(weather, weather.active);
+			mesh_drawn = TreeMesh::Draw(*Class, model, int(cell.X), int(cell.Y), plant);
+			if (!mesh_drawn && TreeMesh::Is_Coming(model)) {
+				return;
+			}
+			if (mesh_drawn && IsOnFire) {
+				mesh_front = GpuMesh_Front(plant.Name, &root, 1u);
+			}
+		} else if (Tiberium3D::Is_Large_Crystal(*Class) && !IsCrumbling && !IsOnFire && Strength >= 2
+			&& Tiberium3D::Draw_Monolith(cellptr, point - Point2D(0, lift), cliprect, zadjust - Class->Draw_Fudge() / 3 - 1)) {
+			return;
+		}
+
 		ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA);
 		if (!Is_Animating() || (is_living && GpuSprite_Skip_Cpu)) {
 			flags = ShapeFlags_Type(flags | SHAPE_ZWRITE);
@@ -597,22 +750,25 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		**	GPU world view: living trees sway (spritefx.cpp). The tag covers the tree sprite only; its shadow
 		**	is a separate, untagged draw. Not while crumbling, dying or animating.
 		*/
-		bool const fx = !is_signal && !is_living && Strength >= 2 && !IsCrumbling && !Class->IsAnimated && !Is_Animating()
+		bool const flames_only = mesh_drawn && IsOnFire;		// They come from the picture, whose body is not drawn.
+		bool const is_picture = !mesh_drawn || flames_only;
+		bool const fx = is_picture && !is_signal && !is_living && Strength >= 2 && !IsCrumbling && !Class->IsAnimated && !Is_Animating()
 			&& SpriteFx_Tag_Foliage(*Class, int(cell.X), int(cell.Y));
 		// Tiberium flora: its crystals light and pulse like the field; it sways while the simulation plays none of its frames.
-		bool const flora_fx = !is_signal && !fx && Strength >= 2 && !IsCrumbling
+		bool const flora_fx = is_picture && !is_signal && !fx && Strength >= 2 && !IsCrumbling
 			&& SpriteFx_Tag_Flora(*Class, int(cell.X), int(cell.Y), !Class->IsAnimated || (Fetch_Rate() == 0 && Fetch_Stage() == 0));
-		bool const damage_look = DamageFX::Begin_Terrain(*this);	// Damage marks by health (render only).
+		bool const damage_look = is_picture && DamageFX::Begin_Terrain(*this);	// Damage marks by health (render only).
 		TheaterArtScope const theater_art(true);
-		Tc32FormScope const form(Picture_Form(*Class, cell));
+		Tc32FormScope const form(picture_form);
 		// Only the art of a theatre that builds on another one has soil painted around it, and that of the living plants. On a slope a plant's
 		// stays upright.
 		bool const own_art = Theater_Traits(Scen->Theater).Base != THEATER_NONE || is_living;
-		bool const is_block = Is_Block(*Class) && !Class->IsRailPillar;
+		// A living vent's translucent plume rises above the stone. Only its soil belongs on the ground.
+		bool const is_block = !is_living && Is_Block(*Class) && !Class->IsRailPillar;
 		bool const is_slope = cellptr.Is_Tile_Rock_Slope();
 		bool const has_soil = own_art && !is_flat && !is_overhead && !is_slope && !Class->IsRailPillar && (is_block || cellptr.Ramp == RAMP_NONE);
 		int const ground_z = -TacticalMap->Z_Lepton_To_Pixel(Height);
-		if (has_soil) {
+		if (has_soil && !mesh_drawn) {
 			GpuSprite_Set_Block(is_block ? BuildingTypeClass::SizeWidth[Class->Foundation] : 0, is_block ? BuildingTypeClass::SizeHeight[Class->Foundation] : 0,
 				cliprect.X + point.X, cliprect.Y + (is_block ? point.Y : drawpoint.Y), ground_z - GroundBlock::NEARER);
 		}
@@ -624,8 +780,6 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		if (is_living) {
 			GpuSprite_Set_Frame_Mix(moment.Next, moment.Share);
 		}
-		// One that seeds Tiberium stands in the light of its own field, which would drown its glow at night.
-		float const night = (is_living && Class->IsTiberiumSpawn) ? std::clamp(float(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f) : 0.0f;
 		if (night > 0.0f) {
 			int const tints[3] = { Class->LightRedTint, Class->LightGreenTint, Class->LightBlueTint };
 			int const least = std::min({tints[0], tints[1], tints[2]});
@@ -649,7 +803,14 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			int const lift_over = std::max(ISO_TILE_PIXEL_H / 2 - bottom_rel, 0);
 			draw_z -= lift_over + (is_overhead_span ? 8 : 5);
 		}
-		Draw_Shape(*LogicalSurface, *drawer, shapedata, shapenum, drawpoint, cliprect, flags, NULL, draw_z, ground_depth ? ZGRAD_GROUND : ZGRAD_90DEG, tint);
+		if (flames_only) {
+			draw_z = zadjust - std::max(12, 1 + std::min(int(std::ceil(mesh_front)), 24));		// In front of the model.
+			GpuSprite_Set_Flames_Only(true);
+		}
+		if (is_picture) {
+			Draw_Shape(*LogicalSurface, *drawer, shapedata, shapenum, drawpoint, cliprect, flags, NULL, draw_z, ground_depth ? ZGRAD_GROUND : ZGRAD_90DEG, tint);
+		}
+		GpuSprite_Set_Flames_Only(false);
 		if (night > 0.0f) {
 			GpuSprite_Set_Glow(NULL, 0.0f, 0.0f);
 		}
@@ -720,7 +881,7 @@ void TerrainClass::Editor_Draw_It(Point2D const & point, Rect const & cliprect) 
 		}
 
 		Point2D drawpoint = point;
-		int zadjust = -TacticalMap->Z_Lepton_To_Pixel(Height);
+		int zadjust = -TacticalMap->Z_Lepton_To_Pixel(Height) + RenderInterp::DrawZAdjust;
 
 		if (cellptr.Drawer == NULL) {
 			cellptr.Init_Drawer();
@@ -831,6 +992,17 @@ bool TerrainClass::Catch_Fire(void)
 		}
 		anim->ZAdjust -= 20;
 		IsOnFire = true;
+		// Presentation only: warm body/flame frames in the background for this burning plant and adjacent flammable
+		// plants so drawing its flames never stalls while fire spreads.
+		HdPictures::Prepare_Plant_Body(*this);
+		CellClass & cellptr = Map[Get_Coord()];
+		for (FacingType facing = FACING_FIRST; facing < FACING_COUNT; facing++) {
+			TerrainClass const * const adj = cellptr.Adjacent_Cell(facing).Cell_Terrain();
+			if (adj != NULL && !adj->IsOnFire && !adj->IsCrumbling && adj->Class != NULL
+				&& adj->Class->Armor == ARMOR_WOOD && !adj->Class->IsTiberiumSpawn && TiberiumFlora::Stage(adj->Class) < 2) {
+				HdPictures::Prepare_Plant_Body(*adj);
+			}
+		}
 		return(true);
 	}
 	return(false);
@@ -1091,6 +1263,7 @@ void TerrainClass::Start_To_Crumble(void)
 		IsCrumbling = true;
 		Set_Rate(2);
 		Set_Stage(0);
+		HdPictures::Prepare_Plant_Body(*this);
 	}
 }
 
@@ -1254,15 +1427,18 @@ bool TerrainClass::Render(Rect & cliprect, bool forced, bool extras_only) const
 	if (Debug_Map || !MainWindow || ((forced || IsToDisplay) && IsDown && !IsInLimbo)) {
 		IsToDisplay = false;
 
-		Point2D point;
-
 		cliprect = Intersect(cliprect, TacticalRect);
 
-		Rect rect = ((TerrainClass *)this)->Get_Render_Rect() + TacticalRect.Top_Left();
+		if (!Ensure_Cached_Render_Rect()) {
+			return(false);
+		}
+
+		Point2D const scroll(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+		Rect const rect = CachedAbsRect - scroll + RenderInterp::DrawOffset + TacticalRect.Top_Left();
 
 		if (cliprect.Is_Overlapping(rect)) {
 
-			TacticalMap->Coord_To_Pixel(Render_Coord(), point);
+			Point2D point = CachedAbsPoint - scroll + RenderInterp::DrawOffset;
 
 			if (cliprect.X > TacticalRect.X) {
 				point.X += TacticalRect.X - cliprect.X;
@@ -1319,6 +1495,7 @@ void TerrainClass::Post_Load(void)
 {
 	BASECLASS::Post_Load();
 
+	CachedRectValid = false;
 	TargetTracker.Add_Index(Fetch_ID(), this);
 }
 
@@ -1431,6 +1608,7 @@ bool TerrainClass::Unlimbo(Coord const & coord, Dir256 dir)
 		TacticalMap->Coord_To_Pixel(Render_Coord(), RenderPixelPos);
 		RenderPixelPos += Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
 		RenderPixelPos.Y += Class->Draw_Fudge();
+		CachedRectValid = false;
 
 		if (Class->IsTiberiumSpawn) {
 			Map[coord].Overlay = OVERLAY_NONE;
@@ -1461,24 +1639,52 @@ ObjectTypeClass const * TerrainClass::Class_Of(void) const
 /// </summary>
 /// <returns>Returns with the screen rectangle occupied. If the object has no shape data,
 /// RECT_NONE is returned.</returns>
+bool TerrainClass::Ensure_Cached_Render_Rect(void) const
+{
+	if (Class == NULL) {
+		CachedRectValid = false;
+		return(false);
+	}
+	Coord const rc = Render_Coord();
+	ShapeSet const * const sdata = static_cast<ShapeSet const *>(Class->Get_Image_Data());
+	CellClass const & cell = Map[Get_Cell()];
+	int const load_count = IsometricTileTypeClass::LoadCount;
+	if (!CachedRectValid || CachedRectClass != Class || CachedRectShape != sdata
+		|| CachedRectCoord.X != rc.X || CachedRectCoord.Y != rc.Y || CachedRectCoord.Z != rc.Z
+		|| CachedRectLoadCount != load_count
+		|| CachedRectTile != static_cast<int>(cell.ITType) || CachedRectSubTile != cell.SubTile) {
+		if (sdata == NULL) {
+			CachedRectValid = false;
+			return(false);
+		}
+		Point2D const abs_point = TacticalMap->Coord_To_Pixel_Absolute(rc);
+		Point2D drawpoint = abs_point;
+		drawpoint.Y += Class->Draw_Fudge() - TreeLift_Pixels(cell);
+		Rect const rect1 = sdata->Get_Rect(0);
+		Rect const rect2 = sdata->Get_Rect(sdata->Get_Count() / 2);
+		int const width = sdata->Get_Width();
+		int const height = sdata->Get_Height();
+		Rect const a = Union(rect1, rect2);
+		CachedAbsPoint = abs_point;
+		CachedAbsRect = Rect(drawpoint.X + a.X - width / 2, drawpoint.Y + a.Y - height / 2, a.Width, a.Height);
+		CachedRectClass = Class;
+		CachedRectShape = sdata;
+		CachedRectCoord = rc;
+		CachedRectLoadCount = load_count;
+		CachedRectTile = static_cast<int>(cell.ITType);
+		CachedRectSubTile = cell.SubTile;
+		CachedRectValid = true;
+	}
+	return(true);
+}
+
+
 Rect TerrainClass::Get_Render_Rect(void)
 {
-	Point2D drawpoint;
-	TacticalMap->Coord_To_Pixel(Render_Coord(), drawpoint);
-	drawpoint.Y += Class->Draw_Fudge() - TreeLift_Pixels(Map[Get_Cell()]);
-	ShapeSet const * sdata = (ShapeSet const *)TerrainClass::Get_Image_Data();
-	if (sdata == NULL) {
+	if (!Ensure_Cached_Render_Rect()) {
 		return(RECT_NONE);
 	}
-
-	Rect rect1 = sdata->Get_Rect(0);
-	Rect rect2 = sdata->Get_Rect(sdata->Get_Count() / 2);
-
-	int width = sdata->Get_Width();
-	int height = sdata->Get_Height();
-
-	Rect a = Union(rect1, rect2);
-	return(Rect(drawpoint.X + a.X - width / 2, drawpoint.Y + a.Y - height / 2, a.Width, a.Height));
+	return(CachedAbsRect - Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY) + RenderInterp::DrawOffset);
 }
 
 

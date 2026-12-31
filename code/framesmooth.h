@@ -194,14 +194,8 @@ namespace FrameSmooth
 	}
 
 	/*
-	 * Walk phase of a sprite walker (Titan, Wolverine and the like) from distance travelled. The simulation's walk
-	 * counter steps once every WalkRate ticks while the unit moves or turns, whatever its speed, so the feet skate
-	 * on slow ground and while the unit speeds up. This measures the ground covered per counter step over whole
-	 * cycles, each tick's distance divided by the unit's own speed boost (Stride_Boost), keeps the longest (the
-	 * type's nominal step), and moves the drawn phase by the distance the unit is drawn to move divided by that
-	 * step. A boosted walker therefore measures the same step as a plain one and moves its legs faster, not with
-	 * longer strides. Until a step is known, and while the unit turns, the phase follows the counter. The counter
-	 * is only read.
+	 * Learn a sprite's stride over complete cycles. Blend lower measurements gradually
+	 * to forget old outliers without making one short step change the gait.
 	 */
 	struct StrideTrack
 	{
@@ -264,7 +258,7 @@ namespace FrameSmooth
 			if (track.WindowSteps >= std::max(cycle, 1)) {
 				double const measured = track.WindowDistance / double(track.WindowSteps);
 				if (measured >= MIN_STEP_LENGTH) {
-					track.StepLength = std::max(track.StepLength, measured);
+					track.StepLength = measured >= track.StepLength ? measured : track.StepLength + 0.125 * (measured - track.StepLength);
 				}
 				track.WindowSteps = 0;
 				track.WindowDistance = 0.0;
@@ -428,6 +422,30 @@ namespace FrameSmooth
 		long long FrameLatest = 0;	// Latest at the previous drawn frame.
 		bool Valid = false;
 		bool Framed = false;
+	};
+
+	/*
+	 * How long a tick takes on the clock the pictures run on, measured from the ticks themselves. PresentClock knows it only of ticks that are
+	 * paced; replays and benchmark runs are not, and what goes by the speed of a machine needs it there as well.
+	 */
+	struct TickLength
+	{
+		double Ms = 0.0;		// 0 = not known yet.
+		unsigned Last = 0;
+		int Count = 0;			// Ticks averaged.
+		bool Begun = false;
+
+		// A tick has run at this time; snap as in Present_Capture.
+		void Tick(unsigned clock, bool snap)
+		{
+			double const took = double(clock - Last);		// Unsigned: right across the clock's wrap.
+			if (Begun && !snap && took < 250.0) {
+				Count = std::min(Count + 1, 20);
+				Ms += (took - Ms) / double(Count);
+			}
+			Last = clock;
+			Begun = true;
+		}
 	};
 
 	// A tick has run. index counts ticks; snap means the run did not follow on (a load, a restart).

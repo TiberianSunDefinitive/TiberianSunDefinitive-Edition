@@ -21,14 +21,12 @@ Vector3 VoxelLightSource;
 float VoxelCameraAngle;
 Matrix3D VoxelCameraMatrix;
 /*
- * The voxel image cache is one arena that is flushed whole when it fills, after which every
- * on-screen voxel re-renders (a hitch). Westwood sized it at 2,000,000 bytes for 640x480,
- * where a few dozen voxel objects were visible. At 3840x2160 roughly 27x the map area is on
- * screen and the smooth-rotation cache holds 128 facings per pose instead of 32, so the arena
- * is 24 MiB (a cached image is ~0.5-2.5 KB RLE). Watch "voxcache" in the BENCH log: flushes
- * should stay at 0 in normal play.
+ * The CPU voxel image cache is one arena that is flushed whole when it fills. Because 3D
+ * vehicles are permanently enabled, stock vehicles and aircraft draw as 3D meshes rather than
+ * CPU-rasterised voxels; a 512 KiB arena (~200-1,000 cached RLE images) stays as an emergency
+ * fallback for custom mod voxels that lack a 3D mesh, reclaiming 23.5 MiB of static startup RAM.
  */
-StaticBufferClass VoxelStaticBuffer(24 * 1024 * 1024);
+StaticBufferClass VoxelStaticBuffer(512 * 1024);
 
 /// Both use the truncated pi the voxel code carries, not M_PI.
 const float DefaultLightAngle = (float)(45 * (3.1415 / 180.0));

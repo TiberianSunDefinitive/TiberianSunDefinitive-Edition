@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <cstdint>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -37,6 +38,7 @@
 #include "house.h"
 #include "mouse.h"
 #include "object.h"
+#include "observerview.h"
 #include "observerzoom.h"
 #include "suprtype.h"
 #include "warhead.h"
@@ -44,12 +46,15 @@
 #include "renderinterp.h"
 #include "rules.h"
 #include "scanwave.h"
+#include "scenario.h"
 #include "scheme.h"
+#include "shaderfx.h"
 #include "super.h"
 #include "tactical.h"
 #include "techno.h"
 #include "techtype.h"
 #include "unit.h"
+#include "unitind.h"
 #include "unittype.h"
 #include "weapon.h"
 
@@ -111,8 +116,9 @@ struct Entry {
 	int CX = 0;						// The unit's centre, leptons, when the rings were built.
 	int CY = 0;
 	int CZ = 0;
-	int CAX = 0;					// ...and where it is on the ground, absolute map pixels.
-	int CAY = 0;
+	int CGZ = 0;					// ...the ground's height there...
+	float CAX = 0.0f;				// ...and where that is, absolute map pixels.
+	float CAY = 0.0f;
 	bool CVis = false;
 	int BuiltFrame = -1;
 	int ShroudFrame = -1;
@@ -122,8 +128,9 @@ struct Entry {
 	float RMin[RR_N];
 	int OWX[RR_N]; int OWY[RR_N]; int OWZ[RR_N];
 	int IWX[RR_N]; int IWY[RR_N]; int IWZ[RR_N];
-	int OAX[RR_N]; int OAY[RR_N];
-	int IAX[RR_N]; int IAY[RR_N];
+	float OAX[RR_N]; float OAY[RR_N];
+	float IAX[RR_N]; float IAY[RR_N];
+	bool Fine = false;				// Placed for a zoomed view: to the part of a map pixel.
 	unsigned char OVis[RR_N];
 	unsigned char IVis[RR_N];
 	unsigned char OMask[RR_N];
@@ -367,6 +374,44 @@ bool Shrouded_At(int x, int y, int z)
 }
 
 
+// Does the view show parts of a map pixel?
+bool Fine_Places(void)
+{
+	return(Camera_Buffer_Zoom() > 1.001f);
+}
+
+
+// Where a point is drawn, absolute map pixels; with the part of a pixel in a zoomed view, as the models have it.
+P2 Drawn_Pixel(int x, int y, int z)
+{
+	Coord const coord(x, y, z);
+	Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(coord);
+	float rest_x = 0.0f;
+	float rest_y = 0.0f;
+	RenderInterp::Draw_Rest(coord, 0.0f, rest_x, rest_y);
+	return(P2{ (float)pixel.X + rest_x, (float)pixel.Y + rest_y });
+}
+
+
+void Place_Rings(Entry & e)
+{
+	e.Fine = Fine_Places();
+	P2 const centre = Drawn_Pixel(e.CX, e.CY, e.CGZ);
+	e.CAX = centre.X;
+	e.CAY = centre.Y;
+	for (int k = 0; k < RR_N; k++) {
+		P2 const outer = Drawn_Pixel(e.OWX[k], e.OWY[k], e.OWZ[k]);
+		e.OAX[k] = outer.X;
+		e.OAY[k] = outer.Y;
+		if (e.HasMin) {
+			P2 const inner = Drawn_Pixel(e.IWX[k], e.IWY[k], e.IWZ[k]);
+			e.IAX[k] = inner.X;
+			e.IAY[k] = inner.Y;
+		}
+	}
+}
+
+
 /*
  * Works the rings out for a unit standing at centre. For each sample the ground height at the
  * point is read, the reach for that height worked out, and the point moved there; done twice,
@@ -393,12 +438,8 @@ void Build_Geometry(Entry & e, Pick const & pick, Coord const & centre)
 	if (!Ground_Height(e.CX, e.CY, cz)) {
 		cz = e.CZ;
 	}
-	{
-		Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(e.CX, e.CY, cz));
-		e.CAX = pixel.X;
-		e.CAY = pixel.Y;
-		e.CVis = !Shrouded_At(e.CX, e.CY, cz);
-	}
+	e.CGZ = cz;
+	e.CVis = !Shrouded_At(e.CX, e.CY, cz);
 
 	for (int k = 0; k < RR_N; k++) {
 		float const c = _Cos[k];
@@ -428,9 +469,6 @@ void Build_Geometry(Entry & e, Pick const & pick, Coord const & centre)
 		e.OWX[k] = x;
 		e.OWY[k] = y;
 		e.OWZ[k] = gz;
-		Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(x, y, gz));
-		e.OAX[k] = pixel.X;
-		e.OAY[k] = pixel.Y;
 		e.OVis[k] = (ok && r >= 1.0f && !Shrouded_At(x, y, gz)) ? 1 : 0;
 
 		if (e.HasMin) {
@@ -458,9 +496,6 @@ void Build_Geometry(Entry & e, Pick const & pick, Coord const & centre)
 			e.IWX[k] = ix;
 			e.IWY[k] = iy;
 			e.IWZ[k] = iz;
-			Point2D const ipixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(ix, iy, iz));
-			e.IAX[k] = ipixel.X;
-			e.IAY[k] = ipixel.Y;
 			e.IVis[k] = (iok && rm >= 1.0f && !Shrouded_At(ix, iy, iz)) ? 1 : 0;
 		} else {
 			e.RMin[k] = 0.0f;
@@ -469,6 +504,7 @@ void Build_Geometry(Entry & e, Pick const & pick, Coord const & centre)
 		e.OMask[k] = 1;
 		e.IMask[k] = 1;
 	}
+	Place_Rings(e);
 }
 
 
@@ -497,12 +533,8 @@ void Build_Em_Geometry(Entry & e, Pick const & pick)
 		cz = 0;
 	}
 	e.CZ = cz;
-	{
-		Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(e.CX, e.CY, cz));
-		e.CAX = pixel.X;
-		e.CAY = pixel.Y;
-		e.CVis = !Shrouded_At(e.CX, e.CY, cz);
-	}
+	e.CGZ = cz;
+	e.CVis = !Shrouded_At(e.CX, e.CY, cz);
 	for (int k = 0; k < RR_N; k++) {
 		int const x = e.CX + (int)std::lround(_Cos[k] * (float)e.Radius);
 		int const y = e.CY + (int)std::lround(_Sin[k] * (float)e.Radius);
@@ -513,14 +545,12 @@ void Build_Em_Geometry(Entry & e, Pick const & pick)
 		e.OWX[k] = x;
 		e.OWY[k] = y;
 		e.OWZ[k] = gz;
-		Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(x, y, gz));
-		e.OAX[k] = pixel.X;
-		e.OAY[k] = pixel.Y;
 		e.OVis[k] = (ok && !Shrouded_At(x, y, gz)) ? 1 : 0;
 		e.IVis[k] = 0;
 		e.OMask[k] = 1;
 		e.IMask[k] = 1;
 	}
+	Place_Rings(e);
 }
 
 
@@ -667,13 +697,14 @@ inline void Line_To_Gpu(View const & view, float x0, float y0, float x1, float y
 	if ((x0 < -4.0f && x1 < -4.0f) || (y0 < -4.0f && y1 < -4.0f) || (x0 > view.W + 4.0f && x1 > view.W + 4.0f) || (y0 > view.H + 4.0f && y1 > view.H + 4.0f)) {
 		return;
 	}
-	GpuPost_Add_Overlay_Line(x0, y0, x1, y1, half, rgb.R, rgb.G, rgb.B, alpha, GPU_WEATHER_ALPHA);
+	// Drawn after the zoom, in display pixels, under the units' own indicators, which are recorded later in the frame.
+	UnitInd_Line(x0, y0, x1, y1, UnitInd_Is_Zoomed() ? half * UnitInd_Scale() : half, rgb.R, rgb.G, rgb.B, alpha);
 }
 
 
 // A run of samples a[k] (every stride-th) as thin lines; dashed when the unit is only a preview.
 // A segment is drawn only where both its ends are shown, so a ring breaks at the shroud.
-void Stroke_Ring(View const & view, int const * ax, int const * ay, unsigned char const * vis, unsigned char const * mask, bool use_mask, int stride, bool dashed, float half, Rgb const & rgb, float alpha)
+void Stroke_Ring(View const & view, float const * ax, float const * ay, unsigned char const * vis, unsigned char const * mask, bool use_mask, int stride, bool dashed, float half, Rgb const & rgb, float alpha)
 {
 	float phase = 0.0f;
 	for (int k = 0; k < RR_N; k += stride) {
@@ -683,10 +714,10 @@ void Stroke_Ring(View const & view, int const * ax, int const * ay, unsigned cha
 			phase = 0.0f;
 			continue;
 		}
-		float const x0 = (float)ax[k] - view.ScrollX;
-		float const y0 = (float)ay[k] - view.ScrollY;
-		float const x1 = (float)ax[j] - view.ScrollX;
-		float const y1 = (float)ay[j] - view.ScrollY;
+		float const x0 = ax[k] - view.ScrollX;
+		float const y0 = ay[k] - view.ScrollY;
+		float const x1 = ax[j] - view.ScrollX;
+		float const y1 = ay[j] - view.ScrollY;
 		if (!dashed) {
 			Line_To_Gpu(view, x0, y0, x1, y1, half, rgb, alpha);
 			continue;
@@ -722,18 +753,29 @@ void Stroke_Ring(View const & view, int const * ax, int const * ay, unsigned cha
 std::vector<std::vector<float>> _Cross;
 
 
+// The height of the tint's rows, map pixels.
+int Tint_Row(void)
+{
+	return(UnitInd_Is_Zoomed() ? 1 : RR_ROW);
+}
+
+
 /*
  * Even-odd scanline fill of closed polygons into the overlay's rectangles, one RR_ROW tall row
  * at a time (the way the build grid's GPU fill does its quads), so a ring with a hole, or a
  * ring broken by the shroud, fills without seams. With hatch set, only every RR_HATCH_EVERY-th
  * row is drawn and as a one pixel line: the dead zone's marking.
+ *
+ * A zoomed view takes one map pixel a row (Tint_Row), since four would stand out as steps beside
+ * a ring drawn in display pixels.
  */
 void Fill_Polygons(View const & view, std::vector<std::vector<P2>> const & polys, Rgb const & rgb, float alpha, bool hatch)
 {
 	if (alpha <= 0.002f || polys.empty()) {
 		return;
 	}
-	int const rows = (int)std::ceil(view.H / (float)RR_ROW);
+	int const row = Tint_Row();
+	int const rows = (int)std::ceil(view.H / (float)row);
 	if (rows <= 0) {
 		return;
 	}
@@ -756,10 +798,10 @@ void Fill_Polygons(View const & view, std::vector<std::vector<P2>> const & polys
 			}
 			float const top = std::min(a.Y, b.Y);
 			float const bottom = std::max(a.Y, b.Y);
-			int const r0 = std::max((int)std::ceil((top - 0.5f * RR_ROW) / (float)RR_ROW), 0);
-			int const r1 = std::min((int)std::ceil((bottom - 0.5f * RR_ROW) / (float)RR_ROW) - 1, rows - 1);
+			int const r0 = std::max((int)std::ceil((top - 0.5f * row) / (float)row), 0);
+			int const r1 = std::min((int)std::ceil((bottom - 0.5f * row) / (float)row) - 1, rows - 1);
 			for (int r = r0; r <= r1; r++) {
-				float const sy = (float)(r * RR_ROW) + 0.5f * RR_ROW;
+				float const sy = (float)(r * row) + 0.5f * row;
 				_Cross[(size_t)r].push_back(a.X + (sy - a.Y) * (b.X - a.X) / (b.Y - a.Y));
 			}
 		}
@@ -769,17 +811,22 @@ void Fill_Polygons(View const & view, std::vector<std::vector<P2>> const & polys
 		if (xs.size() < 2) {
 			continue;
 		}
-		if (hatch && (r % RR_HATCH_EVERY) != 0) {
+		// The hatch lies on the second pixel of its row, whatever the height the rows are counted in.
+		if (hatch && ((r * row) % (RR_HATCH_EVERY * RR_ROW)) != (row < RR_ROW ? 1 : 0)) {
 			continue;
 		}
 		std::sort(xs.begin(), xs.end());
-		float const y0 = (float)(r * RR_ROW) + (hatch ? 1.0f : 0.0f);
-		float const y1 = hatch ? y0 + 1.0f : (float)((r + 1) * RR_ROW);
+		float const y0 = (float)(r * row) + ((hatch && row == RR_ROW) ? 1.0f : 0.0f);
+		float const y1 = hatch ? y0 + 1.0f : (float)((r + 1) * row);
 		for (size_t i = 0; i + 1 < xs.size(); i += 2) {
 			float const lo = std::max(xs[i], 0.0f);
 			float const hi = std::min(xs[i + 1], view.W);
 			if (hi > lo) {
-				GpuPost_Add_Overlay_Rect(lo, y0, hi, y1, rgb.R, rgb.G, rgb.B, alpha);
+				if (hatch && UnitInd_Is_Zoomed()) {
+					UnitInd_Line(lo, y0 + 0.5f, hi, y0 + 0.5f, 0.5f * UnitInd_Scale(), rgb.R, rgb.G, rgb.B, alpha);
+				} else {
+					GpuPost_Add_Overlay_Rect(lo, y0, hi, y1, rgb.R, rgb.G, rgb.B, alpha);
+				}
 			}
 		}
 	}
@@ -796,7 +843,8 @@ void Fill_Union(View const & view, std::vector<std::vector<P2>> const & polys, R
 	if (alpha <= 0.002f || polys.empty()) {
 		return;
 	}
-	int const rows = (int)std::ceil(view.H / (float)RR_ROW);
+	int const row = Tint_Row();
+	int const rows = (int)std::ceil(view.H / (float)row);
 	if (rows <= 0) {
 		return;
 	}
@@ -826,10 +874,10 @@ void Fill_Union(View const & view, std::vector<std::vector<P2>> const & polys, R
 			}
 			float const top = std::min(a.Y, b.Y);
 			float const bottom = std::max(a.Y, b.Y);
-			int const r0 = std::max((int)std::ceil((top - 0.5f * RR_ROW) / (float)RR_ROW), 0);
-			int const r1 = std::min((int)std::ceil((bottom - 0.5f * RR_ROW) / (float)RR_ROW) - 1, rows - 1);
+			int const r0 = std::max((int)std::ceil((top - 0.5f * row) / (float)row), 0);
+			int const r1 = std::min((int)std::ceil((bottom - 0.5f * row) / (float)row) - 1, rows - 1);
 			for (int r = r0; r <= r1; r++) {
-				float const sy = (float)(r * RR_ROW) + 0.5f * RR_ROW;
+				float const sy = (float)(r * row) + 0.5f * row;
 				_Cross[(size_t)r].push_back(a.X + (sy - a.Y) * (b.X - a.X) / (b.Y - a.Y));
 			}
 		}
@@ -845,18 +893,18 @@ void Fill_Union(View const & view, std::vector<std::vector<P2>> const & polys, R
 		}
 	}
 	for (int r = 0; r < rows; r++) {
-		std::vector<std::pair<float, float>> & row = spans[(size_t)r];
-		if (row.empty()) {
+		std::vector<std::pair<float, float>> & line = spans[(size_t)r];
+		if (line.empty()) {
 			continue;
 		}
-		std::sort(row.begin(), row.end());
-		float lo = row[0].first;
-		float hi = row[0].second;
-		float const y0 = (float)(r * RR_ROW);
-		float const y1 = (float)((r + 1) * RR_ROW);
-		for (size_t i = 1; i <= row.size(); i++) {
-			if (i < row.size() && row[i].first <= hi) {
-				hi = std::max(hi, row[i].second);
+		std::sort(line.begin(), line.end());
+		float lo = line[0].first;
+		float hi = line[0].second;
+		float const y0 = (float)(r * row);
+		float const y1 = (float)((r + 1) * row);
+		for (size_t i = 1; i <= line.size(); i++) {
+			if (i < line.size() && line[i].first <= hi) {
+				hi = std::max(hi, line[i].second);
 				continue;
 			}
 			float const a = std::max(lo, 0.0f);
@@ -864,18 +912,18 @@ void Fill_Union(View const & view, std::vector<std::vector<P2>> const & polys, R
 			if (b > a) {
 				GpuPost_Add_Overlay_Rect(a, y0, b, y1, rgb.R, rgb.G, rgb.B, alpha);
 			}
-			if (i < row.size()) {
-				lo = row[i].first;
-				hi = row[i].second;
+			if (i < line.size()) {
+				lo = line[i].first;
+				hi = line[i].second;
 			}
 		}
 	}
 }
 
 
-inline P2 Screen_Point(View const & view, int ax, int ay)
+inline P2 Screen_Point(View const & view, float ax, float ay)
 {
-	return(P2{ (float)ax - view.ScrollX, (float)ay - view.ScrollY });
+	return(P2{ ax - view.ScrollX, ay - view.ScrollY });
 }
 
 
@@ -1262,9 +1310,9 @@ void Draw_Cursor_Circle(View const & view, Rgb const & rgb, float alpha)
 		int const y = _CursorCY + (int)std::lround(std::sin(angle) * (float)_CursorRadius);
 		int gz = 0;
 		bool const ok = Ground_Height(x, y, gz);
-		Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(x, y, gz));
-		px[k] = (float)pixel.X - view.ScrollX;
-		py[k] = (float)pixel.Y - view.ScrollY;
+		P2 const pixel = Drawn_Pixel(x, y, gz);
+		px[k] = pixel.X - view.ScrollX;
+		py[k] = pixel.Y - view.ScrollY;
 		vis[k] = ok && !Shrouded_At(x, y, gz);
 	}
 	for (int k = 0; k < RR_EM_CURSOR_N; k++) {
@@ -1283,8 +1331,8 @@ void Draw_Cursor_Circle(View const & view, Rgb const & rgb, float alpha)
 float const RR_AREA_ALPHA = 0.60f;
 float const RR_AREA_HALF_WIDTH = 0.90f;
 int const RR_AREA_N = 64;
-float const RR_SCAN_SHOW_SECONDS = 12.0f;
-float const RR_SCAN_FADE_SECONDS = 2.0f;
+float const RR_SCAN_SHOW_SECONDS = 3.0f;
+float const RR_SCAN_FADE_SECONDS = 1.0f;
 int const RR_SCAN_MAX = 8;
 
 struct ScanMark {
@@ -1292,9 +1340,87 @@ struct ScanMark {
 	int CY;
 	int Radius;
 	Rgb Colour;
-	std::chrono::steady_clock::time_point Since;
+	double Since;
+	int CreatedFrame;
+	HousesType House;
 };
 std::vector<ScanMark> _Scans;
+int _LastScanFrame = -1;
+double _LastScanSeconds = -1.0;
+HouseClass const * _LastScanPlayer = nullptr;
+HousesType _LastScanPlayerHouse = HOUSE_NONE;
+HouseClass const * _LastScanWatched = nullptr;
+bool _LastScanIsObserver = false;
+bool _LastScanSpectating = false;
+unsigned _LastScanSessionSerial = 0u;
+int _LastScanScenarioNum = -1;
+int _LastScanUniqueId = -1;
+std::string _LastScanScenarioName;
+
+void Reset_Scan_Session(void)
+{
+	_Scans.clear();
+	_LastScanFrame = -1;
+	_LastScanSeconds = -1.0;
+	_LastScanPlayer = nullptr;
+	_LastScanPlayerHouse = HOUSE_NONE;
+	_LastScanWatched = nullptr;
+	_LastScanIsObserver = false;
+	_LastScanSpectating = false;
+	_LastScanSessionSerial = 0u;
+	_LastScanScenarioNum = -1;
+	_LastScanUniqueId = -1;
+	_LastScanScenarioName.clear();
+}
+
+void Sync_Scan_Session(double game_now)
+{
+	if (Debug_Map || PlayerPtr == NULL || TacticalMap == NULL || Scen == NULL) {
+		Reset_Scan_Session();
+		return;
+	}
+	unsigned const session_serial = ShaderFX::Session_Serial();
+	HousesType const player_house = PlayerPtr->HeapID;
+	bool const is_observer = PlayerPtr->IsObserver;
+	bool const spectating = Observer_View_Spectating();
+	HouseClass const * const watched = Observer_View_House();
+	char const * const scen_name = Scen->ScenarioName;
+	int const scen_num = Scen->Scenario;
+	int const unique_id = Scen->UniqueID;
+
+	bool const frame_jump = (_LastScanFrame >= 0 && (Frame < _LastScanFrame || Frame - _LastScanFrame > 180));
+	bool const time_jump = (_LastScanSeconds >= 0.0
+		&& (game_now + 0.01 < _LastScanSeconds || game_now - _LastScanSeconds > (double)RR_SCAN_SHOW_SECONDS + 1.0));
+	// Detect save-load at an equal/later frame where Frame jumped without matching presentation clock elapsed time.
+	bool const clock_skew = (_LastScanFrame >= 0 && _LastScanSeconds >= 0.0
+		&& Frame > _LastScanFrame + 15 && (game_now - _LastScanSeconds) < 0.10);
+
+	if (_LastScanSessionSerial != session_serial
+		|| _LastScanPlayer != PlayerPtr
+		|| _LastScanPlayerHouse != player_house
+		|| _LastScanIsObserver != is_observer
+		|| _LastScanSpectating != spectating
+		|| _LastScanWatched != watched
+		|| _LastScanScenarioNum != scen_num
+		|| (_LastScanUniqueId >= 0 && unique_id < _LastScanUniqueId)
+		|| _LastScanScenarioName != scen_name
+		|| frame_jump
+		|| time_jump
+		|| clock_skew) {
+		_Scans.clear();
+	}
+	_LastScanSessionSerial = session_serial;
+	_LastScanPlayer = PlayerPtr;
+	_LastScanPlayerHouse = player_house;
+	_LastScanIsObserver = is_observer;
+	_LastScanSpectating = spectating;
+	_LastScanWatched = watched;
+	_LastScanScenarioNum = scen_num;
+	_LastScanUniqueId = unique_id;
+	_LastScanScenarioName = scen_name;
+	_LastScanFrame = Frame;
+	_LastScanSeconds = game_now;
+}
 float _AreaAlpha = 0.0f;
 int _AreaCX = 0;
 int _AreaCY = 0;
@@ -1380,9 +1506,9 @@ void Draw_Area(View const & view, int cx, int cy, int radius, bool diamond, Rgb 
 		int const y = cy + (int)std::lround(dy * (float)radius);
 		int gz = 0;
 		vis[k] = Ground_Height(x, y, gz);
-		Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(x, y, gz));
-		px[k] = (float)pixel.X - view.ScrollX;
-		py[k] = (float)pixel.Y - view.ScrollY;
+		P2 const pixel = Drawn_Pixel(x, y, gz);
+		px[k] = pixel.X - view.ScrollX;
+		py[k] = pixel.Y - view.ScrollY;
 	}
 	for (int k = 0; k < RR_AREA_N; k++) {
 		int const j = (k + 1) % RR_AREA_N;
@@ -1424,9 +1550,9 @@ void Ground_Pixel(View const & view, int x, int y, float & px, float & py)
 {
 	int z = 0;
 	Ground_Height(x, y, z);
-	Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(x, y, z));
-	px = (float)pixel.X - view.ScrollX;
-	py = (float)pixel.Y - view.ScrollY;
+	P2 const pixel = Drawn_Pixel(x, y, z);
+	px = pixel.X - view.ScrollX;
+	py = pixel.Y - view.ScrollY;
 }
 
 
@@ -1531,9 +1657,9 @@ void Draw_Wave_Ring(View const & view, int cx, int cy, float radius, float half,
 		int const y = cy + (int)std::lround(std::sin(angle) * radius);
 		int gz = 0;
 		vis[k] = Ground_Height(x, y, gz);
-		Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(x, y, gz));
-		px[k] = (float)pixel.X - view.ScrollX;
-		py[k] = (float)pixel.Y - view.ScrollY;
+		P2 const pixel = Drawn_Pixel(x, y, gz);
+		px[k] = pixel.X - view.ScrollX;
+		py[k] = pixel.Y - view.ScrollY;
 	}
 	for (int k = 0; k < RR_WAVE_N; k++) {
 		int const j = (k + 1) % RR_WAVE_N;
@@ -1623,8 +1749,14 @@ void Draw_Support_Areas(void)
 	_AreaAlpha = aiming ? std::min(_AreaAlpha + step, 1.0f) : std::max(_AreaAlpha - step, 0.0f);
 	_EntryAlpha = entry_shown ? std::min(_EntryAlpha + step, 1.0f) : std::max(_EntryAlpha - step, 0.0f);
 
+	double const game_now = RenderInterp::Game_Seconds();
+	Sync_Scan_Session(game_now);
 	for (size_t i = 0; i < _Scans.size();) {
-		if (duration<float>(now - _Scans[i].Since).count() >= RR_SCAN_SHOW_SECONDS) {
+		float const age = static_cast<float>(game_now - _Scans[i].Since);
+		HousesType const sh = _Scans[i].House;
+		HouseClass const * const owner = (PlayerPtr != NULL && sh >= HOUSE_FIRST && (int)sh < Houses.Count()) ? Houses[sh] : NULL;
+		bool const permitted = owner != NULL && (owner == PlayerPtr || PlayerPtr->IsObserver || PlayerPtr->Is_Ally(owner));
+		if (!permitted || age < -0.05f || age >= RR_SCAN_SHOW_SECONDS || Frame < _Scans[i].CreatedFrame || Frame - _Scans[i].CreatedFrame > 240) {
 			_Scans.erase(_Scans.begin() + (std::ptrdiff_t)i);
 		} else {
 			i++;
@@ -1644,7 +1776,7 @@ void Draw_Support_Areas(void)
 	Draw_Area(view, _AreaCX, _AreaCY, _AreaRadius, _AreaDiamond, line, RR_AREA_ALPHA * _AreaAlpha);
 	Draw_Entry_Path(view, line, RR_ENTRY_ALPHA * _EntryAlpha);
 	for (ScanMark const & scan : _Scans) {
-		float const age = duration<float>(now - scan.Since).count();
+		float const age = std::max(0.0f, static_cast<float>(game_now - scan.Since));
 		float const fade = std::clamp((RR_SCAN_SHOW_SECONDS - age) / RR_SCAN_FADE_SECONDS, 0.0f, 1.0f) * std::clamp(age / RR_FADE_SECONDS, 0.0f, 1.0f);
 		Draw_Area(view, scan.CX, scan.CY, scan.Radius, false, scan.Colour, RR_AREA_ALPHA * fade);
 	}
@@ -1658,13 +1790,23 @@ void Draw_Support_Areas(void)
 
 void RangeRing_Note_Scan(Cell const & cell, int radius, HouseClass const * house)
 {
+	double const game_now = RenderInterp::Game_Seconds();
+	Sync_Scan_Session(game_now);
 	if (PlayerPtr == NULL || house == NULL || radius <= 0 || !(house == PlayerPtr || PlayerPtr->IsObserver || PlayerPtr->Is_Ally(house))) {
 		return;
 	}
 	if ((int)_Scans.size() >= RR_SCAN_MAX) {
 		_Scans.erase(_Scans.begin());
 	}
-	_Scans.push_back(ScanMark{ (int)cell.X * CELL_LEPTON_W + CELL_LEPTON_W / 2, (int)cell.Y * CELL_LEPTON_H + CELL_LEPTON_H / 2, radius * CELL_LEPTON + CELL_LEPTON / 2, Line_Colour_Of(house), std::chrono::steady_clock::now() });
+	_Scans.push_back(ScanMark{
+		(int)cell.X * CELL_LEPTON_W + CELL_LEPTON_W / 2,
+		(int)cell.Y * CELL_LEPTON_H + CELL_LEPTON_H / 2,
+		radius * CELL_LEPTON + CELL_LEPTON / 2,
+		Line_Colour_Of(house),
+		game_now,
+		(int)Frame,
+		house->HeapID
+	});
 }
 
 
@@ -1677,6 +1819,7 @@ void RangeRing_Draw(void)
 		if (!_Entries.empty()) {
 			_Entries.clear();
 		}
+		Reset_Scan_Session();
 		_HaveTime = false;
 		_CursorAlpha = 0.0f;
 		_AreaAlpha = 0.0f;
@@ -1879,6 +2022,11 @@ void RangeRing_Draw(void)
 	}
 	if ((group_of[0] || group_of[1]) && _MaskDirty) {
 		Compute_Masks();
+	}
+	for (Entry & e : _Entries) {
+		if (e.Fine != Fine_Places()) {
+			Place_Rings(e);
+		}
 	}
 
 	View view;

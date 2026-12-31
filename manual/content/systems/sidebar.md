@@ -78,7 +78,7 @@ A count is printed in the cameo's top right corner when more than one of that ty
 
 ### Captions and tooltips
 
-With [`SidebarCameoText=yes`](/keys/sidebarcameotext/) each cameo is captioned with the object's name, wrapped to the slot width, broken at spaces and hyphens, with earlier lines stacked upward. The caption carries the name alone. The price lives in the tooltip, which reports the price by itself while captions are on and the name and price together while they are off. A superweapon's tooltip is its name in either case.
+With [`SidebarCameoText=yes`](/keys/sidebarcameotext/) each cameo is captioned with the object's name in capitals, shortened where the full name is wider than the card. The caption carries the name alone. The tooltip gives the full name and the price.
 
 ## Clicking a build cameo
 

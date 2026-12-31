@@ -22,6 +22,7 @@
 #include "keyboard.h"
 #include "keyholdrule.h"
 #include "keyholdthread.h"
+#include "liveplay.h"
 #include "misc.h"
 #include "options.h"
 #include "overlayhost.h"
@@ -425,7 +426,7 @@ void KeyHold_Pump(void)
 	bool const want = Allowed_Here() && GameInFocus && MainWindow != nullptr && !IsIconic(MainWindow);
 	_Wanted.store(want);
 	if (want) {
-		_Typing.store(Session.Messages.Is_Edit() || Shell_Text_Active());
+		_Typing.store(Session.Messages.Is_Edit() || Shell_Text_Active() || LivePlay::Search_Focused());
 		static ULONGLONG _published = 0;
 		if (now - _published > 250) {
 			_published = now;

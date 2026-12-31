@@ -1,7 +1,12 @@
 add_executable(DiscordSocialTest
     "${CMAKE_CURRENT_SOURCE_DIR}/discordsocialtest.cpp"
     "${CMAKE_SOURCE_DIR}/code/discordjoin.cpp"
+    "${CMAKE_SOURCE_DIR}/code/discordprivate.cpp"
+    "${CMAKE_SOURCE_DIR}/code/cncnetinvite.cpp"
+    "${CMAKE_SOURCE_DIR}/code/p2pinvite.cpp"
+    "${CMAKE_SOURCE_DIR}/code/p2pseal.cpp"
 )
+target_link_libraries(DiscordSocialTest PRIVATE monocypher)
 
 target_compile_features(DiscordSocialTest PRIVATE cxx_std_20)
 

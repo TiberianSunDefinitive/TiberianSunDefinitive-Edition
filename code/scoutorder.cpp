@@ -827,3 +827,9 @@ void Scout_Order_Clear(void)
 	_LastFrame = -1;
 	_Turn = 0;
 }
+
+
+std::function<void()> Scout_Order_Keep(void)
+{
+	return(Keep_State(_Scouts, _Pending, _Grid, _HiddenCount, _GridWhole, _SweepAt, _Pacer, _LastFrame, _Turn, _Tour));
+}

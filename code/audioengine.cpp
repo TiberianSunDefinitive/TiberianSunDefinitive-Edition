@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -33,7 +34,7 @@ namespace {
 	struct State {
 		bool Initialized = false;
 		bool NoDevice = false;
-		bool DeviceOpen = false;
+		std::atomic<bool> DeviceOpen{false};
 		bool Suspended = false;
 		bool GraphReady = false;
 
@@ -44,6 +45,7 @@ namespace {
 
 		std::mutex DeviceMutex;
 		std::atomic<bool> DeviceNeedsRestart{false};
+		std::atomic<long long> LastRetryMs{0};
 		std::atomic<uint64_t> CallbackEpoch{0}; // Odd while reading node graph in audio callback.
 
 		// Lock-free DSP parameters written from game thread, read from audio thread.
@@ -56,6 +58,9 @@ namespace {
 		std::atomic<float> BrownoutAmount{0.0f};
 		std::atomic<bool> CommsEnabled{true};
 		std::atomic<bool> CrossfeedEnabled{false};
+		std::atomic<int> ClassicMusicModeVal{AudioDsp::CLASSIC_MUSIC_SUBTLE};
+		std::atomic<AudioTapFn> TapFn{nullptr};
+		std::atomic<void *> TapUser{nullptr};
 	};
 
 	State g;
@@ -104,6 +109,14 @@ namespace {
 		bool Ready = false;
 	};
 
+	struct ClassicMusicNode {
+		ma_node_base Base;
+		AudioDsp::ClassicMusicEnhancerState Dsp;
+		std::atomic<float> TargetGain{1.0f};
+		std::atomic<bool> SnapGain{true};
+		bool Ready = false;
+	};
+
 	BiomeReverbNode g_ReverbNode;
 	ConcussionNode g_ConcussAmb;
 	ConcussionNode g_ConcussDry;
@@ -117,6 +130,7 @@ namespace {
 	IonRadioBusNode g_RadioMusicNode;
 	IonRadioBusNode g_RadioAnnouncerNode;
 	MasterLimiterNode g_LimiterNode;
+	MusicTrace::Monitor g_MusicTrace;
 
 	void Copy_In_To_Out(float const * in_buf, float * out_buf, ma_uint32 frames)
 	{
@@ -206,6 +220,10 @@ namespace {
 			static_cast<int>(ENGINE_SAMPLE_RATE),
 			intensity,
 			crackle);
+		if (n == &g_RadioMusicNode) {
+			static_assert(ENGINE_CHANNELS == 2 && MusicTrace::FRAMES_PER_POINT * 100 == ENGINE_SAMPLE_RATE);
+			g_MusicTrace.Capture(frames_out[0], static_cast<int>(frames));
+		}
 	}
 
 	void Master_Limiter_Process(ma_node * node, float const ** frames_in, ma_uint32 *, float ** frames_out, ma_uint32 * frame_count_out)
@@ -223,6 +241,22 @@ namespace {
 			pp.LimiterRatio);
 	}
 
+	void Classic_Music_Process(ma_node * node, float const ** frames_in, ma_uint32 *, float ** frames_out, ma_uint32 * frame_count_out)
+	{
+		ClassicMusicNode * n = reinterpret_cast<ClassicMusicNode *>(node);
+		ma_uint32 const frames = *frame_count_out;
+		Copy_In_To_Out(frames_in ? frames_in[0] : nullptr, frames_out[0], frames);
+		bool const snap = n->SnapGain.exchange(false, std::memory_order_acq_rel);
+		n->Dsp.Process(
+			frames_out[0],
+			static_cast<int>(frames),
+			static_cast<int>(ENGINE_CHANNELS),
+			static_cast<int>(ENGINE_SAMPLE_RATE),
+			static_cast<AudioDsp::ClassicMusicMode>(g.ClassicMusicModeVal.load(std::memory_order_relaxed)),
+			n->TargetGain.load(std::memory_order_relaxed),
+			snap);
+	}
+
 	ma_node_vtable g_BiomeReverbVtable = { Biome_Reverb_Process, nullptr, 1, 1, MA_NODE_FLAG_CONTINUOUS_PROCESSING };
 	ma_node_vtable g_ConcussVtable = { Concussion_Process, nullptr, 1, 1, MA_NODE_FLAG_CONTINUOUS_PROCESSING };
 	ma_node_vtable g_ConcussNoContVtable = { Concussion_Process, nullptr, 1, 1, 0 };
@@ -231,6 +265,7 @@ namespace {
 	ma_node_vtable g_CommsVtable = { Comms_Filter_Process, nullptr, 1, 1, 0 };
 	ma_node_vtable g_IonRadioVtable = { Ion_Radio_Process_Node, nullptr, 1, 1, 0 };
 	ma_node_vtable g_LimiterVtable = { Master_Limiter_Process, nullptr, 1, 1, 0 };
+	ma_node_vtable g_ClassicMusicVtable = { Classic_Music_Process, nullptr, 1, 1, 0 };
 
 	// Broadcast concussion triggers cleanly to all three concussion nodes on the audio thread.
 	void Service_Pending_Concussion(void)
@@ -254,6 +289,10 @@ namespace {
 		if (frames_read < frame_count) {
 			float * out_f = static_cast<float *>(output);
 			std::memset(out_f + frames_read * ENGINE_CHANNELS, 0, sizeof(float) * (frame_count - frames_read) * ENGINE_CHANNELS);
+		}
+		AudioTapFn const tap = g.TapFn.load(std::memory_order_acquire);
+		if (tap != nullptr && frame_count > 0) {
+			tap(static_cast<float const *>(output), frame_count, ENGINE_SAMPLE_RATE, ENGINE_CHANNELS, g.TapUser.load(std::memory_order_relaxed));
 		}
 		g.CallbackEpoch.fetch_add(1, std::memory_order_release); // Even = outside callback.
 	}
@@ -282,6 +321,12 @@ namespace {
 			}
 			std::this_thread::yield();
 		}
+	}
+
+	long long Now_Ms(void)
+	{
+		return(std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
 	}
 
 	bool Open_Device_Locked(void)
@@ -357,6 +402,7 @@ public:
 	ma_data_source_base DsBase;
 	ma_pcm_rb Rb;
 	ma_sound Sound;
+	ClassicMusicNode * Enhancer = nullptr;
 	bool RbReady = false;
 	bool SoundReady = false;
 
@@ -567,8 +613,10 @@ bool Init(bool no_device)
 	if (g_ConcussDry.Ready) {
 		ma_node_attach_output_bus(&g_ConcussDry, 0, master_in, 0);
 		wire_chain(BUS_WORLD_DRY, &g_ConcussDry);
+		wire_chain(BUS_SAMPLE, &g_ConcussDry);
 	} else {
 		wire_chain(BUS_WORLD_DRY, master_in);
+		wire_chain(BUS_SAMPLE, master_in);
 	}
 
 	if (g_ReverbNode.Ready && g_ConcussWet.Ready) {
@@ -584,8 +632,10 @@ bool Init(bool no_device)
 	if (g_RadioVoiceNode.Ready) {
 		ma_node_attach_output_bus(&g_RadioVoiceNode, 0, master_in, 0);
 		wire_chain(BUS_RADIO_VOICE, &g_RadioVoiceNode);
+		wire_chain(BUS_SAMPLE_RADIO, &g_RadioVoiceNode);
 	} else {
 		wire_chain(BUS_RADIO_VOICE, master_in);
+		wire_chain(BUS_SAMPLE_RADIO, master_in);
 	}
 
 	if (g_CommsNode.Ready && g_RadioCommsNode.Ready) {
@@ -631,6 +681,7 @@ void Shutdown(void)
 	if (!g.Initialized) {
 		return;
 	}
+	Set_Audio_Tap(nullptr, nullptr);
 	{
 		std::lock_guard<std::mutex> lock(g.DeviceMutex);
 		Close_Device_Locked();
@@ -668,7 +719,20 @@ bool Is_Initialized(void)
 
 bool Is_Available(void)
 {
-	return g.Initialized && !g.NoDevice && g.DeviceOpen;
+	return g.Initialized && !g.NoDevice && g.DeviceOpen.load(std::memory_order_acquire);
+}
+
+bool Poll_Music_Trace(MusicTrace::Wave & trace, bool restart)
+{
+	return g_MusicTrace.Poll(trace, restart);
+}
+
+void Set_Audio_Tap(AudioTapFn fn, void * user_data)
+{
+	g.TapFn.store(nullptr, std::memory_order_release);
+	Wait_Callback_Idle();
+	g.TapUser.store(user_data, std::memory_order_release);
+	g.TapFn.store(fn, std::memory_order_release);
 }
 
 void Update(void)
@@ -680,7 +744,23 @@ void Update(void)
 		std::lock_guard<std::mutex> lock(g.DeviceMutex);
 		DebugString("AudioEngine: device rerouted/stopped, restarting WASAPI device\n");
 		Close_Device_Locked();
-		Open_Device_Locked();
+		// Close_Device_Locked triggers a stop notification; drop it so Update does not loop.
+		g.DeviceNeedsRestart.store(false, std::memory_order_release);
+		if (!Open_Device_Locked()) {
+			g.DeviceNeedsRestart.store(false, std::memory_order_release);
+		}
+		g.LastRetryMs.store(Now_Ms(), std::memory_order_release);
+	} else if (!g.DeviceOpen.load(std::memory_order_acquire)) {
+		long long const now = Now_Ms();
+		if (now - g.LastRetryMs.load(std::memory_order_acquire) >= 1000) {
+			std::lock_guard<std::mutex> lock(g.DeviceMutex);
+			g.LastRetryMs.store(now, std::memory_order_release);
+			if (!g.DeviceOpen.load(std::memory_order_relaxed)) {
+				if (!Open_Device_Locked()) {
+					g.DeviceNeedsRestart.store(false, std::memory_order_release);
+				}
+			}
+		}
 	}
 }
 
@@ -792,6 +872,17 @@ bool Get_Headphone_Crossfeed(void)
 	return g.CrossfeedEnabled.load(std::memory_order_relaxed);
 }
 
+void Set_Classic_Music_Enhance(AudioDsp::ClassicMusicMode mode)
+{
+	int const clamped = std::clamp(static_cast<int>(mode), 0, static_cast<int>(AudioDsp::CLASSIC_MUSIC_COUNT) - 1);
+	g.ClassicMusicModeVal.store(clamped, std::memory_order_relaxed);
+}
+
+AudioDsp::ClassicMusicMode Get_Classic_Music_Enhance(void)
+{
+	return static_cast<AudioDsp::ClassicMusicMode>(g.ClassicMusicModeVal.load(std::memory_order_relaxed));
+}
+
 float Get_Reverb_Scale(void)
 {
 	if (!g.ReverbEnabled.load(std::memory_order_relaxed)) {
@@ -857,10 +948,39 @@ PcmStream * Create_Stream(Bus bus, PcmFormat format, int channels, int sample_ra
 	}
 	s->RbReady = true;
 
-	ma_uint32 const snd_flags = MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_PITCH;
-	// Allow pitch modulation cleanly via ma_sound_set_pitch by omitting MA_SOUND_FLAG_NO_PITCH.
-	(void)snd_flags;
-	if (ma_sound_init_from_data_source(&g.EngineObj, &s->DsBase, MA_SOUND_FLAG_NO_SPATIALIZATION, group, &s->Sound) != MA_SUCCESS) {
+	ma_node * attach_target = static_cast<ma_node *>(group);
+	if (bus == BUS_MUSIC && AudioDsp::Is_Classic_Music_Source(channels, sample_rate)) {
+		ClassicMusicNode * enh = new (std::nothrow) ClassicMusicNode();
+		if (enh != nullptr) {
+			enh->Dsp.Reset(sample_rate, channels);
+			enh->TargetGain.store(1.0f, std::memory_order_relaxed);
+			enh->SnapGain.store(true, std::memory_order_relaxed);
+			ma_node_graph * graph = ma_engine_get_node_graph(&g.EngineObj);
+			if (Init_Fx_Node(graph, *enh, &g_ClassicMusicVtable)) {
+				ma_node_attach_output_bus(&enh->Base, 0, group, 0);
+				s->Enhancer = enh;
+				attach_target = &enh->Base;
+			} else {
+				delete enh;
+			}
+		}
+	}
+
+	ma_sound_config snd_cfg = ma_sound_config_init_2(&g.EngineObj);
+	snd_cfg.pDataSource = &s->DsBase;
+	snd_cfg.flags = MA_SOUND_FLAG_NO_SPATIALIZATION;
+	snd_cfg.pInitialAttachment = attach_target;
+	snd_cfg.initialAttachmentInputBusIndex = 0;
+	if (ma_sound_init_ex(&g.EngineObj, &snd_cfg, &s->Sound) != MA_SUCCESS) {
+		if (s->Enhancer != nullptr) {
+			if (s->Enhancer->Ready) {
+				ma_node_detach_all_output_buses(&s->Enhancer->Base);
+				Wait_Callback_Idle();
+				Uninit_Fx_Node(*s->Enhancer);
+			}
+			delete s->Enhancer;
+			s->Enhancer = nullptr;
+		}
 		ma_pcm_rb_uninit(&s->Rb);
 		ma_data_source_uninit(&s->DsBase);
 		delete s;
@@ -875,12 +995,27 @@ void Destroy_Stream(PcmStream * stream)
 	if (stream == nullptr) {
 		return;
 	}
+	bool wait_idle = false;
 	if (stream->SoundReady) {
 		ma_sound_stop(&stream->Sound);
 		ma_node_detach_all_output_buses(&stream->Sound);
+		wait_idle = true;
+	}
+	if (stream->Enhancer != nullptr && stream->Enhancer->Ready) {
+		ma_node_detach_all_output_buses(&stream->Enhancer->Base);
+		wait_idle = true;
+	}
+	if (wait_idle) {
 		Wait_Callback_Idle();
+	}
+	if (stream->SoundReady) {
 		ma_sound_uninit(&stream->Sound);
 		stream->SoundReady = false;
+	}
+	if (stream->Enhancer != nullptr) {
+		Uninit_Fx_Node(*stream->Enhancer);
+		delete stream->Enhancer;
+		stream->Enhancer = nullptr;
 	}
 	if (stream->RbReady) {
 		ma_pcm_rb_uninit(&stream->Rb);
@@ -967,7 +1102,17 @@ bool Stream_Is_Playing(PcmStream const * stream)
 void Stream_Set_Volume(PcmStream * stream, float gain)
 {
 	if (stream != nullptr && stream->SoundReady) {
-		ma_sound_set_volume(&stream->Sound, std::clamp(gain, 0.0f, 4.0f));
+		float const clamped = std::clamp(gain, 0.0f, 4.0f);
+		if (stream->Enhancer != nullptr && stream->Enhancer->Ready) {
+			// Apply user volume and fades after enhancement so noise gate, harmonic drive, and loudness matching stay level-invariant.
+			stream->Enhancer->TargetGain.store(clamped, std::memory_order_relaxed);
+			if (!stream->PlayingFlag.load(std::memory_order_acquire)) {
+				stream->Enhancer->SnapGain.store(true, std::memory_order_release);
+			}
+			ma_sound_set_volume(&stream->Sound, 1.0f);
+		} else {
+			ma_sound_set_volume(&stream->Sound, clamped);
+		}
 	}
 }
 
@@ -1018,6 +1163,10 @@ void Stream_Reset(PcmStream * stream)
 	stream->FinishedFlag.store(false, std::memory_order_release);
 	if (stream->SoundReady) {
 		ma_sound_seek_to_pcm_frame(&stream->Sound, 0);
+	}
+	if (stream->Enhancer != nullptr) {
+		stream->Enhancer->Dsp.Reset(stream->SampleRate, stream->Channels);
+		stream->Enhancer->SnapGain.store(true, std::memory_order_release);
 	}
 }
 

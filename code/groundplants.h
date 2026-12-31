@@ -77,9 +77,9 @@ namespace GroundPlants
 		static constexpr float APART_ALIKE = 24.0f;	// and two of the same kind this far.
 		static constexpr float SMALLER = 0.30f;		// By how much of its size a plant may be smaller than its picture.
 
-		static constexpr float CHANGED = 2.6f;		// Cells from Tiberium within which plants are changed ...
-		static constexpr float TOUCHED = 5.6f;		// ... and touched,
-		static constexpr float UNEVEN = 0.9f;		// more or less.
+		static constexpr float CHANGED = 1.4f;		// Cells from Tiberium within which plants are changed ...
+		static constexpr float TOUCHED = 2.8f;		// ... and touched,
+		static constexpr float UNEVEN = 0.4f;		// more or less.
 
 		static constexpr float SHADOW = 0.5f;		// What a full shadow takes off the ground's colour, as under every HD sprite.
 		static constexpr float SWAY = 1.6f;			// How much further than the grass of the sheets a gust moves a plant's top ...

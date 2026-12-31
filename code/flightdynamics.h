@@ -157,6 +157,9 @@ namespace FlightDynamics
 		return((slot - 2) * 16);
 	}
 
+	// Only the caller's pair of IDs is available before the separation vectors are summed.
+	inline bool (*Share_Hover_Cell)(int, int) = nullptr;
+
 	inline void Accumulate_Separation_Q8(
 		int self_id,
 		int other_id,
@@ -168,6 +171,9 @@ namespace FlightDynamics
 	{
 		if (strength_q8 <= 0) {
 			return;
+		}
+		if (Share_Hover_Cell != nullptr && Share_Hover_Cell(self_id, other_id)) {
+			strength_q8 /= 8;
 		}
 		if (dx_from_other == 0 && dy_from_other == 0) {
 			int const lo_id = std::min(self_id, other_id);
@@ -396,6 +402,9 @@ namespace FlightDynamics
 		}
 	}
 
+	// Presentation sink for the existing crash record. Never read back by flight physics.
+	inline void (*Note_Crash_Bank)(int, int) = nullptr;
+
 	inline void Step_Crash(
 		int current_rot,
 		bool unpowered,
@@ -419,8 +428,8 @@ namespace FlightDynamics
 		vy_q8 += ay;
 
 		// Unpowered (EMP / ion storm) craft drop sharply like stock Riser += 3 so stunned craft cannot ride out the fall.
-		int const gravity_q8 = unpowered ? 768 : 256;
-		int const term_vz_q8 = unpowered ? (-40 * Q8) : (-16 * Q8);
+		int const gravity_q8 = unpowered ? 768 : 320 + std::clamp(-vz_q8 / 16, 0, 192);
+		int const term_vz_q8 = unpowered ? (-40 * Q8) : (-24 * Q8);
 		vz_q8 = std::max(vz_q8 - gravity_q8, term_vz_q8);
 
 		int const tx = rem_x_q8 + vx_q8;

@@ -48,6 +48,9 @@ class MechLocomotionClass : public LocomotionClass
 		**	Member function prototypes.
 		*/
 
+		/// What it walks in a tick now, leptons.
+		int Step_Speed(void) const;
+
 	private:
 		/*
 		 * This is the coordinate that the mech has been ordered to walk to. It may lie any

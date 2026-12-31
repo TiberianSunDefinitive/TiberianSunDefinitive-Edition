@@ -79,6 +79,18 @@ int main(void)
 			CHECK(previous == Loader_Frame(stage + 1, period, period, false));
 		}
 		CHECK(Loader_Frame(1, period, 0, true) == FIRST);
+		CHECK(Loader_Share(0, period, period, 1.0f, false) == 0.0f && Loader_Share(4, period, period, 1.0f, true) == 1.0f);
+		CHECK(Loader_Share(3, period, 0, 0.0f, false) == 1.0f && Loader_Share(1, period, 0, 0.0f, true) == 0.0f);
+		float last = 0.0f;
+		for (int stage = 0; stage < 4; ++stage) {
+			for (int remaining = period; remaining > 0; --remaining) {
+				// A tick begins where the picture left the one before.
+				float const from = Loader_Share(stage, period, remaining, 1.0f, false);
+				float const to = Loader_Share(stage, period, remaining, 0.0f, false);
+				CHECK(from - last < 1.0e-5f && last - from < 1.0e-5f && to >= from);
+				last = to;
+			}
+		}
 	}
 	CHECK(Body_Pair(true, true, false, true));
 	CHECK(!Body_Pair(false, true, true, true));

@@ -3,6 +3,12 @@ title: Enable flight dynamics by default and add ground vehicle dynamics and sus
 category: feature
 release: 26.12.20
 targets:
+- type: key
+  id: FlightDynamics
+  effect: added
+- type: key
+  id: VehicleDynamics
+  effect: added
 - type: system
   id: aircraft-operations
   effect: changed

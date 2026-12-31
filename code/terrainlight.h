@@ -158,15 +158,18 @@ inline float Flicker(int x, int y, double seconds)
 }
 
 
-/// Which way along the map's axes the arm of a street lamp points; false for anything else. PNWLAMP01..16 and TKYLAMP01..16 look to +X, -Y, -X and +Y by turns.
+// Overhead arms point along +X, -Y, -X and +Y in turn. Tokyo's last two lamps are bollards.
 inline bool Lamp_Arm(char const * name, int & x, int & y)
 {
 	if (name == nullptr) {
 		return(false);
 	}
-	static constexpr char const * const STEMS[] = { "PNWLAMP", "TKYLAMP" };
+	struct Family { char const * Stem; int Count; };
+	static constexpr Family families[] = { {"TKYLMP", 12}, {"PNWLAMP", 16}, {"PNWLMP", 16}, {"TKYLAMP", 16} };
 	int at = -1;
-	for (char const * const stem : STEMS) {
+	int limit = 0;
+	for (Family const & family : families) {
+		char const * const stem = family.Stem;
 		int i = 0;
 		for (; stem[i] != 0; ++i) {
 			if (std::toupper(static_cast<unsigned char>(name[i])) != stem[i]) {
@@ -175,6 +178,7 @@ inline bool Lamp_Arm(char const * name, int & x, int & y)
 		}
 		if (stem[i] == 0) {
 			at = i;
+			limit = family.Count;
 			break;
 		}
 	}
@@ -185,7 +189,7 @@ inline bool Lamp_Arm(char const * name, int & x, int & y)
 		return(false);
 	}
 	int const number = (name[at] - '0') * 10 + (name[at + 1] - '0');
-	if (number < 1 || number > 16) {
+	if (number < 1 || number > limit) {
 		return(false);
 	}
 	static constexpr int WAY[4][2] = { { 1, 0 }, { 0, -1 }, { -1, 0 }, { 0, 1 } };

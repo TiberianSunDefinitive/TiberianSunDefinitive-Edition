@@ -87,7 +87,7 @@ void Voices::Init_Standalone(INIClass const & ini, const char * section, Standal
 	char entry[64];
 
 	strcpy(entry, Side == 3 ? "NOD" : "GDI");
-	strncat(entry, voice_name, sizeof(entry));
+	strncat(entry, voice_name, sizeof(entry) - strlen(entry) - 1);
 	ini.Get_String(section, entry, "", buffer, sizeof(buffer));
 	Parse_Index_List(buffer, StandaloneVoices[voice]);
 }
@@ -208,7 +208,8 @@ Voices::VoiceCategory::VoiceCategory(void)
 /// <param name="name">The category name as it appears in the INI entry.</param>
 void Voices::VoiceCategory::Set_Name(const char * name)
 {
-	strncpy(Name, name, sizeof(Name));
+	strncpy(Name, name, sizeof(Name) - 1);
+	Name[sizeof(Name) - 1] = '\0';
 }
 
 
@@ -272,13 +273,13 @@ void Voices::VoiceCategory::Read_Voiceover(INIClass const & ini, const char * se
 	char buffer[32];
 
 	strcpy(entry, side == 3 ? "NOD" : "GDI");
-	strncat(entry, Name, sizeof(entry));
-	strncat(entry, outcome_string, sizeof(entry));
+	strncat(entry, Name, sizeof(entry) - strlen(entry) - 1);
+	strncat(entry, outcome_string, sizeof(entry) - strlen(entry) - 1);
 
 	ini.Get_String(section, entry, "", buffer, sizeof(buffer));
 	Parse_Index_List(buffer, VoiceIndexes[outcome][0]);
 
-	strncat(entry, "Emphasis", sizeof(entry));
+	strncat(entry, "Emphasis", sizeof(entry) - strlen(entry) - 1);
 	ini.Get_String(section, entry, "", buffer, sizeof(buffer));
 	Parse_Index_List(buffer, VoiceIndexes[outcome][1]);
 }

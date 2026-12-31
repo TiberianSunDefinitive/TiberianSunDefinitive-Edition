@@ -54,6 +54,10 @@ int main()
 	float const tl = BarFit::Teams_Left(3000.0f, 3816.0f, rowwidth);
 	Check(Near((tl - BarFit::TabPadSquare) - (3000.0f + BarFit::TabPadCut), BarFit::TabGap), "teams tab clears the last tab by 16 u");
 
+	// Narrow screens: the buttons left of the control groups give up what the groups lack.
+	Check(Near(BarFit::Shrink_Factor(1716.0f, 0.0f), 1.0f) && Near(BarFit::Shrink_Factor(1716.0f, -200.0f), 1.0f), "nothing lacking: nothing shrinks");
+	Check(Near(1716.0f * BarFit::Shrink_Factor(1716.0f, 229.0f), 1487.0f), "5:4: the buttons give up exactly what is lacking");
+
 	float xy[10];
 	BarFit::Tab_Points(24.0f, 96.0f, 96.0f, xy);
 	Check(Near(xy[0], 16.0f) && Near(xy[1], 96.0f), "tab foot-left is 8 u left of the buttons, on the bottom edge");

@@ -55,6 +55,7 @@ struct DevOptionsType
 	bool InfantryAnimLog = false;
 	int InfantryAnimLogFrames = 300;
 	bool HtolDemo = false;
+	bool EpicLobby = false;			// Test Epic online lobby in Multiplayer; off unless enabled in Developer options.
 	bool InfantryPhysics = true;	// Deterministic infantry collisions and knockback (infantryphysics.h); skirmish toggle under Developer mode.
 	bool FlightDynamics = true;		// Flight inertia, smooth 3D attitude, separation, wind drift, and crash arcs (flightdynamics.h). Off only in Developer mode.
 	bool VehicleDynamics = true;	// Ground vehicle mass/payload, hill momentum, traction, hover drift, and 3D suspension (vehicledynamics.h). Off only in Developer mode.
@@ -104,6 +105,12 @@ void Dev_Apply_Frame_Stats(void);
 inline bool Dev_Htol_Demo_Enabled(void)
 {
 	return(DevOptions.Enabled && DevOptions.HtolDemo);
+}
+
+// Whether the test Epic online lobby entry is shown in Multiplayer.
+inline bool Dev_Epic_Lobby_Enabled(void)
+{
+	return(DevOptions.Enabled && DevOptions.EpicLobby);
 }
 
 // Pure predicate governing HTOL.INI application in rules loading and match hashing.

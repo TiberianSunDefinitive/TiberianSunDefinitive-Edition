@@ -15,10 +15,12 @@
 #include "shellsetup.h"
 
 #include "_command.h"
+#include "_surface.h"
 #include "ccfile.h"
 #include "ccini.h"
 #include "cdfile.h"
 #include "command.h"
+#include "dbgprint.h"
 #include "gamemode.h"
 #include "globals.h"
 #include "goptions.h"
@@ -27,24 +29,52 @@
 #include "house.h"
 #include "init.h"
 #include "keyboard.h"
+#include "keycaps.h"
 #include "language/language.h"
 #include "modkeys.h"
 #include "msgbox.h"
 #include "ownrdraw.h"
 #include "scenario.h"
+#include "screencaplogic.h"
 #include "session.h"
 #include "shellscreen.h"
+#include "shellscroll.h"
+#include "surface.h"
 #include "video.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <string>
 #include <vector>
 
 
 namespace {
+
+// The list of sections has the cells of the one in Settings.
+float const CATEGORY_WIDTH = 600.0f;
+float const CATEGORY_H = 120.0f;
+float const CATEGORY_GAP = 12.0f;
+HoloRectType const COMMAND_AREA = {
+	SHELL_MARGIN + CATEGORY_WIDTH + 40.0f, SHELL_BODY_Y,
+	SHELL_CONTENT_W - CATEGORY_WIDTH - 40.0f, SHELL_FOOT_Y - 40.0f - SHELL_BODY_Y
+};
+
+// The editor's keyboard, and below it the open section's commands and the one picked.
+float const KEYBOARD_H = 826.0f;
+float const KEY_UNIT = 124.0f;
+float const KEY_GAP = 8.0f;
+float const KEY_X = COMMAND_AREA.X + 38.0f;
+float const KEY_Y = COMMAND_AREA.Y + 36.0f;
+float const LIST_Y = COMMAND_AREA.Y + KEYBOARD_H + 42.0f;
+float const LIST_W = 1640.0f;
+float const LIST_H = SHELL_FOOT_Y - 40.0f - LIST_Y;
+int const LIST_ROWS = 9;
+float const LIST_PITCH = 72.0f;
+float const DETAIL_X = COMMAND_AREA.X + LIST_W + 40.0f;
+float const DETAIL_W = SHELL_MARGIN + SHELL_CONTENT_W - DETAIL_X;
 
 enum KeyHitType {
 	KH_CATEGORY,
@@ -55,9 +85,11 @@ enum KeyHitType {
 	KH_CANCEL,
 	KH_RESET,
 	KH_SAVE,
+	KH_KEY,
 };
 
 int const MODIFIER_BITS = WWKEY_SHIFT_BIT | WWKEY_CTRL_BIT | WWKEY_ALT_BIT;
+static_assert(KeyCaps::SHIFT_BIT == WWKEY_SHIFT_BIT && KeyCaps::CTRL_BIT == WWKEY_CTRL_BIT && KeyCaps::ALT_BIT == WWKEY_ALT_BIT);
 
 struct ModifierRowType {
 	char const * Name;
@@ -91,17 +123,26 @@ class HotkeyScreenClass : public ShellScreenClass
 
 		// Test only: picks the named command in its category and draws the screen into a BMP.
 		void Shoot(char const * command, char const * path);
+		void Shot_Categories(void);
+		// Test only: picks a command and tries a reserved key by clicking caps, with a still of each.
+		void Shot_Keyboard(char const * folder, char const * scheme);
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
+		virtual HoloRectType Navigation_Region(void) const override {return COMMAND_AREA;}
 		virtual bool Modal_Backdrop_Rect(int & x, int & y, int & w, int & h) const override
 		{
 			if (!GameActive || Video_Shell_Presenting()) return(ShellScreenClass::Modal_Backdrop_Rect(x, y, w, h));
-			return(Design_Rect_To_Backdrop(SHELL_MARGIN - 24.0f, 72.0f, SHELL_CONTENT_W + 48.0f, SHELL_FOOT_Y + SHELL_FOOT_H - 48.0f, x, y, w, h));
+			return(Design_Rect_To_Backdrop(SHELL_MARGIN - 24.0f, 16.0f, SHELL_CONTENT_W + 48.0f, SHELL_DESIGN_HEIGHT - 32.0f, x, y, w, h));
 		}
 		virtual int Click(int id, int arg, int direction) override;
 		virtual int Key(int code, int key) override;
+		virtual bool Owns_Global_Key(int key) const override
+		{
+			return(ScreenCapLogic::Shell_Owns_Global_Key(Text_Active(), Capturing, key, VK_F1, VK_F24));
+		}
 		virtual void Drag(int id, int arg, float fraction) override;
+		virtual void Release(int, int) override {ScrollBar.Release();}
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual bool Tick(DWORD now) override;
 		virtual int Abandoned(void) override {Init_Hotkeys(); Restore_Modifiers(); return(0);}
@@ -117,6 +158,7 @@ class HotkeyScreenClass : public ShellScreenClass
 
 	private:
 		void Fill_Commands(void);
+		void Select_Category(int category, int step = 0);
 		int Key_Of(KeyEntryType const & entry) const;
 		void Unbind(KeyEntryType const & entry);
 		void Assign(KeyEntryType const & entry, int key);
@@ -124,6 +166,15 @@ class HotkeyScreenClass : public ShellScreenClass
 		void Keep_Visible(void);
 		std::string Key_Name(int key) const;
 		KeyEntryType const * Current(void) const;
+		void Rebuild_Caps(void);
+		int Layer(void) const;
+		int Half_Rows(void) const;
+		bool Refuse(KeyEntryType const & entry, int key);
+		void Click_Cap(int index);
+		void Pick_Key(int vk);
+		void Draw_Keyboard(ShellCanvasClass & canvas);
+		void Draw_List(ShellCanvasClass & canvas);
+		void Draw_Detail(ShellCanvasClass & canvas);
 
 		std::vector<std::string> Categories;
 		int Category;
@@ -131,10 +182,15 @@ class HotkeyScreenClass : public ShellScreenClass
 		KeyNumType SavedModifiers[MODIFIER_ROW_COUNT];
 		int Selected;
 		int Scroll;
-		int Rows;
+		ShellRowScrollClass ScrollBar;
 		bool Capturing;
 		std::string Status;
 		bool Changed;
+		std::vector<KeyCaps::CapType> Caps;
+		HKL Layout;
+		// The modifiers held down, and the layer picked by clicking; -1 follows the picked command.
+		int Held;
+		int Picked;
 };
 
 
@@ -145,10 +201,13 @@ HotkeyScreenClass::HotkeyScreenClass(void) :
 	SavedModifiers(),
 	Selected(0),
 	Scroll(0),
-	Rows(18),
 	Capturing(false),
 	Status(),
-	Changed(false)
+	Changed(false),
+	Caps(),
+	Layout(nullptr),
+	Held(0),
+	Picked(-1)
 {
 	if (Video_Shell_Presenting()) {
 		// Opened from the Options page on the holotable, it is a page on the holotable too (queue/w2/holopages-2520.md,
@@ -173,6 +232,17 @@ HotkeyScreenClass::HotkeyScreenClass(void) :
 	}
 	Categories.push_back(MODIFIER_CATEGORY);
 	Fill_Commands();
+	Rebuild_Caps();
+}
+
+
+void HotkeyScreenClass::Select_Category(int category, int step)
+{
+	if (category == Category || category < 0 || category >= (int)Categories.size()) return;
+	Transition_Section(0, step != 0 ? step : category - Category);
+	Category = category;
+	Fill_Commands();
+	Status.clear();
 }
 
 
@@ -202,6 +272,56 @@ void HotkeyScreenClass::Fill_Commands(void)
 	Selected = 0;
 	Scroll = 0;
 	Capturing = false;
+	Picked = -1;
+}
+
+
+void HotkeyScreenClass::Shot_Categories(void)
+{
+	int const first = Category;
+	Shot_Key(VK_RIGHT);
+	Holo_Shot_Passes(24);
+	bool const changed = Category != first && HoloShellClass::Get().Navigation_Layout().Parts.Count >= 2;
+	Shot_Key(VK_LEFT);
+	Holo_Shot_Passes(24);
+	DebugString("HoloInput: hotkeys category and assignment round trip: %s\n", changed && Category == first ? "ok" : "FAILED");
+}
+
+
+void HotkeyScreenClass::Shot_Keyboard(char const * folder, char const * scheme)
+{
+	int const alt = KeyCaps::Index_Of(Caps, VK_MENU);
+	int const a = KeyCaps::Index_Of(Caps, 'A');
+	int const del = KeyCaps::Index_Of(Caps, VK_DELETE);
+	bool const focus = GameInFocus;
+	GameInFocus = true;
+	bool const stills = HiddenSurface->Get_Height() <= 1080;
+	char name[96];
+
+	Shot_Click(KH_KEY, alt);
+	Shot_Click(KH_KEY, a);
+	Holo_Shot_Passes(24, true);
+	bool const picked = Current() != nullptr && Current()->Command != nullptr && strcmp(Current()->Command->Get_Unique_Name(), "AttackMove") == 0;
+	std::snprintf(name, sizeof(name), "p2_hotkeys_%s_alt", scheme);
+	if (stills) Holo_Shot_Still(folder, name);
+
+	// Plain Delete belongs to another command, so the capture refuses it and waits on.
+	bool refused = false;
+	if (picked) {
+		int const before = Key_Of(*Current());
+		Shot_Click(KH_SET, 0);
+		Shot_Click(KH_KEY, alt);
+		Shot_Click(KH_KEY, del);
+		Holo_Shot_Passes(24, true);
+		refused = Capturing && !Status.empty() && Key_Of(*Current()) == before;
+		std::snprintf(name, sizeof(name), "p2_hotkeys_%s_reserved", scheme);
+		if (stills) Holo_Shot_Still(folder, name);
+		if (Capturing) Shot_Key(VK_ESCAPE);
+	}
+	GameInFocus = focus;
+	DebugString("HoloInput: hotkeys keyboard click: %s, reserved key: %s\n", picked ? "ok" : "FAILED", refused ? "ok" : "FAILED");
+	Select_Category(0);
+	Status.clear();
 }
 
 
@@ -213,7 +333,9 @@ void HotkeyScreenClass::Shoot(char const * command, char const * path)
 		for (int index = 0; index < (int)Entries.size(); index++) {
 			if (Entries[index].Command != nullptr && strcmp(Entries[index].Command->Get_Unique_Name(), command) == 0) {
 				Selected = index;
-				Scroll = std::max(0, index - 3);
+				Scroll = 0;
+				Picked = -1;
+				Keep_Visible();
 				Snapshot(path, 1920, 1080);
 				return;
 			}
@@ -275,6 +397,7 @@ void HotkeyScreenClass::Assign(KeyEntryType const & entry, int key)
 		*_Modifiers[entry.ModifierIndex].Key1 = (KeyNumType)key;
 		*_Modifiers[entry.ModifierIndex].Key2 = (KeyNumType)key;
 		Changed = true;
+		Rebuild_Caps();
 		return;
 	}
 	if (HotkeyCommands.Is_Present(key)) {
@@ -287,6 +410,8 @@ void HotkeyScreenClass::Assign(KeyEntryType const & entry, int key)
 	HotkeyCommands.Remove_Index(key);
 	HotkeyCommands.Add_Index(key, entry.Command);
 	Changed = true;
+	// The key beside the left Shift is drawn once something is bound to it.
+	Rebuild_Caps();
 }
 
 
@@ -298,151 +423,406 @@ std::string HotkeyScreenClass::Key_Name(int key) const
 	char buffer[128];
 	buffer[0] = '\0';
 	Build_Hotkey_String((KeyNumType)key, buffer);
-	return(std::string(buffer));
+	return(Shell_From_Ansi(buffer));
+}
+
+
+void HotkeyScreenClass::Rebuild_Caps(void)
+{
+	Layout = GetKeyboardLayout(0);
+	wchar_t name[KL_NAMELENGTH] = {};
+	bool const us = GetKeyboardLayoutNameW(name) && std::wcscmp(name + 4, L"0409") == 0;
+	bool bound = false;
+	for (int index = 0; index < HotkeyCommands.Count(); index++) {
+		if ((HotkeyCommands.Fetch_ID_By_Position(index) & 0xFF) == VK_OEM_102) bound = true;
+	}
+	for (ModifierRowType const & row : _Modifiers) {
+		if ((*row.Key1 & 0xFF) == VK_OEM_102) bound = true;
+	}
+	Caps = KeyCaps::Build([](UINT code, UINT type) {return(MapVirtualKeyW(code, type));}, !us || bound);
+}
+
+
+// The modifiers whose keys the keyboard shows.
+int HotkeyScreenClass::Layer(void) const
+{
+	if (Held != 0) return(Held);
+	if (Picked >= 0) return(Picked);
+	KeyEntryType const * entry = Current();
+	if (entry == nullptr || entry->ModifierIndex >= 0) return(0);
+	return(Key_Of(*entry) & MODIFIER_BITS);
+}
+
+
+// The rows of each of the list's two columns.
+int HotkeyScreenClass::Half_Rows(void) const
+{
+	return(std::max(LIST_ROWS, ((int)Entries.size() + 1) / 2));
 }
 
 
 void HotkeyScreenClass::Keep_Visible(void)
 {
-	if (Selected < Scroll) Scroll = Selected;
-	if (Selected >= Scroll + Rows) Scroll = Selected - Rows + 1;
-	Scroll = std::clamp(Scroll, 0, std::max(0, (int)Entries.size() - Rows));
+	int const half = Half_Rows();
+	int const line = std::max(0, Selected) % half;
+	if (line < Scroll) Scroll = line;
+	if (line >= Scroll + LIST_ROWS) Scroll = line - LIST_ROWS + 1;
+	Scroll = std::clamp(Scroll, 0, half - LIST_ROWS);
 }
 
 
 bool HotkeyScreenClass::Tick(DWORD now)
 {
+	bool changed = false;
+	if (GetKeyboardLayout(0) != Layout) {
+		Rebuild_Caps();
+		changed = true;
+	}
+	int held = 0;
+	if (GameInFocus) {
+		if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) held |= WWKEY_SHIFT_BIT;
+		if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) held |= WWKEY_CTRL_BIT;
+		if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) held |= WWKEY_ALT_BIT;
+	}
+	if (held != Held) {
+		Held = held;
+		changed = true;
+	}
 	// The capture prompt pulses while it waits for a key.
-	return(Capturing);
+	return(Capturing || changed);
+}
+
+
+/// <summary>
+/// Says why a key the hotkeys load takes back cannot be given to the entry, if it cannot.
+/// </summary>
+bool HotkeyScreenClass::Refuse(KeyEntryType const & entry, int key)
+{
+	char const * const owner = KeyCaps::Reserved_Owner(key);
+	if (owner == nullptr) return(false);
+	// A held modifier keeps Delete; Escape cancels the capture from the keyboard, so no click binds it either.
+	if (entry.ModifierIndex >= 0 && key != VK_ESCAPE) return(false);
+	if (entry.Command != nullptr && strcmp(entry.Command->Get_Unique_Name(), owner) == 0) return(false);
+	Status = Shell_Upper(Key_Name(key).c_str()) + " IS RESERVED";
+	return(true);
+}
+
+
+void HotkeyScreenClass::Pick_Key(int vk)
+{
+	if (vk == 0) return;
+	int const layer = Layer();
+	auto pick_modifier = [&]() -> bool {
+		for (int row = 0; row < MODIFIER_ROW_COUNT; row++) {
+			if (KeyCaps::Fold_Modifier(*_Modifiers[row].Key1 & 0xFF) != vk) continue;
+			Select_Category((int)Categories.size() - 1);
+			Selected = row;
+			Picked = -1;
+			Status.clear();
+			Keep_Visible();
+			return(true);
+		}
+		return(false);
+	};
+	// In the Modifiers section a lit key is a modifier's, whatever command also has it.
+	if (Category == (int)Categories.size() - 1 && pick_modifier()) return;
+
+	if (HotkeyCommands.Is_Present((KeyNumType)(vk | layer))) {
+		CommandClass const * command = HotkeyCommands[(KeyNumType)(vk | layer)];
+		char const * const section = command != nullptr ? command->Get_Category() : nullptr;
+		if (section != nullptr) {
+			for (int category = 0; category < (int)Categories.size(); category++) {
+				if (stricmp(Categories[category].c_str(), section) != 0) continue;
+				Select_Category(category);
+				for (int index = 0; index < (int)Entries.size(); index++) {
+					if (Entries[index].Command == command) {
+						Selected = index;
+						Picked = layer;
+						Status.clear();
+						Keep_Visible();
+						return;
+					}
+				}
+			}
+		}
+	}
+	if (layer == 0) pick_modifier();
+}
+
+
+void HotkeyScreenClass::Click_Cap(int index)
+{
+	if (index < 0 || index >= (int)Caps.size()) return;
+	int const vk = Caps[index].Vk;
+	int const altvk = Caps[index].AltVk;
+	int const bit = KeyCaps::Modifier_Bit(vk);
+	KeyEntryType const * entry = Current();
+
+	if (Capturing && entry != nullptr) {
+		if (entry->ModifierIndex < 0 && bit != 0) {
+			Picked = Layer() ^ bit;
+			return;
+		}
+		if (!KeyCaps::Assignable(vk)) return;
+		int const key = entry->ModifierIndex >= 0 ? vk : (vk | Layer());
+		if (Refuse(*entry, key)) return;
+		Capturing = false;
+		Assign(*entry, key);
+		Picked = -1;
+		return;
+	}
+
+	bool const modifiers = !Categories.empty() && Category == (int)Categories.size() - 1;
+	if (bit != 0) {
+		if (modifiers) {
+			for (int row = 0; row < MODIFIER_ROW_COUNT; row++) {
+				if (KeyCaps::Fold_Modifier(*_Modifiers[row].Key1 & 0xFF) == vk) {
+					Selected = row;
+					Status.clear();
+					Keep_Visible();
+					break;
+				}
+			}
+		} else {
+			Picked = Layer() ^ bit;
+		}
+		return;
+	}
+
+	// The key itself, or what it sends with Num Lock off.
+	int const layer = Layer();
+	if (altvk != 0 && !HotkeyCommands.Is_Present((KeyNumType)(vk | layer)) && KeyCaps::Index_Of(Caps, altvk) < 0) {
+		Pick_Key(altvk);
+	} else {
+		Pick_Key(vk);
+	}
+}
+
+
+void HotkeyScreenClass::Draw_Keyboard(ShellCanvasClass & canvas)
+{
+	Panel(canvas, COMMAND_AREA.X, COMMAND_AREA.Y, COMMAND_AREA.W, KEYBOARD_H);
+
+	int const layer = Layer();
+	bool const modifiers = !Categories.empty() && Category == (int)Categories.size() - 1;
+	std::string const section = Category >= 0 && Category < (int)Categories.size() ? Categories[Category] : std::string();
+	KeyEntryType const * const entry = Current();
+
+	for (int index = 0; index < (int)Caps.size(); index++) {
+		KeyCaps::CapType const & cap = Caps[index];
+		float const x = KEY_X + cap.X * KEY_UNIT;
+		float const y = KEY_Y + cap.Y * KEY_UNIT;
+		float const w = cap.W * KEY_UNIT - KEY_GAP;
+		float const h = cap.H * KEY_UNIT - KEY_GAP;
+		int const bit = KeyCaps::Modifier_Bit(cap.Vk);
+
+		bool used = false;
+		bool lit = false;
+		bool chosen = false;
+		std::string tip;
+		for (int binding = 0; binding < HotkeyCommands.Count(); binding++) {
+			int const key = HotkeyCommands.Fetch_ID_By_Position(binding);
+			if ((key & MODIFIER_BITS) != layer || (key & ~(MODIFIER_BITS | 0xFF)) != 0) continue;
+			if (!KeyCaps::Shows(Caps, index, KeyCaps::Fold_Modifier(key & 0xFF))) continue;
+			CommandClass const * const command = HotkeyCommands.Fetch_By_Position(binding);
+			if (command == nullptr) continue;
+			used = true;
+			if (tip.empty() && command->Get_Display_Name() != nullptr) tip = command->Get_Display_Name();
+			char const * const category = command->Get_Category();
+			if (category != nullptr && stricmp(category, section.c_str()) == 0) lit = true;
+			if (entry != nullptr && entry->Command == command) chosen = true;
+		}
+		if (modifiers || layer == 0) {
+			std::string held_by;
+			for (int row = 0; row < MODIFIER_ROW_COUNT; row++) {
+				if (!KeyCaps::Shows(Caps, index, KeyCaps::Fold_Modifier(*_Modifiers[row].Key1 & 0xFF))) continue;
+				used = true;
+				if (!held_by.empty()) held_by += ", ";
+				held_by += _Modifiers[row].Name;
+				if (modifiers) lit = true;
+				if (entry != nullptr && entry->ModifierIndex == row) chosen = true;
+			}
+			if (!held_by.empty() && (modifiers || tip.empty())) tip = held_by;
+		}
+		if (Capturing) chosen = false;
+
+		bool const held = (layer & bit) != 0;
+		bool const hover = Is_Hover(KH_KEY, index);
+		unsigned ink = SHELL_SOFT;
+		int alpha = 255;
+		if (chosen || held) {
+			ink = Shell_Focus(canvas, x, y, w, h, ShellFocusPaletteType(), true).Ink;
+			canvas.Fill(x, y, w, h, Shell_Highlight(canvas), ShellSkin::FOCUS_TINT_ALPHA);
+			canvas.Frame(x, y, w, h, 4.0f, Shell_Highlight(canvas));
+		} else if (lit) {
+			ink = Shell_Focus(canvas, x, y, w, h, ShellFocusPaletteType(), true).Ink;
+		} else if (used || bit != 0) {
+			Shell_Quiet_Ground(canvas, x, y, w, h, true);
+		} else {
+			canvas.Fill(x, y, w, h, SHELL_RULE, 60);
+			ink = SHELL_RULE2;
+			alpha = 180;
+		}
+		if (hover && !chosen && !held) canvas.Frame(x, y, w, h, 2.0f, SHELL_SOFT);
+
+		float const cx = x + w / 2.0f;
+		float const cy = y + h / 2.0f;
+		if (cap.Vk == VK_UP || cap.Vk == VK_DOWN || cap.Vk == VK_LEFT || cap.Vk == VK_RIGHT) {
+			float const dx = cap.Vk == VK_LEFT ? -1.0f : (cap.Vk == VK_RIGHT ? 1.0f : 0.0f);
+			float const dy = cap.Vk == VK_UP ? -1.0f : (cap.Vk == VK_DOWN ? 1.0f : 0.0f);
+			float const arrow[6] = {
+				cx + dx * 12.0f, cy + dy * 12.0f,
+				cx - dx * 8.0f + dy * 14.0f, cy - dy * 8.0f + dx * 14.0f,
+				cx - dx * 8.0f - dy * 14.0f, cy - dy * 8.0f - dx * 14.0f,
+			};
+			canvas.Polygon(arrow, 3, ink, alpha);
+		} else if (!cap.Legend.empty()) {
+			int letters = 0;
+			for (char const c : cap.Legend) {
+				if (((unsigned char)c & 0xC0) != 0x80) letters++;
+			}
+			float const size = letters == 1 ? 40.0f : 30.0f;
+			canvas.Text(cx, cy - size * 0.6f, cap.Legend.c_str(), SHELL_FONT_BODY_BOLD, size, ink, SHELL_ALIGN_CENTER, 0.0f, alpha);
+		}
+		Hit(x, y, w, h, KH_KEY, index);
+		Tip(x, y, w, h, tip.c_str());
+	}
+}
+
+
+void HotkeyScreenClass::Draw_List(ShellCanvasClass & canvas)
+{
+	float const listx = COMMAND_AREA.X;
+	float const rowsy = LIST_Y + 20.0f;
+	float const rowsh = LIST_ROWS * LIST_PITCH;
+	Panel(canvas, listx, LIST_Y, LIST_W, LIST_H);
+
+	int const count = (int)Entries.size();
+	int const half = Half_Rows();
+	Scroll = std::clamp(Scroll, 0, half - LIST_ROWS);
+	// The scrollbar takes its room from both columns.
+	float const colw = half > LIST_ROWS ? 792.0f : 804.0f;
+	float const colpitch = colw + 16.0f;
+	Hit(listx, rowsy, LIST_W, rowsh, KH_COMMAND, -1);
+	for (int column = 0; column < 2; column++) {
+		for (int row = 0; row < LIST_ROWS && Scroll + row < half; row++) {
+			int const line = Scroll + row;
+			int const index = column * half + line;
+			if (index >= count) break;
+			KeyEntryType const & entry = Entries[index];
+			float const rx = listx + 8.0f + column * colpitch;
+			float const ry = rowsy + row * LIST_PITCH;
+			bool const selected = index == Selected;
+			ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
+			if (selected) {
+				// The chosen command's block is the focus mark (item 9).
+				mark = Shell_Focus(canvas, rx, ry, colw, LIST_PITCH - 6.0f);
+			} else if (Is_Hover(KH_COMMAND, index)) {
+				canvas.Fill(rx, ry, colw, LIST_PITCH - 6.0f, SHELL_PANEL2);
+			}
+			if (row + 1 < LIST_ROWS && line + 1 < half && index + 1 < count) Shell_Row_Rule(canvas, rx + 24.0f, ry + LIST_PITCH - 4.0f, colw - 48.0f);
+			std::string const key = Key_Name(Key_Of(entry));
+			char const * const shown = key.empty() ? SHELL_EN_DASH : key.c_str();
+			float const keyw = canvas.Measure(shown, SHELL_FONT_MONO, 24.0f);
+			Fit_Line(canvas, rx + 24.0f, ry + 16.0f, colw - 72.0f - keyw, entry.Name.c_str(), SHELL_FONT_BODY, 30.0f, selected ? mark.Ink : SHELL_WHITE);
+			unsigned const keyink = key.empty() ? (selected ? mark.InkSoft : SHELL_RULE2) : (selected ? mark.Accent : SHELL_SOFT);
+			canvas.Text(rx + colw - 24.0f, ry + 20.0f, shown, SHELL_FONT_MONO, 24.0f, keyink, SHELL_ALIGN_RIGHT);
+			Hit(rx, ry, colw, LIST_PITCH - 6.0f, KH_COMMAND, index);
+		}
+	}
+	if (ScrollBar.Draw(canvas, listx + LIST_W, rowsy, rowsh - 6.0f, half, LIST_ROWS, Scroll, Is_Hover_Id(KH_SCROLL))) {
+		Hit(listx + LIST_W - ScrollBar.WIDTH, rowsy, ScrollBar.WIDTH, rowsh - 6.0f, KH_SCROLL, 0, SHELL_HIT_DRAG);
+	}
+}
+
+
+void HotkeyScreenClass::Draw_Detail(ShellCanvasClass & canvas)
+{
+	Panel(canvas, DETAIL_X, LIST_Y, DETAIL_W, LIST_H);
+	KeyEntryType const * entry = Current();
+	if (entry == nullptr) return;
+
+	float const x = DETAIL_X + 40.0f;
+	float const width = DETAIL_W - 80.0f;
+	float const by = LIST_Y + LIST_H - 160.0f;
+	float y = LIST_Y + 44.0f;
+	std::vector<std::string> const title = Shell_Wrap(canvas, entry->Name.c_str(), SHELL_FONT_DISPLAY, 36.0f, width);
+	for (std::string const & line : title) {
+		canvas.Text(x, y, line.c_str(), SHELL_FONT_DISPLAY, 36.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
+		y += 52.0f;
+	}
+	y += 22.0f;
+
+	// A key the drawn keyboard lacks is named here.
+	int const key = Key_Of(*entry);
+	bool const elsewhere = key != 0 && !KeyCaps::On_Keyboard(Caps, KeyCaps::Fold_Modifier(key & 0xFF));
+	float const limit = elsewhere ? by - 150.0f : (Status.empty() ? by - 20.0f : by - 100.0f);
+	std::vector<std::string> const lines = Shell_Wrap(canvas, entry->Description.c_str(), SHELL_FONT_BODY, 28.0f, width);
+	int const room = std::max(1, (int)((limit - y) / 42.0f));
+	float const top = y;
+	for (int index = 0; index < (int)lines.size() && index < room; index++) {
+		std::string line = lines[index];
+		if (index + 1 == room && room < (int)lines.size()) {
+			// The whole text stays within reach as a tip.
+			line = Fit(canvas, (line + SHELL_ELLIPSIS).c_str(), SHELL_FONT_BODY, 28.0f, width);
+			Tip(x, top, width, room * 42.0f, entry->Description.c_str());
+		}
+		canvas.Text(x, y, line.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_SOFT);
+		y += 42.0f;
+	}
+	if (elsewhere) {
+		canvas.Text(x, by - 144.0f, Key_Name(key).c_str(), SHELL_FONT_MONO, 24.0f, Shell_Highlight(canvas));
+	}
+	if (!Status.empty()) {
+		// Wrapped short of the panel, since the tracking it is drawn with is not measured.
+		std::vector<std::string> const notes = Shell_Wrap(canvas, Status.c_str(), SHELL_FONT_MONO, 22.0f, width * 0.85f);
+		float ny = by - 90.0f;
+		for (std::string const & line : notes) {
+			canvas.Text(x, ny, line.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.1f);
+			ny += 34.0f;
+		}
+	}
+
+	float const bw = (width - 24.0f) / 2.0f;
+	if (Capturing) {
+		int const pulse = 170 + (int)(85.0f * (0.5f + 0.5f * std::sin(GetTickCount() / 160.0f)));
+		canvas.Fill(x, by, bw, 96.0f, Shell_Highlight(canvas), pulse);
+		canvas.Text(x + bw / 2.0f, by + 48.0f - 32.0f * 0.8f, "PRESS A KEY", SHELL_FONT_DISPLAY, 32.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
+	} else {
+		Button(canvas, x, by, bw, 96.0f, "SET KEY", KH_SET, 0, true);
+	}
+	Button(canvas, x + bw + 24.0f, by, bw, 96.0f, "CLEAR", KH_CLEAR, 0, false, key != 0);
 }
 
 
 void HotkeyScreenClass::Render(ShellCanvasClass & canvas)
 {
 	if (GameActive && !Video_Shell_Presenting()) {
-		float const fx = SHELL_MARGIN - 24.0f, fy = 72.0f, fw = SHELL_CONTENT_W + 48.0f, fh = SHELL_FOOT_Y + SHELL_FOOT_H - 48.0f;
-		Shell_Modal_Backing(canvas, fx, fy, fw, fh);
-		unsigned const trim = Holo_Page_Nod() ? 0xFF371Eu : 0xFFAD55u;
-		canvas.Fill(fx, fy, fw, 3.0f, trim);
-		canvas.Fill(fx, fy + fh - 3.0f, fw, 3.0f, trim);
+		Shell_Match_Frame(canvas);
 	}
 	std::vector<ShellTileType> tiles = {
-		{"COMMANDS", std::to_string(AllCommands.Count() + MODIFIER_ROW_COUNT), SHELL_WHITE, SHELL_BLACK},
 		{"STATUS", Changed ? "UNSAVED" : "SAVED", Changed ? SHELL_AMBER : SHELL_GREEN, SHELL_BLACK},
 	};
 	Header(canvas, "HOTKEYS", "", tiles);
 
 	// Categories.
 	float navx = SHELL_MARGIN;
-	float navw = 600.0f;
+	float navw = CATEGORY_WIDTH;
 	float ny = SHELL_BODY_Y;
-	for (int index = 0; index < (int)Categories.size() && ny + 92.0f < SHELL_FOOT_Y - 40.0f; index++) {
+	for (int index = 0; index < (int)Categories.size() && ny + CATEGORY_H <= SHELL_FOOT_Y - 40.0f; index++) {
 		bool on = index == Category;
 		bool hover = Is_Hover(KH_CATEGORY, index);
 		// The open category is the focus mark (item 9); the list is one column.
-		bool const end = index + 1 == (int)Categories.size() || ny + 102.0f + 92.0f >= SHELL_FOOT_Y - 40.0f;
-		unsigned const ink = Shell_Open_Cell(canvas, navx, ny, navw, 92.0f, 10.0f, index == 0, end, on, hover).Ink;
-		Fit_Line(canvas, navx + 32.0f, ny + 28.0f, navw - 64.0f, Shell_Upper(Categories[index].c_str()).c_str(), SHELL_FONT_DISPLAY, 28.0f, ink, SHELL_ALIGN_LEFT, 0.08f);
-		Hit(navx, ny, navw, 92.0f, KH_CATEGORY, index);
-		ny += 102.0f;
+		bool const end = index + 1 == (int)Categories.size() || ny + 2.0f * CATEGORY_H + CATEGORY_GAP > SHELL_FOOT_Y - 40.0f;
+		unsigned const ink = Shell_Open_Cell(canvas, navx, ny, navw, CATEGORY_H, CATEGORY_GAP, index == 0, end, on, hover).Ink;
+		Fit_Line(canvas, navx + 32.0f, ny + 38.0f, navw - 64.0f, Shell_Upper(Categories[index].c_str()).c_str(), SHELL_FONT_DISPLAY, 34.0f, ink, SHELL_ALIGN_LEFT, 0.08f);
+		Hit(navx, ny, navw, CATEGORY_H, KH_CATEGORY, index);
+		ny += CATEGORY_H + CATEGORY_GAP;
 	}
 
-	// Commands.
-	float listx = navx + navw + 40.0f;
-	float listw = 1640.0f;
-	float listy = SHELL_BODY_Y;
-	float listh = SHELL_FOOT_Y - 40.0f - listy;
-	float rowh = 72.0f;
-	Panel(canvas, listx, listy, listw, listh);
-	canvas.Text(listx + 32.0f, listy + 22.0f, "COMMAND", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	canvas.Text(listx + listw - 64.0f, listy + 22.0f, "KEY", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
-	float rowsy = listy + 78.0f;
-	Rows = std::max(1, (int)((listh - 86.0f) / rowh));
-	Scroll = std::clamp(Scroll, 0, std::max(0, (int)Entries.size() - Rows));
-	Hit(listx, rowsy, listw, Rows * rowh, KH_COMMAND, -1);
-	for (int row = 0; row < Rows && Scroll + row < (int)Entries.size(); row++) {
-		int index = Scroll + row;
-		KeyEntryType const & entry = Entries[index];
-		float ry = rowsy + row * rowh;
-		bool selected = index == Selected;
-		bool hover = Is_Hover(KH_COMMAND, index);
-		ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
-		if (selected) {
-			// The chosen command's block is the focus mark (item 9).
-			mark = Shell_Focus(canvas, listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f);
-		} else if (hover) {
-			canvas.Fill(listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f, SHELL_PANEL2);
-		}
-		if (row + 1 < Rows && index + 1 < (int)Entries.size()) Shell_Row_Rule(canvas, listx + 32.0f, ry + rowh - 4.0f, listw - 96.0f);
-		Fit_Line(canvas, listx + 32.0f, ry + 16.0f, listw - 620.0f, entry.Name.c_str(), SHELL_FONT_BODY, 30.0f, selected ? mark.Ink : SHELL_WHITE);
-		std::string key = Key_Name(Key_Of(entry));
-		if (!key.empty()) {
-			float kw = canvas.Measure(key.c_str(), SHELL_FONT_MONO, 24.0f) + 32.0f;
-			float kx = listx + listw - 64.0f - kw;
-			canvas.Text(kx + 16.0f, ry + 20.0f, key.c_str(), SHELL_FONT_MONO, 24.0f, selected ? mark.Ink : SHELL_SOFT);
-		} else {
-			canvas.Text(listx + listw - 64.0f, ry + 20.0f, SHELL_EN_DASH, SHELL_FONT_MONO, 24.0f, selected ? mark.InkSoft : SHELL_RULE2, SHELL_ALIGN_RIGHT);
-		}
-		Hit(listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f, KH_COMMAND, index);
-	}
-	if ((int)Entries.size() > Rows) {
-		float trackh = Rows * rowh;
-		float thumb = std::max(60.0f, trackh * Rows / Entries.size());
-		float ty = rowsy + (trackh - thumb) * (Scroll / (float)(Entries.size() - Rows));
-		canvas.Fill(listx + listw - 24.0f, rowsy, 8.0f, trackh, SHELL_RULE);
-		canvas.Fill(listx + listw - 24.0f, ty, 8.0f, thumb, Is_Hover_Id(KH_SCROLL) ? SHELL_WHITE : SHELL_SOFT);
-		Hit(listx + listw - 36.0f, rowsy, 32.0f, trackh, KH_SCROLL, 0, SHELL_HIT_DRAG);
-	}
-
-	// The command or modifier picked, its key, and the capture.
-	float px = listx + listw + 40.0f;
-	float pw = SHELL_MARGIN + SHELL_CONTENT_W - px;
-	Panel(canvas, px, listy, pw, listh);
-	float y = Panel_Head(canvas, px, listy, pw, "CMD", "ASSIGNMENT", SHELL_BLUE) + 40.0f;
-	KeyEntryType const * entry = Current();
-	if (entry != nullptr) {
-		std::vector<std::string> title = Shell_Wrap(canvas, entry->Name.c_str(), SHELL_FONT_DISPLAY, 36.0f, pw - 80.0f);
-		for (std::string const & line : title) {
-			canvas.Text(px + 40.0f, y, line.c_str(), SHELL_FONT_DISPLAY, 36.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
-			y += 52.0f;
-		}
-		y += 16.0f;
-		std::vector<std::string> lines = Shell_Wrap(canvas, entry->Description.c_str(), SHELL_FONT_BODY, 28.0f, pw - 80.0f);
-		for (std::string const & line : lines) {
-			canvas.Text(px + 40.0f, y, line.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_SOFT);
-			y += 42.0f;
-		}
-
-		y = std::max(y + 40.0f, listy + 620.0f);
-		canvas.Text(px + 40.0f, y, "CURRENT KEY", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-		float boxy = y + 34.0f;
-		float boxh = 150.0f;
-		if (Capturing) {
-			int pulse = 120 + (int)(100.0f * (0.5f + 0.5f * std::sin(GetTickCount() / 160.0f)));
-			canvas.Fill(px + 40.0f, boxy, pw - 80.0f, boxh, SHELL_AMBER, pulse);
-			canvas.Text(px + pw / 2.0f, boxy + 36.0f, "PRESS A KEY", SHELL_FONT_DISPLAY, 40.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
-			char const * hint = (entry->ModifierIndex >= 0) ? ("PRESS ANY KEY OR MODIFIER " SHELL_DOT " ESC TO CANCEL") : ("WITH SHIFT, CTRL OR ALT IF YOU LIKE " SHELL_DOT " ESC TO CANCEL");
-			canvas.Text(px + pw / 2.0f, boxy + 96.0f, hint, SHELL_FONT_MONO, 20.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
-		} else {
-			std::string key = Key_Name(Key_Of(*entry));
-			canvas.Fill(px + 40.0f, boxy, pw - 80.0f, boxh, SHELL_BLACK);
-			canvas.Text(px + pw / 2.0f, boxy + 46.0f, key.empty() ? "NOT ASSIGNED" : key.c_str(), SHELL_FONT_DISPLAY, 44.0f, key.empty() ? SHELL_MUTED : SHELL_WHITE, SHELL_ALIGN_CENTER, 0.08f);
-		}
-
-		float by = boxy + boxh + 32.0f;
-		float bw = (pw - 80.0f - 24.0f) / 2.0f;
-		Button(canvas, px + 40.0f, by, bw, 96.0f, Capturing ? "WAITING" SHELL_ELLIPSIS : "SET KEY", KH_SET, 0, true, !Capturing);
-		Button(canvas, px + 40.0f + bw + 24.0f, by, bw, 96.0f, "CLEAR", KH_CLEAR, 0, false, Key_Of(*entry) != 0);
-
-		if (!Status.empty()) {
-			std::vector<std::string> notes = Shell_Wrap(canvas, Status.c_str(), SHELL_FONT_MONO, 22.0f, pw - 80.0f);
-			float ny2 = by + 130.0f;
-			for (std::string const & line : notes) {
-				canvas.Text(px + 40.0f, ny2, line.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.1f);
-				ny2 += 34.0f;
-			}
-		}
-	}
+	Draw_Keyboard(canvas);
+	Draw_List(canvas);
+	Draw_Detail(canvas);
 
 	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "CANCEL", KH_CANCEL, 0, false);
 	Button(canvas, SHELL_MARGIN + 464.0f, SHELL_FOOT_Y, 520.0f, SHELL_FOOT_H, "RESET ALL", KH_RESET, 0, false);
@@ -453,7 +833,7 @@ void HotkeyScreenClass::Render(ShellCanvasClass & canvas)
 void HotkeyScreenClass::Drag(int id, int arg, float fraction)
 {
 	if (id == KH_SCROLL) {
-		Scroll = (int)(fraction * std::max(0, (int)Entries.size() - Rows) + 0.5f);
+		Scroll = ScrollBar.Drag(fraction);
 	}
 }
 
@@ -461,34 +841,34 @@ void HotkeyScreenClass::Drag(int id, int arg, float fraction)
 void HotkeyScreenClass::Wheel(int id, int arg, int steps)
 {
 	if (id == KH_COMMAND || id == KH_SCROLL) {
-		Scroll = std::clamp(Scroll - steps * 3, 0, std::max(0, (int)Entries.size() - Rows));
+		Scroll = std::clamp(Scroll - steps * 3, 0, Half_Rows() - LIST_ROWS);
 	} else if (id == KH_CATEGORY) {
-		Category = std::clamp(Category - steps, 0, std::max(0, (int)Categories.size() - 1));
-		Fill_Commands();
+		Select_Category(Category - steps);
 	}
 }
 
 
 int HotkeyScreenClass::Click(int id, int arg, int direction)
 {
-	if (Capturing && id != KH_SET) {
+	if (Capturing && id != KH_SET && id != KH_KEY) {
 		Capturing = false;
 	}
 
 	switch (id) {
 		case KH_CATEGORY:
-			if (arg != Category) {
-				Category = arg;
-				Fill_Commands();
-				Status.clear();
-			}
+			Select_Category(arg);
 			break;
 
 		case KH_COMMAND:
 			if (arg >= 0) {
 				Selected = arg;
+				Picked = -1;
 				Status.clear();
 			}
+			break;
+
+		case KH_KEY:
+			Click_Cap(arg);
 			break;
 
 		case KH_SET:
@@ -522,6 +902,8 @@ int HotkeyScreenClass::Click(int id, int arg, int direction)
 					SavedModifiers[i] = *_Modifiers[i].Key1;
 				}
 				Options.Save_Settings();
+				Rebuild_Caps();
+				Picked = -1;
 				Changed = false;
 				Status = "KEYS RESET TO THE DEFAULTS";
 			}
@@ -572,8 +954,12 @@ int HotkeyScreenClass::Key(int code, int key)
 			if (norm == VK_LSHIFT || norm == VK_RSHIFT) norm = VK_SHIFT;
 			if (norm == VK_LCONTROL || norm == VK_RCONTROL) norm = VK_CONTROL;
 			if (norm == VK_LMENU || norm == VK_RMENU) norm = VK_MENU;
+			if (Refuse(*entry, norm)) {
+				return(-1);
+			}
 			Capturing = false;
 			Assign(*entry, norm);
+			Picked = -1;
 			return(-1);
 		}
 		// The modifiers alone are not a command key; the capture waits for what they go with.
@@ -584,9 +970,13 @@ int HotkeyScreenClass::Key(int code, int key)
 			Capturing = false;
 			return(-1);
 		}
+		if (entry != nullptr && Refuse(*entry, code | (key & MODIFIER_BITS))) {
+			return(-1);
+		}
 		Capturing = false;
 		if (entry != nullptr) {
 			Assign(*entry, code | (key & MODIFIER_BITS));
+			Picked = -1;
 		}
 		return(-1);
 	}
@@ -608,18 +998,20 @@ int HotkeyScreenClass::Key(int code, int key)
 			break;
 		case VK_UP:
 			Selected = std::max(0, Selected - 1);
+			Picked = -1;
 			Keep_Visible();
 			break;
 		case VK_DOWN:
 			Selected = std::min((int)Entries.size() - 1, Selected + 1);
+			Picked = -1;
 			Keep_Visible();
 			break;
 		case VK_LEFT:
 		case VK_RIGHT:
 			if (!Categories.empty()) {
 				int count = (int)Categories.size();
-				Category = (Category + (code == VK_LEFT ? count - 1 : 1)) % count;
-				Fill_Commands();
+				int const step = code == VK_LEFT ? -1 : 1;
+				Select_Category((Category + count + step) % count, step);
 			}
 			break;
 	}
@@ -698,13 +1090,16 @@ class HotkeyHelpScreenClass : public ShellScreenClass
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
+		virtual HoloRectType Navigation_Region(void) const override {return COMMAND_AREA;}
 		virtual int Click(int id, int arg, int direction) override;
 		virtual int Key(int code, int key) override;
 		virtual void Drag(int id, int arg, float fraction) override;
+		virtual void Release(int, int) override {ScrollBar.Release();}
 		virtual void Wheel(int id, int arg, int steps) override;
 
 	private:
 		void Filter_Category(void);
+		void Select_Category(int category, int step = 0);
 		void Keep_Visible(void);
 		HotkeyHelp::HelpRow const * Current(void) const;
 
@@ -715,6 +1110,7 @@ class HotkeyHelpScreenClass : public ShellScreenClass
 		int Selected;
 		int Scroll;
 		int Rows;
+		ShellRowScrollClass ScrollBar;
 };
 
 HotkeyHelpScreenClass::HotkeyHelpScreenClass(void) :
@@ -730,6 +1126,7 @@ HotkeyHelpScreenClass::HotkeyHelpScreenClass(void) :
 		Use_Holotable();
 	} else if (GameActive) {
 		Use_Backdrop(215);
+		Use_MenuStudio_Skin();
 	}
 
 	std::vector<HotkeyHelp::CommandInput> inputs;
@@ -781,6 +1178,15 @@ HotkeyHelpScreenClass::HotkeyHelpScreenClass(void) :
 	Filter_Category();
 }
 
+void HotkeyHelpScreenClass::Select_Category(int category, int step)
+{
+	if (category == Category || category < 0 || category >= (int)Categories.size()) return;
+	Transition_Section(0, step != 0 ? step : category - Category);
+	Category = category;
+	Filter_Category();
+}
+
+
 void HotkeyHelpScreenClass::Filter_Category(void)
 {
 	VisibleRows.clear();
@@ -815,41 +1221,29 @@ HotkeyHelp::HelpRow const * HotkeyHelpScreenClass::Current(void) const
 
 void HotkeyHelpScreenClass::Render(ShellCanvasClass & canvas)
 {
-	int unavailable_count = 0;
-	int conflict_count = 0;
-	for (HotkeyHelp::HelpRow const & row : AllRows) {
-		if (!row.Available) unavailable_count++;
-		if (row.Conflict) conflict_count++;
-	}
-	std::vector<ShellTileType> tiles = {
-		{"VISIBLE", std::to_string(AllRows.size()), SHELL_WHITE, SHELL_BLACK},
-		{"CONFLICTS", std::to_string(conflict_count), conflict_count > 0 ? SHELL_AMBER : SHELL_GREEN, SHELL_BLACK},
-		{"LOCKED", std::to_string(unavailable_count), unavailable_count > 0 ? SHELL_MUTED : SHELL_GREEN, SHELL_BLACK},
-	};
-	Header(canvas, "HOTKEY HELP", "READ-ONLY " SHELL_DOT " CURRENT COMMANDS AND BINDINGS", tiles);
+	Header(canvas, "HOTKEY HELP", "", {});
 
 	float navx = SHELL_MARGIN;
-	float navw = 600.0f;
+	float navw = CATEGORY_WIDTH;
 	float ny = SHELL_BODY_Y;
-	for (int index = 0; index < (int)Categories.size() && ny + 92.0f < SHELL_FOOT_Y - 40.0f; index++) {
+	for (int index = 0; index < (int)Categories.size() && ny + CATEGORY_H <= SHELL_FOOT_Y - 40.0f; index++) {
 		bool const on = index == Category;
 		bool const hover = Is_Hover(HH_CATEGORY, index);
-		bool const end = index + 1 == (int)Categories.size() || ny + 102.0f + 92.0f >= SHELL_FOOT_Y - 40.0f;
-		unsigned const ink = Shell_Open_Cell(canvas, navx, ny, navw, 92.0f, 10.0f, index == 0, end, on, hover).Ink;
-		Fit_Line(canvas, navx + 32.0f, ny + 28.0f, navw - 64.0f, Shell_Upper(Categories[index].c_str()).c_str(), SHELL_FONT_DISPLAY, 28.0f, ink, SHELL_ALIGN_LEFT, 0.08f);
-		Hit(navx, ny, navw, 92.0f, HH_CATEGORY, index);
-		ny += 102.0f;
+		bool const end = index + 1 == (int)Categories.size() || ny + 2.0f * CATEGORY_H + CATEGORY_GAP > SHELL_FOOT_Y - 40.0f;
+		unsigned const ink = Shell_Open_Cell(canvas, navx, ny, navw, CATEGORY_H, CATEGORY_GAP, index == 0, end, on, hover).Ink;
+		Fit_Line(canvas, navx + 32.0f, ny + 38.0f, navw - 64.0f, Shell_Upper(Categories[index].c_str()).c_str(), SHELL_FONT_DISPLAY, 34.0f, ink, SHELL_ALIGN_LEFT, 0.08f);
+		Hit(navx, ny, navw, CATEGORY_H, HH_CATEGORY, index);
+		ny += CATEGORY_H + CATEGORY_GAP;
 	}
 
-	float listx = navx + navw + 40.0f;
-	float listw = SHELL_MARGIN + SHELL_CONTENT_W - listx;
-	float listy = SHELL_BODY_Y;
+	float listx = COMMAND_AREA.X;
+	float listw = COMMAND_AREA.W;
+	float listy = COMMAND_AREA.Y;
 	float desc_h = 220.0f;
-	float listh = SHELL_FOOT_Y - 40.0f - listy - desc_h - 24.0f;
+	float listh = COMMAND_AREA.H - desc_h - 24.0f;
 	float rowh = 68.0f;
 	Panel(canvas, listx, listy, listw, listh);
 	canvas.Text(listx + 32.0f, listy + 22.0f, "COMMAND", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	canvas.Text(listx + listw - 660.0f, listy + 22.0f, "CATEGORY / STATE", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	canvas.Text(listx + listw - 64.0f, listy + 22.0f, "KEY", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 	float rowsy = listy + 76.0f;
 	Rows = std::max(1, (int)((listh - 86.0f) / rowh));
@@ -875,19 +1269,15 @@ void HotkeyHelpScreenClass::Render(ShellCanvasClass & canvas)
 		unsigned const name_ink = selected ? mark.Ink : (entry.Available ? SHELL_WHITE : SHELL_MUTED);
 		Fit_Line(canvas, listx + 32.0f, ry + 16.0f, listw - 720.0f, entry.DisplayName.c_str(), SHELL_FONT_BODY, 28.0f, name_ink);
 
-		std::string state_text = entry.Category;
-		unsigned state_ink = selected ? mark.InkSoft : SHELL_MUTED;
+		// The middle column speaks only of a command that is unavailable or in conflict.
 		if (!entry.Available) {
-			state_text = "UNAVAILABLE";
-			state_ink = selected ? mark.InkSoft : SHELL_AMBER;
+			Fit_Line(canvas, listx + listw - 660.0f, ry + 18.0f, 340.0f, "UNAVAILABLE", SHELL_FONT_MONO, 20.0f, selected ? mark.InkSoft : SHELL_AMBER);
 		} else if (entry.Conflict) {
-			state_text = "[CONFLICT] " + entry.Category;
-			state_ink = selected ? mark.Ink : SHELL_AMBER;
+			Fit_Line(canvas, listx + listw - 660.0f, ry + 18.0f, 340.0f, "CONFLICT", SHELL_FONT_MONO, 20.0f, selected ? mark.Ink : SHELL_AMBER);
 		}
-		Fit_Line(canvas, listx + listw - 660.0f, ry + 18.0f, 340.0f, Shell_Upper(state_text.c_str()).c_str(), SHELL_FONT_MONO, 20.0f, state_ink);
 
 		if (!entry.Unbound) {
-			unsigned const key_ink = selected ? mark.Ink : (entry.Conflict ? SHELL_AMBER : (entry.Available ? SHELL_SOFT : SHELL_MUTED));
+			unsigned const key_ink = selected ? mark.Accent : (entry.Conflict ? SHELL_AMBER : (entry.Available ? SHELL_SOFT : SHELL_MUTED));
 			canvas.Text(listx + listw - 64.0f, ry + 18.0f, entry.KeyLabel.c_str(), SHELL_FONT_MONO, 24.0f, key_ink, SHELL_ALIGN_RIGHT);
 		} else {
 			canvas.Text(listx + listw - 64.0f, ry + 18.0f, SHELL_EN_DASH, SHELL_FONT_MONO, 24.0f, selected ? mark.InkSoft : SHELL_RULE2, SHELL_ALIGN_RIGHT);
@@ -895,13 +1285,8 @@ void HotkeyHelpScreenClass::Render(ShellCanvasClass & canvas)
 		Hit(listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f, HH_ROW, index);
 	}
 
-	if ((int)VisibleRows.size() > Rows) {
-		float const trackh = Rows * rowh;
-		float const thumb = std::max(60.0f, trackh * Rows / VisibleRows.size());
-		float const ty = rowsy + (trackh - thumb) * (Scroll / (float)(VisibleRows.size() - Rows));
-		canvas.Fill(listx + listw - 24.0f, rowsy, 8.0f, trackh, SHELL_RULE);
-		canvas.Fill(listx + listw - 24.0f, ty, 8.0f, thumb, Is_Hover_Id(HH_SCROLL) ? SHELL_WHITE : SHELL_SOFT);
-		Hit(listx + listw - 36.0f, rowsy, 32.0f, trackh, HH_SCROLL, 0, SHELL_HIT_DRAG);
+	if (ScrollBar.Draw(canvas, listx + listw, rowsy, Rows * rowh, (int)VisibleRows.size(), Rows, Scroll, Is_Hover_Id(HH_SCROLL))) {
+		Hit(listx + listw - ScrollBar.WIDTH, rowsy, ScrollBar.WIDTH, Rows * rowh, HH_SCROLL, 0, SHELL_HIT_DRAG);
 	}
 
 	float const descy = listy + listh + 24.0f;
@@ -923,14 +1308,14 @@ void HotkeyHelpScreenClass::Render(ShellCanvasClass & canvas)
 		}
 	}
 
-	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "CLOSE", HH_CLOSE, 0, true);
+	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "CLOSE", HH_CLOSE, 0, false);
 }
 
 void HotkeyHelpScreenClass::Drag(int id, int arg, float fraction)
 {
 	(void)arg;
 	if (id == HH_SCROLL) {
-		Scroll = (int)(fraction * std::max(0, (int)VisibleRows.size() - Rows) + 0.5f);
+		Scroll = ScrollBar.Drag(fraction);
 	}
 }
 
@@ -940,8 +1325,7 @@ void HotkeyHelpScreenClass::Wheel(int id, int arg, int steps)
 	if (id == HH_ROW || id == HH_SCROLL) {
 		Scroll = std::clamp(Scroll - steps * 3, 0, std::max(0, (int)VisibleRows.size() - Rows));
 	} else if (id == HH_CATEGORY) {
-		Category = std::clamp(Category - steps, 0, (int)Categories.size() - 1);
-		Filter_Category();
+		Select_Category(Category - steps);
 	}
 }
 
@@ -949,8 +1333,7 @@ int HotkeyHelpScreenClass::Click(int id, int arg, int direction)
 {
 	(void)direction;
 	if (id == HH_CATEGORY && arg != Category) {
-		Category = arg;
-		Filter_Category();
+		Select_Category(arg);
 	} else if (id == HH_ROW && arg >= 0) {
 		Selected = arg;
 	} else if (id == HH_CLOSE) {
@@ -993,8 +1376,8 @@ int HotkeyHelpScreenClass::Key(int code, int key)
 		case VK_RIGHT:
 			if (!Categories.empty()) {
 				int const count = (int)Categories.size();
-				Category = (Category + (code == VK_LEFT ? count - 1 : 1)) % count;
-				Filter_Category();
+				int const step = code == VK_LEFT ? -1 : 1;
+				Select_Category((Category + count + step) % count, step);
 			}
 			break;
 	}
@@ -1045,7 +1428,7 @@ void Shell_Hotkeys_Shoot(char const * folder)
 	std::snprintf(path, sizeof(path), "%s/hotkeys_quickload.bmp", folder);
 	screen.Shoot("QuickLoad", path);
 	// The other rows that hold function keys.
-	static char const * const fkeyrows[] = {"Taunt1", "View1", "SetView1", "Superweapon1", "VisualMode"};
+	static char const * const fkeyrows[] = {"Taunt1", "View1", "SetView1", "Superweapon1"};
 	for (char const * row : fkeyrows) {
 		std::snprintf(path, sizeof(path), "%s/hotkeys_%s.bmp", folder, row);
 		screen.Shoot(row, path);
@@ -1056,10 +1439,14 @@ void Shell_Hotkeys_Shoot(char const * folder)
 void Shell_Hotkeys_Holo_Shoot(char const * folder, char const * scheme)
 {
 	HotkeyScreenClass screen;
-	screen.Holo_Shot_Page(folder, "hotkeys", scheme, [](ShellScreenClass & shown, void *) {
+	char const * names[2] = {folder, scheme};
+	screen.Holo_Shot_Page(folder, "hotkeys", scheme, [](ShellScreenClass & shown, void * context) {
+		char const * const * const given = static_cast<char const * const *>(context);
+		static_cast<HotkeyScreenClass &>(shown).Shot_Categories();
+		static_cast<HotkeyScreenClass &>(shown).Shot_Keyboard(given[0], given[1]);
 		shown.Shot_Key(VK_DOWN);
 		shown.Shot_Hover(KH_COMMAND, 3);
-	}, nullptr, "row");
+	}, names, "row");
 	// The same page drawn flat (the holotable off), as it always was.
 	{
 		char path[MAX_PATH];

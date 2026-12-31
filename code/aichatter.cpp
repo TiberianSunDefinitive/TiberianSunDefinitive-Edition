@@ -134,6 +134,12 @@ void AIChatterControl::Reset(void)
 }
 
 
+std::function<void()> AIChatterControl::Keep(void)
+{
+	return(Keep_State(State));
+}
+
+
 void AIChatterControl::House_AI(HouseClass * house)
 {
 	if (!Allows(house) || house->IsDefeated) {

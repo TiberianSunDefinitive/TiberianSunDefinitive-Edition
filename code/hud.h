@@ -23,6 +23,8 @@
 #include "point.h"
 #include "rect.h"
 
+namespace LivePlay {struct Hit;}
+
 #include <cctype>
 #include <cstddef>
 #include <cstring>
@@ -78,6 +80,9 @@ CommandClass const * Find_Command(char const * name);
 /// Is the v2 HUD in use? False when the v2 canvas cannot draw, which leaves the old sidebar.
 bool Hud_Active(void);
 
+/// The Options button in full display pixels when the command bar is visible.
+bool Hud_Options_Bounds(Rect & bounds);
+
 /// The width of the sidebar surface, in pixels, for the current display.
 int Hud_Side_Width(void);
 
@@ -120,8 +125,27 @@ void Hud_Note_Shape_Name(char const * filename, void const * shape);
 /// Is a HUD panel that takes clicks under this point of the screen?
 bool Hud_Panel_At(Point2D const & point);
 
+/// The map editor's bar over the battlefield (liveplaypanel.cpp) is put together from the command bar's parts: its ground,
+/// the wells behind its readouts and its keys. Hud_Bar_Key returns the ink for what is written on the key, and Hud_Look
+/// changes whenever the parts look different.
+float Hud_Scale(void);
+unsigned long long Hud_Look(void);
+void Hud_Bar_Ground(class ShellCanvasClass & canvas, float width, float height);
+void Hud_Bar_Well(class ShellCanvasClass & canvas, float x, float y, float w, float h);
+unsigned Hud_Bar_Key(class ShellCanvasClass & canvas, int cap, float x, float y, float w, float h, bool on, bool enabled, bool hover);
+
+/// Test only (liveplayshot.cpp): where a tool, a tab, a side, a card or a page arrow of the map editor is on the screen.
+Rect Hud_Palette_Rect(struct LivePlay::Hit const & hit);
+
+/// True while the editor sidebar still has uncached card thumbnails queued for subsequent frames.
+bool Hud_Editor_Art_Pending(void);
+
 /// Handles the mouse over the HUD: hovering, and the clicks the sidebar's gadgets do not take.
 void Hud_Input(KeyNumType & input, Point2D const & xy);
+
+// Restore the last fight markers before the radar updates, then draw the current ones.
+void Hud_Observer_Radar_Process();
+void Hud_Observer_Radar_Draw(Rect const & radar);
 
 /// Brings the HUD up to date and copies what changed to the sidebar surface.
 void Hud_Draw(bool complete, bool listchanged);

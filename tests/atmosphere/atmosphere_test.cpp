@@ -246,7 +246,7 @@ void Test_Character(void)
 		Profile const & pe = Get_Profile(static_cast<Env>(e));
 		complete = complete && pe.Name != nullptr && pe.SlotSeconds > 0.0f && Survey(static_cast<Env>(e), MODE_VARIED, 5u).EventShare > 0.0f;
 	}
-	Check(ENV_COUNT == 7 && complete, "seven environments each have a name, a schedule and events");
+	Check(ENV_COUNT == 8 && complete, "eight environments each have a name, a schedule and events");
 	Profile const & temp = Get_Profile(ENV_TEMPERATE);
 	bool pollen = temp.Dust[0].What != KIND_NONE || temp.Dust[1].What != KIND_NONE;
 	for (int i = 0; i < ATMO_MAX_EVENTS; i++) pollen = pollen || temp.Events[i].What == KIND_POLLEN;
@@ -327,8 +327,8 @@ void Test_Resolve_And_Hooks(void)
 	Check(Resolve_Env(-1, 0, ENV_TUNDRA) == ENV_TUNDRA && Resolve_Env(-1, 1, ENV_TUNDRA) == ENV_TAIGA
 		&& Resolve_Env(-1, 2, ENV_TEMPERATE) == ENV_TEMPERATE && Resolve_Env(-1, 3, ENV_TEMPERATE) == ENV_DESERT
 		&& Resolve_Env(-1, 4, ENV_TEMPERATE) == ENV_MUTATED && Resolve_Env(-1, 5, ENV_PACIFICNW) == ENV_PACIFICNW
-		&& Resolve_Env(-1, 6, ENV_TOKYO) == ENV_TOKYO,
-		"every RandomMap biome 0..6 resolves deterministically");
+		&& Resolve_Env(-1, 6, ENV_TOKYO) == ENV_TOKYO && Resolve_Env(-1, 7, ENV_TEMPERATE) == ENV_BADLANDS,
+		"every RandomMap biome 0..7 resolves deterministically");
 	Check(Storm_Suppression(0.0f) == 1.0f && Storm_Suppression(1.0f) == 0.0f && Storm_Suppression(0.5f) < 1.0f, "a storm hides the atmosphere");
 	Clock const clock = Day_Clock();
 	bool bounded = true;
@@ -401,7 +401,11 @@ void Test_Round2(void)
 	Check(Info(KIND_ACID_SHOWER).Alpha >= 0.5f && Info(KIND_ACID_SHOWER).Look.Len >= 2.0f && Info(KIND_ACID_SHOWER).Look.Flash >= 0.12f && Info(KIND_ACID_SHOWER).Look.Flash <= 0.2f, "an acid shower has long, strong streaks and a flash you can see");
 	Check(Info(KIND_DRY_LIGHTNING).Look.Flash >= 0.15f && Info(KIND_ION_CHARGE).Look.Flash >= 0.15f, "dry lightning and ion charge flash visibly");
 	Check(Info(KIND_HEAT_SHIMMER).Heat > 1.0f && Info(KIND_HEAT_SHIMMER).Fog > 0.0f, "heat shimmer warps more than the hour's own heat and carries a warm haze");
-	Check(Info(KIND_DUST_DEVIL).Count >= 800.0f && Info(KIND_DUST_DEVIL).Speed > 0.0f, "a dust devil is a tall column of many particles");
+	KindInfo const & devil = Info(KIND_DUST_DEVIL);
+	Check(devil.Count > 0.0f && devil.Count <= 256.0f && devil.Alpha < 0.2f && devil.Speed > 0.0f,
+		"the dust devil lofts a small number of translucent wisps");
+	Check(Layer_Wanted(KIND_DUST_DEVIL, 1.0f, 0.15f) == Layer_Wanted(KIND_DUST_DEVIL, 1.0f, 1.1f)
+		&& Layer_Wanted(KIND_DUST_DEVIL, 0.0f, 1.0f) == 0, "zoom preserves the density of the local dust cloud");
 	Clock const day = Day_Clock();
 	State const mut_noon = Evaluate(ENV_MUTATED, MODE_LIGHT, 100, 7u, day, Override());
 	State const tun_noon = Evaluate(ENV_TUNDRA, MODE_LIGHT, 100, 7u, day, Override());
@@ -450,7 +454,7 @@ void Test_Execution(void)
 		shaped = shaped && ki.Size > 0.0f;
 	}
 	Check(small && shaped, "no flake, mote, streak or glint is larger than a few pixels at its nearest");
-	Check(Info(KIND_DUST_DEVIL).Size <= MAX_POINT_RADIUS, "a dust devil is made of small elements");
+	Check(Info(KIND_DUST_DEVIL).Size > MAX_POINT_RADIUS && Info(KIND_DUST_DEVIL).Size < 18.0f, "dust wisps overlap across the core");
 	Check(Info(KIND_WHITEOUT).Size <= 1.2f && Info(KIND_WET_SNOW).Size <= 1.8f && Info(KIND_SPINDRIFT).Size <= 1.0f, "blizzard and snow are small flakes");
 	bool pool_ok = true;
 	for (int k = 1; k < KIND_COUNT; k++) {
@@ -470,10 +474,10 @@ void Test_Execution(void)
 	Check(std::fabs(Blur_Length(0.0f, 100.0f, 1.0f, 0.0f) - 100.0f * EXPOSURE_S) < 1e-4f && Blur_Length(0.0f, 100.0f, 2.0f, 0.0f) > Blur_Length(0.0f, 100.0f, 1.0f, 0.0f), "the blur length is speed times the exposure");
 	Check(Blur_Length(0.0f, Info(KIND_RAIN).Speed, 1.0f, 3.0f) < 40.0f, "rain is a streak, not a line across the view");
 
-	// The dust devil: a funnel, dense and dark at the foot, thinning and paler towards the top.
-	Check(Devil_Radius(0.0f) < Devil_Radius(DEVIL_HEIGHT_PX) && Devil_Radius(DEVIL_HEIGHT_PX) < 40.0f, "the column widens upwards without turning into a cloud");
+	Check(Devil_Radius(0.0f) > Devil_Radius(DEVIL_HEIGHT_PX) && Devil_Radius(DEVIL_HEIGHT_PX) > Devil_Radius(22.0f),
+		"the widest sweep of sand stays on the ground and the core loosens aloft");
 	Check(Devil_Density(0.0f) > 0.99f && Devil_Density(DEVIL_HEIGHT_PX) < 0.01f && Devil_Density(DEVIL_HEIGHT_PX * 0.6f) < Devil_Density(DEVIL_HEIGHT_PX * 0.3f), "the dust thins towards the top");
-	Check(Devil_Shade(0.0f) < Devil_Shade(DEVIL_HEIGHT_PX) && Devil_Shade(0.0f) <= 0.5f, "the base is dark and the top pale");
+	Check(Devil_Shade(0.0f) < Devil_Shade(DEVIL_HEIGHT_PX) && Devil_Shade(0.0f) >= 0.65f, "the foot keeps the warm colour of sand");
 
 	// The default dusting costs about what it did: particles at a reference view (1700 x 1000 tactical of 3672 x 2128).
 	float const area = 1700.0f * 1000.0f / (3672.0f * 2128.0f);
@@ -670,7 +674,7 @@ void Test_Features(void)
 			State none = s;
 			Apply_Air(0u, static_cast<Env>(env), MODE_LIGHT, clock.Hour_At(f), none);
 			untouched = untouched && Same_State(s, none);
-			if (env != ENV_TEMPERATE && env != ENV_DESERT && env != ENV_PACIFICNW && env != ENV_TOKYO) {
+			if (env != ENV_TEMPERATE && env != ENV_DESERT && env != ENV_BADLANDS && env != ENV_PACIFICNW && env != ENV_TOKYO) {
 				State every = s;
 				Apply_Air(all, static_cast<Env>(env), MODE_LIGHT, clock.Hour_At(f), every);
 				quiet_elsewhere = quiet_elsewhere && Same_State(s, every);

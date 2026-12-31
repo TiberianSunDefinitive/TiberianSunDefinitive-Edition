@@ -7,11 +7,8 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-// Joining a room from Discord: the join secret, the host's table of room tokens, the state of a
-// join in progress, the host's list of join requests, and the Discord pipe protocol those ride
-// on. Nothing here touches Windows, the network or the shell, so all of it is tested on its own.
-// What arrives from the pipe is untrusted: sizes are bounded, the secret must match one exact
-// format, and nothing happens without the player's click.
+// CnCNet rooms and Epic Private Play have separate, versioned invitation formats.
+// Nothing here touches Windows, the network or the shell.
 
 #pragma once
 
@@ -105,49 +102,38 @@ class TokenTable
 // The player joining a room
 //---------------------------------------------------------------------------------------
 
-enum class JoinStage {
-	None,
-	Offer,			// A valid invitation is waiting for the player to take it.
-	Refused,		// It cannot be used: the message says why.
-	Opening,		// The player took it; the lobby is opening.
-	Searching,		// The lobby is open and is looking for the room.
-	Ask,			// The room is found; the player is asked to join it.
-	Joining,
-	Failed,
-};
+enum class JoinStage {None, Invitation, Resolving, Offer, Refused, Opening};
 
 class JoinMachine
 {
 	public:
-		JoinMachine(void) {}
-
-		// What this machine is, to compare with the invitation.
 		void Set_Local(uint32_t build, uint32_t rules);
 
-		// A join event from Discord with its secret. False if it was dropped (too quick, or the
-		// player is partway through another join), after a bad secret or a version mismatch the
-		// stage says why.
-		bool On_Join_Event(std::string_view secret, uint64_t now);
+		// The Social SDK sends an invitation first and returns the ticket after the player accepts.
+		bool On_Invitation(std::string_view key, std::string_view user, std::string_view party, uint64_t now);
+		bool Request_Secret(uint64_t now);
+		std::string const & Invite_Key(void) const {return(Key);}
+		std::string const & User_Id(void) const {return(User);}
 
-		void Accept_Offer(uint64_t now);
-		void Lobby_Ready(char kind, bool online, bool in_room, uint64_t now);
-		void Room_Found(bool joinable, std::string const & why, uint64_t now);
-		void Confirm(void);
-		void Joined(void);
+		bool Is_CnCNet(void) const {return(Party.starts_with("tsc-"));}
+		std::string const & Party_Id(void) const {return(Party);}
+		bool On_Join_Event(std::string_view secret, uint64_t now, std::string_view party = {});
+		bool Accept_Offer(uint64_t now);
+		std::string Take_Private_Invite(uint64_t now);
+		std::string Take_CnCNet_Invite(uint64_t now);
 		void Cancel(void);
 		void Tick(uint64_t now);
 
 		JoinStage Stage(void) const {return(Current);}
-		char Kind(void) const {return(Secret.Kind);}
-		TokenType const & Token(void) const {return(Secret.Token);}
 		std::string const & Message(void) const {return(Text);}
 		unsigned Dropped(void) const {return(DroppedCount);}
 
 	private:
-		void Fail(std::string const & text);
-
 		JoinStage Current = JoinStage::None;
-		SecretType Secret;
+		std::string Key;
+		std::string User;
+		std::string Party;
+		std::string Ticket;
 		std::string Text;
 		uint32_t LocalBuild = 0;
 		uint32_t LocalRules = 0;
@@ -169,6 +155,7 @@ class RequestBook
 		{
 			std::string UserId;
 			std::string Name;
+			std::string InviteKey;
 			uint64_t At = 0;
 		};
 
@@ -176,7 +163,7 @@ class RequestBook
 
 		// Takes a request from the pipe if it is well formed and within the rate limits: one per
 		// user at a time and ten seconds apart, eight in thirty seconds from everyone, four waiting.
-		bool Add(std::string_view user_id, std::string_view name, uint64_t now);
+		bool Add(std::string_view user_id, std::string_view name, uint64_t now, std::string_view invite_key = {});
 		void Expire(uint64_t now);
 		bool Front(RequestType & request) const;
 		void Remove_Front(void);
@@ -241,7 +228,9 @@ enum {
 
 struct EventType
 {
-	enum KindType {None, Ready, Join, JoinRequest, Error} Kind = None;
+	enum KindType {None, Ready, Join, JoinRequest, Invitation, Withdrawn, Error} Kind = None;
+	std::string InviteKey;
+	std::string PartyId;
 	std::string Secret;
 	std::string UserId;
 	std::string UserName;
@@ -261,9 +250,10 @@ struct PartyType
 	std::string Secret;
 };
 
-// The party and secrets parts of an activity, or empty if the party is not valid: an id of 2 to
-// 128 letters, digits and dashes, 1 to 16 seats of which at least the size are free, a secret of
-// the exact format.
+PartyType Private_Party(std::string_view ticket, uint32_t build, uint32_t rules);
+bool Valid_Private_Party(PartyType const & party);
+bool Valid_Social_Party(PartyType const & party);
+
 std::string Party_Json(PartyType const & party);
 
 // The activity itself, or "null" to take it down.

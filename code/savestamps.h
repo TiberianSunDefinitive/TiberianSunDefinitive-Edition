@@ -323,8 +323,22 @@ inline constexpr unsigned int Urban_Civilians_WaveE = 0x000275;
 /// Older saves load true.
 inline constexpr unsigned int Tile_Allow_Building = 0x000276;
 
+// The Badlands storm phase and timer occupy one word. Older saves start dry.
+inline constexpr unsigned int Badlands_Flood = 0x000277;
+
+/// Building foundation terrain levelling rules (RulesClass::BuildingLevels,
+/// BuildingLevelCostPercent, BuildingLevelReach, BuildingLevelSlopeSpan). Older saves load defaults.
+inline constexpr unsigned int Building_Level = 0x000278;
+
+/// How far a wheeled vehicle has got with a turn within its cell (WheeledLocomotionClass::InTurn, TurnLeg ... PivotRadius),
+/// the post a guard returns to (FootClass::GuardOrigin, GuardChased), who has which pad of a building with several of them
+/// (BuildingClass::DockSlots, DockReloadTimers), the map's gas vent settings (GasVents::Serialize), and which rockets a
+/// Hover MLRS fired (BulletClass::IsHoverRocket). From an older save the turn is planned anew, the post is where the unit
+/// stands, the pads are given out by where the aircraft are bound for, and the vents are read from the map's file.
+inline constexpr unsigned int Turns_Posts_Pads = 0x000279;
+
 /// The newest stamp this build writes.
-inline constexpr unsigned int Newest = Tile_Allow_Building;
+inline constexpr unsigned int Newest = Turns_Posts_Pads;
 
 /// Reports whether a save carrying this stamp is one this build lists and tries to load.
 inline constexpr bool Is_Known(unsigned int stamp)

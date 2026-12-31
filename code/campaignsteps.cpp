@@ -83,6 +83,25 @@ bool Is_Open(std::string const & map, std::string const & first, std::vector<std
 }
 
 
+std::vector<int> Saved_Missions(std::vector<SavedMissionType> const & missions, unsigned step, std::string_view description)
+{
+	// An optional mission can advance the counter beyond the shortest path. The mission
+	// name at the end of an autosave label then carries more weight than the counter.
+	std::vector<int> matches;
+	int best = 0;
+	for (int i = 0; i < (int)missions.size(); ++i) {
+		auto const & mission = missions[i];
+		int const score = (step && step == mission.Step ? 1 : 0)
+			+ (!mission.Name.empty() && description.ends_with(mission.Name) ? 2 : 0);
+		if (!score || score < best) continue;
+		if (score > best) matches.clear();
+		matches.push_back(i);
+		best = score;
+	}
+	return(matches);
+}
+
+
 std::string Code_Of(StepType const & step)
 {
 	char text[16];

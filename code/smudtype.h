@@ -82,6 +82,7 @@ class SmudgeTypeClass : public ObjectTypeClass
 		virtual void Draw_It(Point2D const & point, Rect const & cliprect, int size, int z, Cell const & cell) const;
 
 		bool Can_Place_Here(Cell const & origin, bool underbuildings) const;
+		static bool Any_Can_Place_Here(Cell const & cell, bool crater);
 		void Place(Cell const & origin) const;
 
 		static bool Scorch_The_Ground(Coord const & coord, int width = 100, int height = 100, bool large = false);

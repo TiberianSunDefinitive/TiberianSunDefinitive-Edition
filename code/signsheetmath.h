@@ -1,0 +1,638 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+/*
+ * The pictures of a sign's loop laid out in one texture, for the model whose wall the sign hangs on (signsheet.h, shaders/gpumesh_sign.sh).
+ * Free of engine types so the tests can run it.
+ *
+ * Every distinct picture of the loop has two cells; equal pictures share one cell. The colour cell holds the art, its colour times its
+ * cover, and that cover. The light cell is coarser and wider: its colour is the light that falls beside what shines, dying away over HALO
+ * pixels, and its alpha says how much the art under it gives light itself. Both are placed about the box that all pictures of the loop
+ * have in common.
+ */
+namespace SignSheetMath
+{
+	constexpr int MARGIN = 2;		// Empty pixels round the art in its cell, for the filter.
+	constexpr int HALO = 12;		// Pixels round it in the light cell. gpumesh_sign.sh has the same figure.
+	constexpr size_t TEXELS_MAX = 6u * 1024u * 1024u;	// A loop with more is kept at half the size.
+	constexpr int SIDE_MAX = 8192;
+
+	struct Picture
+	{
+		int X = 0, Y = 0, W = 0, H = 0;		// Its rectangle, in texels of the file from the canvas's corner.
+		std::vector<uint8_t> Rgba;
+		std::vector<uint8_t> Emissive;		// Empty: nothing of it shines.
+	};
+
+	inline bool Same_Picture(Picture const & a, Picture const & b)
+	{
+		bool const a_empty = (a.W <= 0 || a.H <= 0);
+		bool const b_empty = (b.W <= 0 || b.H <= 0);
+		if (a_empty && b_empty) {
+			return(true);
+		}
+		if (a_empty || b_empty || a.X != b.X || a.Y != b.Y || a.W != b.W || a.H != b.H || a.Rgba != b.Rgba) {
+			return(false);
+		}
+		if (a.Emissive == b.Emissive) {
+			return(true);
+		}
+		auto const all_zero = [](std::vector<uint8_t> const & v) {
+			for (uint8_t x : v) {
+				if (x != 0u) {
+					return(false);
+				}
+			}
+			return(true);
+		};
+		return((a.Emissive.empty() && all_zero(b.Emissive)) || (b.Emissive.empty() && all_zero(a.Emissive)));
+	}
+
+	struct Layout
+	{
+		int X = 0, Y = 0, W = 0, H = 0;		// The box of the loop in pixels of the world, from the canvas's corner.
+		int Count = 0;						// Pictures in the loop,
+		int Unique = 0;						// and distinct cells stored in the texture.
+		int Scale = 0;						// Texels to a pixel in the colour cells,
+		int LightScale = 0;					// and in the light cells.
+		int CellW = 0, CellH = 0, Columns = 0;
+		int LightW = 0, LightH = 0, LightColumns = 0, LightTop = 0;
+		int Width = 0, Height = 0;
+		std::vector<int> Cell;				// Picture index -> unique cell index in [0, Unique).
+
+		bool Valid(void) const { return(Count > 0 && Width > 0 && Height > 0); }
+
+		int Cell_Of(int picture) const
+		{
+			return((picture >= 0 && picture < int(Cell.size())) ? Cell[size_t(picture)] : picture);
+		}
+
+		// The texel in the picture's cell where the pixel lies that is HALO to the left of and above the box: also outside of the colour cell.
+		void Colour_At(int picture, float & x, float & y) const
+		{
+			int const cell = Cell_Of(picture);
+			x = float((cell % Columns) * CellW + (MARGIN - HALO) * Scale);
+			y = float((cell / Columns) * CellH + (MARGIN - HALO) * Scale);
+		}
+		void Light_At(int picture, float & x, float & y) const
+		{
+			int const cell = Cell_Of(picture);
+			x = float((cell % LightColumns) * LightW);
+			y = float(LightTop + (cell / LightColumns) * LightH);
+		}
+	};
+
+	inline int Whole(int v, int to) { return((v + to - 1) / to * to); }
+
+	inline bool Lay_Out(Layout & out, int scale, int largest_scale)
+	{
+		int const cells = (out.Unique > 0) ? out.Unique : out.Count;
+		out.Scale = std::min(scale, largest_scale);
+		out.LightScale = std::min(out.Scale, 2);
+		// Whole steps of 8, so that a cell's coarser mips begin with a texel of its own and 4x4 BC7 blocks stay inside cells through mip 1.
+		out.CellW = Whole((out.W + 2 * MARGIN) * out.Scale, 8);
+		out.CellH = Whole((out.H + 2 * MARGIN) * out.Scale, 8);
+		out.LightW = Whole((out.W + 2 * HALO) * out.LightScale, 8);
+		out.LightH = Whole((out.H + 2 * HALO) * out.LightScale, 8);
+		size_t const area = size_t(out.CellW) * size_t(out.CellH) * size_t(cells);
+		int const wish = int(std::sqrt(double(area)));
+		out.Columns = std::clamp((wish + out.CellW - 1) / out.CellW, 1, std::min(cells, std::max(1, SIDE_MAX / out.CellW)));
+		int const rows = (cells + out.Columns - 1) / out.Columns;
+		out.Width = std::max(out.Columns * out.CellW, out.LightW);
+		out.LightColumns = std::clamp(out.Width / out.LightW, 1, cells);
+		int const light_rows = (cells + out.LightColumns - 1) / out.LightColumns;
+		out.LightTop = rows * out.CellH;
+		out.Height = out.LightTop + light_rows * out.LightH;
+		return(out.Width <= SIDE_MAX && out.Height <= SIDE_MAX && size_t(out.Width) * size_t(out.Height) <= TEXELS_MAX);
+	}
+
+	inline size_t Rgba8_Chain_Bytes(int width, int height)
+	{
+		size_t bytes = 0u;
+		for (int w = width, h = height;; w = std::max(1, w / 2), h = std::max(1, h / 2)) {
+			bytes += size_t(w) * size_t(h) * 4u;
+			if (w == 1 && h == 1) {
+				break;
+			}
+		}
+		return(bytes);
+	}
+
+	inline size_t Bc7_Chain_Bytes(int width, int height)
+	{
+		size_t bytes = 0u;
+		for (int w = width, h = height;; w = std::max(1, w / 2), h = std::max(1, h / 2)) {
+			size_t const bw = size_t((w + 3) / 4);
+			size_t const bh = size_t((h + 3) / 4);
+			bytes += bw * bh * 16u;
+			if (w == 1 && h == 1) {
+				break;
+			}
+		}
+		return(bytes);
+	}
+
+	// Layout from bounding box and frame count alone, without pixel payloads (used to bound incoming work before launching a thread).
+	inline Layout Plan_Bounds(int x0, int y0, int x1, int y1, int count, int file_scale)
+	{
+		Layout out;
+		if (count <= 0 || file_scale < 1 || x1 <= x0 || y1 <= y0) {
+			return(Layout());
+		}
+		auto const down = [file_scale](int v) { return(v >= 0 ? v / file_scale : -((-v + file_scale - 1) / file_scale)); };
+		out.X = down(x0);
+		out.Y = down(y0);
+		out.W = down(x1 + file_scale - 1) - out.X;
+		out.H = down(y1 + file_scale - 1) - out.Y;
+		out.Count = count;
+		out.Unique = count;
+		for (int scale = file_scale; scale >= 1; scale /= 2) {
+			if (Lay_Out(out, scale, file_scale)) {
+				return(out);
+			}
+		}
+		return(Layout());
+	}
+
+	// Whether a sheet of `next` bytes may start when `held` bytes are on the card and `pending` bytes are already being built.
+	inline bool Has_Room(size_t held, size_t pending, size_t next, size_t room_bytes, int64_t gpu_max, int64_t gpu_used)
+	{
+		if (next > room_bytes || pending > room_bytes - next || held > room_bytes - next - pending) {
+			return(false);
+		}
+		if (gpu_max <= 0 || gpu_used < 0) {
+			return(true);
+		}
+		int64_t const reserve = std::max(int64_t(512) << 20, gpu_max / 8);
+		int64_t const incoming = int64_t(pending + next);
+		return(gpu_max - gpu_used > reserve + incoming);
+	}
+
+	// What is kept of signs that are not in view. To make a compressed sheet again takes some 0.1 s of a thread, and a hundred of them are
+	// wanted at once when the camera goes back out: a large card keeps those of a whole city, a small one a sixty-fourth of its memory.
+	inline size_t Kept_Bytes(int64_t gpu_max)
+	{
+		int64_t const least = int64_t(64) << 20, most = int64_t(224) << 20;
+		return(size_t((gpu_max <= 0) ? least : std::clamp(gpu_max / 64, least, most)));
+	}
+
+	constexpr unsigned NO_ROOM_HOLD = 600u;	// Pictures to hold off after Has_Room fails, preventing flipping on tight cards.
+	constexpr int LOOP_MAX_FRAMES = 256;
+
+	inline bool Loop_Range_Valid(int first, int last)
+	{
+		return(first >= 0 && last > first && last - first <= LOOP_MAX_FRAMES);
+	}
+
+	inline bool Room_Hold_Active(bool had_no_room, unsigned picture, unsigned last_no_room, unsigned hold = NO_ROOM_HOLD)
+	{
+		return(had_no_room && (picture - last_no_room) < hold);
+	}
+
+	// Worker count: a quarter of processor threads, up to 8 while loading a match and 2 to 4 during play.
+	inline size_t Worker_Count(unsigned hw_threads, bool loading)
+	{
+		unsigned const quarter = hw_threads / 4u;
+		return(size_t(std::clamp(quarter, 2u, loading ? 8u : 4u)));
+	}
+
+	// Priority of a queued sign sheet request: signs in view go before look-ahead signs, which go before stale ones.
+	enum class Priority : uint8_t
+	{
+		InView = 0,
+		Ahead = 1,
+		Stale = 2
+	};
+
+	struct RequestRank
+	{
+		Priority Tier = Priority::Stale;
+		unsigned Asked = 0u;
+		float Away = 0.0f;
+		size_t Estimate = 0u;
+		uint64_t Seq = 0u;
+	};
+
+	// True when request `a` should run before `b`.
+	// In-view: newest ask wins (within a 2-picture window, largest sheet first to minimize makespan across workers).
+	// Ahead / stale: nearest to view first, then smaller sheets first.
+	inline bool Higher_Priority(RequestRank const & a, RequestRank const & b)
+	{
+		if (a.Tier != b.Tier) {
+			return(uint8_t(a.Tier) < uint8_t(b.Tier));
+		}
+		if (a.Tier == Priority::InView) {
+			unsigned const a_bucket = a.Asked / 2u;
+			unsigned const b_bucket = b.Asked / 2u;
+			if (a_bucket != b_bucket) {
+				return(a_bucket > b_bucket);
+			}
+			if (a.Estimate != b.Estimate) {
+				return(a.Estimate > b.Estimate);
+			}
+			return(a.Seq < b.Seq);
+		}
+		if (a.Away != b.Away) {
+			return(a.Away < b.Away);
+		}
+		if (a.Estimate != b.Estimate) {
+			return(a.Estimate < b.Estimate);
+		}
+		return(a.Seq < b.Seq);
+	}
+
+	// Out-of-view preload and look-ahead stop at Kept_Bytes so they never trigger eviction thrashing.
+	inline bool Ahead_Fits_Kept(size_t held, size_t pending, size_t next, size_t kept_bytes)
+	{
+		return(next <= kept_bytes && pending <= kept_bytes - next && held <= kept_bytes - next - pending);
+	}
+
+	// Finished sheets from a previous theatre are freed before the new match plans its pages.
+	inline bool Should_Release_On_Theater_Change(size_t bytes, bool in_flight, unsigned asked, unsigned match_start)
+	{
+		return(bytes > 0u && !in_flight && asked < match_start);
+	}
+
+	// Fixed room on the sprite page for 2x stand-in frames of waiting signs (~24 MiB at 6 bytes/texel).
+	constexpr size_t STAND_IN_PAGE_TEXELS = size_t(4) << 20;
+
+	inline bool Stand_In_Page_Fits(size_t used_texels, size_t need_texels, size_t limit_texels = STAND_IN_PAGE_TEXELS)
+	{
+		return(need_texels <= limit_texels && used_texels <= limit_texels - need_texels);
+	}
+
+	// Maps a TC32 emissive byte with the same smoothstep(0.06, 0.14, e) curve as gpumesh_sign.sh so a waiting
+	// sign stand-in drawn through GpuSprite_Set_Glow matches the sheet's self-lit brightness without a shader change.
+	inline uint8_t Stand_In_Emissive(uint8_t raw)
+	{
+		float const e = float(raw) / 255.0f;
+		float const t = std::clamp((e - 0.06f) / (0.14f - 0.06f), 0.0f, 1.0f);
+		float const s = t * t * (3.0f - 2.0f * t);
+		return(uint8_t(std::clamp(s, 0.0f, 1.0f) * 255.0f + 0.5f));
+	}
+
+	// Night grade compensation for a waiting sign stand-in drawn through fs_gpusprite.sc GpuSprite_Set_Glow.
+	// Matches gpumesh_common.sh Mesh_Own_Light (pre-dividing by GpuPost_World_Grade, renormalized to <= 1) so
+	// pink, teal, yellow and white signs keep their sheet colours after GpuPost_Submit_Grade without a shader change.
+	struct StandInLook
+	{
+		bool Active = false;
+		float Grade[3] = { 1.0f, 1.0f, 1.0f };
+		float Level = 0.0f;		// Night glow weight in [0, 1] (GpuSprite_Set_Glow code / 63).
+		float Factor = 0.0f;	// Glow brightness factor in [0, 2] (1.28 * Level).
+	};
+
+	// Packs a StandInLook into a cache key (0 inactive; bit 0 active; quantized grade/level/factor when colour compensation is active).
+	inline uint32_t Stand_In_Key(StandInLook const & look)
+	{
+		if (!look.Active) {
+			return(0u);
+		}
+		uint32_t key = 1u;
+		bool const tinted = std::abs(look.Grade[0] - 1.0f) >= 1.0e-3f
+			|| std::abs(look.Grade[1] - 1.0f) >= 1.0e-3f
+			|| std::abs(look.Grade[2] - 1.0f) >= 1.0e-3f;
+		if (look.Level > 0.5f && look.Factor > 0.0f && tinted) {
+			auto const q_grade = [](float g) {
+				return(uint32_t(std::clamp(int(std::floor((std::clamp(g, 0.4f, 1.9f) - 0.4f) / 1.5f * 63.0f + 0.5f)), 0, 63)));
+			};
+			uint32_t const lv = uint32_t(std::clamp(int(std::floor(std::clamp(look.Level, 0.0f, 1.0f) * 63.0f + 0.5f)), 0, 63));
+			uint32_t const fac = uint32_t(std::clamp(int(std::floor(std::clamp(look.Factor, 0.0f, 2.0f) * 31.5f + 0.5f)), 0, 63));
+			key |= (q_grade(look.Grade[0]) << 1)
+				| (q_grade(look.Grade[1]) << 7)
+				| (q_grade(look.Grade[2]) << 13)
+				| (lv << 19)
+				| (fac << 25);
+		}
+		return(key);
+	}
+
+	// Pre-compensates one waiting stand-in pixel (r, g, b) with thresholded emissive `s_em` (from Stand_In_Emissive)
+	// so fs_gpusprite.sc's `min(base * (s_em * Factor), 1)` followed by GpuPost_Submit_Grade (`* Grade`) matches Mesh_Own_Light.
+	inline void Stand_In_Colour(uint8_t & r, uint8_t & g, uint8_t & b, uint8_t s_em, StandInLook const & look)
+	{
+		if (!look.Active || s_em == 0u || look.Level <= 0.5f || look.Factor <= 0.0f) {
+			return;
+		}
+		float const g0 = std::clamp(look.Grade[0], 0.4f, 1.9f);
+		float const g1 = std::clamp(look.Grade[1], 0.4f, 1.9f);
+		float const g2 = std::clamp(look.Grade[2], 0.4f, 1.9f);
+		if (std::abs(g0 - 1.0f) < 1.0e-3f && std::abs(g1 - 1.0f) < 1.0e-3f && std::abs(g2 - 1.0f) < 1.0e-3f) {
+			return;
+		}
+		float const se = float(s_em) / 255.0f;
+		float const given = se * std::clamp(look.Level, 0.0f, 1.0f);
+		float const t = std::clamp((given - 0.5f) / 0.5f, 0.0f, 1.0f);
+		float const share = t * t * (3.0f - 2.0f * t);
+		if (share <= 0.0f) {
+			return;
+		}
+		float const em = se * look.Factor;
+		if (em <= 1.0e-4f) {
+			return;
+		}
+		float const lr = std::min((float(r) / 255.0f) * em, 1.0f);
+		float const lg = std::min((float(g) / 255.0f) * em, 1.0f);
+		float const lb = std::min((float(b) / 255.0f) * em, 1.0f);
+		float const kr = lr / g0;
+		float const kg = lg / g1;
+		float const kb = lb / g2;
+		float const inv_norm = 1.0f / std::max({ kr, kg, kb, 1.0f });
+		float const wr = lr + (kr * inv_norm - lr) * share;
+		float const wg = lg + (kg * inv_norm - lg) * share;
+		float const wb = lb + (kb * inv_norm - lb) * share;
+		float const inv_em = 1.0f / em;
+		r = uint8_t(std::clamp(wr * inv_em, 0.0f, 1.0f) * 255.0f + 0.5f);
+		g = uint8_t(std::clamp(wg * inv_em, 0.0f, 1.0f) * 255.0f + 0.5f);
+		b = uint8_t(std::clamp(wb * inv_em, 0.0f, 1.0f) * 255.0f + 0.5f);
+	}
+
+	// Whole rows (or whole 4x4 block rows for BC7) of one mip of a sheet, and where they lie in its bytes (mips tight behind one another).
+	struct Slice
+	{
+		int Mip = 0, Y = 0, Width = 0, Rows = 0;
+		size_t At = 0u, Bytes = 0u;
+	};
+
+	// Walks a sheet in slices of at most `most` bytes, but one row (or one 4x4 block row for BC7) at least. Rows is 0 behind the last one.
+	// For BC7, Width, Y, and Rows are multiples of 4 (minimum 4x4 on sub-block tail mips) as required by D3D11/D3D12 block-compressed updates.
+	inline Slice Next_Slice(int width, int height, Slice const & last, size_t most, bool compressed = false)
+	{
+		Slice next;
+		next.Mip = last.Mip;
+		next.Y = last.Y + last.Rows;
+		next.At = last.At + last.Bytes;
+		if (!compressed) {
+			if (next.Y >= std::max(1, height >> next.Mip)) {
+				if ((width >> next.Mip) <= 1 && (height >> next.Mip) <= 1) {
+					return(next);
+				}
+				++next.Mip;
+				next.Y = 0;
+			}
+			next.Width = std::max(1, width >> next.Mip);
+			size_t const row = size_t(next.Width) * 4u;
+			next.Rows = std::min(std::max(1, height >> next.Mip) - next.Y, std::max(1, int(most / row)));
+			next.Bytes = row * size_t(next.Rows);
+			return(next);
+		}
+		int mh = std::max(1, height >> next.Mip);
+		int bh = (mh + 3) / 4;
+		if (next.Y >= bh * 4) {
+			if ((width >> next.Mip) <= 1 && (height >> next.Mip) <= 1) {
+				return(next);
+			}
+			++next.Mip;
+			next.Y = 0;
+			mh = std::max(1, height >> next.Mip);
+			bh = (mh + 3) / 4;
+		}
+		int const mw = std::max(1, width >> next.Mip);
+		int const bw = (mw + 3) / 4;
+		next.Width = bw * 4;
+		size_t const block_row = size_t(bw) * 16u;
+		int const block_rows = std::min(bh - next.Y / 4, std::max(1, int(most / block_row)));
+		next.Rows = block_rows * 4;
+		next.Bytes = block_row * size_t(block_rows);
+		return(next);
+	}
+
+	// The layout of a loop, at the art's own scale if there is room for it. Equal pictures share one cell.
+	// Not Valid when nothing is drawn in it or it is too large.
+	inline Layout Plan(std::vector<Picture> const & loop, int file_scale)
+	{
+		Layout out;
+		int x0 = 1 << 20, y0 = 1 << 20, x1 = -(1 << 20), y1 = -(1 << 20);
+		for (Picture const & p : loop) {
+			if (p.W > 0 && p.H > 0) {
+				x0 = std::min(x0, p.X);
+				y0 = std::min(y0, p.Y);
+				x1 = std::max(x1, p.X + p.W);
+				y1 = std::max(y1, p.Y + p.H);
+			}
+		}
+		if (loop.empty() || file_scale < 1 || x1 <= x0 || y1 <= y0) {
+			return(Layout());
+		}
+		auto const down = [file_scale](int v) { return(v >= 0 ? v / file_scale : -((-v + file_scale - 1) / file_scale)); };
+		out.X = down(x0);
+		out.Y = down(y0);
+		out.W = down(x1 + file_scale - 1) - out.X;
+		out.H = down(y1 + file_scale - 1) - out.Y;
+		out.Count = int(loop.size());
+		out.Cell.assign(loop.size(), -1);
+		std::vector<size_t> unique_src;
+		unique_src.reserve(loop.size());
+		for (size_t i = 0; i < loop.size(); ++i) {
+			int matched = -1;
+			for (size_t u = 0; u < unique_src.size(); ++u) {
+				if (Same_Picture(loop[i], loop[unique_src[u]])) {
+					matched = int(u);
+					break;
+				}
+			}
+			if (matched < 0) {
+				matched = int(unique_src.size());
+				unique_src.push_back(i);
+			}
+			out.Cell[i] = matched;
+		}
+		out.Unique = int(unique_src.size());
+		for (int scale = file_scale; scale >= 1; scale /= 2) {
+			if (Lay_Out(out, scale, file_scale)) {
+				return(out);
+			}
+		}
+		return(Layout());
+	}
+
+	// Blurs four planes with a box of 2 r + 1 texels, along rows and then columns.
+	inline void Box_Blur(std::vector<float> & v, int w, int h, int planes, int r)
+	{
+		if (r < 1) {
+			return;
+		}
+		std::vector<float> line(size_t(std::max(w, h)));
+		float const part = 1.0f / float(2 * r + 1);
+		auto const run = [&](size_t at, size_t step, int n) {
+			float sum = 0.0f;
+			for (int i = 0; i < n; i++) {
+				line[size_t(i)] = v[at + size_t(i) * step];
+			}
+			for (int i = 0; i <= std::min(r, n - 1); i++) {
+				sum += line[size_t(i)];
+			}
+			for (int i = 0; i < n; i++) {
+				v[at + size_t(i) * step] = sum * part;
+				if (i + r + 1 < n) {
+					sum += line[size_t(i + r + 1)];
+				}
+				if (i - r >= 0) {
+					sum -= line[size_t(i - r)];
+				}
+			}
+		};
+		for (int p = 0; p < planes; p++) {
+			for (int y = 0; y < h; y++) {
+				run(size_t(y) * size_t(w) * size_t(planes) + size_t(p), size_t(planes), w);
+			}
+			for (int x = 0; x < w; x++) {
+				run(size_t(x) * size_t(planes) + size_t(p), size_t(w) * size_t(planes), h);
+			}
+		}
+	}
+
+	// One texel of a picture at the size `block` texels of the file make one: colour times cover, cover, and light times cover.
+	struct Mean
+	{
+		float R = 0.0f, G = 0.0f, B = 0.0f, A = 0.0f, E = 0.0f;
+	};
+
+	inline Mean Mean_At(Picture const & p, int x, int y, int block)
+	{
+		Mean m;
+		for (int j = std::max(y, p.Y); j < std::min(y + block, p.Y + p.H); j++) {
+			for (int i = std::max(x, p.X); i < std::min(x + block, p.X + p.W); i++) {
+				size_t const at = size_t(j - p.Y) * size_t(p.W) + size_t(i - p.X);
+				uint8_t const * const c = &p.Rgba[at * 4u];
+				float const a = float(c[3]) / 255.0f;
+				m.R += float(c[0]) * a;
+				m.G += float(c[1]) * a;
+				m.B += float(c[2]) * a;
+				m.A += a;
+				m.E += (p.Emissive.empty() ? 0.0f : float(p.Emissive[at]) / 255.0f) * a;
+			}
+		}
+		float const k = 1.0f / float(block * block);
+		return(Mean{ m.R * k / 255.0f, m.G * k / 255.0f, m.B * k / 255.0f, m.A * k, m.E * k });
+	}
+
+	inline uint8_t Byte(float v) { return(uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f)); }
+
+	// How much of the light falls close beside what shines, and how much farther out.
+	constexpr float HALO_NEAR = 0.60f;
+	constexpr float HALO_FAR = 1.10f;
+
+	// The texture, RGBA8 with all its mips behind one another.
+	inline std::vector<uint8_t> Paint(Layout const & lay, std::vector<Picture> const & loop, int file_scale)
+	{
+		std::vector<uint8_t> out(Rgba8_Chain_Bytes(lay.Width, lay.Height), 0);
+		int const cells = (lay.Unique > 0) ? lay.Unique : lay.Count;
+		std::vector<uint8_t> painted(size_t(cells), 0u);
+		int const block = std::max(1, file_scale / lay.Scale);
+		int const light_block = std::max(1, file_scale / lay.LightScale);
+		int const lw = lay.LightW, lh = lay.LightH;
+		std::vector<float> near_by, far_off, gives;
+		for (int f = 0; f < lay.Count; f++) {
+			int const cell = lay.Cell_Of(f);
+			if (cell < 0 || cell >= cells || painted[size_t(cell)] != 0u) {
+				continue;
+			}
+			painted[size_t(cell)] = 1u;
+			Picture const & p = loop[size_t(f)];
+			if (p.W <= 0 || p.H <= 0) {
+				continue;
+			}
+			int const cx = (cell % lay.Columns) * lay.CellW, cy = (cell / lay.Columns) * lay.CellH;
+			int const c_ox = (lay.X - MARGIN) * file_scale, c_oy = (lay.Y - MARGIN) * file_scale;
+			int const c_w = (lay.W + 2 * MARGIN) * lay.Scale, c_h = (lay.H + 2 * MARGIN) * lay.Scale;
+			int const cy0 = (p.Y > c_oy) ? std::min(c_h, (p.Y - c_oy) / block) : 0;
+			int const cy1 = (p.Y + p.H > c_oy) ? std::min(c_h, (p.Y + p.H - c_oy + block - 1) / block) : 0;
+			int const cx0 = (p.X > c_ox) ? std::min(c_w, (p.X - c_ox) / block) : 0;
+			int const cx1 = (p.X + p.W > c_ox) ? std::min(c_w, (p.X + p.W - c_ox + block - 1) / block) : 0;
+			for (int y = cy0; y < cy1; y++) {
+				for (int x = cx0; x < cx1; x++) {
+					Mean const m = Mean_At(p, c_ox + x * block, c_oy + y * block, block);
+					if (m.A > 0.0f) {
+						uint8_t * const t = &out[(size_t(cy + y) * size_t(lay.Width) + size_t(cx + x)) * 4u];
+						t[0] = Byte(m.R);
+						t[1] = Byte(m.G);
+						t[2] = Byte(m.B);
+						t[3] = Byte(m.A);
+					}
+				}
+			}
+
+			near_by.assign(size_t(lw) * size_t(lh) * 3u, 0.0f);
+			gives.assign(size_t(lw) * size_t(lh), -1.0f);
+			int const l_ox = (lay.X - HALO) * file_scale, l_oy = (lay.Y - HALO) * file_scale;
+			int const l_w = (lay.W + 2 * HALO) * lay.LightScale, l_h = (lay.H + 2 * HALO) * lay.LightScale;
+			int const ly0 = (p.Y > l_oy) ? std::min(l_h, (p.Y - l_oy) / light_block) : 0;
+			int const ly1 = (p.Y + p.H > l_oy) ? std::min(l_h, (p.Y + p.H - l_oy + light_block - 1) / light_block) : 0;
+			int const lx0 = (p.X > l_ox) ? std::min(l_w, (p.X - l_ox) / light_block) : 0;
+			int const lx1 = (p.X + p.W > l_ox) ? std::min(l_w, (p.X + p.W - l_ox + light_block - 1) / light_block) : 0;
+			for (int y = ly0; y < ly1; y++) {
+				for (int x = lx0; x < lx1; x++) {
+					Mean const m = Mean_At(p, l_ox + x * light_block, l_oy + y * light_block, light_block);
+					if (m.A > 0.02f) {
+						size_t const at = size_t(y) * size_t(lw) + size_t(x);
+						gives[at] = m.E / m.A;
+						for (int c = 0; c < 3; c++) {
+							near_by[at * 3u + size_t(c)] = ((c == 0) ? m.R : (c == 1) ? m.G : m.B) * gives[at];
+						}
+					}
+				}
+			}
+			far_off = near_by;
+			for (int k = 0; k < 3; k++) {
+				Box_Blur(near_by, lw, lh, 3, lay.LightScale);			// About 1.7 pixels,
+				Box_Blur(far_off, lw, lh, 3, 2 * lay.LightScale + 1);	// and 5.
+			}
+			float top_x = 0.0f, top_y = 0.0f;
+			lay.Light_At(f, top_x, top_y);
+			for (int y = 0; y < lh; y++) {
+				for (int x = 0; x < lw; x++) {
+					size_t const at = size_t(y) * size_t(lw) + size_t(x);
+					// Beside the art its neighbours tell, so that the filter does not take from the light of its rim.
+					float g = gives[at];
+					for (int k = 0; k < 9 && gives[at] < 0.0f; k++) {
+						int const i = x + k % 3 - 1, j = y + k / 3 - 1;
+						if (i >= 0 && j >= 0 && i < lw && j < lh) {
+							g = std::max(g, gives[size_t(j) * size_t(lw) + size_t(i)]);
+						}
+					}
+					// It has died away at the rim of the cell.
+					float const rim = std::clamp(float(std::min({ x, y, (lay.W + 2 * HALO) * lay.LightScale - 1 - x, (lay.H + 2 * HALO) * lay.LightScale - 1 - y })) / float(4 * lay.LightScale), 0.0f, 1.0f);
+					uint8_t * const t = &out[(size_t(int(top_y) + y) * size_t(lay.Width) + size_t(int(top_x) + x)) * 4u];
+					for (size_t c = 0; c < 3u; c++) {
+						t[c] = Byte((near_by[at * 3u + c] * HALO_NEAR + far_off[at * 3u + c] * HALO_FAR) * rim);
+					}
+					t[3] = Byte(std::max(g, 0.0f));
+				}
+			}
+		}
+
+		uint8_t const * from = out.data();
+		for (int w = lay.Width, h = lay.Height; w > 1 || h > 1;) {
+			int const nw = std::max(1, w / 2), nh = std::max(1, h / 2);
+			uint8_t * const to = const_cast<uint8_t *>(from) + size_t(w) * size_t(h) * 4u;
+			for (int y = 0; y < nh; y++) {
+				for (int x = 0; x < nw; x++) {
+					int const x1 = std::min(2 * x + 1, w - 1), y1 = std::min(2 * y + 1, h - 1);
+					for (int c = 0; c < 4; c++) {
+						auto const at = [&](int i, int j) { return(int(from[(size_t(j) * size_t(w) + size_t(i)) * 4u + size_t(c)])); };
+						to[(size_t(y) * size_t(nw) + size_t(x)) * 4u + size_t(c)] = uint8_t((at(2 * x, 2 * y) + at(x1, 2 * y) + at(2 * x, y1) + at(x1, y1) + 2) / 4);
+					}
+				}
+			}
+			from = to;
+			w = nw;
+			h = nh;
+		}
+		return(out);
+	}
+}

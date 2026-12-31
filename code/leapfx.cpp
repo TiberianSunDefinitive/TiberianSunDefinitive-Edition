@@ -13,6 +13,7 @@
 
 #include "_map.h"
 #include "cell.h"
+#include "cliffleap.h"
 #include "combatfx.h"
 #include "globals.h"
 #include "idleanim.h"
@@ -24,6 +25,7 @@
 #include "shaderfx.h"
 #include "unit.h"
 #include "unittype.h"
+#include "walkfeet.h"
 
 #include <cmath>
 #include <unordered_map>
@@ -36,10 +38,12 @@ namespace {
 		UnitClass const * Object = nullptr;		// Compared only.
 		bool Spring = false;
 		int Start = 0;			// Game frame of tick 0.
-		int Lead = 0;
-		int Air = 0;
+		CliffLeap::Flight Flight = {};
+		CliffLeap::Point From = {};
+		CliffLeap::Point To = {};
 		int Land = -1;			// Game frame of the landing, -1 while in flight.
 		float Power = 0.0f;
+		float Pace = 1.0f;		// Of the bump (LeapFXMath::Crash_Pace).
 	};
 
 	// A leap that never reported its landing (the vehicle died in the air) is dropped after this many frames.
@@ -51,7 +55,7 @@ namespace {
 	bool Is_Over(Leap const & leap)
 	{
 		int const from = (leap.Land >= 0) ? leap.Land : leap.Start;
-		int const span = (leap.Land >= 0) ? (int)std::max(LeapFXMath::CRASH_TICKS, LeapFXMath::SPRING_TICKS) + 4 : STALE_FRAMES;
+		int const span = (leap.Land >= 0) ? (int)(std::max(LeapFXMath::CRASH_TICKS, LeapFXMath::SPRING_TICKS) / leap.Pace) + 4 : STALE_FRAMES;
 		return(Frame < from || Frame - from > span);
 	}
 
@@ -76,17 +80,47 @@ namespace {
 	}
 
 
+	/*
+	 * Ticks into the leap at the place the unit is drawn at (RenderInterp::Lerp). A picture shows it on its way to where the latest tick has
+	 * put it, and the frame counter has gone on after that tick, so this is a tick behind Since.
+	 */
+	float Drawn_Tick(Leap const & leap)
+	{
+		return(Since(leap.Start) - 1.0f);
+	}
+
+
+	// t ticks after the landing.
+	LeapFXMath::Body Landed_Body(UnitClass const & unit, Leap const & leap, float t)
+	{
+		return(leap.Spring ? LeapFXMath::Spring_Land(t, leap.Power)
+			: LeapFXMath::Crash(LeapFXMath::Crash_Time(t, leap.Pace), leap.Power, (unit.ID & 1) ? 1.0f : -1.0f));
+	}
+
+
 	LeapFXMath::Body Body_Of(UnitClass const & unit, Leap const & leap)
 	{
 		if (leap.Land >= 0 && Since(leap.Land) >= 0.0f) {
-			float const t = Since(leap.Land);
-			return(leap.Spring ? LeapFXMath::Spring_Land(t, leap.Power) : LeapFXMath::Crash(t, leap.Power, (unit.ID & 1) ? 1.0f : -1.0f));
+			return(Landed_Body(unit, leap, Since(leap.Land)));
 		}
 		float const t = Since(leap.Start);
 		if (leap.Spring) {
-			return(LeapFXMath::Spring_Flight(t, leap.Lead));
+			return(LeapFXMath::Spring_Flight(t, leap.Flight.Lead));
 		}
-		return(t < (float)leap.Lead ? LeapFXMath::Run_Up(t, leap.Lead) : LeapFXMath::Body());
+		return(t < (float)leap.Flight.Lead ? LeapFXMath::Run_Up(t, leap.Flight.Lead) : LeapFXMath::Body());
+	}
+
+
+	void Add(IdleAnim::DrawPose & pose, LeapFXMath::Body const & body)
+	{
+		if (body.Pitch == 0.0f && body.Roll == 0.0f && body.Lift == 0.0f) {
+			return;
+		}
+		pose.Active = true;
+		pose.Rotates = true;
+		pose.Pitch += body.Pitch;
+		pose.Roll += body.Roll;
+		pose.Lift += (int)std::lround(body.Lift);
 	}
 
 
@@ -97,7 +131,7 @@ namespace {
 }
 
 
-void LeapFX::Progress(UnitClass const & unit, bool spring, int tick, int lead, int air)
+void LeapFX::Progress(UnitClass const & unit, bool spring, int tick, CliffLeap::Flight const & flight, Coord const & from, Coord const & to)
 {
 	if (_Leaps.size() > 64) {
 		std::erase_if(_Leaps, [](auto const & entry) {return(Is_Over(entry.second));});
@@ -106,11 +140,12 @@ void LeapFX::Progress(UnitClass const & unit, bool spring, int tick, int lead, i
 	leap.Object = &unit;
 	leap.Spring = spring;
 	leap.Start = Frame - tick;
-	leap.Lead = lead;
-	leap.Air = air;
+	leap.Flight = flight;
+	leap.From = {from.X, from.Y, from.Z};
+	leap.To = {to.X, to.Y, to.Z};
 	leap.Land = -1;
 
-	if (!spring && tick <= lead) {
+	if (!spring && tick <= flight.Lead) {
 		UnitClass * const vehicle = const_cast<UnitClass *>(&unit);
 		Dir256 const facing = unit.PrimaryFacing.Current().As_Dir256();
 		Spawn_Vehicle_Dust(vehicle, unit.PositionCoord, facing, 1.25);
@@ -143,6 +178,9 @@ void LeapFX::Landed(UnitClass const & unit, bool spring, Coord const & at, int f
 	leap.Spring = spring;
 	leap.Land = Frame;
 	leap.Power = LeapFXMath::Power(fall_leptons, LEVEL_LEPTON_H);
+	GpuMeshPose::WalkMotion motion;
+	RenderInterp::Stride_Motion(&unit, motion);
+	leap.Pace = spring ? 1.0f : LeapFXMath::Crash_Pace((float)motion.TickMs);
 
 	Coord ground = at;
 	ground.Z = Map.Get_Height_GL(at);
@@ -165,19 +203,46 @@ void LeapFX::Landed(UnitClass const & unit, bool spring, Coord const & at, int f
 
 void LeapFX::Pose(UnitClass const & unit, IdleAnim::DrawPose & pose)
 {
+	if (Leap const * const leap = Find(unit)) {
+		Add(pose, Body_Of(unit, *leap));
+	}
+}
+
+
+void LeapFX::Hull_Pose(UnitClass const & unit, IdleAnim::DrawPose & pose)
+{
 	Leap const * const leap = Find(unit);
 	if (leap == nullptr) {
 		return;
 	}
-	LeapFXMath::Body const body = Body_Of(unit, *leap);
-	if (body.Pitch == 0.0f && body.Roll == 0.0f && body.Lift == 0.0f) {
-		return;
+	float const t = Drawn_Tick(*leap);
+	float const down = t - (float)leap->Flight.Ticks();
+	LeapFXMath::Body body;
+	if (leap->Land >= 0 && down >= 0.0f) {
+		body = Landed_Body(unit, *leap, down);
+	} else if (!leap->Spring) {
+		// Up with the first picture of the run-up, and held at the edge until the way through the air takes over.
+		body = LeapFXMath::Run_Up(Since(leap->Start), leap->Flight.Lead);
 	}
-	pose.Active = true;
-	pose.Rotates = true;
-	pose.Pitch += body.Pitch;
-	pose.Roll += body.Roll;
-	pose.Lift += (int)std::lround(body.Lift);
+	body.Pitch = LeapFXMath::Hull_Pitch(body.Pitch, t, leap->Flight, leap->From, leap->To);
+	Add(pose, body);
+}
+
+
+bool LeapFX::Tilts(UnitClass const & unit)
+{
+	return(Find(unit) != nullptr);
+}
+
+
+bool LeapFX::Falls_To(UnitClass const & unit, int & ground)
+{
+	Leap const * const leap = Find(unit);
+	if (leap == nullptr || Drawn_Tick(*leap) < (float)leap->Flight.Lead || Drawn_Tick(*leap) >= (float)leap->Flight.Ticks()) {
+		return(false);
+	}
+	ground = Map.Get_Height_GL(Coord(leap->To.X, leap->To.Y, leap->To.Z));
+	return(true);
 }
 
 
@@ -194,7 +259,7 @@ float LeapFX::Ground_Shade(UnitClass const & unit)
 	if (leap == nullptr || leap->Land >= 0) {
 		return(1.0f);
 	}
-	return(LeapFXMath::Ground_Shade(Since(leap->Start), leap->Lead, leap->Air));
+	return(LeapFXMath::Ground_Shade(Since(leap->Start), leap->Flight.Lead, leap->Flight.Air));
 }
 
 
@@ -204,8 +269,8 @@ int LeapFX::Sprite_Walk_Frame(UnitClass const & unit, int walk_frames)
 	if (leap == nullptr || (leap->Land >= 0 && Since(leap->Land) >= 0.0f)) {
 		return(-1);
 	}
-	float const flight = Since(leap->Start) - (float)leap->Lead;
-	if (flight >= 0.0f && flight < LeapFXMath::PUSH_SHARE * (float)leap->Air && walk_frames > 1) {
+	float const flight = Since(leap->Start) - (float)leap->Flight.Lead;
+	if (flight >= 0.0f && flight < LeapFXMath::PUSH_SHARE * (float)leap->Flight.Air && walk_frames > 1) {
 		return(walk_frames / 4);
 	}
 	return(-2);
@@ -221,7 +286,7 @@ LeapFXMath::Legs LeapFX::Legs_Of(UnitClass const & unit)
 	if (leap->Land >= 0 && Since(leap->Land) >= 0.0f) {
 		return(LeapFXMath::Spring_Legs_Land(Since(leap->Land), leap->Power));
 	}
-	return(LeapFXMath::Spring_Legs(Since(leap->Start), leap->Lead, leap->Air));
+	return(LeapFXMath::Spring_Legs(Since(leap->Start), leap->Flight.Lead, leap->Flight.Air));
 }
 
 

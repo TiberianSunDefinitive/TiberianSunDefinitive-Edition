@@ -127,10 +127,21 @@ namespace InfantryFrames
 		return(doing == DO_WALK || doing == DO_CRAWL || doing == DO_FLY || doing == DO_HOVER);
 	}
 
-	// Is there a picture to move toward after the last stage: the first stage again, or the pose lying down and getting up end in?
+	inline bool Is_Standing_Idle(DoType doing)
+	{
+		return(doing == DO_IDLE1 || doing == DO_IDLE2 || doing == DO_STAND_GUARD);
+	}
+
+
+	inline bool Turns_On_Spot(DoType doing)
+	{
+		return(doing == DO_NOTHING || doing == DO_STAND_READY || Is_Standing_Idle(doing));
+	}
+
+
 	inline bool Plays_On(DoType doing)
 	{
-		return(Is_Looping(doing) || doing == DO_LIE_DOWN || doing == DO_GET_UP);
+		return(Is_Looping(doing) || doing == DO_LIE_DOWN || doing == DO_GET_UP || Is_Standing_Idle(doing));
 	}
 
 
@@ -239,7 +250,24 @@ namespace InfantryFrames
 		int Rate = 0;
 		int Slot = 0;		// Facing slot of the sheet, 0 .. 7.
 		float Turn = 0.0f;	// Facing slot shown while standing ready, between slots in a turn; 0 up to 8.
+		float Walked = 0.0f;	// How often he has gone through the walk since he set off, 0 when he is not on his way,
+		float Crawled = 0.0f;	// and through the crawl;
+		float WalkPace = 0.0f;	// and by how much of each a tick takes him on.
+		float CrawlPace = 0.0f;
 	};
+
+	// How often that is a share of a tick after a moment: on the way to the next one, or to the end of the tick he stops in.
+	inline float Cycles_At(float now, float next, float pace, float share)
+	{
+		return(next > 0.0f ? std::lerp(now, next, share) : now > 0.0f ? now + pace * share : 0.0f);
+	}
+
+	// Each man's own place in the walk, 0 up to 1, so that a group does not go in one step.
+	inline float Own_Place(int object)
+	{
+		double const place = double(unsigned(object)) * 0.6180339887498949;
+		return(float(place - std::floor(place)));
+	}
 
 	/*
 	 * How far the picture lies inside the recorded stage, 0 to just under 1. A stage's timer reads rate - 1 at the
@@ -252,6 +280,20 @@ namespace InfantryFrames
 		}
 		float const run = float(rate - 1 - std::clamp(timer, 0, rate - 1)) + std::clamp(share, 0.0f, 1.0f);
 		return(std::clamp(run / float(rate), 0.0f, 0.9999f));
+	}
+
+	// Fractional periods alternate adjacent integer delays. A boosted crawl can
+	// cross more than one picture per tick. No additional saved timer is needed.
+	struct WalkTiming { int Delay, Advance; };
+	inline WalkTiming Walk_Timing(DoType action, int speed, int nominal, unsigned tick)
+	{
+		int const base = action == DO_CRAWL ? 1 : 3;
+		int const ratio = std::clamp(1000 * speed / std::max(nominal, 1), 500, 2200);
+		// Count ticks to the next crossing, even when consecutive delays differ.
+		unsigned const period = unsigned(base * 1000);
+		unsigned const elapsed = (tick % period) * unsigned(ratio) % period;
+		if (unsigned(ratio) > period) return { 1, int((elapsed + ratio) / period) };
+		return { int((period - elapsed + ratio - 1) / ratio), 1 };
 	}
 
 	// The stock picture of a recorded moment, as InfantryClass::Shape_Number picks it.
@@ -298,11 +340,9 @@ namespace InfantryFrames
 		return(Wrap_Turn(to - from + float(SLOTS / 2)) - float(SLOTS / 2));
 	}
 
-	// The shown turn one tick on: toward the soldier's slot while it stands ready throughout, at once otherwise.
 	inline float Turn_Step(Moment const & before, DoType doing, int slot)
 	{
-		bool const standing = (before.Doing == DO_STAND_READY || before.Doing == DO_NOTHING) && (doing == DO_STAND_READY || doing == DO_NOTHING);
-		if (!standing) {
+		if (!Turns_On_Spot(before.Doing) || !Turns_On_Spot(doing)) {
 			return(float(slot));
 		}
 		float const left = Turn_Difference(before.Turn, float(slot));

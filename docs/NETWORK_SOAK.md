@@ -38,7 +38,10 @@ Options that shape a run:
 | `-WindowWidth`, `-WindowHeight`, `-SettingsExtra` | Each copy's window size (default 960 by 540; smaller lets more copies run), and extra `SPAWN.INI` `[Settings]` lines, comma separated, each in the place of the script's own line for that key. |
 | `-Frames N` | Each copy exits by itself after N frames. |
 | `-Seal` | Hands each copy keys for the others in its environment, as a room of the local network lobby does, so the match's datagrams carry a seal. Works with the relay. |
-| `-LanRoom` | The copies meet in the local network lobby first: copy 0 hosts a room, the others join it and say ready, and the room starts the match. Everything goes over 127.0.0.1. The room chooses the match's rules, ports and keys, so the switches for these and the relay do not apply. The room seats eight, and `-Map` has to be a map of its list. `-LanRoomPassword X` gives the room a password. |
+| `-LanRoom` | The copies meet in the local network lobby first: copy 0 hosts a room, the others join it and say ready, and the room starts the match. Everything goes over 127.0.0.1. The room chooses the match's rules, ports and keys, so the switches for these and the relay do not apply. The standard game seats eight, and `-Map` has to be a map of its list. `-LanRoomPassword X` gives the room a password. |
+| `-LanRoomMode ID` | The mode that room is set to, by its section in `MODES.INI` (default the standard game). `SoleSurvivor` and `SoleSurvivorDeathmatch` seat sixteen. |
+| `-EpicRoom -EpicDir X` | The copies meet and play through the Epic relay helper, over a simulated Epic network ([below](#a-match-over-the-epic-relay)). `X` is the build folder of `tools\epicrelay`. `-EpicSignInSec N` lets each simulated sign-in expire after N seconds. |
+| `-EpicLobby` | With `-EpicRoom`: the copies meet through the lobby at the simulated Epic instead of by a friend code or a group folder. |
 | `-InjectEvery N` | Each copy gives one order (move, scatter or stop of one of its own units) about every N frames, through the ordinary event queue, so real command traffic is carried. Written as `[Soak] InjectEvery=` in `SPAWN.INI`; the generator is private to the injector and never draws from the scenario generator. |
 | `-SoakExtra 'K:Key=Value;...'` | Extra `[Soak]` lines for copy K, so that it does what a player would press a button for. `LeaveFrame=N` leaves the match at frame N as the options menu does. `LoadFrame=N` on the host asks everybody at frame N to load the first save of the match (the match needs `-SettingsExtra AutoSaveGame=F`). `DesyncFrame=N` spoils the copy's own checksum once, at frame N; with `DesyncStays=yes` it spoils every one from there on, as a real difference would. `DesyncAnswer=continue`, `load` or `quit` is what the copy chooses on the out-of-sync screen after five seconds; the first two count on the machine that decides. `VoteAgainst=H` votes to remove house H when the reconnect screen opens. |
 | `-UnitCount N`, `-FriendlyFire no`, `-Allies 'A-B;C-D'`, `-InjectFriendlyFire` | Friendly fire runs. `-UnitCount` gives every house starting units (default 0). `-FriendlyFire no` writes `FriendlyFire=no` into every `SPAWN.INI`. `-Allies` allies the seat pairs (seat numbers from 0: the humans, then the computers) through `[MultiN_Alliances]`. `-InjectFriendlyFire` makes about half the injected orders an attack on a unit of the player's own house or an ally, so with the option off the copies meet damage from allies. Every copy logs `FriendlyFire: hit N turned away` lines; the lines must be the same on every copy and the copies must stay in step. |
@@ -60,6 +63,27 @@ peer-address check passes. It drops, delays, jitters and reorders datagrams and 
 to `relay_stats.json` about once a second, because the harness ends it with a forced stop that gives it
 no chance to write at the end. `py -I tools\netsoak\relay.py --selftest` checks the impairment and the
 addressing over real loopback sockets.
+
+### A match over the Epic relay
+
+With `-EpicRoom` each copy starts the real `epicrelay.exe`, which loads the library of
+`tools\epicrelay\simulator` in place of Epic's. `tools\netsoak\epichub.py` stands in for Epic's network and
+for the public servers that carry the invitation. Of two copies, copy 0 makes a friend code and copy 1 answers it.
+Three to sixteen meet in a room for a group, and a folder of the run says who belongs to it. All go
+through the room into the match, sealed as in a real one. `-Loss`, `-Delay`, `-Jitter`, `-Reorder`, `-Blackout` and
+`-Cut` act on the hub. Their times count from the first connection of two copies. A pair cut from 0 on never connects,
+and its datagrams go by way of copy 0, the room's host, or of another copy once that has left. No Epic account or
+credentials are needed and Epic is never contacted. `py -I tools\netsoak\epichub.py --selftest` checks the hub.
+
+With `-EpicLobby` too, from two copies on, they meet in the lobby instead: each copy's `SPAWN.INI` has `[Benchmark]
+LanRoomLobby=1`, and each player has a display name (`Tester 1` and so on) and the copy before it as a friend, copy 0
+the last one. The hub keeps the lobbies, whose traffic the impairment leaves alone, and closes one whose owner has been
+silent for ten seconds. `relay_stats.json` counts the lobby requests of each kind under `lobby`.
+
+`OPENTS_SIM_EPIC`, which sets up a simulated player, is
+`<hub port>;<32 hex digits, its ID>[;<seconds until the sign-in expires>[;<display name>[;<friends' IDs, comma
+separated>[;ask]]]]`. Its Epic account ID is its ID with the first digit replaced by `e`; `ask` leaves no remembered
+sign-in, so the account portal has to be used once.
 
 ## Reading the result
 

@@ -32,4 +32,8 @@ bool Light_Jobs(void);
 // [Debug] ScanJobs: the workers find the cells the background walks (tiles, overlays, tile shadows) draw.
 bool Scan_Jobs(void);
 
+// [Debug] CacheCores: the calling thread prefers the cores with the largest third level cache, where a
+// processor has cores with clearly different ones. Without effect on every other processor.
+void Prefer_Cache_Cores(void);
+
 }	// namespace RenderPrep

@@ -14,18 +14,27 @@
 
 #include "_map.h"
 #include "_rules.h"
+#include "building.h"
+#include "builtype.h"
 #include "cell.h"
 #include "foot.h"
 #include "gamemode.h"
 #include "globals.h"
+#include "halfcliff.h"
+#include "house.h"
 #include "ilocos.h"
 #include "inline.h"
 #include "ion.h"
+#include "isotype.h"
+#include "overlay.h"
+#include "overlay.hh"
 #include "overtype.h"
 #include "reversemove.h"
+#include "roadtraffic.h"
 #include "rules.h"
 #include "savestamps.h"
 #include "savestream.h"
+#include "tag.h"
 #include "tube.hh"
 #include "unit.h"
 #include "unittype.h"
@@ -121,6 +130,67 @@ namespace
 		}
 		out_mu_q8 = VehicleDynamics::Surface_Friction_Q8(surf, wetness, snow);
 	}
+
+	// Mirrors only the cell-trigger and active laser-fence checks from FootClass::Per_Cell_Process(PCP_END)
+	// so a curved step never runs full end-of-cell side effects (deploy, capture, transport entry) mid-curve.
+	void Fire_Intermediate_Cell_Triggers(FootClass * unit, Cell const & cell)
+	{
+		if (unit == nullptr || !unit->IsActive || unit->IsInLimbo || !Map.In_Radar(cell)) {
+			return;
+		}
+		CellClass * cellptr = &Map[cell];
+		if (unit->Cloak != CLOAKED) {
+			TagClass * tag = cellptr->Tag;
+			int const x = cell.X;
+			int const y = cell.Y;
+			if (((!cellptr->IsUnderBridge && !cellptr->WasUnderBridge) || unit->IsOnBridge) && tag != nullptr) {
+				tag->Spring(TEVENT_PLAYER_ENTERED, unit, cell);
+				if (!unit->IsActive || unit->IsInLimbo) {
+					return;
+				}
+			}
+			if (cellptr->IsHorizontalLine) {
+				for (int index = 0; index < Map.MapRect.Width; index++) {
+					tag = Map[Cell(index + Map.MapRect.X, y)].Tag;
+					if (tag != nullptr && tag->Is_Cross_Horizontal()) {
+						tag->Spring(TEVENT_CROSS_HORIZONTAL, unit, cell);
+						if (!unit->IsActive || unit->IsInLimbo) {
+							return;
+						}
+					}
+				}
+			}
+			if (cellptr->IsVerticalLine) {
+				for (int index = 0; index < Map.MapRect.Height; index++) {
+					tag = Map[Cell(x, index + Map.MapRect.Y)].Tag;
+					if (tag != nullptr && tag->Is_Cross_Vertical()) {
+						tag->Spring(TEVENT_CROSS_VERTICAL, unit, cell);
+						if (!unit->IsActive || unit->IsInLimbo) {
+							return;
+						}
+					}
+				}
+			}
+			for (MapTriggerID = 0; MapTriggerID < MapTags.Count(); MapTriggerID++) {
+				tag = MapTags[MapTriggerID];
+				if (tag != nullptr && tag->Is_Enters_Zone()) {
+					if (Map.Is_Same_Cell_Zone(tag->Get_Position(), cell, unit->TClass->MZone, Map[tag->Get_Position()].IsUnderBridge, unit->Is_Moving_Onto_Bridge())) {
+						tag->Spring(TEVENT_ENTERS_ZONE, unit, cell);
+						if (!unit->IsActive || unit->IsInLimbo) {
+							return;
+						}
+					}
+				}
+			}
+		}
+		BuildingClass * building = cellptr->Cell_Building();
+		if (building != nullptr && building->Class->IsLaserFence && building->LaserFenceFrame < 8) {
+			RTTIType const rtti = unit->RTTI;
+			if (rtti > RTTI_NONE && (rtti <= RTTI_AIRCRAFT || rtti == RTTI_INFANTRY) && unit->Strength > 0) {
+				unit->Take_Damage(unit->Strength, 0, Rule->C4Warhead, building, true, true);
+			}
+		}
+	}
 }
 
 
@@ -149,6 +219,7 @@ void WheeledLocomotionClass::Clear_Transient_Turn_State(void)
 	UTurnSteps = 0;
 	UTurnArrive16 = 0;
 	UTurnCross = FACING_NONE;
+	LastIntermediateTriggerCell = CELL_NONE;
 }
 
 
@@ -216,6 +287,23 @@ void WheeledLocomotionClass::Serialize(SaveStreamClass & stream)
 		if (stream.Is_Loading()) {
 			AutoReverseCell = (auto_rev_cell != CELL_NONE && Map.In_Radar(auto_rev_cell)) ? &Map[auto_rev_cell] : nullptr;
 			InMoveStart = false;
+			LastIntermediateTriggerCell = CELL_NONE;
+		}
+		if (stream.Version() >= SaveStamps::Turns_Posts_Pads) {
+			stream.Serialize(InTurn);
+			stream.Serialize(TurnLeg);
+			stream.Serialize(TurnDistance);
+			stream.Serialize(TurnTarget16);
+			stream.Serialize(PivotFrom16);
+			stream.Serialize(PivotTicks);
+			stream.Serialize(PivotTick);
+			stream.Serialize(PivotRadius);
+
+			// The legs driven are the ones the turn has.
+			if (stream.Is_Loading() && InTurn && Kind != TurnKind::PIVOT
+				&& (Turn.Count < 1 || Turn.Count > int(ARRAY_SIZE(Turn.Leg)) || TurnLeg < 0 || TurnLeg >= Turn.Count)) {
+				InTurn = false;
+			}
 		}
 	} else if (stream.Is_Loading()) {
 		Clear_Transient_Turn_State();
@@ -372,12 +460,6 @@ boolean STDMETHODCALLTYPE WheeledLocomotionClass::Process(void)
 }
 
 
-bool WheeledLocomotionClass::Can_Back_And_Fill(void) const
-{
-	return(true);
-}
-
-
 int WheeledLocomotionClass::Pivot_Radius(void) const
 {
 	return(CAR_PIVOT_RADIUS);
@@ -475,6 +557,7 @@ void WheeledLocomotionClass::On_Track_Started(void)
 	HasSeg = false;
 	SegDistance = 0;
 	SegStarted = false;
+	LastIntermediateTriggerCell = CELL_NONE;
 }
 
 
@@ -485,6 +568,7 @@ void WheeledLocomotionClass::On_Track_Cleared(void)
 	SegSpeedRem = 0;
 	SegStarted = false;
 	InTurn = false;
+	LastIntermediateTriggerCell = CELL_NONE;
 }
 
 
@@ -503,7 +587,7 @@ bool WheeledLocomotionClass::Should_Snap_Turn_Before_Move(DirType body) const
  * A move that starts far behind the hull, when the route then bends gently away, backs into its first
  * cell lined up with that step and drives on forward from there (a reverse hook), instead of turning
  * round on the spot first. A route that carries straight on backwards still needs a three-point turn:
- * one cell of reversing leaves no room to swing round.
+ * one cell of reversing leaves no room to swing round. With room to come round forwards it does that.
  */
 bool WheeledLocomotionClass::Hook_Fits(DirType body) const
 {
@@ -521,16 +605,17 @@ bool WheeledLocomotionClass::Hook_Fits(DirType body) const
 		return(false);
 	}
 	FacingType const next = LinkedTo->Path[1];
-	if (next < FACING_FIRST || next >= FACING_COUNT) {
-		return(next != FACING_COUNT);
+	if (next == FACING_COUNT || (next >= FACING_FIRST && next < FACING_COUNT
+		&& std::abs(CarPath::Delta16(CarPath::Wrap16(step16 + 0x8000), WheeledTurn::Facing8_To_Dir16(next))) > HOOK_EXIT)) {
+		return(false);
 	}
-	return(std::abs(CarPath::Delta16(CarPath::Wrap16(step16 + 0x8000), WheeledTurn::Facing8_To_Dir16(next))) <= HOOK_EXIT);
+	return(!Has_Way_Round());
 }
 
 
 /*
  * A target a step or two straight behind is reached by backing up, through the stock reverse-move
- * order, rather than by turning round. The whole remaining path has to lie behind the hull. A
+ * order, where there is no room to come round or that takes clearly longer. The whole remaining path has to lie behind the hull. A
  * reverse this class started is withdrawn again when a replan no longer fits that rule.
  */
 void WheeledLocomotionClass::Before_Reverse_Decision(void)
@@ -538,7 +623,7 @@ void WheeledLocomotionClass::Before_Reverse_Decision(void)
 	if (!Use_Car_Turning()) {
 		return;
 	}
-	bool const eligible = Auto_Reverse_Fits();
+	bool const eligible = Auto_Reverse_Fits(AutoReverseCell != NULL && LinkedTo->ReverseCell == AutoReverseCell);
 
 	// Only a reverse this class set is its to withdraw; a reverse-move order the player gave is left alone.
 	if (AutoReverseCell != NULL && LinkedTo->ReverseCell != AutoReverseCell) {
@@ -556,7 +641,7 @@ void WheeledLocomotionClass::Before_Reverse_Decision(void)
 }
 
 
-bool WheeledLocomotionClass::Auto_Reverse_Fits(void) const
+bool WheeledLocomotionClass::Auto_Reverse_Fits(bool begun) const
 {
 	if (!Can_Back_And_Fill()) {
 		return(false);
@@ -580,7 +665,8 @@ bool WheeledLocomotionClass::Auto_Reverse_Fits(void) const
 		}
 		steps++;
 	}
-	return(steps >= 1 && steps <= 2 && std::abs(WheeledTurn::Signed_Octant_Diff(hull, LinkedTo->Path[0])) > 2);
+	return(steps >= 1 && steps <= 2 && std::abs(WheeledTurn::Signed_Octant_Diff(hull, LinkedTo->Path[0])) > 2
+		&& (begun || !Has_Way_Round() || Is_Sooner_Back(LinkedTo->Get_Cell(), LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF)));
 }
 
 
@@ -626,7 +712,7 @@ bool WheeledLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, b
  */
 bool WheeledLocomotionClass::Handle_Pre_Move_Turn(bool & stop_processing, bool retry, bool force_straight, FacingType & facing, Coord & dest, bool & out_result)
 {
-	if (Use_Car_Turning() && TrackNumber == -1 && facing == LinkedTo->Path[0] && Try_U_Turn()) {
+	if (Use_Car_Turning() && TrackNumber == -1 && !LinkedTo->IsReverseDriving && facing == LinkedTo->Path[0] && Try_U_Turn()) {
 		facing = LinkedTo->Path[0];
 		dest = Adjacent_Cell(LinkedTo->PositionCoord, facing);
 	}
@@ -642,6 +728,30 @@ bool WheeledLocomotionClass::Handle_Pre_Move_Turn(bool & stop_processing, bool r
  */
 bool WheeledLocomotionClass::Try_U_Turn(void)
 {
+	FacingType out = FACING_NONE;
+	FacingType cross = FACING_NONE;
+	bool to_right = false;
+	if (!Find_U_Turn(out, cross, to_right) || Hook_Fits(DirType(WheeledTurn::Facing8_To_Dir16(LinkedTo->Path[0])))) {
+		return(false);
+	}
+
+	// The two new steps replace the first one; the tail beyond the array is planned again later.
+	int const count = ARRAY_SIZE(LinkedTo->Path);
+	for (int i = count - 1; i >= 2; i--) {
+		LinkedTo->Path[i] = LinkedTo->Path[i - 1];
+	}
+	LinkedTo->Path[0] = out;
+	LinkedTo->Path[1] = cross;
+	LinkedTo->Path[count - 1] = FACING_NONE;
+	UTurnSteps = 2;
+	UTurnCross = cross;
+	UTurnArrive16 = CarPath::Wrap16(WheeledTurn::Facing8_To_Dir16(out) + (to_right ? 0x4000 : -0x4000));
+	return(true);
+}
+
+
+bool WheeledLocomotionClass::Find_U_Turn(FacingType & out, FacingType & cross, bool & to_right) const
+{
 	FacingType const back = LinkedTo->Path[0];
 	if (back < FACING_FIRST || back >= FACING_COUNT || DestinationCoord == COORD_NONE) {
 		return(false);
@@ -653,7 +763,7 @@ bool WheeledLocomotionClass::Try_U_Turn(void)
 	FacingType const hull8 = WheeledTurn::Dir16_To_Facing8(hull16);
 	int const back16 = WheeledTurn::Facing8_To_Dir16(back);
 	if (std::abs(CarPath::Delta16(hull16, WheeledTurn::Facing8_To_Dir16(hull8))) > U_TURN_AIM
-		|| std::abs(CarPath::Delta16(hull16, back16)) < U_TURN_BEHIND || Hook_Fits(DirType(back16))) {
+		|| std::abs(CarPath::Delta16(hull16, back16)) < U_TURN_BEHIND) {
 		return(false);
 	}
 
@@ -661,11 +771,11 @@ bool WheeledLocomotionClass::Try_U_Turn(void)
 	Cell const target = Adjacent_Cell(here, back);
 	int const step_side = ((hull8 & 1) == 0) ? 2 : 1;
 	for (int side : { -step_side, step_side }) {
-		FacingType const out = WheeledTurn::Wrap_Facing_Step(hull8, side);
+		out = WheeledTurn::Wrap_Facing_Step(hull8, side);
 		Cell const beside = Adjacent_Cell(here, out);
 		int const dx = target.X - beside.X;
 		int const dy = target.Y - beside.Y;
-		FacingType cross = FACING_NONE;
+		cross = FACING_NONE;
 		for (int f = FACING_FIRST; f < FACING_COUNT; f++) {
 			if (WheeledTurn::Facing_Offset_X(static_cast<FacingType>(f)) == dx && WheeledTurn::Facing_Offset_Y(static_cast<FacingType>(f)) == dy) {
 				cross = static_cast<FacingType>(f);
@@ -676,33 +786,78 @@ bool WheeledLocomotionClass::Try_U_Turn(void)
 		}
 		CellClass * cellptr = &Map[beside];
 		if (cellptr->Tube != TUBE_NONE || cellptr->IsUnderBridge
+			|| !WheeledTurn::UTurn_Side_Cell_Safe(cellptr->Tag != NULL, cellptr->IsHorizontalLine, cellptr->IsVerticalLine)
 			|| LinkedTo->Can_Enter_Cell(cellptr, out, LinkedTo->Get_Cell_Height()) != MOVE_OK) {
 			continue;
 		}
-
-		// The two new steps replace the first one; the tail beyond the array is planned again later.
-		int const count = ARRAY_SIZE(LinkedTo->Path);
-		for (int i = count - 1; i >= 2; i--) {
-			LinkedTo->Path[i] = LinkedTo->Path[i - 1];
+		if (LinkedTo->RTTI == RTTI_UNIT && RoadTraffic::Is_Managed_Unit(LinkedTo->Fetch_ID())
+			&& !RoadTraffic::Is_Drivable_Road_Cell(beside)) {
+			continue;
 		}
-		LinkedTo->Path[0] = out;
-		LinkedTo->Path[1] = cross;
-		LinkedTo->Path[count - 1] = FACING_NONE;
-		UTurnSteps = 2;
-		UTurnCross = cross;
-		UTurnArrive16 = CarPath::Wrap16(WheeledTurn::Facing8_To_Dir16(out) + (side > 0 ? 0x4000 : -0x4000));
+		to_right = side > 0;
 		return(true);
 	}
 	return(false);
 }
 
 
-// The hull heading the car will need for its next step: backwards along it while a reverse order holds.
+/*
+ * Whether a car has the room to come round forwards: on a U-turn, or, where its hull points askew or traffic is just passing beside it, on a
+ * three-point turn in its own cell. Traffic keeps to its roads and goes on as it did (roadtraffic.h).
+ */
+bool WheeledLocomotionClass::Has_Way_Round(void) const
+{
+	FacingType out;
+	FacingType cross;
+	bool to_right;
+	return(!RoadTraffic::Is_Managed_Unit(LinkedTo->Fetch_ID()) && (Find_U_Turn(out, cross, to_right) || BASECLASS::Has_Room_To_Turn()));
+}
+
+
+bool WheeledLocomotionClass::Comes_Round_On_U_Turn(void) const
+{
+	FacingType out;
+	FacingType cross;
+	bool to_right;
+	return(Use_Car_Turning() && Find_U_Turn(out, cross, to_right));
+}
+
+
+// How the ground holds it and what it weighs with its load, for the estimate of its times (DriveLocomotionClass::Is_Sooner_Back).
+void DriveLocomotionClass::Surface_And_Mass_Q8(int & mu_q8, int & weight_q8) const
+{
+	Wheeled_Surface_And_Mass_Q8(LinkedTo, mu_q8, weight_q8);
+}
+
+
+// A car comes round on a U-turn, or by backing into its first cell where the route bends away from there and it cannot do otherwise.
+bool WheeledLocomotionClass::Can_Come_Round(void)
+{
+	if (!Use_Car_Turning()) {
+		return(BASECLASS::Can_Come_Round());
+	}
+	return(Try_U_Turn() || Has_Way_Round() || Hook_Fits(DirType(WheeledTurn::Facing8_To_Dir16(LinkedTo->Path[0]))));
+}
+
+
+// Is the step after the one under way backed as well: under a reverse order, or on the way out of a tight place?
+bool WheeledLocomotionClass::Backs_Next_Step(void) const
+{
+	if (LinkedTo->Is_Reversing() && LinkedTo->ReverseCell != NULL) {
+		return(true);
+	}
+	if (!LinkedTo->IsReverseDriving || Hook || !Is_Normal_Movement_Track(TrackNumber) || !May_Back_Out()) {
+		return(false);
+	}
+	return(BackOut::Backs_On(static_cast<FacingType>(TrackNumber / FACING_COUNT), LinkedTo->Path, ARRAY_SIZE(LinkedTo->Path)));
+}
+
+
+// The hull heading the car will need for its next step: backwards along it while it goes on backing.
 int WheeledLocomotionClass::Next_Hull16(FacingType next) const
 {
 	int const out16 = WheeledTurn::Facing8_To_Dir16(next);
-	bool const reversing = LinkedTo->Is_Reversing() && LinkedTo->ReverseCell != NULL;
-	return(reversing ? CarPath::Wrap16(out16 + 0x8000) : out16);
+	return(Backs_Next_Step() ? CarPath::Wrap16(out16 + 0x8000) : out16);
 }
 
 
@@ -716,9 +871,21 @@ bool WheeledLocomotionClass::Must_Stop_At_Head_To(int hull_arrive16) const
 		return(DestinationCoord == COORD_NONE || DestinationCoord.As_Cell() == HeadToCoord.As_Cell());
 	}
 
+	if (Rule != NULL && Rule->IsVehicleDynamics && LinkedTo->House != NULL && !LinkedTo->IsTethered && HeadToCoord != COORD_NONE) {
+		Cell const ahead_cell = Adjacent_Cell(HeadToCoord, next).As_Cell();
+		if (Map.In_Radar(ahead_cell)) {
+			CellClass const & ahead = Map[ahead_cell];
+			bool const on_bridge_deck = ahead.IsUnderBridge && (LinkedTo->IsOnBridge || Map[HeadToCoord].Height == ahead.Height + ahead.Bridge_Height_Levels());
+			UnitClass const * leader = ahead.Cell_Unit(on_bridge_deck);
+			if (leader != NULL && leader != LinkedTo && LinkedTo->House->Is_Ally(leader)
+				&& leader->Locomotion != NULL && !leader->Locomotion->Is_Moving_Now()) {
+				return(true);
+			}
+		}
+	}
+
 	// Changing between reverse and forward gear needs a stop.
-	bool const next_reverse = LinkedTo->Is_Reversing() && LinkedTo->ReverseCell != NULL;
-	if (LinkedTo->IsReverseDriving != next_reverse) {
+	if (LinkedTo->IsReverseDriving != Backs_Next_Step()) {
 		return(true);
 	}
 	return(std::abs(CarPath::Delta16(hull_arrive16, Next_Hull16(next))) > SHARP_TURN);
@@ -917,8 +1084,11 @@ void WheeledLocomotionClass::Apply_Car_Speed(void)
 		din.DownhillRuleQ8 = static_cast<int>(std::lround(Rule->WheeledDownhill * VehicleDynamics::Q8));
 		din.EffectiveWeightQ8 = eff_w_q8;
 		din.SurfaceMuQ8 = mu_q8;
-		din.TrackCapQ8 = allowed_q8;
-		din.StopDistLep = -1;
+		bool const stopping = SegToCentre && (DestinationCoord == COORD_NONE || Hook
+			|| Must_Stop_At_Head_To(CarPath::Sample(Seg, Seg.Length).Heading16));
+		din.TrackCapQ8 = TargetSpeed > 0.0 ? allowed_q8 : 0;
+		din.StopDistLep = stopping ? std::max(0, Seg.Length - SegDistance) : -1;
+		din.SlowdownDistance = STOP_DISTANCE;
 		din.IsCrushing = LinkedTo->IsCrushing;
 		din.IsSinking = LinkedTo->IsSinking;
 
@@ -936,7 +1106,7 @@ void WheeledLocomotionClass::Apply_Car_Speed(void)
 	}
 
 	// Never so slow that Current_Speed() truncates to zero before the car lands: callers read that as stopped.
-	for (int i = 0; i < 16 && LinkedTo->Current_Speed() <= 0 && LinkedTo->Speed < 1.0; i++) {
+	for (int i = 0; i < 16 && TargetSpeed > 0.0 && SegDistance < Seg.Length && LinkedTo->Current_Speed() <= 0 && LinkedTo->Speed < 1.0; i++) {
 		LinkedTo->Set_Speed(LinkedTo->Speed + 1.0 / std::max(1, LinkedTo->Get_Max_Speed()));
 	}
 }
@@ -982,6 +1152,16 @@ bool WheeledLocomotionClass::Move_To_Pose(CarPath::Pose const & pose, bool first
 				if (LinkedTo->TClass->IsTiltsWhenCrushes) {
 					LinkedTo->RockingForwardsPerFrame = LinkedTo->IsReverseDriving ? 0.02f : -0.02f;
 				}
+			}
+		}
+
+		bool const is_head_to = (HeadToCoord != COORD_NONE && newcell == HeadToCoord.As_Cell());
+		bool const is_origin = (SegStarted && newcell == Coord(SegOrigin.X, SegOrigin.Y, 0).As_Cell());
+		if (!IsOnShortTrack && WheeledTurn::Needs_Intermediate_Cell_Triggers(true, is_head_to, is_origin, newcell == LastIntermediateTriggerCell)) {
+			LastIntermediateTriggerCell = newcell;
+			Fire_Intermediate_Cell_Triggers(LinkedTo, newcell);
+			if (!Is_Still_Owned() || LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) {
+				return(false);
 			}
 		}
 	} else {
@@ -1031,6 +1211,7 @@ bool WheeledLocomotionClass::Finish_Segment(int leftover)
 	if (TrackNumber >= 0 && TrackNumber < FACING_COUNT * FACING_COUNT) {
 		LastStep = static_cast<FacingType>(TrackNumber / FACING_COUNT);
 	}
+	bool const hooked = Hook;
 	Hook = false;
 	if (UTurnSteps > 0) {
 		UTurnSteps--;
@@ -1038,6 +1219,7 @@ bool WheeledLocomotionClass::Finish_Segment(int leftover)
 	TrackNumber = -1;
 	TrackIndex = 0;
 	IsOnShortTrack = false;
+	LastIntermediateTriggerCell = CELL_NONE;
 	SpeedAccum = leftover;
 
 	bool arrived = false;
@@ -1059,7 +1241,7 @@ bool WheeledLocomotionClass::Finish_Segment(int leftover)
 	LinkedTo->Per_Cell_Process(PCP_END);
 	if (!Is_Still_Owned()) return(true);
 	if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(true);
-	LinkedTo->IsReverseDriving = false;
+	LinkedTo->IsReverseDriving = LinkedTo->IsReverseDriving && !hooked && Is_Moving() && May_Back_Out();
 
 	if (arrived) {
 		LinkedTo->ReverseCell = NULL;
@@ -1124,6 +1306,7 @@ bool WheeledLocomotionClass::Finish_Turn(void)
 	TrackNumber = -1;
 	TrackIndex = 0;
 	IsOnShortTrack = false;
+	LastIntermediateTriggerCell = CELL_NONE;
 	SpeedAccum = 0;
 	if (!(Is_Moving() || LinkedTo->Path[0] != FACING_NONE)) {
 		TargetSpeed = 0.0;
@@ -1157,6 +1340,7 @@ bool WheeledLocomotionClass::Settle_Short_Track(void)
 	TrackNumber = -1;
 	TrackIndex = 0;
 	IsOnShortTrack = false;
+	LastIntermediateTriggerCell = CELL_NONE;
 	SpeedAccum = 0;
 	LinkedTo->Set_Speed(0.0);
 	LinkedTo->Per_Cell_Process(PCP_ROTATION);
@@ -1210,7 +1394,9 @@ bool WheeledLocomotionClass::While_Moving(bool just_started)
 		return(false);
 	}
 	if (!just_started) {
+		double const speed_before = LinkedTo->Speed;
 		Apply_Car_Speed();
+		Keep_Distance(speed_before);
 	}
 
 	int const speed = LinkedTo->Current_Speed();
@@ -1224,7 +1410,7 @@ bool WheeledLocomotionClass::While_Moving(bool just_started)
 		bool const first = !SegStarted;
 		SegStarted = true;
 		if (!Move_To_Pose(end, first)) {
-			return(false);
+			return(true);
 		}
 		// Whatever is left over carries into the next step, so a run of cells is one continuous drive.
 		return(Finish_Segment(std::min(travelled - Seg.Length, std::max(step, WheeledTurn::Car_Max_Step_Leptons(speed)))));
@@ -1236,7 +1422,7 @@ bool WheeledLocomotionClass::While_Moving(bool just_started)
 	SegStarted = true;
 	TrackIndex = 1;
 	if (!Move_To_Pose(pose, first)) {
-		return(false);
+		return(true);
 	}
 	return(false);
 }

@@ -18,7 +18,7 @@
 class ShapeSet;
 
 /*
- * One lamp found in a structure's art: a small cluster of lit pixels (a window, a lamp, a beacon).
+ * One lamp of a structure: a group of shining texels of its true-colour picture (a window, a lamp, a sign), or one placed by hand.
  * DX/DY are screen pixels relative to the shape's centre (the point a SHAPE_CENTER draw is placed
  * on). Red/Green/Blue are 0..1 with the brightest channel at 1; Weight is 0..1, the lamp's share of
  * the brightest lamp in that frame. Pixels is how many lit pixels it holds. Render-only.
@@ -32,7 +32,7 @@ struct StructureLamp
 	float Blue;
 	float Weight;
 	int Pixels;
-	float House;		// 0..1, the share of its lit pixels drawn in the owner's colour ramp: the light takes the owner's colour by that much.
+	float House;		// 0..1: the light takes the owner's colour by that much.
 };
 
 /*
@@ -69,26 +69,21 @@ struct StructureAnimLamps
 	int DarkFrames;
 	float Move;
 	float House;		// The loop's mean StructureLamp::House.
+	float PanelDX;		// The middle of all the light of the loop, and the most a frame of it gives (PanelLight::Sum).
+	float PanelDY;
+	float PanelMost;
 };
 
 /*
- * Fetches the lamps of one frame of a building (or building overlay) shape, scanning it on first
- * use and caching the result. House colour pixels and large bright surfaces are not lamps. On an
- * overlay a single lit pixel counts (blinking lights are often one pixel); on a body it does not. An overlay also
- * counts the lamp block of the palette (240..255) and, when glow is a house ramp index 16..31 (see
- * Structure_Overlay_Glow_Index in structlightrules.h), the ramp steps up to it: lights drawn in the owner's colour.
- * first .. last - 1 is the animation's loop: with it, house colour pixels that flash over the loop count too
- * (Flash_Masks in structlightrules.h). A glow of STRUCTURE_NO_FLASH, or no loop, turns that test off.
+ * The lamps of one frame of a building's overlay picture, from the light plane of its true-colour picture; none for an 8-bit one.
+ * Cached.
  */
-std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int frame, bool overlay, int glow = 0, int first = -1, int last = -1, LampPalette palette = LampPalette::UNIT);
+std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int frame);
 
 /*
- * Extra lamps for the GPU world view from the baked emissive maps (gpumaterial.h, docs/gpu_material_maps.md
- * section 13): clusters of glowing window or sign pixels of one body frame that the lamps above did not find
- * (none within the merge distance of one), at most a few, with a low Weight. Empty without a map for the
- * frame. Cached like Structure_Lamps; same DX/DY frame.
+ * The light the whole frame gives, for a panel or sign that throws light in the colour it shows (structlightrules.h).
  */
-std::vector<StructureLamp> const & Structure_Glow_Lamps(ShapeSet const * shape, int frame, LampPalette palette = LampPalette::UNIT);
+PanelLight const & Structure_Panel_Light(ShapeSet const * shape, int frame);
 
 /*
  * Classifies one emissive texel of a true-colour FF_PANES / FF_NEON frame into its spill-lamp colour
@@ -118,19 +113,19 @@ inline float Structure_Pane_Classify_Texel(uint8_t r, uint8_t g, uint8_t b, uint
  * The lamps of a body frame that is drawn in true colour now and whose glow marks lit window panes (tc32/tc32.hpp FF_PANES) or neon (FF_NEON):
  * its brightest groups of panes/signs, preserving saturated neon colour and using warm window light for achromatic dark glass.
  */
-std::vector<StructureLamp> const * Structure_Pane_Lamps(ShapeSet const * shape, int frame, bool is_house = false);
+std::vector<StructureLamp> const & Structure_Pane_Lamps(ShapeSet const * shape, int frame);
 
 /*
- * True when any frame of an overlay shape (of the loop first .. last - 1 when given) has a lamp, so the overlay is a
- * blinking light and not machinery. Cached per shape and loop.
+ * True when any frame of an overlay shape (of the loop first .. last - 1 when given) shows a lamp, so the overlay is a
+ * blinking light and not machinery and stays off a building without power. Cached per shape and loop.
  */
-bool Structure_Overlay_Is_Light(ShapeSet const * shape, int glow = 0, int first = -1, int last = -1);
+bool Structure_Overlay_Is_Light(ShapeSet const * shape, int first = -1, int last = -1);
 
 /*
  * The overlay lamps of frames first .. last - 1 of a shape (an animation's loop) summed and classified.
  * Cached per shape and range.
  */
-StructureAnimLamps const & Structure_Anim_Lamps(ShapeSet const * shape, int first, int last, int glow = 0);
+StructureAnimLamps const & Structure_Anim_Lamps(ShapeSet const * shape, int first, int last);
 
 /*
  * Fixed flare places for an animation loop (GPU view): the lamps of the most lit frame of first .. last - 1, DX/DY
@@ -156,7 +151,7 @@ struct StructureAnimSites
 	std::vector<StructureAnimSite> Sites;
 	std::vector<unsigned short> Lit;
 };
-StructureAnimSites const & Structure_Anim_Lamp_Sites(ShapeSet const * shape, int first, int last, int glow = 0);
+StructureAnimSites const & Structure_Anim_Lamp_Sites(ShapeSet const * shape, int first, int last);
 
 /*
  * Writes one "[GPULIGHT_ANIMLAMP]" debug log line with how an animation of a building type was classed,

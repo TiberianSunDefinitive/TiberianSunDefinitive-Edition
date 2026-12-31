@@ -132,12 +132,15 @@ namespace DamageFX {
 	// map.cpp, while a bridge repair runs: the deck of this cell has just been restored (high bridge deck or low bridge piece);
 	// before is the cell's overlay until then. Only a missing deck or a low bridge's gap takes part in the sequence.
 	void Bridge_Built(Cell const & cell, OverlayType before);
+	// lowbridge3d.cpp: does the restored segment on this cell still wait for its turn? Begin_Cell hides the picture of one by itself.
+	bool Bridge_Waiting(CellClass const & cell);
 	// narrowhigh.cpp, when a span comes down: one deck cell of it lets go 'delay' game frames from now and drops to the
-	// ground. Steel throws sparks and little dust, concrete lumps and a lot of it; an end piece tears off its pier.
+	// ground. One lane is steel and throws sparks and little dust, two or three (a stock bridge) are concrete, lumps and a lot of it;
+	// an end piece tears off its pier.
 	// CellClass::Draw_Span_Wreck: how far the wreck under a repaired deck cell is cleared away. 0 while the new deck piece is
 	// still to come, then up to 1 as the wreck sinks; negative when nothing of it is left to draw.
 	float Wreck_Clearing(Cell const & cell);
-	void Span_Piece_Fell(Cell const & cell, bool steel, float delay, bool end);
+	void Span_Piece_Fell(Cell const & cell, int lanes, float delay, bool end);
 	// narrowhigh.cpp, when a piece of a wooden low bridge breaks away: no drop, planks and dust, or a splash.
 	void Low_Piece_Fell(Cell const & cell);
 	// TerrainClass::Draw_It, round the body: trees, rocks and other terrain objects by their health.

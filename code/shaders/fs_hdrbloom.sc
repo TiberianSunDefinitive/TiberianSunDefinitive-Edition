@@ -1,12 +1,14 @@
 $input v_color0, v_texcoord0, v_texcoord1
 
 #include <bgfx_shader.sh>
+#include "viewgrid.sh"
 
 /*
  * GPU world view bloom chain (gpulight.cpp, docs/gpu_lighting.md section 10) and volumetric
  * god rays Method A (design_critique_round2.md §2).
  *   u_hbMode.x 0: first level down from the flash energy target, over-range part only:
- *                 max(E - u_hbMode.y, 0) per tap (nothing below the threshold can bloom).
+ *                 max(E - u_hbMode.y, 0) per tap (nothing below the threshold can bloom). u_hbMode.z > 1: the
+ *                 energy has that many texels to a map pixel across; the 4 x 4 map pixels are read one by one.
  *              1: down one level.
  *              2: up one level (drawn with an additive blend onto the level below).
  *              3: Method A half-res view-ray march (s_hbSrc = depth, s_hbAux = RG16 S/E map).
@@ -29,11 +31,13 @@ vec3 Tap(vec2 uv, float bright)
 	return mix(c, max(c - vec3(u_hbMode.y, u_hbMode.y, u_hbMode.y), vec3(0.0, 0.0, 0.0)), bright);
 }
 
+// "precise": see water_common.sh Wc_Hash. Without it the noise can jump along the edge of a square of its grid.
 float Gr_Hash12(vec2 p)
 {
-	vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);
+	precise vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.x + p3.y) * p3.z);
+	precise float h = fract((p3.x + p3.y) * p3.z);
+	return h;
 }
 
 float Gr_Noise(vec2 p)
@@ -41,18 +45,20 @@ float Gr_Noise(vec2 p)
 	vec2 i = floor(p);
 	vec2 f = p - i;
 	vec2 u = f * f * (3.0 - 2.0 * f);
+	precise vec2 ib = i + vec2(1.0, 0.0);
+	precise vec2 ic = i + vec2(0.0, 1.0);
+	precise vec2 id = i + vec2(1.0, 1.0);
 	float a = Gr_Hash12(i);
-	float b = Gr_Hash12(i + vec2(1.0, 0.0));
-	float c = Gr_Hash12(i + vec2(0.0, 1.0));
-	float d = Gr_Hash12(i + vec2(1.0, 1.0));
+	float b = Gr_Hash12(ib);
+	float c = Gr_Hash12(ic);
+	float d = Gr_Hash12(id);
 	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
 float Gr_Fbm(vec2 p)
 {
-	float s = 0.55 * Gr_Noise(p);
-	s += 0.30 * Gr_Noise(p * 2.07 + vec2(1.7, 9.2));
-	s += 0.15 * Gr_Noise(p * 4.13 + vec2(8.3, 2.8));
+	float s = 0.64 * Gr_Noise(p);
+	s += 0.36 * Gr_Noise(p * 2.07 + vec2(1.7, 9.2));
 	return s;
 }
 
@@ -60,10 +66,11 @@ void main()
 {
 	if (u_hbMode.x > 3.5) {
 		// Mode 4: Method A bilateral upsample & HDR energy composite onto RT_SCENE (screen blend).
-		vec2 at = floor(gl_FragCoord.xy) - u_hbSize.xy;
-		if (at.x < 0.0 || at.y < 0.0 || at.x >= u_hbSize.z || at.y >= u_hbSize.w) {
+		vec2 px = Grid_Px(gl_FragCoord.xy) - u_hbSize.xy;
+		if (px.x < 0.0 || px.y < 0.0 || px.x >= u_hbSize.z || px.y >= u_hbSize.w) {
 			discard;
 		}
+		vec2 at = px - 0.5;
 		vec2 full_uv = (at + 0.5) / u_hbSize.zw;
 		float depth = texture2DLod(s_hbAux, full_uv, 0.0).r;
 		if (depth >= 0.9999995) {
@@ -74,10 +81,11 @@ void main()
 		vec2 h0 = floor(half_pos);
 		vec2 hf = clamp(half_pos - h0, 0.0, 1.0);
 		vec2 inv_h = u_hbMode.zw;
+		vec2 edge_h = ceil(u_hbSize.zw * 0.5) - 0.5;
 		vec2 t00 = texture2DLod(s_hbSrc, (h0 + vec2(0.5, 0.5)) * inv_h, 0.0).rg;
-		vec2 t10 = texture2DLod(s_hbSrc, (h0 + vec2(1.5, 0.5)) * inv_h, 0.0).rg;
-		vec2 t01 = texture2DLod(s_hbSrc, (h0 + vec2(0.5, 1.5)) * inv_h, 0.0).rg;
-		vec2 t11 = texture2DLod(s_hbSrc, (h0 + vec2(1.5, 1.5)) * inv_h, 0.0).rg;
+		vec2 t10 = texture2DLod(s_hbSrc, min(h0 + vec2(1.5, 0.5), edge_h) * inv_h, 0.0).rg;
+		vec2 t01 = texture2DLod(s_hbSrc, min(h0 + vec2(0.5, 1.5), edge_h) * inv_h, 0.0).rg;
+		vec2 t11 = texture2DLod(s_hbSrc, min(h0 + vec2(1.5, 1.5), edge_h) * inv_h, 0.0).rg;
 		float w00 = (1.0 - hf.x) * (1.0 - hf.y) * exp(-abs(t00.y * 65535.0 - full_key) * 0.055);
 		float w10 = hf.x * (1.0 - hf.y) * exp(-abs(t10.y * 65535.0 - full_key) * 0.055);
 		float w01 = (1.0 - hf.x) * hf.y * exp(-abs(t01.y * 65535.0 - full_key) * 0.055);
@@ -124,7 +132,7 @@ void main()
 		// constant along the view ray so parallel dust streaks stay crisp instead of blurring out.
 		vec2 ws = at + u_grProj.xy;
 		float jit = fract(52.9829189 * fract(dot(floor(ws * 0.5), vec2(0.06711056, 0.00583715))));
-		float step_dz = span * 0.1;
+		float step_dz = span / 6.0;
 		float acc = 0.0;
 		float clk = u_hbMode.y;
 		vec2 rdir = u_grColor.xy;
@@ -133,7 +141,7 @@ void main()
 		float sn1 = Gr_Fbm(vec2(r_across * 1.40 + clk * 0.018, r_along * 0.09 - clk * 0.014));
 		float sn2 = Gr_Noise(vec2(r_across * 3.60 - clk * 0.010, r_along * 0.15 - clk * 0.022));
 		float streak_k = 0.22 + 1.50 * pow(clamp(sn1, 0.0, 1.0), 1.40) + 0.55 * pow(clamp(sn2, 0.0, 1.0), 1.75);
-		for (int i = 0; i < 10; ++i) {
+		for (int i = 0; i < 6; ++i) {
 			float dz = (float(i) + jit) * step_dz;
 			float zs = wp.z + dz;
 			vec2 axy = wp.xy + vec2(dz * ray_xy, dz * ray_xy);
@@ -170,6 +178,15 @@ void main()
 	vec2 uv = gl_FragCoord.xy * u_hbSize.zw;
 	vec2 o = u_hbSize.xy;
 	float bright = 1.0 - step(0.5, u_hbMode.x);
+	if (bright > 0.5 && u_hbMode.z > 1.5) {
+		vec3 sum = vec3(0.0, 0.0, 0.0);
+		LOOP for (int i = 0; i < 16; ++i) {
+			vec2 k = vec2(mod(float(i), 4.0), floor(float(i) * 0.25)) - 1.5;
+			sum += Tap(uv + k * o * u_hbMode.z, 1.0);
+		}
+		gl_FragColor = vec4(sum * (1.0 / 16.0), 1.0);
+		return;
+	}
 	vec3 c = Tap(uv + vec2(-o.x, -o.y), bright)
 		+ Tap(uv + vec2(o.x, -o.y), bright)
 		+ Tap(uv + vec2(-o.x, o.y), bright)

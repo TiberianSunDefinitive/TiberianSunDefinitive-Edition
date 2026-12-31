@@ -94,7 +94,7 @@ struct WDTTourType
 	int Side;				// 2 GDI, 3 Nod, 0 until chosen.
 	int CycleID;
 	int Difficulty;			// DiffType.
-	bool SideConfirmed;		// False for a new or imported record until the player confirms the side once.
+	bool SideConfirmed;		// A saved cycle with a chosen faction locks both choices.
 	WDTTourTerritoryType Territory[WDT_TOUR_SLOTS];
 	char Log[WDT_TOUR_LOG_SIZE];
 	int ChallengesMet;		// Slots in [Tour] Challenges= this cycle.
@@ -102,9 +102,8 @@ struct WDTTourType
 
 bool WDT_Tour_Read(WDTTourType & tour);
 bool WDT_Tour_Read_Handle(char const * handle, WDTTourType & tour);
-void WDT_Tour_Set_Side(int side);
-void WDT_Tour_Set_Difficulty(int difficulty);
-void WDT_Tour_Restart(void);
+// A confirmed restart replaces all fronts. A normal start never overwrites a chosen faction.
+bool WDT_Tour_Start(int side, int difficulty, bool restart = false);
 bool WDT_Tour_Deploy(int territory, bool (*progress)(void));
 
 // Where each tour territory's battlefield preview is cached, keyed by its generator settings and
@@ -116,6 +115,10 @@ void WDT_Tour_Preview_Paths(char (*paths)[WDT_PREVIEW_PATH_SIZE]);
 // Generates a territory's battlefield from the menu and caches its preview, leaving the session,
 // the generator settings and the loaded tour rules as they were. Returns false when it has no fixed seed.
 bool WDT_Tour_Render_Preview(int territory, bool (*progress)(void));
+
+// The preview process only (modemaps.h): makes every preview the tour still lacks, the contested territories first.
+// Returns false when it was told to stop.
+bool WDT_Tour_Render_Missing_Previews(bool (*stop)(void));
 bool WDT_Commit_Territory(int index);
 
 // Bench only ([Benchmark] RMGBenchWDT, spawner.cpp): builds tour territory `territory` (0 to WDT_TOUR_SLOTS - 1) from

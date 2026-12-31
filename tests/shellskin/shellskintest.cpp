@@ -35,8 +35,10 @@ static ShellSkin::SchemeType Gdi(void)
 static ShellSkin::SchemeType Nod(void)
 {
 	ShellSkin::SchemeType s = Gdi();
-	s.Pr = 0x180D0D; s.RowBg = 0x120A0A; s.RowHover = 0x2C1A19; s.Hair = 0x2A1A1A; s.Rule = 0x3A2222; s.Rule2 = 0x4D2D2C;
-	s.Muted = 0x94807D; s.Soft = 0xD0C1BE; s.Blue = 0x7A4A46; s.Hot = 0xFF8A2A; s.Popup = 0x140C0C;
+	s.Pr = 0x180D0C; s.RowBg = 0x120A09; s.RowHover = 0x2E1815; s.Hair = 0x2B1917; s.Rule = 0x3B211E; s.Rule2 = 0x4E2C28;
+	s.Muted = 0x9E8B8A; s.Soft = 0xD4C2BE; s.Blue = 0x8A4E48; s.Hot = 0xFFB238; s.Popup = 0x140C0B;
+	s.White = 0xF3F5ED; s.Green = 0xFFBC4C; s.Gdi = 0xFFC268; s.Red = 0xE5392A;
+	s.Signal = 0xFFCC5C; s.WashInk = 0xE8541C; s.WashAlpha = 82;
 	return(s);
 }
 
@@ -44,6 +46,13 @@ static void Check_Scheme(ShellSkin::SchemeType const & scheme)
 {
 	using namespace ShellSkin;
 	SkinType const skin = Build(scheme);
+	if (scheme.Hot) {
+		CHECK(skin.Signal == 0xFFCC5C && skin.WashInk == 0xE8541C && skin.WashAlpha == 82);
+		for (unsigned surface : {scheme.Pr, scheme.RowBg, scheme.RowHover, scheme.Popup, scheme.Rule2}) {
+			CHECK(Contrast(scheme.Hot, surface) >= 4.5);
+			CHECK(Contrast(skin.Signal, Blend(surface, skin.WashInk, skin.WashAlpha)) >= 4.5);
+		}
+	}
 	CHECK(skin.Count > 0 && skin.Count <= ENTRIES);
 
 	// No output is a key: a colour mapped twice (a frame drawn as fills, a line drawn as a fill) is mapped once.

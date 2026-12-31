@@ -2,6 +2,7 @@
 // Copyright 2026 OpenTS contributors
 
 #include "hdterrain.h"
+#include "shelfpage.h"
 #include "hdjoins.h"
 #include "hdvoxel.h"
 #include "picturerow.h"
@@ -11,6 +12,7 @@
 #include "tcpage.h"
 
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -106,7 +108,7 @@ void Test_Page_Packer_And_Uv_Centers(void)
 			|| layer != qx0 + qy0 * HdTerrain::GRID_COLS) {
 			no_boundary_cross = false;
 		}
-		if (oy + h > HdTerrain::STOCK_Y_OFFSET) {
+		if (HdTerrain::Tile_Atlas_Y(oy + h) > HdTerrain::STOCK_Y_OFFSET) {
 			below_stock_y = false;
 		}
 		placed.push_back({ ox, oy, w, h, layer });
@@ -114,20 +116,20 @@ void Test_Page_Packer_And_Uv_Centers(void)
 
 	Check(placed.size() > 80 && placed.back().layer >= 1, "PagePacker spills cleanly across multiple 512x512 1x array pages");
 	Check(no_boundary_cross, "PagePacker keeps PAD_1X margin and never crosses 512x512 page boundaries");
-	Check(below_stock_y, "All HD allocations stay strictly above STOCK_Y_OFFSET (2048)");
+	Check(below_stock_y, "All HD allocations stay strictly above STOCK_Y_OFFSET (4096)");
 
 	// Check exact .5 texel centers at mip 2 (1x=512), mip 1 (2x=1024), and mip 0 (4x=2048).
 	Placed const & p0 = placed.front();
 	float u1 = 0.0f, v1 = 0.0f;
 	int lay = -1;
-	bool const ok1 = HdTerrain::Map_1x_To_Array_Uv(float(p0.x), float(p0.y), 0.5f, 0.5f, 3, u1, v1, lay);
+	bool const ok1 = HdTerrain::Map_1x_To_Array_Uv(float(p0.x), float(HdTerrain::Tile_Atlas_Y(p0.y)), 0.5f, 0.5f, 3, u1, v1, lay);
 	bool const center_1x = ok1 && lay == p0.layer
 		&& std::fabs(u1 * 512.0f - (float(p0.x % 512) + 0.5f)) < 1.0e-4f
 		&& std::fabs(v1 * 512.0f - (float(p0.y % 512) + 0.5f)) < 1.0e-4f;
 	Check(center_1x, "Map_1x_To_Array_Uv hits exact .5 texel center at mip 2 (1x)");
 
 	float u4 = 0.0f, v4 = 0.0f;
-	bool const ok4 = HdTerrain::Map_1x_To_Array_Uv(float(p0.x), float(p0.y), 0.125f, 0.375f, 3, u4, v4, lay);
+	bool const ok4 = HdTerrain::Map_1x_To_Array_Uv(float(p0.x), float(HdTerrain::Tile_Atlas_Y(p0.y)), 0.125f, 0.375f, 3, u4, v4, lay);
 	bool const center_4x = ok4
 		&& std::fabs(u4 * 2048.0f - (float((p0.x % 512) * 4) + 0.5f)) < 1.0e-4f
 		&& std::fabs(v4 * 2048.0f - (float((p0.y % 512) * 4) + 1.5f)) < 1.0e-4f;
@@ -152,8 +154,9 @@ void Test_Page_Packer_And_Uv_Centers(void)
 		max_layer_hit = std::max(max_layer_hit, ol);
 		float tu = 0.0f, tv = 0.0f;
 		int tl = -1;
-		if (!HdTerrain::Map_1x_To_Array_Uv(float(ox), float(oy), 0.5f, 0.5f, HdTerrain::MAX_LAYERS, tu, tv, tl)
-			|| tl != ol || ox + w > HdTerrain::GRID_COLS * HdTerrain::PAGE_1X || oy + h > HdTerrain::STOCK_Y_OFFSET) {
+		if (!HdTerrain::Map_1x_To_Array_Uv(float(ox), float(HdTerrain::Tile_Atlas_Y(oy)), 0.5f, 0.5f, HdTerrain::MAX_LAYERS, tu, tv, tl)
+			|| tl != ol || tv * 512.0f != float(oy % 512) + 0.5f
+			|| ox + w > HdTerrain::GRID_COLS * HdTerrain::PAGE_1X || HdTerrain::Tile_Atlas_Y(oy + h) > HdTerrain::STOCK_Y_OFFSET) {
 			full_uv_ok = false;
 		}
 	}
@@ -197,7 +200,11 @@ void Test_Hdp_Binary_Parser(void)
 	truncated.pop_back();
 	Check(!HdTerrain::Parse_Hdp_Index(truncated.data(), truncated.size(), entries),
 		"Parse_Hdp_Index rejects truncated mip payload");
+}
 
+
+void Test_Hd_And_Mask_Rows(void)
+{
 	TheaterTraitsType const & tem = Theater_Traits(THEATER_TEMPERATE);
 	TheaterTraitsType const & sno = Theater_Traits(THEATER_SNOW);
 	TheaterTraitsType const & pnw = Theater_Traits(THEATER_PACIFICNW);
@@ -208,6 +215,35 @@ void Test_Hdp_Binary_Parser(void)
 		&& HdTerrain::Planned_Atlas_Rows("W-A-01.SNO", true, 96, 96, sno) == 192u
 		&& HdTerrain::Planned_Atlas_Rows("WCLIFF01.SNO", false, 48, 24, sno) == 48u;
 	Check(rows_ok, "Planned_Atlas_Rows doubles height only for temperate diamonds and snow water-mask sets");
+	Check(HdTerrain::Planned_Hd_Rows(true, 96) == 96u && HdTerrain::Tile_Atlas_Y(96) == 192,
+		"Snow extra masks fit below the image without taking HD colour rows");
+
+	HdTerrain::PagePacker page;
+	auto capacity = [&page](int height) {
+		page.Reset(1);
+		int x, y, layer, count = 0;
+		while (page.Alloc(48, height, x, y, layer)) {
+			++count;
+		}
+		return count;
+	};
+	int const masked = int(HdTerrain::Planned_Atlas_Rows("SHORE01.TEM", false, 48, 24, tem));
+	int const colour = int(HdTerrain::Planned_Hd_Rows(false, 24));
+	int const old_count = capacity(masked);
+	Check(old_count == 81 && capacity(colour) == 2 * old_count,
+		"One HD page fits 162 padded colour diamonds instead of 81 with mask rows");
+	page.Reset(1);
+	int x, y, layer, previous_end = 0;
+	bool separate = true;
+	while (page.Alloc(48, colour, x, y, layer)) {
+		if (x == HdTerrain::PAD_1X) {
+			int const start = HdTerrain::Tile_Atlas_Y(y);
+			separate = separate && start >= previous_end;
+			previous_end = start + masked;
+		}
+	}
+	Check(separate && previous_end <= HdTerrain::Tile_Atlas_Y(HdTerrain::PAGE_1X),
+		"Every RG8 shelf holds all 24 depth and 24 mask rows without overlap");
 	bool const pnw_ok = HdTerrain::Planned_Atlas_Rows("SHORE01.PNW", false, 48, 24, pnw) == 48u
 		&& HdTerrain::Planned_Atlas_Rows("W-A-01.PNW", true, 96, 96, pnw) == 96u;
 	Check(pnw_ok, "Planned_Atlas_Rows plans a theatre that is not winter like the temperate one");
@@ -372,13 +408,14 @@ struct TestSheet
 	uint16_t Flags = 0;
 };
 
-std::vector<uint8_t> Sheet_Index(std::vector<TestSheet> const & sheets)
+std::vector<uint8_t> Sheet_Index(std::vector<TestSheet> const & sheets, bool packed = false)
 {
+	uint32_t const sheet_bytes = packed ? HdTerrain::SHEET_BYTES_BC : HdTerrain::SHEET_BYTES;
 	std::vector<uint8_t> b = { 'T', 'H', 'D', 'G' };
-	Write_U16(b, 1);
+	Write_U16(b, packed ? 2 : 1);
 	Write_U16(b, 2048);
 	Write_U16(b, uint16_t(sheets.size()));
-	Write_U16(b, 3);
+	Write_U16(b, packed ? 4 : 3);
 	Write_U32(b, 0);
 	uint32_t offset = uint32_t(16 + sheets.size() * 32);
 	for (TestSheet const & s : sheets) {
@@ -387,9 +424,9 @@ std::vector<uint8_t> Sheet_Index(std::vector<TestSheet> const & sheets)
 		b.push_back(s.Index);
 		Write_U16(b, s.Flags);
 		Write_U32(b, offset);
-		Write_U32(b, HdTerrain::SHEET_BYTES);
+		Write_U32(b, sheet_bytes);
 		Write_U32(b, 0);
-		offset += HdTerrain::SHEET_BYTES;
+		offset += sheet_bytes;
 	}
 	return b;
 }
@@ -408,6 +445,17 @@ void Test_Sheet_Index(void)
 		"A sheet of a role that is not there is its first");
 	Check(table.At[8][0] == 0 && table.At[9][1] == 0 && (table.Missing & (1u << 8)) != 0 && (table.Missing & (1u << 7)) == 0,
 		"A role without a first sheet shows clear ground, and is named");
+
+	std::vector<uint8_t> const slabs = Sheet_Index({ { 2, 0 }, { 9, 0 } });
+	std::vector<HdTerrain::SheetRef> more;
+	uint64_t const slabs_whole = slabs.size() + 2ull * HdTerrain::SHEET_BYTES;
+	Check(!HdTerrain::Parse_Hdg_Index(slabs.data(), slabs.size(), slabs_whole, more) && HdTerrain::Parse_Hdg_Index(slabs.data(), slabs.size(), slabs_whole, more, false),
+		"A file of single sheets is read only as an addition");
+	std::vector<HdTerrain::SheetRef> mixed = refs;
+	Check(HdTerrain::Put_Sheets(mixed, more, 3) == 1 && mixed.size() == refs.size() && mixed[4].File == 3 && mixed[4].DataOffset == more[0].DataOffset && mixed[0].File == 0,
+		"A further file replaces the sheets there are and adds none");
+	Check(HdTerrain::Is_Pack_Shard_Name(std::string_view("Ground_pave.hdg"), "ground", ".HDG") && !HdTerrain::Is_Pack_Shard_Name(std::string_view("ground_pave.hdp"), "ground", ".HDG")
+		&& !HdTerrain::Is_Pack_Shard_Name(std::string_view("ground.hdg"), "ground", ".HDG"), "Files of single sheets are known by their names");
 
 	std::vector<uint8_t> const fields = Sheet_Index({ { 1, 0 }, { 7, 0 }, { 15, 0 }, { 15, 1 }, { 16, 0 }, { 16, 1 } });
 	std::vector<HdTerrain::SheetRef> rows;
@@ -492,6 +540,15 @@ void Test_Slope_Light(void)
 	Check(std::abs(to[0] - 1.1011f) < 0.002f && std::abs(from[1] - 0.8271f) < 0.002f && std::abs(left[2] - 0.9855f) < 0.002f,
 		"A slope is lit as the art's own slopes are");
 	Check(to[0] > 1.09f && from[0] < 0.85f && left[0] > right[0] && from[2] > from[0], "Slopes toward the sun are bright, those away from it dark and blue");
+
+	// Diagonal slopes (both axes rising) receive the 1.35x relief and cross-axis sun azimuth boost (matching ground_sheets.sh).
+	float diag_lit[3], diag_dark[3], diag_nw[3], diag_se[3];
+	HdTerrain::Slope_Light(1.0f, -1.0f, diag_lit);
+	HdTerrain::Slope_Light(-1.0f, 1.0f, diag_dark);
+	HdTerrain::Slope_Light(-1.0f, -1.0f, diag_nw);
+	HdTerrain::Slope_Light(1.0f, 1.0f, diag_se);
+	Check(diag_lit[0] > 1.12f && diag_dark[0] < 0.65f && diag_lit[0] > diag_nw[0] && diag_se[0] > diag_dark[0] && diag_dark[2] > diag_dark[0],
+		"Diagonal slopes get clear relief and cross-axis azimuth separation without shifting axial slopes");
 }
 
 void Test_Slow_Noise(void)
@@ -652,15 +709,49 @@ void Test_Pools(void)
 	Check(steep, "Every ground but open water has a relief for the lamps");
 }
 
+void Test_Packed_Sheets(void)
+{
+	std::vector<HdTerrain::SheetRef> refs;
+	std::vector<uint8_t> const good = Sheet_Index({ { 1, 0 }, { 7, 0 }, { 9, 0, 1 } }, true);
+	uint64_t const whole = good.size() + 3ull * HdTerrain::SHEET_BYTES_BC;
+	Check(HdTerrain::SHEET_BYTES_BC == (4194304u + 1048576u + 262144u + 65536u) * 3u / 2u && HdTerrain::Sheet_Blocks(3) == 64u * 64u
+		&& HdTerrain::Parse_Hdg_Index(good.data(), good.size(), whole, refs) && refs.size() == 3 && refs[0].Packed && refs[2].Packed && refs[2].Shines
+		&& refs[2].DataOffset == 112u + 2u * HdTerrain::SHEET_BYTES_BC, "Packed sheets are read from their index");
+
+	auto refused = [&refs](std::vector<uint8_t> const & b, uint64_t size) { return !HdTerrain::Parse_Hdg_Index(b.data(), b.size(), size, refs) && refs.empty(); };
+	auto changed = [&good](size_t at, uint8_t to) { std::vector<uint8_t> b = good; b[at] = to; return b; };
+	Check(refused(good, whole - 1) && refused(std::vector<uint8_t>(good.begin(), good.end() - 1), whole) && refused(good, good.size()), "Packed sheets that are cut short are refused");
+	Check(refused(changed(4, 1), 1ull << 40) && refused(changed(4, 3), whole) && refused(changed(10, 3), whole) && refused(changed(16 + 24, 1), whole)
+		&& refused(changed(16 + 20, 1), whole), "Packed sheets of another version, number of levels, size or place are refused");
+
+	std::vector<HdTerrain::SheetRef> more;
+	std::vector<uint8_t> const plain = Sheet_Index({ { 9, 0 } });
+	std::vector<uint8_t> const packed = Sheet_Index({ { 9, 0 } }, true);
+	bool const read = HdTerrain::Parse_Hdg_Index(good.data(), good.size(), whole, refs)
+		&& HdTerrain::Parse_Hdg_Index(plain.data(), plain.size(), plain.size() + HdTerrain::SHEET_BYTES, more, false);
+	Check(read && !more[0].Packed && HdTerrain::Put_Sheets(refs, more, 1) == 0 && refs[2].File == 0, "A sheet of the other version replaces none");
+	Check(HdTerrain::Parse_Hdg_Index(packed.data(), packed.size(), packed.size() + HdTerrain::SHEET_BYTES_BC, more, false) && HdTerrain::Put_Sheets(refs, more, 2) == 1
+		&& refs[2].File == 2 && refs[2].Packed, "A packed one replaces a packed one");
+}
+
 void Test_Sheet_Memory(void)
 {
 	int64_t const gb = 1024ll * 1024ll * 1024ll;
-	Check(HdTerrain::Plan_Tile_Layers(19, 90, 20 * gb) == 18 && HdTerrain::Plan_Tile_Layers(19, 90, -1) == 18 && HdTerrain::Plan_Tile_Layers(19, 12, 20 * gb) == 12
-		&& HdTerrain::Plan_Tile_Layers(10, 90, 20 * gb) == 20 && HdTerrain::Plan_Tile_Layers(32, 90, 20 * gb) == 5 && HdTerrain::Plan_Tile_Layers(19, 0, 20 * gb) == 4,
+	uint64_t const packed = HdTerrain::Sheet_Card_Bytes(true);
+	Check(packed == 8388607u && HdTerrain::Sheet_Card_Bytes(false) == 27962025u, "A packed sheet takes three eighths of a page, a plain one a page and a quarter");
+	Check(HdTerrain::Plan_Tile_Layers(26, 90, 4 * gb) == 11 && HdTerrain::Plan_Tile_Layers(26, 90, 4 * gb, packed) == 20 && HdTerrain::Plan_Tile_Layers(26, 90, gb) == 4
+		&& HdTerrain::Plan_Tile_Layers(26, 90, gb, packed) == 20 && HdTerrain::Plan_Tile_Layers(26, 90, 3 * gb / 4, packed) == 8
+		&& HdTerrain::Plan_Tile_Layers(26, 90, 20 * gb, packed) == HdTerrain::MAX_PAGES, "What packed sheets save goes to the pages of pictures");
+	Check(HdTerrain::Plan_Tile_Layers(19, 90, 4 * gb) == 18 && HdTerrain::Plan_Tile_Layers(19, 90, -1) == 18 && HdTerrain::Plan_Tile_Layers(19, 12, 4 * gb) == 12
+		&& HdTerrain::Plan_Tile_Layers(10, 90, 4 * gb) == 20 && HdTerrain::Plan_Tile_Layers(32, 90, 4 * gb) == 5 && HdTerrain::Plan_Tile_Layers(19, 0, 4 * gb) == 4,
 		"Pictures get no more pages than the map needs or the sheets leave");
+	Check(HdTerrain::Plan_Tile_Layers(23, 90, 8 * gb) == HdTerrain::MAX_LAYERS && HdTerrain::Plan_Tile_Layers(23, 90, 20 * gb) == HdTerrain::MAX_PAGES
+		&& HdTerrain::Plan_Tile_Layers(23, 17, 20 * gb) == 17 && HdTerrain::Plan_Tile_Layers(23, 0, 20 * gb) == 4, "With ample video memory they get all the pages the map needs");
+	Check(HdTerrain::Choose_Layer_Count(1ull << 40) == HdTerrain::MAX_LAYERS && HdTerrain::Choose_Layer_Count(1ull << 40, HdTerrain::MAX_PAGES) == HdTerrain::MAX_PAGES,
+		"A map asks for no more pages than its kind of ground can have");
 	Check(HdTerrain::SHEET_ARRAY_LAYERS * HdTerrain::LAYER_BYTES + 4096u * (HdTerrain::SHEET_ATLAS_ROWS + 2048u) * 2u < 900000000u, "Tiles, their depth and sheets stay under 900 MB");
 	Check(HdTerrain::Plan_Tile_Layers(19, 90, gb) == 11 && HdTerrain::Plan_Tile_Layers(19, 90, gb / 2) == 0 && HdTerrain::Plan_Tile_Layers(19, 90, 0) == 0
-		&& HdTerrain::Plan_Tile_Layers(37, 90, 20 * gb) == 0, "With too little free video memory there are no sheets");
+		&& HdTerrain::Plan_Tile_Layers(37, 90, 4 * gb) == 0, "With too little free video memory there are no sheets");
 
 	// 1.5 GB free of 8: the first map's 37 layers, then the same map again before the numbers know that they went.
 	int64_t const most = 8 * gb;
@@ -689,8 +780,20 @@ void Test_Sheet_Memory(void)
 
 void Test_Page_Density(void)
 {
+	// A view of the Pacific Northwest at 1x that takes four fifths of 32 pages: the density changes with every zoom, and with 64 it stays.
+	uint64_t const wide = 32u * 512u * 512u / 100u * 80u;
+	for (int pages : { HdTerrain::MAX_LAYERS, HdTerrain::MAX_PAGES }) {
+		HdTerrain::PageDensity zoomed;
+		zoomed.Step(1, 4, false, wide / 9u, pages);
+		int changes = 0;
+		for (uint32_t i = 1; i <= 6; ++i) {
+			changes += zoomed.Step(1 + 60 * i, (i & 1) ? 1 : 4, false, (i & 1) ? wide : wide / 9u, pages, true) ? 1 : 0;
+		}
+		Check((changes == 0) == (pages == HdTerrain::MAX_PAGES), "Enough pages keep the ground's pictures through a zoom");
+	}
+
 	Check(HdTerrain::Page_Count(14, 4) == 14 && HdTerrain::Page_Count(14, 2) == 14 && HdTerrain::Page_Count(14, 1) == 4 && HdTerrain::Page_Count(3, 1) == 3
-		&& HdTerrain::Page_Count(99, 4) == HdTerrain::MAX_LAYERS && HdTerrain::Page_Count(99, 2) == 16, "The pages of every density fit the rows of the tile atlas");
+		&& HdTerrain::Page_Count(99, 4) == HdTerrain::MAX_PAGES && HdTerrain::Page_Count(99, 2) == 16, "The pages of every density fit the rows of the tile atlas");
 
 	// The shader finds page and place from the atlas place alone (ground_sheets.sh Sheet_Page).
 	bool right = true;
@@ -723,18 +826,21 @@ void Test_Page_Density(void)
 
 	HdTerrain::PageDensity density;
 	bool ok = density.Step(10, 4, false, 0u, 16) && density.Now() == 4 && !density.Step(11, 4, false, 3u * page, 16) && !density.Step(400, 4, false, 14u * page, 16);
-	ok = ok && density.Step(401, 1, false, 3u * page, 16) && density.Now() == 1 && density.Step(402, 4, false, page, 16) && density.Now() == 4;
-	Check(ok, "The pages have the density of the view");
+	ok = ok && !density.Step(401, 1, false, 3u * page, 16, true) && density.Now() == 4 && !density.Step(402, 4, false, page, 16, true) && density.Now() == 4;
+	Check(ok, "A zoom step leaves the pages as they are");
 	ok = density.Step(500, 4, true, 6u * page, 16) && density.Now() == 4;
 	Check(ok && !density.Step(501, 4, false, 6u * page, 16) && density.Now() == 4, "Full pages are packed anew when the view needs less than they hold");
 	ok = density.Step(700, 4, true, 14u * page, 16) && density.Now() == 2 && !density.Step(701, 4, false, 14u * page, 16) && !density.Step(800, 4, false, 11u * page, 16);
 	Check(ok && density.Step(801, 4, false, 9u * page, 16) && density.Now() == 4, "A view with too many pictures has them at half the density until they fit");
 	ok = density.Step(900, 4, true, 9u * page, 16) && density.Now() == 4 && density.Step(901, 4, true, 9u * page, 16) && density.Now() == 2;
 	Check(ok && !density.Step(950, 4, false, 8u * page, 16) && density.Step(951, 4, false, 6u * page, 16) && density.Now() == 4, "Pictures that are hard to pack do not make the density go up and down");
-	ok = density.Step(1000, 1, false, page, 16) && density.Step(1001, 4, false, 20u * page, 16) && density.Now() == 2;
-	ok = ok && !density.Step(1002, 2, false, 20u * page, 16) && density.Now() == 2 && !density.Step(1003, 4, false, 20u * page, 16) && density.Now() == 2;
-	Check(ok && !density.Step(1010, 4, false, 5u * page, 16) && density.Step(1023, 4, false, 5u * page, 16) && density.Now() == 4, "A zoom step that would fill the pages waits for a smaller view");
-	ok = density.Step(1100, 1, false, page, 16) && !density.Step(1103, 1, true, 900u * page, 16) && density.Now() == 1 && density.Step(1200, 1, true, 900u * page, 16) && density.Now() == 1;
+	ok = density.Step(1000, 1, false, 20u * page, 16, true) && density.Now() == 2 && !density.Step(1001, 2, false, 5u * page, 16, true) && density.Now() == 2;
+	Check(ok, "A wider view that would fill the pages has them at half the density at once, and a closer one that reads no more keeps them");
+	ok = density.Step(1002, 4, false, 5u * page, 16, true) && density.Now() == 4 && density.Step(1003, 4, false, 20u * page, 16, true) && density.Now() == 2;
+	ok = ok && !density.Step(1010, 4, false, 5u * page, 16) && density.Step(1023, 4, false, 5u * page, 16) && density.Now() == 4;
+	Check(ok, "The density goes up again when the view reads more than the pages hold");
+	ok = density.Step(1100, 1, false, 900u * page, 16, true) && density.Now() == 1 && !density.Step(1103, 1, true, 900u * page, 16) && density.Now() == 1
+		&& density.Step(1200, 1, true, 900u * page, 16) && density.Now() == 1;
 	Check(ok, "There is no density below one texel a pixel");
 }
 
@@ -834,7 +940,12 @@ void Test_Mips_Border_And_Lighting_Parity(void)
 
 	// Verify linear HD lighting matches TcLight 16.16 scale table within <= 1/255 across levels and tints.
 	tc32::TcLight tc;
+	Check(tc.generation == 0, "fresh TcLight starts with generation 0");
 	tc.BuildFromTint(63, 850, 1000, 1150);
+	uint64_t const gen_after_build = tc.generation;
+	uint8_t ramp16[16][3] = {};
+	tc.SetRampFromIndices16(ramp16);
+	Check(gen_after_build != 0 && tc.generation > gen_after_build, "TcLight generation advances monotonically on updates");
 	uint8_t const pal_rgb[3] = { 164, 138, 106 };
 	float const hd_rgb[3] = { pal_rgb[0] / 255.0f, pal_rgb[1] / 255.0f, pal_rgb[2] / 255.0f };
 	float const base_tint[3] = { 0.85f, 1.00f, 1.15f };
@@ -1196,13 +1307,85 @@ void Test_Hd_Art_Kept(void)
 void Test_Picture_Page(void)
 {
 	std::int64_t const mb = 1024 * 1024;
+	std::size_t const m = 1000000u;
 	int const limit = 16384;
-	Check(TcPage::Larger(4096, limit, 8192 * mb) == 6144 && TcPage::Larger(6144, limit, 8192 * mb) == 8192, "the page of HD pictures grows in two steps");
-	Check(TcPage::Larger(8192, limit, 8192 * mb) == 0, "and not beyond its largest size");
+	Check(TcPage::Larger(4096, limit, 8192 * mb) == 6144 && TcPage::Larger(6144, limit, 8192 * mb) == 8192 && TcPage::Larger(8192, limit, 8192 * mb) == 12288, "the page of HD pictures grows in steps");
+	Check(TcPage::Larger(12288, limit, 8192 * mb) == 0, "and not beyond its largest size");
 	Check(TcPage::Larger(4096, 4096, 8192 * mb) == 0, "nor beyond the card's largest texture");
 	Check(TcPage::Larger(4096, limit, 400 * mb) == 0 && TcPage::Larger(4096, limit, 460 * mb) == 6144, "it wants twice its new size free");
 	Check(TcPage::Larger(4096, limit, -1) == 6144, "a card that does not tell its memory is trusted");
-	Check(!TcPage::Is_Too_Small(0, 5000) && TcPage::Is_Too_Small(0, 40) && TcPage::Is_Too_Small(1, 0), "a page that is soon full again is too small");
+	Check(!TcPage::Is_Too_Small(500, 1000) && TcPage::Is_Too_Small(700, 1000), "a page most of which one frame wants is too small");
+	Check(TcPage::First(0u, limit, 20000 * mb) == 4096 && TcPage::First(6 * m, limit, 20000 * mb) == 4096, "small maps begin at 4096 regardless of free card memory");
+	Check(TcPage::First(8 * m, limit, 20000 * mb) == 6144 && TcPage::First(12 * m, limit, 20000 * mb) == 6144, "medium maps (Temperate/Snow) begin at 6144");
+	Check(TcPage::First(24 * m, limit, 20000 * mb) == 8192, "Tokyo without signs (24M) begins at 8192");
+	Check(TcPage::First(38 * m, limit, 20000 * mb) == 12288 && TcPage::First(68 * m, limit, 20000 * mb) == 12288, "heavy maps (PNW) begin at 12288 when free memory allows");
+	Check(TcPage::First(68 * m, limit, 2200 * mb) == 8192 && TcPage::First(68 * m, limit, 1600 * mb) == 6144 && TcPage::First(68 * m, limit, 1000 * mb) == 4096, "heavy maps keep 2x page + 1 GB fixed reserve on mid-size cards");
+	Check(TcPage::First(68 * m, limit, -1) == 12288 && TcPage::First(68 * m, 8192, 20000 * mb) == 8192 && TcPage::First(68 * m, 4096, 20000 * mb) == 4096, "unknown memory follows demand, capped by card max texture size");
+	Check(TcPage::First(TcPage::UNKNOWN_DEMAND, limit, 20000 * mb) == 12288 && TcPage::First(TcPage::UNKNOWN_DEMAND, limit, 2200 * mb) == 8192 && TcPage::First(TcPage::UNKNOWN_DEMAND, 8192, 20000 * mb) == 8192, "unknown demand (still reading) takes largest page the card allows without overflow");
+	// Second match / loaded game: existing page's own bytes count as free and low free memory never shrinks it.
+	Check(TcPage::For_Match(68 * m, limit, 2000 * mb, 12288, true) == 12288, "second match counts allocated 12288 page bytes as free");
+	Check(TcPage::For_Match(68 * m, limit, 200 * mb, 12288, true) == 12288, "second match never shrinks an allocated page solely due to low free memory");
+	Check(TcPage::For_Match(10 * m, limit, 200 * mb, 12288, true) == 6144, "second match shrinks only when the new map's demand asks for a smaller page");
+	Check(TcPage::For_Match(68 * m, limit, 2000 * mb, 4096, false) == 8192, "unallocated first match does not add current page bytes to free memory");
+}
+
+
+void Test_Shelf_Page(void)
+{
+	ShelfPage page;
+	page.Init(1024, 1024);
+	int x = 0;
+	int y = 0;
+	ShelfPage::Place kept;
+	Check(page.Add(60, 60, 1u, x, y, kept), "a picture finds room");
+	int placed = 1;
+	bool was_kept = true;
+	bool is_inside = true;
+	for (unsigned picture = 2; picture < 2000u; ++picture) {
+		page.Tidy(picture);
+		was_kept = was_kept && page.Use(kept, picture);
+		ShelfPage::Place place;
+		placed += page.Add(60, 60, picture, x, y, place) ? 1 : 0;
+		is_inside = is_inside && x >= 0 && y >= 0 && x + 60 <= 1024 && y + 60 <= 1024;
+	}
+	Check(was_kept, "what every frame draws keeps its place");
+	Check(placed == 1999 && is_inside, "and a full page always has room for what is new");
+	Check(page.Count() < 300u && page.Given_Up() > 50u, "because it lets go of what was not drawn for long");
+
+	page.Reset();
+	Check(!page.Holds(kept), "nothing outlives an empty page");
+	int count = 0;
+	ShelfPage::Place place;
+	while (page.Add(100, 100, 5u, x, y, place)) {
+		++count;
+	}
+	Check(count >= 80 && page.Holds(place), "a frame does not lose what it draws itself");
+	Check(page.Give_Up(100u, 5u) > 0u && page.Add(100, 100, 5u, x, y, place), "unless it is asked to begin anew");
+
+	// A zoom: the small pictures of the far view, then many large ones for a few hundred frames.
+	page.Init(4096, 4096);
+	std::vector<ShelfPage::Place> small(200);
+	bool all = true;
+	for (ShelfPage::Place & one : small) {
+		all = all && page.Add(60, 60, 1u, x, y, one, 0);
+	}
+	int large = 0;
+	for (unsigned picture = 2; picture < 900u; ++picture) {
+		page.Tidy(picture);
+		large += page.Add(240, 240, picture, x, y, place, 2) ? 1 : 0;
+	}
+	int left = 0;
+	for (ShelfPage::Place const & one : small) {
+		left += page.Holds(one) ? 1 : 0;
+	}
+	Check(all && large == 898 && left == 200 && page.Given_Up() > 0u, "the small pictures of the far view are still there after a while close by");
+
+	page.Reset();
+	int waiting = 0;
+	while (page.Add(100, 100, 5u, x, y, place, 1, true)) {
+		++waiting;
+	}
+	Check(waiting > 0 && page.Add(100, 100, 5u, x, y, place, 1), "what can wait leaves room for what cannot");
 }
 
 
@@ -1218,6 +1401,8 @@ void Test_Joins(void)
 	auto const neighbour = [&](int i) { return sides[i]; };
 	Check(joins.Pick({0, 1}, neighbour) == 0, "absent joins preserve ordinary pictures");
 	Check(joins.Load(group + entry, names, fits) && joins.Pick({0, 1}, neighbour) == 2, "exact join including open ground and a map edge");
+	Check(joins.Has_Art(0) && !joins.Has_Art(1) && !joins.Has_Art(2) && !joins.Has_Art(-1),
+		"only rule centers require join lookups");
 	sides[0].second = 1;
 	Check(joins.Pick({0, 1}, neighbour) == 0, "neighbour slot mismatch preserves ordinary pictures");
 	Check(!joins.Load(group + entry + entry, names, fits) && !joins.Load(group + "END A 2 - 0 - 0 - 0 - 0", names, fits)
@@ -1228,6 +1413,8 @@ void Test_Joins(void)
 	auto const flat = [](Joins::Cut cut, int to) { return cut == Joins::OPEN && to == 2; };
 	Check(joins.Load(group + "END - 0 B 0 - 0 - 0 A 3", names, flat) && joins.Pick(Joins::OPEN, neighbour) == 2,
 		"an unpictured clear cell can carry a flat join");
+	Check(!joins.Has_Art(-2) && !joins.Has_Art(INT_MIN), "negative art IDs below the open sentinel never match");
+	Check(joins.Has_Art(-1) && !joins.Has_Art(0), "replacement keeps open centers and drops old ones");
 	sides[0] = Joins::OPEN;
 	Check(joins.Pick(Joins::OPEN, neighbour) == -1, "no matching join leaves the clear cell bare");
 }
@@ -1740,6 +1927,347 @@ void Test_Original_Theaters_Sheets_Contract(void)
 		"Snow ground.hdg with ROLE_CRYSTAL clears missing bit and preserves crystal shine flag");
 }
 
+void Test_Lut_Bands_And_Sizes(void)
+{
+	Check(HdTerrain::Lut_Slots_For_Bands(HdTerrain::LUT_FIRST_BANDS) == 16
+		&& HdTerrain::Lut_Rows_For_Bands(HdTerrain::LUT_FIRST_BANDS) == 64
+		&& HdTerrain::Lut_Texture_Bytes(HdTerrain::LUT_FIRST_BANDS, false) == 512 * 1024
+		&& HdTerrain::Lut_Texture_Bytes(HdTerrain::LUT_FIRST_BANDS, true) == 1024 * 1024,
+		"Dynamic colour tables start at 1 band (16 slots: 0.5 MB parity + 1.0 MB true colour)");
+	bool doubling = true;
+	int b = HdTerrain::LUT_FIRST_BANDS;
+	for (int step = 0; step < 7; ++step) {
+		int const next = HdTerrain::Lut_Next_Bands(b);
+		doubling = doubling && (next == b * 2);
+		b = next;
+	}
+	Check(doubling && b == HdTerrain::LUT_MAX_BANDS && HdTerrain::Lut_Next_Bands(b) == HdTerrain::LUT_MAX_BANDS
+		&& HdTerrain::Lut_Slots_For_Bands(b) == HdTerrain::LUT_MAX_SLOTS,
+		"Lut_Next_Bands doubles cleanly from 1 band to LUT_MAX_BANDS (2048 slots) and clamps");
+	Check(HdTerrain::Lut_Bands_For_Slots(1) == 1 && HdTerrain::Lut_Bands_For_Slots(16) == 1
+		&& HdTerrain::Lut_Bands_For_Slots(17) == 2 && HdTerrain::Lut_Bands_For_Slots(33) == 4
+		&& HdTerrain::Lut_Bands_For_Slots(2048) == 128 && HdTerrain::Lut_Bands_For_Slots(9999) == 128,
+		"Lut_Bands_For_Slots rounds slot counts up to power-of-two bands");
+}
+
+void Test_View_Window_Scanner_And_Planning(void)
+{
+	// 1. Two dense clusters far apart on a map: whole map has 12 pages of unique tiles, each widest view sees at most 6 pages.
+	uint32_t const tile_area = uint32_t(52 * 52);	// ~2704 px^2
+	HdTerrain::ViewWindowScanner scanner;
+	scanner.Reset(-200, 200, 0, 400, 60, 60, 4);
+	// Cluster A near (u=-150, v=50): 500 unique items (~5.16 pages).
+	for (uint32_t i = 0; i < 500u; ++i) {
+		scanner.Add(-150 + int(i % 25u), 50 + int(i / 25u), i, tile_area);
+	}
+	// Cluster B near (u=+150, v=350): 600 unique items (~6.19 pages), plus duplicates of the same items.
+	for (uint32_t i = 0; i < 600u; ++i) {
+		scanner.Add(150 + int(i % 25u), 350 + int(i / 25u), 500u + i, tile_area);
+		scanner.Add(150 + int(i % 25u), 350 + int(i / 25u), 500u + i, tile_area);	// Duplicate must not double-count.
+	}
+	uint64_t const peak = scanner.Peak_Area();
+	uint64_t const expected_b = 600ull * tile_area;
+	uint64_t const whole_map = 1100ull * tile_area;
+	Check(peak == expected_b && peak < whole_map,
+		"ViewWindowScanner deduplicates per block and finds exact heaviest disjoint cluster");
+
+	int const whole_layers = HdTerrain::Choose_Layer_Count(whole_map, HdTerrain::MAX_PAGES);
+	int const view_layers = HdTerrain::Choose_View_Layer_Count(peak, whole_layers, HdTerrain::MAX_PAGES);
+	Check(view_layers >= HdTerrain::SHEET_PAGES_MIN && view_layers <= whole_layers
+		&& HdTerrain::Page_Share(peak, view_layers, 4) <= HdTerrain::PageDensity::FIT_AGAIN,
+		"Choose_View_Layer_Count fits peak view within FIT_AGAIN and never exceeds whole-map layers");
+
+	// 2. Conservative block upper bound: a single item crossing any continuous window boundary is counted.
+	HdTerrain::ViewWindowScanner fixed;
+	fixed.Reset(0, 40, 0, 40, 100, 100, 4);
+	fixed.Set_Fixed_Area(10000u);
+	fixed.Add(5, 5, 1, 2000u);
+	fixed.Add(35, 35, 2, 3000u);
+	Check(fixed.Peak_Area() == 15000u, "ViewWindowScanner handles window >= map and adds FixedArea");
+
+	// 3. Large synthetic 256x256 map scan speed (< 20 ms budget).
+	auto const t0 = std::chrono::steady_clock::now();
+	HdTerrain::ViewWindowScanner big;
+	big.Reset(-256, 256, 0, 512, 154, 207);
+	big.Reserve(65536u, 8192u);
+	for (int y = 0; y < 256; ++y) {
+		for (int x = 0; x < 256; ++x) {
+			uint32_t const id = uint32_t(((x / 8) * 32 + (y / 8)) * 4 + ((x + y) & 3));
+			big.Add(x - y, x + y, id, tile_area);
+		}
+	}
+	uint64_t const big_peak = big.Peak_Area();
+	double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	Check(big_peak > 0u && ms < 200.0, "ViewWindowScanner completes 256x256 map sweep cleanly within budget");
+}
+
+void Test_ReadAhead_Tiered_Cache_And_Eviction(void)
+{
+	auto const path = std::filesystem::temp_directory_path() / "opents_readahead_tiered_test.bin";
+	constexpr int RECORDS = 16;
+	// Each record: 3 streams, packed = 2 bytes each (6 bytes total), unpacked = 64 + 32 + 16 = 112 bytes total.
+	constexpr uint32_t RAW0 = 64u, RAW1 = 32u, RAW2 = 16u;
+	constexpr uint32_t RAW_TOTAL = RAW0 + RAW1 + RAW2;
+	{
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		for (int r = 0; r < RECORDS; ++r) {
+			char const data[6] = { char('A' + r), char(RAW0), char('a' + r), char(RAW1), char('0' + (r % 10)), char(RAW2) };
+			out.write(data, 6);
+		}
+	}
+	auto const unpack = [](char * to, int size, char const * from, int from_size) -> int {
+		if (from_size != 2 || int(uint8_t(from[1])) != size) {
+			return -1;
+		}
+		std::memset(to, from[0], size_t(size));
+		return size;
+	};
+	std::vector<ReadAhead::Part> parts;
+	for (int r = 0; r < RECORDS; ++r) {
+		ReadAhead::Part part;
+		part.File = 0;
+		part.Id = r;
+		part.At = uint64_t(r * 6);
+		part.UnpackNow = (r < 4);	// Only first 4 near initial view unpack immediately.
+		uint32_t const raw[3] = { RAW0, RAW1, RAW2 };
+		for (int s = 0; s < 3; ++s) {
+			part.Size[s] = 2u;
+			part.Raw[s] = raw[s];
+		}
+		parts.push_back(part);
+	}
+
+	ReadAhead ahead;
+	// Packed cap holds all 16 records (96 B); unpacked cap holds at most 4 records (448 B).
+	ahead.Start_Tiered(std::vector<ReadAhead::FileSlice>{ { path, 0u } }, parts, 1024u, RAW_TOTAL * 4u, RECORDS, unpack, 2);
+	for (int i = 0; i < 400 && ahead.Bytes_Packed() < uint64_t(RECORDS) * 6u; ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	Check(ahead.Is_Tiered() && ahead.Bytes_Packed() == uint64_t(RECORDS) * 6u && ahead.Bytes_Unpacked() == RAW_TOTAL * 4u,
+		"Tiered ReadAhead caches all packed bytes and unpacks only UnpackNow records initially");
+
+	// Near record 0 hits unpacked RAM; far record 8 hits packed RAM (zero disk I/O).
+	uint8_t buf[RAW0] = {};
+	ReadAhead::CopyResult const r0 = ahead.Copy(0, 0, buf, RAW0, unpack);
+	bool const d0_ok = (r0 == ReadAhead::CopyResult::HitUnpacked && buf[0] == uint8_t('A') && buf[RAW0 - 1] == uint8_t('A'));
+	ReadAhead::CopyResult const r8 = ahead.Copy(8, 0, buf, RAW0, unpack);
+	bool const d8_ok = (r8 == ReadAhead::CopyResult::HitPacked && buf[0] == uint8_t('I') && buf[RAW0 - 1] == uint8_t('I'));
+	Check(d0_ok && d8_ok, "Tiered ReadAhead::Copy returns HitUnpacked for hot records and HitPacked for packed-only records");
+
+	// Drop_Unpacked frees unpacked RAM immediately while keeping packed bytes in Tier 1.
+	ahead.Drop_Unpacked(0);
+	ahead.Drop_Unpacked(1);
+	Check(ahead.Bytes_Unpacked() == RAW_TOTAL * 2u && !ahead.Is_Unpacked(0) && ahead.Is_Packed(0),
+		"Drop_Unpacked frees unpacked RAM immediately while retaining Tier 1 packed bytes");
+
+	// Delete backing file to prove worker re-unpack from Mark_Evicted/Request runs purely from RAM!
+	std::error_code ec;
+	std::filesystem::remove(path, ec);
+
+	ahead.Mark_Evicted(0, true);
+	for (int i = 0; i < 400 && !ahead.Is_Unpacked(0); ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	ReadAhead::CopyResult const r0_again = ahead.Copy(0, 0, buf, RAW0, unpack);
+	Check(r0_again == ReadAhead::CopyResult::HitUnpacked && buf[0] == uint8_t('A'),
+		"Mark_Evicted re-unpacks evicted record on worker purely from packed RAM (file removed)");
+
+	// Request 6 records in FIFO order against 4-record unpacked cap -> LRU stays strictly <= unpacked_limit and keeps the last requested record.
+	for (int r = 6; r < 12; ++r) {
+		ahead.Request(r, false);
+	}
+	for (int i = 0; i < 400 && !ahead.Is_Unpacked(11); ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(30));
+	Check(ahead.Bytes_Unpacked() <= RAW_TOTAL * 4u && ahead.Is_Unpacked(11),
+		"Tiered ReadAhead LRU eviction strictly enforces unpacked byte cap under worker Requests");
+
+	ahead.Stop();
+	Check(ahead.Bytes_Held() == 0u, "Stop frees all tiered ReadAhead buffers");
+
+	// Idle pre-unpacking refills spare Tier 2 headroom after Drop_Unpacked without evicting or hitting disk.
+	{
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		for (int r = 0; r < RECORDS; ++r) {
+			char const data[6] = { char('A' + r), char(RAW0), char('a' + r), char(RAW1), char('0' + (r % 10)), char(RAW2) };
+			out.write(data, 6);
+		}
+	}
+	ahead.Start_Tiered(std::vector<ReadAhead::FileSlice>{ { path, 0u } }, parts, 1024u, RAW_TOTAL * 6u, RECORDS, unpack, 2, true);
+	for (int i = 0; i < 400 && ahead.Bytes_Unpacked() < RAW_TOTAL * 6u; ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	bool const idle_filled = ahead.Bytes_Unpacked() == RAW_TOTAL * 6u && ahead.Is_Unpacked(4) && ahead.Is_Unpacked(5);
+	ahead.Drop_Unpacked(0);
+	ahead.Drop_Unpacked(1);
+	for (int i = 0; i < 400 && !ahead.Is_Unpacked(7); ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	bool const idle_refilled = ahead.Bytes_Unpacked() == RAW_TOTAL * 6u && ahead.Is_Unpacked(6) && ahead.Is_Unpacked(7) && !ahead.Is_Unpacked(0);
+	ahead.Stop();
+	std::filesystem::remove(path, ec);
+	Check(idle_filled && idle_refilled, "Tiered ReadAhead idle pre-unpack fills spare headroom and refills after Drop_Unpacked");
+}
+
+void Test_LookAhead_Budget_And_Rest(void)
+{
+	// Model a constrained card: 20 pages (12 usable at FIT_AGAIN=0.60), 32 wanted pictures (1 page each),
+	// unpacked LRU holds 8 pictures (less than the 20 unplaced pictures).
+	auto const path = std::filesystem::temp_directory_path() / "opents_lookahead_rest_test.bin";
+	constexpr int TOTAL_PICS = 32;
+	constexpr int PAGES = 20;
+	constexpr int LRU_SLOTS = 8;
+	constexpr uint32_t RAW0 = 64u, RAW1 = 32u, RAW2 = 16u;
+	constexpr uint32_t RAW_TOTAL = RAW0 + RAW1 + RAW2;
+	constexpr uint64_t ONE_PAGE_AREA = uint64_t(HdTerrain::PAGE_1X) * uint64_t(HdTerrain::PAGE_1X);
+	{
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		for (int r = 0; r < TOTAL_PICS; ++r) {
+			char const data[6] = { char('A' + (r % 26)), char(RAW0), char('a' + (r % 26)), char(RAW1), char('0' + (r % 10)), char(RAW2) };
+			out.write(data, 6);
+		}
+	}
+	auto const unpack = [](char * to, int size, char const * from, int from_size) -> int {
+		if (from_size != 2 || int(uint8_t(from[1])) != size) {
+			return -1;
+		}
+		std::memset(to, from[0], size_t(size));
+		return size;
+	};
+	std::vector<ReadAhead::Part> parts;
+	for (int r = 0; r < TOTAL_PICS; ++r) {
+		ReadAhead::Part part;
+		part.File = 0;
+		part.Id = r;
+		part.At = uint64_t(r * 6);
+		part.UnpackNow = false;
+		uint32_t const raw[3] = { RAW0, RAW1, RAW2 };
+		for (int s = 0; s < 3; ++s) {
+			part.Size[s] = 2u;
+			part.Raw[s] = raw[s];
+		}
+		parts.push_back(part);
+	}
+
+	auto const run_sim = [&](bool fixed_order, int & out_rest_requests, uint64_t & out_rest_unpacked, uint64_t & out_max_round_req) {
+		ReadAhead ahead;
+		uint64_t const unpacked_limit = uint64_t(LRU_SLOTS) * RAW_TOTAL;
+		ahead.Start_Tiered(std::vector<ReadAhead::FileSlice>{ { path, 0u } }, parts, 4096u, unpacked_limit, TOTAL_PICS, unpack, 2, false);
+		for (int i = 0; i < 400 && ahead.Bytes_Packed() < uint64_t(TOTAL_PICS) * 6u; ++i) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+
+		std::vector<int> placed_page(TOTAL_PICS, -1);
+		uint32_t page_use[PAGES] = {};
+		uint64_t page_filled[PAGES] = {};
+		int next_blank = 0;
+		uint32_t frame = 100u;
+		HdTerrain::LookAheadBudget budget;
+		out_rest_requests = 0;
+		out_rest_unpacked = 0u;
+		out_max_round_req = 0u;
+		uint64_t worker_before_rest = 0u;
+
+		for (int round = 0; round < 12; ++round) {
+			frame += 28u;
+			uint64_t ahead_area = 0u;
+			budget.Reset();
+			int round_reqs = 0;
+			uint64_t round_req_bytes = 0u;
+			if (round == 6) {
+				worker_before_rest = ahead.Bytes_Worker_Unpacked();
+			}
+			for (int pic = 0; pic < TOTAL_PICS; ++pic) {
+				if (placed_page[pic] < 0) {
+					if (fixed_order) {
+						int evict = -1;
+						if (!HdTerrain::Can_Place_Ahead(ahead_area, PAGES, 4, PAGES, frame, page_use, page_filled, evict)) {
+							continue;
+						}
+						if (!ahead.Is_Unpacked(pic)) {
+							uint64_t const raw = ahead.Record_Raw_Bytes(pic);
+							if (budget.Can_Request(raw, ahead.Unpacked_Limit()) && ahead.Request(pic, false)) {
+								budget.Try_Take(raw, ahead.Unpacked_Limit());
+								++round_reqs;
+								round_req_bytes += raw;
+							}
+							continue;
+						}
+						if (!HdTerrain::Can_Place_Ahead(ahead_area, PAGES, 4, PAGES, frame, page_use, page_filled, evict)) {
+							continue;
+						}
+					} else {
+						// Old buggy order: Request() before checking room, with no per-round cap.
+						if (!ahead.Is_Unpacked(pic)) {
+							if (ahead.Request(pic, false)) {
+								++round_reqs;
+								round_req_bytes += ahead.Record_Raw_Bytes(pic);
+							}
+							continue;
+						}
+						int evict = -1;
+						if (!HdTerrain::Can_Place_Ahead(ahead_area, PAGES, 4, PAGES, frame, page_use, page_filled, evict)) {
+							continue;
+						}
+					}
+					if (next_blank < PAGES) {
+						int const p = next_blank++;
+						placed_page[pic] = p;
+						page_filled[p] = ONE_PAGE_AREA;
+						page_use[p] = frame - 1u;
+						ahead.Drop_Unpacked(pic);
+					}
+				}
+				if (placed_page[pic] >= 0) {
+					ahead_area += ONE_PAGE_AREA;
+					page_use[placed_page[pic]] = frame - 1u;
+				}
+			}
+			out_max_round_req = std::max(out_max_round_req, round_req_bytes);
+			if (round >= 6) {
+				out_rest_requests += round_reqs;
+			}
+			// Wait for workers to finish this round's unpacks before next round.
+			std::this_thread::sleep_for(std::chrono::milliseconds(40));
+		}
+		out_rest_unpacked = ahead.Bytes_Worker_Unpacked() - worker_before_rest;
+		ahead.Stop();
+	};
+
+	int new_rest_reqs = -1;
+	uint64_t new_rest_bytes = 1u;
+	uint64_t new_max_round_req = 0u;
+	run_sim(true, new_rest_reqs, new_rest_bytes, new_max_round_req);
+
+	int old_rest_reqs = 0;
+	uint64_t old_rest_bytes = 0u;
+	uint64_t old_max_round_req = 0u;
+	run_sim(false, old_rest_reqs, old_rest_bytes, old_max_round_req);
+
+	std::error_code ec;
+	std::filesystem::remove(path, ec);
+
+	uint64_t const budget_cap = HdTerrain::LookAheadBudget::Cap(uint64_t(LRU_SLOTS) * RAW_TOTAL);
+	Check(new_max_round_req <= budget_cap && new_rest_reqs == 0 && new_rest_bytes == 0u,
+		"LookAhead room-first check + per-round cap settles to 0 worker unpacks when view exceeds pages and LRU");
+	Check(old_rest_reqs > 0 && old_rest_bytes > 0u,
+		"Regression check: old Request-before-room order keeps thrashing workers with no rest");
+
+	// Also verify Can_Place_Ahead has no side effects and respects idle-page eviction only when blank reserve is spent.
+	uint32_t use[PAGES] = {};
+	uint64_t filled[PAGES] = {};
+	for (int i = 0; i < 15; ++i) {
+		filled[i] = ONE_PAGE_AREA;
+		use[i] = (i == 3) ? 100u : 500u;
+	}
+	int evict = -1;
+	bool const can_evict = HdTerrain::Can_Place_Ahead(ONE_PAGE_AREA * 8u, PAGES, 4, PAGES, 500u, use, filled, evict);
+	bool const no_room_over_fit = !HdTerrain::Can_Place_Ahead(ONE_PAGE_AREA * 13u, PAGES, 4, PAGES, 500u, use, filled, evict);
+	Check(can_evict && filled[3] == ONE_PAGE_AREA && no_room_over_fit && evict == -1,
+		"Can_Place_Ahead identifies idle evictable page without side effects and stops past FIT_AGAIN");
+}
+
 } // namespace
 
 int main(void)
@@ -1747,6 +2275,7 @@ int main(void)
 	Test_Lat_Mask_In_Cell_Height_Atlas();
 	Test_Page_Packer_And_Uv_Centers();
 	Test_Hdp_Binary_Parser();
+	Test_Hd_And_Mask_Rows();
 	Test_Hdp_Laid_Over_Parser();
 	Test_Below_Deck();
 	Test_Hdp_Packed_Parser();
@@ -1757,6 +2286,7 @@ int main(void)
 	Test_Slow_Noise();
 	Test_Picture_Sets();
 	Test_Pools();
+	Test_Packed_Sheets();
 	Test_Sheet_Memory();
 	Test_Page_Density();
 	Test_Read_Ahead();
@@ -1767,6 +2297,7 @@ int main(void)
 	Test_Sprites_By_Theater();
 	Test_Hd_Art_Kept();
 	Test_Picture_Page();
+	Test_Shelf_Page();
 	Test_Picture_Row();
 	Test_Joins();
 	Test_Picture_Forms();
@@ -1778,6 +2309,10 @@ int main(void)
 	Test_ReadAhead_Workers_And_Slice();
 	Test_ReadAhead_Duplicate_Id_And_Bounds();
 	Test_Original_Theaters_Sheets_Contract();
+	Test_Lut_Bands_And_Sizes();
+	Test_View_Window_Scanner_And_Planning();
+	Test_ReadAhead_Tiered_Cache_And_Eviction();
+	Test_LookAhead_Budget_And_Rest();
 	std::printf("\nhdterrain: %d failure(s)\n", _Failures);
 	return (_Failures == 0) ? 0 : 1;
 }

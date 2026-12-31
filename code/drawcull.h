@@ -35,6 +35,9 @@ namespace DrawCull
 		return static_cast<int>(std::ceil(behind_ticks)) * LERP_PAD_PX;
 	}
 
+	// How far beside its true place an aircraft is drawn at most in a dogfight: AirMotion::LEASH_END cells along a row of the screen, and as much of its height.
+	inline constexpr int DOGFIGHT_PAD_PX = 112;
+
 	// Margin around BuildingClass::Get_Render_Rect() for selection brackets, block health bar,
 	// pips, power/queue readouts, turrets, and exiting factory units.
 	inline constexpr int BUILDING_MARGIN_PX = 96;

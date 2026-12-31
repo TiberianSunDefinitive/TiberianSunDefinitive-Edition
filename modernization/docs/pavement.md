@@ -257,6 +257,29 @@ Old saves and maps:
   unit is not placed and the task force member is dropped, as for any unknown type. A map that defines
   its own `[GEXC]` type gets a vehicle with no model, as any custom type without art.
 
+## Building foundation levelling
+
+Under the Definitive ruleset (`RuleGate::Building_Levels()`, `[General] BuildingLevels=yes`), human
+players placing ordinary land structures (`ToTile=none`, not walls, upgrades, gates, laser fences,
+naval structures or `PlaceAnywhere`) on sloped ground automatically level the structure's entire
+`Occupy_List` foundation onto one flat height before `Unlimbo`, leaving clear ground (no pavement
+laid). Already-flat footprints take the stock path at no extra cost.
+
+- **Cost penalty**: when one or more foundation cells are levelled, placement charges
+  `BuildingLevelCostPercent=` percent (default `25`, clamped `0..500`) of `BuildingTypeClass::Cost_Of`
+  upfront (rounded to the nearest credit, at least 1 when positive), non-refundable on sell. Short
+  credits refuse placement with `VOX_NO_CASH`, leaving ground untouched and the structure ready.
+- **Geometry**: uses `BuildingLevel::Solve_Footprint` (`code/buildlevel.h`) on top of `PaveLevel`, with
+  `BuildingLevelReach=` (default `2`) and `BuildingLevelSlopeSpan=` (default `4`). All-or-nothing
+  onto one flat height, trying the pointer cell's height first and falling back to other heights
+  present on the footprint (e.g. to match adjacent fixed pavement or structures). Fixed corners
+  already at the target height stay unmoved, so buildings can level flush against existing bases.
+- **Deferred placement & display**: works with `BuildPlan::Defer_Place` over own/allied mobile units
+  (checking affordability before deferring and again when units clear). `BuildLevelPlan`
+  (`code/buildlevelplan.h`, `code/buildlevelplan.cpp`) shows amber/blue cut/fill cells, flat
+  target-height outlines, faint outside slopes, a cursor surcharge pill (`Hud_Label`) and the HUD
+  explainer panel. Save format `0x000278` (`SaveStamps::Building_Level`). Test: `tests/buildlevel`.
+
 ## Not testable without the game
 
 Zones after levelling, the GPU view's occluder and material maps over changed ground, a unit crossing a

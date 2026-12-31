@@ -81,9 +81,11 @@ void Test_Lines(void)
 void Test_Datagram_Form(void)
 {
 	std::string const digits(128, 'a');
+	std::string datagram;
 	LanKeys::LineType line;
 	auto form = [&](std::string const & signature, std::string const & key, std::string const & rest) {
-		return(LanKeys::Read_Datagram("TSDEFLAN2 " + signature + " " + key + " " + rest, line));
+		datagram = "TSDEFLAN2 " + signature + " " + key + " " + rest;
+		return(LanKeys::Read_Datagram(datagram, line));
 	};
 	Check(form(digits, digits, "1\nx") && line.Text == "x" && line.Number == 1, "the plain form is read");
 	Check(form(digits, digits, "4294967295\n") && line.Number == UINT32_MAX && line.Text.empty(), "the highest number is read");
@@ -392,6 +394,73 @@ void Test_Forgetting(void)
 }
 
 
+void Test_Reorder(void)
+{
+	using namespace LanRoster;
+	OrderClass order;
+	std::vector<PendingLineType> ready;
+	auto make = [](char const * key, std::uint32_t number) {
+		return(PendingLineType{key, key, number, 10, "line" + std::to_string(number), Line("Keen", "PRIVMSG")});
+	};
+	auto numbers = [&]() {
+		std::vector<std::uint32_t> out;
+		for (PendingLineType const & item : ready) out.push_back(item.Number);
+		ready.clear();
+		return(out);
+	};
+
+	order.Push(make("k1", 5), 0, 1000, ready);
+	Check(numbers() == std::vector<std::uint32_t>({5}) && order.Empty(), "a new key's first line goes through at once");
+	order.Push(make("k1", 6), 5, 1005, ready);
+	Check(numbers() == std::vector<std::uint32_t>({6}) && order.Empty(), "the next line in order goes through at once");
+	order.Push(make("k1", 6), 6, 1006, ready);
+	Check(numbers().empty() && order.Empty(), "a line already passed is ignored");
+
+	// Burst reordered by jitter: 8, 9, 7 arrive out of order and leave as 7, 8, 9.
+	order.Push(make("k1", 8), 6, 1010, ready);
+	order.Push(make("k1", 9), 6, 1012, ready);
+	Check(numbers().empty() && !order.Empty() && order.Is_Held("k1", 8) && order.Is_Held("k1", 9) && !order.Is_Held("k1", 7), "lines ahead of a gap wait for the missing one");
+	order.Push(make("k1", 8), 6, 1013, ready);
+	Check(numbers().empty(), "a copy of a held line is ignored");
+	order.Push(make("k1", 7), 6, 1015, ready);
+	Check(numbers() == std::vector<std::uint32_t>({7, 8, 9}) && order.Empty(), "once the missing line arrives the whole burst leaves in order");
+
+	// Lost line across a 32-bit clock wrap: 11 and 12 wait for 10, then flush together after REORDER_HOLD_MS.
+	std::uint32_t const start = 0xFFFFFFC0u;
+	order.Push(make("k1", 11), 9, start, ready);
+	order.Push(make("k1", 12), 9, start + 10, ready);
+	order.Flush_Due(start + REORDER_HOLD_MS - 1, ready);
+	Check(numbers().empty() && !order.Empty(), "a held burst waits its full window");
+	order.Flush_Due(start + REORDER_HOLD_MS, ready);
+	Check(numbers() == std::vector<std::uint32_t>({11, 12}) && order.Empty(), "a lost line does not stall those behind it");
+
+	// Two separate gaps: 14 flushes first while 16 keeps waiting for 15.
+	order.Push(make("k1", 14), 12, 2000, ready);
+	order.Push(make("k1", 16), 12, 2010, ready);
+	order.Flush_Due(2000 + REORDER_HOLD_MS, ready);
+	Check(numbers() == std::vector<std::uint32_t>({14}) && !order.Empty() && order.Is_Held("k1", 16), "a second gap keeps its own wait");
+	order.Flush_Due(2000 + 2 * REORDER_HOLD_MS, ready);
+	Check(numbers() == std::vector<std::uint32_t>({16}) && order.Empty(), "and flushes once that wait ends");
+
+	// A jump past REORDER_SPAN flushes at once in ascending order.
+	order.Push(make("k1", 18), 16, 3000, ready);
+	order.Push(make("k1", 16 + REORDER_SPAN + 5), 16, 3005, ready);
+	Check(numbers() == std::vector<std::uint32_t>({18, 16 + REORDER_SPAN + 5}) && order.Empty(), "a jump past the span flushes in order");
+
+	// Exceeding REORDER_WINDOW releases the front run rather than growing without bound.
+	for (std::uint32_t n = 102; n <= 102 + static_cast<std::uint32_t>(REORDER_WINDOW); n++) order.Push(make("k1", n), 100, 4000, ready);
+	Check(ready.size() == REORDER_WINDOW + 1 && ready.front().Number == 102 && ready.back().Number == 102 + static_cast<std::uint32_t>(REORDER_WINDOW) && order.Empty(), "a full window flushes its held run");
+	ready.clear();
+
+	// Holding more than REORDER_KEYS_MAX keys flushes the oldest one.
+	for (std::uint32_t k = 0; k < REORDER_KEYS_MAX; k++) order.Push(make(("key" + std::to_string(k)).c_str(), 3), 1, 5000 + k, ready);
+	Check(numbers().empty(), "up to the key limit are held at once");
+	order.Push(make("extra", 3), 1, 6000, ready);
+	Check(ready.size() == 1 && ready[0].Key == "key0" && ready[0].Number == 3 && !order.Is_Held("key0", 3) && order.Is_Held("extra", 3), "one more flushes the oldest held key");
+	ready.clear();
+}
+
+
 // The engine files that ask these rules are not linked here, so the places are looked up in the source.
 std::string Read_Source(char const * name)
 {
@@ -471,6 +540,7 @@ int main(void)
 	Test_Numbers_And_Addresses();
 	Test_Shares();
 	Test_Forgetting();
+	Test_Reorder();
 	Test_Places();
 
 	std::printf("%d failure(s)\n", Failures);

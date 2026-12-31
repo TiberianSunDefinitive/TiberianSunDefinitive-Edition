@@ -97,18 +97,33 @@ inline double Callout_Side(double x, double width)
 }
 
 
-// The tour clip (80,150 1262x810 CSS); zoom 1.0-2.4 lifts the centre towards the deck view.
-inline LayoutType Layout_Tour(double zoom)
+// A map in a frame left of a sidebar; zoom 1.0-2.4 lifts the centre towards the deck view.
+inline LayoutType Layout_Framed(double zoom, double cx, RectType const & clip)
 {
 	LayoutType l;
-	l.Clip = {160.0, 300.0, 2524.0, 1620.0};
+	l.Clip = clip;
 	double r = 440.0 * zoom;
 	double w = std::min(1.0, (zoom - 1.0) / 0.4);
-	l.CX = 1400.0;
+	l.CX = cx;
 	l.R = 2.0 * r;
 	l.CY = 2.0 * (622.0 * (1.0 - w) + (555.0 + r * std::sin((TAU_DEG - DOME_OFFSET_DEG) * DEG)) * w);
 	l.Hit = l.Clip;
 	return(l);
+}
+
+
+// The tour: the frame has its lists' height, and the planet stands in the middle of what the theatre list (to 592)
+// leaves of it.
+inline LayoutType Layout_Tour(double zoom)
+{
+	return(Layout_Framed(zoom, 1638.0, {160.0, 340.0, 2524.0, 1560.0}));
+}
+
+
+// The campaign's operations map: the frame runs from its list's top to the footer band.
+inline LayoutType Layout_Operations(double zoom)
+{
+	return(Layout_Framed(zoom, 1400.0, {160.0, 340.0, 2524.0, 1576.0}));
 }
 
 
@@ -286,11 +301,11 @@ inline unsigned Nod_Derive(unsigned rgb)
 
 
 // Decision 26: the Nod scheme's highlights in CABAL's orange. As Nod_Derive keys the red on a
-// colour's green, these key an orange on it: HOT_ORANGE #FF8A2A (the bright, hot and active
+// colour's green, these key an orange on it: HOT_ORANGE #FFB238 (the bright, hot and active
 // things), LINE_ORANGE #E8501E (the dome's lines). Sampled from menu-reconcile/nod-refs: the
 // cockpit light strips of ref2 (median #FE6829, 90th percentile #FFA65D), the coastlines of ref3
 // (hue 7-10 degrees, #892818 at the 90th percentile of brightness).
-unsigned const HOT_ORANGE = 0xFF8A2A;
+unsigned const HOT_ORANGE = 0xFFB238;
 unsigned const LINE_ORANGE = 0xE8501E;
 
 inline unsigned Orange_Derive(unsigned rgb, unsigned orange)
@@ -321,7 +336,7 @@ inline unsigned Globe_Plumb_Rgb(bool nod, unsigned teal_plumb)
 	return(nod ? Nod_Derive(teal_plumb) : GDI_GLOBE_ORBIT);
 }
 
-inline unsigned Globe_Bar_Rgb(bool nod, unsigned raw_bar) {return(nod ? raw_bar : GDI_GLOBE_BAR);}
+inline unsigned Globe_Bar_Rgb(bool nod, unsigned raw_bar) {return(nod ? Hot_Derive(raw_bar) : GDI_GLOBE_BAR);}
 inline unsigned Globe_Sat_Rgb(bool nod, unsigned raw_sat) {return(nod ? raw_sat : GDI_GLOBE_SAT);}
 inline unsigned Globe_Label_Rgb(bool nod, unsigned raw_label) {return(nod ? raw_label : GDI_GLOBE_LABEL);}
 

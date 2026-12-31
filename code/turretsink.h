@@ -16,6 +16,7 @@
 class BuildingClass;
 class Point2D;
 class ShapeSet;
+namespace GpuMeshRigs { struct RigInput; }
 
 
 /*
@@ -62,11 +63,17 @@ namespace TurretSink
 	void Draw_Gun(BuildingClass const * building, Point2D const & xy, Rect const & rect);
 
 	/*
-	 * Where a beam fired by the building with this ID starts, in view pixels at zoom 1: the lens of its gun as it is drawn. frame is the
-	 * gun's, for TurretSinkLogic::Beam_Parts. False for any other building and for the voxel turret, whose beams start where the shot does.
+	 * How the parts of its 3D model stand (building3d.h), which moves without the steps of the pictures. The model stands in for them where the
+	 * building has a body with a lift; everything else of this module then goes on as with them.
+	 */
+	void Rig(BuildingClass const * building, GpuMeshRigs::RigInput & rig);
+
+	/*
+	 * Where a beam fired by the building with this ID starts, in view pixels at zoom 1: the lens of its gun as it is drawn. gun is how
+	 * that stands, for TurretSinkLogic::Beam_Parts. False for any other building and for the voxel turret, whose beams start where the shot does.
 	 * It still answers for a turret destroyed while its beam burns.
 	 */
-	bool Lens(int building_id, float & x, float & y, int & frame);
+	bool Lens(int building_id, float & x, float & y, TurretSinkLogic::GunPose & gun);
 
 	// Whether Lens would answer for it.
 	bool Has_Lens(int building_id);

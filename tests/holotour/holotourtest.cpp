@@ -115,6 +115,22 @@ int main()
 	// Codes for the state texture.
 	CHECK(Code(GDI, NOD) == 1 && Code(NOD, GDI) == 2 && Code(CONTESTED, GDI) == 3 && Code(CONTESTED, NOD) == 4);
 
+	// Hover and front list use the pressing faction, even in the other faction's theme.
+	unsigned const gdi_ink = Front_Ink(GDI);
+	unsigned const nod_ink = Front_Ink(NOD);
+	CHECK(((gdi_ink >> 8) & 255) > (gdi_ink >> 16) && ((gdi_ink >> 8) & 255) > (gdi_ink & 255));
+	CHECK((nod_ink & 255) > (nod_ink >> 16) && (nod_ink >> 16) > ((nod_ink >> 8) & 255));
+	CHECK(std::string(Front_Label(Lean(40, owners, 3, adjacent, Push_Log(none, opener)))) == "GDI PRESSING");
+	CHECK(std::string(Front_Label(Lean(345, owners, 3, adjacent_oc, none))) == "NOD PRESSING");
+
+	// List space follows the inspector and actual reports, never hover.
+	CHECK(Front_Rows(false, false, false, 0) == 11);
+	CHECK(Front_Rows(false, false, false, 1) == 8);
+	CHECK(Front_Rows(false, false, false, LOG_CAP) == 6);
+	CHECK(Front_Rows(false, true, false, 0) == 6);
+	CHECK(Front_Rows(false, true, true, 0) == 4);
+	CHECK(Front_Rows(true, false, false, 0) == 4);
+
 	// Counts and the force bar for the opening of every theatre: GDI 13, NOD 13, FRONT 4 in each.
 	int opening[SLOTS] = {};
 	for (int x = 0; x < SLOTS; x++) {

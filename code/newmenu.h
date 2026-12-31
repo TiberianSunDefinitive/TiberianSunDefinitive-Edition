@@ -28,6 +28,7 @@ enum {
 	NSEL_VERSION,
 	NSEL_VIEW_CREDITS,
 	NSEL_OLD_MENU,
+	NSEL_LIVE_PLAY,
 
 	GMENU_TIBSUN = 100,
 	GMENU_FIRESTORM = 101,
@@ -39,7 +40,7 @@ class NewMenuClass
 	public:
 		NewMenuClass(void);
 		~NewMenuClass(void);
-		int Process_Game_Select(void);
+		int Process_Game_Select(bool play_intro);
 
 	private:
 		static __forceinline int Game_Select_Loop(NewMenuClass * menu);

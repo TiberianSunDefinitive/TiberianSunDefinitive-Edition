@@ -225,6 +225,37 @@ int main(void)
 			"THING_LIGHT_MAX_1X still rejects maps exceeding 1024px 1x");
 	}
 
+	// Keep_Only compacts buffers down to flagged entries while preserving kept indices and dropping unflagged entries.
+	{
+		std::vector<uint8_t> const shard = File_Of({
+			{ "HWHARF02.PNW", 0, 1, 48, 60, MotionMap::KIND_SEA_FOAM },
+			{ "BRIDGE01.PNW", 1, 0, 48, 24, MotionMap::KIND_CREEK },
+		});
+		MotionMap::Pack compact;
+		Check(compact.Load(file) && compact.Append(shard) && compact.Entry_Count() == 6, "compact test loads 6 entries across 2 shards");
+		uint64_t const before_bytes = compact.Bytes();
+		int const keep_hangs = compact.Find("CLIFF06~2D.PNW", 3, 1, 35, 71);
+		int const keep_wharf = compact.Find("HWHARF02.PNW", 0, 1, 48, 60);
+		int const drop_fall = compact.Find("PMOUNT04.PNW", 12, 0, 48, 24);
+		std::vector<uint8_t> keep(size_t(compact.Entry_Count()), 0u);
+		keep[size_t(keep_hangs)] = 1u;
+		keep[size_t(keep_wharf)] = 1u;
+		compact.Keep_Only(keep);
+		std::vector<uint8_t> buf(size_t(48 * 4) * 4u * size_t(MotionMap::Rows(71) * 4), 7);
+		Check(compact.Count() == 2 && compact.Bytes() > 0u && compact.Bytes() < before_bytes,
+			"Keep_Only drops unused entries and shrinks held buffer bytes");
+		Check(compact.Find("CLIFF06~2D.PNW", 3, 1, 35, 71) == keep_hangs
+			&& compact.Find("HWHARF02.PNW", 0, 1, 48, 60) == keep_wharf
+			&& compact.Find("PMOUNT04.PNW", 12, 0, 48, 24) < 0,
+			"Keep_Only preserves kept entry indices and removes dropped keys");
+		Check(compact.Unpack(keep_hangs, 4, Unpack, buf.data(), 48u * 16u) == MotionMap::KIND_HANGS
+			&& compact.Unpack(keep_wharf, 4, Unpack, buf.data(), 48u * 16u) == MotionMap::KIND_SEA_FOAM
+			&& compact.Unpack(drop_fall, 4, Unpack, buf.data(), 48u * 16u) == MotionMap::KIND_NONE,
+			"Keep_Only unpacks kept entries cleanly and refuses dropped indices");
+		compact.Keep_Only(std::vector<uint8_t>(size_t(compact.Entry_Count()), 0u));
+		Check(compact.Count() == 0 && compact.Bytes() == 0u, "Keep_Only with empty mask frees all buffer bytes");
+	}
+
 	if (Failures == 0) {
 		std::printf("motionmap: all checks passed\n");
 	}

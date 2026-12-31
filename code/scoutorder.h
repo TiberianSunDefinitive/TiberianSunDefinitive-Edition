@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "keepstate.h"
+
 class CommandClass;
 class TechnoClass;
 
@@ -30,6 +32,9 @@ void Scout_Order_AI(void);
 
 // Forgets every scout and the map grid; called when the scenario is cleared.
 void Scout_Order_Clear(void);
+
+// Every scout with his way as it is now (keepstate.h).
+std::function<void()> Scout_Order_Keep(void);
 
 // Which of the player's objects take the Scout order.
 bool Scout_Can(TechnoClass const * techno);

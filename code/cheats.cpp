@@ -19,6 +19,7 @@
 #include "dbgprint.h"
 #include "event.h"
 #include "globals.h"
+#include "liveplay.h"
 #include "goptions.h"
 #include "house.h"
 #include "msglist.h"
@@ -119,6 +120,7 @@ void Show_Change(HouseClass * house, int before, int after, bool newly_unrated)
 
 bool Cheats::Session_Allows(void)
 {
+	if (LivePlay::Active()) return false;
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		return(false);
 	}
@@ -129,6 +131,7 @@ bool Cheats::Session_Allows(void)
 
 char const * Cheats::Session_Refusal(void)
 {
+	if (LivePlay::Active()) return "DISABLED IN THE MAP EDITOR";
 	bool const bench_campaign = (_Bench || _BenchOptions) && Session.Type == GAME_NORMAL;
 	if (Spawner_Is_Active() && !bench_campaign) {
 		return("NOT IN LAUNCHED GAMES");
@@ -159,6 +162,8 @@ void Cheats::Request_From_Options(void)
 		return;
 	}
 	_Taken = true;
+	// Never consume the next regular match's choices or apply them on just the first run of a bookmark.
+	if (LivePlay::Active()) return;
 
 	// The choice never reaches a session that forbids it. Options.CheatFlags applies on Frame 0
 	// for local single-player campaign (GAME_NORMAL) and local skirmish (GAME_SKIRMISH).
@@ -227,7 +232,7 @@ void Cheats::Bench_Allow_Options(bool on)
 
 bool Cheats::Match_Unrated(void)
 {
-	return(_Used != 0);
+	return(_Used != 0 || LivePlay::Pending() || LivePlay::Active());
 }
 
 

@@ -257,6 +257,7 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 
 	float const listy = listtop + 36.0f;
 	float const listh = List_Height();
+	Motion_Panel(lx, listtop, lw, listy + listh - listtop);
 	canvas.Fill(lx, listy, lw, listh, SHELL_BLACK, 160);
 
 	for (size_t index = 0; index < Model.Rows.size(); index++) {
@@ -293,8 +294,6 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 		float const namesize = compact ? 26.0f : 32.0f;
 		float const texty = compact ? ry + 12.0f : ry + 26.0f;
 		std::string name = Fit(canvas, Shell_From_Ansi(row.Name.c_str()).c_str(), SHELL_FONT_BODY, namesize, compact ? 420.0f : 700.0f);
-		float const namew = canvas.Text(xname, ry + 8.0f, name.c_str(), SHELL_FONT_BODY, namesize, SHELL_WHITE);
-
 		std::string tags;
 		auto add_tag = [&](char const * tag) {
 			if (!tags.empty()) tags += "  " SHELL_DOT "  ";
@@ -304,6 +303,9 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 		if (row.Observer) add_tag("OBSERVER");
 		if (row.NextToDrop && !settling) add_tag("MAY BE DROPPED");
 		if (row.Local && row.Votes > 0) add_tag("VOTES AGAINST YOU");
+		// A name alone on its row stands in the middle; one with tags under it stands higher.
+		float const namey = compact || tags.empty() ? ry + (rowh - namesize * 1.25f) / 2.0f : ry + 8.0f;
+		float const namew = canvas.Text(xname, namey, name.c_str(), SHELL_FONT_BODY, namesize, SHELL_WHITE);
 		if (!tags.empty()) {
 			unsigned const tagink = row.NextToDrop ? SHELL_RED : SHELL_AMBER;
 			if (compact) {
@@ -394,6 +396,7 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 	// The way out.
 	float const bh = 96.0f;
 	float const by = Box_Height() - 44.0f - bh;
+	Motion_Panel(lx, cy, lw, by - cy);
 	Button(canvas, lx, by, 520.0f, bh, "LEAVE THE MATCH", HIT_LEAVE, 0, Focus == ITEM_LEAVE);
 	if (Focus == ITEM_LEAVE) Shell_Key_Bar(canvas, lx, by, bh);
 	bool voting = false;

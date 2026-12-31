@@ -19,6 +19,7 @@
 #include <vector>
 
 class Surface;
+struct ShellMovieLoopType;
 
 void Movie_Still_Begin(char const * name);
 void Movie_Still_Frame(Surface & surface, Rect const & area);
@@ -26,3 +27,7 @@ void Movie_Still_End(void);
 
 // The still for the movie named (with or without ".VQA"); false when there is none.
 bool Movie_Still_Get(char const * name, std::vector<uint32_t> & pixels, int & width, int & height);
+
+// Pick a repeatable frame for a save without playing the soundtrack or changing the movie log.
+bool Movie_Still_Sample(char const * name, uint32_t seed, std::vector<uint32_t> & pixels, int & width, int & height,
+	ShellMovieLoopType * loop = nullptr);

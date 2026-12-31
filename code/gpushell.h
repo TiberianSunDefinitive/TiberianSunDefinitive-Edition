@@ -15,6 +15,8 @@
 
 #pragma once
 
+#include "holoanim.h"
+
 #include <cstdint>
 
 // Design units (3840 x 2160) unless a field says css (the preview's 1920 x 1080 stage).
@@ -26,6 +28,9 @@ enum HoloLayerType {
 	HOLO_PAGE_A,
 	HOLO_PAGE_B,
 	HOLO_HUD,
+	HOLO_GLOBE_LABELS,
+	HOLO_ORDER_LABEL,
+	HOLO_ARCHIVE_LABELS,
 	HOLO_MODAL,
 	HOLO_EXIT,
 	HOLO_FEED_0,
@@ -38,13 +43,20 @@ enum HoloLayerType {
 	HOLO_ARCHIVE_THUMB_1,
 	HOLO_ARCHIVE_THUMB_2,
 	HOLO_ARCHIVE_THUMB_3,
+	HOLO_ARCHIVE_LOOP,
+	HOLO_ARCHIVE_MAP,
 	HOLO_WORDMARK,
+	HOLO_STARTUP,
 	HOLO_CAMPAIGN_STAGE,
 	HOLO_HUD_SUPER,
 	HOLO_INGAME_MODAL,
+	HOLO_INGAME_PREVIOUS,
 	HOLO_SPIN_GDI,
 	HOLO_SPIN_NOD,
 	HOLO_SPIN_EVA,
+	HOLO_SPIN_CABAL,
+	HOLO_SPIN_GDI_FS,
+	HOLO_SPIN_NOD_FS,
 	HOLO_SPRITE_0,
 	HOLO_SPRITE_COUNT = 24,
 	HOLO_LAYER_COUNT = HOLO_SPRITE_0 + HOLO_SPRITE_COUNT
@@ -73,8 +85,29 @@ struct HoloDrawType {
 int const HOLO_MAX_PULSES = 8;
 int const HOLO_MAX_DRAWS = 96;
 
+// Design-space bounds of controls that move independently of the live backdrop.
+struct HoloLayoutType {
+	HoloAnim::Panels Parts;
+	uint32_t ModalFill = 0;
+	HoloRectType Deck;
+	static constexpr int MaxItems = 16;
+	HoloRectType Items[MaxItems];
+	int Count = 0;
+	HoloRectType Sidebar;
+	HoloRectType Popup;
+	HoloRectType PopupOrigin;
+	HoloRectType Lifted;                    // Control that moves from this page into its popup.
+	HoloRectType Preview;
+	bool Expanded = false;
+	float Shade = 0.0f;
+	static constexpr int Rows = 6;
+	HoloRectType Groups[2][Rows];
+};
+
+
 struct HoloFrameType {
 	bool Active = false;
+	bool DrawBackdrop = true;			// A full-screen opaque movie covers the globe and page.
 	float Time = 0.0f;
 	float Scale = 1.0f, OffX = 0.0f, OffY = 0.0f;	// design units to device pixels
 
@@ -110,8 +143,14 @@ struct HoloFrameType {
 
 	// The fade in (brief item 11): the last 16-bit frame, drawn over everything at this opacity.
 	float Entry = 0.0f;
-	// The holotable screen before (GpuShell_Request_Cover), drawn over everything at this opacity.
-	float Cover = 0.0f;
+	float Cover = 0.0f;		// Time remaining as a fraction of the navigation duration.
+	HoloAnim::Navigation Motion = HoloAnim::Navigation::Forward;
+	HoloRectType Origin;
+	HoloLayoutType Layout;
+	HoloLayoutType PreviousLayout;
+	HoloAnim::Panel Destination;
+	float Dim = 0.0f;
+	int PageStart = -1;		// Draws before the page are the live backdrop.
 
 	int DrawCount = 0;
 	HoloDrawType Draws[HOLO_MAX_DRAWS];
@@ -121,15 +160,20 @@ bool GpuShell_Init(void);
 void GpuShell_Shutdown(void);
 bool GpuShell_Ready(void);
 
+struct GpuWeatherVertex;
+bool GpuShell_Indicators_Ready(void);
+void GpuShell_Submit_Indicators(uint16_t view, GpuWeatherVertex const * vertices, int quads,
+	int x, int y, int width, int height, uint16_t depth, float const * depth_transform);
+
 // Bumped by every Init: a shell that uploaded its layers under another generation uploads them again.
 unsigned GpuShell_Generation(void);
 
 void GpuShell_Set_Frame(HoloFrameType const & frame);
 // Only a present made while armed draws the shell; a plain 16-bit present never shows a holo layer.
 void GpuShell_Arm(bool armed);
-// Draws into view (the scene target); blitview is a later view whose blits see the finished scene.
+// Draw the live scene in view, compose moving panels in navview, then take snapshots in blitview.
 // scene and frametex are bgfx texture indices: the scene target and the 16-bit frame texture.
-void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t frametex, int framewidth, int frameheight);
+void GpuShell_Submit(uint16_t view, uint16_t pageview, uint16_t navview, uint16_t blitview, uint16_t scene, uint16_t frametex, int framewidth, int frameheight);
 // Called after every bgfx::frame with the frame number it completed.
 void GpuShell_On_Frame_End(uint32_t completed_frame);
 
@@ -140,9 +184,9 @@ void GpuShell_Request_Capture(void);
 // True once the read-back of the requested capture has landed: 0xAARRGGBB, rows from the top.
 bool GpuShell_Take_Capture(uint32_t const ** pixels, int * width, int * height);
 void GpuShell_Start_Exit_Fade(double seconds);
-// A change between holotable screens: the next armed submit copies its finished frame into the cover texture,
-// which later frames draw over everything at their Cover opacity.
+// Snapshot the finished scene for the next navigation animation.
 void GpuShell_Request_Cover(void);
+bool GpuShell_Reverse_Cover(void);
 // The exit fade is still running: a present is due even when nothing else changed.
 bool GpuShell_Fading(void);
 
@@ -165,7 +209,23 @@ bool GpuShell_Has_Layer(int layer);
 void GpuShell_Drop_Layer(int layer);
 
 // True 32-bit BGRA8 premultiplied overlay for in-game ShellScreen modals (bypasses RGB565 Frame16).
-void GpuShell_Set_Ingame_Modal(uint32_t const * pixels, int width, int height);
+struct ModalLayoutType {
+	uint32_t Fill = 0;
+	HoloAnim::Panel Window;
+	HoloAnim::Panel Region;
+	HoloAnim::Panel Origin{0, 0, 0, 0};
+	HoloAnim::Panel Popup{0, 0, 0, 0};
+	HoloAnim::Panel PopupOrigin{0, 0, 0, 0};
+	HoloAnim::Panel Preview{0, 0, 0, 0};
+	HoloAnim::Panel Lifted{0, 0, 0, 0};
+	HoloAnim::Panels Parts;
+	bool Expanded = false;
+	bool Root = false;
+};
+
+void GpuShell_Set_Ingame_Modal(uint32_t const * pixels, int width, int height, ModalLayoutType & layout,
+	HoloAnim::Navigation motion, bool animate);
+void GpuShell_Dismiss_Ingame_Modal(HoloAnim::Panel next, bool animate);
 void GpuShell_Clear_Ingame_Modal(void);
 bool GpuShell_Ingame_Modal_Active(void);
 void GpuShell_Submit_Ingame_Modal(uint16_t view, int framewidth, int frameheight);
@@ -179,11 +239,11 @@ void GpuShell_Submit_Hud_Super(uint16_t view, int framewidth, int frameheight);
 // GPU-compressed (BC7 / BC1) DDS animated HUD cameo sprite-sheet pool & active slot renderer.
 // Each active slot draws its compressed DDS atlas frame (zero CPU decode, zero per-frame upload)
 // followed by an optional cached premultiplied BGRA8 badge overlay (scrim, progress, rank, count).
-int const GPUSHELL_HUD_CAMEO_SLOTS = 64;
+int const GPUSHELL_HUD_CAMEO_SLOTS = 80;
 bool GpuShell_Upload_Cameo_Dds(char const * stem, uint8_t const * dds_bytes, size_t dds_size);
 bool GpuShell_Has_Cameo_Dds(char const * stem);
 void GpuShell_Set_Hud_Cameo_Slot(int slot, char const * stem, int x, int y, int width, int height,
-	uint32_t phase_offset_ms, uint32_t const * overlay_pixels, int overlay_stride, int overlay_w, int overlay_h);
+	bool animate, uint32_t const * overlay_pixels, int overlay_stride, int overlay_w, int overlay_h, HoloAnim::Panel crop = {});
 void GpuShell_Clear_Hud_Cameo_Slot(int slot);
 void GpuShell_Clear_Hud_Cameos(void);
 void GpuShell_Set_Hud_Cameos_Visible(bool visible);

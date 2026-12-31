@@ -279,6 +279,21 @@ struct MovieCaptionType
 
 MovieCaptionType _Movie;
 
+struct MovieOverlayCacheType
+{
+	CaptionTrackType const * Track = nullptr;
+	int Cue = -2;
+	int X = 0;
+	int Y = 0;
+	int Width = 0;
+	int Height = 0;
+	int Plate = -1;
+	int Speakers = -1;
+	bool Active = false;
+};
+
+MovieOverlayCacheType _MovieOverlay;
+
 // The caption of the classic radar pane movie, drawn by Caption_Classic_Draw.
 MovieCaptionType _Radar;
 bool _RadarActive = false;
@@ -619,6 +634,123 @@ void Caption_Movie_Draw(Surface & surface, Rect const & area, VQAClass const & v
 		y = std::min(area.Y + area.Height * cue.LinePercent / 100, y);
 	}
 	Caption_Block_Blit(surface, _Movie.Block, x, std::max(area.Y, y));
+}
+
+
+void Caption_Movie_Reset_Overlay(void)
+{
+	_MovieOverlay = MovieOverlayCacheType();
+}
+
+
+bool Caption_Movie_Overlay(Rect const & area, VQAClass const & vqa, int screen_height, Rect & out_rect, std::vector<uint8_t> & out_rgba, bool & out_changed)
+{
+	out_changed = false;
+	if (!AccessOptions.CutsceneCaptions || !area.Is_Valid() || screen_height <= 0) {
+		if (_Movie.Follow.Cue != -2) {
+			_Movie.Follow.Reset();
+			_Movie.Block = CaptionBlockType();
+		}
+		bool const was_active = _MovieOverlay.Active;
+		_MovieOverlay = MovieOverlayCacheType();
+		out_changed = was_active;
+		return(false);
+	}
+
+	Caption_Follow(_Movie.Follow, vqa);
+	if (_Movie.Follow.Track == nullptr || _Movie.Follow.Cue < 0) {
+		bool const was_active = _MovieOverlay.Active;
+		_MovieOverlay = MovieOverlayCacheType();
+		out_changed = was_active;
+		return(false);
+	}
+
+	int const width = std::max(64, area.Width * 88 / 100);
+	int const font = Caption_Font_Px(screen_height);
+	if (!Block_Is_Current(_Movie, width, font)) {
+		Build_For(_Movie, width, font);
+	}
+	if (!_Movie.Block.Is_Valid()) {
+		bool const was_active = _MovieOverlay.Active;
+		_MovieOverlay = MovieOverlayCacheType();
+		out_changed = was_active;
+		return(false);
+	}
+
+	CaptionCueType const & cue = (*_Movie.Follow.Track)[_Movie.Follow.Cue];
+	int const margin = area.Height * 6 / 100;
+	int x = area.X + (area.Width - _Movie.Block.Width) / 2;
+	if (cue.Align == CAPTION_ALIGN_START) {
+		x = area.X + area.Width * 6 / 100;
+	} else if (cue.Align == CAPTION_ALIGN_END) {
+		x = area.X + area.Width - area.Width * 6 / 100 - _Movie.Block.Width;
+	}
+	int y = area.Y + area.Height - margin - _Movie.Block.Height;
+	if (cue.LinePercent >= 0) {
+		y = std::min(area.Y + area.Height * cue.LinePercent / 100, y);
+	}
+	y = std::max(area.Y, y);
+
+	int const plate_percent = std::clamp(AccessOptions.CaptionBackground, 0, 100);
+	out_rect = Rect(x, y, _Movie.Block.Width, _Movie.Block.Height);
+
+	if (_MovieOverlay.Active
+		&& _MovieOverlay.Track == _Movie.Follow.Track
+		&& _MovieOverlay.Cue == _Movie.Follow.Cue
+		&& _MovieOverlay.X == x
+		&& _MovieOverlay.Y == y
+		&& _MovieOverlay.Width == _Movie.Block.Width
+		&& _MovieOverlay.Height == _Movie.Block.Height
+		&& _MovieOverlay.Plate == plate_percent
+		&& _MovieOverlay.Speakers == AccessOptions.CaptionSpeakers) {
+		return(true);
+	}
+
+	unsigned const plate = (unsigned)plate_percent * 255u / 100u;
+	bool const use_halo = plate_percent < 50;
+	int const bw = _Movie.Block.Width;
+	int const bh = _Movie.Block.Height;
+	out_rgba.resize((size_t)bw * (size_t)bh * 4u);
+
+	for (int row = 0; row < bh; row++) {
+		int const band_index = _Movie.Block.RowBand[(size_t)row];
+		CaptionBlockType::BandType const * band = band_index >= 0 ? &_Movie.Block.Bands[(size_t)band_index] : nullptr;
+		size_t const row_off = (size_t)row * (size_t)bw;
+		uint8_t * dst = out_rgba.data() + row_off * 4u;
+		for (int col = 0; col < bw; col++, dst += 4) {
+			unsigned const cover = _Movie.Block.Cover[row_off + (size_t)col];
+			unsigned const halo = use_halo ? _Movie.Block.Halo[row_off + (size_t)col] * 190u / 255u : 0u;
+			unsigned const dark = std::max(plate, halo);
+			unsigned const trans = ((255u - dark) * (255u - cover) + 127u) / 255u;
+			unsigned const out_a = 255u - trans;
+			if (cover > 0) {
+				unsigned rgb = BODY_RGB;
+				if (band != nullptr && band->LabelRight > band->LabelLeft && col >= band->LabelLeft && col < band->LabelRight) {
+					rgb = band->LabelRgb;
+				}
+				dst[0] = (uint8_t)((((rgb >> 16) & 0xFFu) * cover + 127u) / 255u);
+				dst[1] = (uint8_t)((((rgb >> 8) & 0xFFu) * cover + 127u) / 255u);
+				dst[2] = (uint8_t)(((rgb & 0xFFu) * cover + 127u) / 255u);
+			} else {
+				dst[0] = 0;
+				dst[1] = 0;
+				dst[2] = 0;
+			}
+			dst[3] = (uint8_t)out_a;
+		}
+	}
+
+	_MovieOverlay.Track = _Movie.Follow.Track;
+	_MovieOverlay.Cue = _Movie.Follow.Cue;
+	_MovieOverlay.X = x;
+	_MovieOverlay.Y = y;
+	_MovieOverlay.Width = bw;
+	_MovieOverlay.Height = bh;
+	_MovieOverlay.Plate = plate_percent;
+	_MovieOverlay.Speakers = AccessOptions.CaptionSpeakers;
+	_MovieOverlay.Active = true;
+	out_changed = true;
+	return(true);
 }
 
 

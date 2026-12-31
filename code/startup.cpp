@@ -35,6 +35,7 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "audioengine.h"
+#include "cliprecorder.h"
 
 #include "mainthread.h"
 
@@ -101,6 +102,7 @@
 #include "infantry.h"
 #include "infatype.h"
 #include "init.h"
+#include "modemaps.h"
 #include "ionblast.h"
 #include "ipxmgr.h"
 #include "isotype.h"
@@ -122,6 +124,7 @@
 #include "overlay.h"
 #include "overtype.h"
 #include "ovrlight.h"
+#include "p2pportclient.h"
 #include "particle.h"
 #include "partsys.h"
 #include "psystype.h"
@@ -190,6 +193,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
+#include <cstdlib>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -387,7 +391,7 @@ static bool RegisterClasses(void)
 	REGISTER_CLASS(FoggedObjectClass, CLSID_FoggedObjectClass);
 	REGISTER_CLASS(AlphaShapeClass, CLSID_AlphaShapeClass);
 
-	if (failed) {
+	if (failed && !ModeMaps::Is_Worker()) {
 		MessageBox(NULL, Fetch_String(TXT_PREPARECOM_FAILED), Fetch_String(TXT_SHORT_TITLE), MB_ICONEXCLAMATION);
 	}
 
@@ -439,6 +443,98 @@ static int Build_Arguments(char const * path_to_exe, char ** & argv)
 }
 
 
+// Spawner_Read_Background reads a fixed name. Keep that file private to this process.
+static bool Preview_Background(void)
+{
+	wchar_t cwd[MAX_PATH];
+	DWORD const n = GetCurrentDirectoryW(MAX_PATH, cwd);
+	if (!n || n >= MAX_PATH) return false;
+	CreateDirectoryW(L"Cache", nullptr);
+	CreateDirectoryW(L"Cache\\Previews", nullptr);
+	std::wstring const folder = L"Cache\\Previews\\Worker-" + std::to_wstring(GetCurrentProcessId());
+	if (!CreateDirectoryW(folder.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+	if (!SetCurrentDirectoryW(folder.c_str())) {
+		RemoveDirectoryW(folder.c_str());
+		return false;
+	}
+	HANDLE file = CreateFileW(L"SPAWN.INI", GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+	if (file != INVALID_HANDLE_VALUE) {
+		char const settings[] = "[Benchmark]\r\nBackground=yes\r\n";
+		DWORD written = 0;
+		bool const ok = WriteFile(file, settings, sizeof(settings) - 1, &written, nullptr) && written == sizeof(settings) - 1;
+		CloseHandle(file);
+		if (ok) {
+			Spawner_Request();
+			Spawner_Read_Background();
+		}
+		DeleteFileW(L"SPAWN.INI");
+	}
+	if (!SetCurrentDirectoryW(cwd)) return false;
+	RemoveDirectoryW(folder.c_str());
+	return Spawner_Background();
+}
+
+
+static int Build_Previews(int argc, char ** argv)
+{
+	DWORD parent = 0, token = 0;
+	int count = 1;
+	for (int i = 1; i < argc; ++i) {
+		if (stricmp(argv[i], "-BUILD_PREVIEWS") == 0 && i + 2 < argc && isdigit((unsigned char)argv[i + 1][0])) {
+			parent = strtoul(argv[++i], nullptr, 10);
+			token = strtoul(argv[++i], nullptr, 10);
+		} else if (strnicmp(argv[i], "-DATADIR=", 9) == 0 || strnicmp(argv[i], "-USERDIR=", 9) == 0) {
+			argv[count++] = argv[i];
+		}
+	}
+	bool const opened = ModeMaps::Open_Worker(parent, token);
+	struct WorkerCleanup {
+		~WorkerCleanup() { ModeMaps::Stop_Worker(); }
+	} cleanup;
+	if (!opened) return ModeMaps::Stop_Requested() ? EXIT_SUCCESS : EXIT_FAILURE;
+	if (ModeMaps::Stop_Requested()) return EXIT_SUCCESS;
+	char path[_MAX_PATH], drive[_MAX_DRIVE], dir[_MAX_DIR];
+	_splitpath(argv[0], drive, dir, nullptr, nullptr);
+	_makepath(path, drive, dir, nullptr, nullptr);
+	if (!SetCurrentDirectoryA(path) || !Preview_Background() || !Init_Language_Resources(false)) return EXIT_FAILURE;
+	if (FAILED(OleInitialize(nullptr)) || RegisterClasses()) return EXIT_FAILURE;
+	if (!Parse_Command_Line(count, argv) || !Apply_Game_Directories()) return EXIT_FAILURE;
+	Init_Search_Folders();
+
+	// Extra loose rule sets require an interactive choice inside Init_Game.
+	for (auto const & name : Search_Files("RULE*.INI")) {
+		if (stricmp(name.c_str(), "RULES.INI") != 0) {
+			DebugString("Preview worker skipped: multiple rule sets require a selection.\n");
+			return EXIT_FAILURE;
+		}
+	}
+
+	// Init_Game needs a message queue, mouse geometry and CPU surfaces even for offscreen snapshots.
+	MainWindow = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 640, 480, HWND_MESSAGE, nullptr, ProgramInstance, nullptr);
+	if (!MainWindow) return EXIT_FAILURE;
+	GameInFocus = true;
+	WindowedMode = true;
+	Options.ScreenWidth = VideoModeWidth = 640;
+	Options.ScreenHeight = VideoModeHeight = 480;
+	VisibleRect = Rect(0, 0, VideoModeWidth, VideoModeHeight);
+	Keyboard = new KeyboardClass();
+	VisibleSurface = DSurface::Create_Primary();
+	Rect const side(0, 0, Hud_Side_Width(), VisibleRect.Height);
+	Rect const field(0, 0, VisibleRect.Width - side.Width, VisibleRect.Height);
+	if (!VisibleSurface || !Allocate_Surfaces(VisibleRect, field, field, side, false)) return EXIT_FAILURE;
+	LogicalSurface = HiddenSurface;
+	DepthBuffer = new ZBuffer(TacticalRect);
+	DepthBuffer->Set_Scroll(ZBUFFER_MAX);
+	AlphaBuffer = new ABuffer(TacticalRect);
+	MouseCursor = new WWMouseClass(MainWindow);
+	atexit(Prog_End);
+	if (ModeMaps::Stop_Requested()) return EXIT_SUCCESS;
+	if (Init_Game(count, argv) != 0) return EXIT_FAILURE;
+	if (ModeMaps::Stop_Requested()) return EXIT_SUCCESS;
+	return (ModeMaps::Run_Worker() || ModeMaps::Stop_Requested()) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+
 /***********************************************************************************************
  * main -- Initial startup routine (preps library systems).                                    *
  *                                                                                             *
@@ -481,11 +577,33 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 
 	ProgramInstance = instance;
 
+	GetModuleFileName(instance, &path_to_exe[0], sizeof(path_to_exe));
+	argc = Build_Arguments(path_to_exe, argv);
+	bool build_previews = false;
+	bool devbench_arg = false;
+	for (int index = 1; index < argc; index++) {
+		if (stricmp(argv[index], "-BUILD_PREVIEWS") == 0) {
+			build_previews = true;
+		} else if (strnicmp(argv[index], "-DEVBENCH", 9) == 0) {
+			devbench_arg = true;
+		}
+	}
+
+#ifdef _DEBUG
+	if (build_previews) {
+		// Prevent lazy DebugString() calls in the hidden preview worker from allocating a visible console.
+		AttachConsole(ATTACH_PARENT_PROCESS);
+	} else {
+		Debug_Init();
+		Exception_Register_Log_File(Debug_Log_File_Name());
+	}
+#else
 	Debug_Init();
 
 	// Handed over now because the exception path may not ask the logger for anything: the
 	// thread that crashed may be the one holding the logger's lock.
 	Exception_Register_Log_File(Debug_Log_File_Name());
+#endif
 
 	// LZO asks for this before any codec call. It validates rather than initializes, and a
 	// vendored static build cannot fail it, but thirdparty/lzo is upgraded in place and a
@@ -493,21 +611,18 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 	int const lzo_status = lzo_init();
 	if (lzo_status != LZO_E_OK) {
 		DebugString("lzo_init failed with %d.\n", lzo_status);
-		MessageBox(NULL, "The compression library failed its startup check. This build is faulty.", "OpenTS", MB_OK | MB_ICONERROR);
+		if (!build_previews) {
+			MessageBox(NULL, "The compression library failed its startup check. This build is faulty.", "OpenTS", MB_OK | MB_ICONERROR);
+		}
 		return(EXIT_FAILURE);
+	}
+
+	if (build_previews) {
+		return Build_Previews(argc, argv);
 	}
 
 	// Headless dev suite / net benchmark (-DEVBENCH) runs without Language.dll, window, or assets.
 	{
-		GetModuleFileName(instance, &path_to_exe[0], sizeof(path_to_exe));
-		argc = Build_Arguments(path_to_exe, argv);
-		bool devbench_arg = false;
-		for (int index = 1; index < argc; index++) {
-			if (strnicmp(argv[index], "-DEVBENCH", 9) == 0) {
-				devbench_arg = true;
-				break;
-			}
-		}
 		if (devbench_arg) {
 			char drive[_MAX_DRIVE];
 			char path[_MAX_PATH];
@@ -537,6 +652,9 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 			}
 		}
 	}
+
+	// Before the wait below, because the lobby closes its copy of the socket only after this.
+	Spawner_Take_Link();
 
 	/*
 	 * Create a mutex with a unique name to TibSun in order to determine if
@@ -843,9 +961,13 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		delete cfile;
 
 		DebugString("Main_Game\n");
+		ClipCapture_On_Startup();
 
 		Main_Game(argc, argv);
+		ClipCapture_Shutdown(3000);
+		ModeMaps::Stop_Worker();
 		Discord_Shutdown();
+		P2P::Finish_Port_Mappers(500);
 
 		HiddenSurface->Fill(0);
 		Update_Visible_Surface(HiddenSurface);
@@ -912,6 +1034,8 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
  *=============================================================================================*/
 void __cdecl Prog_End(void)
 {
+	ClipCapture_Shutdown(3000);
+	ModeMaps::Stop_Worker();
 	int i;
 
 	GameActive = false;
@@ -1014,6 +1138,10 @@ void __cdecl Prog_End(void)
 		delete NormalDrawer;
 		NormalDrawer = NULL;
 	}
+	if (TiberiumDrawer != NULL && TiberiumDrawer != VoxelDrawer) {
+		delete TiberiumDrawer;
+	}
+	TiberiumDrawer = NULL;
 	if (VoxelDrawer != NULL) {
 		delete VoxelDrawer;
 		VoxelDrawer = NULL;
@@ -1260,6 +1388,9 @@ void __cdecl Prog_End(void)
  *=============================================================================================*/
 void Emergency_Exit(void)
 {
+	// The message-only worker has no game window procedure to acknowledge WM_DESTROY.
+	if (ModeMaps::Is_Worker()) ExitProcess(EXIT_FAILURE);
+	ClipCapture_Shutdown(3000);
 	Discord_Shutdown();
 	Chat_Speech_Shutdown();
 	Spatial.Shutdown();

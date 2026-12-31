@@ -554,6 +554,7 @@ class CellClass : public AbstractClass
 		ObjectClass * Cell_Object(Point2D const & xy=Point2D(0, 0), bool bridge=false) const;
 		ObjectClass * Cell_Occupier(bool bridge=false) const {return(bridge ? BridgeOccupierPtr : OccupierPtr);}
 		ObjectClass * Cell_Bridge_Occupier(void) const { return(BridgeOccupierPtr); }
+		void Forget_Occupiers(void) { OccupierPtr = NULL; BridgeOccupierPtr = NULL; }
 		TechnoClass * Cell_Techno(Point2D const & xy=Point2D(0, 0), bool bridge=false, TechnoClass const * notthis=NULL) const;
 		TerrainClass * Cell_Terrain(bool bridge=false) const;
 		TerrainClass * Cell_Solid_Terrain(void) const;

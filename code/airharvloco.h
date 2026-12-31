@@ -79,6 +79,9 @@ class AirHarvLocomotionClass : public LocomotionClass, public IPiggyback
 		int Pose_Frame(void) const;
 		float Downwash_Strength(void) const;
 
+		// The height of the ground, the bridge or the dock's roof under a place of the harvester.
+		int Surface_Z_Below(Coord const & at) const;
+
 	private:
 		void Process_Pre_Takeoff(void);
 		void Process_Ascent(void);
@@ -90,7 +93,6 @@ class AirHarvLocomotionClass : public LocomotionClass, public IPiggyback
 		void Finish_Ground_Landing(void);
 		bool Resolve_Ground_Landing_Spot(Coord const & desired, Coord & resolved) const;
 		int Desired_Terrain_Clearance(void) const;
-		int Surface_Z_Below(void) const;
 
 		int Effective_Turn_Rate(void) const;
 		int Effective_Speed(void) const;

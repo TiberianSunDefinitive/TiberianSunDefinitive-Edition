@@ -59,6 +59,33 @@ inline bool TcCpuHasAvx2() {  // cpuid is slow (traps under virtualisation): det
     return v;
 }
 
+class TcSprite;
+
+// Only accept SHAPE_REMAP when the caller supplies a true-colour version with that remap applied.
+class TcRemapScope {
+public:
+    TcRemapScope(const void* shape, const TcSprite* sprite) : shape_(shape), sprite_(sprite), previous_(current_) {
+        current_ = this;
+    }
+    ~TcRemapScope() { current_ = previous_; }
+    TcRemapScope(const TcRemapScope&) = delete;
+    TcRemapScope& operator=(const TcRemapScope&) = delete;
+
+    static const TcSprite* For(const void* shape) {
+        return current_ && current_->shape_ == shape ? current_->sprite_ : nullptr;
+    }
+    // A remap scope with a sprite is open, for this shape when one is given.
+    static bool Active(const void* shape = nullptr) {
+        return current_ != nullptr && current_->sprite_ != nullptr && (shape == nullptr || current_->shape_ == shape);
+    }
+
+private:
+    const void* shape_;
+    const TcSprite* sprite_;
+    const TcRemapScope* previous_;
+    inline static thread_local const TcRemapScope* current_ = nullptr;
+};
+
 // What the engine's flag word means for the TC path. Mirrors ConvertClass::Blitter_From_Flags priority.
 struct TcDrawFlags {
     bool remap = false, predator = false, notrans = false, zwrite = false, zread = false, alpha = false, darken = false;
@@ -66,12 +93,13 @@ struct TcDrawFlags {
     bool alpha_write = false, alpha_write_mult = false, alpha_blend = false;
 };
 // Returns false when the legacy path must draw (feature not handled by the TC blitters).
-inline bool TcPlanDraw(const TcDrawFlags& f, TcMode& mode, TcZ& z, bool& lit) {
-    if (f.remap || f.predator || f.notrans) return false;
+// shape: the picture drawn, so a remap scope opened for another picture is not taken for this one.
+inline bool TcPlanDraw(const TcDrawFlags& f, TcMode& mode, TcZ& z, bool& lit, const void* shape = nullptr) {
+    if ((f.remap && !TcRemapScope::Active(shape)) || f.predator || f.notrans) return false;
     if (f.zero_alpha || f.nonzero_alpha || f.alpha_write || f.alpha_write_mult || f.alpha_blend) return false;
     int nt = (int)f.t25 + (int)f.t50 + (int)f.t75;
     if (nt > 1) return false;
-    mode = f.t25 ? TCM_LUCENT25 : f.t50 ? TCM_LUCENT50 : f.t75 ? TCM_LUCENT75 : f.darken ? TCM_DARKEN : TCM_NORMAL;
+    mode = f.remap ? TCM_NORMAL : f.t25 ? TCM_LUCENT25 : f.t50 ? TCM_LUCENT50 : f.t75 ? TCM_LUCENT75 : f.darken ? TCM_DARKEN : TCM_NORMAL;
     z = f.zwrite ? TCZ_READWRITE : f.zread ? TCZ_READ : TCZ_NONE;
     lit = f.alpha && mode != TCM_DARKEN;
     return true;

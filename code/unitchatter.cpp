@@ -2104,6 +2104,52 @@ void UnitChatter::Building_Select(TechnoClass * techno)
 }
 
 
+bool UnitChatter::Preview_Line(PreviewType type, bool nod, std::string & file, float & gain, bool & radio)
+{
+	if (!Ensure_Loaded()) return(false);
+	int const ev = type == PREVIEW_ORDER ? EV_MOVE : (type == PREVIEW_REACTION ? EV_ENEMY_SPOTTED : EV_IDLE);
+	SideType const side = nod ? SIDE_NOD : SIDE_GDI;
+	static unsigned _turn = 0;
+
+	// The side's own voices first, then those of neither side, then the other's.
+	for (int pass = 0; pass < 3; pass++) {
+		for (VoiceSet const & set : _Sets) {
+			int const rank = set.Side == side ? 0 : (set.Side == SIDE_NONE ? 1 : 2);
+			if (rank != pass) continue;
+			std::vector<Line> const & lines = set.Lines[ev];
+			for (size_t i = 0; i < lines.size(); i++) {
+				Line const & line = lines[(_turn + i) % lines.size()];
+				if (line.Cond != 0 || !CCFileClass(line.File.c_str()).Is_Available()) continue;
+				_turn++;
+				file = line.File;
+				gain = _Set.ResponseLevel * set.Level;
+				if (type == PREVIEW_REACTION) gain *= _Set.ReactLevel * Chatter_Volume();
+				if (type == PREVIEW_IDLE) gain *= _Set.IdleLevel * Chatter_Volume();
+				radio = type != PREVIEW_IDLE;
+				return(true);
+			}
+		}
+	}
+	return(false);
+}
+
+
+bool UnitChatter::Preview_Building(std::string & file, float & gain)
+{
+	if (!_BuildLoaded) Load_Building_Select();
+	BuildingSound const * pick = NULL;
+	auto found = _BuildClasses.find("POWER");
+	if (found != _BuildClasses.end() && !found->second.File.empty()) pick = &found->second;
+	for (auto const & one : _BuildTypes) {
+		if (pick == NULL && !one.second.File.empty()) pick = &one.second;
+	}
+	if (pick == NULL) return(false);
+	file = _BuildFolder + "\\" + pick->File + ".wav";
+	gain = _BuildLevel * pick->Level;
+	return(true);
+}
+
+
 bool UnitChatter::Has_Audio_Samples(void)
 {
 	if (!Ensure_Loaded()) return(false);

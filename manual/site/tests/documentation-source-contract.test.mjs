@@ -450,7 +450,7 @@ test('A resume is judged before it is loaded, and the save answers for the rest'
 		);
 	}
 
-	assertOrdered(functionBody(source('code/saveload.cpp'), 'bool Load_Game(const char *file_name)'), [
+	assertOrdered(functionBody(source('code/saveload.cpp'), 'static bool Read_Game(char const * file_name, IStorage * memory)'), [
 		'Session.Type = (GameType)info.Get_Game_Type();',
 		'Post_Load_Game();',
 		'Session.CampaignDifficulty = Scen->Difficulty;',
@@ -469,8 +469,8 @@ test('Saved games are named in one folder rather than searched for', () => {
 	], 'a saved game is named inside the user directory, and the folder is made on the way');
 
 	for (const [file, signature] of [
-		['code/saveload.cpp', 'bool Save_Game(const char *file_name, char const * descr)'],
-		['code/saveload.cpp', 'bool Load_Game(const char *file_name)'],
+		['code/saveload.cpp', 'static bool Write_Game(char const * file_name, char const * descr, IStorage * memory)'],
+		['code/saveload.cpp', 'static bool Read_Game(char const * file_name, IStorage * memory)'],
 		['code/saveload.cpp', 'bool Get_Savefile_Info(char const * name, SaveVersionInfo * info)'],
 		['code/loaddlg.cpp', 'void LoadOptionsClass::Fill_List(HWND window)'],
 		['code/loaddlg.cpp', 'bool LoadOptionsClass::Files_Present(void)'],

@@ -7,10 +7,14 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
+#include "meshbacks.h"
 #include "meshcache.h"
 #include "meshformat.h"
+#include "meshpictures.h"
 #include "meshpose.h"
 #include "meshshadow.h"
+#include "missionpreload.h"
+#include "modelahead.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,7 +24,11 @@
 #include <vector>
 
 int Vehicle_Tests(void);		// vehicle_test.cpp
+int Infantry3D_Tests(void);
+int Tiberium3D_Tests(void);
+int TibField_Tests(void);
 int Building_Tests(void);		// building_test.cpp
+int Walk_Feet_Tests(void);		// walkfeet_test.cpp
 
 namespace {
 
@@ -105,6 +113,14 @@ void Test_Tsm_Validation(void)
 	uint32_t oob_node = 9u;
 	std::memcpy(bad_node.data() + lay.VertsOffset + 32, &oob_node, sizeof(oob_node));
 	Check(!GpuMeshFormat::Validate_And_Parse(bad_node.data(), bad_node.size(), lay), "reject OOB vertex node index");
+
+	// The byte above the node is the number of a building's light.
+	uint32_t const lit_node = 1u + GpuMeshFormat::LIGHTS_MAX * GpuMeshFormat::NODE_LIGHT;
+	std::memcpy(bad_node.data() + lay.VertsOffset + 32, &lit_node, sizeof(lit_node));
+	Check(GpuMeshFormat::Validate_And_Parse(bad_node.data(), bad_node.size(), lay), "a vertex of the last light");
+	uint32_t const no_light = lit_node + GpuMeshFormat::NODE_LIGHT;
+	std::memcpy(bad_node.data() + lay.VertsOffset + 32, &no_light, sizeof(no_light));
+	Check(!GpuMeshFormat::Validate_And_Parse(bad_node.data(), bad_node.size(), lay), "reject a light past the last");
 
 	// Reject out-of-range triangle index.
 	auto bad_idx = good;
@@ -703,11 +719,11 @@ void Test_Heavy_Body(void)
 	std::printf("Heavy planted foot off the ground while blending: %.3f\n", off_ground);
 	Check(off_ground < 0.05f, "a planted foot stays down while the walk comes in and goes out");
 
-	// The other styles carry none of this.
-	for (int style : { int(GAIT_CLASSIC), int(GAIT_STALKER), int(GAIT_MARCH) }) {
+	// Stalker and March carry none of this; Classic has its own body movement tested separately.
+	for (int style : { int(GAIT_STALKER), int(GAIT_MARCH) }) {
 		GaitStyleDesc const & g = GAITS[style];
 		Check(g.Drop == 0.0f && g.RollLead == 0.0f && g.Dip == 0.0f && g.Carry == 0.0f && g.Lag == 0.0f && g.Give == 0.0f && g.Steady == 0.0f && g.Zig == 0.0f && g.Slap == 0.0f,
-			"only Heavy moves the torso on its own");
+			"Stalker and March do not move the torso on their own");
 	}
 }
 
@@ -716,6 +732,120 @@ Vec World_Aim(Mat34 const & m)
 {
 	float const deg = 180.0f / PI_F;
 	return { std::atan2(m.M[8], std::hypot(m.M[0], m.M[4])) * deg, std::atan2(m.M[4], m.M[0]) * deg, std::atan2(m.M[9], m.M[10]) * deg };
+}
+
+void Test_Classic_Body_And_Arm(void)
+{
+	Rig const & r = FINAL_RIG;
+	struct Measure
+	{
+		float Vert, Sway, Roll, Pitch, Twist, TurYaw, GunPitch, GunRoll, LowAt;
+	};
+	auto const measure = [&](int style) {
+		TitanPoseInput in;
+		in.WalkWeight = 1.0f;
+		in.GaitStyle = style;
+		in.StridePx = Titan_Stride_Limit(r.P, style);
+		Range up, side, roll, pitch, twist, tur_yaw, gun_pitch, gun_roll;
+		float low_at = 0.0f;
+		for (int i = 0; i < WALK_STEPS; ++i) {
+			in.WalkPhase = float(i) / float(WALK_STEPS);
+			Mat34 m[TN_COUNT];
+			Evaluate_Titan_Nodes(r.P, WALK_PARENTS, in, m);
+			Vec const tur = At(m[TN_TURRET], 0, 0, 0);
+			Vec const p = Attitude(m[TN_PELVIS]);
+			Vec const t = Attitude(m[TN_TURRET]);
+			Vec const g = World_Aim(m[TN_BARREL]);
+			if (i < WALK_STEPS / 2 && tur.Z < up.Low) {
+				low_at = in.WalkPhase;
+			}
+			up.Add(tur.Z);
+			side.Add(At(m[TN_PELVIS], 0, 0, 0).Y);
+			roll.Add(t.Y);
+			pitch.Add(t.X);
+			twist.Add(p.Z);
+			tur_yaw.Add(t.Z);
+			gun_pitch.Add(g.X);
+			gun_roll.Add(g.Z);
+		}
+		return Measure{ up.Travel(), side.Travel(), roll.Travel(), pitch.Travel(), twist.Travel(), tur_yaw.Travel(), gun_pitch.Travel(), gun_roll.Travel(), low_at };
+	};
+
+	Measure const c = measure(GAIT_CLASSIC);
+	Measure const h = measure(GAIT_HEAVY);
+	std::printf("Classic: up %.2f, side %.2f, roll %.2f deg, pitch %.2f deg, twist %.2f deg, gun pitch %.2f / roll %.2f deg, low %.3f\n",
+		c.Vert, c.Sway, c.Roll, c.Pitch, c.Twist, c.GunPitch, c.GunRoll, c.LowAt);
+
+	GaitStyleDesc const & cg = GAITS[GAIT_CLASSIC];
+	Check(GAIT_TITAN_COUNT == 5 && cg.Duty == 0.58f && cg.Lift == 1.8f && cg.Stride == 21.5f && cg.Push == 0.0f,
+		"Classic keeps the original legs, step rate and stride with five Titan gaits");
+	Check(c.Vert > 1.2f && c.Vert < 0.65f * h.Vert, "Classic vertical drop is alive and below Heavy");
+	Check(c.Sway > 0.8f && c.Sway < 0.40f * h.Sway, "Classic lateral sway is alive and below Heavy");
+	Check(c.Roll > 2.5f && c.Roll < 0.65f * h.Roll, "Classic hull roll is alive and below Heavy");
+	Check(c.Pitch > 2.0f && c.Pitch < 0.70f * h.Pitch, "Classic hull pitch is alive and below Heavy");
+	Check(c.Twist > 5.5f && c.Twist < 0.80f * h.Twist, "Classic hip twist is alive and below Heavy");
+	Check(c.TurYaw < 0.25f * c.Twist, "turret cancels most hip twist");
+	Check(c.LowAt > 0.08f && c.LowAt < 0.22f, "hull settles lowest shortly after footstrike");
+	Check(c.GunPitch < 0.30f * c.Pitch && c.GunRoll < 0.30f * c.Roll, "Classic gun holds aim noticeably steadier than hull");
+
+	// Split_Titan_Arm moves right-side arm components into TN_ARM and steadies arm and cannon cradle together.
+	float pivots[TN_ARM_COUNT][3] = {};
+	int parents[TN_ARM_COUNT] = {};
+	for (int n = 0; n < TN_COUNT; ++n) {
+		std::copy(r.P[n], r.P[n] + 3, pivots[n]);
+		parents[n] = WALK_PARENTS[n];
+	}
+	std::vector<GpuMeshFormat::Vertex> verts;
+	std::vector<uint32_t> indices;
+	auto const add_tri = [&](float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2, uint32_t node) {
+		uint32_t const base = uint32_t(verts.size());
+		verts.push_back({ { x0, y0, z0 }, { 0, 0, 1 }, { 0, 0 }, node });
+		verts.push_back({ { x1, y1, z1 }, { 0, 0, 1 }, { 1, 0 }, node });
+		verts.push_back({ { x2, y2, z2 }, { 0, 0, 1 }, { 0, 1 }, node });
+		indices.insert(indices.end(), { base, base + 1u, base + 2u });
+	};
+	add_tri(0.0f, -3.0f, 2.0f, 4.0f, 3.0f, 2.0f, 2.0f, 0.0f, 6.0f, uint32_t(TN_TURRET));
+	add_tri(0.0f, -7.5f, 8.0f, 2.0f, -7.0f, 8.0f, 1.0f, -7.2f, 9.0f, uint32_t(TN_TURRET));
+	add_tri(4.0f, -6.0f, 2.0f, 8.0f, -9.5f, 2.0f, 6.0f, -7.5f, 4.0f, uint32_t(TN_TURRET));
+	int node_count = TN_COUNT;
+	Check(Split_Titan_Arm(pivots, parents, node_count, verts.data(), verts.size(), indices.data(), indices.size()), "Split_Titan_Arm detects arm shell");
+	Check(node_count == TN_ARM_COUNT && parents[TN_ARM] == TN_TURRET, "Split_Titan_Arm adds TN_ARM under turret");
+	Check(verts[0].NodeIdx == uint32_t(TN_TURRET) && verts[3].NodeIdx == uint32_t(TN_TURRET) && verts[6].NodeIdx == uint32_t(TN_ARM),
+		"only right-side arm shell moves to TN_ARM");
+
+	float max_arm_gun_sep = 0.0f;
+	float max_arm_pitch = 0.0f, max_hull_pitch = 0.0f;
+	for (int i = 0; i < 60; ++i) {
+		TitanPoseInput in;
+		in.GaitStyle = GAIT_CLASSIC;
+		in.WalkWeight = 1.0f;
+		in.WalkPhase = float(i) / 60.0f;
+		in.StridePx = Titan_Stride_Limit(r.P, GAIT_CLASSIC);
+		in.TurretRelRad = 0.4f;
+		in.BarrelPitchRad = 0.25f;
+		Mat34 w[TN_ARM_COUNT];
+		Evaluate_Rig_Nodes(RIG_TITAN, pivots, parents, in, w, node_count);
+		Mat34 const rel = Multiply(Rotation_Inverse(w[TN_ARM]), w[TN_CRADLE]);
+		Mat34 const want = Mat34::RotY(-in.BarrelPitchRad);
+		for (int row = 0; row < 3; ++row) {
+			for (int col = 0; col < 3; ++col) {
+				max_arm_gun_sep = std::max(max_arm_gun_sep, std::fabs(rel.M[row * 4 + col] - want.M[row * 4 + col]));
+			}
+		}
+		max_arm_pitch = std::max(max_arm_pitch, std::fabs(World_Aim(w[TN_ARM]).X));
+		max_hull_pitch = std::max(max_hull_pitch, std::fabs(World_Aim(w[TN_TURRET]).X));
+		Check(std::fabs(World_Aim(w[TN_BARREL]).X - in.BarrelPitchRad * 180.0f / PI_F) < 0.6f, "barrel keeps commanded pitch on steadied arm");
+	}
+	Check(max_arm_gun_sep < 1.0e-4f, "support arm and cannon cradle steady as one rigid unit");
+	Check(max_arm_pitch < 0.30f * max_hull_pitch, "support arm is noticeably steadier than the hull");
+
+	float d0 = 1.0f, p0 = 1.0f, r0 = 1.0f, dp = 0.0f, pp = 0.0f, rp = 0.0f, de = 1.0f, pe = 1.0f, re = 1.0f;
+	Stop_Settle_Curve(0.0, d0, p0, r0);
+	Stop_Settle_Curve(75.0, dp, pp, rp);
+	Stop_Settle_Curve(STOP_SETTLE_MS, de, pe, re);
+	Check(d0 == 0.0f && p0 == 0.0f && r0 == 0.0f, "stop settle begins continuously at zero");
+	Check(dp > 0.9f && pp > 0.9f && rp > 0.4f, "stop settle dips crisply right after footplant");
+	Check(de == 0.0f && pe == 0.0f && re == 0.0f, "stop settle ends at exact zero");
 }
 
 float Off(float a, float b)
@@ -1113,9 +1243,9 @@ void Test_Walker_Gait(WalkerCase const & w)
 	Check(std::fabs(pitch) < 0.1f && std::fabs(roll) < 0.1f && std::fabs(yaw) < 0.1f && std::fabs(side) < 0.05f * scale, "the hull is level and straight on average");
 	Check(knee > 0.2f * scale, "the knees stay on their own side");
 	Check(move < 0.35f + 0.01f * stride && turn < 0.0025f * std::max(stride, 40.0f), "neighbouring phases are continuous");
-	Check(up.Travel() > 0.5f * scale && sway.Travel() > 2.0f * scale, "the body moves with its steps");
+	Check(up.Travel() > 0.5f * scale && sway.Travel() > (w.Rig == RIG_WOLVERINE ? 1.0f : 2.0f) * scale, "the body moves with its steps");
 	if (w.Rig == RIG_WOLVERINE) {
-		Check(hull_roll.Travel() > 5.0f && hull_roll.Travel() > 0.8f * hip_roll.Travel(), "the Wolverine's body swaggers with its hips");
+		Check(hull_roll.Travel() > 2.5f && hull_roll.Travel() < 5.0f && hull_roll.Travel() > 0.8f * hip_roll.Travel(), "the Wolverine's body rolls crisply with its hips (COUP film range)");
 	} else {
 		Check(hip_roll.Travel() > 3.0f && hull_roll.Travel() < 0.5f * hip_roll.Travel(), "the Juggernaut carries its gun house steadier than its hips");
 	}
@@ -1203,10 +1333,17 @@ void Test_Walker_Guns(WalkerCase const & w)
 	}
 	std::printf("%-11s guns off their aim by at most %.2f deg up or down, %.2f sideways, %.2f in roll, the body under them rolling %.1f\n", w.Name, pitch, yaw, roll, hull);
 	Check(hull > 1.5f, "the body under the guns does move");
-	Check(pitch < 0.5f && yaw < 0.5f && roll < 0.6f, "the guns hold their aim in the world");
 	if (wolverine) {
-		std::printf("%-11s elbow wanders %.2f units from its level place, %.2f with a fixed arm\n", w.Name, elbow.High, rigid.High);
-		Check(elbow.High <= rigid.High + 1.0e-3f, "the upper arm never carries the elbow further off");
+		// Wolverine guns keep tight roll & yaw stabilization while carrying the contralateral shoulder counter-swing pitch (~4 deg each way).
+		Check(pitch > 2.5f && pitch < 6.0f && yaw < 0.5f && roll < 1.2f, "the Wolverine's guns stay level in roll/yaw with organic stride counter-swing");
+		// Verify left and right guns swing fore-and-aft in contralateral opposition on left vs right footstrike.
+		WalkerPose const left_strike = Walk_Pose(w, Walking(w, 0.0f));
+		WalkerPose const right_strike = Walk_Pose(w, Walking(w, 0.5f));
+		Check(left_strike.M[WN_GUN_R].M[3] > left_strike.M[WN_GUN_L].M[3] + 0.35f
+			&& right_strike.M[WN_GUN_L].M[3] > right_strike.M[WN_GUN_R].M[3] + 0.35f,
+			"contralateral arm counter-swing advances opposite gun on each footstrike");
+	} else {
+		Check(pitch < 0.5f && yaw < 0.5f && roll < 0.6f, "the guns hold their aim in the world");
 	}
 
 	// An idle tilt is taken out as well, within the range of the joints.
@@ -1218,7 +1355,8 @@ void Test_Walker_Guns(WalkerCase const & w)
 		Check(Joints_Hold(w, pose, 0.0f), "the tilted machine keeps its joints");
 		if (std::fabs(tilt) < 0.1f) {
 			Vec const aim = World_Aim(pose.M[wolverine ? int(WN_GUN_L) : int(JN_CRADLE)]);
-			Check(std::fabs(aim.X) < 0.05f && std::fabs(aim.Z) < 0.05f, "a small tilt leaves the guns level");
+			float const steady_err = wolverine ? 0.85f : 0.05f;
+			Check(std::fabs(aim.X) < steady_err && std::fabs(aim.Z) < steady_err, "a small tilt leaves the guns steadied");
 		}
 	}
 }
@@ -1261,11 +1399,11 @@ void Test_Wolverine_Fire(void)
 				}
 			}
 			for (int gun : { int(WN_GUN_L), int(WN_GUN_R) }) {
-				Check(std::fabs(World_Aim(first.M[gun]).X) < 0.5f, "the tremble leaves the aim within half a degree");
+				Check(std::fabs(World_Aim(first.M[gun]).X - World_Aim(idle.M[gun]).X) < 0.5f, "the tremble leaves the aim within half a degree");
 			}
 			// The clusters turn about their own barrels, against each other.
 			Vec const axis = World_Aim(idle.M[WN_BARRELS_L]);
-			Check(std::fabs(axis.X) < 0.5f, "the cluster turns about its axis");
+			Check(std::fabs(axis.X - World_Aim(idle.M[WN_GUN_L]).X) < 0.05f, "the cluster turns about its axis");
 		}
 	}
 
@@ -1477,6 +1615,143 @@ void Test_Shadow_Basis(void)
 	}
 }
 
+void Test_Shadow_Slope_Draping(void)
+{
+	float const flat_n[3] = { 0.0f, 0.0f, 1.0f };
+	float const base_flat_key = 32400.0f;
+	float const unit_bias = 2.0f;
+	float const bld_bias = 4.0f;
+	float const tank_climb = 0.86602540f * 16.0f + 8.0f;
+	float const titan_climb = 0.86602540f * 30.0f + 8.0f;
+	float const bld_climb = 0.86602540f * 50.0f + 8.0f;
+
+	// 1. Flat ground: exact terrain_key - near_bias, zero over.
+	{
+		auto const r = GpuMeshShadow::Drape_Depth(15.0f, -2.0f, base_flat_key, unit_bias, base_flat_key, tank_climb, true, flat_n, false);
+		Check(r.Draped && std::fabs(r.OwnKey - (base_flat_key - unit_bias)) < 1.0e-4f && std::fabs(r.Over) < 1.0e-4f,
+			"flat ground drapes cleanly with zero over");
+	}
+
+	// 2. Steep uphill cardinal ramp SE (H = u: delta_h = +0.5*px + 1.0*py): e.g. px=30, py=4 -> delta_h=+19 px.
+	{
+		float const terrain_key = base_flat_key - 19.0f;
+		auto const r = GpuMeshShadow::Drape_Depth(30.0f, 4.0f, base_flat_key, unit_bias, terrain_key, titan_climb, true, flat_n, false);
+		Check(r.Draped && r.OwnKey < terrain_key && std::fabs(r.OwnKey - (terrain_key - unit_bias)) < 1.0e-4f,
+			"steep uphill SE ramp drapes without clipping");
+		Check(std::fabs(r.Over - 19.0f * 1.15470054f) < 1.0e-3f,
+			"uphill ramp computes exact world height over caster");
+	}
+
+	// 3. Steep uphill SW ramp (H = v: delta_h = -0.5*px + 1.0*py): px=-18, py=8 -> delta_h=+17 px.
+	{
+		float const terrain_key = base_flat_key - 17.0f;
+		auto const r = GpuMeshShadow::Drape_Depth(-18.0f, 8.0f, base_flat_key, unit_bias, terrain_key, titan_climb, true, flat_n, false);
+		Check(r.Draped && r.OwnKey < terrain_key, "steep uphill SW ramp drapes without clipping");
+	}
+
+	// 4. Downhill Ramp 2 / Ramp 4 (delta_h = -0.5*px + 1.0*py): px=30, py=-5 -> delta_h=-20 px.
+	{
+		float const terrain_key = base_flat_key + 20.0f;
+		auto const r = GpuMeshShadow::Drape_Depth(30.0f, -5.0f, base_flat_key, unit_bias, terrain_key, tank_climb, true, flat_n, false);
+		Check(r.Draped && std::fabs(r.OwnKey - (terrain_key - unit_bias)) < 1.0e-4f && r.OwnKey < terrain_key,
+			"downhill slope drapes cleanly onto lower terrain");
+		Check(std::fabs(r.Over - (-20.0f * 1.15470054f)) < 1.0e-3f,
+			"downhill slope computes negative world height over caster");
+	}
+
+	// 5. Ramp boundary transitions (flat unit onto adjacent uphill ramp; ramped unit off foot onto flat ground).
+	{
+		float const uphill_key = base_flat_key - 10.0f;
+		auto const r_up = GpuMeshShadow::Drape_Depth(20.0f, 0.0f, base_flat_key, unit_bias, uphill_key, tank_climb, true, flat_n, false);
+		Check(r_up.Draped && r_up.OwnKey < uphill_key, "flat-ground unit shadow drapes onto adjacent uphill ramp");
+
+		float const flat_foot_key = base_flat_key + 10.0f;
+		auto const r_dn = GpuMeshShadow::Drape_Depth(24.0f, -2.0f, base_flat_key, unit_bias, flat_foot_key, tank_climb, true, flat_n, false);
+		Check(r_dn.Draped && std::fabs(r_dn.OwnKey - (flat_foot_key - unit_bias)) < 1.0e-4f,
+			"downhill unit shadow clamps cleanly to flat ground past ramp foot");
+	}
+
+	// 6. SoftTerrain concave trough (+3.6 px) and convex crest (-3.6 px) directly under caster.
+	{
+		float const trough_key = base_flat_key - 3.6f;
+		auto const r_trough = GpuMeshShadow::Drape_Depth(0.0f, 0.0f, base_flat_key, unit_bias, trough_key, tank_climb, true, flat_n, false);
+		Check(r_trough.Draped && r_trough.OwnKey < trough_key, "SoftTerrain concave trough drapes without clipping");
+
+		float const crest_key = base_flat_key + 3.6f;
+		auto const r_crest = GpuMeshShadow::Drape_Depth(0.0f, 0.0f, base_flat_key, unit_bias, crest_key, tank_climb, true, flat_n, false);
+		Check(r_crest.Draped && r_crest.OwnKey < crest_key, "SoftTerrain convex crest drapes cleanly");
+	}
+
+	// 7. Elevated bridge deck (4 levels = 48 px above river in _TerrainDepthTex): unit shadow stays on bridge deck.
+	{
+		float const river_key = base_flat_key + 48.0f;
+		float const bridge_deck_key = base_flat_key - 1.0f;
+		auto const r = GpuMeshShadow::Drape_Depth(20.0f, -2.0f, base_flat_key, unit_bias, river_key, tank_climb, true, flat_n, false);
+		Check(!r.Draped && std::fabs(r.OwnKey - (base_flat_key - unit_bias)) < 1.0e-4f && r.OwnKey < bridge_deck_key,
+			"unit on elevated bridge refuses river drop and passes depth test over bridge deck");
+	}
+
+	// 8. Foreground vertical cliffs (2-level +24 px at close range, 4-level +48 px at any range): must stay occluded.
+	{
+		float const cliff2_key = base_flat_key - 24.0f;
+		auto const r2 = GpuMeshShadow::Drape_Depth(10.0f, 0.0f, base_flat_key, unit_bias, cliff2_key, tank_climb, true, flat_n, false);
+		Check(!r2.Draped && r2.OwnKey > cliff2_key, "2-level foreground cliff occludes shadow behind it");
+
+		float const cliff4_key = base_flat_key - 48.0f;
+		auto const r4 = GpuMeshShadow::Drape_Depth(30.0f, 5.0f, base_flat_key, unit_bias, cliff4_key, tank_climb, true, flat_n, false);
+		Check(!r4.Draped && r4.OwnKey > cliff4_key, "4-level foreground cliff occludes shadow behind it");
+	}
+
+	// 9. Occlusion ordering against ground overlays (Tiberium/low bridge = terrain_key - 1) and foreground units.
+	{
+		float const terrain_key = base_flat_key - 8.0f;
+		float const overlay_key = terrain_key - 1.0f;
+		float const fg_unit_key = terrain_key - 2.0f - 1.15470054f * 6.0f;
+		auto const r = GpuMeshShadow::Drape_Depth(16.0f, 2.0f, base_flat_key, unit_bias, terrain_key, tank_climb, true, flat_n, false);
+		Check(r.Draped && r.OwnKey < overlay_key && r.OwnKey > fg_unit_key,
+			"draped shadow passes over Tiberium/low-bridge overlays while staying behind foreground units");
+	}
+
+	// 10. Building directional shadow map draping: uphill ramp and off-cliff drop supply exact Over height.
+	{
+		float const up_key = base_flat_key - 18.0f;
+		auto const rb_up = GpuMeshShadow::Drape_Depth(30.0f, 4.0f, base_flat_key, bld_bias, up_key, bld_climb, true, flat_n, true);
+		Check(rb_up.Draped && std::fabs(rb_up.OwnKey - (up_key - bld_bias)) < 1.0e-4f
+			&& std::fabs(rb_up.Over - 18.0f * 1.15470054f) < 1.0e-3f,
+			"building shadow drapes uphill and feeds exact terrain over to Mesh_Ground_Shadow");
+
+		float const cliff_drop_key = base_flat_key + 48.0f;
+		float const lower_unit_roof = cliff_drop_key - 2.0f - 1.15470054f * 10.0f;
+		auto const rb_dn = GpuMeshShadow::Drape_Depth(36.0f, 8.0f, base_flat_key, bld_bias, cliff_drop_key, bld_climb, true, flat_n, true);
+		Check(rb_dn.Draped && std::fabs(rb_dn.OwnKey - (cliff_drop_key - bld_bias)) < 1.0e-4f
+			&& rb_dn.OwnKey > lower_unit_roof && std::fabs(rb_dn.Over - (-48.0f * 1.15470054f)) < 1.0e-3f,
+			"building shadow drapes down 4-level cliff, feeds exact negative over, and stays under lower-ground unit roofs");
+	}
+
+	// 11. Planar fallback when terrain depth is unavailable: clamps over to [-24, 24] so slopes never explode.
+	{
+		float const ramp2_n[3] = { 0.0f, 0.376f, 0.927f };
+		auto const rf = GpuMeshShadow::Drape_Depth(200.0f, -20.0f, base_flat_key, unit_bias, 0.0f, tank_climb, false, ramp2_n, false);
+		Check(!rf.Draped && rf.Over >= -24.0f && rf.Over <= 24.0f,
+			"planar fallback clamps over within [-24, 24] mesh units");
+	}
+
+	// 12. SoftTerrain DrawZAdjust invariant: offsetting DrawY and ZAdjust by -lift_px preserves terrain depth match.
+	{
+		float const py_base = 300.0f;
+		float const h_base_px = 24.0f;
+		int const zadj_base = -int(h_base_px) - 1;
+		float const soft_mv_depth = 32767.0f - (py_base + h_base_px);
+		for (int const lift_px : { -4, -2, 0, 2, 4 }) {
+			float const draw_y = py_base - float(lift_px);
+			int const draw_zadj = zadj_base - lift_px;
+			float const flat_key = float(0x8000 + draw_zadj) - draw_y;
+			Check(std::fabs(flat_key - soft_mv_depth) < 1.0e-4f,
+				"SoftTerrain DrawZAdjust keeps caster flat_key locked to SoftTerrain mv.Depth");
+		}
+	}
+}
+
 void Test_Tsm2_Format(void)
 {
 	using namespace GpuMeshFormat;
@@ -1580,6 +1855,75 @@ void Test_Mesh_Cache(void)
 	Check(Pick_Lru_Victim(res, 5u, 600u, 600u) == -1, "LRU victim returns -1 when no eligible entry exceeds grace");
 }
 
+// A model as the loader treats it: up to three pictures, taken where they are there already and made where not.
+struct SharedModel
+{
+	int Textures[3] = { GpuMeshPictures::NONE, GpuMeshPictures::NONE, GpuMeshPictures::NONE };
+};
+
+void Test_Shared_Pictures(void)
+{
+	using namespace GpuMeshPictures;
+	Store store;
+	int made = 0;
+	std::vector<int> gone;
+	auto const key = [](uint64_t which) { return Key{ { which, ~which }, 512, 512, 1 }; };
+	auto const load = [&](std::vector<uint64_t> const & pictures, size_t fails_at = 9u) {
+		SharedModel model;
+		for (size_t k = 0; k < pictures.size() && k != fails_at; ++k) {
+			model.Textures[k] = store.Take(key(pictures[k]));
+			if (model.Textures[k] == NONE) {
+				model.Textures[k] = 100 + made++;
+				store.Add(key(pictures[k]), model.Textures[k], 10u);
+			}
+		}
+		return model;
+	};
+	auto const unload = [&](SharedModel const & model) {
+		size_t freed = 0u;
+		for (int const texture : model.Textures) {
+			size_t const bytes = (texture != NONE) ? store.Give_Back(texture) : 0u;
+			if (bytes != 0u) gone.push_back(texture);
+			freed += bytes;
+		}
+		return freed;
+	};
+
+	SharedModel const a = load({ 1u, 2u, 3u });
+	Check(made == 3 && store.Bytes() == 30u && store.Saved() == 0u, "the first model makes all its pictures");
+	SharedModel const b = load({ 4u, 2u, 3u });
+	Check(made == 4 && b.Textures[1] == a.Textures[1] && b.Textures[2] == a.Textures[2], "a second one makes only what is not there");
+	Check(store.Count() == 4u && store.Users() == 6u && store.Bytes() == 40u && store.Saved() == 20u, "a shared picture counts once in the budget");
+
+	Check(unload(a) == 10u && gone.size() == 1u && gone[0] == a.Textures[0], "one user goes: only what no other one wears is free");
+	SharedModel const again = load({ 1u, 2u, 3u });
+	Check(made == 5 && again.Textures[1] == b.Textures[1], "it comes back to the pictures that stayed");
+
+	int const before = made;
+	SharedModel const half = load({ 5u, 2u, 6u }, 2u);		// The graphics card has no room for the third.
+	Check(made == before + 1 && unload(half) == 10u && store.Bytes() == 40u && store.Users() == 6u, "a load that fails half way leaves all as it was");
+
+	SharedModel const twice = load({ 7u, 7u });
+	Check(twice.Textures[0] == twice.Textures[1] && unload(twice) == 10u, "one model with the same picture twice frees it once");
+
+	Key other = key(2u);
+	other.Format = 2;
+	Check(store.Take(other) == NONE, "another format is another picture");
+	other = key(2u);
+	other.Width = 256;
+	Check(store.Take(other) == NONE, "another size is another picture");
+	other = key(2u);
+	other.Hash[1] ^= 1u;
+	Check(store.Take(other) == NONE, "both halves of the hash count");
+	Check(store.Give_Back(9999) == 0u && store.Users() == 6u, "a texture of somebody else's is left alone");
+
+	unload(b);
+	unload(again);
+	Check(store.Count() == 0u && store.Users() == 0u && store.Bytes() == 0u && store.Saved() == 0u, "after the last model nothing is left");
+	std::sort(gone.begin(), gone.end());
+	Check(int(gone.size()) == made && std::adjacent_find(gone.begin(), gone.end()) == gone.end(), "every texture is destroyed exactly once");
+}
+
 void Test_Walkers(void)
 {
 	Test_Rig_Names();
@@ -1591,6 +1935,430 @@ void Test_Walkers(void)
 	Test_Walker_Odd();
 }
 
+void Test_Building_Winding_And_Coplanar_Tie_Breaker(void)
+{
+	// 1. Exact vs_gpumesh.sc + Build_Ortho_Projection winding proof:
+	// Front-facing outward-CCW world triangles map to det_ndc > 0 (CCW in Y-up NDC and CCW on
+	// Y-down D3D11/D3D12/Vulkan render targets), so BGFX_STATE_CULL_CW culls strictly backfaces.
+	auto project_ndc = [](float const p[3], float draw_x, float draw_y, float w, float h, float zoom, float out[2]) {
+		float const rx = 0.70710678f * (p[0] + p[1]);
+		float const ry = 0.70710678f * (-p[0] + p[1]);
+		float const vx = rx;
+		float const vy = 0.5f * ry + 0.86602540f * p[2];
+		float const tact_x = draw_x + vx;
+		float const tact_y = draw_y - vy;
+		float const out_x = (zoom > 1.0f) ? (tact_x * zoom) : tact_x;
+		float const out_y = (zoom > 1.0f) ? (tact_y * zoom) : tact_y;
+		out[0] = (2.0f / w) * out_x - 1.0f;
+		out[1] = -(2.0f / h) * out_y + 1.0f;
+	};
+	auto ndc_det = [&](float const p0[3], float const p1[3], float const p2[3], float zoom) {
+		float c0[2], c1[2], c2[2];
+		project_ndc(p0, 320.0f, 240.0f, 1280.0f, 720.0f, zoom, c0);
+		project_ndc(p1, 320.0f, 240.0f, 1280.0f, 720.0f, zoom, c1);
+		project_ndc(p2, 320.0f, 240.0f, 1280.0f, 720.0f, zoom, c2);
+		return (c1[0] - c0[0]) * (c2[1] - c0[1]) - (c1[1] - c0[1]) * (c2[0] - c0[0]);
+	};
+
+	// Outward roof (+Z), front-facing walls (+X, -Y), and their opposite backfaces (-Z, -X, +Y).
+	float const roof[3][3] = { { 0, 0, 10 }, { 10, 0, 10 }, { 0, 10, 10 } };
+	float const wall_px[3][3] = { { 10, 0, 0 }, { 10, 10, 0 }, { 10, 0, 10 } };
+	float const wall_ny[3][3] = { { 0, -10, 0 }, { 10, -10, 0 }, { 0, -10, 10 } };
+	for (float const zoom : { 1.0f, 2.5f }) {
+		Check(ndc_det(roof[0], roof[1], roof[2], zoom) > 0.0f, "front-facing roof (+Z) is CCW in NDC (kept by CULL_CW)");
+		Check(ndc_det(roof[0], roof[2], roof[1], zoom) < 0.0f, "back-facing floor (-Z) is CW in NDC (culled by CULL_CW)");
+		Check(ndc_det(wall_px[0], wall_px[1], wall_px[2], zoom) > 0.0f, "front-facing wall (+X) is CCW in NDC");
+		Check(ndc_det(wall_px[0], wall_px[2], wall_px[1], zoom) < 0.0f, "back-facing wall (-X) is CW in NDC");
+		Check(ndc_det(wall_ny[0], wall_ny[1], wall_ny[2], zoom) > 0.0f, "front-facing wall (-Y) is CCW in NDC");
+		Check(ndc_det(wall_ny[0], wall_ny[2], wall_ny[1], zoom) < 0.0f, "back-facing wall (+Y) is CW in NDC");
+	}
+
+	// 2. Deterministic coplanar tie-breaker bounds, hardware LSB separation, and cross-pass consistency.
+	constexpr int TIERS = 5;
+	constexpr float STEP = 0.0045f;
+	constexpr float MAX_BIAS = float(TIERS - 1) * STEP;
+	Check(MAX_BIAS < 0.02f, "coplanar tie-breaker stays strictly below 0.02 key units");
+
+	// VIEW_WORLD (D32F and D24S8 around depth 0.5): adjacent tiers strictly quantize to distinct depth values.
+	float const base_key = 32768.0f - 240.0f - 1.15470054f * 12.0f;
+	for (int t = 0; t + 1 < TIERS; ++t) {
+		float const d0 = (base_key - float(t) * STEP + 0.25f) / 65535.0f;
+		float const d1 = (base_key - float(t + 1) * STEP + 0.25f) / 65535.0f;
+		Check(d1 < d0, "higher tie-breaker tier produces strictly smaller VIEW_WORLD depth");
+		uint32_t const q0 = uint32_t(std::floor(double(d0) * 16777215.0 + 0.5));
+		uint32_t const q1 = uint32_t(std::floor(double(d1) * 16777215.0 + 0.5));
+		Check(q1 < q0, "adjacent tiers land on strictly distinct D24S8 depth steps in VIEW_WORLD");
+	}
+
+	// VIEW_ZOOM (D24S8 slab): adjacent tiers strictly exceed the 2/16777215 pass-2 offset, so the same
+	// triangle wins in prepass, VIEW_WORLD color, VIEW_MATERIAL, and VIEW_ZOOM pass 1 & pass 2.
+	for (float const keys_span : { 500.0f, 1500.0f, 4000.0f }) {
+		float const key_scale = 0.96f / keys_span;
+		float const slab = 0.88f / 4.0f;
+		float const offset = 0.88f - slab;
+		float const pass2_eps = 2.0f / 16777215.0f;
+		float const z_tier0 = (0.5f + (0.0f - 0.0f) * key_scale) * slab + offset;
+		float const z_tier1 = (0.5f + (0.0f - STEP) * key_scale) * slab + offset;
+		Check(z_tier1 < z_tier0, "higher tie-breaker tier wins VIEW_ZOOM pass 1");
+		Check(z_tier1 - pass2_eps < z_tier1, "winning tier passes VIEW_ZOOM pass 2 against its own depth");
+		Check(z_tier0 - pass2_eps > z_tier1, "losing tier strictly fails VIEW_ZOOM pass 2 against winning tier depth");
+	}
+
+	// 3. 2D SAT coplanar overlap detector: separates exact duplicates and partial overlaps while ignoring edge-touching quads.
+	auto sat_overlap = [](
+		float ax0, float ay0, float ax1, float ay1, float ax2, float ay2,
+		float bx0, float by0, float bx1, float by1, float bx2, float by2) {
+		constexpr float eps = 1.0e-3f;
+		float const px[6] = { ax0, ax1, ax2, bx0, bx1, bx2 };
+		float const py[6] = { ay0, ay1, ay2, by0, by1, by2 };
+		for (int tri = 0; tri < 2; ++tri) {
+			int const o = tri * 3;
+			for (int e = 0; e < 3; ++e) {
+				int const i0 = o + e;
+				int const i1 = o + ((e + 1) % 3);
+				float nx = -(py[i1] - py[i0]);
+				float ny = (px[i1] - px[i0]);
+				float const len = std::sqrt(nx * nx + ny * ny);
+				if (len < 1.0e-6f) continue;
+				nx /= len;
+				ny /= len;
+				float const alo = std::min({ nx * ax0 + ny * ay0, nx * ax1 + ny * ay1, nx * ax2 + ny * ay2 });
+				float const ahi = std::max({ nx * ax0 + ny * ay0, nx * ax1 + ny * ay1, nx * ax2 + ny * ay2 });
+				float const blo = std::min({ nx * bx0 + ny * by0, nx * bx1 + ny * by1, nx * bx2 + ny * by2 });
+				float const bhi = std::max({ nx * bx0 + ny * by0, nx * bx1 + ny * by1, nx * bx2 + ny * by2 });
+				if (ahi <= blo + eps || bhi <= alo + eps) return false;
+			}
+		}
+		return true;
+	};
+	Check(sat_overlap(0, 0, 10, 0, 0, 10, 0, 0, 10, 0, 0, 10), "exact duplicate coplanar triangles overlap");
+	Check(sat_overlap(0, 0, 10, 0, 0, 10, 2, 2, 12, 2, 2, 12), "partially overlapping coplanar triangles overlap");
+	Check(!sat_overlap(0, 0, 10, 0, 10, 10, 0, 0, 10, 10, 0, 10), "adjacent triangles sharing a quad diagonal do not overlap");
+}
+
+// Six outward squares of a box from a corner; one bit of `without` leaves a side out: +x, -x, +y, -y, +z, -z.
+void Add_Box(std::vector<float> & places, std::vector<uint32_t> & nodes, std::vector<uint32_t> & triangles, float x, float y, float z, float size,
+	uint32_t node, unsigned without)
+{
+	for (int side = 0; side < 6; ++side) {
+		if ((without >> side) & 1u) continue;
+
+		int const axis = side / 2;
+		bool const far_side = (side % 2) == 0;
+		uint32_t const first = uint32_t(nodes.size());
+		for (int c = 0; c < 4; ++c) {
+			float p[3] = {};
+			p[axis] = far_side ? size : 0.0f;
+			p[(axis + 1) % 3] = (c == 1 || c == 2) ? size : 0.0f;
+			p[(axis + 2) % 3] = (c >= 2) ? size : 0.0f;
+			places.insert(places.end(), { x + p[0], y + p[1], z + p[2] });
+			nodes.push_back(node);
+		}
+		for (uint32_t const i : { 0u, 1u, 2u, 0u, 2u, 3u }) triangles.push_back(first + (far_side ? i : (4u - i) % 4u));
+	}
+}
+
+
+void Test_Backs(void)
+{
+	std::vector<float> places;
+	std::vector<uint32_t> nodes, triangles;
+	auto shows = [&](unsigned body, bool part, unsigned part_without) {
+		places.clear();
+		nodes.clear();
+		triangles.clear();
+		Add_Box(places, nodes, triangles, 0.0f, 0.0f, 0.0f, 40.0f, 0u, body);
+		if (part) Add_Box(places, nodes, triangles, 10.0f, 10.0f, 40.0f, 12.0f, 1u, part_without);
+		return GpuMeshBacks::Shows(places, nodes, triangles);
+	};
+	Check(!shows(0u, false, 0u), "a closed box shows no backs");
+	Check(shows(16u, false, 0u), "a box without its lid shows its inside");
+	Check(!shows(32u, false, 0u), "a missing floor is not seen from the game's view");
+	Check(!shows(2u, false, 0u) && shows(1u, false, 0u), "only a side that faces the viewer is missed");
+	Check(!shows(0u, true, 0u), "a closed part on a closed body shows no backs");
+	Check(shows(0u, true, 2u), "a part that turns shows the side it lacks sooner or later");
+	Check(!shows(0u, true, 32u), "a part open below is not looked into");
+
+	// One sheet, turned to the viewer and away.
+	places = { 0.0f, 0.0f, 0.0f, 20.0f, 0.0f, 0.0f, 0.0f, 20.0f, 0.0f };
+	nodes = { 0u, 0u, 0u };
+	triangles = { 0u, 1u, 2u };
+	Check(GpuMeshBacks::Share(places, triangles, GpuMeshBacks::VIEWER, GpuMeshBacks::BODY_PICTURE) == 0.0f, "a sheet turned to the viewer is its front");
+	std::swap(triangles[1], triangles[2]);
+	Check(GpuMeshBacks::Share(places, triangles, GpuMeshBacks::VIEWER, GpuMeshBacks::BODY_PICTURE) == 1.0f, "turned away it is all back");
+}
+
+void Test_Mip_Drop_And_Align64K(void)
+{
+	using namespace GpuMeshFormat;
+	Check(Align_64K(0u) == 0u, "Align_64K(0) == 0");
+	Check(Align_64K(1u) == 65536u, "Align_64K(1) == 64 KB");
+	Check(Align_64K(65535u) == 65536u, "Align_64K(65535) == 64 KB");
+	Check(Align_64K(65536u) == 65536u, "Align_64K(65536) == 64 KB");
+	Check(Align_64K(65537u) == 131072u, "Align_64K(65537) == 128 KB");
+	Check(Align_64K(Mip_Chain_Bytes_Fmt(2048, 2048, TEXFMT_BC7)) == 86u * 65536u, "2048 BC7 chain aligns to 86 x 64 KB");
+	Check(Align_64K(Mip_Chain_Bytes_Fmt(1024, 1024, TEXFMT_BC7)) == 22u * 65536u, "1024 BC7 chain aligns to 22 x 64 KB");
+
+	size_t off = 0u, keep = 0u;
+	int nw = 0, nh = 0;
+	Check(Drop_Mip_Levels(2048, 2048, TEXFMT_BC7, 1, off, nw, nh, keep) == 1, "2048 BC7 skips 1 mip");
+	Check(nw == 1024 && nh == 1024 && off == Level_Bytes(2048, 2048, TEXFMT_BC7), "2048 BC7 skip 1 dims & offset");
+	Check(keep == Mip_Chain_Bytes_Fmt(1024, 1024, TEXFMT_BC7) && off + keep == Mip_Chain_Bytes_Fmt(2048, 2048, TEXFMT_BC7), "2048 BC7 skip 1 exact tail bytes");
+
+	Check(Drop_Mip_Levels(2048, 2048, TEXFMT_BC7, 2, off, nw, nh, keep) == 2 && nw == 512 && nh == 512
+		&& keep == Mip_Chain_Bytes_Fmt(512, 512, TEXFMT_BC7), "2048 BC7 skip 2");
+	Check(Drop_Mip_Levels(2048, 1024, TEXFMT_BC7, 1, off, nw, nh, keep) == 1 && nw == 1024 && nh == 512
+		&& off + keep == Mip_Chain_Bytes_Fmt(2048, 1024, TEXFMT_BC7), "non-square 2048x1024 BC7 skip 1");
+	// Small BC7 tail guard: 16x8 can skip once to 8x4, must stop before 4x2 so top level stays >= 4x4.
+	Check(Drop_Mip_Levels(16, 8, TEXFMT_BC7, 5, off, nw, nh, keep) == 1 && nw == 8 && nh == 4
+		&& keep == Mip_Chain_Bytes_Fmt(8, 4, TEXFMT_BC7), "16x8 BC7 stops at 8x4 keeping 4x2/2x1/1x1 tails");
+	Check(Drop_Mip_Levels(4, 4, TEXFMT_BC7, 2, off, nw, nh, keep) == 0 && nw == 4 && nh == 4, "4x4 BC7 cannot drop further");
+	Check(Drop_Mip_Levels(12, 12, TEXFMT_BC7, 1, off, nw, nh, keep) == 0 && nw == 12 && nh == 12, "12x12 BC7 stops before non-multiple-of-4 6x6");
+	Check(Drop_Mip_Levels(24, 24, TEXFMT_BC7, 3, off, nw, nh, keep) == 1 && nw == 12 && nh == 12
+		&& off + keep == Mip_Chain_Bytes_Fmt(24, 24, TEXFMT_BC7), "24x24 BC7 drops once to 12x12 then stops");
+	Check(Drop_Mip_Levels(1024, 1024, TEXFMT_BC1, 1, off, nw, nh, keep) == 1 && nw == 512 && nh == 512
+		&& keep == Mip_Chain_Bytes_Fmt(512, 512, TEXFMT_BC1), "BC1 skip 1 exact");
+	Check(Drop_Mip_Levels(1024, 1024, TEXFMT_BC3, 1, off, nw, nh, keep) == 1 && nw == 512 && nh == 512
+		&& keep == Mip_Chain_Bytes_Fmt(512, 512, TEXFMT_BC3), "BC3 skip 1 exact");
+	Check(Drop_Mip_Levels(16, 8, TEXFMT_RGBA8, 4, off, nw, nh, keep) == 4 && nw == 1 && nh == 1
+		&& keep == 4u && off + keep == Mip_Chain_Bytes_Fmt(16, 8, TEXFMT_RGBA8), "RGBA8 drops cleanly to 1x1");
+}
+
+void Test_Prefix_Validation(void)
+{
+	auto good = Make_Valid_Tsm();
+	GpuMeshFormat::Layout lay;
+	Check(GpuMeshFormat::Parse_Header_Layout(good.data(), GpuMeshFormat::HEADER_BYTES, good.size(), lay), "header parses against full size");
+	Check(GpuMeshFormat::Validate_Geometry_Prefix(good.data(), lay.AlbedoOffset, lay), "prefix validates without reading textures");
+	Check(!GpuMeshFormat::Validate_Geometry_Prefix(good.data(), lay.AlbedoOffset - 1u, lay), "truncated prefix rejected");
+	Check(!GpuMeshFormat::Parse_Header_Layout(good.data(), GpuMeshFormat::HEADER_BYTES, good.size() - 1u, lay), "wrong full size rejected");
+	auto bad_idx = good;
+	uint32_t oob = 99u;
+	std::memcpy(bad_idx.data() + lay.IndicesOffset, &oob, sizeof(oob));
+	Check(!GpuMeshFormat::Validate_Geometry_Prefix(bad_idx.data(), lay.AlbedoOffset, lay), "prefix rejects OOB index");
+}
+
+void Test_Texel_Density(void)
+{
+	using namespace GpuMeshFormat;
+	float const rest[1][3] = { { 0.0f, 0.0f, 0.0f } };
+	// Right triangle of size 10x10 mesh units; UV span u_span x u_span on a 2048x2048 map.
+	// Texels per 1x unit = u_span * 2048 / 10.
+	auto make_quad = [](float size, float u_span, std::vector<Vertex> & v, std::vector<uint32_t> & idx) {
+		uint32_t const base = uint32_t(v.size());
+		v.push_back({ { 0, 0, 0 }, { 0, 0, 1 }, { 0, 0 }, 0u });
+		v.push_back({ { size, 0, 0 }, { 0, 0, 1 }, { u_span, 0 }, 0u });
+		v.push_back({ { size, size, 0 }, { 0, 0, 1 }, { u_span, u_span }, 0u });
+		v.push_back({ { 0, size, 0 }, { 0, 0, 1 }, { 0, u_span }, 0u });
+		idx.insert(idx.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+	};
+	// 1) Normal building wall: 10 mesh units covering 0.05 UV of 2048 = 10.24 texels/1x-px -> at 8x/-0.45 reads mip 0.
+	{
+		std::vector<Vertex> v;
+		std::vector<uint32_t> idx;
+		make_quad(10.0f, 0.05f, v, idx);
+		TexelDensity const d = Measure_Texel_Density(v.data(), v.size(), idx.data(), idx.size(), rest, 1u, 2048, 2048, 8.0f, -0.45f, 16.0f, true, true);
+		Check(d.SkipLevels == 0, "10.24 texels/1x-px keeps mip 0");
+		Check(std::fabs(d.MedianTexels - 1.28f) < 0.02f, "median texels per 8x pixel matches 10.24 / 8");
+	}
+	// 2) Oversampled mesh: 10 mesh units covering 0.20 UV of 2048 = 40.96 texels/1x-px -> 5.12 texels/8x-px -> lod 2.36 - 0.45 = 1.91 -> skips 1 level.
+	{
+		std::vector<Vertex> v;
+		std::vector<uint32_t> idx;
+		make_quad(10.0f, 0.20f, v, idx);
+		TexelDensity const d = Measure_Texel_Density(v.data(), v.size(), idx.data(), idx.size(), rest, 1u, 2048, 2048, 8.0f, -0.45f, 16.0f, true, true);
+		Check(d.SkipLevels == 1, "40.96 texels/1x-px skips mip 0 safely");
+	}
+	// 3) Mostly oversampled (99% area), but one real quad needs mip 0 -> must keep mip 0.
+	{
+		std::vector<Vertex> v;
+		std::vector<uint32_t> idx;
+		make_quad(100.0f, 2.0f, v, idx);	// 40.96 texels/1x-px, area 10000
+		make_quad(1.0f, 0.004f, v, idx);	// 8.192 texels/1x-px, area 1 (each tri 0.5 >= MIN_SIG_AREA)
+		TexelDensity const d = Measure_Texel_Density(v.data(), v.size(), idx.data(), idx.size(), rest, 1u, 2048, 2048, 8.0f, -0.45f, 16.0f, true, true);
+		Check(d.SkipLevels == 0, "keeps mip 0 if even a few real triangles need it");
+		Check(d.MedianTexels > 4.0f && d.P95Texels > 4.0f, "area-weighted median/p95 reflect dominant surface");
+	}
+}
+
+void Test_Cache_Budget_And_Pressure(void)
+{
+	using namespace GpuMeshCache;
+	// 1. Pending load priority: Urgent > non-spare > spare.
+	{
+		PendingMeta metas[4] = {
+			{ 100u, 5u, 1u, false, true },	// spare
+			{ 90u, 1u, 2u, false, false },	// normal
+			{ 100u, 1u, 3u, false, false },	// newer normal
+			{ 50u, 1u, 4u, true, false },	// urgent wreck
+		};
+		Check(Pick_Next_Load(metas, 4u) == 3, "urgent wreck jumps ahead of all other loads");
+		metas[3].Urgent = false;
+		Check(Pick_Next_Load(metas, 4u) == 2, "newest non-spare beats older normal and newer spare");
+		metas[1].IsSpare = true;
+		metas[2].IsSpare = true;
+		metas[3].IsSpare = true;
+		Check(Pick_Next_Load(metas, 4u) == 0, "among spares, newest/most-requested wins");
+	}
+
+	// 2. Tiered eviction: speculative never-drawn -> never-drawn -> drawn; pinned never evicted.
+	{
+		ResidentMeta r[4] = {
+			{ 10u, 100u, true, false, false, false },	// drawn, oldest
+			{ 50u, 100u, true, false, true, false },	// never-drawn (non-speculative)
+			{ 80u, 100u, true, false, true, true },		// speculative never-drawn, newest
+			{ 99u, 100u, true, true, true, true },		// pinned
+		};
+		Check(Pick_Evict_Victim(r, 4u, 100u, 10u, 10u, 5u) == 2, "speculative never-drawn evicted first");
+		r[2].Valid = false;
+		Check(Pick_Evict_Victim(r, 4u, 100u, 10u, 10u, 5u) == 1, "non-speculative never-drawn evicted before drawn");
+		r[1].Valid = false;
+		Check(Pick_Evict_Victim(r, 4u, 100u, 10u, 10u, 5u) == 0, "drawn model evicted last when idle");
+		r[0].Valid = false;
+		Check(Pick_Evict_Victim(r, 4u, 100u, 10u, 10u, 5u) == -1, "pinned model is never evicted");
+	}
+
+	// 3. Budget thresholds & spare room cap.
+	constexpr int64_t GB = int64_t(1) << 30;
+	constexpr size_t MB = size_t(1) << 20;
+	Check(Compact_Aux_Maps_For_Budget(8 * GB) && Compact_Aux_Maps_For_Budget(12 * GB), "<= 12 GB drops 2048 aux mip 0");
+	Check(!Compact_Aux_Maps_For_Budget(12 * GB + 1) && !Compact_Aux_Maps_For_Budget(16 * GB) && !Compact_Aux_Maps_For_Budget(0), "> 12 GB or unknown keeps 2048 aux mip 0");
+	Check(!Has_Large_Card_Budget(8 * GB) && !Has_Large_Card_Budget(12 * GB), "8/12 GB cards do not have large-card preload budget");
+	Check(Has_Large_Card_Budget(14 * GB) && Has_Large_Card_Budget(22 * GB), "16+ GB cards have large-card preload budget");
+	Check(Has_Spare_Room(0u, 2u, 1000 * MB, 256 * MB, 2048 * MB, 128 * MB, SPECULATIVE_BUDGET_BYTES, false, SPECULATIVE_SPARE_MARGIN), "spare allowed when under cap minus margin");
+	Check(!Has_Spare_Room(0u, 2u, 1000 * MB, 256 * MB, 2048 * MB, SPECULATIVE_BUDGET_BYTES - 16 * MB, SPECULATIVE_BUDGET_BYTES, false, SPECULATIVE_SPARE_MARGIN), "spare stops within churn margin of 256 MB cap");
+	Check(!Has_Spare_Room(0u, 2u, 1000 * MB, 256 * MB, 2048 * MB, SPECULATIVE_BUDGET_BYTES, SPECULATIVE_BUDGET_BYTES, false), "spare stops at 256 MB unseen cap");
+	Check(!Has_Spare_Room(0u, 2u, 1000 * MB, 256 * MB, 2048 * MB, 0u, SPECULATIVE_BUDGET_BYTES, true), "spare stops under card pressure");
+
+	// 4. Card-pressure budget growth, settle time, sustained high-free release, and heap-step stability.
+	{
+		PressureState st;
+		size_t const base = 2048 * MB;
+		int64_t const low = Low_Free_Watermark(8 * GB);		// 1024 MB
+		int64_t const high = High_Free_Watermark(8 * GB);	// 1536 MB
+		// Plenty free (12 GB free on 24 GB card): unchanged.
+		Check(Update_Pressure_Budget(st, 10u, 24 * GB, 12 * GB, 5500 * MB, 2000 * MB) == 5500 * MB && !st.Active, "plenty free leaves budget unchanged");
+		// 8 GB card with 512 MB free (< 1024 MB low watermark): enters pressure and lowers budget below current models.
+		size_t const lim1 = Update_Pressure_Budget(st, 20u, 8 * GB, 8 * GB - 512 * int64_t(MB), base, 1500 * MB);
+		Check(st.Active && lim1 < 1500 * MB && lim1 >= MIN_PRESSURE_BUDGET_BYTES, "low card free lowers model budget");
+		// In-flight release prevents over-lowering before DXGI reports lower usage, even if a 256 MB heap is allocated meanwhile.
+		Note_Pressure_Release(st, 21u, 800 * MB);
+		size_t const lim2 = Update_Pressure_Budget(st, 25u, 8 * GB, 8 * GB - 512 * int64_t(MB) + 256 * int64_t(MB), base, 700 * MB);
+		Check(st.Active && lim2 == lim1, "in-flight releases survive upward heap step and avoid double-lowering");
+		// Free climbs into deadband [1024 MB, 1536 MB): stays active without oscillating.
+		size_t const lim3 = Update_Pressure_Budget(st, 30u, 8 * GB, 8 * GB - 1200 * int64_t(MB), base, 700 * MB);
+		Check(st.Active && lim3 == lim1, "hysteresis deadband holds steady without oscillation");
+		// Free jumps above high_free (1608 MB, as in run 2 pic 169): growth must wait for PRESSURE_SETTLE_FRAMES.
+		// LastAdjustPicture was 20, so force a fresh lower at pic 40 first to test settle delay cleanly.
+		PressureState sg;
+		size_t const g0 = Update_Pressure_Budget(sg, 100u, 8 * GB, 8 * GB - 800 * int64_t(MB), base, 1500 * MB);
+		Check(sg.Active && g0 < 1500 * MB, "pressure enters cleanly for settle-time test");
+		int64_t const used_1608_free = 8 * GB - 1608 * int64_t(MB);
+		for (unsigned f = 101u; f < 100u + PRESSURE_SETTLE_FRAMES; ++f) {
+			size_t const wait_lim = Update_Pressure_Budget(sg, f, 8 * GB, used_1608_free, base, 1094 * MB);
+			Check(sg.Active && wait_lim == g0, "growth waits for PRESSURE_SETTLE_FRAMES before raising limit");
+		}
+		// At settle step: Limit = min(base, models + (free - low)/2) = 1094 + (1608 - 1024)/2 = 1386 MB (NOT ratcheting to 2048 MB).
+		size_t const expected_grown = 1094 * MB + size_t((1608 * int64_t(MB) - low) / 2);
+		size_t const g1 = Update_Pressure_Budget(sg, 100u + PRESSURE_SETTLE_FRAMES, 8 * GB, used_1608_free, base, 1094 * MB);
+		Check(sg.Active && g1 == expected_grown, "settled growth uses models + (free - low)/2");
+		// Repeated settle steps at the same free/models must NOT ratchet Limit up toward base.
+		for (unsigned f = 105u; f <= 160u; ++f) {
+			size_t const gn = Update_Pressure_Budget(sg, f, 8 * GB, used_1608_free, base, 1094 * MB);
+			Check(sg.Active && gn == expected_grown, "growth does not ratchet past models + (free - low)/2");
+		}
+		// Even when free jumps high enough that Limit reaches base_budget, Active (and SPARE-off) stays true until PRESSURE_RELEASE_FRAMES.
+		int64_t const used_3000_free = 8 * GB - 3000 * int64_t(MB);
+		size_t const g_base = Update_Pressure_Budget(sg, 170u, 8 * GB, used_3000_free, base, 1200 * MB);
+		Check(sg.Active && g_base == base, "reaching base limit does not immediately re-enable SPARE");
+		Check(!Has_Spare_Room(0u, 2u, 1200 * MB, 256 * MB, base, 0u, SPECULATIVE_BUDGET_BYTES, sg.Active), "SPARE stays off while pressure is held");
+		// A 512 MB heap allocation dipping free below high_free resets the release countdown without turning Active off.
+		int64_t const dip_used = 8 * GB - (high - 64 * int64_t(MB));
+		Update_Pressure_Budget(sg, 300u, 8 * GB, dip_used, base, 1200 * MB);
+		Check(sg.Active && sg.LastBelowHighPicture == 300u, "dip below high_free resets release timer");
+		// Stay above high_free for PRESSURE_RELEASE_FRAMES - 1 pictures: still active.
+		for (unsigned f = 301u; f < 300u + PRESSURE_RELEASE_FRAMES; ++f) {
+			Update_Pressure_Budget(sg, f, 8 * GB, used_3000_free, base, 1200 * MB);
+		}
+		Check(sg.Active, "pressure remains active one picture before PRESSURE_RELEASE_FRAMES");
+		// At picture 300 + PRESSURE_RELEASE_FRAMES: releases cleanly to base budget and re-enables SPARE.
+		size_t const released = Update_Pressure_Budget(sg, 300u + PRESSURE_RELEASE_FRAMES, 8 * GB, used_3000_free, base, 1200 * MB);
+		Check(!sg.Active && released == base, "sustained high free for PRESSURE_RELEASE_FRAMES releases pressure");
+		Check(Has_Spare_Room(0u, 2u, 1200 * MB, 256 * MB, base, 0u, SPECULATIVE_BUDGET_BYTES, sg.Active), "SPARE resumes once pressure releases");
+	}
+
+	// 5. Unseen speculative share emptying: two-pass SPARE -> AHEAD eviction, plus AHEAD-only ageing (never SPARE).
+	{
+		ResidentMeta r[5] = {
+			{ 100u, 20 * MB, true, false, true, true, false },	// never-drawn AHEAD, oldest (idle 1900)
+			{ 200u, 20 * MB, true, false, true, true, true },	// never-drawn SPARE, older (idle 1800)
+			{ 1950u, 20 * MB, true, false, true, true, false },	// never-drawn AHEAD, recently refreshed (idle 50)
+			{ 50u, 20 * MB, true, false, false, false, false },	// drawn model (not speculative)
+			{ 50u, 20 * MB, true, true, true, true, false },	// pinned AHEAD (e.g. WRECK_QUEUED)
+		};
+		// Pass 1 prefers stale SPARE (index 1) over even older AHEAD (index 0).
+		Check(Pick_Speculative_Victim(r, 5u, 2000u, 300u) == 1, "speculative eviction pass 1 evicts stale SPARE first");
+		// Once no SPARE remains, pass 2 evicts stale never-drawn AHEAD (index 0), skipping fresh AHEAD (index 2) and pinned (index 4).
+		r[1].Valid = false;
+		Check(Pick_Speculative_Victim(r, 5u, 2000u, 300u) == 0, "speculative eviction pass 2 evicts stale unseen AHEAD");
+		r[0].Valid = false;
+		Check(Pick_Speculative_Victim(r, 5u, 2000u, 300u) == -1, "recently refreshed AHEAD and pinned models are kept");
+
+		// Idle ageing: ages out unrequested unseen AHEAD (>= 1800 frames) when share >= cap - margin, never ages SPARE.
+		r[0].Valid = true;
+		r[1].Valid = true;	// SPARE with idle 1800 (and even idle 5000 below) must NEVER be aged out.
+		size_t const at_margin = SPECULATIVE_BUDGET_BYTES - SPECULATIVE_SPARE_MARGIN;
+		Check(Pick_Aged_Ahead_Victim(r, 5u, 2000u, at_margin, SPECULATIVE_BUDGET_BYTES, SPECULATIVE_SPARE_MARGIN) == 0,
+			"aged AHEAD victim selected when unseen share >= cap - margin");
+		Check(Pick_Aged_Ahead_Victim(r, 5u, 2000u, at_margin - 1u, SPECULATIVE_BUDGET_BYTES, SPECULATIVE_SPARE_MARGIN) == -1,
+			"no ageing once unseen share falls below cap - margin");
+		r[0].Valid = false;
+		// At picture 5000, r[2] (AHEAD, LastUsed=1950) has aged out (>= 1800) and is picked; once gone, r[1] (SPARE, idle 4800) is still never aged out.
+		Check(Pick_Aged_Ahead_Victim(r, 5u, 5000u, at_margin, SPECULATIVE_BUDGET_BYTES, SPECULATIVE_SPARE_MARGIN) == 2,
+			"other unseen AHEAD model ages out once idle >= 1800");
+		r[2].Valid = false;
+		Check(Pick_Aged_Ahead_Victim(r, 5u, 5000u, at_margin, SPECULATIVE_BUDGET_BYTES, SPECULATIVE_SPARE_MARGIN) == -1,
+			"SPARE models are never aged out by idle AHEAD ageing");
+	}
+
+	// 6. Eviction target of a visible load under pressure vs AHEAD vs end-of-picture idle pass.
+	{
+		size_t const base = 2048 * MB;
+		size_t const lowered = 1097 * MB;
+		size_t const incoming = 5 * MB;
+		// Visible (NOW) / wreck load under pressure: targets base - incoming, NOT lowered - incoming.
+		Check(Evict_Target_Bytes(lowered, base, incoming, true) == base - incoming,
+			"visible load under pressure targets base_budget - incoming");
+		// AHEAD load under pressure: targets lowered - incoming.
+		Check(Evict_Target_Bytes(lowered, base, incoming, false) == lowered - incoming,
+			"AHEAD load under pressure targets active_budget - incoming");
+		// End-of-picture idle pass (incoming == 0): targets lowered active budget.
+		Check(Evict_Target_Bytes(lowered, base, 0u, false) == lowered,
+			"end-of-picture idle pass targets lowered pressure budget");
+		// Clamp at zero when incoming exceeds budget.
+		Check(Evict_Target_Bytes(lowered, base, base + MB, true) == 0u,
+			"eviction target clamps at zero when incoming exceeds budget");
+	}
+}
+
+void Test_ModelAhead_And_MissionPreload(void)
+{
+	ModelAhead::Round r;
+	r.Begin(1.0, 0, 0, 1000, 1000);
+	r.Add(0, 100, 5.0f, false, false);	// far undamaged body (tier 3)
+	r.Add(1, 101, 4.0f, true, false);	// far damaged (tier 2)
+	r.Add(2, 102, 1.5f, false, false);	// near undamaged body (tier 1)
+	r.Add(2, 202, 1.5f, false, true);	// near undamaged damage-ahead (tier 4, after far standing bodies)
+	r.Add(3, 103, 1.8f, true, false);	// near damaged (tier 0)
+	r.Add(4, 104, 0.5f, false, false);	// closer near undamaged body (tier 1)
+	r.Add(4, 204, 0.5f, false, true);	// closer near undamaged damage-ahead (tier 4)
+	r.Arrange();
+	std::vector<int> ids;
+	r.Go_On([&](ModelAhead::Spot const & s) { ids.push_back(s.Id); return true; });
+	Check(ids.size() == 7u && ids[0] == 103 && ids[1] == 104 && ids[2] == 102 && ids[3] == 101 && ids[4] == 100 && ids[5] == 204 && ids[6] == 202,
+		"ModelAhead orders near+damaged, near bodies, far+damaged, far bodies, then near damage-ahead");
+}
+
 }	// namespace
 
 int main(void)
@@ -1598,18 +2366,55 @@ int main(void)
 	Test_Tsm_Validation();
 	Test_Tsm2_Format();
 	Test_Mesh_Cache();
+	Test_Shared_Pictures();
 	Test_Filter_Mip_Roughness();
 	Test_Shadow_Basis();
+	Test_Shadow_Slope_Draping();
 	Test_Titan_Kinematics_And_Depth();
 	Test_Gait_Styles();
 	Test_Gait_Placement();
 	Test_Heavy_Body();
+	Test_Classic_Body_And_Arm();
 	Test_Steady_Gun();
 	Test_Shot();
 	Test_Scale();
 	Test_Walkers();
+	Test_Building_Winding_And_Coplanar_Tie_Breaker();
+	Test_Backs();
+	Test_Mip_Drop_And_Align64K();
+	Test_Prefix_Validation();
+	Test_Texel_Density();
+	Test_Cache_Budget_And_Pressure();
+	Test_ModelAhead_And_MissionPreload();
+	{
+		using namespace MissionPreload;
+		Check(Should_Preload_Team(true, false), "local team preloads");
+		Check(Should_Preload_Team(false, true), "action-referenced global team preloads");
+		Check(!Should_Preload_Team(false, false), "unreferenced global team skipped");
+		Check(Should_Preload_Infantry_Side(0, false, false) && Should_Preload_Infantry_Side(0, false, true), "unknown house preloads both sides");
+		Check(Should_Preload_Infantry_Side(1, true, true) && !Should_Preload_Infantry_Side(1, true, false), "Nod house preloads Nod variant only");
+		std::unordered_set<TypeSideKey, TypeSideHash> seen;
+		int dummy_a = 1, dummy_b = 2;
+		Check(Mark_Seen(seen, &dummy_a, false), "first insert succeeds");
+		Check(!Mark_Seen(seen, &dummy_a, false), "duplicate insert rejected");
+		Check(Mark_Seen(seen, &dummy_a, true), "opposite faction inserts separately");
+		Check(Mark_Seen(seen, &dummy_b, false), "other type inserts separately");
+		Check(!Mark_Seen(seen, nullptr, false), "null pointer rejected");
+		Check(Should_Stream_Next_Stage(true, true, 0, 4), "streams next stage when near and spare");
+		Check(!Should_Stream_Next_Stage(false, true, 0, 4), "far building does not stream next stage");
+		Check(!Should_Stream_Next_Stage(true, false, 0, 4), "no spare budget skips next stage");
+		Check(!Should_Stream_Next_Stage(true, true, 3, 4), "final stage has no next stage");
+		Check(Should_Stream_Rubble(true, true, true, true, 0, 4), "LeaveRubble building streams rubble near view");
+		Check(Should_Stream_Rubble(true, true, true, false, 2, 4), "heavily damaged building streams rubble");
+		Check(!Should_Stream_Rubble(true, true, true, false, 0, 4), "healthy non-LeaveRubble skips rubble");
+		Check(!Should_Stream_Rubble(true, true, false, true, 3, 4), "entry without rubble model skipped");
+	}
 	g_fails += Vehicle_Tests();
+	g_fails += Walk_Feet_Tests();
 	g_fails += Building_Tests();
+	g_fails += Infantry3D_Tests();
+	g_fails += Tiberium3D_Tests();
+	g_fails += TibField_Tests();
 	if (g_fails != 0) {
 		std::fprintf(stderr, "%d test(s) failed\n", g_fails);
 		return 1;

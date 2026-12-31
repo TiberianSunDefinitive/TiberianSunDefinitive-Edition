@@ -125,6 +125,34 @@ enum Stage {
 	S_Sim_Cpu,		// The game thread's own processor time in S_Sim_Total; other programs' load does not count in it.
 	S_Body_Cpu,		// The same for S_Body.
 	S_Zone_Reset,	// MapClass::Zone_Reset, wherever it was called from.
+	// What a camera zoom makes the picture wait for.
+	S_Zoom_Apply,	// Observer_Zoom_Apply: the glide and the view it resizes (inside S_Gs_Pre).
+	S_Preload,		// Vehicle3D and Building3D Preload (inside S_Gs_Pre).
+	S_End_Rec,		// GpuTerrain_End_Recording, whole: the sprites baked, the grass.
+	S_Hd_Build,		// Pictures of HD sprites built at a density (inside S_End_Rec).
+	S_Hd_Place,		// Their texels put on the page's rows (inside S_End_Rec).
+	S_Hd_Room,		// Make_Room and Tidy_Pages (inside S_End_Rec).
+	S_Hd_Send,		// The rows handed to the renderer (inside S_End_Rec).
+	S_Grass,		// GpuGrass_Prepare (inside S_End_Rec).
+	S_Blit,			// Blit_Display, whole.
+	S_Rec_Ended,	// GpuSprite_Render_Ended.
+	S_Sheet_Read,	// Ground pictures read for the pages (inside S_Terrain_Prep).
+	S_Sheet_Send,	// and handed to the renderer (inside S_Terrain_Prep).
+	S_Targets,		// Ensure_Render_Targets (inside S_Terrain_Prep).
+	S_Mesh_Load,	// Models taken over from the loaders and sent to the card.
+	S_Rt_Pso,		// Render thread: pipelines made since the last present.
+	// Not times: what the picture was drawn with, and what was brought in for it.
+	S_V_Zoom,		// The zoom shown.
+	S_V_View,		// The zoom the view is sized for.
+	S_V_Density,	// World supersampling.
+	S_V_Hd_Kb,		// Bytes sent to the pages of sprites.
+	S_V_Hd_Built,	// HD pictures built.
+	S_V_Hd_Pass,	// Passes over the records beyond the first.
+	S_V_Sheet_Kb,	// Bytes sent to the pages of ground pictures.
+	S_V_Psos,		// Pipelines made,
+	S_V_Psos_New,	// and those of them the disk cache did not have.
+	S_V_Rt_Mb,		// Change of the memory of render targets,
+	S_V_Tex_Mb,		// and of other textures.
 	S_Count
 };
 
@@ -143,6 +171,9 @@ inline char const * const Names[S_Count] = {
 	"gv_light", "gv_world", "gv_objects", "gv_material", "gv_mirror", "gv_ui", "gv_show", "gv_haze", "gv_post", "gv_hdr",
 	"gv_overlays", "gv_waves", "gv_other",
 	"ai_houses", "ai_teams", "sim_cpu", "body_cpu", "zone_reset",
+	"zoom_apply", "preload", "end_rec", "hd_build", "hd_place", "hd_room", "hd_send", "grass", "blit", "rec_ended",
+	"sheet_read", "sheet_send", "targets", "mesh_load", "rt_pso",
+	"v_zoom", "v_view", "v_density", "v_hd_kb", "v_hd_built", "v_hd_pass", "v_sheet_kb", "v_psos", "v_psos_new", "v_rt_mb", "v_tex_mb",
 };
 static_assert(sizeof(Names) / sizeof(Names[0]) == S_Count, "every stage needs a name");
 
@@ -220,7 +251,7 @@ struct Scope {
 };
 
 // Time since the previous mark, filed under the label of the phase that just ended. Off until
-// Load_Begin, which the scenario loader calls only for a benchmark launch.
+// Load_Begin, which the scenario loader calls.
 inline void Load_Begin()
 {
 	State & st = Get();
@@ -238,6 +269,22 @@ inline void Load_Mark(char const * ended_phase)
 	Clock::time_point const now = Clock::now();
 	st.LoadPhases.emplace_back(ended_phase, std::chrono::duration<double, std::milli>(now - st.LoadLast).count());
 	st.LoadLast = now;
+}
+
+// Ends the load that Load_Begin began: its phases in one line, for the log.
+inline std::string Load_End()
+{
+	State & st = Get();
+	st.LoadOn = false;
+	double total = 0.0;
+	std::string line;
+	for (auto const & phase : st.LoadPhases) {
+		total += phase.second;
+		if (phase.second >= 10.0) {
+			line += ", " + phase.first + " " + std::to_string((int)phase.second);
+		}
+	}
+	return(std::to_string((int)total) + " ms" + line);
 }
 
 // Times a stretch with Stop(stage), for code where a scope block would not fit.
@@ -377,9 +424,7 @@ inline void End_Iteration()
 		st.Calls.push_back(st.CurCalls[s]);
 	}
 	st.Rows.push_back(r);
-	if ((st.Rows.size() & 1023) == 0) {
-		Dump();
-	}
+	// Not while it runs: writing the file takes as long as ten pictures. What a crash leaves is the log.
 }
 
 }	// namespace FrameProf

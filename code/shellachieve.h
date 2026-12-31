@@ -30,7 +30,8 @@ void Shell_Draw_Achievement_Badge(ShellCanvasClass & canvas, int index, float cx
 // size receives the size used.
 std::string Shell_Achievement_Fit(ShellCanvasClass & canvas, char const * text, ShellFontType font, float & size, float min_size, float width);
 
-// The panel of the score and debrief screens that names what the match earned, given by id.
+// The panel of the score and debrief screens that names what the match earned, given by id, and its height.
+float const SHELL_EARNED_H = 200.0f;
 // Draws nothing when ids is empty.
 void Shell_Draw_Earned_Panel(ShellCanvasClass & canvas, float x, float y, float w, float h, std::vector<std::string> const & ids);
 

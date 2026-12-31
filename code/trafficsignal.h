@@ -8,8 +8,10 @@
  ******************************************************************************/
 
 // Pure-logic state machine for British Columbia traffic signals, controlled crossings,
-// and Canadian railway grade crossings. Presentation only: reads RenderInterp::Game_Seconds()
-// and never touches simulation state, RNG, saves, or checksums.
+// and Canadian railway grade crossings.
+//
+// The lights that cars and people obey (Cross_Signal, Walk_Signal) count whole ticks. The simulation asks with its own tick,
+// the picture and the lamp light with the tick the frame shows, so all of them see the same light. The rest is presentation.
 
 #pragma once
 
@@ -92,12 +94,142 @@ inline double Wrap_Positive(double value, double period)
 }
 
 // Nearby intersections share a phase. Use the junction origin for poles on opposite sides of a block boundary.
-inline double Intersection_Phase_Offset(int cell_x, int cell_y)
+inline std::uint32_t Intersection_Phase_Bits(int cell_x, int cell_y)
 {
 	int const gx = (cell_x >= 0) ? (cell_x / 6) : ((cell_x - 5) / 6);
 	int const gy = (cell_y >= 0) ? (cell_y / 6) : ((cell_y - 5) / 6);
-	std::uint32_t const h = Hash_U32(static_cast<std::uint32_t>(gx) * 73856093u ^ static_cast<std::uint32_t>(gy) * 19349663u ^ 0x54524631u);
-	return static_cast<double>(h & 0xFFFFFFu) / static_cast<double>(0x1000000);
+	return Hash_U32(static_cast<std::uint32_t>(gx) * 73856093u ^ static_cast<std::uint32_t>(gy) * 19349663u ^ 0x54524631u) & 0xFFFFFFu;
+}
+
+
+inline double Intersection_Phase_Offset(int cell_x, int cell_y)
+{
+	return static_cast<double>(Intersection_Phase_Bits(cell_x, cell_y)) / static_cast<double>(0x1000000);
+}
+
+
+constexpr int CLOCK_TICKS = 15;			// One second.
+constexpr int CROSS_CYCLE_TICKS = 210;		// Both roads of a junction have had their turn.
+constexpr int WALK_CYCLE_TICKS = 360;		// A crossing between junctions.
+
+enum class Axis : unsigned char
+{
+	ALONG_X,
+	ALONG_Y
+};
+
+enum class Light : unsigned char
+{
+	GREEN,
+	AMBER,
+	RED
+};
+
+struct Signal
+{
+	Light Colour = Light::GREEN;	// What the cars see.
+	bool Walk = false;				// The walking man: people may step off the kerb across this road.
+	int Rest = 0;					// Ticks until the colour changes.
+	int Frame = 0;					// The picture of the pole.
+};
+
+
+constexpr Axis Other_Axis(Axis axis)
+{
+	return axis == Axis::ALONG_X ? Axis::ALONG_Y : Axis::ALONG_X;
+}
+
+
+inline int Cycle_Tick(int origin_x, int origin_y, std::int64_t tick, int cycle)
+{
+	std::int64_t const phase = (static_cast<std::int64_t>(Intersection_Phase_Bits(origin_x, origin_y)) * cycle) >> 24;
+	std::int64_t const at = (tick + phase) % cycle;
+	return static_cast<int>(at < 0 ? at + cycle : at);
+}
+
+
+/// <summary>
+/// The light of a junction for the traffic along one road. Each road has green for 78 ticks and amber for 20, and the other
+/// follows 7 ticks later.
+/// </summary>
+/// <param name="origin_x">The junction's northwest cell.</param>
+/// <param name="origin_y">The junction's northwest cell.</param>
+/// <param name="approach">The way the traffic goes.</param>
+/// <param name="tick">The tick of the simulation, or the one the picture shows.</param>
+inline Signal Cross_Signal(int origin_x, int origin_y, Axis approach, std::int64_t tick)
+{
+	constexpr int GREEN_ENDS = 78;
+	constexpr int AMBER_ENDS = 98;
+	constexpr int CLEAR = 7;
+	constexpr int HALF = CROSS_CYCLE_TICKS / 2;
+
+	int const both = Cycle_Tick(origin_x, origin_y, tick, CROSS_CYCLE_TICKS);
+	int const at = approach == Axis::ALONG_X ? both : (both + HALF) % CROSS_CYCLE_TICKS;
+	Signal signal;
+	if (at < GREEN_ENDS) {
+		signal.Rest = GREEN_ENDS - at;
+	} else if (at < AMBER_ENDS) {
+		signal.Colour = Light::AMBER;
+		signal.Rest = AMBER_ENDS - at;
+		signal.Frame = 1;
+	} else {
+		signal.Colour = Light::RED;
+		signal.Walk = at >= AMBER_ENDS + CLEAR;
+		signal.Rest = CROSS_CYCLE_TICKS - at;
+		signal.Frame = both >= HALF + AMBER_ENDS ? 3 : 2;
+	}
+	return signal;
+}
+
+
+/// <summary>
+/// The light of a crossing between junctions. The green flashes until the light is about to change; the people have the walking
+/// man for the first half of the red and the flashing hand for the rest.
+/// </summary>
+inline Signal Walk_Signal(int origin_x, int origin_y, std::int64_t tick)
+{
+	constexpr int FLASH_ENDS = 210;
+	constexpr int GREEN_ENDS = 240;
+	constexpr int AMBER_ENDS = 263;
+	constexpr int WALK_ENDS = 315;
+
+	int const at = Cycle_Tick(origin_x, origin_y, tick, WALK_CYCLE_TICKS);
+	Signal signal;
+	if (at < GREEN_ENDS) {
+		signal.Rest = GREEN_ENDS - at;
+		signal.Frame = at >= FLASH_ENDS ? 2 : at % CLOCK_TICKS < 8 ? 0 : 1;
+	} else if (at < AMBER_ENDS) {
+		signal.Colour = Light::AMBER;
+		signal.Rest = AMBER_ENDS - at;
+		signal.Frame = 3;
+	} else {
+		signal.Colour = Light::RED;
+		signal.Walk = at < WALK_ENDS;
+		signal.Rest = WALK_CYCLE_TICKS - at;
+		signal.Frame = signal.Walk ? 4 : 5;
+	}
+	return signal;
+}
+
+
+/// <summary>
+/// May somebody who needs so many ticks for the road step off the kerb now?
+/// </summary>
+constexpr bool May_Step_Off(Signal const & signal, int ticks_across)
+{
+	return signal.Walk && signal.Rest >= ticks_across;
+}
+
+
+inline bool Is_Cross_Mode(Mode mode)
+{
+	return mode == Mode::CYCLE_EW || mode == Mode::CYCLE_NS;
+}
+
+
+inline bool Is_Walk_Mode(Mode mode)
+{
+	return mode == Mode::BC_PED_EW || mode == Mode::BC_PED_NS;
 }
 
 inline int Frame_Of(Mode mode, double clock_s, int cell_x, int cell_y, int body_frames, bool rail_approaching, float rail_dist01)
@@ -105,27 +237,14 @@ inline int Frame_Of(Mode mode, double clock_s, int cell_x, int cell_y, int body_
 	if (body_frames <= 1) return 0;
 	double const safe_clock = std::isfinite(clock_s) ? clock_s : 0.0;
 	double const phase = Intersection_Phase_Offset(cell_x, cell_y);
+	std::int64_t const tick = static_cast<std::int64_t>(std::floor(safe_clock * CLOCK_TICKS + 1.0e-6));
 	int frame = 0;
 
 	switch (mode) {
-	case Mode::CYCLE_EW: {
-		// 14.0s synchronized cycle: EW green [0,5.2), amber [5.2,6.5), red [6.5,13.5), all-red [13.5,14.0).
-		double const t = Wrap_Positive(safe_clock + phase * 14.0, 14.0);
-		if (t < 5.2) frame = 0;
-		else if (t < 6.5) frame = 1;
-		else if (t < 13.5) frame = 2;
-		else frame = 3;
+	case Mode::CYCLE_EW:
+	case Mode::CYCLE_NS:
+		frame = Cross_Signal(cell_x, cell_y, mode == Mode::CYCLE_EW ? Axis::ALONG_X : Axis::ALONG_Y, tick).Frame;
 		break;
-	}
-	case Mode::CYCLE_NS: {
-		// Opposite 14.0s phase: red [0,7.0), NS green [7.0,12.2), amber [12.2,13.5), all-red [13.5,14.0).
-		double const t = Wrap_Positive(safe_clock + phase * 14.0, 14.0);
-		if (t < 7.0) frame = 2;
-		else if (t < 12.2) frame = 0;
-		else if (t < 13.5) frame = 1;
-		else frame = 3;
-		break;
-	}
 	case Mode::FLASH_RED:
 	case Mode::FLASH_AMBER: {
 		double const t = Wrap_Positive(safe_clock + phase, 1.0);
@@ -142,16 +261,9 @@ inline int Frame_Of(Mode mode, double clock_s, int cell_x, int cell_y, int body_
 		break;
 	}
 	case Mode::BC_PED_EW:
-	case Mode::BC_PED_NS: {
-		// BC MVA s.131 24.0s pedestrian-controlled cycle: 1 Hz flashing green rest [0,14.0).
-		double const t = Wrap_Positive(safe_clock + phase * 24.0, 24.0);
-		if (t < 14.0) frame = (Wrap_Positive(t, 1.0) < 0.5) ? 0 : 1;
-		else if (t < 16.0) frame = 2;
-		else if (t < 17.5) frame = 3;
-		else if (t < 21.0) frame = 4;
-		else frame = 5;
+	case Mode::BC_PED_NS:
+		frame = Walk_Signal(cell_x, cell_y, tick).Frame;
 		break;
-	}
 	case Mode::SPECIAL_XWALK: {
 		double const t = Wrap_Positive(safe_clock + phase, 1.0);
 		frame = (t < 0.5) ? 0 : 1;
@@ -270,19 +382,19 @@ inline bool Match_Prefix_Number(char const * name, char const * prefix, int min_
 	return true;
 }
 
-// Tokyo places poles diagonally outside the corners, starting in the northwest and proceeding counterclockwise.
-template<typename WidthAt>
-inline void Tokyo_Junction_Origin(char const * name, int & x, int & y, WidthAt width_at)
+// Generated crossings use the four facing variants in E, N, W, S order.
+inline char const * PNW_Pedestrian_Pole(int lanes, int facing)
 {
-	int number = 0;
-	if (!Match_Prefix_Number(name, "TKYSIGN", 1, 4, number) || name[9] != '\0') return;
-	bool const east = number >= 3;
-	bool const south = number == 2 || number == 3;
-	int const width = width_at(x + (east ? -1 : 1), y + (south ? -1 : 1));
-	if (width == 2 || width == 3) {
-		x += east ? -width : 1;
-		y += south ? -width : 1;
-	}
+	static constexpr char const * POLES[] = {"PNWPED01", "PNWPED02", "PNWPED03", "PNWPED04"};
+	return lanes >= 2 && facing >= 0 && facing < 4 ? POLES[facing] : nullptr;
+}
+
+
+inline bool Pedestrian_Indicator(char const * name)
+{
+	int num = 0;
+	return Match_Prefix_Number(name, "PNWPED", 1, 4, num)
+		|| Match_Prefix_Number(name, "PNWSPX", 1, 2, num);
 }
 
 
@@ -290,9 +402,6 @@ inline bool Signal_Arm(char const * name, int & x, int & y)
 {
 	int num = 0;
 	bool matched = Match_Prefix_Number(name, "PNWTRF", 1, 16, num)
-		|| Match_Prefix_Number(name, "TKYSIGN", 1, 4, num)
-		|| Match_Prefix_Number(name, "PNWPED", 1, 4, num)
-		|| Match_Prefix_Number(name, "PNWSPX", 1, 2, num)
 		|| Match_Prefix_Number(name, "PNWXNG", 1, 4, num)
 		|| Match_Prefix_Number(name, "TKYSIGN", 1, 4, num)
 		|| Match_Prefix_Number(name, "TKYXNG", 1, 4, num);
@@ -304,6 +413,171 @@ inline bool Signal_Arm(char const * name, int & x, int & y)
 	y = WAY[(num - 1) % 4][1];
 	return true;
 }
+
+
+// A junction, or the zebra of a crossing between junctions, as its tile lies on the road. No width: neither.
+struct Site
+{
+	int X = 0;
+	int Y = 0;
+	int Width = 0;
+	int Height = 0;
+
+	bool Is_Any(void) const { return Width > 0; }
+	bool Is_Junction(void) const { return Width > 1 && Height > 1; }
+	bool operator==(Site const &) const = default;
+};
+
+struct Pole
+{
+	Mode Kind = Mode::NONE;
+	char const * Name = nullptr;
+};
+
+// Outside the corners in the order of the pole numbers: northwest, southwest, southeast, northeast.
+constexpr int CORNERS[4][2] = { { -1, -1 }, { -1, 1 }, { 1, 1 }, { 1, -1 } };
+
+
+/// <summary>
+/// Which junction or crossing does a pole belong to? It stands diagonally outside a corner, by its number in a certain one; two
+/// junctions close together would else both claim it. A turned copy of a map has poles at other corners.
+/// </summary>
+/// <param name="site_at">Fetches the Site a cell is part of.</param>
+/// <returns>Returns with the site, or one without a width.</returns>
+template<typename SiteAt>
+inline Site Site_Of_Pole(Pole const & pole, int x, int y, SiteAt site_at)
+{
+	if (!Is_Cross_Mode(pole.Kind) && !Is_Walk_Mode(pole.Kind)) return Site();
+	int number = 0;
+	bool const numbered = Match_Prefix_Number(pole.Name, "TKYSIGN", 1, 4, number) || Match_Prefix_Number(pole.Name, "PNWTRF", 1, 4, number);
+	for (int i = 0; i < 4; ++i) {
+		int const corner = numbered ? (number - 1 + i) % 4 : i;
+		int const out_x = CORNERS[corner][0];
+		int const out_y = CORNERS[corner][1];
+		Site const site = site_at(x - out_x, y - out_y);
+		if (site.Is_Any() && site.Is_Junction() == Is_Cross_Mode(pole.Kind)
+			&& x == (out_x < 0 ? site.X - 1 : site.X + site.Width) && y == (out_y < 0 ? site.Y - 1 : site.Y + site.Height)) {
+			return site;
+		}
+	}
+	return Site();
+}
+
+
+/// <summary>
+/// The light of a junction or crossing for the traffic along one road, whichever of its poles still stand.
+/// </summary>
+/// <param name="pole_at">Fetches the Pole in a cell.</param>
+/// <returns>bool; Is there a light?</returns>
+template<typename SiteAt, typename PoleAt>
+inline bool Site_Signal(Site const & site, Axis approach, std::int64_t tick, SiteAt site_at, PoleAt pole_at, Signal & signal)
+{
+	if (!site.Is_Any()) return false;
+	for (auto const & corner : CORNERS) {
+		int const x = corner[0] < 0 ? site.X - 1 : site.X + site.Width;
+		int const y = corner[1] < 0 ? site.Y - 1 : site.Y + site.Height;
+		Pole const pole = pole_at(x, y);
+		if (!(Site_Of_Pole(pole, x, y, site_at) == site)) continue;
+		if (Is_Walk_Mode(pole.Kind)) {
+			signal = Walk_Signal(site.X, site.Y, tick);
+			return true;
+		}
+		int arm_x = 0;
+		int arm_y = 0;
+		if (!Signal_Arm(pole.Name, arm_x, arm_y)) continue;
+		// The arm reaches out over the road whose cars look at it, so it lies across their way.
+		Axis const seen_by = arm_x != 0 ? Axis::ALONG_Y : Axis::ALONG_X;
+		Axis const shows = pole.Kind == Mode::CYCLE_EW ? Axis::ALONG_X : Axis::ALONG_Y;
+		signal = Cross_Signal(site.X, site.Y, seen_by == shows ? approach : Other_Axis(approach), tick);
+		return true;
+	}
+	return false;
+}
+
+
+/// <summary>
+/// What must a car in this cell stop for when its light is red? It stands before the zebra, which lies between it and the
+/// junction. Inside a junction and on a zebra it drives on, unless the zebra is all the room there is behind another junction.
+/// </summary>
+/// <param name="dx">The way it goes, one cell along one axis.</param>
+/// <param name="dy">The way it goes, one cell along one axis.</param>
+template<typename SiteAt>
+inline Site Stop_Before(int x, int y, int dx, int dy, SiteAt site_at)
+{
+	if ((dx == 0) == (dy == 0) || site_at(x, y).Is_Any()) return Site();
+	Site const next = site_at(x + dx, y + dy);
+	if (next.Is_Any()) {
+		return !next.Is_Junction() || site_at(x - dx, y - dy).Is_Any() ? next : Site();
+	}
+	Site const beyond = site_at(x + 2 * dx, y + 2 * dy);
+	return beyond.Is_Junction() ? beyond : Site();
+}
+
+
+/// <summary>
+/// Whose light holds for somebody about to step on a cell of a road? That of the junction at whose arm, up to two cells out, or in
+/// whose middle it lies, or of the crossing.
+/// </summary>
+/// <param name="dx">The way they go.</param>
+/// <param name="dy">The way they go.</param>
+/// <param name="across">Receives the way the cars go which they walk across.</param>
+template<typename SiteAt>
+inline Site Crossed_Site(int x, int y, int dx, int dy, SiteAt site_at, Axis & across)
+{
+	Site const here = site_at(x, y);
+	if (here.Is_Any()) {
+		across = here.Is_Junction() ? ((dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? Axis::ALONG_Y : Axis::ALONG_X)
+			: here.Width > here.Height ? Axis::ALONG_Y : Axis::ALONG_X;
+		return here;
+	}
+	for (int out = 1; out <= 2; ++out) {
+		for (int side = 0; side < 4; ++side) {
+			static constexpr int WAY[4][2] = { { 1, 0 }, { 0, -1 }, { -1, 0 }, { 0, 1 } };
+			Site const site = site_at(x + WAY[side][0] * out, y + WAY[side][1] * out);
+			if (site.Is_Any()) {
+				across = WAY[side][0] != 0 ? Axis::ALONG_X : Axis::ALONG_Y;
+				return site;
+			}
+		}
+	}
+	return Site();
+}
+
+
+/// <summary>
+/// Must a car wait here for its light? It stops for amber as well: it is asked only while it can still halt in its cell.
+/// </summary>
+template<typename SiteAt, typename PoleAt>
+inline bool Car_Must_Wait(int x, int y, int dx, int dy, std::int64_t tick, SiteAt site_at, PoleAt pole_at)
+{
+	Signal signal;
+	return Site_Signal(Stop_Before(x, y, dx, dy, site_at), dx != 0 ? Axis::ALONG_X : Axis::ALONG_Y, tick, site_at, pole_at, signal)
+		&& signal.Colour != Light::GREEN;
+}
+
+
+/// <summary>
+/// Must somebody wait before stepping on this cell of a road?
+/// </summary>
+/// <param name="ticks_per_cell">How long they take for a cell. Nobody starts who would not reach the other side in time.</param>
+/// <param name="speed">Leptons a tick. Above 0 it tells how long a step across a corner takes, which is longer than one along a side.</param>
+template<typename SiteAt, typename PoleAt>
+inline bool Walker_Must_Wait(int x, int y, int dx, int dy, int ticks_per_cell, std::int64_t tick, SiteAt site_at, PoleAt pole_at, int speed = 0)
+{
+	Axis across = Axis::ALONG_X;
+	Site const site = Crossed_Site(x, y, dx, dy, site_at, across);
+	Signal signal;
+	if (!Site_Signal(site, across, tick, site_at, pole_at, signal)) return false;
+	constexpr int LONGEST = 90;		// The slowest on the widest road would else never find the time.
+	int const cells = across == Axis::ALONG_X ? site.Height : site.Width;
+	if (speed > 0) {
+		int const component = across == Axis::ALONG_X ? dy : dx;
+		int const step = std::max(1, (component < 0 ? -component : component) * speed / 256);
+		ticks_per_cell = (256 + step - 1) / step;
+	}
+	return !May_Step_Off(signal, std::min(cells * ticks_per_cell, LONGEST));
+}
+
 
 inline bool Is_Rail_Crossing_Prop(char const * name)
 {

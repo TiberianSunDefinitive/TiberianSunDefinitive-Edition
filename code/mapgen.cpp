@@ -12,14 +12,17 @@
  ******************************************************************************/
 
 #include "always.h"
+#include "badlandsfloodruntime.h"
 #include "mapgenhouses.h"
 
 #include "mapgen.h"
 #include "gamemode.h"
 
 #include "_astar.h"
+#include "_logic.h"
 #include "_map.h"
 #include "_palette.h"
+#include "_rect.h"
 #include "_rules.h"
 #include "_tactica.h"
 #include "_theater.h"
@@ -37,6 +40,7 @@
 #include "cell.h"
 #include "conquer.h"
 #include "coord.h"
+#include "crc.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "ebolt.h"
@@ -55,6 +59,7 @@
 #include "laser.h"
 #include "light.h"
 #include "lowbridge.h"
+#include "modemaps.h"
 #include "halfcliff.h"
 #include "narrowhigh.h"
 #include "suspension_math.h"
@@ -73,15 +78,18 @@
 #include "rmgedge.h"
 #include "rmgheights.h"
 #include "rmghut.h"
+#include "rmgplace.h"
 #include "rmgroad.h"
 #include "rmgroadlay.h"
 #include "rmgroadnet.h"
+#include "rmgshore.h"
 #include "rmgspeed.h"
 #include "rmgspread.h"
 #include "rmgstarts.h"
 #include "rmgsymmetry.h"
 #include "rmgtech.h"
 #include "rmgtopo.h"
+#include "rmgregions.h"
 #include "rmgtown.h"
 #include "rmgway.h"
 #include "rmgveinhole.h"
@@ -95,6 +103,7 @@
 #include "tactical.h"
 #include "tag.h"
 #include "tagtype.h"
+#include "teamtype.h"
 #include "terrain.h"
 #include "terrtype.h"
 #include "theatertraits.h"
@@ -116,7 +125,9 @@
 #include "ramp.hh"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdio>
 #include <deque>
 #include <map>
 #include <new>
@@ -128,6 +139,12 @@
 bool (*RMGCallback)() = MapGen_Call_Back;
 bool RMGQuietProgress = false;
 int RMGProgressPercent = 0;
+static int RMGProgressBase = 0;
+static int RMGProgressSpan = 100;
+static int RMGProgressHighWater = 0;
+static int RMGProgressFloor = 0;		// How far the builds before this one of the same press had come.
+static int RMGProgressPresses = 0;
+static bool RMGProgressDialogOpen = false;
 bool RMGCacheHit = false;
 bool RMGBenchNoCache = false;
 
@@ -137,6 +154,7 @@ INT_PTR CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, 
 double Random_Fraction(void);
 unsigned int Pick_Random_UInt(unsigned int minval, unsigned int maxval);
 DynamicVectorClass<Cell> * Pick_Spread_Cells(DynamicVectorClass<Cell> & cells);
+bool RMG_Near_Contamination(Cell const & cell);
 namespace { bool Is_Tech_Structure_Type(BuildingTypeClass const * type); }
 namespace {
 	void Generate_Narrow_High_Bridges(void);
@@ -158,7 +176,8 @@ TheaterType Biome_Theater(int biome)
 		THEATER_TEMPERATE,		/// Desert
 		THEATER_TEMPERATE,		/// Mutated
 		THEATER_PACIFICNW,		/// Pacific Northwest
-		THEATER_TOKYO			/// Tokyo
+		THEATER_TOKYO,			/// Tokyo
+		THEATER_BADLANDS
 	};
 	static_assert(ARRAY_SIZE(_theaters) == BIOME_COUNT);
 	static_assert((int)BIOME_COUNT == (int)Atmosphere::ENV_COUNT, "a map's biome number picks its environment (atmosphere.h)");
@@ -376,7 +395,19 @@ bool Can_Plant_Orbit(Cell const orbit[4], int count, bool keep_off_inviolate)
 	return(true);
 }
 
-bool Can_Place_Linked_Bridge_Hut(Cell const & cell, Rect const * bridge)
+OverlayType Narrow_Bridge_Overlay(Rect const & bridge, bool horizontal, int x, int y)
+{
+	int const lanes = horizontal ? bridge.Height : bridge.Width;
+	LowBridgeFamily const family = lanes == 1 ? LowBridgeFamily::Single : LowBridgeFamily::Narrow;
+	int const along = horizontal ? x - bridge.X : y - bridge.Y;
+	int const length = horizontal ? bridge.Width : bridge.Height;
+	if (along == 0) return Low_Bridge_Piece_Overlay(family, horizontal ? 21 : 23);
+	if (along == length - 1) return Low_Bridge_Piece_Overlay(family, horizontal ? 19 : 25);
+	return Low_Bridge_Piece_Overlay(family, horizontal ? 1 + x % 4 : 10 + y % 4);
+}
+
+
+bool Can_Place_Linked_Bridge_Hut(Cell const & cell, Rect const * bridge, bool planned = false, bool horizontal = false)
 {
 	if (!My_In_Radar(cell)) {
 		return(false);
@@ -394,7 +425,12 @@ bool Can_Place_Linked_Bridge_Hut(Cell const & cell, Rect const * bridge)
 	return(RMGHut::Linked_To_Destroyable_Low_Bridge(
 		cell.X, cell.Y, c.Height,
 		[](int px, int py) { return(My_In_Radar(Cell(px, py))); },
-		[](int px, int py) { return(Map[Cell(px, py)].Overlay); },
+		[&](int px, int py) {
+			if (planned && target != nullptr && RMGHut::In_Box(px, py, *target)) {
+				return Narrow_Bridge_Overlay(*bridge, horizontal, px, py);
+			}
+			return Map[Cell(px, py)].Overlay;
+		},
 		[](int px, int py) { return(Map[Cell(px, py)].Height); },
 		target,
 		0));
@@ -747,33 +783,60 @@ bool Transform_Paved_Road_Tile(IsometricTileType ittype, Cell const & origin, RM
 	int const med = IsometricTileTypeClass::Medians;
 
 	auto map_180 = [&](IsometricTileType t) -> IsometricTileType {
-		if (t == pr + 5) return((IsometricTileType)(pr + 7));
-		if (t == pr + 7) return((IsometricTileType)(pr + 5));
-		if (t == pr + 9) return((IsometricTileType)(pr + 10));
-		if (t == pr + 10) return((IsometricTileType)(pr + 9));
-		if (t == pr + 12) return((IsometricTileType)(pr + 13));
-		if (t == pr + 13) return((IsometricTileType)(pr + 12));
-		if (t == pre + 0) return((IsometricTileType)(pre + 2));
-		if (t == pre + 2) return((IsometricTileType)(pre + 0));
-		if (t == pre + 1) return((IsometricTileType)(pre + 3));
-		if (t == pre + 3) return((IsometricTileType)(pre + 1));
+		if (pr != ISOTILE_INVALID) {
+			if (t == pr + 5) return((IsometricTileType)(pr + 7));
+			if (t == pr + 7) return((IsometricTileType)(pr + 5));
+			if (t == pr + 6) return((IsometricTileType)(pr + 8));
+			if (t == pr + 8) return((IsometricTileType)(pr + 6));
+			if (t == pr + 9) return((IsometricTileType)(pr + 10));
+			if (t == pr + 10) return((IsometricTileType)(pr + 9));
+			if (t == pr + 12) return((IsometricTileType)(pr + 13));
+			if (t == pr + 13) return((IsometricTileType)(pr + 12));
+		}
+		if (pre != ISOTILE_INVALID) {
+			if (t == pre + 0) return((IsometricTileType)(pre + 2));
+			if (t == pre + 2) return((IsometricTileType)(pre + 0));
+			if (t == pre + 1) return((IsometricTileType)(pre + 3));
+			if (t == pre + 3) return((IsometricTileType)(pre + 1));
+		}
+		if (med != ISOTILE_INVALID) {
+			if (t == med + 0) return((IsometricTileType)(med + 2));
+			if (t == med + 2) return((IsometricTileType)(med + 0));
+			if (t == med + 3) return((IsometricTileType)(med + 5));
+			if (t == med + 5) return((IsometricTileType)(med + 3));
+			if (t == med + 6) return((IsometricTileType)(med + 8));
+			if (t == med + 8) return((IsometricTileType)(med + 6));
+			if (t == med + 9) return((IsometricTileType)(med + 11));
+			if (t == med + 11) return((IsometricTileType)(med + 9));
+		}
 		return(t);
 	};
 
 	auto map_swap = [&](IsometricTileType t) -> IsometricTileType {
-		if (t == pr + 0) return((IsometricTileType)(pr + 1));
-		if (t == pr + 1) return((IsometricTileType)(pr + 0));
-		if (t == pr + 3) return((IsometricTileType)(pr + 3));
-		if (t == pr + 5 || t == pr + 7) return((IsometricTileType)(pr + 3));
-		if (t == pr + 9) return((IsometricTileType)(pr + 13));
-		if (t == pr + 13) return((IsometricTileType)(pr + 9));
-		if (t == pr + 10) return((IsometricTileType)(pr + 12));
-		if (t == pr + 12) return((IsometricTileType)(pr + 10));
-		if (t == pre + 0) return((IsometricTileType)(pre + 3));
-		if (t == pre + 3) return((IsometricTileType)(pre + 0));
-		if (t == pre + 2) return((IsometricTileType)(pre + 1));
-		if (t == pre + 1) return((IsometricTileType)(pre + 2));
-		if (t >= med && t < med + 20) return(IsometricTileTypeClass::PaveTile);
+		if (pr != ISOTILE_INVALID) {
+			if (t == pr + 0) return((IsometricTileType)(pr + 1));
+			if (t == pr + 1) return((IsometricTileType)(pr + 0));
+			if (t == pr + 3) return((IsometricTileType)(pr + 3));
+			// Reversible T-junction transpose: (x,y)->(y,x) swaps N(y=0)<->W(x=0) (pr+5<->pr+8) and S(y=2)<->E(x=2) (pr+7<->pr+6).
+			if (t == pr + 5) return((IsometricTileType)(pr + 8));
+			if (t == pr + 8) return((IsometricTileType)(pr + 5));
+			if (t == pr + 7) return((IsometricTileType)(pr + 6));
+			if (t == pr + 6) return((IsometricTileType)(pr + 7));
+			if (t == pr + 9) return((IsometricTileType)(pr + 13));
+			if (t == pr + 13) return((IsometricTileType)(pr + 9));
+			if (t == pr + 10) return((IsometricTileType)(pr + 12));
+			if (t == pr + 12) return((IsometricTileType)(pr + 10));
+		}
+		if (pre != ISOTILE_INVALID) {
+			if (t == pre + 0) return((IsometricTileType)(pre + 3));
+			if (t == pre + 3) return((IsometricTileType)(pre + 0));
+			if (t == pre + 2) return((IsometricTileType)(pre + 1));
+			if (t == pre + 1) return((IsometricTileType)(pre + 2));
+		}
+		if (med != ISOTILE_INVALID && t >= med && t < med + 14) {
+			static int const swap_med[14] = { 5, 4, 3, 2, 1, 0, 11, 10, 9, 8, 7, 6, 13, 12 };
+			return((IsometricTileType)(med + swap_med[t - med]));
+		}
 		return(t);
 	};
 
@@ -1303,13 +1366,17 @@ void MapRegionClass::Delete_All_Regions(void)
 }
 
 
+// Town placement consults Is_Not_Inviolate. Keep its temporary exclusion separate
+// from the permanent reservations that the mender and slope pass must respect.
+static bool ProtectTownSlopes = false;
+
 /// <summary>
 /// Determines if the generator may still alter this cell.
 /// </summary>
 /// <returns>bool; Is the cell still unprotected?</returns>
 bool MapRegionClass::CellData::Is_Not_Inviolate(Cell const &cell)
 {
-	return(!MapRegionClass::Get_Cell_Data(cell).Inviolate);
+	return !MapRegionClass::Get_Cell_Data(cell).Inviolate && !(ProtectTownSlopes && RMG_Is_Urban_Setback(cell.X, cell.Y));
 }
 
 
@@ -2482,7 +2549,12 @@ static void Apply_Organic_Cliff_Topography(RMGSymmetry::Mode sym)
 			Cell const c(x, y);
 			if (!My_In_Radar(c)) continue;
 			CellClass const & cell = Map[c];
-			if (cell.Is_Tile_With_Water() || cell.Is_Tile_Swamp() || cell.Is_Tile_Shore()) {
+			bool const ice = cell.Land_Type() == LAND_ICE
+				|| RMGPlace::Is_In_Tiles(cell, IsometricTileTypeClass::Ice1Set, ICE1_COUNT)
+				|| RMGPlace::Is_In_Tiles(cell, IsometricTileTypeClass::Ice2Set, ICE2_COUNT)
+				|| RMGPlace::Is_In_Tiles(cell, IsometricTileTypeClass::Ice3Set, ICE3_COUNT)
+				|| RMGPlace::Is_In_Tiles(cell, IsometricTileTypeClass::IceShoreSet, ICE_SHORE_COUNT);
+			if (cell.Is_Tile_With_Water() || cell.Is_Tile_Swamp() || cell.Is_Tile_Shore() || ice) {
 				for (int dy = -RMGTopo::WATER_MARGIN; dy <= RMGTopo::WATER_MARGIN; dy++) {
 					for (int dx = -RMGTopo::WATER_MARGIN; dx <= RMGTopo::WATER_MARGIN; dx++) {
 						if (grid.In(x + dx, y + dy)) {
@@ -2503,7 +2575,9 @@ static void Apply_Organic_Cliff_Topography(RMGSymmetry::Mode sym)
 		}
 	}
 
-	RMGTopo::Shape_Elevation(grid, RMG_Terrain_Seed() ^ 0x544F504Fu);
+	unsigned const seed = RMG_Terrain_Seed() ^ 0x544F504Fu;
+	RMGRegions::Draw(grid, seed);
+	RMGTopo::Shape_Elevation(grid, seed);
 
 	for (int y = 0; y < stride; y++) {
 		for (int x = 0; x < stride; x++) {
@@ -2532,7 +2606,7 @@ bool MapRegionClass::Make_Regions(void)
 	if (sym != RMGSymmetry::Mode::None) {
 		Symmetrize_Cell_Heights(sym, false);
 	}
-	if (Rulesets::Is_Definitive() && RandomMapGen.SeedData.Is_Mended() && !Session.IsWDT && RandomMapGen.SeedData.Biome != BIOME_TUNDRA) {
+	if (Rulesets::Is_Definitive() && RandomMapGen.SeedData.Is_Mended() && !Session.IsWDT) {
 		Apply_Organic_Cliff_Topography(sym);
 	}
 	Separate_Steep_Heights(sym);
@@ -2878,16 +2952,18 @@ bool MapRegionClass::Connect_Regions_With_Bridge(MapRegionClass * region1, MapRe
 						}
 					}
 
-					if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X + b.Width, b.Y - 2, 6, 6), false) && cap_a) {
-						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 10), Cell(b.X + b.Width, b.Y));
-					} else {
-						MapGeneratorClass::Place_Tile(IsometricTileTypeClass::PavedRoadEnds, Cell(b.X + b.Width, b.Y));
-					}
+					if (RandomMapGen.SeedData.Biome != BIOME_BADLANDS) {
+						if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X + b.Width, b.Y - 2, 6, 6), false) && cap_a) {
+							MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 10), Cell(b.X + b.Width, b.Y));
+						} else {
+							MapGeneratorClass::Place_Tile(IsometricTileTypeClass::PavedRoadEnds, Cell(b.X + b.Width, b.Y));
+						}
 
-					if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X - 6, b.Y - 2, 6, 6), false) && cap_b) {
-						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 9), Cell(b.X - 4, b.Y));
-					} else {
-						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 2), Cell(b.X - 1, b.Y));
+						if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X - 6, b.Y - 2, 6, 6), false) && cap_b) {
+							MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 9), Cell(b.X - 4, b.Y));
+						} else {
+							MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 2), Cell(b.X - 1, b.Y));
+						}
 					}
 
 					if (!Place_Bridge_Hut(Rect(b.X, b.Y - 1, 2, 5), &b)) {
@@ -2914,16 +2990,18 @@ bool MapRegionClass::Connect_Regions_With_Bridge(MapRegionClass * region1, MapRe
 						}
 					}
 
-					if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X - 2, b.Y - 6, 7, 6), false) && cap_a) {
-						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 13), Cell(b.X, b.Y - 4));
-					} else {
-						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 1), Cell(b.X, b.Y - 1));
-					}
+					if (RandomMapGen.SeedData.Biome != BIOME_BADLANDS) {
+						if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X - 2, b.Y - 6, 7, 6), false) && cap_a) {
+							MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 13), Cell(b.X, b.Y - 4));
+						} else {
+							MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 1), Cell(b.X, b.Y - 1));
+						}
 
-					if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X - 2, b.Y + b.Height, 7, 6), false) && cap_b) {
-						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 12), Cell(b.X, b.Y + b.Height));
-					} else {
-						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 3), Cell(b.X, b.Y + b.Height));
+						if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X - 2, b.Y + b.Height, 7, 6), false) && cap_b) {
+							MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 12), Cell(b.X, b.Y + b.Height));
+						} else {
+							MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 3), Cell(b.X, b.Y + b.Height));
+						}
 					}
 
 					if (!Place_Bridge_Hut(Rect(b.X - 1, b.Y, 5, 2), &b)) {
@@ -3146,7 +3224,7 @@ static bool Is_River_Dry(int region_id)
 void MapRegionClass::Make_Region_Connections(void)
 {
 	if (ContainsWater) {
-		bool const is_dry = RandomMapGen.Has_Coasts() && Is_River_Dry(ID);
+		bool const is_dry = RandomMapGen.Uses_River_Beds() && Is_River_Dry(ID);
 		for (int i = 0; i < NeighborRegions->Count() - 1; i++) {
 			MapRegionClass * region = From_ID((*NeighborRegions)[i]);
 			if (region->NeighborRegions->Count() > 1 || region->CellCount > 50) {
@@ -3154,7 +3232,7 @@ void MapRegionClass::Make_Region_Connections(void)
 					MapRegionClass * region2 = From_ID((*NeighborRegions)[k]);
 					if ((region2->NeighborRegions->Count() > 1 || region2->CellCount > 50) && !region2->ContainsWater) {
 						if (region2->CellHeight == region->CellHeight && region->CellHeight == CellHeight) {
-							bool const is_spanned = (!is_dry || Pick_Random_UInt(0, 2) == 0) && Connect_Regions_With_Bridge(region, region2);
+							bool const is_spanned = (!is_dry || (RandomMapGen.Has_Coasts() && Pick_Random_UInt(0, 2) == 0)) && Connect_Regions_With_Bridge(region, region2);
 							if (is_spanned || is_dry) {
 								Note_Join(region->ID, region2->ID);
 							}
@@ -3211,7 +3289,9 @@ void MapRegionClass::Make_Region_Connections(void)
 void MapRegionClass::Join_Cut_Off_Regions(void)
 {
 	Recount_All_Cells();
-	int const least = RandomMapGen.LocalWidth * RandomMapGen.LocalHeight / 100;
+	// Shelves of 30-150 cells are worth a ramp as well: a threshold of a hundredth of the map left them cut off.
+	int const play_area = RandomMapGen.LocalWidth * RandomMapGen.LocalHeight;
+	int const least = std::clamp(play_area / 260, 24, 48);
 	std::set<std::pair<int, int>> failed;
 
 	while (true) {
@@ -3487,7 +3567,7 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 			if ((mask & MG_FACINGF_SW) != 0) {
 				++c1.X;
 			}
-			result = try_ramp(RMGSymmetry::RampKind::CornerNE, c1, c2);
+			result = try_ramp(RMGSymmetry::RampKind::CornerSE, c1, c2);
 		}
 
 		if (!result && (mask & (MG_FACINGF_SW | MG_FACINGF_W | MG_FACINGF_NW)) == 0
@@ -3589,7 +3669,7 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 					result = try_ramp(RMGSymmetry::RampKind::East, Cell(cell.X + 1, cell.Y + 4), Cell(cell.X + 1, cell.Y - 4));
 				}
 
-				if (!result && (mask & MG_FACINGF_S) == 0) {
+				if (!result && (mask & MG_FACINGF_N) == 0) {
 					result = try_ramp(RMGSymmetry::RampKind::North, Cell(cell.X + 4, cell.Y - 1), Cell(cell.X - 4, cell.Y - 1));
 				}
 
@@ -5196,6 +5276,7 @@ static bool Dialog_Build(HWND window, bool full_init)
 	int const first = seed.Seed;
 	int const tries = Session.IsWDT ? RMGStarts::FALLBACK_TRIES : 1;
 	bool built = false;
+	RMGProgressPress const press;
 	for (int attempt = 0; attempt < tries && !built; attempt++) {
 		if (attempt > 0) {
 			seed.Seed = RMGStarts::Fallback_Seed(first, attempt);
@@ -5617,10 +5698,103 @@ void Clean_Up_RMCache(void)
 }
 
 
+namespace {
+
+using SeedSettings = std::array<int, 28>;
+
+SeedSettings Settings_Of(MapSeedClass const & s)
+{
+	// Create_Tiberium lets no creatures loose in a blue zone, so there the lifeforms choice changes nothing on the map.
+	int const wildlife = Theater_Traits(Biome_Theater(s.Biome)).IsBlueZone ? 0 : s.TiberiumWildlife;
+	return {s.Biome, s.Hills, s.Time, s.WaterAmount, s.NumPlayers, s.Tiberium, s.TiberiumLayout, s.Vegetation,
+		s.Cities, s.Width, s.Height, s.Accessibility, s.Cliffs, s.Seed, wildlife, s.VeinholeMonsters,
+		s.TechStructures, s.Symmetry, s.UseTechStructures, s.UseIonStorms, s.UseBlueTiberium, s.UseTransitions,
+		Rulesets::Active(), Addon_Enabled(ADDON_FIRESTORM) ? 1 : 0, Session.IsWDT ? 1 : 0,
+		Session.IsWDT ? Session.WDTTerritory : -1, RMG_Ion_Storms_Applied(s) ? 1 : 0, RMG_OUTPUT_REVISION};
+}
+
+
+struct TerrainChoice {
+	SeedSettings Settings{};
+	int Retry = -1;
+	bool Clean = false;
+
+	std::string Context() const
+	{
+		uint64_t hash = 14695981039346656037ull;
+		uint32_t tag = 0;
+		for (int value : Settings) hash = RMGDigest::Mix(hash, tag++, value);
+		hash = RMGDigest::Mix(hash, tag++, Retry);
+		hash = RMGDigest::Mix(hash, tag, Clean ? 1 : 0);
+		char text[17];
+		RMGDigest::Format(hash, text, sizeof(text));
+		return text;
+	}
+
+	int For(MapSeedClass const & seed) const
+	{
+		return Retry >= 0 && Retry <= RMGStarts::TERRAIN_RETRIES && Settings == Settings_Of(seed) ? Retry : -1;
+	}
+};
+
+
+TerrainChoice Read_Terrain(MapSeedClass const & seed, int retry, int clean, char const * context)
+{
+	if (retry < 0 || retry > RMGStarts::TERRAIN_RETRIES || (clean != 0 && clean != 1)) return {};
+	TerrainChoice const choice{Settings_Of(seed), retry, clean != 0};
+	return choice.Context() == context ? choice : TerrainChoice{};
+}
+
+
+bool Is_Clean_Terrain(RMGStarts::Verdict const & verdict, int retry, int cells)
+{
+	// A fault-free incumbent prevents Is_Taken from relaxing its gates on the last retry.
+	return RMGStarts::Is_Taken(verdict, RMGStarts::Verdict{true}, retry, cells);
+}
+
+
+TerrainChoice PreviewTerrain;
+TerrainChoice LoadedTerrain;
+bool ScenarioRetry = false;
+
+}
+
+void RMG_Begin_Progress(void)
+{
+	if (RMGProgressPresses > 0) {
+		RMGProgressFloor = RMGProgressHighWater;
+		return;
+	}
+	RMGProgressFloor = 0;
+	RMGProgressHighWater = 0;
+	RMGProgressPercent = 0;
+}
+
+
+RMGProgressPress::RMGProgressPress(void)
+{
+	if (RMGProgressPresses == 0) RMG_Begin_Progress();
+	RMGProgressPresses++;
+}
+
+
+RMGProgressPress::~RMGProgressPress(void)
+{
+	RMGProgressPresses--;
+	if (RMGProgressPresses == 0) RMGProgressFloor = 0;
+}
+
+
+static void Show_Percent(int percent)
+{
+	RMGProgressPercent = RMGProgressPresses > 0 ? std::max(RMGProgressPercent, percent) : percent;
+}
+
+
 // The last stretch of a build (the preview and the files) moves the shell's progress ring on too.
 static void Ring_Progress(int percent)
 {
-	RMGProgressPercent = percent;
+	Show_Percent(percent);
 	if (RMGCallback != NULL) RMGCallback();
 }
 
@@ -5637,6 +5811,7 @@ static void Ring_Progress(int percent)
 /// <returns>bool; Was the map built? A map without a start for every player is not cached or written.</returns>
 bool Do_Random_Map(HWND dialog, bool (*callback)())
 {
+	if (!ModeMaps::Is_Worker()) ModeMaps::Stop_Worker();
 	// The generator names the houses, which a caller ahead of any lobby has not had read yet.
 	if (HouseTypes.Count() == 0) {
 		Prepare_Side_Roster();
@@ -5653,7 +5828,7 @@ bool Do_Random_Map(HWND dialog, bool (*callback)())
 	char name[128];
 	memset(name, 0, sizeof(name));
 	strncpy(name, "rmcache\\", sizeof(name));
-	strncat(name, digest, sizeof(name));
+	strncat(name, digest, sizeof(name) - strlen(name) - 1);
 	delete [] digest;
 	char revision[16];
 	_snprintf(revision, sizeof(revision), "-r%d%s.mmp", RMG_OUTPUT_REVISION, Definitive_Map_Dressing() ? "" : "c");
@@ -5672,13 +5847,19 @@ bool Do_Random_Map(HWND dialog, bool (*callback)())
 
 	// The cached files are the very files a build writes (see below), so a hit copies them back as they are.
 	if (!RMGBenchNoCache && cfile.Is_Available() && GetFileAttributesA(sidename) != INVALID_FILE_ATTRIBUTES) {
-		if (CopyFileA(name, "RandMap.img", FALSE) && CopyFileA(sidename, "RandMap.img.pv4", FALSE)) {
+		char counts[128] = {};
+		RawFileClass countfile(countname.c_str());
+		if (countfile.Is_Available()) countfile.Read(counts, sizeof(counts) - 1);
+		int retry = -1;
+		int clean = -1;
+		char context[18] = {};
+		TerrainChoice choice;
+		if (std::sscanf(counts, "tech=%*d veinholes=%*d retry=%d clean=%d context=%17s", &retry, &clean, context) == 3) {
+			choice = Read_Terrain(RandomMapGen.SeedData, retry, clean, context);
+		}
+		if (choice.Retry >= 0 && CopyFileA(name, "RandMap.img", FALSE) && CopyFileA(sidename, "RandMap.img.pv4", FALSE)) {
+			PreviewTerrain = choice;
 			RMGCacheHit = true;
-			char counts[64] = {};
-			RawFileClass countfile(countname.c_str());
-			if (countfile.Is_Available()) {
-				countfile.Read(counts, sizeof(counts) - 1);
-			}
 			RandomMapGen.Placed = RMGPlaced::Parse(counts);
 			return(true);
 		}
@@ -5712,11 +5893,15 @@ bool Do_Random_Map(HWND dialog, bool (*callback)())
 			Write_PCX_File(file, *RandomMapGen.MapPreview->Get_Preview_Surface(), &GamePalette);
 			CreateDirectoryA("rmcache", NULL);
 			RandomMapGen.MapPreview->Write_Raw("RandMap.img.pv4");
-			CopyFile("RandMap.img", name, FALSE);
-			CopyFileA("RandMap.img.pv4", sidename, FALSE);
-			std::string const counts = RMGPlaced::Text(RandomMapGen.Placed);
-			RawFileClass countfile(countname.c_str());
-			countfile.Write(counts.c_str(), (int)counts.size());
+			// Different contexts share a filename, so retire the old context before replacing either picture.
+			int const retry = PreviewTerrain.For(RandomMapGen.SeedData);
+			if (retry >= 0 && (DeleteFileA(countname.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND)
+				&& CopyFileA("RandMap.img", name, FALSE) && CopyFileA("RandMap.img.pv4", sidename, FALSE)) {
+				std::string const counts = RMGPlaced::Text(RandomMapGen.Placed) + " retry=" + std::to_string(retry)
+					+ " clean=" + std::to_string(PreviewTerrain.Clean) + " context=" + PreviewTerrain.Context();
+				RawFileClass countfile(countname.c_str());
+				countfile.Write(counts.c_str(), (int)counts.size());
+			}
 			Clean_Up_RMCache();
 		}
 		delete RandomMapGen.MapPreview;
@@ -5731,6 +5916,7 @@ bool Do_Random_Map(HWND dialog, bool (*callback)())
 
 bool Render_Random_Map_Preview(char const * path, bool (*callback)())
 {
+	if (!ModeMaps::Is_Worker()) ModeMaps::Stop_Worker();
 	if (path == NULL || path[0] == '\0' || RandomMapGen.SeedData.Seed < 0) {
 		return(false);
 	}
@@ -5740,7 +5926,7 @@ bool Render_Random_Map_Preview(char const * path, bool (*callback)())
 
 	bool const quiet = RMGQuietProgress;
 	RMGQuietProgress = true;
-	RMGProgressPercent = 0;
+	RMG_Begin_Progress();
 	RMGCallback = callback;
 	RandomMapGen.SeedData.Callback = callback;
 	bool const built = RandomMapGen.Generate_Random_Map(true, NULL);
@@ -5759,10 +5945,10 @@ bool Render_Random_Map_Preview(char const * path, bool (*callback)())
 	bool written = false;
 	if (built && RandomMapGen.MapPreview != NULL) {
 		// The last stretch moves the progress ring on to its end, as in Do_Random_Map.
-		RMGProgressPercent = RMGSpeed::RING_PREVIEW;
+		Show_Percent(RMGSpeed::RING_PREVIEW);
 		if (callback != NULL) callback();
 		RandomMapGen.MapPreview->Create_Preview();
-		RMGProgressPercent = RMGSpeed::RING_DONE;
+		Show_Percent(RMGSpeed::RING_DONE);
 		written = RandomMapGen.MapPreview->Write_Raw(path);
 		delete RandomMapGen.MapPreview;
 		RandomMapGen.MapPreview = NULL;
@@ -6104,7 +6290,8 @@ void MapSeedClass::Set_Settings(HWND dialog)
 		TXT_BIOME_DESERT,
 		TXT_BIOME_MUTATED,
 		TXT_BIOME_PACIFICNW,
-		TXT_BIOME_TOKYO
+		TXT_BIOME_TOKYO,
+		TXT_BIOME_BADLANDS
 	};
 
 	static int _time_names[TIME_OF_DAY_COUNT] = {
@@ -6359,7 +6546,8 @@ void MapSeedClass::Randomize(void)
 {
 	WDTTerritory *wdt = NULL;
 
-	int const last_biome = Biome_Is_Offered(BIOME_TOKYO) ? BIOME_TOKYO : (Biome_Is_Offered(BIOME_PACIFICNW) ? BIOME_PACIFICNW : BIOME_MUTATED);
+	int last_biome = BIOME_COUNT - 1;
+	while (last_biome > BIOME_MUTATED && !Biome_Is_Offered(last_biome)) --last_biome;
 	if (Session.IsWDT) {
 
 		wdt = WDT_Get_Territory(Session.WDTTerritory);
@@ -6518,6 +6706,9 @@ void MapSeedClass::Fixup_WDT_Settings(void)
 					break;
 				case 6:
 					Biome = BIOME_TOKYO;
+					break;
+				case 7:
+					Biome = BIOME_BADLANDS;
 					break;
 				default:
 					Biome = BIOME_TEMPERATE;
@@ -6809,6 +7000,13 @@ bool MapSeedClass::Save_File(const char * file_name, const char * descr)
 		ini.Put_Bool("RandomMap", "UseIonStorms", UseIonStorms);
 		ini.Put_Bool("RandomMap", "UseBlueTiberium", UseBlueTiberium);
 		ini.Put_Bool("RandomMap", "UseTransitions", UseTransitions);
+		ini.Put_String("Basic", "TiberiumDeathToVisceroid", TiberiumWildlife > 0 ? "yes" : "no");
+		int const retry = PreviewTerrain.For(*this);
+		if (is_shared && retry >= 0) {
+			ini.Put_Int("MapSeed", "Retry", retry, 0);
+			ini.Put_Int("MapSeed", "RetryClean", PreviewTerrain.Clean ? 1 : 0, 0);
+			ini.Put_String("MapSeed", "RetryContext", PreviewTerrain.Context().c_str());
+		}
 		return(ini.Save(file) > 0);
 	}
 	return(false);
@@ -6895,6 +7093,11 @@ bool MapSeedClass::Load_File(const char * file_name)
 			Fixup_Settings();
 			if (seed == -1) {
 				Seed = -1;
+			}
+			if (this == &RandomMapGen.SeedData) {
+				char context[18] = {};
+				ini.Get_String("MapSeed", "RetryContext", "", context, sizeof(context));
+				LoadedTerrain = Read_Terrain(*this, ini.Get_Int("MapSeed", "Retry", -1), ini.Get_Int("MapSeed", "RetryClean", -1), context);
 			}
 			return(true);
 		}
@@ -7139,12 +7342,54 @@ static void Clear_Start_Waypoint_Flags(int num_players)
 /// StartsPlaced says how many starts the best attempt managed.</returns>
 bool MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 {
+	// The preview process makes the tour's battlefields itself, and must not close its own handles here.
+	if (!ModeMaps::Is_Worker()) ModeMaps::Stop_Worker();
+	ScenarioRetry = false;
+	RMGProgressBase = 0;
+	RMGProgressSpan = 85;
+	RMG_Begin_Progress();
+	RMGProgressDialogOpen = false;
+	if (!Scen->IsReadingScenario && !RMGQuietProgress) {
+		Progress.Initialize(100, 1, true);
+		Progress.Set_Graphic_Data("PROGBAR2.SHP");
+		Progress.Display_Progress();
+		RMGProgressDialogOpen = true;
+	}
+	struct ProgressDialogGuard {
+		ProgressScreenClass & Screen;
+		~ProgressDialogGuard(void) {
+			if (RMGProgressDialogOpen) {
+				Screen.End_Dialog();
+				RMGProgressDialogOpen = false;
+			}
+			RMGProgressBase = 0;
+			RMGProgressSpan = 100;
+		}
+	} progress_guard{Progress};
+
+	TerrainChoice const loaded = std::exchange(LoadedTerrain, TerrainChoice{});
+	int const saved = !full_init && Scen->IsReadingScenario ? loaded.For(SeedData) : -1;
+	if (saved >= 0) {
+		RMGProgressBase = 0;
+		RMGProgressSpan = 85;
+		RMGStarts::Verdict verdict;
+		auto valid = [&]() {
+			return loaded.Clean ? Is_Clean_Terrain(verdict, saved, LocalWidth * LocalHeight) : verdict.HasStarts;
+		};
+		if (Build_Random_Map(false, dialog, saved, valid, verdict)) return true;
+	}
+	auto accept = [&](int retry, bool clean) {
+		if (!Scen->IsReadingScenario) PreviewTerrain = {Settings_Of(SeedData), retry, clean};
+		return true;
+	};
 	/*
 	 * A terrain on which the starts do not all fit, a start or much of the ground is cut off, or a hole
 	 * anyone would see stays open is laid out again from a seed derived from the map's seed by fixed
 	 * arithmetic (RMGStarts::Terrain_Seed), so every machine builds the same map from the same settings.
 	 * The first build uses the map's seed itself. RMGStarts::Verdict holds the rule.
 	 */
+	// Partition 0..85% monotonically across retry attempts; post-acceptance slopes/sidewalks finish 88..100% once.
+	static int const ATTEMPT_BOUNDS[RMGStarts::TERRAIN_RETRIES + 2] = { 0, 58, 67, 73, 78, 82 };
 	int placed = 0;
 	int tried = 0;
 	RMGStarts::Verdict verdicts[RMGStarts::TERRAIN_RETRIES + 1];
@@ -7153,12 +7398,14 @@ bool MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 		if (retry > 0) {
 			DebugString("RMG: Laying out fresh terrain (retry %d of %d)\n", retry, RMGStarts::TERRAIN_RETRIES);
 		}
+		RMGProgressBase = ATTEMPT_BOUNDS[retry];
+		RMGProgressSpan = ATTEMPT_BOUNDS[retry + 1] - ATTEMPT_BOUNDS[retry];
 		RMGStarts::Verdict & verdict = verdicts[retry];
 		if (Build_Random_Map(full_init, dialog, retry, [&](void) { return(RMGStarts::Is_Taken(verdict, best, retry, LocalWidth * LocalHeight)); }, verdict)) {
 			if (retry > 0) {
 				DebugString("RMG: Built on terrain retry %d\n", retry);
 			}
-			return(true);
+			return accept(retry, Is_Clean_Terrain(verdict, retry, LocalWidth * LocalHeight));
 		}
 		tried++;
 		placed = std::max(placed, StartsPlaced);
@@ -7174,9 +7421,11 @@ bool MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 		best = verdicts[retry];
 		DebugString("RMG: No terrain is without a fault; the one of retry %d is built as it is (%d starts cut off, %d.%02d%% of the land lost, %d px bare)\n",
 			retry, best.StartsOff, best.LandLost / 100, best.LandLost % 100, best.BarePixels);
+		RMGProgressBase = 82;
+		RMGProgressSpan = 3;
 		RMGStarts::Verdict verdict;
 		if (Build_Random_Map(full_init, dialog, retry, [&](void) { return(RMGStarts::Is_Kept(verdict, verdicts, tried, retry)); }, verdict)) {
-			return(true);
+			return accept(retry, false);
 		}
 		placed = std::max(placed, StartsPlaced);
 		verdicts[retry] = verdict;
@@ -7236,14 +7485,14 @@ static void Wipe_Waters(void)
 // counts as closed ground here: the zones leave it out, but nothing removes a bridge repair hut that fills a passage.
 static void Judge_Land(bool check_starts, RMGStarts::Verdict & verdict)
 {
-	if (!RandomMapGen.SeedData.Is_Mended()) {
-		return;
-	}
+	bool const wash = check_starts && RandomMapGen.SeedData.Biome == BIOME_BADLANDS && RandomMapGen.SeedData.WaterAmount < 65;
+	if (!RandomMapGen.SeedData.Is_Mended() && !wash) return;
 	std::vector<CellZoneStruct *> built;
 	Map.Reset_Iterator();
 	for (CellClass * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
 		CellZoneStruct & zone = Map.CellZones[Map.Get_Cell_Zone_Index(cptr->CellID)];
-		if (zone.Passability == PASSABLE_LAND && cptr->Cell_Building() != NULL) {
+		// Leave the elevated zone connections intact while closing only the underlying bed.
+		if (zone.Passability == PASSABLE_LAND && (cptr->Cell_Building() != NULL || (wash && !cptr->Is_Overlay_Low_Bridge() && BadlandsFlood::Wet_Twin(*cptr) >= 0))) {
 			zone.Passability = PASSABLE_NO;
 			built.push_back(&zone);
 		}
@@ -7253,7 +7502,7 @@ static void Judge_Land(bool check_starts, RMGStarts::Verdict & verdict)
 	verdict.StartsOff = 0;
 	if (check_starts) {
 		for (int i = 0; i < RandomMapGen.SeedData.Start_Count(); i++) {
-			if (Map.Get_Cell_Zone(Scen->Get_Waypoint_Cell(i), MZONE_NORMAL, false) != ground.MainZone) {
+			if ((wash && !ground.MainCells) || Map.Get_Cell_Zone(Scen->Get_Waypoint_Cell(i), MZONE_NORMAL, false) != ground.MainZone) {
 				DebugString("RMG: Start %d does not lie on the main land\n", i + 1);
 				verdict.StartsOff++;
 			}
@@ -7288,10 +7537,6 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 {
 	auto give_up = [this](void) {
 		Cleanup();
-		Update_Progress(100);
-		if (!RMGQuietProgress) {
-			Progress.End_Dialog();
-		}
 		return(false);
 	};
 	unsigned const terrain_seed = RMGStarts::Terrain_Seed(SeedData.Seed, retry);
@@ -7302,25 +7547,16 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 	RMGHoleCount = RMGHoleReport();
 	RMGBankCells.clear();
 	RMG_Clear_Planned_Rails();
+	RMG_Forget_Towns();
 	RMG_Clear_Tokyo_City_State();
 	RMGRandom = Random2Class(terrain_seed);
 	RMGGaussian = NormalDistribution(Random_Fraction);
 
 	if (RMGCallback != NULL) RMGCallback();
 
-	RMGProgressPercent = 0;
-
-	// A caller that draws its own progress (the v2 shell) does without the progress dialog.
-	if (!Scen->IsReadingScenario && !RMGQuietProgress) {
-		Progress.Initialize(100, 1, true);
-		Progress.Set_Graphic_Data("PROGBAR2.SHP");
-		Progress.Display_Progress();
-	}
-
-	if (RMGCallback != NULL) RMGCallback();
-
 	DebugString("RMG: Init random map\n");
 
+	BadlandsFlood::Reset();
 	Init_Map(full_init);
 
 	if (RMGCallback != NULL) RMGCallback();
@@ -7338,8 +7574,13 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 
 	RMG_Prepare_Mountains(terrain_seed);
 	Waters = RMGCoast::WaterPlan();
+	bool const badlands = SeedData.Biome == BIOME_BADLANDS;
 	if (SeedData.WaterAmount != 0) {
-		if (Has_Coasts()) {
+		if (badlands) {
+			// An inland basin. At high water the wash gives way to a perennial river.
+			Waters.HasRiver = true;
+			Waters.IsDry = SeedData.WaterAmount < 65 && RMG_Has_Dry_River_Tiles();
+		} else if (Has_Coasts()) {
 			Waters = RMGCoast::Plan_Water(SeedData.WaterAmount, Is_Symmetry_Active(), RMG_Has_Dry_River_Tiles(), Pick_Random_UInt);
 		}
 		Seed_Water();
@@ -7352,6 +7593,9 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 			}
 			Wipe_Waters();
 			Seed_Water();
+		}
+		if (SeedData.Is_Mended()) {
+			RMG_Mend_Shores();
 		}
 	}
 
@@ -7502,6 +7746,10 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 		cptr = Map.Iterate();
 	}
 
+	if (badlands && SeedData.Cliffs > 0) {
+		RMG_Raise_Badlands(terrain_seed);
+	}
+
 	Update_Progress(80);
 
 	if (RMGCallback != NULL) RMGCallback();
@@ -7517,12 +7765,18 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 
 	RMG_Prepare_Farms(terrain_seed);
 	RMG_Prepare_Airports();
+	RMG_Plan_Rail_Corridor(terrain_seed);
+	if (SeedData.Biome != BIOME_TOKYO) {
+		RMG_Hold_Rail_Ground(true);		// The city plans round the railway by itself.
+	}
 	if (SeedData.Biome == BIOME_TOKYO) {
-		RMG_Plan_Rail_Corridor(terrain_seed);
 		RMG_Generate_Tokyo_City(terrain_seed);
 	} else if (SeedData.Biome == BIOME_TEMPERATE || SeedData.Biome == BIOME_DESERT || SeedData.Biome == BIOME_MUTATED || SeedData.Biome == BIOME_PACIFICNW) {
+		ProtectTownSlopes = SeedData.Is_Mended();
+		if (ProtectTownSlopes) RMG_Prepare_PNW_Setback();
 		RMG_Prepare_Towns(terrain_seed);
 		Generate_Urban_Areas();
+		ProtectTownSlopes = false;
 	} else {
 		Generate_Rural_Areas();
 	}
@@ -7559,20 +7813,22 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 	DebugString("RMG: Generating elevated bridges\n");
 	Generate_Narrow_High_Bridges();
 
-	if (SeedData.Biome != BIOME_TOKYO) {
-		RMG_Plan_Rail_Corridor(terrain_seed);
-	}
-
-	RMG_Plan_Beaches();
-	RMG_Build_Lonely_Houses();
-	RMG_Lay_Ways(terrain_seed);
-	if (Rulesets::Is_Definitive() && SeedData.Is_Mended() && !Session.IsWDT) {
-		RMG_Lay_Airports(terrain_seed);
-		RMG_Lay_Harbors(terrain_seed);
-	}
-	RMG_Lay_Road_Creeks(terrain_seed);
-	if (Rulesets::Is_Definitive() && SeedData.Is_Mended() && !Session.IsWDT) {
-		RMG_Lay_Farms();
+	RMG_Hold_Rail_Ground(false);
+	if (badlands) {
+		RMG_Lay_Ways(terrain_seed);
+	} else {
+		RMG_Plan_Beaches();
+		RMG_Build_Lonely_Houses();
+		bool const modern = Rulesets::Is_Definitive() && SeedData.Is_Mended() && !Session.IsWDT;
+		RMG_Lay_Ways(terrain_seed);
+		if (modern) {
+			RMG_Lay_Harbors(terrain_seed);
+			RMG_Lay_Airports(terrain_seed);
+		}
+		RMG_Lay_Road_Creeks(terrain_seed);
+		if (Rulesets::Is_Definitive() && SeedData.Is_Mended() && !Session.IsWDT) {
+			RMG_Lay_Farms();
+		}
 	}
 
 	// All that can bar a way stands now, so a map that is refused for it is refused before its hills and plants are made.
@@ -7588,18 +7844,21 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 
 	// Between two cliffs that stand for good, and never closing a way, so the verdict above holds for the tunnels as well.
 	RMG_Lay_Tunnels(terrain_seed);
-
 	if (Rulesets::Is_Definitive() && SeedData.Is_Mended() && !Session.IsWDT) {
 		RMG_Stitch_Tunnel_Roads(terrain_seed);
 		RMG_Stamp_Dirt_Road_Slopes(terrain_seed);
 		RMG_Mend_Vehicular_Road_Ends(terrain_seed);
 	}
-
 	RMG_Lay_Rails(terrain_seed);
 
 	DebugString("RMG: Creating hills\n");
 	RMG_Remember_Levels();
 	Generate_Hills();
+	if (badlands) RMG_Paint_Badlands(terrain_seed);
+
+	if (SeedData.Is_Mended() && (SeedData.Biome == BIOME_TEMPERATE || SeedData.Biome == BIOME_DESERT || SeedData.Biome == BIOME_MUTATED || SeedData.Biome == BIOME_PACIFICNW)) {
+		RMG_Prepare_PNW_Setback();
+	}
 
 	Update_Progress(90);
 
@@ -7614,7 +7873,11 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 
 	DebugString("RMG: Creating LATs, rocks etc\n");
 
-	if (SeedData.Biome == BIOME_DESERT || SeedData.Biome == BIOME_TEMPERATE || SeedData.Biome == BIOME_MUTATED || SeedData.Biome == BIOME_PACIFICNW || SeedData.Biome == BIOME_TOKYO) {
+	if (badlands) {
+		Seed_Vegetation();
+		Generate_Vegetation();
+		RMG_Lay_Paths(terrain_seed);
+	} else if (SeedData.Biome == BIOME_DESERT || SeedData.Biome == BIOME_TEMPERATE || SeedData.Biome == BIOME_MUTATED || SeedData.Biome == BIOME_PACIFICNW || SeedData.Biome == BIOME_TOKYO) {
 		Seed_Vegetation();
 		RMG_Lay_Beaches();
 		RMG_Plant_Dry_Rivers();
@@ -7648,7 +7911,7 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 		SendMessage(dialog, WM_PAINT, 0, 0);
 	}
 
-	if (Rulesets::Is_Definitive() && SeedData.Is_Mended() && !Session.IsWDT) {
+	if (!badlands && Rulesets::Is_Definitive() && SeedData.Is_Mended() && !Session.IsWDT) {
 		RMG_Finish_Harbors();
 		RMG_Finish_Airports();
 	}
@@ -7672,9 +7935,15 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 	// Hills, trees and mended holes close hardly more than a corner; a start behind one is still refused.
 	Judge_Land(true, verdict);
 	verdict.BarePixels = RMGStarts::Too_Bare(RMGHoleCount.LeftPixels, RMGHoleCount.LargestPixels, LocalWidth * LocalHeight);
+	verdict.ShoreCuts = RMGStarts::Too_Cut((int)RMG_Shore_Cuts().size());
 	if (!is_taken()) {
 		return(give_up());
 	}
+
+	// Accepted terrain: advance strictly monotonically through slopes, sidewalks, and finalization to 100% once.
+	RMGProgressBase = 0;
+	RMGProgressSpan = 100;
+	Update_Progress(88);
 
 	RMG_Lay_Slopes(terrain_seed);
 
@@ -7696,6 +7965,18 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 		RMG_Clear_Slope_Snapshots();
 	}
 
+	// Even the best-effort retry must connect every start with the wash shut.
+	if (badlands && SeedData.WaterAmount < 65) {
+		Judge_Land(true, verdict);
+		if (verdict.StartsOff != 0) {
+			verdict.HasStarts = false;
+			return(give_up());
+		}
+	}
+
+	Update_Progress(94);
+	RMG_Finish_Tokyo_Sidewalks();
+	Update_Progress(97);
 	VeinholeMonsterClass::Init_Vein_Growth_System(true);
 	TiberiumClass::Init_Tiberium_Growth_System();
 	TiberiumClass::Init_Tiberium_Spread_System();
@@ -7725,15 +8006,13 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 	Map.Overpass();
 	DebugString("RMG: Compute Radar Image\n");
 	Map.Set_Local_Dimensions(Map.LocalRect);
+	if (badlands) BadlandsFlood::Rebuild_Channel_Map();
 	Map.Compute_Radar_Image();
 
 	Update_Progress(100);
 
 	DebugString("RMG: Done\n");
 
-	if (!RMGQuietProgress) {
-		Progress.End_Dialog();
-	}
 	return(true);
 }
 
@@ -7746,6 +8025,10 @@ struct RmgInitCache {
 	int Ruleset = -1;
 	bool Firestorm = false;
 	bool HadIonRule = false;
+	bool Scenario = false;
+	Random2Class BeforeHouses;
+	Random2Class AfterLoad;
+	int NextID = 0;
 };
 
 RmgInitCache _RmgInitCache;
@@ -7819,6 +8102,7 @@ void MapGeneratorClass::Init_Map(bool full_init)
 		"Clear",
 		"Clear",
 		"Clear",
+		"Clear",
 		"Clear"
 	};
 
@@ -7885,6 +8169,7 @@ void MapGeneratorClass::Init_Map(bool full_init)
 	ini.Put_Int("Map", "Level", CellHeight, 0);
 	ini.Put_String("Map", "Fill", _fills[biome]);
 	ini.Put_Int("RandomMap", "Biome", biome, 0);
+	ini.Put_String("Basic", "TiberiumDeathToVisceroid", SeedData.TiberiumWildlife > 0 ? "yes" : "no");
 	int const player_type = MapGenHouses::Default_Player_Index(
 		HouseTypes.Count() > 0 ? &HouseTypes[0] : nullptr,
 		HouseTypes.Count(),
@@ -7904,24 +8189,33 @@ void MapGeneratorClass::Init_Map(bool full_init)
 	ini.Put_Float("Lighting", "Ground", 0.0);
 	ini.Put_Float("Lighting", "Level", 0.01);
 
-	if (!Scen->IsReadingScenario && !RMGQuietProgress) {
-		Progress.Set_Progress_Percent(0, 1);
-	}
+	Update_Progress(1);
 
 	if (RMGCallback != NULL) RMGCallback();
 
 	TiberiumClass::Deinit_Tiberium_Spread_System();
 	TiberiumClass::Deinit_Tiberium_Growth_System();
-	if (!full_init) {
+	TheaterType const theater = Biome_Theater(SeedData.Biome);
+	bool const rules_reusable = _RmgInitCache.Valid && Rule && RuleINI
+		&& _RmgInitCache.Scenario == !full_init
+		&& _RmgInitCache.Theater == theater && LastTheater == theater
+		&& _RmgInitCache.Ruleset == Rulesets::Active()
+		&& _RmgInitCache.Firestorm == Addon_Enabled(ADDON_FIRESTORM)
+		&& _RmgInitCache.HadIonRule == RMG_Ion_Storms_Applied(SeedData)
+		&& BuildingTypes.Count() && TerrainTypes.Count() && IsometricTileTypes.Count() && HouseTypes.Count();
+	// Only a first scenario load installs match rules, AI definitions and lobby state.
+	bool const retry = !full_init && ScenarioRetry && rules_reusable && Scen->Theater == theater;
+	if (!full_init && !retry) {
 		ScenarioInit++;
 		Scen->Set_Scenario_Name("");
-		if (Debug_Map) {
-			Clear_Scenario();
-		}
-		// The generator wrote this database itself, so anything it cannot read back is a fault
-		// here rather than damaged data.
-		if (Read_Scenario_INI(ini, true) != ScenarioState::Ok) {
+		Random2Class const before = Scen->RandomNumber;
+		ScenarioRetry = Read_Scenario_INI(ini, true) == ScenarioState::Ok;
+		if (!ScenarioRetry) {
 			DebugString("The generated scenario did not read back cleanly.\n");
+		} else {
+			_RmgInitCache.BeforeHouses = before;
+			_RmgInitCache.AfterLoad = Scen->RandomNumber;
+			_RmgInitCache.NextID = Scen->UniqueID;
 		}
 		Fill_In_Data();
 		Cell c;
@@ -7933,27 +8227,33 @@ void MapGeneratorClass::Init_Map(bool full_init)
 		Map.Set_Tactical_Position(Scen->Get_Waypoint_Coord(Scen->Home));
 	} else {
 
+		auto const difficulty = Scen->Difficulty;
+		auto const computer = Scen->CDifficulty;
+		auto const addon = Scen->RequiredAddOn;
+		auto const speech = Scen->SpeechSide;
+		auto const sidebar = Scen->SidebarSide;
+		bool const gdi = Scen->IsGDI;
+		auto const flags = Scen->Special;
+		auto const options = Special;
 		Scen->Reset();
-		if (MapPreview == NULL) {
+		if (rules_reusable) Scen->Theater = theater;
+		if (retry) {
+			Scen->Difficulty = difficulty;
+			Scen->CDifficulty = computer;
+			Scen->RequiredAddOn = addon;
+			Scen->SpeechSide = speech;
+			Scen->SidebarSide = sidebar;
+			Scen->IsGDI = gdi;
+			Scen->Special = flags;
+			Special = options;
+			for (int i = 0; i < SCEN_GLOBAL_COUNT; ++i) Scen->Set_Global_To(i, false);
+			Scen->IsGlobalChanged = false;
+			ScenarioMapDigest = static_cast<unsigned int>(ini.Get_Fresh_Unique_ID());
+		} else if (MapPreview == NULL) {
 			MapPreview = new MapPreviewClass;
 		}
 
 		Update_Progress(2);
-
-		TheaterType const theater = Biome_Theater(SeedData.Biome);
-		bool const want_ion = RMG_Ion_Storms_Applied(SeedData);
-		int const current_ruleset = Rulesets::Active();
-		bool const firestorm = Addon_Enabled(ADDON_FIRESTORM);
-		bool const rules_reusable = _RmgInitCache.Valid
-			&& _RmgInitCache.Theater == theater
-			&& _RmgInitCache.Ruleset == current_ruleset
-			&& _RmgInitCache.Firestorm == firestorm
-			&& _RmgInitCache.HadIonRule == want_ion
-			&& BuildingTypes.Count() > 0
-			&& TerrainTypes.Count() > 0
-			&& IsometricTileTypes.Count() > 0
-			&& HouseTypes.Count() > 0
-			&& LastTheater == theater;
 		bool const rules_changed = !rules_reusable;
 		bool const dims_changed = rules_changed
 			|| Map.PlayRect.Width != size.Width || Map.PlayRect.Height != size.Height
@@ -7992,6 +8292,26 @@ void MapGeneratorClass::Init_Map(bool full_init)
 
 		if (RMGCallback != NULL) RMGCallback();
 
+		struct TeamBinding {
+			HousesType Type;
+			int CRC;
+		};
+		std::vector<TeamBinding> saved_team_houses;
+		int const first_house_id = retry && Houses.Count() > 0 ? Houses[0]->Fetch_ID() : -1;
+		auto team_crc = [](TeamTypeClass const & team) {
+			CRCEngine crc;
+			team.Compute_CRC(crc);
+			return crc();
+		};
+		if (retry) {
+			saved_team_houses.reserve(TeamTypes.Count());
+			for (int i = 0; i < TeamTypes.Count(); ++i) {
+				TeamTypeClass const & team = *TeamTypes[i];
+				saved_team_houses.push_back({team.House ? team.House->Class->House : HOUSE_NONE, team_crc(team)});
+			}
+		}
+
+		ScenarioInit++;
 		while (Units.Count() > 0) {
 			delete Units[Units.Count() - 1];
 		}
@@ -8072,16 +8392,46 @@ void MapGeneratorClass::Init_Map(bool full_init)
 			MapTags.Clear();
 			LogicTags.Clear();
 			PlayerPtr = NULL;
+			// Team types survive retries and are not registered with HousePtrTracker.
+			if (retry) {
+				for (int i = 0; i < TeamTypes.Count(); ++i) TeamTypes[i]->House = nullptr;
+			}
 			while (Houses.Count() > 0) {
 				delete Houses[0];
 			}
 			Process_Deferred_Deletion();
+			if (retry) {
+				Logic.Init();
+				CurrentObject.Clear();
+				Map.Clear_Background_Stack();
+				Map.ZoneConnections.Clear();
+				Scen->RandomNumber = _RmgInitCache.BeforeHouses;
+			}
 			Scen->UniqueID = 1000 * 1000;
 			IsometricTileTypeClass::Clear_Use_Counts();
 		}
 
 		VeinholeMonsterClass::Reset();
 		VeinholeMonsterClass::Clear_Global_Data();
+
+		auto reset_blank_cells = []() {
+			Map.Reset_Iterator();
+			CellClass * cptr = Map.Iterate();
+			while (cptr != NULL) {
+				Cell const id = cptr->CellID;
+				cptr->~CellClass();
+				new (cptr) CellClass;
+				cptr->Set_CellID(id);
+				cptr->Height = 4;
+				cptr->ITType = ISOTILE_CLEAR;
+				cptr = Map.Iterate();
+			}
+		};
+		// Callbacks can inspect the old cells before the map is resized.
+		if (!rules_changed) {
+			reset_blank_cells();
+		}
+		ScenarioInit--;
 
 		Update_Progress(10);
 
@@ -8099,9 +8449,15 @@ void MapGeneratorClass::Init_Map(bool full_init)
 				delete TacticalMap;
 			}
 			TacticalMap = new Tactical;
+			if (retry && TacticalRect.Width > 0 && TacticalRect.Height > 0) Map.Set_View_Dimensions(TacticalRect);
 			TacticalMap->Reset_Dirty_Rectangles();
 		} else {
 			Map.Init_Clear();
+		}
+		if (retry) {
+			Map.Set_Edge_Scenery(has_edge);
+			Map.Set_Local_Dimensions(lsize);
+			TacticalMap->Reset_Dirty_Rectangles();
 		}
 		WallSight::Reset();
 		SimCache::Reset_All();
@@ -8109,20 +8465,9 @@ void MapGeneratorClass::Init_Map(bool full_init)
 
 		if (RMGCallback != NULL) RMGCallback();
 
-		auto reset_blank_cells = []() {
-			Map.Reset_Iterator();
-			CellClass * cptr = Map.Iterate();
-			while (cptr != NULL) {
-				Cell const id = cptr->CellID;
-				cptr->~CellClass();
-				new (cptr) CellClass;
-				cptr->Set_CellID(id);
-				cptr->Height = 4;
-				cptr->ITType = ISOTILE_CLEAR;
-				cptr = Map.Iterate();
-			}
-		};
-		reset_blank_cells();
+		if (dims_changed) {
+			reset_blank_cells();
+		}
 
 		if (RMGCallback != NULL) RMGCallback();
 
@@ -8136,6 +8481,40 @@ void MapGeneratorClass::Init_Map(bool full_init)
 
 		if (RMGCallback != NULL) RMGCallback();
 
+		if (retry) {
+			ScenarioInit++;
+			Scen->Set_Scenario_Name("");
+			// House IDs enter team CRCs and the first load allocated rules objects before the houses.
+			if (first_house_id > 0) Scen->UniqueID = first_house_id - 1;
+			if (Session.Type == GAME_NORMAL) HouseClass::Read_All(ini);
+			bool restored = Scen->Read_INI(ini) && saved_team_houses.size() == size_t(TeamTypes.Count());
+			if (restored) {
+				for (int i = 0; i < TeamTypes.Count(); ++i) {
+					TeamBinding const & saved = saved_team_houses[i];
+					if (saved.Type != HOUSE_NONE) TeamTypes[i]->House = House_From_HousesType(saved.Type);
+					if (team_crc(*TeamTypes[i]) != saved.CRC) restored = false;
+				}
+			}
+			if (!restored) {
+				DebugString("RMG: Reloading generated scenario or restoring team CRCs failed.\n");
+				ScenarioInit--;
+				ScenarioRetry = false;
+				Scen->RandomNumber = _RmgInitCache.BeforeHouses;
+				Init_Map(false);
+				return;
+			}
+			Scen->Special = flags;
+			Special = options;
+			Special.Apply_To_Game();
+			Scen->Read_Waypoints(ini);
+			Scen->RandomNumber = _RmgInitCache.AfterLoad;
+			Scen->UniqueID = _RmgInitCache.NextID;
+			if (Scen->Special.IsFogOfWar) Map.Init_Fog_System();
+			if (!Scen->Special.IsShroud) Map.Reveal_The_Map(false);
+			if (PlayerPtr && PlayerPtr->IsObserver) PlayerPtr->Become_ObiWan();
+			Fill_In_Data();
+			ScenarioInit--;
+		}
 		Scen->Clear_All_Waypoints();
 		Cell c;
 		c.Y = Map.PlayRect.Width / 2 + Map.PlayRect.Height / 2;
@@ -8170,7 +8549,7 @@ void MapGeneratorClass::Init_Map(bool full_init)
 
 		if (RMGCallback != NULL) RMGCallback();
 
-		if (Houses.Count() == 0) {
+		if (full_init && Houses.Count() == 0) {
 			std::vector<int> const house_indices = MapGenHouses::Declared_Indices_To_Create(
 				Houses.Count(),
 				HouseTypes.Count() > 0 ? &HouseTypes[0] : nullptr,
@@ -8217,7 +8596,7 @@ void MapGeneratorClass::Init_Map(bool full_init)
 		// Decide high mountain massif after the theater control file and tiles are resident so
 		// PeakChance, family weights, and sparse MountainSet tiles are known before sizing the map.
 		int peak_top = margins.Top;
-		if (RMG_Choose_Peak_Massif(RMGTerrainSeed, allow_peaks, LocalWidth, LocalHeight, MAP_SIZE_SUM_MAX, peak_top)
+		if (full_init && RMG_Choose_Peak_Massif(RMGTerrainSeed, allow_peaks, LocalWidth, LocalHeight, MAP_SIZE_SUM_MAX, peak_top)
 			&& peak_top != margins.Top) {
 			margins.Top = peak_top;
 			size = Rect(0, 0, LocalWidth + 2 * margins.Side, LocalHeight + margins.Top + margins.Bottom);
@@ -8331,8 +8710,13 @@ void MapGeneratorClass::Init_Map(bool full_init)
 		Scen->IonBlueTint = storm->Blue;
 	}
 
-	if (full_init) {
+	Scen->IsTiberiumDeathToVisceroid = SeedData.TiberiumWildlife > 0;
+	Scen->Special.IsVisceroid = Scen->IsTiberiumDeathToVisceroid;
+	Special.IsVisceroid = Scen->IsTiberiumDeathToVisceroid;
+
+	if (full_init || ScenarioRetry) {
 		_RmgInitCache.Valid = true;
+		_RmgInitCache.Scenario = !full_init;
 		_RmgInitCache.Theater = Biome_Theater(SeedData.Biome);
 		_RmgInitCache.Ruleset = Rulesets::Active();
 		_RmgInitCache.Firestorm = Addon_Enabled(ADDON_FIRESTORM);
@@ -8351,14 +8735,21 @@ void MapGeneratorClass::Init_Map(bool full_init)
 /// <param name="percent_progress">How far along generation is, from 0 to 100.</param>
 void MapGeneratorClass::Update_Progress(int percent_progress)
 {
+	int const mapped = RMGProgressBase + (std::clamp(percent_progress, 0, 100) * RMGProgressSpan) / 100;
+	int const raised = RMGProgressFloor + std::clamp(mapped, 0, 100) * (100 - RMGProgressFloor) / 100;
+	int const clamped = std::max(RMGProgressHighWater, raised);
+	RMGProgressHighWater = clamped;
 	// The shell's ring also covers drawing the preview and writing the files (Do_Random_Map).
-	RMGProgressPercent = RMGSpeed::Ring_Percent(percent_progress);
+	Show_Percent(RMGSpeed::Ring_Percent(clamped));
 	if (Scen->IsReadingScenario) {
-		Session.Update_Progress(percent_progress + 99);
+		Session.Update_Progress(clamped + 99);
 	} else if (!RMGQuietProgress) {
-		Progress.Set_Progress_Percent(0, percent_progress);
+		Progress.Set_Progress_Percent(0, clamped);
 	}
 }
+
+
+static void Mark_Shore_Bodies(void);
 
 
 /// <summary>
@@ -8369,7 +8760,7 @@ void MapGeneratorClass::Update_Progress(int percent_progress)
 /// </summary>
 void MapGeneratorClass::Seed_Water(void)
 {
-	if (Has_Coasts()) {
+	if (Uses_River_Beds()) {
 		Seed_Coast_Water();
 		return;
 	}
@@ -8482,6 +8873,9 @@ void MapGeneratorClass::Seed_Water(void)
 			}
 			WorkingRegionID = saved_wid;
 		}
+	}
+	if (Notes_Waters()) {
+		Mark_Shore_Bodies();
 	}
 }
 
@@ -8616,7 +9010,8 @@ void MapGeneratorClass::Seed_Coast_Water(void)
 		SeaRegionID = 0;
 	}
 
-	for (int lakes = RMGSize::Lakes(LocalWidth, LocalHeight); lakes > 0; lakes--) {
+	int const basins = SeedData.Biome == BIOME_BADLANDS ? (SeedData.WaterAmount >= 80 ? 1 : 0) : RMGSize::Lakes(LocalWidth, LocalHeight);
+	for (int lakes = basins; lakes > 0; lakes--) {
 		bool lake_seeded = false;
 		for (int i = 0; i < TRIES && !lake_seeded; i++) {
 			int const amount = SeededWaterAmount;
@@ -8831,6 +9226,7 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell, bool again)
 		0.30f,
 		0.42f,
 		0.24f,
+		0.17f,
 	};
 
 	RMGSymmetry::Mode const sym = Symmetry_Mode();
@@ -8957,7 +9353,7 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell, bool again)
 
 			widen(node->Element);
 			Set_Cell_Data_Region(node->Element, WorkingRegionID);
-			if (Has_Coasts()) {
+			if (Notes_Waters()) {
 				MapRegionClass::Get_Cell_Data(node->Element).WaterBody = WATER_BODY_LAKE;
 			}
 
@@ -9011,7 +9407,7 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell, bool again)
 
 			widen(remaining->Element);
 			Set_Cell_Data_Region(remaining->Element, WorkingRegionID);
-			if (Has_Coasts()) {
+			if (Notes_Waters()) {
 				data.WaterBody = WATER_BODY_LAKE;
 			}
 		} else {
@@ -9272,6 +9668,7 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 		0.30f,
 		0.42f,
 		0.24f,
+		0.17f,
 	};
 
 	RMGSymmetry::Mode const sym = Symmetry_Mode();
@@ -9553,6 +9950,7 @@ int MapGeneratorClass::Get_Target_Water_Amount(void)
 		0.30,
 		0.42,
 		0.24,
+		0.17,
 	};
 
 	if (SeedData.WaterAmount == 0) {
@@ -9610,7 +10008,7 @@ bool MapGeneratorClass::Seed_River(const Cell & cell, double start_angle, bool i
 	bool orig_subcall = is_branch;
 	bool success = true;
 	int waterfall_count = 0;
-	bool const is_dry = Has_Coasts() && Waters.IsDry;
+	bool const is_dry = Uses_River_Beds() && Waters.IsDry;
 
 	// A fall lifts all the water before it by a cliff, so a river from the sea has none, nor has one that begins at a mountain's.
 	bool const can_fall = PlaceWaterfall && !is_dry && !(Has_Coasts() && (cell != Cell(0, 0) || Waters.Is_River_From_Sea()));
@@ -9707,7 +10105,7 @@ bool MapGeneratorClass::Seed_River(const Cell & cell, double start_angle, bool i
 							|| Get_Cell_Data_Region(pcell) == WorkingRegionID) {
 
 						Set_Cell_Data_Region(pcell, WorkingRegionID);
-						if (Has_Coasts() && MapRegionClass::Get_Cell_Data(pcell).WaterBody == WATER_BODY_NONE) {
+						if (Notes_Waters() && MapRegionClass::Get_Cell_Data(pcell).WaterBody == WATER_BODY_NONE) {
 							MapRegionClass::Get_Cell_Data(pcell).WaterBody = WATER_BODY_RIVER;
 						}
 						CellClass * cellptr = &Map[Cell((int)px, (int)py)];
@@ -11755,16 +12153,17 @@ void MapGeneratorClass::Seed_Vegetation(void)
 	Map.Reset_Iterator();
 	CellClass * cptr = Map.Iterate();
 
-	int index = std::clamp(int(SeedData.Biome) - 2, 0, 4);
+	int index = std::clamp(int(SeedData.Biome) - 2, 0, 5);
 	double density = SeedData.Vegetation * 0.01;
 
-	double chances[5][4] = {
+	double chances[6][4] = {
 		/// rough, green, sand, forest
 		{0.005,   0.02,  0.0,  0.003}, /// Temperate
 		{0.01,    0.0,   0.03, 0.001}, /// Desert
 		{0.005,   0.02,  0.0,  0.003}, /// Mutated
 		{0.003,   0.06,  0.0,  0.022}, /// Pacific Northwest
-		{0.001,   0.03,  0.0,  0.014}  /// Tokyo (parks, riverbanks & shrines)
+		{0.001,   0.03,  0.0,  0.014}, /// Tokyo (parks, riverbanks & shrines)
+		{0.009,   0.0,   0.018, 0.0}   // Badlands
 	};
 
 	while (cptr != NULL) {
@@ -11902,14 +12301,14 @@ void MapGeneratorClass::Generate_Vegetation(void)
 		if (symmetric) {
 			crystal_count = std::max(1, crystal_count / copy_count);
 		}
-		// The first ones grow at the overgrown blocks of the mountains.
+		// Check the mountain sites before sampling open ground.
 		Cell cand;
-		for (; RMG_Next_Mountain_Crystal(cand); crystal_count--) {
+		for (; crystal_count > 0 && RMG_Next_Mountain_Crystal(cand); crystal_count--) {
 			Generate_Crystals(symmetric ? Symmetry_Canonical_Cell(cand, sym) : cand);
 		}
 		for (; crystal_count > 0; crystal_count--) {
 			cand = MapRegionClass::Pick_Random_Clear_Map_Cell();
-			if (cand != Cell(0, 0)) {
+			if (cand != Cell(0, 0) && RMG_Near_Contamination(cand)) {
 				Generate_Crystals(symmetric ? Symmetry_Canonical_Cell(cand, sym) : cand);
 			}
 		}
@@ -11943,6 +12342,20 @@ void MapGeneratorClass::Generate_Vegetation(void)
 							all_ok = false;
 							break;
 						}
+						if (SeedData.Is_Mended()) {
+							for (int ry = 0; ry < rtype->Height && all_ok; ry++) {
+								for (int rx = 0; rx < rtype->Width; rx++) {
+									Cell const rc = tc + Cell(rx, ry);
+									if (My_In_Radar(rc) && (MapRegionClass::Get_Cell_Data(rc).Inviolate || RMG_Is_Urban_Setback(rc.X, rc.Y))) {
+										all_ok = false;
+										break;
+									}
+								}
+							}
+							if (!all_ok) {
+								break;
+							}
+						}
 						dest[n++] = tc;
 					}
 				}
@@ -11965,19 +12378,22 @@ void MapGeneratorClass::Generate_Vegetation(void)
 	Map.Reset_Iterator();
 	cptr = Map.Iterate();
 
-	int mean_index = SeedData.Biome - 2;
-	int means[4][3] = {
+	int const mean_index = std::clamp(int(SeedData.Biome) - 2, 0, 5);
+	constexpr int means[6][3] = {
 		{30, 20, 20}, /// Temperate
 		{20, 20, 40}, /// Desert
 		{30, 20, 20}, /// Mutated
-		{50, 20, 10}  /// Pacific Northwest
+		{50, 20, 10}, // Pacific Northwest
+		{30, 20, 20}, // Tokyo
+		{0, 16, 32}   // Badlands
 	};
 
 	while (cptr != NULL) {
 		MapRegionClass::CellData & data = MapRegionClass::Get_Cell_Data(cptr->Fetch_CellID());
 		Cell cell = cptr->Fetch_CellID();
 		if ((!symmetric || Is_Canonical_Symmetry_Cell(cell, sym))
-			&& cptr->Is_Tile_Clear() && cptr->Ramp == RAMP_NONE && cptr->Overlay == OVERLAY_NONE && cptr->Cell_Occupier() == NULL && !data.Inviolate) {
+			&& cptr->Is_Tile_Clear() && cptr->Ramp == RAMP_NONE && cptr->Overlay == OVERLAY_NONE && cptr->Cell_Occupier() == NULL
+			&& !data.Inviolate && (!SeedData.Is_Mended() || !RMG_Is_Urban_Setback(cell.X, cell.Y))) {
 			int origin_id = cell.X + cell.Y * MAP_CELL_W;
 			if (Random_Fraction() < data.GreenTileChance) {
 				Place_Tile_Patch(cptr, IsometricTileTypeClass::GreenTile, Sample_Truncated_Normal(means[mean_index][0], 20, 4, 80), origin_id, false);
@@ -12003,6 +12419,10 @@ void MapGeneratorClass::Generate_Vegetation(void)
 	while (cptr != NULL) {
 		cptr->Fixup_LAT();
 		cptr = Map.Iterate();
+	}
+
+	if (SeedData.Biome == BIOME_BADLANDS) {
+		return;
 	}
 
 	int overlay_count = Pick_Random_UInt(0, Map_Cell_Count() / 100);
@@ -12351,7 +12771,9 @@ void MapGeneratorClass::Place_Tile_Patch(CellClass * cellptr, IsometricTileType 
 				Cell const & tc = orb[k];
 				if (My_In_Radar(tc)) {
 					CellClass * tcptr = &Map[tc];
-					if (!MapRegionClass::Get_Cell_Data(tc).Inviolate && tcptr->Ramp == RAMP_NONE && tcptr->Overlay == OVERLAY_NONE && tcptr->Cell_Occupier() == NULL
+					if (!MapRegionClass::Get_Cell_Data(tc).Inviolate
+						&& (!SeedData.Is_Mended() || on_pavement || !RMG_Is_Urban_Setback(tc.X, tc.Y))
+						&& tcptr->Ramp == RAMP_NONE && tcptr->Overlay == OVERLAY_NONE && tcptr->Cell_Occupier() == NULL
 						&& (tcptr->Is_Tile_Clear() || (on_pavement && (tcptr->Is_Tile_Pavement() || tcptr->Is_Tile_Misc_Pavement())))) {
 						tcptr->ITType = ittype;
 					}
@@ -12365,7 +12787,10 @@ void MapGeneratorClass::Place_Tile_Patch(CellClass * cellptr, IsometricTileType 
 			if (My_In_Radar(newcell)) {
 				CellClass * newcellptr = &Map[newcell];
 				if (newcellptr->Is_Tile_Clear() || on_pavement && (newcellptr->Is_Tile_Pavement() || newcellptr->Is_Tile_Misc_Pavement())) {
-					if (MapRegionClass::Get_Cell_Data(newcell).SpreadID != origin_id && newcellptr->Ramp == RAMP_NONE && newcellptr->Overlay == OVERLAY_NONE && newcellptr->Cell_Occupier() == NULL) {
+					if (MapRegionClass::Get_Cell_Data(newcell).SpreadID != origin_id
+						&& !MapRegionClass::Get_Cell_Data(newcell).Inviolate
+						&& (!SeedData.Is_Mended() || on_pavement || !RMG_Is_Urban_Setback(newcell.X, newcell.Y))
+						&& newcellptr->Ramp == RAMP_NONE && newcellptr->Overlay == OVERLAY_NONE && newcellptr->Cell_Occupier() == NULL) {
 						newnode->Element = newcell;
 						newnode->Score = Get_Tile_Patch_Score(cellptr->Fetch_CellID(), newcell);
 						MapRegionClass::Get_Cell_Data(newcell).SpreadID = origin_id;
@@ -12563,7 +12988,7 @@ void MapGeneratorClass::Generate_Mold(void)
 
 
 /// <summary>
-/// Grows one crystal deposit on a mutated map.
+/// Grows one crystal deposit within its biome.
 /// The seed may be open ground or a cliff face; on a cliff the routine hangs a crystal
 /// formation off the rock and spreads out from the foot of it. The finished patch is blended
 /// into its surroundings and dressed with a little foliage.
@@ -12571,6 +12996,19 @@ void MapGeneratorClass::Generate_Mold(void)
 /// <param name="cell">The cell to seed the deposit at.</param>
 void MapGeneratorClass::Generate_Crystals(const Cell & cell)
 {
+	auto can_grow = [&](Cell const & at) {
+		if (SeedData.Biome != BIOME_PACIFICNW) return(true);
+		if (!My_In_Radar(at) || !Map[at].Is_Tile_Clear() || Map[at].Overlay != OVERLAY_NONE) return(false);
+		Cell orbit[4];
+		int const count = Symmetry_Orbit_Cells(at, Symmetry_Mode(), orbit);
+		for (int i = 0; i < count; ++i) {
+			if (!My_In_Radar(orbit[i]) || !MapRegionClass::CellData::Is_Not_Inviolate(orbit[i])
+				|| !Map[orbit[i]].Is_Tile_Clear() || Map[orbit[i]].Overlay != OVERLAY_NONE
+				|| !RMG_Near_Contamination(orbit[i])) return(false);
+		}
+		return(true);
+	};
+	if (!can_grow(cell)) return;
 	bool on_cliff = false;
 
 	Cell cliff_seed = CELL_NONE;
@@ -12665,7 +13103,7 @@ void MapGeneratorClass::Generate_Crystals(const Cell & cell)
 			Cell newcell = Adjacent_Cell(node->Element, dir);
 			if (My_In_Radar(newcell)) {
 				MapRegionClass::CellData & data = MapRegionClass::Get_Cell_Data(newcell);
-				if (Map[newcell].Is_Tile_Clear() && Map[newcell].Overlay == OVERLAY_NONE && marker_index < heap_size) {
+				if (Map[newcell].Is_Tile_Clear() && Map[newcell].Overlay == OVERLAY_NONE && marker_index < heap_size && can_grow(newcell)) {
 					newnode->Element = newcell;
 					newnode->Score = Get_Spread_Score(crystal_origin, newcell, spread_step);
 					data.SpreadID = WorkingRegionID;
@@ -12741,8 +13179,8 @@ void MapGeneratorClass::Generate_Crystals(const Cell & cell)
 	delete[] nodes;
 }
 
-double ConditionRedChances[BIOME_COUNT] = {0.5, 0.2, 0.2, 0.6, 0.8, 0.3, 0.1};
-double ConditionYellowChances[BIOME_COUNT] = {0.5, 0.3, 0.2, 0.5, 0.95, 0.4, 0.15};
+double ConditionRedChances[BIOME_COUNT] = {0.5, 0.2, 0.2, 0.6, 0.8, 0.3, 0.1, 0.65};
+double ConditionYellowChances[BIOME_COUNT] = {0.5, 0.3, 0.2, 0.5, 0.95, 0.4, 0.15, 0.55};
 
 
 /// <summary>
@@ -13051,6 +13489,28 @@ void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & ce
 	Rect bounds = Get_Cell_Bounding_Rect(cells);
 	RMGSymmetry::Mode const sym = Symmetry_Mode();
 
+	std::vector<std::pair<IsometricTileType, Cell>> run;
+	auto lay_run = [&]() {
+		if (run.empty() || !My_In_Radar(run.front().second)) return false;
+		int const level = Map[run.front().second].Height;
+		for (auto const & [tile, at] : run) {
+			if (tile < 0 || tile >= IsometricTileTypes.Count() || !IsometricTileTypes[tile]) return false;
+			auto const * type = IsometricTileTypes[tile];
+			for (int y = 0; y < type->Height; ++y) {
+				for (int x = 0; x < type->Width; ++x) {
+					Cell const c = at + Cell(x, y);
+					if (!My_In_Radar(c) || Map[c].Height != level || Map[c].Overlay != OVERLAY_NONE
+						|| Map[c].Cell_Occupier() != nullptr || Map[c].Ramp != RAMP_NONE) return false;
+				}
+			}
+			IsometricTileType images[4];
+			Cell anchors[4];
+			if (sym != RMGSymmetry::Mode::None && !Can_Mirror_Paved_Tile(tile, at, sym, images, anchors)) return false;
+		}
+		for (auto const & [tile, at] : run) Place_Symmetric_Paved_Tile(tile, at, sym);
+		return true;
+	};
+
 	/// Horizontal east-west road bands
 	if (bounds.Height > 5) {
 		Cell start;
@@ -13063,29 +13523,31 @@ void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & ce
 			Cell junction = Plan_Paved_Road_Junction(start, bounds, FACING_E);
 			Cell end = Plan_Paved_Road(junction, bounds, FACING_E);
 
-			if (end != Cell(0, 0) && start != Cell(0, 0) && (end.X - start.X) >= 6) {
+			if (end != Cell(0, 0) && junction != Cell(0, 0) && (end.X - junction.X) >= 6) {
+				run.clear();
 
 				/// Left road cap / start piece
 				if (Can_Place_Paved_Road(Rect(junction.X - 4, junction.Y, 4, 3), false, false) && Pick_Random_UInt(0, 1)) {
-					Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 9), junction - Cell(3, 0), sym);
+					run.emplace_back((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 9), junction - Cell(3, 0));
 				} else {
-					Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 2), junction, sym);
+					run.emplace_back((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 2), junction);
 				}
 
 				/// Fill straight horizontal road
 				for (int x = 0; x < end.X - junction.X - 1; x++) {
-					Place_Symmetric_Paved_Tile(IsometricTileTypeClass::PavedRoads, junction + Cell(x + 1, 0), sym);
+					run.emplace_back(IsometricTileTypeClass::PavedRoads, junction + Cell(x + 1, 0));
 				}
 
 				/// Right road cap / end piece
 				if (Can_Place_Paved_Road(Rect(end.X, end.Y, 4, 3), false, false) && Pick_Random_UInt(0, 1)) {
-					Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 10), end, sym);
+					run.emplace_back((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 10), end);
 				} else {
-					Place_Symmetric_Paved_Tile(IsometricTileTypeClass::PavedRoadEnds, end, sym);
+					run.emplace_back(IsometricTileTypeClass::PavedRoadEnds, end);
 				}
 
-				remaining -= 10;
-				start.Y += 10;
+				int const advance = lay_run() ? 10 : 2;
+				remaining -= advance;
+				start.Y += advance;
 			} else {
 				start.Y += 2;
 				remaining -= 2;
@@ -13096,7 +13558,7 @@ void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & ce
 	/// Vertical north-south road bands
 	if (bounds.Width > 8) {
 
-		int remaining = bounds.Height - 5;
+		int remaining = bounds.Width - 5;
 		Cell start(bounds.X + 5, bounds.Y);
 
 		while (remaining > 3) {
@@ -13104,147 +13566,86 @@ void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & ce
 			Cell cursor = Plan_Paved_Road_Junction(start, bounds, FACING_S);
 			Cell end = Plan_Paved_Road(cursor, bounds, FACING_S);
 
-			if (end != Cell(0, 0) && start != Cell(0, 0) && (end.Y - start.Y) >= 6) {
-
-				bool in_segment = false;
-				bool initial = true;
-				bool median_pending = false;
-				bool median_flip = false;
-				bool skip_tail = false;
-				bool const allow_medians = (sym != RMGSymmetry::Mode::FourWay);
-
-				while (cursor.Y < end.Y) {
-
-					if (!in_segment) {
-						Rect road_rect;
-						Rect junction_rect;
-
-						road_rect.Height = 2;
-						junction_rect.Width = 3;
-						road_rect.Width = 3;
-						road_rect.X = cursor.X;
-						road_rect.Y = cursor.Y;
-						junction_rect.X = cursor.X;
-						junction_rect.Y = cursor.Y - 3;
-						junction_rect.Height = 4;
-
-						if ((end.Y - cursor.Y) < 2) {
-							skip_tail = true;
-							break;
-						}
-
-						if (initial && Can_Place_Paved_Road(Rect(cursor.X, cursor.Y - 3, 3, 4), false, false) && Pick_Random_UInt(0, 1)) {
-							Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 13), cursor - Cell(0, 3), sym);
-							in_segment = true;
-						} else if (Can_Place_Paved_Road_Junction(junction_rect)) {
-							Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 5), cursor - Cell(0, 3), sym);
-							Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 1), cursor, sym);
-							in_segment = true;
-						} else if (Can_Place_Paved_Road(road_rect, false, false)) {
-							Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 1), cursor, sym);
-							in_segment = true;
-						}
-					} else {
-
-						/// Straight vertical road segment
-						if (Can_Place_Paved_Road(Rect(cursor.X, cursor.Y, 3, 1), false, false)) {
-
-							Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 1), cursor, sym);
-
-							if (median_pending && allow_medians) {
-								if (median_flip) {
-									Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 5), cursor + Cell(1, 0), sym);
-									median_flip = false;
-								} else {
-									Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 4), cursor + Cell(1, 0), sym);
-								}
-							}
-						} else {
-
-							Rect junction_rect(cursor.X, cursor.Y, 3, 4);
-
-							if (median_pending && allow_medians) {
-								Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 3), cursor + Cell(1, -1), sym);
-								median_pending = false;
-							}
-
-							if (Can_Place_Paved_Road_Junction(junction_rect)) {
-
-								int bottom = end.Y;
-
-								if ((bottom - cursor.Y) < 4) {
-									Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 7), cursor, sym);
-									skip_tail = true;
-									break;
-								}
-
-								if (allow_medians && Can_Place_Paved_Road(Rect(cursor.X, cursor.Y + 3, 3, 2), false, false)) {
-									if ((bottom - cursor.Y) > 5) {
-										median_pending = true;
-										median_flip = true;
-									}
-								}
-
-								Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 3), cursor, sym);
-
-								if (allow_medians && Can_Place_Paved_Road(Rect(cursor.X - 1, cursor.Y, 1, 3), true, false)) {
-									Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 12), cursor - Cell(1, 0), sym);
-								}
-
-								if (allow_medians && Can_Place_Paved_Road(Rect(cursor.X + 3, cursor.Y, 1, 3), true, false)) {
-									Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 12), cursor + Cell(3, 0), sym);
-								}
-
-								cursor.Y += 2;
-							} else {
-
-								Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 3), cursor - Cell(0, 1), sym);
-
-								CellClass * cellptr = &Map[cursor + Cell(1, -2)];
-
-								if (cellptr->Is_Tile_Road_Median()) {
-									while (cellptr->Is_Tile_Road_Median()) {
-										cellptr->ITType = (IsometricTileType)(IsometricTileTypeClass::PavedRoads + 1);
-										cellptr->SubTile = 1;
-										if (sym == RMGSymmetry::Mode::Rot180) {
-											Cell const tc = Symmetry_Transform(cellptr->CellID, sym, 1);
-											if (My_In_Radar(tc) && Map[tc].Is_Tile_Road_Median()) {
-												Map[tc].ITType = (IsometricTileType)(IsometricTileTypeClass::PavedRoads + 1);
-												Map[tc].SubTile = 1;
-											}
-										}
-										cellptr = &cellptr->Adjacent_Cell(FACING_N);
-									}
-								}
-
-								in_segment = false;
-							}
-						}
-					}
-
-					initial = false;
-					cursor.Y++;
+			run.clear();
+			bool valid = cursor != Cell(0, 0) && end.Y - cursor.Y >= 6;
+			bool const allow_medians = IsometricTileTypeClass::Medians != ISOTILE_INVALID;
+			auto add_road = [&](int piece, Cell const & at) {
+				run.emplace_back(IsometricTileType(IsometricTileTypeClass::PavedRoads + piece), at);
+			};
+			auto add_median = [&](int piece, Cell const & at) {
+				run.emplace_back(IsometricTileType(IsometricTileTypeClass::Medians + piece), at);
+			};
+			if (valid) {
+				Rect approach(cursor.X, cursor.Y - 3, 3, 4);
+				if (Can_Place_Paved_Road(approach, false, false) && Pick_Random_UInt(0, 1)) {
+					add_road(13, cursor - Cell(0, 3));
+				} else if (Can_Place_Paved_Road_Junction(approach)) {
+					add_road(5, cursor - Cell(0, 3));
+					add_road(1, cursor);
+				} else if (Can_Place_Paved_Road(Rect(cursor.X, cursor.Y, 3, 2), false, false)) {
+					run.emplace_back(IsometricTileType(IsometricTileTypeClass::PavedRoadEnds + 1), cursor);
+				} else {
+					valid = false;
 				}
-
-				if (!skip_tail) {
-					if (median_pending && allow_medians) {
-						Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 3), cursor + Cell(1, -1), sym);
-					}
-
-					/// Final vertical end cap
-					if (Can_Place_Paved_Road(Rect(cursor.X, cursor.Y, 3, 4), false, false) && Pick_Random_UInt(0, 1)) {
-						Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 12), cursor, sym);
-					} else {
-						Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 3), cursor, sym);
-					}
-				}
-
-				remaining -= 10;
-				start.X += 10;
-			} else {
-				start.X += 2;
-				remaining -= 2;
 			}
+			int median_start = -1;
+			auto finish_median = [&]() {
+				if (median_start >= 0 && cursor.Y - median_start >= 3) {
+					for (int y = median_start; y < cursor.Y; ++y) {
+						add_median(y == median_start ? 5 : y == cursor.Y - 1 ? 3 : 4, Cell(cursor.X + 1, y));
+					}
+				}
+				median_start = -1;
+			};
+			bool capped = false;
+			for (++cursor.Y; valid && cursor.Y < end.Y; ++cursor.Y) {
+				if (Can_Place_Paved_Road(Rect(cursor.X, cursor.Y, 3, 1), false, false)) {
+					add_road(1, cursor);
+					continue;
+				}
+				Rect crossing(cursor.X, cursor.Y, 3, 4);
+				if (!Can_Place_Paved_Road_Junction(crossing)) {
+					valid = false;
+					break;
+				}
+				finish_median();
+				if (end.Y - cursor.Y < 4) {
+					add_road(7, cursor);
+					capped = true;
+					break;
+				}
+				add_road(3, cursor);
+				if (allow_medians) {
+					median_start = cursor.Y + 3;
+					for (int dx : {-1, 3}) {
+						bool ew_road = true;
+						for (int dy = 0; dy < 3; ++dy) {
+							Cell const c(cursor.X + dx, cursor.Y + dy);
+							if (!My_In_Radar(c) || Map[c].ITType != IsometricTileTypeClass::PavedRoads) {
+								ew_road = false;
+								break;
+							}
+						}
+						if (ew_road && Can_Place_Paved_Road(Rect(cursor.X + dx, cursor.Y, 1, 3), true, false)) {
+							add_median(12, cursor + Cell(dx, 0));
+						}
+					}
+				}
+				cursor.Y += 2;
+			}
+			if (valid && !capped) {
+				finish_median();
+				if (Can_Place_Paved_Road(Rect(cursor.X, cursor.Y, 3, 4), false, false) && Pick_Random_UInt(0, 1)) {
+					add_road(12, cursor);
+				} else if (Can_Place_Paved_Road(Rect(cursor.X, cursor.Y, 3, 1), false, false)) {
+					run.emplace_back(IsometricTileType(IsometricTileTypeClass::PavedRoadEnds + 3), cursor);
+				} else {
+					valid = false;
+				}
+			}
+			int const advance = valid && lay_run() ? 10 : 2;
+			start.X += advance;
+			remaining -= advance;
 		}
 	}
 }
@@ -13398,7 +13799,8 @@ void MapGeneratorClass::Generate_Urban_Units(const DynamicVectorClass<Cell> & ce
 		3, /// Desert
 		2, /// Mutated
 		4, /// Pacific Northwest
-		6  /// Tokyo
+		6, /// Tokyo
+		2
 	};
 
 	HouseClass * neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
@@ -14079,6 +14481,11 @@ void MapGeneratorClass::Generate_Rural_Areas(void)
 		count = RMGTown::Mirrored_Groups(100 * Scaled_Content(RMGTown::Villages(SeedData.Cities)), copy_count);
 		max_tries = count;
 	}
+	if (SeedData.Biome == BIOME_BADLANDS) {
+		// Limit the basin to one or two compact settlements before mirroring.
+		count = SeedData.Cities == 0 ? 0 : (SeedData.Cities > 65 ? 2 : 1);
+		max_tries = count * 6;
+	}
 	int tries = 0;
 	int placed = 0;
 
@@ -14109,7 +14516,7 @@ void MapGeneratorClass::Generate_Rural_Areas(void)
 					Generate_Rural_Units(cell);
 					placed++;
 				}
-			} else if (Generate_Rural_Roads(cell)) {
+			} else if (SeedData.Biome != BIOME_BADLANDS && Generate_Rural_Roads(cell)) {
 				Generate_Rural_Buildings(cell);
 				Generate_Rural_Units(cell);
 				placed++;
@@ -14315,7 +14722,8 @@ void MapGeneratorClass::Generate_Rural_Units(const Cell & cell)
 		3, /// Desert
 		1, /// Mutated
 		4, /// Pacific Northwest
-		6  /// Tokyo
+		6, /// Tokyo
+		2
 	};
 
 	HouseClass * neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
@@ -14726,56 +15134,28 @@ bool Place_Narrow_Bridge_Hut_At(Rect const & rect, Rect const & bridge)
 	return(false);
 }
 
-/// Lays a 2-lane (NLOBRDG) or 1-lane (OLOBRDG) wooden bridge over the rectangle, by its width.
-void Stamp_Narrow_Bridge(Rect const & b, bool horizontal)
+// Returns whether the stamped deck also got a linked repair hut.
+bool Stamp_Narrow_Bridge(Rect const & b, bool horizontal)
 {
 	int const lanes = horizontal ? b.Height : b.Width;
-	LowBridgeFamily const family = (lanes == 1) ? LowBridgeFamily::Single : LowBridgeFamily::Narrow;
 	DebugString("[RMG] timber bridge lanes=%d at %d,%d size=%dx%d\n", lanes, b.X, b.Y, b.Width, b.Height);
-	if (horizontal) {
-		for (int y = b.Y; y < b.Y + b.Height; y++) {
-			for (int x = b.X; x < b.X + b.Width; x++) {
-				Cell const c(x, y);
-				OverlayType ov = OVERLAY_NONE;
-				if (x == b.X) {
-					ov = Low_Bridge_Piece_Overlay(family, 21);
-				} else if (x == b.X + b.Width - 1) {
-					ov = Low_Bridge_Piece_Overlay(family, 19);
-				} else {
-					ov = Low_Bridge_Piece_Overlay(family, 1 + (x % 4));
-				}
-				Map[c].Overlay = ov;
-				Map[c].OverlayData = (unsigned char)(y - b.Y);
-				MapRegionClass::CellData::Set_Inviolate(c);
-				Map[c].Recalc_Attributes(-1);
-			}
-		}
-		if (!Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y - 2, 4, lanes + 3), b)) {
-			Place_Narrow_Bridge_Hut_At(Rect(b.X + b.Width - 3, b.Y - 2, 4, lanes + 3), b);
-		}
-	} else {
-		for (int y = b.Y; y < b.Y + b.Height; y++) {
-			for (int x = b.X; x < b.X + b.Width; x++) {
-				Cell const c(x, y);
-				OverlayType ov = OVERLAY_NONE;
-				if (y == b.Y) {
-					ov = Low_Bridge_Piece_Overlay(family, 23);
-				} else if (y == b.Y + b.Height - 1) {
-					ov = Low_Bridge_Piece_Overlay(family, 25);
-				} else {
-					ov = Low_Bridge_Piece_Overlay(family, 10 + (y % 4));
-				}
-				Map[c].Overlay = ov;
-				Map[c].OverlayData = (unsigned char)(x - b.X);
-				MapRegionClass::CellData::Set_Inviolate(c);
-				Map[c].Recalc_Attributes(-1);
-			}
-		}
-		if (!Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y - 2, lanes + 3, 4), b)) {
-			Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y + b.Height - 3, lanes + 3, 4), b);
+	for (int y = b.Y; y < b.Y + b.Height; y++) {
+		for (int x = b.X; x < b.X + b.Width; x++) {
+			Cell const c(x, y);
+			Map[c].Overlay = Narrow_Bridge_Overlay(b, horizontal, x, y);
+			Map[c].OverlayData = (unsigned char)(horizontal ? y - b.Y : x - b.X);
+			MapRegionClass::CellData::Set_Inviolate(c);
+			Map[c].Recalc_Attributes(-1);
 		}
 	}
+	if (horizontal) {
+		return Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y - 2, 4, lanes + 3), b)
+			|| Place_Narrow_Bridge_Hut_At(Rect(b.X + b.Width - 3, b.Y - 2, 4, lanes + 3), b);
+	}
+	return Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y - 2, lanes + 3, 4), b)
+		|| Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y + b.Height - 3, lanes + 3, 4), b);
 }
+
 
 bool Try_Fill_Straight_Dirt_Span(Cell const & start_l0, FacingType dir, int span_cells, std::vector<std::pair<IsometricTileType, Cell>> & out_tiles)
 {
@@ -15091,7 +15471,8 @@ enum {
 	NARROWHIGH_APPROACH = 4,		// Open cells wanted on the bank before each end.
 	NARROWHIGH_APART = 24,			// Cells between two crossings.
 	NARROWHIGH_START_DIST = 12,		// Cells kept between a crossing and a player's start.
-	NARROWHIGH_DETOUR = 24,			// Cells the way round must be longer than the bridge.
+	NARROWHIGH_DETOUR = 24,			// Cells the way round must be longer than the bridge,
+	NARROWHIGH_LEAST_DETOUR = 10,	// or so few where no other site takes one.
 	NARROWHIGH_LOOKS = 400			// Sites whose way round is measured at most.
 };
 
@@ -15103,7 +15484,7 @@ struct NarrowHighSite {
 	unsigned Order;
 	int Piers[8];				// Distance of each pier's anchor from the first anchor.
 	bool PierWet[2] = { false, false };	// True when a suspension pier stands in open water (pieces 6/7).
-	bool IsHung = false;		// True for a set-180 Pacific Northwest suspension bridge.
+	bool IsHung = false;		// True for a set-180 suspension bridge.
 	int PierCount;
 
 	int Rows(void) const { return(Lanes + 2); }
@@ -15126,7 +15507,7 @@ bool Is_Free_For_Narrow_High(Cell const & c, int height)
 	}
 	CellClass const & cell = Map[c];
 	return(cell.Height == height && cell.Ramp == RAMP_NONE && cell.Overlay == OVERLAY_NONE && cell.Cell_Occupier() == NULL
-		&& !cell.Is_Tile_High_Bridge() && !cell.IsUnderBridge);
+		&& !cell.Is_Tile_High_Bridge() && !cell.IsUnderBridge && !RMG_Is_By_Planned_Rail(c));
 }
 
 bool Is_Open_For_Narrow_High(Cell const & c, int height)
@@ -15493,7 +15874,7 @@ void Generate_Narrow_High_Bridges(void)
 	}
 
 	bool const allow_hung = (IsometricTileTypeClass::SuspensionBridgeShare > 0)
-		&& Scen != NULL && Scen->Theater == THEATER_PACIFICNW
+		&& Scen != NULL && (Scen->Theater == THEATER_PACIFICNW || Scen->Theater == THEATER_TOKYO)
 		&& IsometricTileTypeClass::FurtherSetCounts[HalfCliff::FURTHER_SUSPENSION_BRIDGES] >= SuspensionMath::TILE_COUNT
 		&& Rulesets::Is_Definitive() && RandomMapGen.SeedData.Is_Mended() && !Session.IsWDT;
 
@@ -15554,10 +15935,21 @@ void Generate_Narrow_High_Bridges(void)
 	std::vector<Rect> taken;
 	int placed = 0;
 	int looks = 0;
-	for (NarrowHighSite const & site : sites) {
-		if (placed >= wanted || looks >= most_looks) {
-			break;
+	int close = 0;		// Sites too near to a start or to another bridge, or that do not fit every side of the map,
+	int needless = 0;	// those with a short way round or a ledge for a bank,
+	int harmful = 0;	// and those whose bank ends and piers would close a way.
+	int const site_count = (int)sites.size();
+	int const longest = most_looks + std::min(site_count, 40);
+	for (int index = 0; index < 2 * site_count; index++) {
+		bool const is_again = index >= site_count;
+		if (placed >= (is_again ? 1 : wanted) || looks >= (is_again ? longest : most_looks)) {
+			if (is_again || placed > 0) {
+				break;
+			}
+			index = site_count - 1;
+			continue;
 		}
+		NarrowHighSite const & site = sites[index % site_count];
 
 		std::vector<NarrowHighSite> orbit;
 		Rect const area = site.Area();
@@ -15606,10 +15998,12 @@ void Generate_Narrow_High_Bridges(void)
 			orbit.push_back(twin);
 		}
 		if (!ok) {
+			close += is_again ? 0 : 1;
 			continue;
 		}
 		looks++;
-		if (!Is_Narrow_High_Worthwhile(site, site.Gap + NARROWHIGH_DETOUR)) {
+		if (!Is_Narrow_High_Worthwhile(site, site.Gap + (is_again ? NARROWHIGH_LEAST_DETOUR : NARROWHIGH_DETOUR))) {
+			needless += is_again ? 0 : 1;
 			continue;
 		}
 		if (RandomMapGen.SeedData.Is_Mended()) {
@@ -15618,6 +16012,7 @@ void Generate_Narrow_High_Bridges(void)
 				Add_Narrow_High_Barrier(one, barrier);
 			}
 			if (!Is_Way_Round_Left(barrier)) {
+				harmful += is_again ? 0 : 1;
 				continue;
 			}
 		}
@@ -15627,7 +16022,8 @@ void Generate_Narrow_High_Bridges(void)
 		}
 		placed++;
 	}
-	DebugString("[RMG] elevated bridges: %d sites, %d measured, %d of %d placed\n", (int)sites.size(), looks, placed, wanted);
+	DebugString("[RMG] elevated bridges: %d sites, %d measured, %d of %d placed; %d too near or not alike, %d needless, %d would close a way\n",
+		site_count, looks, placed, wanted, close, needless, harmful);
 }
 
 } // namespace
@@ -15665,7 +16061,10 @@ bool RMG_Can_Stamp_Water_Bridge(Rect const & bridge, bool horizontal, std::vecto
 	if (!Is_Narrow_Bridge_Allowed(bridge, horizontal) || !Is_Village_Bridge_Alone(bridge, horizontal, existing_planned)) {
 		return(false);
 	}
-	// Verify at least one end has a valid cell for a linked BridgeRepairHut (CABHUT).
+	if (BuildingTypeClass::From_Name("CABHUT") == STRUCT_NONE || House_From_HousesType(HouseTypeClass::From_Name("Neutral")) == nullptr) {
+		return false;
+	}
+	// The repair scan must see the proposed deck before any overlays are written.
 	Rect const hut_boxes[2] = {
 		horizontal ? Rect(bridge.X - 2, bridge.Y - 2, 4, lanes + 3) : Rect(bridge.X - 2, bridge.Y - 2, lanes + 3, 4),
 		horizontal ? Rect(bridge.X + bridge.Width - 3, bridge.Y - 2, 4, lanes + 3) : Rect(bridge.X - 2, bridge.Y + bridge.Height - 3, lanes + 3, 4)
@@ -15677,7 +16076,7 @@ bool RMG_Can_Stamp_Water_Bridge(Rect const & bridge, bool horizontal, std::vecto
 				if (!My_In_Radar(c) || !Map.In_Local_Radar(c)) continue;
 				CellClass const & cell = Map[c];
 				if (cell.Overlay == OVERLAY_NONE && cell.Is_Tile_Clear() && cell.Cell_Occupier() == NULL
-					&& Can_Place_Linked_Bridge_Hut(c, &bridge)) {
+					&& Can_Place_Linked_Bridge_Hut(c, &bridge, true, horizontal)) {
 					return(true);
 				}
 			}
@@ -15695,8 +16094,21 @@ bool RMG_Stamp_Water_Bridge(Rect const & bridge, bool horizontal)
 	if (!Is_Narrow_Bridge_Allowed(bridge, horizontal)) {
 		return(false);
 	}
-	Stamp_Narrow_Bridge(bridge, horizontal);
-	return(true);
+	return Stamp_Narrow_Bridge(bridge, horizontal);
+}
+
+
+bool RMG_Dirt_Road_Connects(CellClass const & cell, FacingType facing)
+{
+	if (!cell.Is_Tile_Dirt_Road() || cell.ITType < 0 || cell.ITType >= IsometricTileTypes.Count()) return false;
+	auto const * type = IsometricTileTypes[cell.ITType];
+	if (type == nullptr || type->Width <= 0) return false;
+	Cell const offset(cell.SubTile % type->Width, cell.SubTile / type->Width);
+	DirtRoadTile const & tile = DirtRoadTiles[Dirt_Road_Tile_Index(cell.ITType)];
+	for (int i = 0; i < tile.Count; ++i) {
+		if (tile.Links[i].Offset == offset && tile.Links[i].Facing == facing) return true;
+	}
+	return false;
 }
 
 
@@ -15747,7 +16159,6 @@ void RMG_Mend_Dirt_Road_Ends(unsigned terrain_seed)
 						Cell const nb = c + Cell(nx, ny);
 						if (!My_In_Radar(nb)) continue;
 						CellClass const & g = Map[nb];
-						int const dist = std::max(abs(nx), abs(ny));
 						int const fset = IsometricTileTypeClass::Further_Set(g.ITType);
 						if (RMG_Is_On_Farm(nb) || RMG_Is_On_Airport(nb)
 							|| Overlay_Is_Any_Low_Bridge(g.Overlay) || g.Is_Tile_High_Bridge() || g.IsBridgeDeck || g.IsUnderBridge
@@ -15758,7 +16169,8 @@ void RMG_Mend_Dirt_Road_Ends(unsigned terrain_seed)
 							|| HalfCliff::Is_Crosswalk_Set(fset) || HalfCliff::Is_Airport_Ground(fset)) {
 							return(true);
 						}
-						if (dist == 1 && (g.Is_Tile_Narrow_Road() || g.Is_Tile_Paved_Road() || g.Is_Tile_Paved_Road_End())) {
+						if (abs(nx) + abs(ny) == 1 && (g.Is_Tile_Narrow_Road() || g.Is_Tile_Paved_Road() || g.Is_Tile_Paved_Road_End())
+							&& RMG_Dirt_Road_Connects(Map[c], nx ? (nx > 0 ? FACING_E : FACING_W) : (ny > 0 ? FACING_S : FACING_N))) {
 							return(true);
 						}
 					}
@@ -16508,7 +16920,7 @@ struct PlacedTech
 
 bool Is_Road_Cell(CellClass const & cell)
 {
-	return(cell.Is_Tile_Paved_Road() || cell.Is_Tile_Dirt_Road() || cell.Is_Tile_Narrow_Road() || cell.Is_Tile_Pavement() || cell.Is_Tile_Misc_Pavement());
+	return(cell.Is_Tile_Paved_Road() || cell.Is_Tile_Dirt_Road() || cell.Is_Tile_Narrow_Road());
 }
 
 
@@ -16737,11 +17149,12 @@ void Place_Old_WF_Compound(
 		"GAOLDCC1", "GAOLDCC4", "GAOLDCC5", "GAOLDCC6"
 	};
 	static char const * const _civil_ruin_names[] = {
-		"ABAN03", "ABAN08", "ABAN13", "ABAN14", "ABAN15", "ABAN17", "ABAN18",
-		"CA0014", "CA0017", "CA0018", "CA0019", "CA0020", "CA0021"
+		"ABAN03", "ABAN08", "ABAN13", "ABAN14", "ABAN15",
+		"CA0014", "CA0017", "CA0018", "CA0019", "CA0020", "CA0021", "ABAN17", "ABAN18"
 	};
 	std::vector<StructType> yard_pool = Collect_Compound_Buildings(_old_yard_names, (int)ARRAY_SIZE(_old_yard_names));
-	std::vector<StructType> ruin_pool = Collect_Compound_Buildings(_civil_ruin_names, (int)ARRAY_SIZE(_civil_ruin_names));
+	int const ruin_count = int(ARRAY_SIZE(_civil_ruin_names)) - (Scen->Theater == THEATER_SNOW ? 0 : 2);
+	std::vector<StructType> ruin_pool = Collect_Compound_Buildings(_civil_ruin_names, ruin_count);
 
 	auto try_compound_building_pool = [&](std::vector<StructType> & pool, int min_place, int max_place, int rmin, int rmax) {
 		if (pool.empty()) {
@@ -17227,7 +17640,7 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 	}
 	for (int index = 0; index < BuildingTypes.Count(); index++) {
 		BuildingTypeClass const * type = BuildingTypes[index];
-		if (!Is_Tech_Structure_Type(type) || type->Get_Image_Data() == NULL) {
+		if (!Is_Tech_Structure_Type(type) || type->Get_Image_Data() == NULL || stricmp(type->IniName, "CAOLDWF") == 0) {
 			continue;
 		}
 		unsigned char const flags = type->Tech_Name_Flags();
@@ -17474,7 +17887,7 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 		if (ok) {
 			if (!is_tokyo || (!RMG_Is_Tokyo_Park_Cell(cell.X, cell.Y)
 				&& !RMG_Is_Tokyo_Reserved_Cell(cell.X, cell.Y)
-				&& !RMG_Is_Planned_Rail(cell))) {
+				&& !RMG_Is_By_Planned_Rail(cell))) {
 				sites.push_back(Site{cell, index});
 			}
 			continue;
@@ -17564,18 +17977,29 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 	std::vector<PlacedTech> placed;
 
 	auto is_flat_tech_ground = [&](CellClass const & cell, bool allow_road_access) -> bool {
-		if (!is_tokyo) {
-			return(cell.Is_Tile_Clear());
-		}
-		if (RMG_Is_Tokyo_Park_Cell(cell.CellID.X, cell.CellID.Y)
-			|| RMG_Is_Tokyo_Reserved_Cell(cell.CellID.X, cell.CellID.Y)
-			|| RMG_Is_Planned_Rail(cell.CellID)) {
-			return(false);
-		}
-		if (cell.Is_Tile_Clear() || cell.Is_Tile_Pavement() || cell.Is_Tile_Misc_Pavement()) {
-			return(true);
+		if (!is_tokyo && SeedData.Biome != BIOME_PACIFICNW) return cell.Is_Tile_Clear();
+		Cell const c = cell.CellID;
+		if (cell.Ramp != RAMP_NONE || cell.Is_Tile_Cliff() || cell.Is_Bridge_Here() || cell.WasUnderBridge
+			|| RMG_Is_Tokyo_Park_Cell(c.X, c.Y) || RMG_Is_Urban_Setback(c.X, c.Y)
+			|| RMG_Is_Tokyo_Reserved_Cell(c.X, c.Y) || RMG_Is_By_Planned_Rail(c)) return false;
+		if (cell.Is_Tile_Clear() || cell.Is_Tile_Pavement() || cell.Is_Tile_Misc_Pavement()
+			|| RMGPlace::Is_In_Tiles(cell, IsometricTileTypeClass::ClearToPaveLat, RMGPlace::LAT_TILES)) return true;
+		// The buildable decon apron shoulders of a containment pad (TKQPD22..24) carry silos and containment works.
+		if (IsometricTileTypeClass::Further_Set(cell.ITType) == HalfCliff::FURTHER_QUARANTINE_PAD) {
+			int const piece = int(cell.ITType) - HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_QUARANTINE_PAD].FirstTile;
+			if (piece >= int(Quarantine::PAD_SHOULDER_0) && piece < int(Quarantine::PAD_SHOULDER_0) + int(Quarantine::PAD_SHOULDER_CNT)) {
+				return(true);
+			}
 		}
 		return(allow_road_access && Is_Road_Cell(cell));
+	};
+
+	auto tech_slot = [&](Cell const & c) {
+		MapRegionClass::CellData const & data = MapRegionClass::Get_Cell_Data(c);
+		if (!data.Inviolate || RMG_Is_Tokyo_Plaza_Cell(c.X, c.Y)) return true;
+		// Guard_Town reserves the two-cell verge until after the tech pass.
+		return SeedData.Biome == BIOME_PACIFICNW && data.HillFlat && data.TilePlaced && data.Forested
+			&& !RMG_Is_On_Farm(c) && !RMG_Is_On_Airport(c);
 	};
 
 	auto footprint_clear = [&](BuildingTypeClass const * btype, Cell const & anchor) -> bool {
@@ -17644,7 +18068,7 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 			Cell const c = anchor + *occ;
 			if (!Map.In_Local_Radar(c)) return(false);
 			CellClass const & cell = Map[c];
-			if (!MapRegionClass::CellData::Is_Not_Inviolate(c) || !is_flat_tech_ground(cell, false) || cell.Overlay != OVERLAY_NONE
+			if (!tech_slot(c) || !is_flat_tech_ground(cell, false) || cell.Overlay != OVERLAY_NONE
 				|| cell.Cell_Occupier() != NULL || cell.Height != base_height || cell.Land_Type() == LAND_ROCK) {
 				return(false);
 			}
@@ -17660,7 +18084,7 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 					Cell const c(anchor.X + dx, anchor.Y + dy);
 					if (!Map.In_Local_Radar(c)) return(false);
 					CellClass const & cell = Map[c];
-					if (!MapRegionClass::CellData::Is_Not_Inviolate(c) || !is_flat_tech_ground(cell, true) || cell.Overlay != OVERLAY_NONE
+					if (!tech_slot(c) || !is_flat_tech_ground(cell, true) || cell.Overlay != OVERLAY_NONE
 						|| cell.Cell_Occupier() != NULL || cell.Height != base_height || cell.Land_Type() == LAND_ROCK) {
 						return(false);
 					}
@@ -17733,7 +18157,9 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 			}
 		}
 		bool const is_water = (btype->Speed == SPEED_FLOAT);
-		if (!RMGTech::Fits_Setting(roles[role].Where, civ_near[center_index], civ_close[center_index], roadside, tiberium_near, is_water, urban_containment_pad)) return(false);
+		bool const plaza = is_tokyo && RMG_Is_Tokyo_Plaza_Cell(center.X, center.Y)
+			&& (roles[role].Where == RMGTech::Setting::Civic || roles[role].Where == RMGTech::Setting::Industrial);
+		if (!plaza && !RMGTech::Fits_Setting(roles[role].Where, civ_near[center_index], civ_close[center_index], roadside, tiberium_near, is_water, urban_containment_pad)) return(false);
 
 		if (!is_water && civ_near[center_index] >= RMGTech::SETTLEMENT_MIN_BUILDINGS) {
 			int sharing = 0;
@@ -17910,6 +18336,30 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 
 	RMGSymmetry::Mode const sym = Symmetry_Mode();
 
+	// The start each start faces across the half-turn centre of the map (-1 where none lies there), for pairs of techs on
+	// maps of four or more starts.
+	std::vector<int> opposing_start(start_count, -1);
+	if (sym != RMGSymmetry::Mode::None) {
+		for (int s = 0; s < start_count; s++) {
+			RMGSymmetry::Point const turned = RMGSymmetry::Transform_Cell(RMGSymmetry::Point{starts[s].X, starts[s].Y},
+				Symmetry_Center_Sum(), RMGSymmetry::Mode::Rot180, 1);
+			int best = -1;
+			int best_d2 = 0;
+			for (int o = 0; o < start_count; o++) {
+				if (o == s) continue;
+				int const d2 = Cell_Distance_Squared(Cell(turned.X, turned.Y), starts[o]);
+				if (best < 0 || d2 < best_d2) {
+					best = o;
+					best_d2 = d2;
+				}
+			}
+			// Starts are copies of each other, so the copy of one lies on another, give or take its footprint.
+			if (best >= 0 && best_d2 <= 4 * 4) {
+				opposing_start[s] = best;
+			}
+		}
+	}
+
 	struct WFGroup
 	{
 		Cell Canonical;
@@ -17997,7 +18447,29 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 			if (!ok) continue;
 
 			int score = 0;
-			if (!RMGTech::Contested_Score(d, start_count, score)) {
+			if (orbit_mode == RMGSymmetry::Mode::Rot180 && n == 2 && start_count >= 4) {
+				// A pair on a map of four or more starts answers to the starts it lies between, one pair of opposing starts
+				// at a time: each start is as near the pair as the start its half-turn copy is, not as near as every start.
+				int worst_spread = 0;
+				int farthest = 0;
+				for (int s = 0; s < start_count && ok; s++) {
+					int const opp = opposing_start[s];
+					if (opp < 0) {
+						ok = false;
+						break;
+					}
+					int const spread = std::abs(d[s] - d[opp]);
+					int const far_d = std::max(d[s], d[opp]);
+					if (spread > RMGTech::Tolerance(far_d)) {
+						ok = false;
+						break;
+					}
+					worst_spread = std::max(worst_spread, spread);
+					farthest = std::max(farthest, far_d);
+				}
+				if (!ok) continue;
+				score = worst_spread * 8 + farthest;
+			} else if (!RMGTech::Contested_Score(d, start_count, score)) {
 				continue;
 			}
 			if (start_count == 2 && n == 2) {
@@ -18039,7 +18511,7 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 			}
 			created.push_back(bld);
 		}
-		if (btype->ToBuild == RTTI_UNITTYPE && stricmp(btype->IniName, "CAOLDWF") == 0) {
+		if (btype->ToBuild == RTTI_UNITTYPE && stricmp(btype->IniName, "GAOLLW") == 0) {
 			bool mask[4] = {false, false, false, false};
 			for (int k = 0; k < want_n && k < 4; k++) mask[k] = true;
 			record_wf_group(best_anchors[0], best_anchors, best_n, mask);
@@ -18103,7 +18575,9 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 					role_count[role] += (int)placed.size() - before;
 					break;
 				}
-				bool const allow_pair = ((sym == RMGSymmetry::Mode::Rot180 || start_count < 4)
+				// Half-turn pairs keep a non-square footprint (a half turn keeps W x H) and, balanced per pair of opposing
+				// starts, give four-start maps their full tech quota where no site is even to all four.
+				bool const allow_pair = ((sym == RMGSymmetry::Mode::Rot180 || sym == RMGSymmetry::Mode::FourWay || start_count < 4)
 					&& avail >= 2 && (role_count[role] == 0 || role_count[role] + 2 <= rcap));
 				if (allow_pair && place_sym_orbit(role, btype, RMGSymmetry::Mode::Rot180)) {
 					role_count[role] += (int)placed.size() - before;
@@ -18111,7 +18585,7 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 				}
 				if (place_contested(role, btype)) {
 					role_count[role]++;
-					if (btype->ToBuild == RTTI_UNITTYPE && stricmp(btype->IniName, "CAOLDWF") == 0 && !placed.empty()) {
+					if (btype->ToBuild == RTTI_UNITTYPE && stricmp(btype->IniName, "GAOLLW") == 0 && !placed.empty()) {
 						Cell const single_a[1] = {placed.back().Anchor};
 						bool mask[4] = {true, false, false, false};
 						int const total_c = RMGSymmetry::Copy_Count(sym);
@@ -18131,7 +18605,7 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 				}
 				if (place_contested(role, btype) || (start_count > 2 && place_shared(role, btype))) {
 					role_count[role]++;
-					if (btype->ToBuild == RTTI_UNITTYPE && stricmp(btype->IniName, "CAOLDWF") == 0 && !placed.empty()) {
+					if (btype->ToBuild == RTTI_UNITTYPE && stricmp(btype->IniName, "GAOLLW") == 0 && !placed.empty()) {
 						Cell const single_a[1] = {placed.back().Anchor};
 						bool const mask[4] = {true, false, false, false};
 						record_wf_group(single_a[0], single_a, 1, mask);

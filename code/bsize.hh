@@ -49,6 +49,7 @@ enum BSizeType {
 	BSIZE_62,
 	BSIZE_72,
 	BSIZE_27,
+	BSIZE_105,
 
 	BSIZE_COUNT,
 	BSIZE_FIRST = 0,

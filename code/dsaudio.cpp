@@ -14,6 +14,7 @@
 #include "always.h"
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -83,7 +84,7 @@ static constexpr int DSBFREQUENCY_MAX = 200000;
 #define LARGEST_SONARC_BLOCK            2048
 
 
-DSAudio Audio;
+static void End_Keeper(void);
 
 #define LOCK_GLOBAL_MUTEX() \
 	if (!Lock_Global_Mutex()) { \
@@ -225,7 +226,7 @@ static void Fade_Sample_Tail(void * pcm, int bytes, bool is_16bit, int channels,
 }
 
 
-// Track which voices are radio responses (routed to BUS_RADIO_VOICE and ducked by DuckVoice)
+// Track which voices are radio responses (routed to BUS_SAMPLE_RADIO and ducked by DuckVoice)
 // or announcements (never ducked). Ion storm radio interference runs live inside AudioEngine.
 static bool _RadioVoice[MAX_SFX];
 static bool _Announcement[MAX_SFX];
@@ -419,6 +420,8 @@ bool DSAudio::Init( HWND window , int bits_per_sample, bool stereo , int rate )
  *=============================================================================================*/
 void DSAudio::End(void)
 {
+	End_Keeper();
+
 	if (WaitForSingleObject(TimerMutex, MUTEX_TIMEOUT) == WAIT_TIMEOUT) {
 		DebugString("Warning: Probable deadlock occurred on TimerMutex. %s, line %d\n", __FILE__, __LINE__);
 	}
@@ -811,13 +814,14 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 	bool const is_streaming = (st->FileHandle != NULL || st->Callback != NULL);
 	bool const whole_sample = (!is_streaming && RawHeader.UncompSize < SECONDARY_BUFFER_SIZE * 3 / 4);
 
-	AudioEngine::Bus bus = AudioEngine::BUS_WORLD_DRY;
+	// A tracker's gain is the whole gain (Master_Of), so the buses that carry the effects slider themselves are not for it.
+	AudioEngine::Bus bus = AudioEngine::BUS_SAMPLE;
 	if (st->IsScore != 0) {
 		bus = AudioEngine::BUS_MUSIC;
 	} else if ((st->Original != NULL && st->Original == SpeechBuffer[0]) || _Announcement[id]) {
 		bus = AudioEngine::BUS_ANNOUNCER;
 	} else if (_RadioVoice[id]) {
-		bus = AudioEngine::BUS_RADIO_VOICE;
+		bus = AudioEngine::BUS_SAMPLE_RADIO;
 	}
 
 	int const target_bytes = whole_sample ? std::max(frame_bytes, RawHeader.UncompSize) : (SECONDARY_BUFFER_SIZE / 4);
@@ -913,7 +917,9 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 		st->Volume = volume << 7;
 	}
 	AudioEngine::Stream_Set_Volume(st->PlayBuffer, Internal_To_Linear_Gain(st->Volume, Master_Of(*st)));
-	AudioEngine::Stream_Set_Pan(st->PlayBuffer, static_cast<float>(std::clamp(pan, DSBPAN_LEFT, DSBPAN_RIGHT)) / 10000.0f);
+	// Hundredths of a decibel by which the far side is quieter; the engine takes the share it loses.
+	float const lost = 1.0f - std::pow(10.0f, static_cast<float>(-std::min(std::abs(pan), DSBPAN_RIGHT)) / 2000.0f);
+	AudioEngine::Stream_Set_Pan(st->PlayBuffer, pan < 0 ? -lost : lost);
 
 	if (st->PlaybackRate > 0 && !st->IsScore && freq_scale_permille != 1000 && freq_scale_permille > 0) {
 		float const pitch = static_cast<float>(std::clamp(freq_scale_permille, 100, 4000)) / 1000.0f;
@@ -2459,10 +2465,24 @@ int DSAudio::Sample_Copy(SampleTrackerType *st, void ** source, int * ssize, voi
 /*
 **	The streams are fed by whichever of the two gets there first, never both at once.
 */
-static std::mutex _ServiceLock;
+struct ServiceGate {
+	std::mutex Lock;
+	std::atomic<bool> Ending{false};
+};
+static auto const _Service = std::make_shared<ServiceGate>();
 static std::atomic<DWORD> _LastService{0};
-static std::atomic<bool> _KeeperStarted{false};
 static std::atomic<bool> _KeepUnfocused{false};
+
+/*
+**	The thread of Audio_Keeper. It comes after the lock it takes, so that it has ended before that goes.
+*/
+static struct KeeperStruct {
+	std::thread Thread;
+
+	~KeeperStruct() { End_Keeper(); }
+} _Keeper;
+
+DSAudio Audio;
 
 
 void Audio_Keep_Unfocused(bool keep)
@@ -2477,29 +2497,54 @@ bool Audio_Kept_Unfocused(void)
 }
 
 
-static void Audio_Keeper(void)
+static void Audio_Keeper(std::shared_ptr<ServiceGate> service)
 {
-	for (;;) {
+	while (!service->Ending) {
 		Sleep(25);
 		// The announcer duck's speech envelopes are built here, off the game thread.
 		Speech_Envelope_Jobs_Service();
+		std::lock_guard<std::mutex> lock(service->Lock);
+		if (service->Ending) break;
 		if (!Audio_Available() || !(GameInFocus || _KeepUnfocused)) continue;
 		if (GetTickCount() - _LastService < 60) continue;
-		std::lock_guard<std::mutex> lock(_ServiceLock);
 		Audio.Sound_Callback();
 		_LastService = GetTickCount();
 	}
 }
 
 
+/// <summary>
+/// Ends the thread that feeds the sound streams and waits for it, so that nothing it reads is taken away under it. The wait
+/// is not without limit: a program that has to close must not hang on a line being decoded.
+/// </summary>
+static void End_Keeper(void)
+{
+	enum { LONGEST_WAIT = 3000 };		// Milliseconds.
+	_Service->Ending = true;
+	if (!_Keeper.Thread.joinable()) {
+		return;
+	}
+	if (_Keeper.Thread.get_id() != std::this_thread::get_id() && WaitForSingleObject(_Keeper.Thread.native_handle(), LONGEST_WAIT) == WAIT_OBJECT_0) {
+		_Keeper.Thread.join();
+	} else {
+		bool const self = _Keeper.Thread.get_id() == std::this_thread::get_id();
+		_Keeper.Thread.detach();
+		if (!self) {
+			std::lock_guard<std::mutex> drain(_Service->Lock);
+		}
+	}
+}
+
+
 void Audio_Service_Streams(void)
 {
-	if (!_KeeperStarted.exchange(true)) {
-		std::thread(Audio_Keeper).detach();
-	}
-	if (!Audio_Available()) return;
 	AudioEngine::Update();
-	std::lock_guard<std::mutex> lock(_ServiceLock);
+	if (!Audio_Available()) return;
+	if (!_Keeper.Thread.joinable()) {
+		_Service->Ending = false;
+		_Keeper.Thread = std::thread(Audio_Keeper, _Service);
+	}
+	std::lock_guard<std::mutex> lock(_Service->Lock);
 	Audio.Sound_Callback();
 	_LastService = GetTickCount();
 }

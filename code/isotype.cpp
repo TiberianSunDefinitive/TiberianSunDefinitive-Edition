@@ -731,6 +731,12 @@ bool IsometricTileTypeClass::Free_Unused_Drawers(int drawer_budget, bool force)
 		}
 	}
 
+	/*
+	 * Still needed: the GPU terrain's colour table slots know tile drawers by their address
+	 * (gputerrain.cpp Get_Drawer_Slot), and a drawer made later at a freed one's address must
+	 * not pass for it. The GPU sprite pass is not touched by it beyond a counter: its slots
+	 * compare ConvertClass::Generation, which a new drawer never shares.
+	 */
 	if (deleted_any) {
 		GpuTerrain_Invalidate_Drawers();
 	}
@@ -997,7 +1003,7 @@ IsometricTileType IsometricTileTypeClass::Breakable_Partner(IsometricTileType ti
 		return(ISOTILE_INVALID);
 	}
 	int const piece = int(tile) - HalfCliff::FURTHER_SETS[set].FirstTile;
-	if (!HalfCliff::Is_Breakable_Intact(set, piece)) {
+	if (!HalfCliff::Is_Breakable_Intact(set, piece) || piece + 1 >= FurtherSetCounts[set]) {
 		return(ISOTILE_INVALID);
 	}
 	int const partner = int(tile) + 1;
@@ -2085,7 +2091,11 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		}
 		DebugString("[HALFCLIFF] %s: %s set %d tiles %d..%d, after %d empty sets and %d empty tiles\n",
 			Theaters[theater].Name, key, set_number, first, heapid - 1, place.EmptySets, place.EmptyTiles);
-		if (missing > 0) {
+		// These theaters populate only the authored variants in the reserved 80-slot sets.
+		bool const sparse = (theater == THEATER_TOKYO || theater == THEATER_PACIFICNW || theater == THEATER_BADLANDS) && heapid - first == 80
+			&& ((set_number == HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_BREAKABLE_SLOPES].Set && missing == 80 - 24)
+				|| (set_number == HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_SLOPE_FLANKS].Set && missing == 80 - 12));
+		if (missing > 0 && !sparse) {
 			DebugString("[HALFCLIFF] ERROR %s: %d of the %d tile files of set %d are missing; those pieces have no image and no land type\n",
 				Theaters[theater].Name, missing, heapid - first, set_number);
 		}
@@ -3799,7 +3809,7 @@ bool IsometricTileTypeClass::Get_Tile_Image(int tilenum, unsigned char **buffer,
 
 	int tilew = 0;
 	int tileh = 0;
-	memset(*buffer, 0, width * height);
+	memset(*buffer, 0, (size_t)width * (size_t)height);
 	IsoTileSet *isotile = (IsoTileSet *)Get_Image_Data();
 
 	if (isotile != NULL) {

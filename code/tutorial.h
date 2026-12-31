@@ -43,6 +43,7 @@ class TutorialTextClass
 
 		int Base_Count(void) const { return(static_cast<int>(Base.size())); }
 		int Override_Count(void) const { return(static_cast<int>(Overrides.size())); }
+		std::map<std::string, std::string> const & Entries(bool overrides = false) const { return(overrides ? Overrides : Base); }
 
 		void Read_Base(INIClass const & ini);
 		void Read_Overrides(INIClass const & ini);

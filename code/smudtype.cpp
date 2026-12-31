@@ -544,6 +544,23 @@ bool SmudgeTypeClass::Can_Place_Here(Cell const & origin, bool underbuildings) c
 
 
 /// <summary>
+/// Would a blast leave any mark at the specified location?
+/// </summary>
+/// <param name="cell">The cell the blast is in.</param>
+/// <param name="crater">Is it a crater that is asked for, or a scorch mark?</param>
+bool SmudgeTypeClass::Any_Can_Place_Here(Cell const & cell, bool crater)
+{
+	for (int i = 0; i < SmudgeTypes.Count(); i++) {
+		SmudgeTypeClass const * const smudge = SmudgeTypes[i];
+		if ((crater ? smudge->IsCrater : smudge->IsScorch) && smudge->Can_Place_Here(cell, false)) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
 /// Stamps this smudge type onto the map.
 /// This routine lays the smudge across the whole area it covers and flags the affected
 /// cells so that anything overlapping them is redrawn.

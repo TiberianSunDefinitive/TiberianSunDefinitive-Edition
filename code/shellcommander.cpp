@@ -14,8 +14,10 @@
 #include "_rules.h"
 #include "aiprofile.h"
 #include "aiprofilectl.h"
+#include "dbgprint.h"
 #include "globals.h"
 #include "goptions.h"
+#include "keyboard.h"
 #include "options.h"
 #include "profile.h"
 #include "rules.h"
@@ -24,6 +26,7 @@
 #include "shellholo.h"
 #include "shellmenu.h"
 #include "shellscreen.h"
+#include "shellscroll.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -72,8 +75,19 @@ class CommanderDossierScreenClass : public ShellScreenClass
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
+		virtual int Navigation_Page(void) const override {return(ConfirmReset ? 1 : 0);}
+		virtual HoloRectType Navigation_Region(void) const override
+		{
+			float const y = SHELL_BODY_Y + SHELL_TAB_H + 24.0f;
+			return {SHELL_MARGIN, y, 1660.0f, 1900.0f - y};
+		}
 		virtual int Click(int id, int arg, int direction) override;
 		virtual int Key(int code, int key) override;
+		virtual void Drag(int id, int, float fraction) override
+		{
+			if (!ConfirmReset && id == HIT_CMD_LIST) RosterScroll = RosterBar.Drag(fraction);
+		}
+		virtual void Release(int, int) override {RosterBar.Release();}
 		virtual void Wheel(int id, int arg, int steps) override;
 
 	protected:
@@ -95,6 +109,7 @@ class CommanderDossierScreenClass : public ShellScreenClass
 		};
 
 		void Reload(void);
+		void Select_Tab(int tab, int step = 0);
 		AIProfile::HabitRecord const & Active_Habits(std::string & title_out, unsigned & accent_out) const;
 		int Render_Tabs(ShellCanvasClass & canvas, float y);
 		void Render_Habits_Panel(ShellCanvasClass & canvas, float x, float y, float w, float h);
@@ -108,6 +123,7 @@ class CommanderDossierScreenClass : public ShellScreenClass
 		int SelectedCommander;	// -1 when viewing the tab's pooled record; 0..N-1 when inspecting one commander
 		int RosterScroll;
 		int RosterRows;
+		ShellRowScrollClass RosterBar;
 		bool ConfirmReset;
 };
 
@@ -147,23 +163,32 @@ AIProfile::HabitRecord const & CommanderDossierScreenClass::Active_Habits(std::s
 	if (SelectedCommander >= 0 && SelectedCommander < (int)Roster.size()) {
 		RosterItem const & item = Roster[(size_t)SelectedCommander];
 		AIProfile::CommanderRecord const & cmd = Data.Commanders[item.Side][item.Index];
-		title_out = Shell_Upper(Shell_From_Ansi(cmd.Name.c_str()).c_str()) + " " SHELL_DOT " NOTED HABITS";
+		title_out = Shell_Upper(Shell_From_Ansi(cmd.Name.c_str()).c_str()) + " " SHELL_DOT " YOUR HABITS";
 		accent_out = item.Side == AIProfile::SIDE_NOD_IDX ? FACTION_NOD : FACTION_GDI;
 		return(cmd.Habits);
 	}
 	if (Tab == TAB_AS_GDI) {
-		title_out = "NOTED HABITS " SHELL_DOT " PLAYING AS GDI";
+		title_out = "YOUR HABITS";
 		accent_out = FACTION_GDI;
 		return(Data.BySide[AIProfile::SIDE_GDI_IDX]);
 	}
 	if (Tab == TAB_AS_NOD) {
-		title_out = "NOTED HABITS " SHELL_DOT " PLAYING AS NOD";
+		title_out = "YOUR HABITS";
 		accent_out = FACTION_NOD;
 		return(Data.BySide[AIProfile::SIDE_NOD_IDX]);
 	}
-	title_out = "NOTED HABITS " SHELL_DOT " ALL SKIRMISHES";
+	title_out = "YOUR HABITS";
 	accent_out = SHELL_GREEN;
 	return(Data.Overall);
+}
+
+
+void CommanderDossierScreenClass::Select_Tab(int tab, int step)
+{
+	tab = std::clamp(tab, 0, TAB_COUNT - 1);
+	if (Tab != tab) Transition_Tab(0, step != 0 ? step : tab - Tab);
+	Tab = tab;
+	SelectedCommander = -1;
 }
 
 
@@ -185,8 +210,7 @@ int CommanderDossierScreenClass::Click(int id, int arg, int)
 		case HIT_BACK:
 			return(0);
 		case HIT_TAB:
-			Tab = std::clamp(arg, 0, TAB_COUNT - 1);
-			SelectedCommander = -1;
+			Select_Tab(arg);
 			break;
 		case HIT_CMD_ROW:
 			if (arg >= 0 && arg < (int)Roster.size()) {
@@ -201,7 +225,7 @@ int CommanderDossierScreenClass::Click(int id, int arg, int)
 }
 
 
-int CommanderDossierScreenClass::Key(int code, int)
+int CommanderDossierScreenClass::Key(int code, int key)
 {
 	if (ConfirmReset) {
 		if (code == VK_ESCAPE) {
@@ -224,14 +248,12 @@ int CommanderDossierScreenClass::Key(int code, int)
 			}
 			return(0);
 		case VK_LEFT:
-			Tab = (Tab + TAB_COUNT - 1) % TAB_COUNT;
-			SelectedCommander = -1;
-			return(-1);
 		case VK_RIGHT:
-		case VK_TAB:
-			Tab = (Tab + 1) % TAB_COUNT;
-			SelectedCommander = -1;
+		case VK_TAB: {
+			int const step = code == VK_LEFT || (code == VK_TAB && (key & WWKEY_SHIFT_BIT)) ? -1 : 1;
+			Select_Tab((Tab + TAB_COUNT + step) % TAB_COUNT, step);
 			return(-1);
+		}
 		case VK_UP:
 			RosterScroll = std::max(0, RosterScroll - 1);
 			return(-1);
@@ -243,8 +265,7 @@ int CommanderDossierScreenClass::Key(int code, int)
 			return(-1);
 	}
 	if (code >= '1' && code < '1' + TAB_COUNT) {
-		Tab = code - '1';
-		SelectedCommander = -1;
+		Select_Tab(code - '1');
 	}
 	return(-1);
 }
@@ -261,7 +282,7 @@ void CommanderDossierScreenClass::Wheel(int id, int, int steps)
 int CommanderDossierScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 {
 	float const gap = 12.0f;
-	float const h = 104.0f;
+	float const h = SHELL_TAB_H;
 	float const w = (SHELL_CONTENT_W - gap * (TAB_COUNT - 1)) / TAB_COUNT;
 	int const counts[TAB_COUNT] = {
 		Data.Overall.Matches,
@@ -272,26 +293,21 @@ int CommanderDossierScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 	int hovered = -1;
 	for (int tab = 0; tab < TAB_COUNT; tab++) {
 		float const x = SHELL_MARGIN + tab * (w + gap);
-		bool const selected = (SelectedCommander < 0 && tab == Tab);
+		// A chosen commander's record is drawn from all skirmishes, so that tab stays lit.
+		bool const selected = tab == (SelectedCommander < 0 ? Tab : TAB_OVERALL);
 		bool const hover = Is_Hover(HIT_TAB, tab);
 		if (hover) {
 			hovered = tab;
 		}
-		unsigned ink = SHELL_WHITE;
-		unsigned soft = SHELL_MUTED;
-		if (selected) {
-			ShellFocusInkType const mark = Shell_Focus(canvas, x, y, w, h);
-			ink = mark.Ink;
-			soft = mark.InkSoft;
-		} else {
-			Shell_Quiet_Ground(canvas, x, y, w, h, hover);
-		}
+		ShellFocusInkType const mark = Shell_Open_Tab(canvas, x, y, w, h, selected, hover);
+		unsigned const ink = mark.Ink;
+		unsigned const soft = selected ? mark.Accent : mark.InkSoft;
 
-		canvas.Text(x + 28.0f, y + 50.0f, Tab_Name(tab), SHELL_FONT_DISPLAY, 32.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
+		canvas.Text(x + 28.0f, y + 22.0f, Tab_Name(tab), SHELL_FONT_DISPLAY, 32.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
 
 		char matches[48];
 		std::snprintf(matches, sizeof(matches), "%d %s", counts[tab], counts[tab] == 1 ? "MATCH" : "MATCHES");
-		canvas.Text(x + w - 28.0f, y + 20.0f, matches, SHELL_FONT_MONO, 22.0f, soft, SHELL_ALIGN_RIGHT, 0.1f);
+		canvas.Text(x + w - 28.0f, y + 35.0f, matches, SHELL_FONT_MONO, 22.0f, soft, SHELL_ALIGN_RIGHT, 0.1f);
 		Hit(x, y, w, h, HIT_TAB, tab, SHELL_HIT_BUTTON);
 	}
 	return(hovered);
@@ -307,10 +323,11 @@ void CommanderDossierScreenClass::Render_Habits_Panel(ShellCanvasClass & canvas,
 	Panel(canvas, x, y, w, h);
 	float top = Panel_Head(canvas, x, y, w, "HAB", title.c_str(), accent);
 
-	char badge[64];
-	std::snprintf(badge, sizeof(badge), "%d %s OBSERVED",
-		habits.Matches, habits.Matches == 1 ? "SKIRMISH" : "SKIRMISHES");
-	canvas.Text(x + w - 32.0f, y + 24.0f, badge, SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.1f);
+	if (habits.Matches <= 0) {
+		canvas.Text(x + w / 2.0f, y + h / 2.0f - 10.0f, SelectedCommander >= 0 ? "NOT FACED YET" : "NO SKIRMISHES YET",
+			SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
+		return;
+	}
 
 	std::vector<std::string> lines;
 	AIProfile::Format_Dossier_Lines(habits, lines);
@@ -320,18 +337,17 @@ void CommanderDossierScreenClass::Render_Habits_Panel(ShellCanvasClass & canvas,
 		if (ry + 54.0f > y + h - 84.0f) {
 			break;
 		}
-		canvas.Fill(x + 32.0f, ry + 12.0f, 10.0f, 10.0f, habits.Matches > 0 ? accent : SHELL_RULE2);
-		Fit_Line(canvas, x + 60.0f, ry, w - 92.0f, lines[i].c_str(), SHELL_FONT_BODY, 28.0f,
-			habits.Matches > 0 ? SHELL_WHITE : SHELL_MUTED);
+		canvas.Fill(x + 32.0f, ry + 12.0f, 10.0f, 10.0f, accent);
+		Fit_Line(canvas, x + 60.0f, ry, w - 92.0f, lines[i].c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
 		ry += 62.0f;
 	}
 
 	AIProfile::Values const values = Rule != nullptr ? Rule->Profile : AIProfile::Values{};
-	AIProfile::Expectations const exp = AIProfile::Derive_Expectations(habits, 2, values);
-	std::string const note = AIProfile::Format_Setup_Line(exp, Options.RememberHabits, values.ShowExpects, SelectedCommander >= 0);
+	if (!Options.RememberHabits || !values.ShowExpects) return;
+	std::string const note = AIProfile::Primary_Expectation_Clause(AIProfile::Derive_Expectations(habits, 2, values));
+	if (note.empty()) return;
 	Shell_Row_Rule(canvas, x + 32.0f, y + h - 78.0f, w - 64.0f);
-	Fit_Line(canvas, x + 32.0f, y + h - 54.0f, w - 64.0f, note.c_str(), SHELL_FONT_MONO, 21.0f,
-		Options.RememberHabits ? SHELL_SOFT : SHELL_AMBER, SHELL_ALIGN_LEFT, 0.06f);
+	Fit_Line(canvas, x + 32.0f, y + h - 54.0f, w - 64.0f, note.c_str(), SHELL_FONT_MONO, 21.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.06f);
 }
 
 
@@ -342,11 +358,9 @@ void CommanderDossierScreenClass::Render_Mix_Panel(ShellCanvasClass & canvas, fl
 	AIProfile::HabitRecord const & habits = Active_Habits(title, accent);
 
 	Panel(canvas, x, y, w, h);
-	float top = Panel_Head(canvas, x, y, w, "MIX", "SEEN FORCE MIX & APPROACHES", SHELL_BLUE);
+	float top = Panel_Head(canvas, x, y, w, "MIX", "YOUR FORCES AND ATTACK ROUTES", SHELL_BLUE);
 
 	if (habits.Matches <= 0) {
-		canvas.Text(x + w / 2.0f, y + h / 2.0f - 10.0f, "NO OBSERVATIONS RECORDED YET",
-			SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 		return;
 	}
 
@@ -397,11 +411,11 @@ void CommanderDossierScreenClass::Render_Mix_Panel(ShellCanvasClass & canvas, fl
 void CommanderDossierScreenClass::Render_Roster_Panel(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
 	Panel(canvas, x, y, w, h);
-	float top = Panel_Head(canvas, x, y, w, "ROS", "NAMED COMMANDERS", SHELL_WHITE);
+	float top = Panel_Head(canvas, x, y, w, "ROS", "ENEMY COMMANDERS", SHELL_WHITE);
 
 	bool const names_on = Rule == nullptr || Rule->Profile.CommanderNames;
 	if (!names_on) {
-		canvas.Text(x + w / 2.0f, y + h / 2.0f - 10.0f, "NAMED COMMANDERS DISABLED BY RULES (POOLED MEMORY ACTIVE)",
+		canvas.Text(x + w / 2.0f, y + h / 2.0f - 10.0f, "NAMED COMMANDERS ARE OFF",
 			SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
 		return;
 	}
@@ -414,9 +428,9 @@ void CommanderDossierScreenClass::Render_Roster_Panel(ShellCanvasClass & canvas,
 	float const clast = x + w - 32.0f;
 
 	canvas.Text(lx, hy, "SIDE", SHELL_FONT_MONO, 19.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-	canvas.Text(cname, hy, "COMMANDER (CLICK TO INSPECT)", SHELL_FONT_MONO, 19.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-	canvas.Text(cmatches, hy, "SEEN", SHELL_FONT_MONO, 19.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
-	canvas.Text(crecord, hy, "AI W" SHELL_EN_DASH "L", SHELL_FONT_MONO, 19.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
+	canvas.Text(cname, hy, "COMMANDER", SHELL_FONT_MONO, 19.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
+	canvas.Text(cmatches, hy, "FACED", SHELL_FONT_MONO, 19.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
+	canvas.Text(crecord, hy, "WON " SHELL_EN_DASH " LOST", SHELL_FONT_MONO, 19.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
 	canvas.Text(clast, hy, "LAST FACED", SHELL_FONT_MONO, 19.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
 
 	float const listy = hy + 40.0f;
@@ -435,42 +449,45 @@ void CommanderDossierScreenClass::Render_Roster_Panel(ShellCanvasClass & canvas,
 		bool const hover = Is_Hover(HIT_CMD_ROW, idx);
 		float const ry = listy + row * rowh;
 
-		if (selected || hover) {
+		if (selected && Holo_Drawing(canvas)) {
+			Shell_Focus(canvas, x + 12.0f, ry + 2.0f, w - 24.0f, rowh - 4.0f);
+		} else if (selected || hover) {
 			Shell_Quiet_Ground(canvas, x + 12.0f, ry + 2.0f, w - 24.0f, rowh - 4.0f, selected);
-			if (selected) canvas.Fill(x + 12.0f, ry + 2.0f, ShellSkin::FOCUS_BAR, rowh - 4.0f, nod ? FACTION_NOD : FACTION_GDI);
+			if (selected) Shell_Key_Bar(canvas, x + 12.0f, ry + 2.0f, rowh - 4.0f);
 		} else if (row > 0) {
 			Shell_Row_Rule(canvas, x + 24.0f, ry, w - 48.0f);
 		}
 
-		canvas.Fill(lx, ry + 18.0f, 70.0f, 30.0f, nod ? FACTION_NOD : FACTION_GDI);
-		canvas.Text(lx + 35.0f, ry + 22.0f, nod ? "NOD" : "GDI", SHELL_FONT_MONO, 18.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.1f);
+		// A commander not met yet has no second line; the first stands in the middle of the row.
+		bool const met = cmd.Habits.Matches > 0 && Options.RememberHabits && values.ShowExpects;
+		float const ty = met ? ry : ry + 20.0f;
+		canvas.Fill(lx, ty + 18.0f, 70.0f, 30.0f, nod ? FACTION_NOD : FACTION_GDI);
+		canvas.Text(lx + 35.0f, ty + 22.0f, nod ? "NOD" : "GDI", SHELL_FONT_MONO, 18.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.1f);
 
-		Fit_Line(canvas, cname, ry + 14.0f, cmatches - cname - 90.0f,
+		Fit_Line(canvas, cname, ty + 14.0f, cmatches - cname - 90.0f,
 			Shell_Upper(Shell_From_Ansi(cmd.Name.c_str()).c_str()).c_str(),
 			SHELL_FONT_BODY_BOLD, 28.0f, cmd.Habits.Matches > 0 ? SHELL_WHITE : SHELL_SOFT);
 
 		char buf[48];
 		std::snprintf(buf, sizeof(buf), "%d", cmd.Habits.Matches);
-		canvas.Text(cmatches, ry + 16.0f, buf, SHELL_FONT_MONO, 26.0f, cmd.Habits.Matches > 0 ? SHELL_WHITE : SHELL_RULE2, SHELL_ALIGN_RIGHT);
+		canvas.Text(cmatches, ty + 16.0f, buf, SHELL_FONT_MONO, 26.0f, cmd.Habits.Matches > 0 ? SHELL_WHITE : SHELL_RULE2, SHELL_ALIGN_RIGHT);
 
 		std::snprintf(buf, sizeof(buf), "%d" SHELL_EN_DASH "%d", cmd.Wins, cmd.Losses);
-		canvas.Text(crecord, ry + 16.0f, buf, SHELL_FONT_MONO, 26.0f, (cmd.Wins + cmd.Losses) > 0 ? SHELL_SOFT : SHELL_RULE2, SHELL_ALIGN_RIGHT);
+		canvas.Text(crecord, ty + 16.0f, buf, SHELL_FONT_MONO, 26.0f, (cmd.Wins + cmd.Losses) > 0 ? SHELL_SOFT : SHELL_RULE2, SHELL_ALIGN_RIGHT);
 
-		std::string const last = cmd.LastPlayed.empty() ? std::string(SHELL_EN_DASH) : cmd.LastPlayed.substr(0, 10);
-		canvas.Text(clast, ry + 16.0f, last.c_str(), SHELL_FONT_MONO, 24.0f, cmd.LastPlayed.empty() ? SHELL_RULE2 : SHELL_MUTED, SHELL_ALIGN_RIGHT);
+		std::string const last = cmd.LastPlayed.empty() ? std::string(SHELL_EN_DASH) : Shell_Short_Date(cmd.LastPlayed);
+		canvas.Text(clast, ty + 16.0f, last.c_str(), SHELL_FONT_MONO, 24.0f, cmd.LastPlayed.empty() ? SHELL_RULE2 : SHELL_MUTED, SHELL_ALIGN_RIGHT);
 
-		AIProfile::Expectations const exp = AIProfile::Derive_Expectations(cmd.Habits, 2, values);
-		std::string const sub = AIProfile::Format_Setup_Line(exp, Options.RememberHabits, values.ShowExpects, true);
-		Fit_Line(canvas, cname, ry + 58.0f, w - (cname - x) - 36.0f, sub.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.04f);
+		if (met) {
+			std::string const sub = AIProfile::Primary_Expectation_Clause(AIProfile::Derive_Expectations(cmd.Habits, 2, values));
+			Fit_Line(canvas, cname, ry + 58.0f, w - (cname - x) - 36.0f, sub.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.04f);
+		}
 
 		Hit(x + 12.0f, ry + 2.0f, w - 24.0f, rowh - 4.0f, HIT_CMD_ROW, idx, SHELL_HIT_BUTTON);
 	}
 
-	if ((int)Roster.size() > RosterRows) {
-		char more[48];
-		std::snprintf(more, sizeof(more), "%d" SHELL_EN_DASH "%d OF %d",
-			RosterScroll + 1, std::min(RosterScroll + RosterRows, (int)Roster.size()), (int)Roster.size());
-		canvas.Text(x + w - 28.0f, y + 24.0f, more, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.1f);
+	if (!ConfirmReset && RosterBar.Draw(canvas, x + w, listy, RosterRows * rowh, (int)Roster.size(), RosterRows, RosterScroll, Is_Hover(HIT_CMD_LIST, 1))) {
+		Hit(x + w - RosterBar.WIDTH, listy, RosterBar.WIDTH, RosterRows * rowh, HIT_CMD_LIST, 1, SHELL_HIT_DRAG);
 	}
 }
 
@@ -490,7 +507,7 @@ void CommanderDossierScreenClass::Render_Reset_Prompt(ShellCanvasClass & canvas)
 
 	canvas.Text(bx + bw / 2.0f, by + 150.0f, "Clear all remembered skirmish habits and commander records?",
 		SHELL_FONT_BODY_BOLD, 34.0f, SHELL_WHITE, SHELL_ALIGN_CENTER);
-	canvas.Text(bx + bw / 2.0f, by + 216.0f, "This removes COMMANDERS.INI for the active profile. Service Record stats are untouched.",
+	canvas.Text(bx + bw / 2.0f, by + 216.0f, "Your statistics are kept.",
 		SHELL_FONT_BODY, 26.0f, SHELL_SOFT, SHELL_ALIGN_CENTER);
 
 	Button(canvas, bx + 80.0f, by + bh - 156.0f, 620.0f, 100.0f, "CANCEL", HIT_RESET_CANCEL, 0, false);
@@ -501,40 +518,31 @@ void CommanderDossierScreenClass::Render_Reset_Prompt(ShellCanvasClass & canvas)
 void CommanderDossierScreenClass::Render(ShellCanvasClass & canvas)
 {
 	std::string const profile = Shell_Upper(Shell_From_Ansi(Profiles.Name().c_str()).c_str());
-	char matches[32];
-	std::snprintf(matches, sizeof(matches), "%d", Data.Overall.Matches);
+	std::vector<ShellTileType> tiles = {{"PROFILE", profile, SHELL_WHITE, SHELL_BLACK, SHELL_ICON_PERSON}};
+	if (!Options.RememberHabits) tiles.push_back({"MEMORY", "OFF IN OPTIONS", SHELL_AMBER, SHELL_BLACK});
+	Header(canvas, "COMMANDERS", "", tiles);
 
-	Header(canvas, "COMMANDER DOSSIER", "", {
-		{"PROFILE", profile, SHELL_WHITE, SHELL_BLACK, SHELL_ICON_PERSON},
-		{"MEMORY", Options.RememberHabits ? "ACTIVE" : "OFF IN OPTIONS", Options.RememberHabits ? SHELL_GREEN : SHELL_AMBER, SHELL_BLACK},
-		{"SKIRMISHES", matches, SHELL_PANEL2, SHELL_WHITE},
-	});
+	Render_Tabs(canvas, SHELL_BODY_Y);
 
-	Render_Tabs(canvas, 320.0f);
-
-	float const top = 448.0f;
-	float const bottom = 1900.0f;
+	HoloRectType const detail = Navigation_Region();
+	float const top = detail.Y;
 	float const gap = 24.0f;
-	float const left_w = 1660.0f;
-	float const right_x = SHELL_MARGIN + left_w + gap;
-	float const right_w = SHELL_CONTENT_W - left_w - gap;
+	float const right_x = detail.X + detail.W + gap;
+	float const right_w = SHELL_CONTENT_W - detail.W - gap;
 	float const upper_h = 840.0f;
-	float const lower_h = bottom - top - upper_h - gap;
+	float const lower_h = detail.H - upper_h - gap;
 
-	Render_Habits_Panel(canvas, SHELL_MARGIN, top, left_w, upper_h);
-	Render_Mix_Panel(canvas, SHELL_MARGIN, top + upper_h + gap, left_w, lower_h);
-	Render_Roster_Panel(canvas, right_x, top, right_w, bottom - top);
+	Render_Habits_Panel(canvas, detail.X, top, detail.W, upper_h);
+	Render_Mix_Panel(canvas, detail.X, top + upper_h + gap, detail.W, lower_h);
+	Render_Roster_Panel(canvas, right_x, top, right_w, detail.H);
 
 	bool const holo = Holo_Drawing(canvas);
 	float const by = SHELL_FOOT_Y;
-	float const rightx = SHELL_MARGIN + SHELL_CONTENT_W - 560.0f;
-	Button(canvas, holo ? SHELL_MARGIN : rightx, by, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, !holo);
-	Button(canvas, holo ? rightx : SHELL_MARGIN, by, 560.0f, SHELL_FOOT_H, holo ? "RESET MEMORY" : "RESET MEMORY [R]", HIT_RESET_OPEN, 0, false);
-	if (!holo) {
-		canvas.Text(SHELL_MARGIN + 600.0f, by + 34.0f,
-			"COMMANDERS.INI " SHELL_DOT " SINGLE-PLAYER SKIRMISH ONLY " SHELL_DOT " SEEN HABITS ONLY",
-			SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.12f);
-	}
+	// RESET MEMORY stands beside BACK: at the lower left on the holotable, at the lower right on the flat page.
+	float const backx = holo ? SHELL_MARGIN : SHELL_MARGIN + SHELL_CONTENT_W - SHELL_BACK_W;
+	float const resetx = holo ? backx + SHELL_BACK_W + 24.0f : backx - 24.0f - SHELL_SECOND_W;
+	Button(canvas, backx, by, SHELL_BACK_W, SHELL_FOOT_H, "BACK", HIT_BACK, 0, !holo);
+	Button(canvas, resetx, by, SHELL_SECOND_W, SHELL_FOOT_H, "RESET MEMORY", HIT_RESET_OPEN, 0, false);
 
 	if (ConfirmReset) {
 		Render_Reset_Prompt(canvas);
@@ -560,6 +568,13 @@ void Shell_Commander_Holo_Shoot(char const * folder, char const * scheme)
 {
 	CommanderDossierScreenClass screen;
 	screen.Holo_Shot_Page(folder, "commander", scheme, [](ShellScreenClass & shown, void *) {
+		shown.Shot_Key('R');
+		shown.Holo_Shot_Passes(24);
+		auto & holo = HoloShellClass::Get();
+		bool const opened = holo.Navigation_Layout().Popup.W > 0;
+		shown.Shot_Key(VK_ESCAPE);
+		shown.Holo_Shot_Passes(24);
+		DebugString("HoloInput: commander cancel reset prompt: %s\n", opened && holo.Navigation_Layout().Popup.W == 0 ? "ok" : "FAILED");
 		shown.Shot_Click(HIT_CMD_ROW, 1, VK_LBUTTON);
 		shown.Shot_Hover(HIT_CMD_ROW, 3);
 	}, nullptr, "chosen");

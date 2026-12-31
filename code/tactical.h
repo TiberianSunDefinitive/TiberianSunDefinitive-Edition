@@ -478,3 +478,7 @@ extern bool PassabilityPrint;
  * baseline frames for checksum comparison. Defined in tactical.cpp.
  */
 extern bool Phase1_Optimisations;
+
+// A map is loaded: the first picture of it also finds the lamps of the structures that a zoom would show.
+void Tactical_Match_Begins(void);
+void Tactical_Buffers_Are_New(void);

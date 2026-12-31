@@ -1,0 +1,26 @@
+# Keep both dummy helpers inside the test fixture.
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    cmake_minimum_required(VERSION 3.23)
+    project(EpicPipeHarness LANGUAGES CXX)
+    enable_testing()
+endif()
+
+add_executable(EpicPipeDummy dummy.cpp)
+add_executable(EpicProfileDummy profiledummy.cpp)
+add_executable(EpicPipeTest epicpipetest.cpp profilepipetest.cpp ../../code/epicpipe.cpp)
+target_include_directories(EpicPipeTest PRIVATE ../../code)
+add_dependencies(EpicPipeTest EpicPipeDummy EpicProfileDummy)
+foreach(target EpicPipeTest EpicPipeDummy EpicProfileDummy)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_compile_options(${target} PRIVATE /W4 /EHsc /Zc:__cplusplus)
+    set_target_properties(${target} PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endforeach()
+set_target_properties(EpicPipeTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixture/$<CONFIG>")
+set_target_properties(EpicPipeDummy PROPERTIES OUTPUT_NAME epicrelay)
+set_target_properties(EpicProfileDummy PROPERTIES OUTPUT_NAME epicprofile)
+set_target_properties(EpicPipeDummy EpicProfileDummy PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixture/$<CONFIG>/Epic"
+)
+add_test(NAME epicpipe COMMAND EpicPipeTest)
+add_test(NAME epicprofilepipe COMMAND EpicPipeTest --profile)
+set_tests_properties(epicpipe epicprofilepipe PROPERTIES TIMEOUT 30)

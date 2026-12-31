@@ -34,7 +34,7 @@ namespace RMGRoadside
 	constexpr unsigned SHORE = 32;			// on a beach
 	constexpr unsigned TIBERIUM = 64;		// beside a road, near Tiberium
 
-	constexpr int LINES = 200;				// the things a table may have
+	constexpr int LINES = 256;				// the things a table may have
 	constexpr int MOST_THINGS = 260;		// and a map
 	constexpr int MOST_LAMPS = 24;			// those that light the ground at night
 

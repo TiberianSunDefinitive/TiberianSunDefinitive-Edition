@@ -397,6 +397,8 @@ class TeamClass : public AbstractClass
 		void Coordinate_Attack(void);
 		void Coordinate_Move(void);
 		bool Coordinate_Conscript(FootClass * unit);
+		bool Any_Member_May_Hit(AbstractClass const * target) const;
+		void Keep_Up_With_Team(FootClass * unit) const;
 		void Calc_Center(AbstractClass *& center, AbstractClass *& obj_center) const;
 		bool Lagging_Units(void);
 		FootClass * Fetch_A_Leader(void) const;

@@ -10,6 +10,8 @@
 #ifndef IMAGEFILE_H
 #define IMAGEFILE_H
 
+#include "screencaplogic.h"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -47,5 +49,17 @@ bool Image_Read(char const * path, std::vector<uint32_t> & pixels, int & width, 
 
 /// Reads a JPEG, PNG or BMP from an in-memory buffer into 0xAARRGGBB pixels, top-down.
 bool Image_Read_Memory(uint8_t const * data, size_t size, std::vector<uint32_t> & pixels, int & width, int & height);
+
+/// Builds a bottom-up 24-bit CF_DIB payload from top-down 24-bit BGR rows without opening the clipboard.
+inline bool Image_Build_Dib24(int width, int height, uint8_t const * top_down_bgr, int src_stride, std::vector<uint8_t> & out_dib)
+{
+	return(ScreenCapLogic::Build_Dib24(width, height, top_down_bgr, src_stride, out_dib));
+}
+
+/// Returns the current local wall-clock timestamp for presentation-only file naming.
+ScreenCapLogic::Timestamp Image_Current_Local_Timestamp(void);
+
+/// Releases the calling thread's cached WIC factory and COM initialization before thread exit.
+void Image_Shutdown_Thread(void);
 
 #endif

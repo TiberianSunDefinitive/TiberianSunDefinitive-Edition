@@ -59,14 +59,16 @@ void Test_Bullet_Classification(void)
 	Check(Classify_Bullet("Cannon", "120MM", false, false, 0) == BULLET_VIS_SHELL_120MM
 		&& Is_Trail_Bullet(BULLET_VIS_SHELL_120MM),
 		"120MM Cannon classifies as BULLET_VIS_SHELL_120MM");
-	Check(Classify_Bullet("Cannon2", nullptr, false, false, 0) == BULLET_VIS_NONE,
-		"Cannon2 free-fall bomb does not use 120mm tank shell visual");
-	Check(Classify_Bullet("Cannon2", "120MM", false, false, 0) == BULLET_VIS_NONE,
-		"Cannon2 with Image=120MM still classifies as BULLET_VIS_NONE");
+	Check(Classify_Bullet("Cannon2", nullptr, false, false, 0) == BULLET_VIS_BOMB_120MM,
+		"Cannon2 retains the bomb visual without a graphic name");
+	Check(Classify_Bullet("Cannon2", "120MM", false, false, 0) == BULLET_VIS_BOMB_120MM,
+		"Cannon2 takes precedence over the 120MM shell");
 	Check(Is_Free_Fall_Bomb_Bullet("Cannon2") && !Is_Free_Fall_Bomb_Bullet("Cannon"),
 		"Is_Free_Fall_Bomb_Bullet matches Cannon2 only");
-	Check(Classify_Bullet("Cannon", "120MM", false, false, 0, true) == BULLET_VIS_NONE,
-		"Free-fall projectiles do not use shell replacements");
+	Check(Classify_Bullet("Cannon", "120MM", false, false, 0, true) == BULLET_VIS_BOMB_120MM,
+		"Dropping 120MM has no tank trail");
+	Check(Classify_Bullet("Other", "Unrelated", false, false, 0, true) == BULLET_VIS_NONE,
+		"Unrelated dropping projectiles retain their own art");
 
 	// TORPEDO, PULSBALL, CRYSTAL4.
 	Check(Classify_Bullet("ProtonTorpedo", "TORPEDO", false, false, 0) == BULLET_VIS_TORPEDO_PLASMA,
@@ -83,6 +85,63 @@ void Test_Bullet_Classification(void)
 	// Invisible projectiles must never receive visual sprite replacement.
 	Check(Classify_Bullet("DRAGON", "DRAGON", true, false, 0) == BULLET_VIS_NONE,
 		"Invisible=yes projectiles never render shader sprite replacements");
+}
+
+void Test_Projectile_And_Fragment_Styles()
+{
+	using namespace SpriteReplace;
+	struct Projectile {
+		char const * Name;
+		char const * Graphic;
+		BulletVisualKind Kind;
+		ProjectileStyle Style;
+	};
+	Projectile const cases[] = {
+		{ "Lobbed", "DISCUS", BULLET_VIS_DISCUS, {5.4f, 2.7f, 22.0f, 0.76f, 0.80f, 0.86f} },
+		{ "Lobbed2", "CANISTER", BULLET_VIS_CANISTER, {4.0f, 2.3f, 7.0f, 0.72f, 0.92f, 0.22f} },
+		{ "WebCapsule", "WEB", BULLET_VIS_WEB, {3.6f, 3.2f, 0.0f, 0.62f, 0.91f, 1.0f} },
+		{ "Cannon2", "120MM", BULLET_VIS_BOMB_120MM, {5.5f, 2.3f, 0.0f, 1.0f, 0.72f, 0.23f} }
+	};
+	for (auto const & test : cases) {
+		bool const drops = test.Kind == BULLET_VIS_BOMB_120MM;
+		auto const k = Classify_Bullet(test.Name, test.Graphic, false, false, 0, drops);
+		Check(k == test.Kind && !Is_Trail_Bullet(k) && !Marks_Trailer_Anim(k)
+			&& Classify_Bullet(test.Name, nullptr, false, false, 0) == k
+			&& Classify_Bullet("Mod", test.Graphic, false, false, 0, drops) == k
+			&& Classify_Bullet(test.Name, test.Graphic, true, false, 0, drops) == BULLET_VIS_NONE, test.Name);
+		auto const s = Projectile_Style(k);
+		Check(s.HalfLength == test.Style.HalfLength && s.HalfWidth == test.Style.HalfWidth && s.Spin == test.Style.Spin
+			&& s.R == test.Style.R && s.G == test.Style.G && s.B == test.Style.B, test.Graphic);
+	}
+	Check(Projectile_Style(BULLET_VIS_SHELL_120MM).HalfLength == 0, "ordinary 120MM keeps trail dispatch");
+	Check(Classify_Bullet("Disc", nullptr, false, false, 0) == BULLET_VIS_DISCUS, "Disc projectile classifies as BULLET_VIS_DISCUS");
+	Check(Classify_Bullet("ClusterDiscProj", "DISC", false, false, 0) == BULLET_VIS_DISCUS, "the disc thrown out of a structure is a disc");
+
+	char const * const flashes[] = {"MGUN-N", "MGUN-NE", "MGUN-E", "MGUN-SE", "MGUN-S", "MGUN-SW", "MGUN-W", "MGUN-NW"};
+	for (uint8_t i = 0; i < 8; ++i) {
+		auto const c = Classify_Anim(flashes[i], nullptr);
+		auto const dir = Muzzle_Direction(c.SubKind);
+		float const a = i * 0.7853981634f;
+		Check(c.Kind == ANIM_REP_MUZZLE && c.SubKind == i && Classify_Anim(nullptr, flashes[i]).Kind == c.Kind
+			&& std::fabs(dir.X - std::sin(a)) < 0.00001f && std::fabs(dir.Y + std::cos(a)) < 0.00001f, flashes[i]);
+	}
+	for (int i = 1; i <= 20; ++i) {
+		bool const small = i > 10;
+		int const n = small ? i - 10 : i;
+		char name[16];
+		std::snprintf(name, sizeof(name), "%s%d%s", n == 10 ? "DBRS" : "DBRIS", n, small ? "SM" : "LG");
+		auto const c = Classify_Anim(name, nullptr);
+		Check(c.Kind == ANIM_REP_METAL && c.SubKind == i && Classify_Anim("Mod", name).Kind == c.Kind
+			&& Fragment_Half_Length(c) == (small ? 2.8f : 4.6f), name);
+	}
+	Check(Classify_Anim("dbris10lg", nullptr).SubKind == 10 && Classify_Anim(nullptr, "DBRIS10SM").SubKind == 20,
+		"long tenth-pair aliases");
+	auto const meteor = Classify_Anim(nullptr, "metdebri");
+	Check(meteor.Kind == ANIM_REP_METEOR_SHARD && Fragment_Half_Length(meteor) == 5.0f, "METDEBRI crystal shard");
+	Check(Classify_Anim("DBRIS0SM", nullptr).Kind == ANIM_REP_NONE && Classify_Anim("DBRIS1XX", nullptr).Kind == ANIM_REP_NONE
+		&& Classify_Anim("MGUN-NNE", nullptr).Kind == ANIM_REP_NONE, "reject nearby names");
+	Check(Dev_Slider_For_Anim(ANIM_REP_METAL) == SLIDER_COMBAT && Dev_Slider_For_Anim(ANIM_REP_MUZZLE) == SLIDER_COMBAT
+		&& Dev_Slider_For_Anim(ANIM_REP_METEOR_SHARD) == SLIDER_COMBAT, "combat slider controls all new anims");
 }
 
 void Test_Anim_Classification(void)
@@ -270,6 +329,7 @@ void Test_Strict_Game_Time_And_Spark_Math(void)
 int main()
 {
 	Test_Bullet_Classification();
+	Test_Projectile_And_Fragment_Styles();
 	Test_Anim_Classification();
 	Test_Fallback_And_DevLook_Gating();
 	Test_Strict_Game_Time_And_Spark_Math();

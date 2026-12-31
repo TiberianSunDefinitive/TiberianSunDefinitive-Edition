@@ -41,6 +41,8 @@ The cannon creates the hard-coded `PULSBALL` animation at its firing coordinate,
 
 A UnitType with [`IsMobileEMP=yes`](/keys/ismobileemp/) gains one charge point per frame while it is not immobilized, from [`StartCharge`](/keys/startcharge/) up to [`MaxCharge`](/keys/maxcharge/); the deploy cursor is refused below full charge. Deploying detonates a projectile of the hard-coded weapon `MobileEMPulseWeapon` at the vehicle's own position and resets the charge to zero.
 
+To play a sound when the mobile EMP fires, add an entry for its report and weapon in `[WorldSwap]` in `SPATIAL.INI`. For example, with `Report=PLSECAN2`, use `PLSECAN2@MobileEMPulseWeapon`. The mobile vehicle stays silent without a matching entry. The stationary cannon keeps its own sound.
+
 ### Scripted explosion
 
 The [Do Explosion At](/mapping/actions/taction-do-explosion/) trigger action applies its weapon's ordinary blast damage, then creates a pulse from that warhead's `Spread` and that weapon's `Damage` when the weapon's ID matches the hard-coded name `empulseweapon` in any letter case. No source is recorded.

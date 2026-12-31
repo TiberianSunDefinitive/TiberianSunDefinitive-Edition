@@ -130,6 +130,7 @@ namespace ThemePlan {
 
 	inline MissionSongChoice Choose_Mission_Song(MissionSongState const & state)
 	{
+		if (state.Known && !state.InPlaylist) return(MISSION_SONG_SKIP);
 		if (!state.SinglePlayer) return(MISSION_SONG_LEGACY);
 		if (!state.Known || !state.Audible || !state.Available || !state.InPlaylist) return(MISSION_SONG_SKIP);
 		if (state.Playing) return(MISSION_SONG_KEEP);
@@ -193,5 +194,12 @@ namespace ThemePlan {
 		if (fading_out) return(SuspendedFade{true, 0, 0});
 		if (fading_in && ticks_left > 0 && level < volume) return(SuspendedFade{false, level < 0 ? 0 : level, ticks_left});
 		return(SuspendedFade{false, volume, 0});
+	}
+
+	/// Reports whether a track should play again when it finishes. Non-playlist scores
+	/// (such as IONSTORM, FSMAP and FSMENU) keep repeating even while shuffle is enabled.
+	inline bool Should_Repeat_Track(bool repeat_one, bool loop_current, bool is_shuffle, bool track_repeat, bool track_normal)
+	{
+		return(repeat_one || loop_current || (track_repeat && (!is_shuffle || !track_normal)));
 	}
 }

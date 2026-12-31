@@ -66,6 +66,7 @@
 #include "bench.h"
 #include "benchplay.h"
 #include "buildingflame.h"
+#include "buildlevel.h"
 #include "builtype.h"
 #include "bullettype.h"
 #include "ccfile.h"
@@ -141,6 +142,8 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <unordered_set>
 #include <vector>
 
 
@@ -181,6 +184,103 @@ namespace
 		_overlays.push_back(std::move(entry));
 		return(result);
 	}
+
+	// Init_Rules may have selected another ruleset or failed to merge the entire overlay.
+	bool Has_Parity_Rules(CCINIClass const & ini, CCINIClass const & overlay)
+	{
+		if (&ini != RuleINI || &ini != Rulesets::Base_Rules()) return false;
+		for (auto const & section : overlay.SectionList) {
+			// An inherited section can depend on parents outside the delta.
+			if (section->Find_Entry("$Inherits")) return false;
+			auto const * base = ini.Find_Section(section->Section.c_str());
+			if (!base) return false;
+			for (auto const & entry : section->EntryList) {
+				auto const * value = base->Find_Entry(entry->Entry.c_str());
+				if (!value || value->Value != entry->Value) return false;
+			}
+		}
+		return true;
+	}
+
+	struct ParityDelta {
+		CCINIClass const & Overlay;
+		CCINIClass Pending;
+		int Objects = ObjectTypeClass::ObjectTypes.Count();
+		int WeaponCount = Weapons.Count();
+		int WarheadCount = Warheads.Count();
+		int Houses = HouseTypes.Count();
+		int SideCount = Sides.Count();
+		int Supers = SuperWeaponTypes.Count();
+		int Resources = Tiberiums.Count();
+		int Armors;
+		int Rockets;
+
+		ParityDelta(CCINIClass const & overlay, RulesClass const & rules)
+			: Overlay(overlay), Armors(rules.ArmorTypes.Count()), Rockets(rules.RocketTypes.Count())
+		{
+		}
+
+		void Include(char const * name)
+		{
+			auto const * section = Overlay.Find_Section(name);
+			if (!section || Pending.Is_Present(name)) return;
+			for (auto const & entry : section->EntryList) {
+				Pending.Put_String(name, entry->Entry.c_str(), entry->Value.c_str());
+			}
+		}
+
+		static std::string Type_Key(std::string_view name)
+		{
+			std::string key(name);
+			for (char & c : key) {
+				if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+			}
+			return key;
+		}
+
+		void Include_New_Types(RulesClass const & rules)
+		{
+			std::unordered_set<std::string> added;
+			auto include_type = [&](char const * name) {
+				Include(name);
+				added.insert(Type_Key(name));
+			};
+			auto collect = [&](auto const & types, int & first) {
+				for (; first < types.Count(); ++first) {
+					if (types[first]) include_type(types[first]->IniName);
+				}
+			};
+			// ObjectTypes also tracks projectiles, animations, overlays, terrain and all technos.
+			collect(ObjectTypeClass::ObjectTypes, Objects);
+			collect(Weapons, WeaponCount);
+			collect(Warheads, WarheadCount);
+			collect(HouseTypes, Houses);
+			collect(Sides, SideCount);
+			collect(SuperWeaponTypes, Supers);
+			collect(Tiberiums, Resources);
+			for (; Armors < rules.ArmorTypes.Count(); ++Armors) include_type(rules.ArmorTypes.Entries[Armors].Name.c_str());
+			for (; Rockets < rules.RocketTypes.Count(); ++Rockets) include_type(rules.RocketTypes.Entries[Rockets].Name.c_str());
+			if (added.empty()) return;
+
+			// Existing types can now resolve names that were absent at base load (Payload, WildGrowsInto).
+			auto references_new_type = [&](auto const & entry) {
+				std::string_view const value = entry->Value;
+				for (size_t start = 0; start < value.size();) {
+					size_t const end = value.find_first_of(", \t", start);
+					if (end != start && added.contains(Type_Key(value.substr(start, end - start)))) return true;
+					if (end == std::string_view::npos) break;
+					start = end + 1;
+				}
+				return false;
+			};
+			for (auto const & section : Overlay.SectionList) {
+				if (!Pending.Is_Present(section->Section.c_str())
+					&& std::any_of(section->EntryList.begin(), section->EntryList.end(), references_new_type)) {
+					Include(section->Section.c_str());
+				}
+			}
+		}
+	};
 
 	// Definitive Edition enables smooth car locomotion by default for Attack Cycles (as
 	// motorcycles), Attack Buggies, and civilian wheeled vehicles unless overridden away from Drive.
@@ -571,19 +671,25 @@ RulesClass::RulesClass(void) :
 	VeinholeShrinkRate(100),
 	VeinAttack(NULL),
 	VeinDamage(2),
-	MaximumQueuedObjects(30),
+	MaximumQueuedObjects(100),
 	AircraftFogReveal(6),
 	HeldUnitTimeout(60),
 	EnableTriggerKeepsTimer(true),
 	PauseRepairs(true),
 	AIAntiAirSecondWeapon(true),
 	ChargeThroughLowPower(true),
+	VehiclesBackOut(true),
+	VehiclesKeepDistance(true),
 	PrerequisitesRevoke(true),
 	PowerPlantToggle(true),
 	StopGuardsInPlace(true),
 	AvoidTiberium(true),
 	TiberiumPathCost(3.0f),
 	MapCratesKept(true),
+	BuildingLevels(true),
+	BuildingLevelCostPercent(BuildingLevel::DEFAULT_COST_PERCENT),
+	BuildingLevelReach(BuildingLevel::DEFAULT_REACH),
+	BuildingLevelSlopeSpan(BuildingLevel::DEFAULT_SLOPE_SPAN),
 	CrateLifeScale(CrateMath::DEFAULT_LIFE_SCALE),
 	WoodCrateImg(NULL),
 	CrateImg(NULL),
@@ -979,12 +1085,18 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	PauseRepairs = true;
 	AIAntiAirSecondWeapon = true;
 	ChargeThroughLowPower = true;
+	VehiclesBackOut = true;
+	VehiclesKeepDistance = true;
 	PrerequisitesRevoke = true;
 	PowerPlantToggle = true;
 	StopGuardsInPlace = true;
 	AvoidTiberium = true;
 	TiberiumPathCost = 3.0f;
 	MapCratesKept = true;
+	BuildingLevels = true;
+	BuildingLevelCostPercent = BuildingLevel::DEFAULT_COST_PERCENT;
+	BuildingLevelReach = BuildingLevel::DEFAULT_REACH;
+	BuildingLevelSlopeSpan = BuildingLevel::DEFAULT_SLOPE_SPAN;
 	CrateLifeScale = CrateMath::DEFAULT_LIFE_SCALE;
 	ApproachGiveUpFrames = 0;
 	GuardLeash = false;
@@ -1033,7 +1145,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	IsSortSuperWeaponsByRecharge = false;
 	IsTiberiumModernQueues = false;
 	IsRankedRandomStartPositions = false;
-	IsInfantryPhysics = Rulesets::Is_Definitive();
+	IsInfantryPhysics = false;
 	IsFlightDynamics = false;
 	IsVehicleDynamics = false;
 	GrantedVeterancyCap = 2;
@@ -1089,9 +1201,29 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	SpyMoneyStealMax = 5000;
 
 	RailTraffic::Reset_Rules();
+	CCINIClass const * const yrini = Rulesets::Is_Definitive() ? Load_Cached_Overlay_INI("YRPARITY.INI", "YRPARITY_COMPLETE.INI") : nullptr;
+	bool const merged = yrini && Has_Parity_Rules(ini, *yrini);
+	if (merged) {
+		// The match rebuilds ArtINI separately, before object types read their art.
+		ArtINI.Merge_From(*yrini, "YRPARITY.INI");
+		++_ArtGeneration;
+	}
 	Heap_Maximums(ini);
 	Addition(ini);
 	Sidebar_Order_Reset();
+
+	std::unique_ptr<ParityDelta> delta;
+	if (merged) delta = std::make_unique<ParityDelta>(*yrini, *this);
+	auto apply_before_parity = [&](CCINIClass const & layer) {
+		if (delta) {
+			for (auto const & section : layer.SectionList) {
+				delta->Include(section->Section.c_str());
+			}
+			// TiberiumClass::Process visits resources through their numbered list.
+			delta->Include("Tiberiums");
+		}
+		Addition(layer);
+	};
 
 	CCFileClass langfile("LANGRULE.INI");
 	bool const lang_available = langfile.Is_Available() == true;
@@ -1101,7 +1233,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 		LangRulesLoad::Outcome const outcome = LangRulesLoad::Evaluate_Load(lang_available, load_result);
 		if (LangRulesLoad::Should_Apply(outcome)) {
 			DebugString("Processing LangRule.ini\n");
-			Addition(langini);
+			apply_before_parity(langini);
 		} else {
 			DebugString("RulesClass::Initialize: ignoring malformed LANGRULE.INI (Load=%d)\n", load_result);
 		}
@@ -1110,16 +1242,17 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
 		float const before_capture = EngineerCaptureLevel;
 		float const before_damage = EngineerDamage;
-		Addition(Rulesets::Firestorm_Rules());
+		apply_before_parity(Rulesets::Firestorm_Rules());
 		EngineerMulti::Normalize_Firestorm_Defaults(before_capture, before_damage, EngineerCaptureLevel, EngineerDamage);
 	}
 
 	if (CCINIClass const * langfs = Load_Cached_Overlay_INI("LANGFS.INI")) {
-		Addition(*langfs);
+		apply_before_parity(*langfs);
 	}
 
-	if (Rulesets::Is_Definitive()) {
-		if (CCINIClass const * yrini = Load_Cached_Overlay_INI("YRPARITY.INI", "YRPARITY_COMPLETE.INI")) {
+	if (yrini) {
+		if (delta) delta->Include_New_Types(*this);
+		if (!delta || delta->Pending.Is_Loaded()) {
 			// If chatter audio (EXPAND97.MIX) is not mounted (e.g. public package), keep stock unit voice lists
 			// so YRPARITY.INI's Voice*=<none> clears do not leave core units silent.
 			bool const keep_stock_voices = !UnitChatter::Has_Audio_Samples();
@@ -1149,9 +1282,18 @@ void RulesClass::Initialize(CCINIClass const & ini)
 				bld_voices.reserve(BuildingTypes.Count());
 				for (int i = 0; i < BuildingTypes.Count(); ++i) bld_voices.push_back({save_list(BuildingTypes[i]->VoiceSelect), save_list(BuildingTypes[i]->VoiceMove), save_list(BuildingTypes[i]->VoiceAttack)});
 			}
-			ArtINI.Merge_From(*yrini, "YRPARITY.INI");
-			++_ArtGeneration;
-			Addition(*yrini);
+			if (delta) {
+				do {
+					Addition(delta->Pending);
+					delta->Pending.Clear();
+					// A unit can introduce a weapon that in turn introduces a projectile or warhead.
+					delta->Include_New_Types(*this);
+				} while (delta->Pending.Is_Loaded());
+			} else {
+				ArtINI.Merge_From(*yrini, "YRPARITY.INI");
+				++_ArtGeneration;
+				Addition(*yrini);
+			}
 			if (keep_stock_voices) {
 				for (int i = 0; i < (int)unit_voices.size() && i < UnitTypes.Count(); ++i) {
 					restore_list(UnitTypes[i]->VoiceSelect, unit_voices[i].Select);
@@ -1174,8 +1316,8 @@ void RulesClass::Initialize(CCINIClass const & ini)
 					restore_list(BuildingTypes[i]->VoiceAttack, bld_voices[i].Attack);
 				}
 			}
-			Sidebar_Order_Read(*yrini);
 		}
+		Sidebar_Order_Read(*yrini);
 	}
 
 	// The Tiberium Spike is a Definitive tech structure the map generator places; the modes
@@ -1227,7 +1369,10 @@ void RulesClass::Initialize(CCINIClass const & ini)
 		Sidebar_Order_Read(modeini);
 	}
 
-	IsInfantryPhysics = ini.Get_Bool("General", "InfantryPhysics", Rulesets::Is_Definitive());
+	IsInfantryPhysics = ini.Get_Bool("General", "InfantryPhysics", false);
+	if (modeini.Is_Present("General", "InfantryPhysics")) {
+		IsInfantryPhysics = modeini.Get_Bool("General", "InfantryPhysics", IsInfantryPhysics);
+	}
 	int const infphys_override = Benchplay_Infantry_Physics_Override();
 	if (infphys_override >= 0) {
 		IsInfantryPhysics = (infphys_override == 1);
@@ -1685,12 +1830,18 @@ bool RulesClass::General(CCINIClass const & ini)
 		PauseRepairs = ini.Get_Bool(GENERAL, "PauseRepairs", PauseRepairs);
 		AIAntiAirSecondWeapon = ini.Get_Bool(GENERAL, "AIAntiAirSecondWeapon", AIAntiAirSecondWeapon);
 		ChargeThroughLowPower = ini.Get_Bool(GENERAL, "ChargeThroughLowPower", ChargeThroughLowPower);
+		VehiclesBackOut = ini.Get_Bool(GENERAL, "VehiclesBackOut", VehiclesBackOut);
+		VehiclesKeepDistance = ini.Get_Bool(GENERAL, "VehiclesKeepDistance", VehiclesKeepDistance);
 		PrerequisitesRevoke = ini.Get_Bool(GENERAL, "PrerequisitesRevoke", PrerequisitesRevoke);
 		PowerPlantToggle = ini.Get_Bool(GENERAL, "PowerPlantToggle", PowerPlantToggle);
 		StopGuardsInPlace = ini.Get_Bool(GENERAL, "StopGuardsInPlace", StopGuardsInPlace);
 		AvoidTiberium = ini.Get_Bool(GENERAL, "AvoidTiberium", AvoidTiberium);
 		TiberiumPathCost = ini.Get_Float(GENERAL, "TiberiumPathCost", TiberiumPathCost);
 		MapCratesKept = ini.Get_Bool(GENERAL, "MapCratesKept", MapCratesKept);
+		BuildingLevels = ini.Get_Bool(GENERAL, "BuildingLevels", BuildingLevels);
+		BuildingLevelCostPercent = BuildingLevel::Sanitize_Cost_Percent(ini.Get_Int(GENERAL, "BuildingLevelCostPercent", BuildingLevelCostPercent));
+		BuildingLevelReach = BuildingLevel::Sanitize_Reach(ini.Get_Int(GENERAL, "BuildingLevelReach", BuildingLevelReach));
+		BuildingLevelSlopeSpan = BuildingLevel::Sanitize_Slope_Span(ini.Get_Int(GENERAL, "BuildingLevelSlopeSpan", BuildingLevelSlopeSpan));
 		MinLowPowerProductionSpeed = ini.Get_Float(GENERAL, "MinProductionSpeed", MinLowPowerProductionSpeed);
 		MultipleFactory = ini.Get_Float(GENERAL, "MultipleFactory", MultipleFactory);
 		CraterLevel = ini.Get_Int(GENERAL, "CraterLevel", CraterLevel);
@@ -1931,7 +2082,7 @@ bool RulesClass::General(CCINIClass const & ini)
 				is_yrparity = true;
 			}
 		}
-		int def_queued = (is_yrparity || MaximumQueuedObjects >= 30) ? 30 : MaximumQueuedObjects;
+		int def_queued = (is_yrparity || MaximumQueuedObjects >= 100) ? 100 : MaximumQueuedObjects;
 		MaximumQueuedObjects = ini.Get_Int(GENERAL, "MaximumQueuedObjects", def_queued);
 
 		ContinuousDestinationCheck = ini.Get_Bool(GENERAL, "ContinuousDestinationCheck", ContinuousDestinationCheck);
@@ -3838,6 +3989,17 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(IsAIRepairBaseNodes);
 	} else if (stream.Is_Loading()) {
 		IsAIRepairBaseNodes = false;
+	}
+	if (stream.Version() >= SaveStamps::Building_Level) {
+		stream.Serialize(BuildingLevels);
+		stream.Serialize(BuildingLevelCostPercent);
+		stream.Serialize(BuildingLevelReach);
+		stream.Serialize(BuildingLevelSlopeSpan);
+	} else if (stream.Is_Loading()) {
+		BuildingLevels = true;
+		BuildingLevelCostPercent = BuildingLevel::DEFAULT_COST_PERCENT;
+		BuildingLevelReach = BuildingLevel::DEFAULT_REACH;
+		BuildingLevelSlopeSpan = BuildingLevel::DEFAULT_SLOPE_SPAN;
 	}
 }
 

@@ -9,7 +9,7 @@ targets:
 ---
 
 The tour screen's info panel shows the selected territory's generated
-battlefield with its start positions. Missing previews are made while the
-screen is open, contested territories first, and kept in `Cache\Previews`
-until the territory's settings or the generator change. Esc stops them for
-that visit.
+battlefield with its start positions. Missing previews are made in the
+background from the main menu on, contested territories first, without
+slowing the tour's map, and kept in `Cache\Previews` until the territory's
+settings or the generator change.

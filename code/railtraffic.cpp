@@ -43,6 +43,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <unordered_map>
 #include <vector>
 
 
@@ -106,6 +107,9 @@ HouseClass * Neutral_House(void)
 UnitTypeClass const * Unit_Type_For(CarKind kind, ConsistStyle style = ConsistStyle::Passenger)
 {
 	auto lookup = [](char const * name) -> UnitTypeClass const * {
+		if (name[0] == 'T' && name[1] == 'K' && (Scen == nullptr || Scen->Theater != THEATER_TOKYO)) {
+			return nullptr;
+		}
 		UnitType const ut = UnitTypeClass::From_Name(name);
 		return((ut >= UNIT_FIRST && ut < UnitTypes.Count()) ? UnitTypes[ut] : NULL);
 	};
@@ -153,7 +157,7 @@ UnitTypeClass const * Unit_Type_For(CarKind kind, ConsistStyle style = ConsistSt
 
 bool Has_Urban_Rolling_Stock(void)
 {
-	return(UnitTypeClass::From_Name("TKSHNK") != UNIT_NONE && UnitTypeClass::From_Name("TKPASS") != UNIT_NONE);
+	return(Scen != nullptr && Scen->Theater == THEATER_TOKYO && UnitTypeClass::From_Name("TKSHNK") != UNIT_NONE && UnitTypeClass::From_Name("TKPASS") != UNIT_NONE);
 }
 
 
@@ -826,7 +830,8 @@ bool Spawn_Loop_Train(int cor_idx, ConsistPlan const & plan, int head_idx, bool 
 	}
 
 	int const wp_slot = Advance_Loop_Waypoint(0, head_idx, cr.Def.LoopWaypoints, n, forward);
-	int const target_node = cr.Def.LoopWaypoints[static_cast<std::size_t>(wp_slot)];
+	int const wp_node = cr.Def.LoopWaypoints[static_cast<std::size_t>(wp_slot)];
+	int const target_node = Next_Loop_Waypoint_Target(head_idx, wp_node, n, forward);
 	Issue_Move_To_Node(spawned[0], cr.Def, target_node);
 
 	ActiveTrainState train;
@@ -1052,11 +1057,12 @@ void Tick_Train_Feed(ActiveTrainState & train, CorridorRuntime const & cr)
 	train.NextFeedIdx++;
 
 	// Route newly coupled car directly to its offset slot at the consist's active corridor waypoint
-	// (matching FootClass::Train_Route_Cars spacing) so it immediately pulls out behind prev_car.
+	// (matching FootClass::Train_Route_Cars spacing) clamped to [EntryInnerIdx, ExitInnerIdx].
 	UnitClass * loco = Find_Unit_By_ID(train.LocoID);
-	int const step = train.Forward ? 1 : -1;
 	int const car_slot = static_cast<int>(train.CarIDs.size()) - 1;
-	int const car_target = std::clamp(train.TargetNodeIdx - car_slot * step, 0, n - 1);
+	int const car_target = Clamp_Feed_Target_Node(
+		train.TargetNodeIdx, car_slot, train.Forward,
+		cr.Def.EntryInnerIdx, cr.Def.ExitInnerIdx, n);
 	Issue_Move_To_Node(car, cr.Def, car_target);
 	car->Set_Speed(loco != NULL ? loco->Speed : prev_car->Speed);
 
@@ -1066,12 +1072,52 @@ void Tick_Train_Feed(ActiveTrainState & train, CorridorRuntime const & cr)
 }
 
 
+bool Is_Loco_On_Curve_Track(UnitClass const * loco)
+{
+	if (loco == NULL || loco->Locomotion == NULL) {
+		return(false);
+	}
+	int const trk = loco->Locomotion->Get_Track_Number();
+	return(trk >= 0 && trk < 64 && (trk / 8) != (trk % 8));
+}
+
+
 void Tick_Train_Exiting(ActiveTrainState & train, CorridorRuntime const & cr)
 {
-	// Remove dead/off-map car IDs from front to back; promote the next remaining car to exit cleanly.
+	int const n = static_cast<int>(cr.Def.Nodes.size());
+	if (n <= 0) {
+		train.CarIDs.clear();
+		train.LocoID = -1;
+		train.Phase = TrainPhase::Inactive;
+		return;
+	}
+
+	int const exit_outer_idx = train.Forward ? (n - 1) : 0;
+	Point const exit_pt = cr.Def.Nodes[static_cast<std::size_t>(exit_outer_idx)];
+	Cell const exit_cell(exit_pt.X, exit_pt.Y);
+
+	// Delete cars cleanly once they reach exit_outer_idx (or lose NavCom past LocalRect),
+	// snapshotting IDs first so On_Unit_Removed re-entrancy never mutates the iterated vector.
+	std::vector<int> const snapshot = train.CarIDs;
+	for (int id : snapshot) {
+		UnitClass * car = Find_Unit_By_ID(id);
+		if (car == NULL) {
+			continue;
+		}
+		Point const car_pt{ car->PositionCell.X, car->PositionCell.Y };
+		bool const has_nav = (car->NavCom != NULL);
+		bool const in_local = Map.In_Local_Radar(car->PositionCell);
+		bool const in_radar = Map.In_Radar(car->PositionCell);
+		if (Should_Delete_Exiting_Car(car_pt, exit_pt, has_nav, in_local, in_radar)) {
+			car->Mark(MARK_UP);
+			car->Delete_Me();
+		}
+	}
+
+	// Rebuild surviving car list front to back and promote the next remaining car to lead cleanly.
 	std::vector<int> alive;
-	alive.reserve(train.CarIDs.size());
-	for (int id : train.CarIDs) {
+	alive.reserve(snapshot.size());
+	for (int id : snapshot) {
 		if (Find_Unit_By_ID(id) != NULL) {
 			alive.push_back(id);
 		}
@@ -1083,28 +1129,36 @@ void Tick_Train_Exiting(ActiveTrainState & train, CorridorRuntime const & cr)
 		return;
 	}
 
-	int const n = static_cast<int>(cr.Def.Nodes.size());
-	int const exit_outer_idx = train.Forward ? (n - 1) : 0;
-	Point const exit_pt = cr.Def.Nodes[static_cast<std::size_t>(exit_outer_idx)];
-	Cell const exit_cell(exit_pt.X, exit_pt.Y);
-
-	// Ensure the leading surviving car drives all the way past In_Local_Radar to delete off-map.
+	// Ensure the leading surviving car and every trailing car drive all the way to exit_outer_idx.
 	UnitClass * leader = Find_Unit_By_ID(train.CarIDs.front());
 	if (leader != NULL) {
 		train.LocoID = leader->Fetch_ID();
 		if (leader->IsFollowing) {
 			leader->IsFollowing = false;
 		}
-		if (leader->NavCom == NULL || leader->NavCom->Center_Coord().As_Cell() != exit_cell) {
+		if (leader->NavCom == NULL || leader->NavCom->Destination_Coord().As_Cell() != exit_cell) {
 			Issue_Move_To_Node(leader, cr.Def, exit_outer_idx);
 		}
-		// Keep every trailing car moving toward the exit cell as well so none stop on the border.
+		if (leader->Class != NULL && leader->Class->IsPassive && leader->Speed < 0.8) {
+			leader->Set_Speed(1.0);
+		}
+		UnitClass * prev = leader;
 		for (std::size_t i = 1; i < train.CarIDs.size(); i++) {
 			UnitClass * car = Find_Unit_By_ID(train.CarIDs[i]);
-			if (car != NULL && car->NavCom == NULL) {
+			if (car == NULL) {
+				continue;
+			}
+			prev->FollowingMe = car;
+			car->IsFollowing = true;
+			if (car->NavCom == NULL || car->NavCom->Destination_Coord().As_Cell() != exit_cell) {
 				Issue_Move_To_Node(car, cr.Def, exit_outer_idx);
 			}
+			if (car->Speed < leader->Speed) {
+				car->Set_Speed(leader->Speed);
+			}
+			prev = car;
 		}
+		prev->FollowingMe = NULL;
 	}
 }
 
@@ -1301,10 +1355,16 @@ void Tick_Active_Trains(void)
 		// Advance waypoints before hitting SlowdownDistance.
 		if (!train.IsYielding && !train.HaltedForBridge) {
 			int const n = static_cast<int>(cr.Def.Nodes.size());
+			bool const mid_curve = Is_Loco_On_Curve_Track(loco);
 			if (cr.Def.Kind == CorridorKind::ClosedLoop) {
+				int const rem = Corridor_Forward_Distance(train.LocoNodeIdx, train.TargetNodeIdx, n, true, train.Forward);
 				int const next_slot = Advance_Loop_Waypoint(train.LoopWaypointSlot, train.LocoNodeIdx, cr.Def.LoopWaypoints, n, train.Forward);
-				int const next_target = cr.Def.LoopWaypoints[static_cast<std::size_t>(next_slot)];
-				if (next_slot != train.LoopWaypointSlot || loco->NavCom == NULL) {
+				int const wp_node = cr.Def.LoopWaypoints[static_cast<std::size_t>(next_slot)];
+				int const next_target = Next_Loop_Waypoint_Target(train.LocoNodeIdx, wp_node, n, train.Forward);
+				bool const need_advance = (next_slot != train.LoopWaypointSlot)
+					|| (rem >= 0 && rem <= LOOP_WAYPOINT_ADVANCE_CELLS && next_target != train.TargetNodeIdx)
+					|| (loco->NavCom == NULL);
+				if (need_advance && !Should_Defer_Mid_Curve_Replan(mid_curve, loco->NavCom != NULL, rem)) {
 					train.LoopWaypointSlot = next_slot;
 					train.TargetNodeIdx = next_target;
 					Issue_Move_To_Node(loco, cr.Def, next_target);
@@ -1314,13 +1374,17 @@ void Tick_Active_Trains(void)
 					int const exit_outer_idx = train.Forward ? (n - 1) : 0;
 					train.Phase = TrainPhase::Exiting;
 					train.TargetNodeIdx = exit_outer_idx;
-					Issue_Move_To_Node(loco, cr.Def, exit_outer_idx);
+					Tick_Train_Exiting(train, cr);
+					continue;
 				} else {
 					int const rem = Corridor_Forward_Distance(train.LocoNodeIdx, train.TargetNodeIdx, n, false, train.Forward);
-					if (rem < 0 || rem <= MAINLINE_WAYPOINT_ADVANCE_CELLS || loco->NavCom == NULL) {
+					if ((rem < 0 || rem <= MAINLINE_WAYPOINT_ADVANCE_CELLS || loco->NavCom == NULL)
+						&& !Should_Defer_Mid_Curve_Replan(mid_curve, loco->NavCom != NULL, rem)) {
 						int const next_target = Next_Mainline_Waypoint(train.LocoNodeIdx, cr.Def.EntryInnerIdx, cr.Def.ExitInnerIdx, train.Forward);
-						train.TargetNodeIdx = next_target;
-						Issue_Move_To_Node(loco, cr.Def, next_target);
+						if (next_target != train.TargetNodeIdx || loco->NavCom == NULL) {
+							train.TargetNodeIdx = next_target;
+							Issue_Move_To_Node(loco, cr.Def, next_target);
+						}
 					}
 				}
 			}
@@ -1370,6 +1434,23 @@ void Tick_Orphans(void)
 			return(og.CarIDs.empty());
 		}),
 		_State.Orphans.end());
+}
+
+bool Corridor_Has_Preplaced_Train(CorridorDef const & def)
+{
+	for (int ui = 0; ui < Units.Count(); ui++) {
+		UnitClass const * u = Units[ui];
+		if (u == NULL || !u->IsActive || u->IsInLimbo || u->Class == NULL || !u->Class->IsTrain) {
+			continue;
+		}
+		Point const up{ u->PositionCell.X, u->PositionCell.Y };
+		for (Point const & pt : def.Nodes) {
+			if (Chebyshev(up, pt) <= 1) {
+				return(true);
+			}
+		}
+	}
+	return(false);
 }
 
 } // namespace
@@ -1434,6 +1515,45 @@ void RailTraffic::Init(void)
 	if (corridors.empty()) {
 		return;
 	}
+
+	std::vector<CorridorDef> available;
+	std::vector<int> old_to_new(corridors.size(), -1);
+	int skipped_preplaced = 0;
+	for (std::size_t i = 0; i < corridors.size(); i++) {
+		if (Corridor_Has_Preplaced_Train(corridors[i])) {
+			skipped_preplaced++;
+			continue;
+		}
+		old_to_new[i] = static_cast<int>(available.size());
+		available.push_back(std::move(corridors[i]));
+	}
+	if (skipped_preplaced > 0) {
+		std::unordered_map<int, int> group_counts;
+		for (CorridorDef & def : available) {
+			if (def.SyncGroup >= 0) {
+				if (def.SyncMaster < 0 || def.SyncMaster >= static_cast<int>(old_to_new.size())
+					|| old_to_new[static_cast<std::size_t>(def.SyncMaster)] < 0) {
+					def.SyncGroup = -1;
+					def.SyncMaster = -1;
+				} else {
+					def.SyncMaster = old_to_new[static_cast<std::size_t>(def.SyncMaster)];
+					group_counts[def.SyncGroup]++;
+				}
+			}
+		}
+		for (CorridorDef & def : available) {
+			if (def.SyncGroup >= 0 && group_counts[def.SyncGroup] < 2) {
+				def.SyncGroup = -1;
+				def.SyncMaster = -1;
+			}
+		}
+		if (available.empty()) {
+			DebugString("[RAILTRAFFIC] skipped: all corridors host pre-existing map trains\n");
+			return;
+		}
+		DebugString("[RAILTRAFFIC] skipped %d corridor(s) hosting pre-existing map trains\n", skipped_preplaced);
+	}
+	corridors = std::move(available);
 
 	_Rng = Random2Class(static_cast<unsigned int>(Seed) ^ RNG_SEED_SALT);
 	_State.Active = true;

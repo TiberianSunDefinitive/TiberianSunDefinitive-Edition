@@ -47,8 +47,9 @@ struct Scope {
 	Scope & operator=(Scope const &) = delete;
 };
 
-// How many parts a walk of this many rows is worth: 1 when the workers are off or out of scope.
-int Parts_For(int rows, int min_rows_per_part);
+// How many parts a walk of this many rows is worth: 1 when the workers are off or out of scope. With more than
+// one part for each thread a slow band holds the others up less.
+int Parts_For(int rows, int min_rows_per_part, int parts_per_thread = 1);
 
 // The first row of part index when rows are cut into parts contiguous bands; Band_Begin(rows, parts, parts) is rows.
 int Band_Begin(int rows, int parts, int index);

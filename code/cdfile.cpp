@@ -242,6 +242,31 @@ bool CDFileClass::Has_Directory(char const * filename)
 }
 
 
+// Relative paths below the user folder: no drive, no leading slash, no ':', and no '.' or '..' segment.
+static bool Is_Safe_User_Relative(char const * filename)
+{
+	if (filename == NULL || filename[0] == '\0') return(false);
+	if (filename[0] == '\\' || filename[0] == '/') return(false);
+
+	char const * p = filename;
+	while (*p != '\0') {
+		char const * seg = p;
+		while (*p != '\0' && *p != '\\' && *p != '/') {
+			if (*p == ':') return(false);
+			++p;
+		}
+		size_t const len = (size_t)(p - seg);
+		if (len == 0) return(false);
+		if ((len == 1 && seg[0] == '.') || (len == 2 && seg[0] == '.' && seg[1] == '.')) return(false);
+		if (*p != '\0') {
+			++p;
+			if (*p == '\0') return(false);
+		}
+	}
+	return(true);
+}
+
+
 /// <summary>
 /// Works out where a file belongs once it is the player's own.
 /// </summary>
@@ -249,10 +274,10 @@ bool CDFileClass::Has_Directory(char const * filename)
 /// <param name="buffer">Receives the pathname when one can be built.</param>
 /// <param name="size">The size of that buffer.</param>
 /// <returns>bool; Was a pathname built? It fails when the player has no directory of their
-/// own, when the caller has already named one, or when the two will not make one pathname.</returns>
+/// own, when the path is not safely relative to it, or when the two will not make one pathname.</returns>
 bool CDFileClass::User_Path_For(char const * filename, char * buffer, int size)
 {
-	if (filename == NULL || Has_Directory(filename)) return(false);
+	if (!Is_Safe_User_Relative(filename)) return(false);
 
 	// A profile's own files go to the profile, wherever the rest of the player's files are.
 	std::string const & base = (!ProfilePath.empty() && Is_Profile_File(filename)) ? ProfilePath : UserPath;
@@ -297,7 +322,8 @@ void CDFileClass::Point_At_Own_Copy(void)
 
 	char path[_MAX_PATH];
 
-	if (User_Path_For(RequestedName, path, sizeof(path))) {
+	// Writes and deletes keep explicit directories where the caller named them; only bare names move to UserPath.
+	if (!Has_Directory(RequestedName) && User_Path_For(RequestedName, path, sizeof(path))) {
 		BASECLASS::Set_Name(path);
 	} else {
 		BASECLASS::Set_Name(RequestedName);

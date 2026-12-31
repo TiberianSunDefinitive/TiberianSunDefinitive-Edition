@@ -19,6 +19,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace CampaignSteps {
@@ -42,6 +43,16 @@ std::vector<StepType> Steps_Of(std::string const & first, std::vector<std::strin
 
 // Is the mission open to play: the campaign's first, or one that a completed mission leads to?
 bool Is_Open(std::string const & map, std::string const & first, std::vector<std::string> const & completed, std::vector<LinkType> const & links);
+
+// A legacy save identifies a mission by the running counter and the player's description.
+// Supply names and description in one case. Tied branches may share the same briefing.
+struct SavedMissionType
+{
+	unsigned Step;
+	std::string Name;
+};
+
+std::vector<int> Saved_Missions(std::vector<SavedMissionType> const & missions, unsigned step, std::string_view description);
 
 // A mission's number and letter as the mission list shows it, "7A".
 std::string Code_Of(StepType const & step);

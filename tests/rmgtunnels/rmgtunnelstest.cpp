@@ -223,6 +223,8 @@ void Test_Choice()
 {
 	Check(Tunnels_For_Map(100, 100) == 1 && Tunnels_For_Map(140, 140) == 2, "one tunnel, two on a large map");
 	Check(Is_Worth(SHAPES[0], -1, 500) && Is_Worth(SHAPES[0], 200, 125) && !Is_Worth(SHAPES[0], 199, 125), "a tunnel opens a way or saves fifteen cells");
+	Check(Is_Worth(SHAPES[0], 155, 125, LEAST_SAVED) && !Is_Worth(SHAPES[0], 154, 125, LEAST_SAVED) && !Is_Worth(SHAPES[1], -1, 125, LEAST_SAVED),
+		"at a second look six cells are enough, and one lane still never is the only way");
 	Check(!Is_Worth(SHAPES[1], -1, 500) && Is_Worth(SHAPES[1], 200, 125), "one of a single lane is never the only way");
 	Check(Is_Fair_Way(300, 300) && Is_Fair_Way(300, 200) && !Is_Fair_Way(300, 199) && !Is_Fair_Way(300, 301) && !Is_Fair_Way(300, -1), "between starts the way never gets longer, or shorter by more than a third");
 	Check(Is_Fair_Way(-1, -1) && !Is_Fair_Way(-1, 50), "starts that lie apart stay apart");
@@ -256,6 +258,7 @@ void Test_Choice()
 
 int main(void)
 {
+	Check(FAR_ROAD >= 36 && FAR_LENGTH >= FAR_ROAD + 12, "a distant road with a bend is in reach of a mouth");
 	Test_Mouths();
 	Test_Ways();
 	Test_Corners();

@@ -44,13 +44,19 @@ static StructurePlacedLamp const StructurePlacedLamps[] = {
 	{ "NAGATE_B", 8, 12, 1.0f, 0.22f, 0.12f, 0.5f, 0, 14 },		// Nod gate: right post warning lamp.
 	{ "NALASR", -6, 3, 1.0f, 0.15f, 0.10f, 0.7f, 0, 1 },		// Nod Laser Turret: red optic emitter.
 	{ "NALASR", -2, 11, 1.0f, 0.18f, 0.12f, 0.45f, 0, 1 },		// Nod Laser Turret: base status lamp.
+	{ "NARADR", -15, 21, 1.0f, 0.96f, 0.84f, 0.55f, 0, 1 },
+	{ "NARADR", -7, 25, 1.0f, 0.96f, 0.84f, 0.55f, 0, 1 },
 	{ "GARADR", 2, -16, 1.0f, 0.74f, 0.30f, 0.5f, 0, 1 },		// GDI Radar: dish mast beacon.
 	{ "GARADR", -14, 16, 1.0f, 0.68f, 0.25f, 0.55f, 0, 1 },		// GDI Radar: left console bay.
 	{ "GARADR", 14, 18, 1.0f, 0.68f, 0.25f, 0.55f, 0, 1 },		// GDI Radar: right console bay.
-	{ "GAAIRS", 6, -22, 1.0f, 0.78f, 0.42f, 0.7f, 0, 1 },		// GDI Airstrip: control cab.
-	{ "GAAIRS", -44, 32, 1.0f, 0.72f, 0.32f, 0.55f, 0, 1 },		// GDI Airstrip: left apron marker.
-	{ "GAAIRS", 8, 44, 1.0f, 0.75f, 0.35f, 0.55f, 0, 1 },		// GDI Airstrip: runway edge marker.
-	{ "GAAIRS", 56, 38, 1.0f, 0.72f, 0.32f, 0.55f, 0, 1 },		// GDI Airstrip: right apron marker.
+	{ "GAAIRS", 60, -18, 1.0f, 0.78f, 0.42f, 0.75f, 0, 1 },		// GDI 10x5 Airfield: control tower cab.
+	{ "GAAIRS", -42, 48, 1.0f, 0.72f, 0.32f, 0.55f, 0, 1 },		// GDI 10x5 Airfield: west apron marker.
+	{ "GAAIRS", 0, 72, 1.0f, 0.75f, 0.35f, 0.55f, 0, 1 },		// GDI 10x5 Airfield: runway center marker.
+	{ "GAAIRS", 72, 48, 1.0f, 0.72f, 0.32f, 0.55f, 0, 1 },		// GDI 10x5 Airfield: east apron marker.
+	{ "NAAIRS", -56, -24, 1.0f, 0.24f, 0.14f, 0.75f, 0, 1 },	// Nod 10x5 Airstrip: command spire.
+	{ "NAAIRS", 88, 22, 1.0f, 0.20f, 0.12f, 0.58f, 0, 1 },		// Nod 10x5 Airstrip: east capacitor bank.
+	{ "NAAIRS", -10, 68, 1.0f, 0.18f, 0.10f, 0.55f, 0, 1 },		// Nod 10x5 Airstrip: induction rail center.
+	{ "NAAIRS", 52, 68, 1.0f, 0.18f, 0.10f, 0.55f, 0, 1 },		// Nod 10x5 Airstrip: induction rail east.
 	{ "GAAIRC", 22, -9, 1.0f, 0.78f, 0.42f, 0.78f, 0, 1 },		// GDI Heliport: control tower cab windows.
 	{ "GAAIRC", 34, 16, 1.0f, 0.78f, 0.42f, 0.46f, 0, 1 },		// GDI Heliport: observation dome visor.
 	{ "GAAIRC", -17, 25, 0.76f, 0.90f, 1.0f, 0.62f, 0, 1 },		// GDI Heliport: NW pad tactical strobe pool.

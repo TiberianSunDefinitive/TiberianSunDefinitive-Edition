@@ -18,7 +18,7 @@ float Motion_Noise(vec2 q)
 // Between two texels a place is drawn to the nearer one, so a picture that has moved stays sharp.
 vec2 Motion_Sharp(vec2 at)
 {
-	float d = SHEET_LOOK(4).w;
+	float d = SHEET_LOOK(12).w;
 	vec2 s = at * d - 0.5;
 	vec2 i = floor(s);
 	return (i + clamp((s - i - 0.5) * ((d < 1.5) ? 8.0 : 2.0) + 0.5, vec2(0.0, 0.0), vec2(1.0, 1.0)) + 0.5) / d;
@@ -72,15 +72,15 @@ vec4 Motion_Leaf(vec2 p, vec2 dir, float turn)
 
 /*
  * The texel at `at` (1x pixels) of the tile picture at `base` of the atlas, `size` large, as it looks now; rest: as it lies there. A picture of
- * a diamond is premultiplied, a raised one is not. code: the kind of motion, 8 more for arrows to be read backwards. p: the pixel's place on the
+ * a diamond is premultiplied, a raised one is not. has_map: a ground map lies below it, before the motion map. code: the kind of motion, 8 more for arrows to be read backwards. p: the pixel's place on the
  * map (1x pixels), q: the same in cells. lit: 1 when it has a light map. glow: how much of it is liquid that shines by itself. live: how its
  * light goes with it (growth_light.sh Growth_Light).
  */
-vec4 Motion_Picture(vec2 base, vec2 at, vec2 size, vec4 rest, bool raised, float code, float lit, vec2 p, vec2 q, out float glow, inout vec4 live)
+vec4 Motion_Picture(vec2 base, vec2 at, vec2 size, vec4 rest, bool raised, bool has_map, float code, float lit, vec2 p, vec2 q, out float glow, inout vec4 live)
 {
 	glow = 0.0;
-	vec2 rim = vec2_splat(0.5 / SHEET_LOOK(4).w);		// Half a texel.
-	vec2 below = vec2(0.0, (raised ? size.y : 2.0 * size.y) + lit * floor(0.5 * size.y + 0.5));
+	vec2 rim = vec2_splat(Sheet_Rim());
+	vec2 below = vec2(0.0, (has_map ? 2.0 * size.y : size.y) + lit * floor(0.5 * size.y + 0.5));
 	vec4 m = Sheet_Tile_Texel(base + below, clamp(at * 0.5, rim, size * 0.5 - rim));
 	float kind = mod(code, 8.0);
 	BRANCH
@@ -159,11 +159,23 @@ vec4 Motion_Picture(vec2 base, vec2 at, vec2 size, vec4 rest, bool raised, float
 	// White water and liquid Tiberium: the picture itself runs. Where another picture's stone lies there, the place keeps its own.
 	vec2 at0 = clamp(at - s0 * m.a, rim, size - rim);
 	vec2 at1 = clamp(at - s1 * m.a, rim, size - rim);
-	vec4 c0 = Sheet_Tile_Texel(base, at0);
-	vec4 c1 = Sheet_Tile_Texel(base, at1);
+	vec4 c0 = Sheet_Tile_Texel(base, clamp(Motion_Sharp(at0), rim, size - rim));
+	vec4 c1 = Sheet_Tile_Texel(base, clamp(Motion_Sharp(at1), rim, size - rim));
 	float there0 = Sheet_Tile_Texel(base + below, clamp(at0 * 0.5, rim, size * 0.5 - rim)).a;
 	float there1 = Sheet_Tile_Texel(base + below, clamp(at1 * 0.5, rim, size * 0.5 - rim)).a;
-	vec4 c = vec4(mix(mix(rest.rgb, c0.rgb, there0), mix(rest.rgb, c1.rgb, there1), w1), rest.a);
+	vec3 rgb0 = mix(rest.rgb, c0.rgb, there0);
+	vec3 rgb1 = mix(rest.rgb, c1.rgb, there1);
+	float blend_w = w1;
+	if (kind < 1.5) {
+		// Sharpen waterfall phase transitions with luminance-biased S-curve so foam streaks stay crisp instead of smearing.
+		float l0 = dot(rgb0, vec3(0.299, 0.587, 0.114));
+		float l1 = dot(rgb1, vec3(0.299, 0.587, 0.114));
+		float bias = (l1 - l0) * 1.4 * w1 * (1.0 - w1);
+		blend_w = smoothstep(0.18, 0.82, clamp(w1 + bias, 0.0, 1.0));
+	}
+	float a0 = mix(rest.a, c0.a, there0);
+	float a1 = mix(rest.a, c1.a, there1);
+	vec4 c = vec4(mix(rgb0, rgb1, blend_w), (raised && has_map) ? mix(a0, a1, blend_w) : rest.a);
 	float cover = raised ? 1.0 : c.a;
 	if (kind < 1.5) {
 		float fall = smoothstep(0.25, 0.7, len);

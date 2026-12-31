@@ -9,7 +9,11 @@
 
 #pragma once
 
+#include "meshpieces.h"
 #include "meshpose.h"
+#include "barracksdoormath.h"
+#include "meshrigs.h"
+#include "yardcrane.h"
 
 #include <algorithm>
 #include <cctype>
@@ -28,7 +32,7 @@
  */
 namespace GpuMeshBuilding {
 
-inline constexpr int MAX_NODES = 16;
+inline constexpr int MAX_NODES = GpuMeshPose::RIG_NODES_MAX;
 inline constexpr int HEALTH_STAGES = 4;		// 100, 75, 50, 25
 inline constexpr float S2 = 1.4142135623730950488f;
 inline constexpr float VZ = 0.86602540378443864676f;
@@ -44,6 +48,34 @@ inline float Smoothstep(float e0, float e1, float x)
 	float const denom = std::max(e1 - e0, 1.0e-6f);
 	float const t = std::clamp((x - e0) / denom, 0.0f, 1.0f);
 	return t * t * (3.0f - 2.0f * t);
+}
+
+inline float Lod_Transition_Share(float zoom, float lo_zoom, float hi_zoom)
+{
+	return Smoothstep(lo_zoom, hi_zoom, zoom);
+}
+
+
+inline constexpr float LOD_DITHER_EPSILON = 0.001f;
+
+// Both signs disable shader clipping at or below the cutoff, so draw only one LOD there.
+inline constexpr bool Lod_Transition_Active(float share)
+{
+	return share > LOD_DITHER_EPSILON && share < 1.0f;
+}
+
+
+inline bool Mesh_Lod_Dither_Passes(float ign, float dither)
+{
+	if (std::abs(dither) <= LOD_DITHER_EPSILON) return true;
+	return dither > 0.0f ? ign < dither : ign >= -dither;
+}
+
+
+// ART.INI Rate is converted to whole ticks per stage before playback.
+inline constexpr float Art_Period(int stages, int rate)
+{
+	return float(stages * (900 / rate)) / 15.0f;
 }
 
 inline float Frac(float x)
@@ -100,6 +132,36 @@ inline void Default_Origin_Offset(int width_cells, int height_cells, float & ox,
 	oy = 6.0f * float(width_cells + height_cells - 1);
 }
 
+// Tactical pixel offset from the host building's draw point (xy) for GAPOWR's built-in right turbine (GAPOWR_B.TSM).
+// GAPOWR_B.TSM is modeled at (25.8801, 7.3539), matching GAPOWR.TSM's east socket flange (25.8801, 7.3539) at ActiveAnimTwo (0, 0).
+inline void Gapowr_Turbine_Offset(int active_two_x, int active_two_y, int & out_dx, int & out_dy)
+{
+	out_dx = active_two_x;
+	out_dy = active_two_y;
+}
+
+// Tactical pixel offset from the host building's draw point (xy) for an upgrade plug mesh at slot_idx (0..2).
+// - GAPOWR_B.TSM is modeled at ActiveAnimTwo (25.8801, 7.3539); GAPOWR.TSM's south and west socket flanges sit on the
+//   exact 2x2 cell grid at (25.8801, -26.5872) -> (-24, +12) px and (-8.0610, -26.5872) -> (-48, 0) px (stock ART.INI
+//   PowerUp1LocYY=13 is 1 px below the 3D south flange centroid, reconciled to +12).
+// - GAPLUG_D/E/F/G.TSM are modeled at BANIM_UPGRADE_ONE (20.2233, -33.3754); GAPLUG.TSM's two socket flanges sit at
+//   (20.2233, -33.3754) -> (0, 0) px and (-13.7179, -33.3754) -> (-24, -12) px = PowerUp2Loc - PowerUp1Loc.
+inline void Upgrade_Plug_Offset(std::string_view base_id, int slot_idx,
+	int slot_x, int slot_y, int slot0_x, int slot0_y, int active_two_x, int active_two_y,
+	int & out_dx, int & out_dy)
+{
+	if (base_id == "GAPOWR") {
+		out_dx = slot_x - active_two_x;
+		out_dy = slot_y - active_two_y;
+		if (slot_idx == 0 && slot_x == -24 && slot_y == 13 && active_two_x == 0 && active_two_y == 0) {
+			out_dy = 12;
+		}
+		return;
+	}
+	out_dx = slot_x - slot0_x;
+	out_dy = slot_y - slot0_y;
+}
+
 inline bool Starts_With_Case_Insensitive(std::string_view s, std::string_view prefix)
 {
 	if (s.size() < prefix.size()) {
@@ -113,10 +175,10 @@ inline bool Starts_With_Case_Insensitive(std::string_view s, std::string_view pr
 	return true;
 }
 
-// Night window glow weight (0 day .. 1 night/storm). Abandoned and unpowered buildings stay dark.
-inline float Night_Window_Weight(float night, float storm, bool is_abandoned, bool is_powered)
+// Night window glow weight (0 day .. 1 night/storm). Abandoned, unpowered, or dark-option buildings stay dark.
+inline float Night_Window_Weight(float night, float storm, bool is_abandoned, bool is_powered, bool night_lights = true)
 {
-	if (is_abandoned || !is_powered) {
+	if (!night_lights || is_abandoned || !is_powered) {
 		return 0.0f;
 	}
 	float const n = std::isfinite(night) ? std::clamp(night, 0.0f, 1.0f) : 0.0f;
@@ -124,13 +186,14 @@ inline float Night_Window_Weight(float night, float storm, bool is_abandoned, bo
 	return std::clamp(std::max(n, st * 0.65f), 0.0f, 1.0f);
 }
 
-// Emissive fixture scale: ABAN* buildings shut off fixtures at night.
-inline float Fixture_Scale(std::string_view id, float night, bool is_powered)
+// Emissive fixture scale: ABAN* buildings have no light of their own, by day either (their snow and walls carry some in the mask, which shade
+// and dim maps did not touch, and which went out in one step at dusk); off when night lights are disabled.
+inline float Fixture_Scale(std::string_view id, float /*night*/, bool is_powered, bool night_lights = true)
 {
-	if (!is_powered) {
+	if (!night_lights || !is_powered) {
 		return 0.0f;
 	}
-	if (Starts_With_Case_Insensitive(id, "ABAN") && night > 0.25f) {
+	if (Starts_With_Case_Insensitive(id, "ABAN")) {
 		return 0.0f;
 	}
 	return 1.0f;
@@ -169,8 +232,9 @@ inline std::string Canonical_Stem(std::string_view raw)
 			break;
 		}
 	}
+	if (s == "CTARAY_I" || s == "CAARAY_I") return "CAARAY";
 	static constexpr char const * PRESERVE[] = {
-		"CTDAM", "CTVEGA", "CTBHUT", "CTHOSP", "CTARMR", "CTARAY", "NTPYRA"
+		"CTDAM", "CTVEGA", "CTBHUT", "NTPYRA"
 	};
 	for (char const * keep : PRESERVE) {
 		if (s == keep) {
@@ -183,10 +247,20 @@ inline std::string Canonical_Stem(std::string_view raw)
 	return s;
 }
 
-// Base structure stem with faction/revision variant suffixes (_CN*, _GD*, _V<digits>) stripped.
+// The section of a faction's own model of a building: GACNST__NOD.
+inline std::string Faction_Id(std::string_view base_id, std::string_view faction)
+{
+	return Canonical_Stem(std::string(base_id) + "__" + std::string(faction));
+}
+
+// Base structure stem with the faction (__NOD) and variant suffixes (_CN*, _GD*, _V<digits>) stripped.
 inline std::string Base_Building_Id(std::string_view raw)
 {
 	std::string s = Canonical_Stem(raw);
+	if (size_t const faction = s.find("__"); faction != std::string::npos && faction > 0) {
+		s.resize(faction);
+		return s;
+	}
 	size_t const us = s.rfind('_');
 	if (us != std::string::npos && us > 0) {
 		std::string_view const suf(s.data() + us + 1, s.size() - us - 1);
@@ -207,11 +281,97 @@ inline std::string Base_Building_Id(std::string_view raw)
 	return s;
 }
 
+/*
+ * A light of the 1999 art laid on the model (buildings.ini, Lamp=). Layer is the animation it was painted in, as ART.INI names the
+ * undamaged one, and Curve how bright it was in each of its pictures, 0 .. f. A name that begins with @ is no animation:
+ *   @cycle2        goes through its Curve by itself, two ticks of the game to a picture
+ * For the others Curve is one figure, how bright the lamp is while the building has nothing to do:
+ *   @steady        always the same
+ *   @blink0, 1     winks in turn with the other one while the building works
+ *   @step2of6      the second lamp of a row of six that fills with the work, or with the ammunition of the aircraft on the pad; at a
+ *                  heliport @step2of8l is in the row for the pads on the left, @step2of8r in the one for those on the right
+ *   @pad0 .. 3     a ring on that pad which closes with the same
+ *   @beam          a beacon whose beams go round
+ *   @fill          the stored Tiberium
+ *   @gauge2of3     the second lamp of a row of three that shows how much of it there is
+ */
+struct BuildingLamp
+{
+	// Shared with gpumesh_common.sh Mesh_Lamps.
+	enum KindType {
+		LENS,		// P: a lens of this radius.
+		AREA,		// A: a lit part of the wall about this large.
+		PAINT,		// M: what the model's own light map marks within this radius.
+		RING,		// R: a ring of this radius on a deck.
+		BEAM,		// B: four beams that turn about the Y axis and reach this far.
+		GLASS,		// G: a glass dome of this radius over a tank; At is its top, and Reach how far its rim lies below, mesh units.
+		STRIP,		// S: a strip round a square whose sides are this far from its middle.
+		SHELL,		// D: a dome of this radius, which shines as a whole.
+		TRIM,		// H: all that is in the owner's colour within this radius.
+		LIGHT,		// N: all that the model marks as its light of the number Radius (GpuMeshFormat::NODE_LIGHT), whatever its colour and place.
+		WINDOW		// W: what falls out of lit windows here, as bright as they are; nothing of it is drawn.
+	};
+
+	std::string Layer;
+	std::string Node;
+	float At[3] = {};
+	float Colour[3] = { 1.0f, 1.0f, 1.0f };
+	bool House = false;			// In the owner's colour instead.
+	float Radius = 1.0f;		// Mesh units.
+	KindType Kind = LENS;
+	float Reach = 0.0f;			// How far it lights the ground, leptons; 0 not at all.
+	std::string Curve;
+	std::string Hurt;			// The damaged animation's.
+	unsigned Lost = 0;			// A bit for each health stage whose body no longer has it.
+};
+
+// The layer without the D that marks its damaged version (GACNST_AD, but not the layer GACNST_D).
+inline std::string_view Whole_Layer(std::string_view layer)
+{
+	size_t const bar = layer.rfind('_');
+	return (bar != std::string_view::npos && layer.size() > bar + 2 && layer.back() == 'D') ? layer.substr(0, layer.size() - 1) : layer;
+}
+
+
+// Whether an animation is this layer, in whatever theatre's letters: 1, or 2 for its damaged version. layer: Canonical_Stem.
+inline int Layer_Match(std::string_view name, std::string_view layer)
+{
+	bool const hurt = name.size() == layer.size() + 1 && (name.back() | 32) == 'd';
+	if (layer.empty() || (!hurt && name.size() != layer.size())) return 0;
+	for (size_t i = 0; i < layer.size(); ++i) {
+		char const c = static_cast<char>(std::toupper(static_cast<unsigned char>(name[i])));
+		if (((i == 1 && c == 'T') ? 'A' : c) != layer[i]) return 0;
+	}
+	return hurt ? 2 : 1;
+}
+
+
+// The level a curve has between two of its pictures. One that swings runs back from its last picture, any other begins again.
+inline float Lamp_Level(std::string_view curve, float stage, bool swings)
+{
+	int const count = int(curve.size());
+	if (count == 0 || !std::isfinite(stage)) return 0.0f;
+	auto const level = [&](int i) {
+		char const c = curve[size_t(i)];
+		return float(c <= '9' ? c - '0' : (c | 32) - 'a' + 10) / 15.0f;
+	};
+	if (swings) {
+		float const at = std::clamp(stage, 0.0f, float(count - 1));
+		int const i = std::min(int(at), std::max(count - 2, 0));
+		return std::lerp(level(i), level(std::min(i + 1, count - 1)), at - float(i));
+	}
+	float const at = std::max(stage, 0.0f);
+	int const i = int(at);
+	return std::lerp(level(i % count), level((i + 1) % count), at - float(i));
+}
+
+
 struct BuildingManifestEntry
 {
 	std::string Id;
 	float OffsetX = 0.0f;
 	float OffsetY = 0.0f;
+	int Turn = 0;								// The files show the house facing another way: quarters of a round, east towards north.
 	std::string Body[HEALTH_STAGES];			// 100, 75, 50, 25
 	std::string Winter[HEALTH_STAGES];
 	std::string Night[HEALTH_STAGES];
@@ -220,11 +380,43 @@ struct BuildingManifestEntry
 	std::string Guard[2][3][2];					// [0=T, 1=A][0=100, 1=75, 2=50][0=GDI, 1=Nod]
 	std::string Rubble;
 	bool HidesBib = false;
+	bool Dug = false;							// Stairs or a ramp lead down into it: what the model has below the ground is seen.
+	bool IsByFaction = false;					// There is a section of the same building with a faction's name (Faction_Id).
+	std::vector<BuildingLamp> Lamps;			// Those of one layer stand together.
+	std::vector<std::string> Covers;			// Layers whose moving part the model has.
+	/*
+	 * The models a vehicle unfolds into this building in, or packs up in: pieces that come and go, each file with its own track
+	 * (meshbuildup.h). Those of Film wear the healthy body's textures, those of FilmParts the vehicle's: GDI's or everybody's, and Nod's.
+	 */
+	std::vector<std::string> Film;
+	std::vector<std::string> FilmParts;
+	std::string FilmVehicle[2];
+	bool FilmBare = false;						// Its casing is bare metal and gets the owner's paint with the last 1999 picture.
+
+	// The model shows what this 1999 animation showed, so its pictures stay away. layer: Canonical_Stem.
+	bool Replaces(std::string_view layer) const
+	{
+		std::string_view const whole = Whole_Layer(layer);
+		return std::ranges::find(Covers, whole) != Covers.end()
+			|| std::ranges::find(Lamps, whole, &BuildingLamp::Layer) != Lamps.end();
+	}
 
 	std::string const & Pick_Body(int stage_idx, bool winter, bool & out_used_winter) const
 	{
 		static std::string const EMPTY;
 		int const s0 = std::clamp(stage_idx, 0, HEALTH_STAGES - 1);
+		if (Id == "GAGATE_A" || Id == "GAGATE_B" || Id == "NAGATE_A" || Id == "NAGATE_B") {
+			for (int d = 0; d < HEALTH_STAGES; ++d) {
+				for (int s : { s0 - d, s0 + d }) {
+					if (s < 0 || s >= HEALTH_STAGES) continue;
+					out_used_winter = winter && !Winter[s].empty();
+					if (out_used_winter) return Winter[s];
+					if (!Body[s].empty()) return Body[s];
+				}
+			}
+			out_used_winter = false;
+			return EMPTY;
+		}
 		if (winter) {
 			for (int s = s0; s >= 0; --s) {
 				if (!Winter[s].empty()) {
@@ -291,6 +483,12 @@ struct BuildingManifestEntry
 				return Guard[0][s][fac];
 			}
 		}
+		// A house of the snow theater alone, on a map without snow.
+		for (int s = s0; s >= 0; --s) {
+			if (!Guard[1][s][fac].empty()) {
+				return Guard[1][s][fac];
+			}
+		}
 		return EMPTY;
 	}
 };
@@ -326,6 +524,54 @@ inline float Parse_Float(std::string_view v)
 {
 	std::string tmp(v);
 	return float(std::atof(tmp.c_str()));
+}
+
+// The names between the commas, without the empty ones.
+inline std::vector<std::string> Parse_List(std::string_view v)
+{
+	std::vector<std::string> out;
+	for (size_t at = 0; at <= v.size(); ) {
+		size_t const comma = std::min(v.find(',', at), v.size());
+		std::string_view const name = Trim(v.substr(at, comma - at));
+		if (!name.empty()) out.emplace_back(name);
+		at = comma + 1;
+	}
+	return out;
+}
+
+// layer, node, x, y, z, RRGGBB or house, radius, kind, reach, curve[, curve of the damaged layer]
+inline bool Parse_Lamp(std::string_view v, BuildingLamp & lamp)
+{
+	std::string_view part[11];
+	int count = 0;
+	while (count < 11) {
+		size_t const comma = v.find(',');
+		part[count++] = Trim(v.substr(0, comma));
+		if (comma == std::string_view::npos) break;
+		v.remove_prefix(comma + 1);
+	}
+	if (count < 10 || part[7].empty() || part[9].empty()) return false;
+	for (std::string_view const curve : { part[9], part[10] }) {
+		for (char const c : curve) {
+			if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+		}
+	}
+	lamp.Layer = part[0].starts_with('@') ? std::string(part[0]) : Canonical_Stem(part[0]);
+	lamp.Node = std::string(part[1]);
+	for (int i = 0; i < 3; ++i) lamp.At[i] = Parse_Float(part[2 + i]);
+	lamp.House = part[5] == "house";
+	if (!lamp.House) {
+		unsigned const rgb = unsigned(std::strtoul(std::string(part[5]).c_str(), nullptr, 16));
+		for (int i = 0; i < 3; ++i) lamp.Colour[i] = float((rgb >> (16 - 8 * i)) & 255u) / 255.0f;
+	}
+	lamp.Radius = std::clamp(Parse_Float(part[6]), 0.1f, 99.0f);
+	size_t const kind = std::string_view("PAMRBGSDHNW").find(part[7][0]);
+	if (kind == std::string_view::npos) return false;
+	lamp.Kind = BuildingLamp::KindType(kind);
+	lamp.Reach = std::max(0.0f, Parse_Float(part[8]));
+	lamp.Curve = std::string(part[9]);
+	lamp.Hurt = std::string(part[10]);
+	return true;
 }
 
 inline float Interp_9(float frame, float const (&vals)[9])
@@ -390,12 +636,38 @@ inline std::vector<BuildingManifestEntry> Parse_Manifest_Text(std::string_view t
 			cur->OffsetX = Detail::Parse_Float(val);
 		} else if (key == "OffsetY") {
 			cur->OffsetY = Detail::Parse_Float(val);
+		} else if (key == "Turn") {
+			cur->Turn = int(Detail::Parse_Float(val)) & 3;
 		} else if (key == "GuardSlots") {
 			cur->GuardSlots = std::max(0, int(Detail::Parse_Float(val)));
 		} else if (key == "Rubble") {
 			cur->Rubble = std::string(val);
 		} else if (key == "HidesBib") {
 			cur->HidesBib = Detail::Parse_Bool(val);
+		} else if (key == "Dug") {
+			cur->Dug = Detail::Parse_Bool(val);
+		} else if (key == "Lamp") {
+			BuildingLamp lamp;
+			if (Detail::Parse_Lamp(val, lamp)) cur->Lamps.push_back(std::move(lamp));
+		} else if (key.starts_with("Lost")) {
+			// The numbers, from 1, of the lamps above that broke off with the parts they sat on.
+			int const idx = Detail::Stage_From_Suffix(key.substr(4));
+			for (std::string const & number : Detail::Parse_List(val)) {
+				size_t const lamp = size_t(std::atoi(number.c_str())) - 1;
+				if (idx >= 0 && lamp < cur->Lamps.size()) cur->Lamps[lamp].Lost |= 1u << idx;
+			}
+		} else if (key == "Covers") {
+			for (std::string const & layer : Detail::Parse_List(val)) cur->Covers.push_back(Canonical_Stem(layer));
+		} else if (key == "Film") {
+			cur->Film = Detail::Parse_List(val);
+		} else if (key == "FilmParts") {
+			cur->FilmParts = Detail::Parse_List(val);
+		} else if (key == "FilmVehicle") {
+			std::vector<std::string> const names = Detail::Parse_List(val);
+			if (!names.empty()) cur->FilmVehicle[0] = names.front();
+			if (!names.empty()) cur->FilmVehicle[1] = names.back();
+		} else if (key == "FilmBare") {
+			cur->FilmBare = Detail::Parse_Bool(val);
 		} else if (key.starts_with("Body")) {
 			int const idx = Detail::Stage_From_Suffix(key.substr(4));
 			if (idx >= 0) cur->Body[idx] = std::string(val);
@@ -429,21 +701,214 @@ inline std::vector<BuildingManifestEntry> Parse_Manifest_Text(std::string_view t
 	return out;
 }
 
+namespace SiloFillMath {
+
+inline float Fraction(int stored, int capacity)
+{
+	return std::clamp(float(stored) / float(std::max(1, capacity)), 0.0f, 1.0f);
+}
+
+inline float Smooth(float displayed, float target, float seconds, bool reset = false)
+{
+	if (reset) return target;
+	return std::lerp(displayed, target, -std::expm1(-std::max(0.0f, seconds) / 0.45f));
+}
+
+struct Blend
+{
+	int FrameA;
+	int FrameB;
+	float Mix;
+};
+
+inline Blend Frames(float fill, int count)
+{
+	int const last = std::max(1, count) - 1;
+	float const frame = std::clamp(fill, 0.0f, 1.0f) * float(last);
+	int const a = int(frame);
+	return { a, std::min(a + 1, last), frame - float(a) };
+}
+
+} // namespace SiloFillMath
+
+// A swing from 0 to 1 and back over one turn of the phase: an even pace between, over the first and last share of each way eased.
+inline float Swing(float phase, float ease)
+{
+	float const p = Frac(phase);
+	float const t = p < 0.5f ? 2.0f * p : 2.0f - 2.0f * p;
+	float const pace = 1.0f / (1.0f - ease);
+	if (t < ease) return 0.5f * pace * t * t / ease;
+	if (t > 1.0f - ease) return 1.0f - 0.5f * pace * (1.0f - t) * (1.0f - t) / ease;
+	return pace * (t - 0.5f * ease);
+}
+
+
+inline float Work_Blink(float seconds, float hz)
+{
+	return Smoothstep(-0.35f, 0.35f, std::sin(TAU_F * hz * seconds));
+}
+
+// Mesh +X is forward. Map Y points south, mesh Y north.
+inline GpuMeshPose::Mat34 Bomb_Pose(float vx, float vy, float vz)
+{
+	using namespace GpuMeshPose;
+	float const horizontal = std::hypot(vx, vy);
+	float const yaw = horizontal > 0 ? std::atan2(-vy, vx) : 0.0f;
+	float const pitch = horizontal > 0 || vz != 0 ? std::atan2(vz, horizontal) : -PI_F * 0.5f;
+	return Multiply(Mat34::RotZ(yaw), Mat34::RotY(-pitch));
+}
+
+inline float Clamp_Weapon_Elevation(float pitch)
+{
+	return std::clamp(pitch, -0.08f, 1.05f);
+}
+
+inline float Weapon_Elevation(float dx, float dy, float dz)
+{
+	return Clamp_Weapon_Elevation(std::atan2(dz, std::max(1.0f, std::hypot(dx, dy))));
+}
+
+inline constexpr float GATE_FLOOR[4] = { 0.0f, 0.0f, 1.0f, 0.02f };
+
+inline bool Valid_Gate_Nodes(int count, int const * parents, char const * const * names)
+{
+	return count == 2 && parents[0] == -1 && parents[1] == 0
+		&& names[0] && std::strcmp(names[0], "hull") == 0
+		&& names[1] && std::strcmp(names[1], "blade") == 0;
+}
+
+inline bool Valid_Sam_Nodes(int count, int const * parents, char const * const * names)
+{
+	// Behind them come the launcher's doors and missiles, then the nodes its build-up track has split off, without names.
+	for (int i = 3; i < count; ++i) {
+		if (names[i] && names[i][0] && parents[i] != 2) return false;
+	}
+	return count >= 3 && parents[0] == -1 && parents[1] == 0 && parents[2] == 1
+		&& names[0] && std::strcmp(names[0], "hull") == 0
+		&& names[1] && std::strcmp(names[1], "turret") == 0
+		&& names[2] && std::strcmp(names[2], "launcher") == 0;
+}
+
+inline bool Wall_Mask(int count, char const * const * names, unsigned links, unsigned & hidden)
+{
+	if (!names) return false;
+	if (count == 16) {
+		for (int i = 0; i < count; ++i) {
+			char const * name = names[i];
+			if (!name || (name[0] != 'm' && name[0] != 'M') || name[1] != '0' + i / 10
+				|| name[2] != '0' + i % 10 || name[3] != '\0') return false;
+		}
+		hidden = (~(1u << (links & 15))) & 0xFFFFu;
+		return true;
+	}
+
+	// Resolve bits by node name so exporter order cannot swap north and east.
+	if (count != 5) return false;
+	constexpr std::string_view parts[] = { "hub", "arm_n", "arm_e", "arm_s", "arm_w" };
+	unsigned seen = 0;
+	hidden = 0;
+	for (int i = 0; i < count; ++i) {
+		for (int j = 0; j < 5; ++j) {
+			if (!names[i] || parts[j] != names[i]) continue;
+			seen |= 1u << j;
+			if (j && !(links & (1u << (j - 1)))) hidden |= 1u << i;
+		}
+	}
+	return seen == 31u;
+}
+
 struct BuildingPoseInput
 {
 	float TimeSec = 0.0f;
 	float SpinTimeSec = -1.0f;		// When >= 0, drives powered mechanisms smoothly regardless of Powered flag.
-	float DoorOpen = 0.0f;			// 0 closed .. 1 open (GAWEAP / NAWEAP)
+	float DoorOpen = 0.0f;			// 0 closed .. 1 open (gates and factory doors)
 	float RepairPhase = 0.0f;		// 0..1 active repair cycle (GADEPT)
-	float LiftOpen = 0.0f;			// 0 sealed .. 1 hover (GAFIRE)
-	float TurretYawRad = 0.0f;		// NAPULS turret yaw
-	float BarrelPitchRad = 0.0f;	// NAPULS barrel elevation (rad)
+	float LiftOpen = 0.0f;			// GAFIRE dome, 0 sealed .. 1 raised
+	float Exit = 0.0f;				// The barracks' door, 0 shut .. 1 open
+	float TurretYawRad = 0.0f;		// Turret yaw (rad)
+	float BarrelPitchRad = 0.0f;	// Weapon elevation (rad)
 	float Recoil = 0.0f;			// 0..1 recoil kick
 	float YawRad = 0.0f;			// Root Z rotation (reserved for weap-rotate-proto)
 	bool Powered = true;
 	bool Active = false;
+	bool Producing = false;
+	float ProductionProgress = 0.0f;
+	float Crane = -1.0f;			// How far the Construction Yard's crane is with a crate (yardcrane.h), below 0 at rest
+	float FillLevel = 0.0f;
+	float Flame = 1.0f;				// How high the refinery's waste flame stands (NAREFN).
+	MeshPieces::Motion Piece;		// The structures of meshpieces.h.
 	bool IsNod = false;
+	GpuMeshRigs::RigInput Rig;
+	float BayLift[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 };
+
+inline constexpr float AIRSTRIP_MODEL_SCALE = 24.0f * S2 / 65.0f;
+inline constexpr float GAAIRS_BAY_DROP = 38.9f * AIRSTRIP_MODEL_SCALE;
+inline constexpr float NAAIRS_BAY_DROP = 35.26f * AIRSTRIP_MODEL_SCALE;
+
+enum class AirstripStripMode : int
+{
+	Off = 0,
+	Build = 1,
+	Reload = 2,
+	Ready = 3,
+	GuideOut = 4,
+	GuideIn = 5
+};
+
+// Hides retracted GDI hangars / covered X pads, and stowed Nod elevator shells / open flush covers.
+inline unsigned Airstrip_Hidden_Mask(std::string_view id_raw, int node_count, char const * const * names, float const bay_lift[4])
+{
+	std::string const id = Base_Building_Id(id_raw);
+	bool const gdi = (id == "GAAIRS");
+	bool const nod = (id == "NAAIRS");
+	if ((!gdi && !nod) || names == nullptr) {
+		return 0u;
+	}
+	unsigned mask = 0u;
+	int const limit = std::min(node_count, MAX_NODES);
+	for (int i = 0; i < limit; ++i) {
+		char const * nm = names[i];
+		if (nm == nullptr) continue;
+		if (std::strncmp(nm, "bay_", 4) == 0 && nm[4] >= '0' && nm[4] <= '3' && nm[5] == '\0') {
+			int const idx = nm[4] - '0';
+			float const thr = gdi ? 0.01f : 0.04f;
+			if (bay_lift[idx] <= thr) mask |= (1u << i);
+		} else if (gdi && std::strncmp(nm, "pad_", 4) == 0 && nm[4] >= '0' && nm[4] <= '3' && nm[5] == '\0') {
+			int const idx = nm[4] - '0';
+			if (bay_lift[idx] >= 0.992f) mask |= (1u << i);
+		} else if (nod && std::strncmp(nm, "cap_", 4) == 0 && nm[4] >= '0' && nm[4] <= '3' && nm[5] == '\0') {
+			int const idx = nm[4] - '0';
+			if (bay_lift[idx] > 0.04f) mask |= (1u << i);
+		}
+	}
+	return mask;
+}
+
+// Target lift fraction [0..1]: GDI keeps bay deployed while its jet is airborne; Nod stows flush while airborne.
+inline float Airstrip_Bay_Target_Lift(bool is_nod, bool has_owner, bool is_building_here, float build_progress, bool on_ground_or_approaching)
+{
+	if (is_building_here) {
+		float const p = std::clamp(build_progress, 0.0f, 1.0f);
+		return is_nod ? ((p >= 0.19f) ? 1.0f : 0.0f) : (0.28f + 0.72f * Smoothstep(0.0f, 0.90f, p));
+	}
+	if (!has_owner) {
+		return 0.0f;
+	}
+	return is_nod ? (on_ground_or_approaching ? 1.0f : 0.0f) : 1.0f;
+}
+
+// Presentation-only lift smoother (GDI: 0.55s build rise / 0.72s retract/deploy; Nod: 2.2s 13m elevator travel).
+inline float Airstrip_Step_Lift(float current, float target, float dt_s, bool is_nod, bool is_building_here)
+{
+	float const cur = std::clamp(current, 0.0f, 1.0f);
+	float const tgt = std::clamp(target, 0.0f, 1.0f);
+	float const dt = std::isfinite(dt_s) ? std::clamp(dt_s, 0.0f, 0.25f) : 0.0f;
+	float const duration = is_nod ? 2.2f : (is_building_here ? 0.55f : 0.72f);
+	float const step = dt / duration;
+	if (cur < tgt) return std::min(tgt, cur + step);
+	return std::max(tgt, cur - step);
+}
 
 // Presentation-only per-building animation smoother (no simulation state, CRC, or saves).
 struct BuildingAnimState
@@ -461,10 +926,18 @@ struct BuildingAnimState
 	float VfxTime = 0.0f;
 	bool PrevRecoilTrigger = false;
 
+	float Door_For_Pose(bool gate, bool rubble, float target) const
+	{
+		if (rubble) return 0.0f;
+		return gate ? target : DoorOpen;
+	}
+
+	// seen_s: how much of dt_s there is for what runs by itself (RenderInterp::Seen_Seconds); below 0 all of it.
 	void Step(float dt_s, bool powered, bool repairing, float target_door, float target_lift,
-		float target_yaw, float target_pitch, bool recoil_trigger)
+		float target_yaw, float target_pitch, bool recoil_trigger, float seen_s = -1.0f)
 	{
 		float const dt = std::isfinite(dt_s) ? std::clamp(dt_s, 0.0f, 0.15f) : 0.0f;
+		float const seen = seen_s >= 0.0f ? std::min(seen_s, dt) : dt;
 		float const td = std::isfinite(target_door) ? std::clamp(target_door, 0.0f, 1.0f) : 0.0f;
 		float const tl = std::isfinite(target_lift) ? std::clamp(target_lift, 0.0f, 1.0f) : 0.0f;
 		float const ty = std::isfinite(target_yaw) ? std::remainder(target_yaw, TAU_F) : 0.0f;
@@ -488,23 +961,23 @@ struct BuildingAnimState
 			return;
 		}
 
-		VfxTime = std::fmod(VfxTime + dt, 3600.0f);
+		VfxTime = std::fmod(VfxTime + seen, 3600.0f);
 
 		// Spin coast-up/down and monotonic phase integration.
 		float const spin_tgt = powered ? 1.0f : 0.0f;
-		float const spin_step = 1.6f * dt;
+		float const spin_step = 1.6f * seen;
 		if (SpinRate < spin_tgt) {
 			SpinRate = std::min(spin_tgt, SpinRate + spin_step);
 		} else {
 			SpinRate = std::max(spin_tgt, SpinRate - spin_step);
 		}
-		SpinPhase = std::fmod(SpinPhase + dt * SpinRate, 3600.0f);
+		SpinPhase = std::fmod(SpinPhase + seen * SpinRate, 3600.0f);
 
-		// Bay door exponential ease, GAFIRE linear lift.
+		// Bay door exponential ease, linear lift.
 		DoorOpen += (td - DoorOpen) * (1.0f - std::exp(-dt / 0.10f));
 		DoorOpen = std::clamp(DoorOpen, 0.0f, 1.0f);
 
-		float const lift_step = 1.25f * dt;
+		float const lift_step = seen / Art_Period(19, 300);
 		if (LiftOpen < tl) {
 			LiftOpen = std::min(tl, LiftOpen + lift_step);
 		} else {
@@ -517,30 +990,30 @@ struct BuildingAnimState
 				RepairPhase = 1.0f - RepairPhase;
 			}
 			if (RepairPhase < 0.35f) {
-				RepairPhase += dt / 2.4f;
+				RepairPhase += seen * 0.35f / Art_Period(5, 400);
 			} else {
-				RepairPhase += dt / 3.0f;
+				RepairPhase += seen * 0.30f / Art_Period(5, 400);
 				while (RepairPhase > 0.65f) {
 					RepairPhase -= 0.30f;
 				}
 			}
 			if (RepairPhase >= 0.35f && RepairPhase <= 0.65f) {
-				RepairWork = std::min(1.0f, RepairWork + 3.0f * dt);
+				RepairWork = std::min(1.0f, RepairWork + 3.0f * seen);
 			} else {
-				RepairWork = std::max(0.0f, RepairWork - 4.5f * dt);
+				RepairWork = std::max(0.0f, RepairWork - 4.5f * seen);
 			}
 		} else {
 			if (RepairPhase > 0.0f) {
 				if (RepairPhase <= 0.5f) {
-					RepairPhase = std::max(0.0f, RepairPhase - dt / 2.2f);
+					RepairPhase = std::max(0.0f, RepairPhase - seen * 0.35f / Art_Period(6, 400));
 				} else {
-					RepairPhase += dt / 2.2f;
+					RepairPhase += seen * 0.35f / Art_Period(6, 400);
 					if (RepairPhase >= 1.0f) {
 						RepairPhase = 0.0f;
 					}
 				}
 			}
-			RepairWork = std::max(0.0f, RepairWork - 4.5f * dt);
+			RepairWork = std::max(0.0f, RepairWork - 4.5f * seen);
 		}
 
 		// Shortest-angle turret slew and barrel pitch ease.
@@ -579,16 +1052,65 @@ inline void Project_Node_Offset(GpuMeshPose::Mat34 const & m, float lx, float ly
 	if (out_mz != nullptr) *out_mz = mz;
 }
 
-// Converts projected node offsets back to isotropic world leptons (256 * sqrt(2) / 60 = 6.0339779 leptons/unit).
+// Converts projected node offsets back to world leptons. A cell is 48 px wide and 33.941 mesh units long: 256 / 24 and 256 / 33.941.
 inline void Node_To_World_Leptons(float base_x, float base_y, float base_z,
 	float offset_x, float offset_y, float gpx_rel, float gpy_rel, float mz,
 	float & wx, float & wy, float & wz)
 {
 	float const gpx = offset_x + gpx_rel;
 	float const gpy = offset_y + gpy_rel;
-	wx = base_x + (0.5f * gpx + gpy) * 8.5333333f;
-	wy = base_y + (gpy - 0.5f * gpx) * 8.5333333f;
-	wz = base_z + mz * 6.0339779f;
+	wx = base_x + (0.5f * gpx + gpy) * 10.6666667f;
+	wy = base_y + (gpy - 0.5f * gpx) * 10.6666667f;
+	wz = base_z + mz * 7.5424723f;
+}
+
+/*
+ * Where an aircraft stands on the model of a helipad. The rules say where it comes down, which was measured on the pictures of 1999 and
+ * leaves out the height of the deck; the models have their pads a few pixels away. Only what is drawn goes by this.
+ */
+struct LandingPad
+{
+	char const * Id;
+	float X, Y, Deck;							// The middle of the pad and the height of its deck, mesh units from the model's origin.
+};
+
+inline constexpr LandingPad LANDING_PADS[] = {
+	{ "GAHPAD", 13.65f, -7.85f, 6.75f },
+	{ "NAHPAD", 6.29f, -7.0f, 3.8f },
+	{ "CAHPAD", 0.0f, 0.0f, 1.45f },
+	// As Pad_Of_Slot counts them: 1 is on the right and 2 in front.
+	{ "GAAIRC", -37.745f, 13.752f, 4.72f },
+	{ "GAAIRC", 37.745f, 13.752f, 4.72f },
+	{ "GAAIRC", -37.745f, -41.257f, 4.72f },
+	{ "GAAIRC", 37.745f, -41.257f, 4.72f },
+	{ "NAAIRC", -37.745f, 13.752f, 3.9f },
+	{ "NAAIRC", 37.745f, 13.752f, 3.9f },
+	{ "NAAIRC", -37.745f, -41.257f, 3.9f },
+	{ "NAAIRC", 37.745f, -41.257f, 3.9f },
+};
+
+inline LandingPad const * Find_Landing_Pad(std::string_view base_id, int pad)
+{
+	for (LandingPad const & place : LANDING_PADS) {
+		if (base_id == place.Id && pad-- == 0) return &place;
+	}
+	return nullptr;
+}
+
+// How far an aircraft is drawn at the pad's middle instead of its own place: wholly as it stands there, and less the higher it is or the
+// farther from its landing place, both in leptons.
+inline float Landing_Pad_Share(float height, float away)
+{
+	return (1.0f - Smoothstep(0.0f, 312.0f, height)) * (1.0f - Smoothstep(64.0f, 150.0f, away));
+}
+
+// The way from a landing place to the middle of the pad, mesh units. dock_x, dock_y: the landing place in leptons from Render_Coord.
+inline void Landing_Pad_Shift(LandingPad const & pad, float offset_x, float offset_y, float dock_x, float dock_y, float & out_x, float & out_y)
+{
+	float wx = 0.0f, wy = 0.0f, wz = 0.0f;
+	Node_To_World_Leptons(0.0f, 0.0f, 0.0f, offset_x, offset_y, 0.70710678f * (pad.X + pad.Y), 0.35355339f * (pad.X - pad.Y), 0.0f, wx, wy, wz);
+	out_x = (wx - dock_x) / 7.5424723f;
+	out_y = (dock_y - wy) / 7.5424723f;
 }
 
 namespace Kinematics {
@@ -662,10 +1184,12 @@ inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int
 	std::string const id = Base_Building_Id(id_raw);
 	float const t = std::isfinite(in.TimeSec) ? in.TimeSec : 0.0f;
 	bool const smooth_spin = (in.SpinTimeSec >= 0.0f) && std::isfinite(in.SpinTimeSec);
+	// The tracked clock already integrated the speed changes without phase jumps.
 	float const st = smooth_spin ? in.SpinTimeSec : t;
 	bool const pwr = in.Powered;
 	bool const spin_on = smooth_spin || pwr;
 	float const open = std::clamp(in.DoorOpen, 0.0f, 1.0f);
+	if (MeshPieces::Pose(id, count, parents, pivots, names, in.Piece, out_world)) return;
 
 	// Precompute GAWEAP door kinematics.
 	float const gw_frame = open * 8.0f;
@@ -713,9 +1237,9 @@ inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int
 	float const gc_nx = -gc_tz / gc_tl;
 	float const gc_nz = gc_tx / gc_tl;
 
-	float const gacnst_boom_lift = Deg_To_Rad(5.0f * (0.5f - 0.5f * std::cos(TAU_F * st * (1.0f / 6.0f) * 2.0f)));
-	float const gacnst_boom_yaw = Deg_To_Rad(10.0f * std::sin(TAU_F * st * (1.0f / 6.0f)));
-	float const gacnst_claw_spin = Deg_To_Rad(22.0f * std::sin(TAU_F * st * (1.0f / 6.0f) * 2.0f));
+	float const work = (in.Producing && pwr) ? std::sin(GpuMeshPose::PI_F * std::clamp(in.ProductionProgress, 0.0f, 1.0f)) : 0.0f;
+
+	YardCrane::Pose const crane = (id == "GACNST" && in.Crane >= 0.0f) ? YardCrane::At(in.Crane) : YardCrane::Pose{};
 
 	for (int i = 0; i < count; ++i) {
 		char const * nm = (names != nullptr && names[i] != nullptr) ? names[i] : "";
@@ -723,14 +1247,31 @@ inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int
 		GpuMeshPose::Mat34 rot = GpuMeshPose::Mat34::Identity();
 		float dx = 0.0f, dy = 0.0f, dz = 0.0f;
 
-		if (id == "GAWEAP") {
-			if (n == "fan_l" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 3.0f));
-			else if (n == "fan_r" && spin_on) rot = GpuMeshPose::Mat34::RotZ(-TAU_F * Frac(st / 3.0f) + Deg_To_Rad(30.0f));
+		float move[3] = {};
+		if (GpuMeshRigs::Pose_Part(id, n, in.Rig, open, st, spin_on, rot, move)) {
+			dx = move[0];
+			dy = move[1];
+			dz = move[2];
+		} else if (id == "GAGATE_A" || id == "GAGATE_B" || id == "NAGATE_A" || id == "NAGATE_B") {
+			if (n == "blade") dz = (id[0] == 'G' ? -18.0f : -23.5f) / VZ * open;
+		} else if (id == "GACTWR_B" || id == "GACTWR_C" || id == "GACTWR_D" || id == "NASAM" || id == "NASAM_A") {
+			if (n == "turret") rot = GpuMeshPose::Mat34::RotZ(in.TurretYawRad);
+			if (n == "barrel" || n == "launcher") {
+				rot = GpuMeshPose::Mat34::RotY(-Clamp_Weapon_Elevation(in.BarrelPitchRad));
+				if (id == "GACTWR_B" && n == "barrel") {
+					float const back = -1.2f * std::clamp(in.Recoil, 0.0f, 1.0f);
+					dx = back * rot.M[0];
+					dz = back * rot.M[8];
+				}
+			}
+		} else if (id == "GAWEAP") {
+			if (n == "fan_l" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / Art_Period(16, 400)));
+			else if (n == "fan_r" && spin_on) rot = GpuMeshPose::Mat34::RotZ(-TAU_F * Frac(st / Art_Period(16, 400)) + Deg_To_Rad(30.0f));
 			else if (n == "arch_door") rot = GpuMeshPose::Mat34::RotY(gw_arch_ry);
 			else if (n == "door_shutter") rot = GpuMeshPose::Mat34::RotY(gw_sh_ry);
 			else if (n == "door_tri") dy = gw_tri_db;
 		} else if (id == "NAWEAP") {
-			if (n == "vent_rotor" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 3.0f));
+			if (n == "vent_rotor" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / Art_Period(16, 400)));
 			else if (n.starts_with("door_slat_") && n.size() == 11 && std::isdigit(static_cast<unsigned char>(n[10]))) {
 				int const idx = n[10] - '0';
 				float const max_t = std::max(0.0f, float(3 - idx) * nw_seg * 0.96f);
@@ -746,6 +1287,9 @@ inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int
 			else if (n == "dome") rot = GpuMeshPose::Mat34::RotY(gf_d);
 			else if (n == "cyl_lower") rot = GpuMeshPose::Mat34::RotY(gf_cyl);
 			else if (n == "ram_upper") rot = GpuMeshPose::Mat34::RotY(gf_ram);
+		} else if (id == "GAPILE") {
+			if (n == "door_l") dx = -BarracksDoorMath::TRAVEL * std::clamp(in.Exit, 0.0f, 1.0f);
+			else if (n == "door_r") dx = BarracksDoorMath::TRAVEL * std::clamp(in.Exit, 0.0f, 1.0f);
 		} else if (id == "GADEPT") {
 			if (n == "cover") rot = GpuMeshPose::Mat34::RotY(-Deg_To_Rad(84.0f * Kinematics::Gadept_Ease(0.008f, 0.135f, gd_t)));
 			else if (n == "sleeve") dz = 1.92f * Kinematics::Gadept_Ease(0.133f, 0.210f, gd_t);
@@ -760,43 +1304,55 @@ inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int
 			else if (n == "turret") rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(90.0f * Kinematics::Gadept_Ease(0.286f, 0.35f, gd_t) + 8.0f * gd_work));
 			else if (n == "wrist") rot = GpuMeshPose::Mat34::RotX(Deg_To_Rad(gd_root));
 			else if (n == "lamp") rot = GpuMeshPose::Mat34::RotX(Deg_To_Rad(gd_wrist - gd_root));
+		} else if (id == "GASILO") {
+			if (n == "cap_rotor") rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(32.0f * std::clamp(in.FillLevel, 0.0f, 1.0f)));
 		} else if (id == "GACNST") {
 			if (n.starts_with("fan_") && spin_on) {
 				int const k = (n.size() >= 5 && std::isdigit(static_cast<unsigned char>(n[4]))) ? (n[4] - '0') : 0;
-				rot = Rot_Axis(gc_nx, 0.0f, gc_nz, TAU_F * Frac(st / 1.5f) + 0.7f * float(k));
-			} else if (n == "boom" && spin_on) {
-				rot = GpuMeshPose::Multiply(GpuMeshPose::Mat34::RotZ(gacnst_boom_yaw), GpuMeshPose::Mat34::RotY(gacnst_boom_lift));
-			} else if (n == "claw" && spin_on) {
-				int const p = (parents != nullptr) ? parents[i] : -1;
-				if (p >= 0 && p < i) {
-					// Transpose parent rotation so hoist cables stay plumb vertically.
-					GpuMeshPose::Mat34 const & bp = out_world[p];
-					GpuMeshPose::Mat34 const bt = { {
-						bp.M[0], bp.M[4], bp.M[8], 0.0f,
-						bp.M[1], bp.M[5], bp.M[9], 0.0f,
-						bp.M[2], bp.M[6], bp.M[10], 0.0f
-					} };
-					rot = GpuMeshPose::Multiply(bt, GpuMeshPose::Mat34::RotZ(gacnst_claw_spin));
+				rot = Rot_Axis(gc_nx, 0.0f, gc_nz, TAU_F * Frac(st / Art_Period(9, 350)) + 0.7f * float(k));
+			} else if (in.Crane >= 0.0f) {
+				if (YardCrane::Pose_Part(crane, n, rot, move)) {
+					dx = move[0];
+					dy = move[1];
+					dz = move[2];
 				}
 			}
 		} else if (id == "GARADR") {
-			if (n == "turntable" && spin_on) rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(38.0f * std::sin(TAU_F * st / 6.0f)));
-			else if (n == "dish" && spin_on) {
+			// GARADR_A turns the dish through 33 degrees and back at one pace and never tips it.
+			if (n == "turntable") {
+				rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(23.0f + 33.0f * (spin_on ? Swing(st / Art_Period(28, 220), 0.16f) : 0.0f)));
+			} else if (n == "dish") {
 				float const az = Deg_To_Rad(-99.0f);
-				rot = Rot_Axis(-std::sin(az), std::cos(az), 0.0f, Deg_To_Rad(6.0f * std::sin(TAU_F * st / 3.0f)));
+				rot = Rot_Axis(-std::sin(az), std::cos(az), 0.0f, Deg_To_Rad(10.0f));
 			}
+		} else if (id == "GADROP") {
+			// GTDROP_A: the dish on the hangar looks to the left of the bay, to the right and back.
+			if (n == "dish") rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(-42.0f + 72.0f * (spin_on ? Swing(st / Art_Period(19, 400), 0.16f) : 0.0f)));
 		} else if (id == "NARADR" || id == "GAPLUG") {
-			if (n == "radar_dish" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / ((id == "GAPLUG") ? 3.0f : 6.0f)));
-		} else if (id == "GAAIRC") {
-			if (n == "radar" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 4.0f));
-		} else if (id == "GAKODK") {
-			if (n == "radar_array" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 5.0f));
-		} else if (id == "GAPILE") {
-			if (n == "flag") rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(10.0f * std::sin(TAU_F * t / 3.0f)));
-			else if (n == "radar_l" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 3.0f));
-			else if (n == "radar_r" && spin_on) rot = GpuMeshPose::Mat34::RotZ(-TAU_F * Frac(st / 3.0f));
+			if (n == "radar_dish" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / ((id == "GAPLUG") ? Art_Period(20, 220) : Art_Period(24, 220))));
+		} else if (id == "GAAIRC" || id == "NAAIRC") {
+			// Both radar meshes store their vertices relative to the mast bearing.
+			if (n == "radar" && spin_on) {
+				rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / Art_Period(19, 280)));
+			}
+		} else if (id == "GAAIRS" || id == "NAAIRS") {
+			bool const is_nod_strip = (id == "NAAIRS");
+			if (n == "radar" && spin_on) {
+				rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / Art_Period(19, 280)));
+			} else if (n.starts_with("bay_") && n.size() == 5 && n[4] >= '0' && n[4] <= '3') {
+				float const raw_lift = std::clamp(in.BayLift[n[4] - '0'], 0.0f, 1.0f);
+				float const lift = is_nod_strip ? Smoothstep(0.0f, 1.0f, raw_lift) : raw_lift;
+				dz = -(is_nod_strip ? NAAIRS_BAY_DROP : GAAIRS_BAY_DROP) * (1.0f - lift);
+			}
 		} else if (id == "NAHAND") {
-			if ((n == "wrist_core" || n == "beacon_spire") && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 3.0f));
+			if (n == "wrist_core" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / Art_Period(9, 350)));
+		} else if (id == "NATMPL") {
+			// NATMPL_A: the eye goes from one side of its slit to the other and just out of sight.
+			if (n == "visor_scanner" && spin_on) {
+				rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(-17.0f - 70.0f * std::cos(TAU_F * Frac(st / Art_Period(16, 350)))));
+			}
+		} else if (id == "GAKODK") {
+			if (n == "radar_array" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / Art_Period(22, 350)));
 		} else if (id == "NAPULS") {
 			if (n == "turret") rot = GpuMeshPose::Mat34::RotZ(in.TurretYawRad);
 			else if (n == "cannon") {
@@ -804,17 +1360,28 @@ inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int
 				float const pitch = in.BarrelPitchRad + std::clamp(in.Recoil, 0.0f, 1.0f) * Deg_To_Rad(4.5f);
 				rot = Rot_Axis(std::cos(th_l), std::sin(th_l), 0.0f, -pitch);
 			}
+		} else if (id == "GAREFN") {
+			if ((n == "fan_0" || n == "fan_1") && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 1.5f));
+			else if ((n == "fan_2" || n == "fan_3") && spin_on) rot = GpuMeshPose::Mat34::RotZ(-TAU_F * Frac(st / 1.5f));
 		} else if (id == "NAREFN") {
-			float const ang = TAU_F * Frac(st / 6.0f);
-			if (n == "unloader_chute" && spin_on) dx = 5.5f * (1.0f - std::cos(ang)) * S2;
+			float const ang = TAU_F * Frac(st / Art_Period(20, 350));
+			if (n == "fan" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 1.5f));
+			else if (n == "unloader_chute" && in.Producing) dx = 5.5f * work * S2;
 			else if (n == "flare_flame" && spin_on) {
 				float const yaw = Deg_To_Rad(22.0f * std::sin(3.0f * ang));
 				float const tilt = Deg_To_Rad(6.0f * std::sin(5.0f * ang));
 				rot = GpuMeshPose::Multiply(GpuMeshPose::Mat34::RotZ(yaw), GpuMeshPose::Mat34::RotX(-tilt));
+				float const high = std::clamp(in.Flame, 0.0f, 1.0f);
+				float const wide = std::sqrt(high);
+				for (int r = 0; r < 3; ++r) {
+					rot.M[r * 4 + 0] *= wide;
+					rot.M[r * 4 + 1] *= wide;
+					rot.M[r * 4 + 2] *= high;
+				}
 			}
 		} else if (id == "GAPLUG_E") {
 			if (n == "seeker_head" && spin_on) {
-				float const u = Frac(st / 3.0f);
+				float const u = Frac(st / Art_Period(14, 220));
 				float w = 1.0f;
 				if (u < 2.0f / 15.0f) w = Smoothstep(0.0f, 2.0f / 15.0f, u);
 				else if (u >= 10.5f / 15.0f) w = 1.0f - Smoothstep(10.5f / 15.0f, 1.0f, u);
@@ -822,39 +1389,42 @@ inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int
 			}
 		} else if (id == "GAPLUG_F") {
 			if (n == "dish_head" && spin_on) {
-				float const w = 0.5f - 0.5f * std::cos(TAU_F * Frac(st / 3.0f));
+				float const w = 0.5f - 0.5f * std::cos(TAU_F * Frac(st / Art_Period(28, 220)));
 				rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(46.0f * w));
 			}
+		} else if (id == "GAPLUG_G") {
+			// The 15 pictures of a turn; the model stands as in the first.
+			if (n == "dish_head" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / Art_Period(15, 220)));
 		} else if (id == "GAPOWR") {
-			if (n == "turbine_core" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 2.5f));
+			if (n == "turbine_core" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / Art_Period(12, 220)));
 		} else if (id == "GAPOWR_B") {
-			if (n == "turbine_ring" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 2.0f));
-		} else if (id == "NAPOWR") {
-			if (n == "reactor_core" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 3.0f));
-		} else if (id == "NAAPWR") {
+			if (n == "turbine_ring" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / Art_Period(12, 220)));
+		} else if (id == "NAPOWR" || id == "NAAPWR") {
+			// The pictures of 1999 show no fan in a tower, so the speeds are those of the models. The blades drive air up when they turn clockwise.
 			if ((n == "reactor_core" || n == "aux_core_1" || n == "aux_core_2") && spin_on) {
-				rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 2.5f) * ((n == "aux_core_2") ? -1.0f : 1.0f));
+				rot = GpuMeshPose::Mat34::RotZ(-TAU_F * Frac(st / (id == "NAPOWR" ? 3.0f : 2.5f)));
 			}
-		} else if (id == "GASILO") {
-			if (n == "cap_rotor" && spin_on) rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 8.0f));
-		} else if (id == "GASPOT") {
-			if (n == "searchlight" && spin_on) rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(30.0f * std::sin(TAU_F * st / 6.0f)));
-		} else if (id == "NATMPL") {
-			if (n == "visor_scanner" && spin_on) rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(12.0f * std::sin(TAU_F * st / 4.0f)));
-		} else if (id == "NTPYRA") {
-			if (n == "capstone" && spin_on) {
-				rot = GpuMeshPose::Mat34::RotZ(TAU_F * Frac(st / 10.0f));
-				dz = 0.6f * std::sin(TAU_F * st / 4.0f);
-			} else if (n == "core_spire" && spin_on) {
-				rot = GpuMeshPose::Mat34::RotZ(-TAU_F * Frac(st / 6.0f));
+		} else if (id == "CAARAY" && spin_on) {
+			// CAARAY_A and _B turn all the way round, _C 25 degrees to either side.
+			float const turn = TAU_F * Frac(st / Art_Period(16, 350));
+			if (n == "dish_a") rot = GpuMeshPose::Mat34::RotZ(turn);
+			else if (n == "dish_b") rot = GpuMeshPose::Mat34::RotZ(turn + Deg_To_Rad(150.0f));
+			else if (n == "top" || n == "dish_top") rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(25.0f * (1.0f - std::cos(turn))));
+		} else if (id == "CAARMR") {
+			// The cloth is modelled along +x; CAARMR_A flies it to the left of its pole.
+			if (n == "flag") rot = GpuMeshPose::Mat34::RotZ(Deg_To_Rad(-135.0f));
+		} else if (id == "CASPIK" && spin_on) {
+			float const ph = TAU_F * Frac(st / 9.0f);
+			if (n == "rotor") {
+				rot = GpuMeshPose::Mat34::RotZ(-ph);
+			} else if (n == "plunger_1" || n == "plunger_2" || n == "plunger_3") {
+				float const offset = float(n.back() - '1') * (TAU_F / 3.0f);
+				dz = 0.79524226f - 1.68066663f * std::cos(ph - offset);
+			} else if (n == "plasma") {
+				float const pulse = std::cos(2.0f * ph);
+				rot.M[0] = rot.M[5] = 0.99f + 0.05f * pulse;
+				rot.M[10] = 1.095f + 0.315f * pulse;
 			}
-		} else if (id == "CASPIK") {
-			float const ph = TAU_F * Frac(st / 4.0f);
-			if (n == "rotor" && spin_on) rot = GpuMeshPose::Mat34::RotZ(ph);
-			else if (n == "plunger_1" && spin_on) dz = 1.2f * std::sin(ph);
-			else if (n == "plunger_2" && spin_on) dz = 1.2f * std::sin(ph + TAU_F / 3.0f);
-			else if (n == "plunger_3" && spin_on) dz = 1.2f * std::sin(ph + 2.0f * TAU_F / 3.0f);
-			else if (n == "plasma" && spin_on) dz = 0.5f * std::sin(ph * 2.0f);
 		}
 
 		int const p = (parents != nullptr) ? parents[i] : -1;

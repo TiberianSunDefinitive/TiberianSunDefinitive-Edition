@@ -53,7 +53,7 @@ std::uint32_t Next(std::uint32_t & state)
 int Lake_Spread_Nodes(int steps, std::uint32_t seed)
 {
 	int const size = 2 * steps + 3;
-	std::vector<char> queued(size * size, 0);
+	std::vector<char> queued(static_cast<size_t>(size) * static_cast<size_t>(size), 0);
 	std::priority_queue<Node, std::vector<Node>, std::greater<Node>> queue;
 	std::uint32_t state = seed | 1u;
 	int const centre = size / 2;

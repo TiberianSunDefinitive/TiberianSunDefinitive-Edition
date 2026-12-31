@@ -858,6 +858,23 @@ namespace RMGAirport
 		return(ax < bx + bw + gap && ax + aw + gap > bx && ay < by + bh + gap && ay + ah + gap > by);
 	}
 
+	inline bool Clear_Of_Start(int x0, int y0, int w, int h, int px, int py)
+	{
+		int const dx = std::max({0, x0 - px, px - (x0 + w - 1)});
+		int const dy = std::max({0, y0 - py, py - (y0 + h - 1)});
+		return(dx * dx + dy * dy >= START_ROOM * START_ROOM);
+	}
+
+
+	// Keep the weighted choice first. Only another enabled, smaller strip can follow it.
+	inline Archetype Smaller_Strip(Config const & cfg, Archetype first)
+	{
+		if (first != Archetype::BUSH && cfg.BushWeight > 0) return(Archetype::BUSH);
+		if (first == Archetype::MUNICIPAL && cfg.ClosedWeight > 0) return(Archetype::CLOSED);
+		return(first);
+	}
+
+
 	inline double Box_Point_Distance(int x0, int y0, int w, int h, int px, int py)
 	{
 		int const dx = std::max({0, x0 - px, px - (x0 + w - 1)});

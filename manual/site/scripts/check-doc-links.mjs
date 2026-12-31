@@ -55,8 +55,14 @@ function exactCaseFailure(path) {
 }
 
 function githubSlug(value) {
-	return value
-		.replace(/<[^>]*>/g, '')
+	let text = value;
+	let previous;
+	do {
+		previous = text;
+		text = text.replace(/<[^>]*>/g, '');
+	} while (text !== previous);
+	return text
+		.replace(/[<>]/g, '')
 		.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
 		.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
 		.replace(/[`*_~]/g, '')

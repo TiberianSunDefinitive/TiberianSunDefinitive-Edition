@@ -1,6 +1,6 @@
 ---
 title: Observers and coach mode
-summary: "Seats a house that watches a multiplayer match without playing it, gives such a house the whole map, and decides what a defeated player keeps."
+summary: "How to watch a match, compare players and follow battles, and what defeated players can see in coach mode."
 category: multiplayer-networking
 keys:
   - MultiplayPassive
@@ -50,13 +50,53 @@ A player given the whole map owns nothing, so every click is a look rather than 
 
 ## What an observer hears
 
-EVA speaks most lines to the house they belong to: money, silos, power, a lost unit or structure, a harvester or base under attack, a superweapon, the sidebar, and the house's own defeat or victory. An observer owns nothing and is never given a verdict, so it hears none of them, and its end-of-match banner and score screen name the winners ("Player wins", "Player and Bob win" or "Draw") instead of a victory or defeat. A line spoken to everyone still reaches it: another player's defeat, a missile launch, an approaching ion storm, and anything a scenario scripts. Radar events follow the same rule, so only scripted ones appear. The text messages announcing a defeat or a departure appear as they do for every player.
+EVA speaks most lines to the house they belong to: money, silos, power, a lost unit or structure, a harvester or base under attack, a superweapon, the sidebar, and the house's own defeat or victory. An observer owns nothing and is never given a verdict, so it hears none of them, and its end-of-match banner and score screen name the winners ("Player wins", "Player and Bob win" or "Draw") instead of a victory or defeat. A line spoken to everyone still reaches it: another player's defeat, a missile launch, an approaching ion storm, and anything a scenario scripts. The observer sees scripted radar alerts and separate [battle markers](#read-battle-reports). The text messages announcing a defeat or a departure appear as they do for every player.
 
 ## The sidebar and the credit readout
 
-The [sidebar](/systems/sidebar/) stays up with nothing on either strip. Its credit readout shows how long the match has run instead of money, in real seconds while the game is not paused, as `Time:MM:SS` and from the first hour `Time:HH:MM:SS`. It plays no [`CreditTicks`](/keys/creditticks/) sound.
+The classic [sidebar](/systems/sidebar/) leaves both strips empty. Its credit readout shows elapsed time in real seconds while the match is running, as `Time:MM:SS` and from the first hour `Time:HH:MM:SS`. It plays no [`CreditTicks`](/keys/creditticks/) sound.
 
-The v2 sidebar, shown on displays at least 700 lines tall, works differently for an observer and for a defeated player who has the whole map. Its head shows an eye and OBS in grey. Until a house is picked, the credit and power boxes are blank, the mode buttons, build tabs and build grid are hidden, and a list of the playing houses takes their place. A computer's row says so under its name, with its level and its play style (a Random style as the one it drew), and so do the head while that house is watched and the hover text of the list and the house switcher; a playing player is never shown them there. Clicking a house there, or any structure or unit of a house on the map, picks that house: the head adds its name in its colour, the boxes show its credits, income and power, and the tabs and grid show what its factories are building and have queued, none of which can be clicked to act on. Escape, a click on open ground, or the eye at the start of the house switcher goes back to no house. The pick stays on this computer and leaves the view of the map unchanged. A defeated player in coach mode keeps an ordinary sidebar.
+On displays at least 700 pixels tall, the v2 sidebar gives observers and defeated players with the whole map a read-only roster. Players in [coach mode](#coach-mode) keep their ordinary sidebar. Watching a house leaves the map revealed and gives the observer no control over that house.
+
+Choose army value, spendable credits, income per minute or harvester count above the roster to compare all houses. Click a row to watch one house's economy, power and production, or double-click to center its base. The eye in the house switcher returns to the roster. A computer's details show its difficulty and actual play style, even when set to Random. Click a structure, vehicle, aircraft or soldier on the map to inspect it and watch its owner. Click open ground to clear the watch.
+
+### Watch and move the camera
+
+| Key | Action |
+| --- | --- |
+| `1`–`9`, `Shift+1`–`Shift+7` | Watch roster entries 1–9 and 10–16 respectively. Press the same number again to center the base. |
+| `[`, `]` | Watch the previous or next surviving house. |
+| `B` | Center the watched house's construction yard. If none remains, look for a construction vehicle, then another structure. |
+| `F` | Start or stop following the inspected vehicle, aircraft or soldier. Pan or zoom to stop following. |
+| `Space` | Jump to the highest-priority fight in the current activity filter from the last 30 game seconds. |
+| `Backspace` | Return to the view before the last jump or follow. With no position to restore, the usual key binding applies. |
+| `0`, `Escape` | Return to the roster from a watched house or comparison. |
+
+### Compare players
+
+With at least two houses on the roster, press `C` to open or close a comparison. Click either heading to cycle through players on that side, or right-click to go back. The two choices stay pinned while you inspect objects on the battlefield.
+
+Press `T` to switch between players and teams. Team comparisons require at least two sides and at least one mutual alliance. Every pair of teammates must be mutual allies and the teams cannot overlap. The comparison counts each player's own funds once, even when allies share credits.
+
+| Tab | What it shows |
+| --- | --- |
+| Overview (`O`) | Army value over the last game minute, combat unit count, credits, income, spending, harvesters, power and human command rate. |
+| Army (`A`) | Combat forces by type, most numerous first. Army value totals the replacement costs of infantry, vehicles and aircraft on the field with a primary weapon, excluding harvesters. |
+| Build (`P`) | Current order and progress for each queue (`Q`), followed by pending orders. Consecutive copies share a count. In team view, `P` identifies the player. |
+
+On Overview, `KILLS (CR)` totals the replacement cost of enemy forces and structures the player destroyed. `LOSSES (CR)` totals the cost of the player's own losses. Both count only fights with an identified attacker and defender since you started observing, even after the reports leave the activity list.
+
+Income and spending use up to the last game minute of samples and appear after five game seconds. `CMD APM` counts human commands per game minute over the match. A group order counts once. Team view adds the human command rates and replaces net power with the number of players on low power.
+
+### Read battle reports
+
+Activity keeps the latest 100 events. Click the heading to switch between All and Watched, or between All and Pinned during a comparison. A fight appears for either participant. Hover over a fight to see the losses on each side. Click a report to center its last location. Older and Newer browse the history while the match continues. Live returns to the newest entry.
+
+Hits between the same two houses form one fight when each new hit falls within six cells and five game seconds of the previous one. Return fire adds to the same report. For example, `P1 vs P2  800 / 2400 CR LOST` shows 800 credits in losses for P1 and 2,400 for P2, at replacement cost.
+
+A hit on a harvester marks a raid. A hit on a structure marks a base assault and takes precedence over a raid. The camera shortcut favors ongoing fights, costly losses and attacks on key targets.
+
+Radar marks up to four fights matching the activity filter. An amber diamond marks the highest-priority fight, and white diamonds mark the others. Each marker disappears five game seconds after the last hit.
 
 ## Coach mode
 

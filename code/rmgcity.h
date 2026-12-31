@@ -407,14 +407,17 @@ namespace RMGCity
 		int MaxPaletteKinds = 56;
 		int MaxPlacements = 0;			// 0 = auto Target_Max_Placements(playable_cells)
 		int AlikeRoom = ALIKE_ROOM_DEFAULT;
-		bool ReserveAirport = false;	// Carve symmetric 36x28 LAND_CLEAR regional airport pad on LocalW/H >= 96
+		bool ReserveAirport = false;
+		bool ReserveFarm = false;
 		std::vector<RMGSymmetry::Point> Starts;
 		std::vector<uint8_t> ValidMask;		// Optional Width * Height (1 = playable diamond cell; empty = LocalRect box)
 		std::vector<uint8_t> WaterMask;		// Width * Height (1 = water)
-		std::vector<uint8_t> HillMask;		// Width * Height (1 = slope/cliff/inaccessible)
+		std::vector<uint8_t> HillMask;		// Width * Height (1 = cliff/inaccessible)
 		std::vector<uint8_t> BlockedMask;	// Width * Height (1 = pre-occupied e.g. Tiberium/bridges/farms)
 		std::vector<uint8_t> TiberiumMask;	// Optional Width * Height (0 = none, 1 = Riparius green, 2 = Vinifera blue)
 		std::vector<uint8_t> RailMask;		// Optional Width * Height (0 = none, 1 = reserved/curve, 2 = straight EW, 3 = straight NS)
+		int const * GroundHeight = nullptr;
+		uint8_t const * RampMask = nullptr;
 	};
 
 	struct Metrics
@@ -450,6 +453,7 @@ namespace RMGCity
 
 	struct PlanOutput
 	{
+		std::vector<uint8_t> SetbackMask;
 		std::vector<uint8_t> AvenueMask;		// 1 = arterial 2-cell boulevard / ward expressway / 1-cell cross street
 		std::vector<RoadTileStamp> RoadTiles;	// Multi-tier NRD2 (Kind=2) & NRD1 (Kind=1) road piece + SubTile stamps
 		std::vector<uint8_t> PaveMask;			// 1 = urban asphalt/plaza/sidewalk (AllowBuilding=no)
@@ -460,7 +464,8 @@ namespace RMGCity
 		std::vector<uint8_t> QuarantineZone;	// 0 = clean, 1 = cordon ring, 2 = breach ring, 3 = decon shoulder
 		std::vector<uint8_t> HarborReserveMask;	// 1 = 6-cell LAND_CLEAR waterfront reserve along substantial water (>= 120 cells)
 		std::vector<uint8_t> RailReserveMask;	// 1 = 5-cell LAND_CLEAR railway right-of-way around planned RailMask
-		std::vector<uint8_t> AirportMask;		// 1 = 36x28 LAND_CLEAR regional airport reserve pad
+		std::vector<uint8_t> AirportMask;		// full or short runway with clearance
+		std::vector<uint8_t> FarmMask;		// open roadside plot on the outskirts
 		std::vector<uint8_t> ContainmentMask;	// 1 = building-free & road-free walled Tiberium remediation interior
 		std::vector<uint8_t> WallMask;			// 1 = GAWALL concrete containment perimeter segment
 		std::vector<uint8_t> GateMask;			// 1 = wide open harvester access gate & approach throat
@@ -484,11 +489,27 @@ namespace RMGCity
 		}
 	}
 
-	inline int Find_Twin_Index(Catalog const & cat, std::string const & kind, Front desired, int w, int h)
+	/// The kinds of a catalog as numbers, entry by entry: equal numbers for equal kinds.
+	inline std::vector<int> Number_Kinds(Catalog const & cat)
+	{
+		std::vector<int> numbers(cat.size());
+		for (size_t i = 0; i < cat.size(); ++i) {
+			numbers[i] = int(i);
+			for (size_t j = 0; j < i; ++j) {
+				if (cat[j].Kind == cat[i].Kind) {
+					numbers[i] = numbers[j];
+					break;
+				}
+			}
+		}
+		return(numbers);
+	}
+
+	inline int Find_Twin_Index(Catalog const & cat, std::vector<int> const & kinds, int kind, Front desired, int w, int h)
 	{
 		for (size_t i = 0; i < cat.size(); ++i) {
 			Entry const & e = cat[i];
-			if (e.Kind != kind) continue;
+			if (kinds[i] != kind) continue;
 			if (e.FootW != w || e.FootH != h) continue;
 			if (e.Facing == desired || e.Facing == Front::ANY) {
 				return(int(i));
@@ -497,12 +518,83 @@ namespace RMGCity
 		// Fallback for ANY-facing buildings listed with a single front in symmetric cases.
 		for (size_t i = 0; i < cat.size(); ++i) {
 			Entry const & e = cat[i];
-			if (e.Kind == kind && e.FootW == w && e.FootH == h && e.Facing == Front::ANY) {
+			if (kinds[i] == kind && e.FootW == w && e.FootH == h && e.Facing == Front::ANY) {
 				return(int(i));
 			}
 		}
 		return(-1);
 	}
+
+	// Keep both lips of cliff faces and ungraded level steps free for mending. A ramp
+	// blocks construction on its own footprint without closing the route up to it.
+	template<class Valid, class Cliff, class Ramp, class Level>
+	std::vector<uint8_t> Cliff_Setback(int w, int h, Valid valid, Cliff cliff, Ramp ramp, Level level)
+	{
+		std::vector<uint8_t> mask(size_t(w) * h, 0);
+		for (int y = 0; y < h; ++y) {
+			for (int x = 0; x < w; ++x) {
+				if (!valid(x, y)) continue;
+				if (ramp(x, y)) {
+					mask[size_t(y) * w + x] = 1;
+					continue;
+				}
+				bool edge = cliff(x, y);
+				int const z = level(x, y);
+				for (int ny = y - 1; ny <= y + 1 && !edge; ++ny) {
+					for (int nx = x - 1; nx <= x + 1; ++nx) {
+						if (valid(nx, ny) && !ramp(nx, ny) && level(nx, ny) != z) {
+							edge = true;
+							break;
+						}
+					}
+				}
+				if (!edge) continue;
+				for (int ny = std::max(0, y - 2); ny <= std::min(h - 1, y + 2); ++ny) {
+					for (int nx = std::max(0, x - 2); nx <= std::min(w - 1, x + 2); ++nx) {
+						mask[size_t(ny) * w + nx] = 1;
+					}
+				}
+			}
+		}
+		return mask;
+	}
+
+	/// How many cells of a kind lie in a rectangle, whatever its size.
+	class CellSum
+	{
+	public:
+		template<class Is>
+		CellSum(int w, int h, Is is)
+			: Width(w)
+			, Height(h)
+			, Sum(size_t(w + 1) * size_t(h + 1), 0)
+		{
+			for (int y = 0; y < h; ++y) {
+				int line = 0;
+				for (int x = 0; x < w; ++x) {
+					line += is(x, y) ? 1 : 0;
+					Sum[At(x + 1, y + 1)] = Sum[At(x + 1, y)] + line;
+				}
+			}
+		}
+
+		/// x1 and y1 lie beyond it. What the rectangle has outside the grid does not count.
+		int In(int x0, int y0, int x1, int y1) const
+		{
+			x0 = std::clamp(x0, 0, Width);
+			y0 = std::clamp(y0, 0, Height);
+			x1 = std::clamp(x1, x0, Width);
+			y1 = std::clamp(y1, y0, Height);
+			return(Sum[At(x1, y1)] - Sum[At(x0, y1)] - Sum[At(x1, y0)] + Sum[At(x0, y0)]);
+		}
+
+	private:
+		size_t At(int x, int y) const { return(size_t(y) * size_t(Width + 1) + size_t(x)); }
+
+		int Width;
+		int Height;
+		std::vector<int> Sum;
+	};
 
 	inline PlanOutput Plan_City(PlanInput const & in, Catalog const & full_catalog, RollFn const & roll)
 	{
@@ -524,6 +616,7 @@ namespace RMGCity
 		out.HarborReserveMask.assign(N, 0);
 		out.RailReserveMask.assign(N, 0);
 		out.AirportMask.assign(N, 0);
+		out.FarmMask.assign(N, 0);
 		out.ContainmentMask.assign(N, 0);
 		out.WallMask.assign(N, 0);
 		out.GateMask.assign(N, 0);
@@ -540,7 +633,18 @@ namespace RMGCity
 		auto is_hill = [&](int x, int y) { return(in_grid(x, y) && in.HillMask.size() == N && in.HillMask[idx(x, y)] != 0); };
 		auto is_blocked = [&](int x, int y) { return(in_grid(x, y) && in.BlockedMask.size() == N && in.BlockedMask[idx(x, y)] != 0); };
 		auto is_tiberium = [&](int x, int y) { return(in_grid(x, y) && in.TiberiumMask.size() == N && in.TiberiumMask[idx(x, y)] != 0); };
-		auto is_usable = [&](int x, int y) { return(in_local(x, y) && !is_water(x, y) && !is_hill(x, y)); };
+		auto walkable = [&](int x, int y) { return(in_local(x, y) && !is_water(x, y) && !is_hill(x, y)); };
+		auto ramp = [&](size_t k) { return in.RampMask && in.RampMask[k] != 0; };
+
+		out.SetbackMask = Cliff_Setback(W, H, in_local, is_hill,
+			[&](int x, int y) { return ramp(idx(x, y)); },
+			[&](int x, int y) { return in.GroundHeight ? in.GroundHeight[idx(x, y)] : 0; });
+		auto is_usable = [&](int x, int y) { return walkable(x, y) && !out.SetbackMask[idx(x, y)]; };
+		auto can_step = [&](size_t from, int x, int y) {
+			if (!walkable(x, y)) return false;
+			size_t const to = idx(x, y);
+			return !in.GroundHeight || in.GroundHeight[from] == in.GroundHeight[to] || ramp(from) || ramp(to);
+		};
 
 		int const center_sum = (in.CenterSum != 0)
 			? in.CenterSum
@@ -581,16 +685,9 @@ namespace RMGCity
 			}
 		}
 
+		CellSum const tib_cells(W, H, [&](int x, int y) { return(tib_mask[idx(x, y)] != 0); });
 		auto near_tib = [&](int x, int y, int rad) -> bool {
-			if (!any_tiberium) return(false);
-			for (int dy = -rad; dy <= rad; ++dy) {
-				for (int dx = -rad; dx <= rad; ++dx) {
-					if (in_grid(x + dx, y + dy) && tib_mask[idx(x + dx, y + dy)] != 0) {
-						return(true);
-					}
-				}
-			}
-			return(false);
+			return(any_tiberium && tib_cells.In(x - rad, y - rad, x + rad + 1, y + rad + 1) != 0);
 		};
 
 		// Symmetrize optional RailMask (0=none, 1=reserved/curve, 2=straight EW rail, 3=straight NS rail)
@@ -652,11 +749,11 @@ namespace RMGCity
 				for (int x = cx - r; x <= cx + r; ++x) {
 					int const dx = x - cx, dy = y - cy;
 					if (dx * dx + dy * dy <= r2 && is_usable(x, y) && !is_blocked(x, y) && !near_tib(x, y, 1)
-						&& (!avoid_reserves || (!out.RailReserveMask[idx(x, y)] && !out.AirportMask[idx(x, y)]))) {
+						&& (!avoid_reserves || (!out.RailReserveMask[idx(x, y)] && !out.AirportMask[idx(x, y)] && !out.FarmMask[idx(x, y)]))) {
 						for (int c = 0; c < copies; ++c) {
 							RMGSymmetry::Point const tp = RMGSymmetry::Transform_Cell(RMGSymmetry::Point{ x, y }, center_sum, in.Symmetry, c);
 							if (is_usable(tp.X, tp.Y) && !is_blocked(tp.X, tp.Y) && !near_tib(tp.X, tp.Y, 1)
-								&& (!avoid_reserves || (!out.RailReserveMask[idx(tp.X, tp.Y)] && !out.AirportMask[idx(tp.X, tp.Y)]))) {
+								&& (!avoid_reserves || (!out.RailReserveMask[idx(tp.X, tp.Y)] && !out.AirportMask[idx(tp.X, tp.Y)] && !out.FarmMask[idx(tp.X, tp.Y)]))) {
 								size_t const tk = idx(tp.X, tp.Y);
 								if (!out.ParkMask[tk]) {
 									out.ParkMask[tk] = 1;
@@ -941,7 +1038,10 @@ namespace RMGCity
 			qin.CenterSum = center_sum;
 			qin.ValidMask = in.ValidMask;
 			qin.WaterMask = in.WaterMask;
-			qin.HillMask = in.HillMask;
+			qin.HillMask = out.SetbackMask;
+			for (size_t k = 0; k < N; ++k) {
+				if (in.HillMask.size() == N && in.HillMask[k]) qin.HillMask[k] = 1;
+			}
 			qin.ParkMask = out.ParkMask;
 			qin.RiverbankMask = out.RiverbankMask;
 			qin.TiberiumMask = in.TiberiumMask;
@@ -1025,20 +1125,24 @@ namespace RMGCity
 			}
 		}
 
-		// 2c. Reserve one symmetric orbit of a flat 36x28 (or 28x36) LAND_CLEAR Regional Airport pad
-		// (28x20 RMGAirport blueprint + 2-cell ring + 2-cell building blocked_near buffer = 36x28) when ReserveAirport is active.
-		constexpr int AIRPORT_PAD_W = 36;
-		constexpr int AIRPORT_PAD_H = 28;
-		std::vector<RMGSymmetry::Point> airport_connectors;
-		if (in.ReserveAirport && std::min(in.LocalW, in.LocalH) >= 96) {
-			struct AirportCand { int x0, y0, w, h, score; };
-			AirportCand best_ap{ -1, -1, AIRPORT_PAD_W, AIRPORT_PAD_H, INT32_MIN };
-			int const dims[2][2] = { { AIRPORT_PAD_W, AIRPORT_PAD_H }, { AIRPORT_PAD_H, AIRPORT_PAD_W } };
+		// Keep one full plot and its copies clear before the avenues divide it into blocks.
+		std::vector<RMGSymmetry::Point> plot_connectors;
+		auto reserve_plot = [&](int width, int height, bool farm) {
+			struct Plot { int x0, y0, w, h, score; };
+			Plot best{ -1, -1, width, height, INT32_MIN };
+			CellSum const taken_cells(W, H, [&](int x, int y) {
+				size_t const k = idx(x, y);
+				return(!is_usable(x, y) || is_blocked(x, y) || near_tib(x, y, farm ? 2 : 1) || ramp(k) || out.AirportMask[k] || out.PadTile[k] != Quarantine::PAD_NONE
+					|| out.ParkMask[k] || out.ContainmentMask[k] || out.WallMask[k] || out.SiloApronMask[k]
+					|| out.RailReserveMask[k] || out.HarborReserveMask[k]);
+			});
+			int const dims[2][2] = { { width, height }, { height, width } };
 			for (int orient = 0; orient < 2; ++orient) {
 				int const aw = dims[orient][0];
 				int const ah = dims[orient][1];
-				for (int y0 = in.LocalY + 2; y0 + ah + 2 <= in.LocalY + in.LocalH; y0 += 2) {
-					for (int x0 = in.LocalX + 2; x0 + aw + 2 <= in.LocalX + in.LocalW; x0 += 2) {
+				for (int y0 = in.LocalY + 2; y0 + ah + 2 <= in.LocalY + in.LocalH; ++y0) {
+					for (int x0 = in.LocalX + 2; x0 + aw + 2 <= in.LocalX + in.LocalW; ++x0) {
+						if (taken_cells.In(x0, y0, x0 + aw, y0 + ah)) continue;
 						struct BoxRect { int x, y, w, h; };
 						std::array<BoxRect, 4> boxes;
 						bool ok = true;
@@ -1051,73 +1155,68 @@ namespace RMGCity
 								if (std::max(gx, gy) < 6) { ok = false; break; }
 							}
 							if (!ok) break;
-							// Inner 28x20 runway pad sits at +4,+4 inside the 36x28 reserve; check RMGAirport::START_ROOM (20) from it.
-							int const pad_x = tp.X + 4, pad_y = tp.Y + 4, pad_w = rw - 8, pad_h = rh - 8;
+							// The runway has two clear cells and two more before buildings. A farm needs the latter.
+							int const margin = farm ? 2 : 4;
+							int const pad_x = tp.X + margin, pad_y = tp.Y + margin, pad_w = rw - 2 * margin, pad_h = rh - 2 * margin;
 							for (RMGSymmetry::Point const & st : in.Starts) {
 								int const dx = (st.X < pad_x) ? (pad_x - st.X) : (st.X >= pad_x + pad_w ? st.X - (pad_x + pad_w - 1) : 0);
 								int const dy = (st.Y < pad_y) ? (pad_y - st.Y) : (st.Y >= pad_y + pad_h ? st.Y - (pad_y + pad_h - 1) : 0);
-								if (dx * dx + dy * dy < 21 * 21) { ok = false; break; }
+								if (farm ? std::max(dx, dy) <= 14 : dx * dx + dy * dy < 20 * 20) { ok = false; break; }
 							}
 							if (!ok) break;
-							for (int dy = 0; dy < rh && ok; ++dy) {
-								for (int dx = 0; dx < rw; ++dx) {
-									int const px = tp.X + dx, py = tp.Y + dy;
-									if (!is_usable(px, py) || is_blocked(px, py) || near_tib(px, py, 4)) {
-										ok = false; break;
-									}
-									size_t const pk = idx(px, py);
-									if (out.ParkMask[pk] || out.ContainmentMask[pk] || out.WallMask[pk] || out.SiloApronMask[pk]
-										|| out.RailReserveMask[pk] || out.HarborReserveMask[pk]) {
-										ok = false; break;
-									}
-								}
-							}
+							ok = in_grid(tp.X, tp.Y) && in_grid(tp.X + rw - 1, tp.Y + rh - 1)
+								&& taken_cells.In(tp.X, tp.Y, tp.X + rw, tp.Y + rh) == 0;
 							boxes[size_t(c)] = BoxRect{ tp.X, tp.Y, rw, rh };
 						}
 						if (!ok) continue;
 						int const acx = x0 + aw / 2;
 						int const acy = y0 + ah / 2;
 						int const center_dist = std::max(std::abs(acx - cx0), std::abs(acy - cx0));
-						int const target_flank = std::min(in.LocalW, in.LocalH) / 3;
+						int const target_flank = std::min(in.LocalW, in.LocalH) * (farm ? 2 : 1) / (farm ? 5 : 3);
 						int const sc = 1000 - std::abs(center_dist - target_flank);
-						if (sc > best_ap.score) {
-							best_ap = AirportCand{ x0, y0, aw, ah, sc };
+						if (sc > best.score) {
+							best = Plot{ x0, y0, aw, ah, sc };
 						}
 					}
 				}
 			}
-			if (best_ap.x0 >= 0) {
+			if (best.x0 >= 0) {
 				for (int c = 0; c < copies; ++c) {
 					int rw = 0, rh = 0;
-					RMGSymmetry::Point const tp = Transform_Rect_Anchor(best_ap.x0, best_ap.y0, best_ap.w, best_ap.h, center_sum, in.Symmetry, c, rw, rh);
+					RMGSymmetry::Point const tp = Transform_Rect_Anchor(best.x0, best.y0, best.w, best.h, center_sum, in.Symmetry, c, rw, rh);
 					for (int dy = 0; dy < rh; ++dy) {
 						for (int dx = 0; dx < rw; ++dx) {
-							out.AirportMask[idx(tp.X + dx, tp.Y + dy)] = 1;
+							(farm ? out.FarmMask : out.AirportMask)[idx(tp.X + dx, tp.Y + dy)] = 1;
 						}
 					}
 				}
 				RMGSymmetry::Point const conn_cands[4] = {
-					{ best_ap.x0 + best_ap.w / 2, best_ap.y0 - 1 },
-					{ best_ap.x0 + best_ap.w / 2, best_ap.y0 + best_ap.h },
-					{ best_ap.x0 - 1, best_ap.y0 + best_ap.h / 2 },
-					{ best_ap.x0 + best_ap.w, best_ap.y0 + best_ap.h / 2 }
+					{ best.x0 + best.w / 2, best.y0 - 1 },
+					{ best.x0 + best.w / 2, best.y0 + best.h },
+					{ best.x0 - 1, best.y0 + best.h / 2 },
+					{ best.x0 + best.w, best.y0 + best.h / 2 }
 				};
 				for (RMGSymmetry::Point const & cc : conn_cands) {
-					if (is_usable(cc.X, cc.Y) && !is_blocked(cc.X, cc.Y) && !out.AirportMask[idx(cc.X, cc.Y)]) {
-						airport_connectors.push_back(cc);
+					if (is_usable(cc.X, cc.Y) && !is_blocked(cc.X, cc.Y) && !out.AirportMask[idx(cc.X, cc.Y)] && !out.FarmMask[idx(cc.X, cc.Y)]) {
+						plot_connectors.push_back(cc);
 						break;
 					}
 				}
 			}
+			return(best.x0 >= 0);
+		};
+		if (std::min(in.LocalW, in.LocalH) >= 96) {
+			if (in.ReserveAirport && !reserve_plot(36, 28, false)) reserve_plot(32, 25, false);
+			if (in.ReserveFarm) reserve_plot(19, 17, true);
 		}
 
-		// 2d. Carve Grand Central Park and size-scaled Contested District Parks after reserving rigid 34x34 Airport pads
+		// 2d. Carve Grand Central Park and size-scaled Contested District Parks after reserving plots
 		// so 4-way symmetric maps fit both regional airports and district expansion parks without collision.
 		int const central_r = (playable_cells >= 200000) ? 11 : (playable_cells >= 100000) ? 9 : (playable_cells >= 45000) ? 7 : 5;
 		if (std::min(in.LocalW, in.LocalH) >= 76
 			&& min_start_chebyshev(cx0, cx0) >= central_r + base_r + 10
 			&& is_usable(cx0, cx0) && !is_blocked(cx0, cx0)
-			&& !out.RailReserveMask[idx(cx0, cx0)] && !out.AirportMask[idx(cx0, cx0)] && !out.ContainmentMask[idx(cx0, cx0)]
+			&& !out.RailReserveMask[idx(cx0, cx0)] && !out.AirportMask[idx(cx0, cx0)] && !out.FarmMask[idx(cx0, cx0)] && !out.ContainmentMask[idx(cx0, cx0)]
 			&& !near_tib(cx0, cx0, central_r + 2)) {
 			if (mark_park_disk(cx0, cx0, central_r, true) > 0) {
 				out.Stats.DistrictParksPlaced += 1;
@@ -1140,7 +1239,7 @@ namespace RMGCity
 				if (placed_orbits >= want_orbits) break;
 				if (!is_usable(cp.X, cp.Y) || is_blocked(cp.X, cp.Y)) continue;
 				size_t const cpk = idx(cp.X, cp.Y);
-				if (out.ParkMask[cpk] || out.RailReserveMask[cpk] || out.AirportMask[cpk] || out.ContainmentMask[cpk] || out.WallMask[cpk]) continue;
+				if (out.ParkMask[cpk] || out.RailReserveMask[cpk] || out.AirportMask[cpk] || out.FarmMask[cpk] || out.ContainmentMask[cpk] || out.WallMask[cpk]) continue;
 				if (min_start_chebyshev(cp.X, cp.Y) < dp_r + base_r + 4) continue;
 				if (near_tib(cp.X, cp.Y, dp_r + 2)) continue;
 				int const added = mark_park_disk(cp.X, cp.Y, dp_r, true);
@@ -1201,7 +1300,7 @@ namespace RMGCity
 			if (!is_usable(x, y) || is_blocked(x, y)) return(false);
 			size_t const k = idx(x, y);
 			if (tib_mask[k] != 0 || out.ParkMask[k] || out.ContainmentMask[k] || out.WallMask[k]
-				|| out.SiloApronMask[k] || out.AirportMask[k] || harbor_shore_4[k]
+				|| out.SiloApronMask[k] || out.AirportMask[k] || out.FarmMask[k] || harbor_shore_4[k]
 				|| out.PadTile[k] != Quarantine::PAD_NONE || out.QuarantineZone[k] == 3) {
 				return(false);
 			}
@@ -1340,7 +1439,7 @@ namespace RMGCity
 						size_t const bk = idx(x0 + dx, y0 + dy);
 						if (!is_usable(x0 + dx, y0 + dy) || is_blocked(x0 + dx, y0 + dy) || tib_mask[bk] != 0
 							|| out.ParkMask[bk] || out.ContainmentMask[bk] || out.WallMask[bk] || out.SiloApronMask[bk]
-							|| out.AirportMask[bk] || out.RailReserveMask[bk] || harbor_shore_4[bk]
+							|| out.AirportMask[bk] || out.FarmMask[bk] || out.RailReserveMask[bk] || harbor_shore_4[bk]
 							|| out.PadTile[bk] != Quarantine::PAD_NONE || out.QuarantineZone[bk] == 3) {
 							box_ok = false; break;
 						}
@@ -1412,8 +1511,13 @@ namespace RMGCity
 		for (RMGSymmetry::Point const & gc : gate_connectors) {
 			carve_corridor(gc, RMGSymmetry::Point{ cx0, cx0 }, true);
 		}
-		for (RMGSymmetry::Point const & ac : airport_connectors) {
+		for (RMGSymmetry::Point const & ac : plot_connectors) {
 			carve_corridor(ac, RMGSymmetry::Point{ cx0, cx0 }, true);
+		}
+
+		// Apply exclusions to every transformed cell before grouping lanes into indivisible pieces.
+		for (size_t k = 0; k < N; ++k) {
+			if (tib_mask[k] || out.PadTile[k] != Quarantine::PAD_NONE || out.SetbackMask[k]) out.AvenueMask[k] = 0;
 		}
 
 		// Prune tiny orphan AvenueMask fragments (< 6 cells not touching a Park, Gate, or Airport pad)
@@ -1454,7 +1558,7 @@ namespace RMGCity
 							int const nx = cur.X + RDX[d], ny = cur.Y + RDY[d];
 							if (!in_grid(nx, ny)) continue;
 							size_t const nk = idx(nx, ny);
-							if (out.ParkMask[nk] || out.GateMask[nk] || out.AirportMask[nk]) touches_anchor = true;
+							if (out.ParkMask[nk] || out.GateMask[nk] || out.AirportMask[nk] || out.FarmMask[nk]) touches_anchor = true;
 							if (out.AvenueMask[nk] && rvis[nk] < 0) {
 								rvis[nk] = 1;
 								rq.push(RMGSymmetry::Point{ nx, ny });
@@ -1560,7 +1664,7 @@ namespace RMGCity
 		auto is_mouth_target = [&](int mx, int my) {
 			if (!in_grid(mx, my)) return(false);
 			size_t const mk = idx(mx, my);
-			return(out.ParkMask[mk] != 0 || out.GateMask[mk] != 0 || out.AirportMask[mk] != 0 || out.HarborReserveMask[mk] != 0);
+			return(out.ParkMask[mk] != 0 || out.GateMask[mk] != 0 || out.AirportMask[mk] || out.FarmMask[mk] != 0 || out.HarborReserveMask[mk] != 0);
 		};
 		for (int y = 0; y < H; ++y) {
 			for (int x = 0; x < W; ++x) {
@@ -1604,37 +1708,31 @@ namespace RMGCity
 		// so GAOLLW (4x4 + rollout), CAMACH (3x3), and CAHOSP (4x4) have dedicated urban plazas outside Park lawns.
 		for (int d = step * 2; d < std::min(in.LocalW, in.LocalH) / 2; d += step * 2) {
 			std::array<RMGSymmetry::Point, 2> const plaza_origins = {{
-				{ cx1 + 1, cx1 + d + 1 },
-				{ cx1 + d + 1, cx1 + 1 }
+				{ cx1 + 1, cx1 + d + 2 },
+				{ cx1 + d + 2, cx1 + 1 }
 			}};
 			for (RMGSymmetry::Point const & po : plaza_origins) {
 				if (min_start_chebyshev(po.X + 2, po.Y + 2) < 22) continue;
+				std::vector<size_t> cells;
 				bool ok = true;
 				for (int dy = 0; dy < 5 && ok; ++dy) {
-					for (int dx = 0; dx < 5; ++dx) {
-						int const px = po.X + dx, py = po.Y + dy;
-						if (!is_usable(px, py) || is_blocked(px, py)) { ok = false; break; }
-						size_t const pk = idx(px, py);
-						if (tib_mask[pk] != 0 || out.ParkMask[pk] || out.AvenueMask[pk] || out.ContainmentMask[pk]
-							|| out.WallMask[pk] || out.SiloApronMask[pk] || out.RailReserveMask[pk] || out.AirportMask[pk] || out.HarborReserveMask[pk]) {
-							ok = false; break;
+					for (int dx = 0; dx < 5 && ok; ++dx) {
+						for (int c = 0; c < copies; ++c) {
+							auto const tp = RMGSymmetry::Transform_Cell({po.X + dx, po.Y + dy}, center_sum, in.Symmetry, c);
+							if (!is_usable(tp.X, tp.Y) || is_blocked(tp.X, tp.Y)) { ok = false; break; }
+							size_t const k = idx(tp.X, tp.Y);
+							if (tib_mask[k] || out.ParkMask[k] || out.AvenueMask[k] || out.ContainmentMask[k]
+								|| out.WallMask[k] || out.SiloApronMask[k] || out.RailReserveMask[k] || out.AirportMask[k] || out.FarmMask[k]
+								|| out.HarborReserveMask[k] || out.PadTile[k] != Quarantine::PAD_NONE || out.QuarantineZone[k] == 3) {
+								ok = false;
+								break;
+							}
+							cells.push_back(k);
 						}
 					}
 				}
-				if (!ok) continue;
-				for (int dy = 0; dy < 5; ++dy) {
-					for (int dx = 0; dx < 5; ++dx) {
-						for (int c = 0; c < copies; ++c) {
-							RMGSymmetry::Point const tp = RMGSymmetry::Transform_Cell(RMGSymmetry::Point{ po.X + dx, po.Y + dy }, center_sum, in.Symmetry, c);
-							if (is_usable(tp.X, tp.Y) && !is_blocked(tp.X, tp.Y)) {
-								size_t const tk = idx(tp.X, tp.Y);
-								if (!out.ParkMask[tk] && !out.AvenueMask[tk] && !out.ContainmentMask[tk] && !out.WallMask[tk]
-									&& !out.RailReserveMask[tk] && !out.AirportMask[tk] && !out.HarborReserveMask[tk]) {
-									out.PlazaMask[tk] = 1;
-								}
-							}
-						}
-					}
+				if (ok) {
+					for (size_t k : cells) out.PlazaMask[k] = 1;
 				}
 			}
 		}
@@ -1657,7 +1755,7 @@ namespace RMGCity
 					int const nx = cur.X + DX[d], ny = cur.Y + DY[d];
 					if (!in_grid(nx, ny)) continue;
 					size_t const nk = idx(nx, ny);
-					if (seen[nk] || !is_usable(nx, ny) || out.WallMask[nk]) continue;
+					if (seen[nk] || !can_step(idx(cur.X, cur.Y), nx, ny) || out.WallMask[nk]) continue;
 					seen[nk] = 1;
 					q.push(RMGSymmetry::Point{ nx, ny });
 				}
@@ -1681,7 +1779,7 @@ namespace RMGCity
 				size_t const k = idx(x, y);
 				if (is_usable(x, y) && !is_blocked(x, y) && tib_mask[k] == 0
 					&& !out.ParkMask[k] && !out.RiverbankMask[k] && !out.HarborReserveMask[k]
-					&& !out.RailReserveMask[k] && !out.AirportMask[k] && !out.ContainmentMask[k] && !out.SiloApronMask[k]
+					&& !out.RailReserveMask[k] && !out.AirportMask[k] && !out.FarmMask[k] && !out.ContainmentMask[k] && !out.SiloApronMask[k]
 					&& out.PadTile[k] == Quarantine::PAD_NONE && out.QuarantineZone[k] != 3) {
 					out.PaveMask[k] = 1;
 				}
@@ -1696,6 +1794,8 @@ namespace RMGCity
 		for (size_t i = 0; i < cat.size(); ++i) {
 			kind_cap[i] = Scaled_Kind_Most(cat[i].Most, playable_cells);
 		}
+		std::vector<int> const kinds = Number_Kinds(cat);
+		std::vector<std::vector<int>> placed_of_kind(cat.size());	// Their numbers in out.Placements, by the number of the kind.
 		int const alike_room = std::max(2, in.AlikeRoom);
 		int next_group = 1;
 
@@ -1713,7 +1813,7 @@ namespace RMGCity
 			if (tib_mask[k] != 0 || out.AvenueMask[k] || occupied[k]) return(false);
 			if (out.PadTile[k] != Quarantine::PAD_NONE || out.QuarantineZone[k] == 3) return(false);
 			if (out.ParkMask[k] || out.PlazaMask[k] || out.ContainmentMask[k] || out.WallMask[k] || out.GateMask[k] || out.SiloApronMask[k]) return(false);
-			if (out.RailReserveMask[k] || out.AirportMask[k] || out.HarborReserveMask[k]) return(false);
+			if (out.RailReserveMask[k] || out.AirportMask[k] || out.FarmMask[k] || out.HarborReserveMask[k]) return(false);
 			if (out.RiverbankMask[k] && !allow_park_rim) return(false);
 			return(true);
 		};
@@ -1779,9 +1879,9 @@ namespace RMGCity
 			return(WARD_MID);
 		};
 
-		auto violates_alike = [&](std::string const & kind, int x, int y, int w, int h) -> bool {
-			for (Placement const & p : out.Placements) {
-				if (cat[size_t(p.EntryIndex)].Kind != kind) continue;
+		auto violates_alike = [&](int kind, int x, int y, int w, int h) -> bool {
+			for (int const placed : placed_of_kind[size_t(kind)]) {
+				Placement const & p = out.Placements[size_t(placed)];
 				int const ox = std::max(0, std::max(p.X - (x + w), x - (p.X + p.W)));
 				int const oy = std::max(0, std::max(p.Y - (y + h), y - (p.Y + p.H)));
 				if (std::max(ox, oy) < alike_room) {
@@ -1804,7 +1904,7 @@ namespace RMGCity
 				int rw = e.FootW, rh = e.FootH;
 				RMGSymmetry::Point const tp = Transform_Rect_Anchor(x, y, e.FootW, e.FootH, center_sum, in.Symmetry, c, rw, rh);
 				Front const rf = Rotate_Front(e.Facing, in.Symmetry, c);
-				int const teidx = (c == 0) ? eidx : Find_Twin_Index(cat, e.Kind, rf, rw, rh);
+				int const teidx = (c == 0) ? eidx : Find_Twin_Index(cat, kinds, kinds[size_t(eidx)], rf, rw, rh);
 				if (teidx < 0) return(false);
 
 				// Verify every cell inside the rotated footprint is open and free.
@@ -1824,7 +1924,7 @@ namespace RMGCity
 						return(false);
 					}
 				}
-				if (violates_alike(e.Kind, tp.X, tp.Y, rw, rh)) return(false);
+				if (violates_alike(kinds[size_t(eidx)], tp.X, tp.Y, rw, rh)) return(false);
 				plans[size_t(count++)] = { teidx, tp.X, tp.Y, rw, rh };
 			}
 
@@ -1832,11 +1932,12 @@ namespace RMGCity
 			for (int c = 0; c < count; ++c) {
 				CopyPlan const & cp = plans[size_t(c)];
 				mark_rect(cp.x, cp.y, cp.w, cp.h, 1);
+				placed_of_kind[size_t(kinds[size_t(cp.eidx)])].push_back(int(out.Placements.size()));
 				out.Placements.push_back(Placement{ cp.eidx, cp.x, cp.y, cp.w, cp.h, ward, grp });
 			}
 			// Share Most budget across all directional twins of this Kind.
 			for (size_t i = 0; i < cat.size(); ++i) {
-				if (cat[i].Kind == e.Kind) {
+				if (kinds[i] == kinds[size_t(eidx)]) {
 					kind_used[i] += 1;
 				}
 			}
@@ -1990,7 +2091,7 @@ namespace RMGCity
 					int const nx = cur.X + DX[d], ny = cur.Y + DY[d];
 					if (!in_grid(nx, ny)) continue;
 					size_t const nk = idx(nx, ny);
-					if (seen[nk] || !is_usable(nx, ny) || occupied[nk] || out.WallMask[nk]) continue;
+					if (seen[nk] || !can_step(idx(cur.X, cur.Y), nx, ny) || occupied[nk] || out.WallMask[nk]) continue;
 					seen[nk] = 1;
 					q.push(RMGSymmetry::Point{ nx, ny });
 				}
@@ -2058,6 +2159,9 @@ namespace RMGCity
 
 bool RMG_Generate_Tokyo_City(int terrain_seed);
 void RMG_Clear_Tokyo_City_State(void);
+void RMG_Finish_Tokyo_Sidewalks(void);
+void RMG_Prepare_PNW_Setback(void);
+bool RMG_Is_Urban_Setback(int x, int y);
 bool RMG_Is_Tokyo_Park_Cell(int x, int y);
 bool RMG_Is_Tokyo_Silo_Pad_Cell(int x, int y);
 bool RMG_Is_Tokyo_Plaza_Cell(int x, int y);

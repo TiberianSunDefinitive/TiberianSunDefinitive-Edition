@@ -10,6 +10,8 @@
 #include "audiodsp.h"
 #include "coord.h"
 
+#include <string>
+
 /// <summary>
 /// Spatial audio for sounds that live in the game world: looping engine, movement and base
 /// sounds, positional one-shots, voices, and diegetic UI cues. Attached directly onto the
@@ -62,6 +64,13 @@ class SpatialAudio
 
 		bool Place(Coord const & coord, float & gain, float & pan) const;
 		bool Has_Profile(char const * profile) const;
+
+		// For the options screen's samples: a profile's first sample and level; the sample and
+		// level SPATIAL.INI gives a game sound (the file stays empty when its own sample plays);
+		// and the largest share of a world sound that reaches the reverb.
+		bool Profile_Sample(char const * profile, std::string & file, float & volume) const;
+		void World_Sound(char const * name, std::string & file, float & level) const;
+		float World_Reverb_Send(void) const;
 
 		void Stop(int handle);
 		void Stop_All(void);

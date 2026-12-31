@@ -12,6 +12,7 @@
 #include "gasvent.h"
 
 class CCINIClass;
+class SaveStreamClass;
 class TerrainClass;
 
 /*
@@ -32,9 +33,14 @@ namespace GasVents
 	void Clear(void);
 
 	/*
-	 * Takes the keys a map's own [GasVents] section holds. They count until the match ends or a game is loaded.
+	 * Takes the keys a map's own [GasVents] section holds. They count until the match ends.
 	 */
 	void Read_Map(CCINIClass const & ini);
+
+	/*
+	 * What counts in this match, for a saved game.
+	 */
+	void Serialize(SaveStreamClass & stream);
 
 	GasVent::Settings const & Settings(void);
 

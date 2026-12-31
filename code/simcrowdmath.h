@@ -25,12 +25,14 @@ namespace SimCrowdMath {
 	constexpr int MAX_SIM_ACTORS = 96;
 	constexpr int MAX_SIM_SHELTERS = 128;
 	constexpr int MAX_INCIDENTS = 24;
+	constexpr uint8_t INCIDENT_ANSWERED_BIT = 0x40u;	// In SimIncident::Severity: a police car has set out for it.
 	constexpr int MAX_HOUSES = 32;
 
 	constexpr int LEPTONS_PER_CELL = 256;
 	constexpr int BASE_HP = 50;						// Matches RULES.INI CIV1/CIV2/CIV3.
 	constexpr int RESPONDER_CREW_HP = 85;			// Turnout gear / patrol vest for dismounted emergency crews.
-	constexpr int WALK_LEPTONS_PER_TICK = 14;		// ~0.82 cells/sec at 15 Hz.
+	constexpr int TRIAGE_WINDOW_TICKS = 450;
+	constexpr int WALK_LEPTONS_PER_TICK = 11;
 	constexpr int RAIN_LEPTONS_PER_TICK = 17;		// Brisk walk in rain.
 	constexpr int CREW_LEPTONS_PER_TICK = 22;		// Brisk deployment pace for dismounted crews.
 	constexpr int FLEE_LEPTONS_PER_TICK = 28;		// ~1.64 cells/sec sprint.
@@ -38,6 +40,11 @@ namespace SimCrowdMath {
 	constexpr int BURN_LEPTONS_PER_TICK = 22;		// Erratic panic run while on fire.
 	constexpr int GRAVITY_LEPTONS_PER_TICK2 = 42;	// Ballistic fling arc gravity.
 	constexpr int VISCEROID_COOLDOWN_TICKS = 450;	// 30 s cooldown between crowd Visceroid mutations.
+	constexpr int AVOID_RADIUS_LEPTONS = 160;		// Pairwise pedestrian avoidance & side-pass radius.
+	constexpr int MIN_ACTOR_SEP_LEPTONS = 88;		// Minimum calm/walk pairwise separation (leptons).
+	constexpr int MIN_FLEE_SEP_LEPTONS = 68;		// Minimum sprint/flee pairwise separation (leptons).
+	constexpr int DOOR_SPREAD_LEPTONS = 72;			// Lateral doorway entry/exit spread along curb.
+	constexpr int BEAT_COP_WITNESS_RADIUS_LEPTONS = 6 * LEPTONS_PER_CELL;
 
 	enum SimRole : uint8_t {
 		SROLE_CIVILIAN = 0,
@@ -58,8 +65,22 @@ namespace SimCrowdMath {
 		SIM_CORPSE = 7,
 		SIM_CREW_DEPLOY = 8,
 		SIM_CREW_WORK = 9,
-		SIM_CREW_REBOARD = 10
+		SIM_CREW_REBOARD = 10,
+		SIM_WOUNDED = 11
 	};
+
+	constexpr bool Civilian_Run(uint8_t state, bool civilian)
+	{
+		return civilian && (state == SIM_FLEE || state == SIM_BURNING || state == SIM_CREW_DEPLOY
+			|| state == SIM_CREW_REBOARD || state == SIM_CREW_WORK);
+	}
+
+
+	constexpr int Walk_Stride_Step(bool rain)
+	{
+		return rain ? 6100 : 4400;
+	}
+
 
 	enum SimDeath : uint8_t {
 		SDEATH_GUN = 0,
@@ -74,7 +95,8 @@ namespace SimCrowdMath {
 	enum ActorFlags : uint8_t {
 		AFLAG_NONE = 0x00u,
 		AFLAG_UMBRELLA = 0x01u,
-		AFLAG_VISCEROID_PENDING = 0x02u
+		AFLAG_VISCEROID_PENDING = 0x02u,
+		AFLAG_ASSAULT_COUNTED = 0x04u
 	};
 
 	enum ShelterFlags : uint8_t {
@@ -446,12 +468,99 @@ namespace SimCrowdMath {
 		out_y = veh_y + (static_cast<int32_t>(fy) * advance) / 256 + (static_cast<int32_t>(fx) * side_sign * side_off) / 256;
 	}
 
+	/// <summary>
+	/// How good is a door for the next pedestrian? Those near a player's soldiers and vehicles come first, for that is where the
+	/// player looks, until enough people are about there. Among equals a door somebody shelters behind is the better one.
+	/// </summary>
+	constexpr int Door_Rank(bool is_near_players, int people_about, bool is_sheltering)
+	{
+		return (is_near_players && people_about < 6 ? 2 : 0) + (is_sheltering ? 1 : 0);
+	}
+
 	inline uint32_t Mix_CRC(uint32_t h, uint32_t v)
 	{
 		h ^= v;
 		h *= 16777619u;
 		h ^= h >> 13;
 		return h;
+	}
+
+	/// <summary>
+	/// Deterministic lateral offset perpendicular to heading (fx, fy) in [-max_spread, +max_spread] leptons.
+	/// </summary>
+	inline void Compute_Lateral_Offset_Int(
+		int16_t fx, int16_t fy,
+		uint32_t seed_u,
+		int32_t max_spread,
+		int32_t & out_dx, int32_t & out_dy)
+	{
+		if (max_spread <= 0) {
+			out_dx = 0;
+			out_dy = 0;
+			return;
+		}
+		int32_t const span = max_spread * 2 + 1;
+		int32_t const lateral = static_cast<int32_t>(CrowdMath::Hash_U32(seed_u ^ 0x4C415431u) % static_cast<uint32_t>(span)) - max_spread;
+		out_dx = (static_cast<int32_t>(-fy) * lateral) / 256;
+		out_dy = (static_cast<int32_t>(fx) * lateral) / 256;
+	}
+
+	/// <summary>
+	/// Deterministic 2-abreast x depth-row crosswalk wait stagger behind the curb.
+	/// </summary>
+	inline void Compute_Crosswalk_Queue_Offset_Int(
+		int16_t fx, int16_t fy,
+		uint32_t seed_u,
+		int queue_rank,
+		int32_t & out_dx, int32_t & out_dy)
+	{
+		int const rank = std::clamp(queue_rank, 0, 7);
+		int32_t const lane_sign = (((rank + static_cast<int>(seed_u & 1u)) & 1) == 0) ? -1 : 1;
+		int32_t const lateral = lane_sign * 48;
+		int32_t const depth = (rank / 2) * 84;
+		out_dx = (static_cast<int32_t>(-fy) * lateral - static_cast<int32_t>(fx) * depth) / 256;
+		out_dy = (static_cast<int32_t>(fx) * lateral - static_cast<int32_t>(fy) * depth) / 256;
+	}
+
+	/// <summary>
+	/// Pure-integer pairwise separation and oncoming tangential side-pass steering accumulation.
+	/// </summary>
+	inline void Accumulate_Actor_Avoidance_Int(
+		int32_t ax, int32_t ay, int16_t afx, int16_t afy,
+		int32_t bx, int32_t by, int16_t bfx, int16_t bfy,
+		int32_t pass_sign,
+		int32_t & steer_x, int32_t & steer_y)
+	{
+		int32_t const dx = ax - bx;
+		int32_t const dy = ay - by;
+		if (dx > AVOID_RADIUS_LEPTONS || dx < -AVOID_RADIUS_LEPTONS || dy > AVOID_RADIUS_LEPTONS || dy < -AVOID_RADIUS_LEPTONS) {
+			return;
+		}
+		int32_t const dist = Dist2D_Leptons(dx, dy);
+		if (dist >= AVOID_RADIUS_LEPTONS) {
+			return;
+		}
+		int32_t const weight = AVOID_RADIUS_LEPTONS - dist;
+		int16_t rx = 256;
+		int16_t ry = 0;
+		if (dist > 0) {
+			Normalize_Dir256(dx, dy, rx, ry);
+		} else {
+			rx = static_cast<int16_t>(-afy * pass_sign);
+			ry = static_cast<int16_t>(afx * pass_sign);
+		}
+		steer_x += (static_cast<int32_t>(rx) * weight * 3) / (AVOID_RADIUS_LEPTONS * 2);
+		steer_y += (static_cast<int32_t>(ry) * weight * 3) / (AVOID_RADIUS_LEPTONS * 2);
+
+		// Oncoming actors steer tangentially to the same side (keep-left/right pass bias) to avoid head-on deadlock.
+		int64_t const face_dot = static_cast<int64_t>(afx) * static_cast<int64_t>(bfx)
+			+ static_cast<int64_t>(afy) * static_cast<int64_t>(bfy);
+		if (face_dot < -16384ll) {
+			int32_t const tx = -static_cast<int32_t>(afy) * pass_sign;
+			int32_t const ty = static_cast<int32_t>(afx) * pass_sign;
+			steer_x += (tx * weight) / AVOID_RADIUS_LEPTONS;
+			steer_y += (ty * weight) / AVOID_RADIUS_LEPTONS;
+		}
 	}
 
 } // namespace SimCrowdMath

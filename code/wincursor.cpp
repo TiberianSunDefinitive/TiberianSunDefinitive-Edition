@@ -128,7 +128,7 @@ static HCURSOR Build_Cursor(ShapeSet const * shape, int frame, int hotx, int hot
 		return(NULL);
 	}
 
-	memset(bits, '\0', width * height * 4);
+	memset(bits, '\0', (size_t)width * (size_t)height * 4);
 
 	// The shapes are palette indices and the primary is 565, so the drawer's table is
 	// what turns one into the other.
@@ -160,8 +160,8 @@ static HCURSOR Build_Cursor(ShapeSet const * shape, int frame, int hotx, int hot
 	// A color cursor carries its transparency in the alpha channel, but Windows still
 	// wants a mask bitmap alongside it.
 	int mask_pitch = ((width + 15) / 16) * 2;
-	char * mask_bits = new char[mask_pitch * height];
-	memset(mask_bits, '\0', mask_pitch * height);
+	char * mask_bits = new char[(size_t)mask_pitch * (size_t)height];
+	memset(mask_bits, '\0', (size_t)mask_pitch * (size_t)height);
 	HBITMAP mask = CreateBitmap(width, height, 1, 1, mask_bits);
 	delete [] mask_bits;
 

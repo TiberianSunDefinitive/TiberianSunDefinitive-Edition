@@ -27,6 +27,7 @@
 #include "event.h"
 #include "flare.h"
 #include "bgfxbackend.h"
+#include "bgfxhooks.h"
 #include "shroudfx.h"
 #include "ion.h"
 #include "mutatedlook.h"
@@ -74,6 +75,7 @@
 #include "surface.h"
 #include "infatype.h"
 #include "builtype.h"
+#include "ccini.h"
 #include "cell.h"
 #include "cheats.h"
 #include "combat.h"
@@ -95,6 +97,7 @@
 #include "particle.h"
 #include "partsys.h"
 #include "ptype.h"
+#include "rawfile.h"
 #include "astar.h"
 #include "isotype.h"
 #include "moveprev.h"
@@ -120,6 +123,7 @@
 #include "init.h"
 #include "addon.h"
 #include "shellmissions.h"
+#include "shellscreen.h"
 
 #include <algorithm>
 #include <climits>
@@ -221,8 +225,6 @@ std::vector<UpgradeTest> _UpgradeTests;
 // of the structure when the pick finds nothing or the rule is off. UpgradeSellHover<n>=TYPE:x:y:frame holds the mouse there in
 // sell mode from frame on, so the hover mark shows (render only).
 std::vector<UpgradeTest> _UpgradeSellTests;
-// Bench only: [Benchmark] VisualModeToggle=<frame>[:<frame>] switches between Modern HD and Classic 1999 on those frames, as the key does.
-int _VisualModeToggleAt[2] = {};
 
 // Bench only: [Benchmark] Place<n>=TYPE:x:y[:select[:lamp_color]] puts a finished structure of that type for the local house ('!TYPE' for the first non-allied combat house) at cell x,y on frame 5; select=1 keeps it selected; lamp_color sets GALITE LampColor (0..7). Changes the simulation of that run.
 struct PlaceTest
@@ -327,7 +329,7 @@ struct FaceTest
 };
 std::vector<FaceTest> _FaceTests;
 // Bench only: [Benchmark] Fly<n>=TYPE:x:y:toX:toY:frame[:CARGO] puts an aircraft of the local house in the air over cell x,y on frame and
-// sends it to cell toX,toY (the same cell: it hovers or lands there); CARGO is a vehicle on its hook or in its hold.
+// sends it to cell toX,toY (the same cell: it hovers or lands there); CARGO is a vehicle on its hook or in its hold. !TYPE is the enemy's.
 // Dump=x:y keeps the harvester at that cell in the state of unloading; Dump=x:y:1 fills it on frame 30 and sends it to a refinery. Wreck<n>=TYPE:frame destroys the local house's first of that type.
 // Each changes the simulation of that run.
 struct FlyTest
@@ -339,7 +341,7 @@ struct FlyTest
 std::vector<FlyTest> _FlyTests;
 // Bench only: [Benchmark] Air<n>=TYPE[#k]:order:x:y:frame gives the local house's k-th aircraft of that type (0, the first,
 // if none is named) an order on frame, as the player's click would: go (fly to the cell), on (what a click on the thing at
-// the cell does: a pad is entered, a vehicle picked up), fire (attack what stands there, or the ground), out (unload), in
+// the cell does: a pad is entered, a vehicle picked up), fire (attack what stands there, or an enemy aircraft within eight cells, or the ground), out (unload), in
 // (its infantry within four cells of x,y board it).
 struct AirOrder
 {
@@ -348,6 +350,23 @@ struct AirOrder
 	int Which, X, Y, Frame;
 };
 std::vector<AirOrder> _AirOrders;
+// Bench only: [Benchmark] Click<n>=x:y:toX:toY:frame (n up to 63) gives the vehicle or soldier of the local house at cell x,y on frame the
+// order that a click on cell toX,toY would: on what stands there, else on the ground. The same cell twice is a click on itself, which
+// deploys or unloads it: the unit is selected for it, as only the one selected unit takes a click on itself for a deploy order. With :1 or
+// :2 behind the frame the click goes through the mouse handler where the unit is drawn, as two clicks (select, order) or as a double click;
+// the camera must be on it. A deployed vehicle (Tick Tank, Artillery ...) is taken as well: a click on the ground folds it in. Super<n>=TYPE:x:y:frame (n up to 7) charges that superweapon of the local house on frame and fires it at
+// cell x,y. Each changes the simulation of that run.
+struct ClickOrder
+{
+	int X, Y, ToX, ToY, Frame, Mouse;
+};
+std::vector<ClickOrder> _ClickOrders;
+struct SuperOrder
+{
+	char Type[24];
+	int X, Y, Frame;
+};
+std::vector<SuperOrder> _SuperOrders;
 struct WreckTest
 {
 	char Type[24];
@@ -509,6 +528,7 @@ bool _RevealAll = false;
 bool _LampDebug = false;
 bool _LampMarks = false;
 bool _LampsOff = false;
+bool _HoldDetail = false;
 float _AnimGroundShare = -1.0f;
 bool _GarrisonShow = false;
 bool _GarrisonOwner = false;
@@ -521,6 +541,23 @@ int _SoftTerrain = -1;
 int _ReflectDebug = 0;
 int _EdgeOverscroll = 0;
 int _ZoomTestUntil = -1;				// ShotViews entry 901:n: the last frame of the camera zoom test.
+
+/*
+ * Bench only: ZoomPlay=<frame>/<ms>:<step>/... plays the wheel by the clock from that frame on, without a scroll or a picture of its own.
+ * A step is a number of notches, gX.Y (go to a cell), eN (scroll east for N frames) or q (end the run).
+ */
+struct ZoomPlayStep
+{
+	int Ms = 0;
+	char Kind = 'z';
+	int A = 0;
+	int B = 0;
+};
+std::vector<ZoomPlayStep> _ZoomPlay;
+size_t _ZoomPlayNext = 0;
+int _ZoomPlayFrame = -1;
+unsigned _ZoomPlayFrom = 0;
+bool _ZoomPlayOver = false;
 int _DriveFrame = 0;
 int _DriveX = 0;
 int _DriveY = 0;
@@ -537,6 +574,9 @@ std::vector<int> _DrivenInfCell;
 std::vector<Cell> _CellProbe;
 int _CellProbeFrame = 30;
 int _CellProbeEvery = 0;
+// Bench only: [Benchmark] WriteMap=<frame> writes the ground, waypoints and overlays as they stand at that frame to
+// BENCHMAP.MAP, for a generated map has no file of its own.
+int _WriteMapFrame = 0;
 std::vector<int> _DrivenCell;
 bool _Revealed = false;
 bool _ForceSelect = false;
@@ -547,6 +587,13 @@ int _HudTabCycle = 0;		// [Benchmark] HudTabCycle=N: from frame N the sidebar's 
 int _HudWeatherCycle = 0;	// [Benchmark] HudWeatherCycle=N: from frame N the HUD head's weather readout steps through every
 							// weather word every 8 frames (HUD stills; hud.cpp reads it; the weather itself is not touched).
 bool _QueueBuilds = false;
+// Bench only: [Benchmark] Train<n>=TYPE:frame (n up to 7) has the local house start training a soldier of that type on frame.
+struct TrainTest
+{
+	char Type[24];
+	int Frame;
+};
+std::vector<TrainTest> _TrainTests;
 bool _YardTest = false;
 bool _YardExtra = false;
 int _YardDoneBld = -1;
@@ -561,8 +608,6 @@ int _BannerFrame = -1;
 // at those frames as the options page does (hdrmenu-3002: the HDR10 to SDR switch in a match).
 int _HdrToggleAt[4] = {};
 int _HdrToggleTo[4] = {};
-int _HdToggleAt[4] = {};		// Bench only: HdToggle=frame:value:... turns the HD artwork on or off as the options row does.
-int _HdToggleTo[4] = {};
 bool _CampaignProbe = false;
 // Bench only: [Benchmark] MissionStartProbe=yes logs at frame 5 how every mission of the campaigns
 // of the rules in force (Tiberian Sun or Firestorm) starts from the mission record: the stage it
@@ -582,6 +627,20 @@ struct HudDemoConfig
 	BuildingClass * BldOff = NULL;
 };
 HudDemoConfig _HudDemo;
+
+// Bench only: [Benchmark] IndDemo=cx:cy:mode (1 = Mixed Tactical Squad + Base, 2 = Dense 28-Unit Mass-Group)
+// and [Benchmark] ShotIndStyles=0:1:2:3 (cycles Options.UnitIndicatorStyle per shot for A/B captures).
+struct IndDemoConfig
+{
+	bool Enabled = false;
+	bool Spawned = false;
+	int CX = 0;
+	int CY = 0;
+	int Mode = 1;
+	std::vector<int> Units;		// Their IDs.
+};
+IndDemoConfig _IndDemo;
+std::vector<int> _ShotIndStyles;
 // Bench only: [Benchmark] WheelDemo=<script>:<frame> drives the HUD wheels from that frame on (hud.h Hud_Wheel_Demo); the ten frames before it only show the power cards a script asks for.
 char _WheelDemoScript[32] = "";
 int _WheelDemoFrame = -1;
@@ -633,6 +692,7 @@ int _ArmedIndex = -1;
 // Bench only: PauseAt opens the in-game menu at that frame and closes it after PauseHold passes of its loop; ShotBurst=<frame>:<count> takes an image every frame.
 int _PauseAt = 0;
 int _PauseHold = 90;
+bool _PauseScreenCapture = false;
 int _PauseState = 0;					// 0 not yet, 1 the menu is up, 2 done.
 int _PausePasses = 0;
 int _BurstFrom = 0;
@@ -645,6 +705,7 @@ int _DumpShot = -1;
 std::unordered_map<int, std::string> _Events;
 bool _ScrollPath = false;
 int _ScrollSpeed = 6;
+int _ScrollFrom = 2;
 bool _ScrollStarted = false;
 Point2D _ScrollOrigin;
 
@@ -1687,6 +1748,7 @@ void Viewdiag_Configure(INIClass const & ini)
 	_ShotDir = dir;
 	_ScrollPath = ini.Get_Bool("Benchmark", "ScrollPath", false);
 	_ScrollSpeed = std::max(1, std::min(64, ini.Get_Int("Benchmark", "ScrollSpeed", 6)));
+	_ScrollFrom = std::max(2, ini.Get_Int("Benchmark", "ScrollFrom", 2));
 	_RevealAll = ini.Get_Bool("Benchmark", "RevealAll", false);
 	Shroud_Bench_Configure(ini);
 	_FlareShowcase = ini.Get_Bool("Benchmark", "FlareShowcase", false);
@@ -1694,6 +1756,7 @@ void Viewdiag_Configure(INIClass const & ini)
 	_LampDebug = ini.Get_Bool("Benchmark", "LampDebug", false);
 	_LampMarks = ini.Get_Bool("Benchmark", "LampMarks", false);
 	_LampsOff = ini.Get_Bool("Benchmark", "LampsOff", false);
+	_HoldDetail = ini.Get_Bool("Benchmark", "HoldDetail", false);
 	_AnimGroundShare = std::min(static_cast<float>(ini.Get_Float("Benchmark", "AnimGroundShare", -1.0)), 1.0f);
 	_GarrisonShow = ini.Get_Bool("Benchmark", "GarrisonShow", false);
 	_GarrisonOwner = ini.Get_Bool("Benchmark", "GarrisonOwner", false);
@@ -1726,11 +1789,44 @@ void Viewdiag_Configure(INIClass const & ini)
 	}
 	_CellProbeFrame = ini.Get_Int("Benchmark", "CellProbeFrame", 30);
 	_CellProbeEvery = std::max(0, ini.Get_Int("Benchmark", "CellProbeEvery", 0));
+	_WriteMapFrame = ini.Get_Int("Benchmark", "WriteMap", 0);
 	_EdgeDebug = std::clamp(ini.Get_Int("Benchmark", "EdgeDebug", 0), 0, 9);
 	_ContactDebug = std::clamp(ini.Get_Int("Benchmark", "ContactDebug", 0), 0, 4);
 	_SoftTerrain = std::clamp(ini.Get_Int("Benchmark", "SoftTerrain", -1), -1, 2);
 	_ReflectDebug = std::clamp(ini.Get_Int("Benchmark", "ReflectDebug", 0), 0, 3);
 	_ZoomTestUntil = -1;
+	{
+		static char text[4096];
+		ini.Get_String("Benchmark", "ZoomPlay", "", text, sizeof(text));
+		_ZoomPlay.clear();
+		_ZoomPlayNext = 0;
+		_ZoomPlayOver = false;
+		_ZoomPlayFrame = (text[0] != 0) ? atoi(text) : -1;
+		if (_ZoomPlayFrame >= 0) {
+			g_bgfxHooks.Target_Made = [](uint32_t width, uint32_t height, uint32_t format, bool was_kept) {
+				DebugString("[TARGET] %ux%u format %u%s\n", width, height, format, was_kept ? " kept" : "");
+			};
+		}
+		for (char const * at = strchr(text, '/'); at != NULL; at = strchr(at, '/')) {
+			++at;
+			ZoomPlayStep step;
+			char const * const what = strchr(at, ':');
+			if (what == NULL) {
+				break;
+			}
+			step.Ms = atoi(at);
+			if (what[1] == 'g') {
+				step.Kind = 'g';
+				sscanf(what + 2, "%d.%d", &step.A, &step.B);
+			} else if (what[1] == 'e' || what[1] == 'q') {
+				step.Kind = what[1];
+				step.A = atoi(what + 2);
+			} else {
+				step.A = atoi(what + 1);
+			}
+			_ZoomPlay.push_back(step);
+		}
+	}
 	_EdgeOverscroll = std::clamp(ini.Get_Int("Benchmark", "EdgeOverscroll", 0), 0, 512);
 	_ShotLag = std::clamp(ini.Get_Int("Benchmark", "ShotLag", 6), 1, 6);
 	_DrawEvery = std::clamp(ini.Get_Int("Benchmark", "DrawEvery", 1), 1, 4);
@@ -1806,13 +1902,10 @@ void Viewdiag_Configure(INIClass const & ini)
 		std::sscanf(text, "%d:%d:%d:%d:%d:%d:%d:%d", &_HdrToggleAt[0], &_HdrToggleTo[0], &_HdrToggleAt[1], &_HdrToggleTo[1],
 			&_HdrToggleAt[2], &_HdrToggleTo[2], &_HdrToggleAt[3], &_HdrToggleTo[3]);
 		GpuSprite_Set_Twin_Log(ini.Get_Bool("Benchmark", "TwinLog", false));
-		ini.Get_String("Benchmark", "HdToggle", "", text, sizeof(text));
-		for (int i = 0; i < 4; i++) _HdToggleAt[i] = _HdToggleTo[i] = 0;
-		std::sscanf(text, "%d:%d:%d:%d:%d:%d:%d:%d", &_HdToggleAt[0], &_HdToggleTo[0], &_HdToggleAt[1], &_HdToggleTo[1],
-			&_HdToggleAt[2], &_HdToggleTo[2], &_HdToggleAt[3], &_HdToggleTo[3]);
 	}
 	_PauseAt = ini.Get_Int("Benchmark", "PauseAt", 0);
 	_PauseHold = std::clamp(ini.Get_Int("Benchmark", "PauseHold", 90), 4, 5000);
+	_PauseScreenCapture = ini.Get_Bool("Benchmark", "PauseScreenCapture", false);
 	_PauseState = 0;
 	_PausePasses = 0;
 	{
@@ -1878,6 +1971,17 @@ void Viewdiag_Configure(INIClass const & ini)
 	_HudTabCycle = ini.Get_Int("Benchmark", "HudTabCycle", 0);
 	_HudWeatherCycle = ini.Get_Int("Benchmark", "HudWeatherCycle", 0);
 	_QueueBuilds = ini.Get_Bool("Benchmark", "QueueBuilds", false);
+	_TrainTests.clear();
+	for (int i = 0; i < 8; i++) {
+		char key[32];
+		char text[64];
+		snprintf(key, sizeof(key), "Train%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		TrainTest t = {};
+		if (text[0] != 0 && sscanf(text, "%23[^:]:%d", t.Type, &t.Frame) == 2) {
+			_TrainTests.push_back(t);
+		}
+	}
 	_YardTest = ini.Get_Bool("Benchmark", "YardTest", false);
 	_YardExtra = ini.Get_Bool("Benchmark", "YardExtra", false);
 	_CursorDump = ini.Get_Bool("Benchmark", "CursorDump", false);
@@ -1910,6 +2014,30 @@ void Viewdiag_Configure(INIClass const & ini)
 			_HudDemo.CX = hx;
 			_HudDemo.CY = hy;
 			_HudDemo.HitFrame = hf;
+		}
+	}
+	_IndDemo = {};
+	{
+		char itxt[64];
+		ini.Get_String("Benchmark", "IndDemo", "", itxt, sizeof(itxt));
+		int ix = 0, iy = 0, im = 1;
+		if (itxt[0] != 0 && sscanf(itxt, "%d:%d:%d", &ix, &iy, &im) >= 2) {
+			_IndDemo.Enabled = true;
+			_IndDemo.CX = ix;
+			_IndDemo.CY = iy;
+			_IndDemo.Mode = std::clamp(im, 1, 2);
+		}
+	}
+	_ShotIndStyles.clear();
+	{
+		char stxt[128];
+		ini.Get_String("Benchmark", "ShotIndStyles", "", stxt, sizeof(stxt));
+		for (char const * p = stxt; *p != '\0';) {
+			char * end = nullptr;
+			long v = std::strtol(p, &end, 10);
+			if (end == p) break;
+			_ShotIndStyles.push_back(std::clamp((int)v, 0, 3));
+			p = (*end == ':' || *end == ';' || *end == ',') ? end + 1 : end;
 		}
 	}
 	_WheelDemoScript[0] = '\0';
@@ -1975,12 +2103,6 @@ void Viewdiag_Configure(INIClass const & ini)
 		if (text[0] != 0 && sscanf(text, "%23[^:]:%d:%d:%d", t.Type, &t.X, &t.Y, &t.Frame) == 4) {
 			_UpgradeTests.push_back(t);
 		}
-	}
-	{
-		char toggles[32];
-		ini.Get_String("Benchmark", "VisualModeToggle", "", toggles, sizeof(toggles));
-		_VisualModeToggleAt[0] = _VisualModeToggleAt[1] = 0;
-		std::sscanf(toggles, "%d:%d", &_VisualModeToggleAt[0], &_VisualModeToggleAt[1]);
 	}
 	_UpgradeSellTests.clear();
 	for (int i = 0; i < 8; i++) {
@@ -2119,6 +2241,25 @@ void Viewdiag_Configure(INIClass const & ini)
 				*mark = 0;
 			}
 			_AirOrders.push_back(order);
+		}
+	}
+	_ClickOrders.clear();
+	_SuperOrders.clear();
+	for (int i = 0; i < 64; i++) {
+		char key[32];
+		char text[96];
+		snprintf(key, sizeof(key), "Click%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		ClickOrder click = {};
+		if (text[0] != 0 && sscanf(text, "%d:%d:%d:%d:%d:%d", &click.X, &click.Y, &click.ToX, &click.ToY, &click.Frame, &click.Mouse) >= 5) {
+			_ClickOrders.push_back(click);
+		}
+		if (i >= 8) continue;
+		snprintf(key, sizeof(key), "Super%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		SuperOrder fire = {};
+		if (text[0] != 0 && sscanf(text, "%23[^:]:%d:%d:%d", fire.Type, &fire.X, &fire.Y, &fire.Frame) == 4) {
+			_SuperOrders.push_back(fire);
 		}
 	}
 	_FlyTests.clear();
@@ -3019,14 +3160,32 @@ void Viewdiag_Tick(void)
 		wheel_demo_seen = (int)Frame;
 		Hud_Wheel_Demo(_WheelDemoScript, (int)Frame - _WheelDemoFrame);
 	}
-	if (_ScrollPath && TacticalMap != NULL && Frame >= 2) {
+	if (_ScrollPath && TacticalMap != NULL && Frame >= _ScrollFrom) {
 		// A fixed path around the starting view: the camera is presentation state, not simulation state.
 		if (!_ScrollStarted) {
 			_ScrollOrigin = TacticalMap->Get_Tactical_Position();
 			_ScrollStarted = true;
 		}
-		int const t = ((int)Frame - 2) * _ScrollSpeed;
+		int const t = ((int)Frame - _ScrollFrom) * _ScrollSpeed;
 		TacticalMap->Set_Tactical_Position(_ScrollOrigin + Point2D(Triangle(t, 1400) - 700, Triangle(t * 5 / 8, 800) - 400));
+	}
+	if (_ZoomPlayFrame >= 0 && Frame >= _ZoomPlayFrame && TacticalMap != NULL) {
+		if (_ZoomPlayNext == 0) {
+			_ZoomPlayFrom = timeGetTime();
+		}
+		for (; _ZoomPlayNext < _ZoomPlay.size() && int(timeGetTime() - _ZoomPlayFrom) >= _ZoomPlay[_ZoomPlayNext].Ms; ++_ZoomPlayNext) {
+			ZoomPlayStep const & step = _ZoomPlay[_ZoomPlayNext];
+			DebugString("[ZOOMPLAY] frame=%d ms=%d step=%c %d %d from zoom %.2f\n", (int)Frame, int(timeGetTime() - _ZoomPlayFrom), step.Kind, step.A, step.B, Camera_Zoom());
+			if (step.Kind == 'g') {
+				TacticalMap->Set_Tactical_Position(Coord(Cell(short(step.A), short(step.B)), 0));
+			} else if (step.Kind == 'e') {
+				_ZoomTestUntil = Frame + step.A;
+			} else if (step.Kind == 'q') {
+				_ZoomPlayOver = true;
+			} else {
+				Camera_Zoom_Step(float(step.A), false);
+			}
+		}
 	}
 	if (_ZoomTestUntil >= 0 && Frame <= _ZoomTestUntil && TacticalMap != NULL) {
 		// Scroll input every frame of the test, applied as the main loop applies it before a frame is drawn.
@@ -3047,11 +3206,6 @@ void Viewdiag_Tick(void)
 			Options.HdrOutput = std::clamp(_HdrToggleTo[i], 0, 2);
 			Video_Apply_Display_Options();
 			DebugString("[VIEWDIAG] HDR output setting %d at frame %d\n", Options.HdrOutput, (int)Frame);
-		}
-		if (_HdToggleAt[i] > 0 && Frame == _HdToggleAt[i] && Options.HdArtwork != (_HdToggleTo[i] != 0)) {
-			Options.HdArtwork = _HdToggleTo[i] != 0;
-			Map.Flag_To_Redraw(GS_REDRAW_ALL);
-			DebugString("[VIEWDIAG] HD artwork %d at frame %d\n", Options.HdArtwork ? 1 : 0, (int)Frame);
 		}
 	}
 	if (_HudTabCycle > 0 && Frame >= _HudTabCycle && ((Frame - _HudTabCycle) % 60) == 0) {
@@ -3286,6 +3440,10 @@ void Viewdiag_Tick(void)
 			}
 		}
 	}
+	for (TrainTest const & t : _TrainTests) {
+		InfantryType const id = (PlayerPtr != NULL && Frame == t.Frame) ? InfantryTypeClass::From_Name(t.Type) : INFANTRY_NONE;
+		if (id != INFANTRY_NONE) DebugString("[VIEWDIAG] train %s frame=%d -> %d\n", t.Type, (int)Frame, (int)PlayerPtr->Begin_Production(RTTI_INFANTRYTYPE, id));
+	}
 	if (_QueueBuilds && PlayerPtr != NULL && Frame == 40) {
 		// Bench only: the local house starts a vehicle, an infantry and a structure so the build queues show.
 		char const * const units[] = {"MTNK", "HTNK", "APC", "HARV"};
@@ -3302,6 +3460,251 @@ void Viewdiag_Tick(void)
 		for (char const * name : structures) {
 			StructType const id = BuildingTypeClass::From_Name(name);
 			if (id != STRUCT_NONE) DebugString("[VIEWDIAG] queue %s -> %d\n", name, (int)PlayerPtr->Begin_Production(RTTI_BUILDINGTYPE, id));
+		}
+	}
+	if (_IndDemo.Enabled && PlayerPtr != NULL && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
+		if (!_IndDemo.Spawned && Frame == 15) {
+			_IndDemo.Spawned = true;
+			while (CurrentObject.Count() > 0) {
+				CurrentObject[0]->Unselect();
+			}
+			// Auto-anchor near player ConYard / first unit when CX <= 0.
+			int cx = _IndDemo.CX;
+			int cy = _IndDemo.CY;
+			if (cx <= 0 || cy <= 0) {
+				if (PlayerPtr->ConYards.Count() > 0) {
+					Cell const b = PlayerPtr->ConYards[0]->Center_Coord().As_Cell();
+					cx = b.X + 4;
+					cy = b.Y + 4;
+				} else if (Units.Count() > 0) {
+					Cell const b = Units[0]->Center_Coord().As_Cell();
+					cx = b.X;
+					cy = b.Y;
+				} else {
+					cx = 64; cy = 64;
+				}
+				_IndDemo.CX = cx;
+				_IndDemo.CY = cy;
+			}
+			auto place_u = [&](char const * uname, int ox, int oy, Dir256 dir) -> UnitClass * {
+				UnitType const uid = UnitTypeClass::From_Name(uname);
+				if (uid == UNIT_NONE) return NULL;
+				for (int r = 0; r < 6; r++) {
+					for (int dy = -r; dy <= r; dy++) {
+						for (int dx = -r; dx <= r; dx++) {
+							if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+							Cell const c(cx + ox + dx, cy + oy + dy);
+							if (!Map.In_Radar(c) || !Map.In_Playable_Radar(c)) continue;
+							if (Map[c].Cell_Techno() != NULL || Map[c].Cell_Building() != NULL) continue;
+							UnitClass * u = (UnitClass *)UnitTypes[(int)uid]->Create_One_Of(PlayerPtr);
+							if (u != NULL && u->Unlimbo(Coord(c, 0), dir)) {
+								u->Assign_Mission(MISSION_GUARD);
+								_IndDemo.Units.push_back(u->Fetch_ID());
+								return u;
+							}
+							delete u;
+						}
+					}
+				}
+				return NULL;
+			};
+			auto place_i = [&](char const * iname, int ox, int oy, Dir256 dir) -> InfantryClass * {
+				InfantryType const iid = InfantryTypeClass::From_Name(iname);
+				if (iid == INFANTRY_NONE) return NULL;
+				for (int r = 0; r < 5; r++) {
+					for (int dy = -r; dy <= r; dy++) {
+						for (int dx = -r; dx <= r; dx++) {
+							if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+							Cell const c(cx + ox + dx, cy + oy + dy);
+							if (!Map.In_Radar(c) || !Map.In_Playable_Radar(c)) continue;
+							if (Map[c].Cell_Building() != NULL) continue;
+							InfantryClass * inf = (InfantryClass *)InfantryTypes[(int)iid]->Create_One_Of(PlayerPtr);
+							if (inf != NULL && inf->Unlimbo(Coord(c, 0), dir)) {
+								inf->Assign_Mission(MISSION_GUARD);
+								_IndDemo.Units.push_back(inf->Fetch_ID());
+								return inf;
+							}
+							delete inf;
+						}
+					}
+				}
+				return NULL;
+			};
+			auto place_b = [&](char const * bname, int ox, int oy) -> BuildingClass * {
+				StructType const sid = BuildingTypeClass::From_Name(bname);
+				if (sid == STRUCT_NONE) return NULL;
+				for (int r = 0; r < 6; r++) {
+					for (int dy = -r; dy <= r; dy++) {
+						for (int dx = -r; dx <= r; dx++) {
+							if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+							Cell const c(cx + ox + dx, cy + oy + dy);
+							if (!Map.In_Radar(c) || !Map.In_Playable_Radar(c)) continue;
+							BuildingClass * b = (BuildingClass *)BuildingTypes[(int)sid]->Create_One_Of(PlayerPtr);
+							if (b != NULL && b->Unlimbo(Coord(c), DIR_N)) {
+								_IndDemo.Units.push_back(b->Fetch_ID());
+								return b;
+							}
+							delete b;
+						}
+					}
+				}
+				return NULL;
+			};
+
+			if (_IndDemo.Mode == 1) {
+				// Mode 1: Mixed Tactical Squad + Base (every single gameplay mechanic & telemetry channel visible!)
+				UnitClass * t_elite  = place_u("MMCH",  -2,  0, DIR_SE);
+				UnitClass * t_crit   = place_u("MMCH",   0,  1, DIR_E);
+				UnitClass * t_emp    = place_u("SMECH",  2, -1, DIR_SE);
+				UnitClass * t_iron   = place_u("SONIC", -3,  2, DIR_NE);
+				UnitClass * t_limp   = place_u("HVR",    3,  1, DIR_S);
+				UnitClass * u_harv   = place_u("HARV",  -4, -1, DIR_SE);
+				UnitClass * u_apc    = place_u("APC",    1,  3, DIR_E);
+				InfantryClass * i_e1 = place_i("E1",    -1,  3, DIR_SE);
+				InfantryClass * i_e2 = place_i("E2",     0,  3, DIR_SE);
+				InfantryClass * i_m  = place_i("MEDIC", -2,  3, DIR_E);
+				BuildingClass * b_wf = place_b("GAWEAP", -5, -5);
+				BuildingClass * b_pw = place_b("GAPOWR",  2, -5);
+
+				if (t_elite != NULL) {
+					t_elite->Veterancy.Set_Elite(true);
+					t_elite->ArmorBias = 1.25;
+					t_elite->FirepowerBias = 1.25;
+					t_elite->Group = 0;
+					t_elite->Strength = std::max(1, (int)t_elite->TClass->MaxStrength * 88 / 100);
+					t_elite->Select();
+				}
+				if (t_crit != NULL) {
+					t_crit->Veterancy.Experience = 1.65;
+					t_crit->Group = 0;
+					t_crit->Stance = STANCE_HOLD_GROUND;
+					t_crit->Strength = std::max(1, (int)t_crit->TClass->MaxStrength * 19 / 100);
+					t_crit->Select();
+				}
+				if (t_emp != NULL) {
+					t_emp->StunDuration = 240;
+					t_emp->Group = 0;
+					t_emp->Strength = std::max(1, (int)t_emp->TClass->MaxStrength * 52 / 100);
+					t_emp->Select();
+				}
+				if (t_iron != NULL) {
+					t_iron->IronCurtainFrames = 360;
+					t_iron->Veterancy.Experience = 0.72;
+					t_iron->Group = 0;
+					t_iron->Strength = std::max(1, (int)t_iron->TClass->MaxStrength * 74 / 100);
+					t_iron->Select();
+				}
+				if (t_limp != NULL) {
+					t_limp->LimpetType = 1;
+					t_limp->SpeedBias = 1.25;
+					t_limp->Group = 1;
+					t_limp->Strength = std::max(1, (int)t_limp->TClass->MaxStrength * 44 / 100);
+					t_limp->Select();
+				}
+				if (u_harv != NULL) {
+					if (u_harv->Class->Capacity > 0) {
+						u_harv->Storage.Increase_Amount(u_harv->Class->Capacity * 42 / 100, 0);
+						u_harv->Storage.Increase_Amount(u_harv->Class->Capacity * 32 / 100, 1);
+					}
+					u_harv->Group = 2;
+					u_harv->Strength = std::max(1, (int)u_harv->TClass->MaxStrength * 66 / 100);
+					u_harv->Select();
+				}
+				if (u_apc != NULL) {
+					InfantryType const ie1 = InfantryTypeClass::From_Name("E1");
+					InfantryType const ie2 = InfantryTypeClass::From_Name("E2");
+					InfantryType const imed = InfantryTypeClass::From_Name("MEDIC");
+					InfantryType const crew[4] = { ie1, ie1, ie2 != INFANTRY_NONE ? ie2 : ie1, imed != INFANTRY_NONE ? imed : ie1 };
+					for (int p = 0; p < 4; ++p) {
+						if (crew[p] != INFANTRY_NONE) {
+							InfantryClass * pass = (InfantryClass *)InfantryTypes[(int)crew[p]]->Create_One_Of(PlayerPtr);
+							if (pass != NULL) u_apc->Cargo.Attach(pass);
+						}
+					}
+					u_apc->Group = 1;
+					u_apc->Select();
+				}
+				if (i_e1 != NULL) { i_e1->Group = 1; i_e1->Stance = STANCE_HOLD_FIRE; i_e1->Strength = std::max(1, (int)i_e1->TClass->MaxStrength * 55 / 100); i_e1->Select(); }
+				if (i_e2 != NULL) { i_e2->Group = 1; i_e2->Veterancy.Set_Veteran(true); i_e2->Strength = std::max(1, (int)i_e2->TClass->MaxStrength * 22 / 100); i_e2->Select(); }
+				if (i_m  != NULL) { i_m->Group = 1; i_m->Select(); }
+				if (b_wf != NULL) {
+					b_wf->IsLeader = true;
+					b_wf->Strength = std::max(1, (int)b_wf->Class->MaxStrength * 68 / 100);
+					b_wf->IsRepairing = true;
+					b_wf->IsSelected = true;
+				}
+				if (b_pw != NULL) {
+					b_pw->IsSelected = true;
+				}
+			} else {
+				// Mode 2: Dense 28-Unit Mass-Group Selection (anti-clutter stress test!)
+				char const * const veh_types[16] = {
+					"MMCH", "MMCH", "MMCH", "MMCH",
+					"SMECH", "SMECH", "SMECH", "SMECH",
+					"SONIC", "SONIC", "HVR", "HVR",
+					"APC", "APC", "HARV", "MMCH"
+				};
+				int const voff[16][2] = {
+					{-3,-2}, {-1,-2}, {1,-2}, {3,-2},
+					{-3,-1}, {-1,-1}, {1,-1}, {3,-1},
+					{-3, 0}, {-1, 0}, {1, 0}, {3, 0},
+					{-2, 1}, { 0, 1}, {2, 1}, {4, 0}
+				};
+				for (int i = 0; i < 16; ++i) {
+					UnitClass * u = place_u(veh_types[i], voff[i][0], voff[i][1], DIR_SE);
+					if (u == NULL) continue;
+					u->Group = 0;
+					if (i == 1 || i == 6 || i == 11) {
+						u->Strength = std::max(1, (int)u->TClass->MaxStrength * 18 / 100); // Critical triage targets
+					} else if (i == 3 || i == 8 || i == 13) {
+						u->Strength = std::max(1, (int)u->TClass->MaxStrength * 52 / 100); // Wounded
+					} else if (i == 5 || i == 9) {
+						u->Strength = std::max(1, (int)u->TClass->MaxStrength * 78 / 100);
+					}
+					if (i == 0 || i == 4) u->Veterancy.Set_Elite(true);
+					if (i == 2 || i == 10) u->Veterancy.Experience = 1.45;
+					if (i == 7 || i == 11) u->StunDuration = 260;
+					if (i == 8) u->IronCurtainFrames = 360;
+					if (i == 10) u->LimpetType = 1;
+					if (i == 0) { u->ArmorBias = 1.25; u->FirepowerBias = 1.25; }
+					if (strcmp(veh_types[i], "HARV") == 0 && u->Class->Capacity > 0) {
+						u->Storage.Increase_Amount(u->Class->Capacity * 45 / 100, 0);
+						u->Storage.Increase_Amount(u->Class->Capacity * 28 / 100, 1);
+					}
+					if (strcmp(veh_types[i], "APC") == 0) {
+						InfantryType const ie1 = InfantryTypeClass::From_Name("E1");
+						for (int p = 0; p < 3 && ie1 != INFANTRY_NONE; ++p) {
+							InfantryClass * pass = (InfantryClass *)InfantryTypes[(int)ie1]->Create_One_Of(PlayerPtr);
+							if (pass != NULL) u->Cargo.Attach(pass);
+						}
+					}
+					u->Select();
+				}
+				// 12 tightly packed infantry right beside the armor column -> 28 total selected units!
+				for (int k = 0; k < 12; ++k) {
+					char const * const itype = (k % 4 == 3) ? "MEDIC" : ((k % 3 == 0) ? "E2" : "E1");
+					InfantryClass * inf = place_i(itype, -3 + (k % 6), 2 + (k / 6), DIR_SE);
+					if (inf == NULL) continue;
+					inf->Group = 0;
+					if (k == 2 || k == 9) {
+						inf->Strength = std::max(1, (int)inf->TClass->MaxStrength * 20 / 100);
+					} else if (k == 5) {
+						inf->Strength = std::max(1, (int)inf->TClass->MaxStrength * 55 / 100);
+					}
+					if (k == 0) inf->Veterancy.Set_Veteran(true);
+					inf->Select();
+				}
+			}
+			DebugString("[VIEWDIAG] inddemo mode=%d at=%d,%d spawned=%d selected=%d\n", _IndDemo.Mode, cx, cy, (int)_IndDemo.Units.size(), CurrentObject.Count());
+		}
+		if (_IndDemo.Spawned && Frame > 15) {
+			for (int index = 0; index < Technos.Count(); index++) {
+				TechnoClass * t = Technos[index];
+				if (t != NULL && t->IsActive && !t->IsInLimbo && t->Strength > 0
+					&& std::find(_IndDemo.Units.begin(), _IndDemo.Units.end(), t->Fetch_ID()) != _IndDemo.Units.end()) {
+					t->IsSelected = true;
+				}
+			}
 		}
 	}
 	if (_HudDemo.Enabled && PlayerPtr != NULL) {
@@ -3764,9 +4167,16 @@ void Viewdiag_Tick(void)
 	}
 	for (FlyTest const & t : _FlyTests) {
 		if (PlayerPtr == NULL || Frame != t.Frame) continue;
-		AircraftType const id = AircraftTypeClass::From_Name(t.Type);
+		bool const enemy = t.Type[0] == '!';
+		AircraftType const id = AircraftTypeClass::From_Name(t.Type + (enemy ? 1 : 0));
 		if (id == AIRCRAFT_NONE) continue;
-		AircraftClass * craft = (AircraftClass *)AircraftTypes[(int)id]->Create_One_Of(PlayerPtr);
+		HouseClass * owner = enemy ? NULL : PlayerPtr;
+		for (int index = 0; index < Houses.Count() && owner == NULL; index++) {
+			HouseClass * const each = Houses[index];
+			if (each != NULL && !PlayerPtr->Is_Ally(each) && !each->IsDefeated && each->Class != NULL && !each->Class->IsMultiplayPassive) owner = each;
+		}
+		if (owner == NULL) continue;
+		AircraftClass * craft = (AircraftClass *)AircraftTypes[(int)id]->Create_One_Of(owner);
 		if (craft == NULL) continue;
 		UnitType const load = UnitTypeClass::From_Name(t.Cargo);
 		if (load != UNIT_NONE) {
@@ -3820,6 +4230,18 @@ void Viewdiag_Tick(void)
 		} else if (strcmp(t.Order, "out") == 0) {
 			craft->Player_Assign_Mission(MISSION_UNLOAD, NULL, NULL);
 		} else if (strcmp(t.Order, "fire") == 0) {
+			int best = 8 * CELL_LEPTON_W;
+			for (int index = 0; index < Aircraft.Count() && Map[cell].Cell_Techno() == NULL; index++) {
+				AircraftClass * const each = Aircraft[index];
+				if (each == NULL || !each->IsActive || each->IsInLimbo || each->House == NULL || PlayerPtr->Is_Ally(each->House)) continue;
+				Coord const away = each->Center_Coord();
+				Coord const middle(cell, 0);
+				int const range = Point2D(away.X, away.Y).Distance_To(Point2D(middle.X, middle.Y));
+				if (range < best) {
+					best = range;
+					there = each;
+				}
+			}
 			craft->Player_Assign_Mission(MISSION_ATTACK, there != NULL ? (AbstractClass *)there : (AbstractClass *)&Map[cell], NULL);
 		} else if (strcmp(t.Order, "on") == 0 && there != NULL) {
 			action = (int)craft->What_Action(there, false);
@@ -3837,6 +4259,62 @@ void Viewdiag_Tick(void)
 		}
 		DebugString("[VIEWDIAG] air %s#%d %s %d,%d on %s action=%d orders=%d mission=%d next=%d going=%d height=%d\n", t.Type, t.Which, t.Order, t.X, t.Y,
 			there != NULL ? there->TClass->IniName.c_str() : "ground", action, orders, (int)craft->Mission, (int)craft->MissionQueue, (int)(craft->NavCom != NULL), (int)craft->HeightAGL);
+	}
+	for (ClickOrder const & t : _ClickOrders) {
+		if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) break;
+		if (PlayerPtr == NULL || Frame != t.Frame) continue;
+		Cell const to(t.ToX, t.ToY);
+		TechnoClass * const who = Map[Cell(t.X, t.Y)].Cell_Techno();
+		if (who == NULL || who->House != PlayerPtr || (who->RTTI != RTTI_UNIT && who->RTTI != RTTI_INFANTRY && who->RTTI != RTTI_BUILDING)) {
+			DebugString("[VIEWDIAG] click %d,%d frame=%d: nobody there\n", t.X, t.Y, (int)Frame);
+			continue;
+		}
+		TechnoClass * const there = Map[to].Cell_Techno();
+		size_t const queued = OutList.size();
+		if (t.Mouse != 0 || there == who) {
+			Unselect_All();
+			if (t.Mouse == 0) who->Select();
+		}
+		ActionType action = there != NULL ? who->What_Action(there, false) : who->What_Action(to, false, false);
+		bool taken = false;
+		if (t.Mouse == 0) {
+			taken = there != NULL ? who->Active_Click_With(action, there, false) : who->Active_Click_With(action, to, false);
+		} else if (TacticalMap != NULL) {
+			Point2D at;
+			TacticalMap->Coord_To_Pixel(who->Center_Coord(), at);
+			Point2D const spot = Observer_Zoom_View_To_Screen(at + TacticalRect.Top_Left());
+			UINT const presses[4] = { WM_LBUTTONDOWN, WM_LBUTTONUP, (UINT)(t.Mouse == 2 ? WM_LBUTTONDBLCLK : WM_LBUTTONDOWN), WM_LBUTTONUP };
+			for (UINT message : presses) {
+				WPARAM keys = 0;
+				LPARAM where = MAKELPARAM(spot.X, spot.Y);
+				Map.Message_Handler(MainWindow, message, keys, where);
+				if (message == WM_LBUTTONUP && !taken) {
+					taken = who->IsSelected;
+					action = who->What_Action(who, false);
+				}
+			}
+			DebugString("[VIEWDIAG] mouse %s click at %d,%d selected=%d count=%d\n", t.Mouse == 2 ? "double" : "second", spot.X, spot.Y, (int)who->IsSelected, CurrentObject.Count());
+		}
+		int orders = 0;
+		for (; OutList.size() > queued; orders++) {
+			EventClass event = OutList[queued];
+			OutList.erase(OutList.begin() + queued);
+			event.Execute();
+		}
+		DebugString("[VIEWDIAG] click %s %d,%d on %s %d,%d frame=%d action=%d taken=%d orders=%d mission=%d next=%d\n", who->TClass->IniName.c_str(), t.X, t.Y,
+			there != NULL ? there->TClass->IniName.c_str() : "ground", t.ToX, t.ToY, (int)Frame, (int)action, (int)taken, orders, (int)who->Mission, (int)who->MissionQueue);
+	}
+	for (SuperOrder const & t : _SuperOrders) {
+		if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) break;
+		if (PlayerPtr == NULL || Frame != t.Frame) continue;
+		SuperWeaponType const id = SuperWeaponTypeClass::From_Name(t.Type);
+		SuperClass * const sup = (id != SUPER_NONE && (int)id < PlayerPtr->SuperWeapon.Count()) ? PlayerPtr->SuperWeapon[(int)id] : NULL;
+		if (sup != NULL) {
+			sup->Enable();
+			sup->Forced_Charge(false);
+			sup->Place(Cell(t.X, t.Y), false);
+		}
+		DebugString("[VIEWDIAG] super %s at %d,%d frame=%d %s\n", t.Type, t.X, t.Y, (int)Frame, sup != NULL ? "fired" : "unknown");
 	}
 	if (_DumpCell.X > 0 && (_DumpHome ? Frame == 30 : Frame > 12)) {
 		UnitClass * unit = Map[_DumpCell].Cell_Unit(false);
@@ -5144,10 +5622,6 @@ void Viewdiag_Tick(void)
 		}
 		DebugString("[VIEWDIAG] upgrade %s at %d,%d frame=%d: %s\n", t.Type, t.X, t.Y, (int)Frame, done ? "installed" : "refused");
 	}
-	if (Frame > 0 && (Frame == _VisualModeToggleAt[0] || Frame == _VisualModeToggleAt[1])) {
-		Toggle_Visual_Mode();
-		DebugString("[VIEWDIAG] visual mode toggled frame=%d\n", (int)Frame);
-	}
 	for (UpgradeTest const & t : _UpgradeSellTests) {
 		if (Frame != t.Frame) continue;
 		BuildingClass * building = Map.In_Radar(Cell(t.X, t.Y)) ? Map[Cell(t.X, t.Y)].Cell_Building() : NULL;
@@ -5190,7 +5664,7 @@ void Viewdiag_Tick(void)
 		}
 		if (t.BackFrame > 0 && Frame == t.BackFrame) {
 			for (TechnoClass * unit : t.Units) {
-				if (unit != NULL && unit->IsActive && !unit->IsInLimbo && unit->Strength > 0) {
+				if (unit != NULL && Technos.ID(unit) >= 0 && unit->IsActive && !unit->IsInLimbo && unit->Strength > 0) {
 					unit->Assign_Target(NULL);
 					unit->Assign_Mission(MISSION_MOVE);
 					unit->Assign_Destination(&Map[Cell(t.X, t.Y)]);
@@ -5202,6 +5676,9 @@ void Viewdiag_Tick(void)
 	}
 	for (AttackTest & t : _AttackTests) {
 		if (PlayerPtr == NULL) break;
+		if (t.Unit != NULL && Technos.ID(t.Unit) < 0) {
+			t.Unit = NULL;
+		}
 		if (Frame == 10 && t.Unit == NULL) {
 			Coord const from(Cell(t.X, t.Y), 0);
 			Coord const to(Cell(t.TargetX, t.TargetY), 0);
@@ -5401,6 +5878,13 @@ void Viewdiag_Tick(void)
 			}
 		}
 	}
+	if (_WriteMapFrame > 0 && Frame == _WriteMapFrame) {
+		CCINIClass map;
+		Map.Write_INI(map);
+		OverlayClass::Write_INI(map);
+		RawFileClass file("BENCHMAP.MAP");
+		map.Save(file, true);
+	}
 	if (_Shots.empty() || TacticalMap == NULL) {
 		return;
 	}
@@ -5435,6 +5919,11 @@ void Viewdiag_Tick(void)
 	}
 	if (_Next < _Shots.size() && Frame >= _Shots[_Next].Frame && _ArmedIndex < 0) {
 		Shot const & shot = _Shots[_Next];
+		if (_Next < _ShotIndStyles.size()) {
+			Options.HdUnitIndicators = true;
+			Options.UnitIndicatorStyle = _ShotIndStyles[_Next];
+			DebugString("[VIEWDIAG] shot=%d indicator_style=%d\n", (int)_Next, Options.UnitIndicatorStyle);
+		}
 		if (shot.HasView) {
 			if (shot.CellX == 900) {
 				// Bench only: view 900:n goes to a scroll limit: 1 left, 2 right, 3 top, 4 bottom, 5 top left, 6 top right, 7 bottom left, 8 bottom right.
@@ -5463,6 +5952,10 @@ void Viewdiag_Tick(void)
 				if (_WakeDemo.Centre != CELL_NONE) {
 					TacticalMap->Set_Tactical_Position(Coord(_WakeDemo.Centre, 0));
 				}
+			} else if (shot.CellX == 905 && _IndDemo.Enabled) {
+				// Bench only: view 905:n centres on the IndDemo squad/formation cluster.
+				int const oy = (_IndDemo.Mode == 1) ? -2 : 0;
+				TacticalMap->Set_Tactical_Position(Coord(Cell(_IndDemo.CX - 1, _IndDemo.CY + oy), 0));
 			} else {
 				Cell const cell(shot.CellX, shot.CellY);
 				TacticalMap->Set_Tactical_Position(Coord(cell, 0));
@@ -5509,9 +6002,19 @@ bool Viewdiag_Menu_Done(void)
 	}
 	++_PausePasses;
 	if (_PausePasses == _PauseHold / 2) {
-		char path[300];
-		snprintf(path, sizeof(path), "%s%sPAUSE_%d.BMP", _ShotDir.c_str(), _ShotDir.empty() ? "" : "\\", (int)Frame);
-		Backend_Request_Screenshot(path, 0, 0, 0, 0, 0, 0);
+		if (_PauseScreenCapture) {
+			unsigned short const key = ScreenCapture_Bound_Key();
+			DebugString("[VIEWDIAG] pause: screen capture key=0x%X at frame %d\n", (unsigned)key, (int)Frame);
+			if (key != 0) {
+				Shell_Push_Key(key);
+			} else {
+				Execute_Command("ScreenCapture");
+			}
+		} else {
+			char path[300];
+			snprintf(path, sizeof(path), "%s%sPAUSE_%d.BMP", _ShotDir.c_str(), _ShotDir.empty() ? "" : "\\", (int)Frame);
+			Backend_Request_Screenshot(path, 0, 0, 0, 0, 0, 0);
+		}
 	}
 	if (_PausePasses >= _PauseHold) {
 		_PauseState = 2;
@@ -5558,6 +6061,12 @@ bool Viewdiag_Lamp_Marks(void)
 }
 
 
+bool Viewdiag_Hold_Detail(void)
+{
+	return(_HoldDetail);
+}
+
+
 int Viewdiag_Edge_Debug(void)
 {
 	return(_EdgeDebug);
@@ -5591,6 +6100,12 @@ int Viewdiag_Spot_Debug(void)
 float Viewdiag_Light_Tune(int index, float fallback)
 {
 	return((index >= 0 && index < _LightTuneCount) ? _LightTune[index] : fallback);
+}
+
+
+bool Viewdiag_Play_Over(void)
+{
+	return(_ZoomPlayOver);
 }
 
 

@@ -58,10 +58,12 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "badlandsfloodruntime.h"
 #include "habitatmap.h"
 #include "startpospick.h"
 #include "campaignloadside.h"
 #include "loseprompt.h"
+#include "shellsetup.h"
 
 #include "aichatterctl.h"
 
@@ -82,9 +84,13 @@
 #include "cliffjump.h"
 #include "cliffcollapse.h"
 #include "infantryphysicsfx.h"
+#include "plantfall.h"
 #include "icefx.h"
 #include "narrowhigh.h"
 #include "archbridge.h"
+#include "bridge3d.h"
+#include "lowbridge3d.h"
+#include "narrowbridge3d.h"
 #include "suspension.h"
 #include "upgradesell.h"
 #include "taunt.h"
@@ -128,6 +134,8 @@
 #include "astar.h"
 #include "savemgr.h"
 #include "profile.h"
+#include "psoahead.h"
+#include "video.h"
 #include "playercolors.h"
 #include "playstats.h"
 #include "achievements.h"
@@ -135,6 +143,7 @@
 #include "flare.h"
 #include "dropmode.h"
 #include "buildplan.h"
+#include "buildlevelplan.h"
 #include "paveplan.h"
 #include "wallrise.h"
 #include "wallsight.h"
@@ -145,11 +154,17 @@
 #include "collapsefx.h"
 #include "structfx.h"
 #include "hitsparks.h"
+#include "hdpictures.h"
 #include "rollerfx.h"
 #include "amphibfx.h"
 #include "leapfx.h"
 #include "gpubirds.h"
 #include "gpucrowds.h"
+#include "gpumesh.h"
+#include "gpushell.h"
+#include "gpusprite.h"
+#include "gputerrain.h"
+#include "groundrail.h"
 #include "shaderfx.h"
 #include "spritefx.h"
 #include "ordermode.h"
@@ -157,6 +172,7 @@
 #include "scoutorder.h"
 #include "bench.h"
 #include "building.h"
+#include "building3d.h"
 #include "builtype.h"
 #include "campaign.h"
 #include "campaignback.h"
@@ -167,6 +183,7 @@
 #include "cell.h"
 #include "cheats.h"
 #include "cloak.h"
+#include "commander.h"
 #include "computerlevel.h"
 #include "conquer.h"
 #include "convert.h"
@@ -188,6 +205,9 @@
 #include "houstype.h"
 #include "incdec.h"
 #include "infantry.h"
+#include "creature3d.h"
+#include "sign3d.h"
+#include "infantry3d.h"
 #include "infatype.h"
 #include "init.h"
 #include "inline.h"
@@ -198,9 +218,11 @@
 #include "isotype.h"
 #include "language/language.h"
 #include "light.h"
+#include "liveplay.h"
 #include "loadscreen.h"
 #include "logic.h"
 #include "mainopt.h"
+#include "mapbounds.h"
 #include "mapfix.h"
 #include "mapgen.h"
 #include "mapsel.h"
@@ -266,9 +288,12 @@
 #include "terrain.h"
 #include "theme.h"
 #include "tiberium.h"
+#include "tiberium3d.h"
 #include "tibflora.h"
 #include "tracker.h"
+#include "treemesh.h"
 #include "trigger.h"
+#include "tunnel3d.h"
 #include "trigsound.h"
 #include "kamikazetracker.h"
 #include "trigtype.h"
@@ -279,12 +304,14 @@
 #include "audiolog.h"
 #include "unittype.h"
 #include "vein.h"
+#include "vehicle3d.h"
 #include "veteranlogic.h"
 #include "vox.h"
 #include "wave.h"
 #include "waypoint.h"
 #include "win.h"
 #include "wsproto.h"
+#include "xstraw.h"
 
 #include "bench.hh"
 
@@ -316,6 +343,8 @@ static void Offer_Sight_Discoveries(void);
 static Cell const Clip_Scatter(Cell const & cell, int maxdist);
 static Cell const Clip_Move(Cell const & cell, FacingType facing, int dist);
 static void Multiplayer_Last_Minute_Fixups(bool official = true);
+static void Apply_Map_Fixes(CCINIClass & ini, char const * fname);
+static void Finish_Scenario_Read(bool with_progress);
 static char const * Pick_Load_Background_Name(Point2D & text_pos, char const * scenario_fname);
 
 
@@ -467,6 +496,49 @@ void ScenarioClass::Reset(void)
 }
 
 
+static int _LifeformsOverride = -1;
+static bool _IsLeavingOutLifeforms = false;
+
+
+void Scenario_Set_Lifeforms_Override(int mode)
+{
+	_LifeformsOverride = (mode < 0) ? -1 : (mode > 0 ? 1 : 0);
+}
+
+
+int Scenario_Get_Lifeforms_Override(void)
+{
+	return(_LifeformsOverride);
+}
+
+
+/// <summary>
+/// Did the player switch the Tiberium creatures of the map being read off? Those the map places itself stay out as well then.
+/// </summary>
+bool Scenario_Leaves_Out_Lifeforms(void)
+{
+	return(_IsLeavingOutLifeforms);
+}
+
+
+bool ScenarioClass::Allows_Tiberium_Lifeforms(void) const
+{
+	if (Session.Type == GAME_NORMAL) {
+		return(IsTiberiumDeathToVisceroid);
+	}
+	if (!IsTiberiumDeathToVisceroid || !Special.IsVisceroid) {
+		return(false);
+	}
+	if (Session.IsWDT) {
+		WDTTerritory const * const territory = WDT_Get_Territory(Session.WDTTerritory);
+		if (territory != NULL && !territory->TiberiumCreatures) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+
 /***********************************************************************************************
  * Start_Scenario -- Starts the scenario.                                                      *
  *                                                                                             *
@@ -488,6 +560,7 @@ void ScenarioClass::Reset(void)
 bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 {
 	_StartWentBack = false;
+	Commander::Auto_Backup_Stop();
 
 	if ((name == NULL || strlen(name) == 0) && campaign != CAMPAIGN_NONE) {
 		if (Debug_ForceScenario == true) {
@@ -497,7 +570,21 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 		}
 	}
 
+	if (LivePlay::Pending()) {
+		briefing = false;
+		campaign = CAMPAIGN_NONE;
+	}
+
 	Scen->Campaign = campaign;
+
+	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+		OutList.clear();
+		DoList.clear();
+	}
+
+	if (!Spawner_Background()) {
+		Shell_Prefetch_Display_Modes();
+	}
 
 	DebugString("\n----- Starting scnenario: %s -----\n", name);
 	DebugString("Player Count: %d\n", Session.Players.Count());
@@ -507,16 +594,27 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 
 	// A campaign mission takes the options row; the setting is saved with the game.
 	if (Session.Type == GAME_NORMAL) {
+		_LifeformsOverride = -1;
+		if ((campaign != CAMPAIGN_NONE && Scen->Scenario <= 1) || LivePlay::Pending()) {
+			Scen->Special.Init();
+			Special.Init();
+		}
 		Session.Options.MultipleQueues = Options.CampaignBuildQueues;
 		Session.Options.FriendlyFire = true;
 		Session.Options.SharedCredits = false;
 		Session.Options.AmbientTrains = false;
 		Session.Options.UrbanCivilians = false;
+	} else if (Session.Type != GAME_SKIRMISH) {
+		_LifeformsOverride = -1;
 	}
 
 	Theme.Stop();
 
-	if ((briefing == true) && (campaign != CAMPAIGN_NONE) && (Scen->Scenario == 1)) {
+	bool const headless_bench = (Spawner_Benchmark_Frames() > 0 || Spawner_Background());
+	if (headless_bench) {
+		briefing = false;
+	}
+	if (!headless_bench && (briefing == true) && (campaign != CAMPAIGN_NONE) && (Scen->Scenario == 1)) {
 		Play_Campaign_Intro(Campaigns[Scen->Campaign]);
 	}
 
@@ -527,7 +625,7 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	**	mission behind the objectives and waits for the player. The movies are named in the
 	**	map, so it is looked at for them first.
 	*/
-	bool shell_briefing = Session.Type == GAME_NORMAL && !Debug_Map && !Viewdiag_Active() && Shell_Dialogs_Available();
+	bool shell_briefing = !headless_bench && Session.Type == GAME_NORMAL && !LivePlay::Pending() && !Debug_Map && !Viewdiag_Active() && Shell_Dialogs_Available();
 	bool movies_played = false;
 	if (shell_briefing) {
 		CCFileClass file(name);
@@ -568,6 +666,7 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	}
 
 	if (!Read_Scenario(name)) {
+		_LifeformsOverride = -1;
 		AIProfileControl::Disarm_Skirmish_Setup();
 		Shell_Load_Screen_End();
 		return(false);
@@ -668,7 +767,7 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	}
 
 	// The dropship screen is for a player alone against the computer.
-	if (Scen->StartingDropships > 0 && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
+	if (!headless_bench && !LivePlay::Pending() && Scen->StartingDropships > 0 && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
 		Dropship_Screen();
 	}
 
@@ -694,11 +793,13 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	HiddenSurface->Fill(0);
 	Update_Visible_Surface();
 
-	Scen->ElapsedTimer.Start();
-	SaveManager.Autosave.Schedule(Frame);
-	SaveManager.Quick_Save_Begin_Match();
+	if (!LivePlay::Pending()) {
+		Scen->ElapsedTimer.Start();
+		SaveManager.Autosave.Schedule(Frame);
+		SaveManager.Quick_Save_Begin_Match();
+	}
 
-	if (Session.Type == GAME_NORMAL) {
+	if (Session.Type == GAME_NORMAL && !LivePlay::Pending()) {
 		/*
 		 * A mission is named by how hard it is rather than by the slot the computer plays at,
 		 * and the two run opposite ways: the computer on its easiest table is the hardest game.
@@ -792,7 +893,7 @@ void Lock_Scenario_Input(void)
 	bool const was_locked = Scen->IsInputLocked;
 	Map.Abort_Drag_Select();
 
-	if (!Scen->IsInputLocked) {
+	if (!Scen->IsInputLocked && !LivePlay::Active()) {
 		Hide_Mouse();
 	}
 
@@ -818,7 +919,7 @@ void Lock_Scenario_Input(void)
 void Unlock_Scenario_Input(void)
 {
 	bool const was_locked = Scen->IsInputLocked;
-	if (Scen->IsInputLocked == true) {
+	if (Scen->IsInputLocked == true && (!LivePlay::Active() || (MouseCursor != NULL && MouseCursor->Is_Hidden()))) {
 		Show_Mouse();
 	}
 
@@ -969,7 +1070,8 @@ TheaterType Map_File_Theater(char const * filename)
 /// </summary>
 std::string Theater_Missing_Text(char const * map, TheaterType theater)
 {
-	char const * const landscape = (theater == THEATER_PACIFICNW) ? Fetch_String(TXT_BIOME_PACIFICNW)
+	char const * const landscape = (theater == THEATER_BADLANDS) ? Fetch_String(TXT_BIOME_BADLANDS)
+		: (theater == THEATER_PACIFICNW) ? Fetch_String(TXT_BIOME_PACIFICNW)
 		: ((theater == THEATER_TOKYO) ? Fetch_String(TXT_BIOME_TOKYO) : Theaters[theater].Name);
 	// An older language library answers with an empty string.
 	char const * format = Fetch_String(TXT_THEATER_MISSING);
@@ -1015,9 +1117,7 @@ bool Read_Scenario(char const * fname)
 	}
 
 	BStart(BENCH_SCENARIO);
-	if (Spawner_Benchmark_Frames() > 0) {
-		FrameProf::Load_Begin();
-	}
+	FrameProf::Load_Begin();
 
 	Scen->IsReadingScenario = true;
 	ScenarioInit++;
@@ -1031,6 +1131,10 @@ bool Read_Scenario(char const * fname)
 	} else {
 		Scen->IsRandom = false;
 		DebugString("Scen->IsRandom = false\n");
+	}
+
+	if (LivePlay::Pending()) {
+		LivePlay::Note_Scenario_Start(Scen->IsRandom ? nullptr : name);
 	}
 
 	if (!Debug_Map) {
@@ -1080,6 +1184,15 @@ bool Read_Scenario(char const * fname)
 		if (!Theater_Is_Installed(Map_File_Theater(name))) {
 			state = ScenarioState::TheaterMissing;
 		} else if (RandomMapGen.SeedData.Load(name)) {
+			if (Session.Type == GAME_SKIRMISH && _LifeformsOverride >= 0) {
+				RandomMapGen.SeedData.TiberiumWildlife = (_LifeformsOverride > 0)
+					? std::max(RandomMapGen.SeedData.TiberiumWildlife, 30)
+					: 0;
+				_LifeformsOverride = -1;
+			} else if (Session.Type != GAME_SKIRMISH) {
+				_LifeformsOverride = -1;
+			}
+			FrameProf::Load_Mark("map_settings");
 			// Every player builds the same map from the file, so a map without all its starts stops every player alike.
 			if (RandomMapGen.Generate_Random_Map(false, NULL)) {
 				ScenarioGround = RMG_Ground_Checksum();
@@ -1122,16 +1235,29 @@ bool Read_Scenario(char const * fname)
 		}
 
 		DebugString("Error - %s\n", text);
+		bool const was_suspended = Session.Suspended;
+		Session.Suspended = true;
 		WWMessageBox().Process(text, TXT_OK);
+		Session.Suspended = was_suspended;
 
 		BEnd(BENCH_SCENARIO);
+		_LifeformsOverride = -1;
 		ScenarioInit--;
 		Scen->IsReadingScenario = false;
 		Shell_Load_Screen_End();
 		return(false);
 	}
+	_LifeformsOverride = -1;
+
+	Finish_Scenario_Read(true);
+	DebugString("[LOAD] %s in %s\n", name, FrameProf::Load_End().c_str());
+
+	return(true);
+}
 
 
+static void Finish_Scenario_Read(bool with_progress)
+{
 	/*
 	**	For multiplayer games, initialize the inter-player message system.
 	**	Do this after loading the scenario, so the map's upper-left corner is
@@ -1152,29 +1278,62 @@ bool Read_Scenario(char const * fname)
 	Fill_In_Data();
 	NarrowHigh::Read_Wrecks();
 	ArchBridge::Read_Map();
+	Bridge3D::Read_Map();
+	LowBridge3D::Read_Map();
+	NarrowBridge3D::Read_Map();
+	Tunnel3D::Read_Map();
+	GroundRail::Read_Map();
 	Suspension::Read_Map();
 	UnitChatter::Has_Audio_Samples();	// Warm chatter/build-selection INI tables during load, not on first unit click.
 	TerrainTypeClass::Load_Living_Art();
+	HdPictures::Read_Ahead();
 	FrameProf::Load_Mark("fill_in_data");
 
-	Session.Update_Progress(100 + (Scen->IsRandom ? 100 : 0));
+	if (GpuTerrain_World_View_Active() && GpuMesh_Available()) {
+		Building3D::Preload_Scenario();
+		Vehicle3D::Preload_Scenario();
+		Infantry3D::Preload_Scenario();
+		Creature3D::Preload_Scenario();
+		Sign3D::Preload_Scenario();
+		Tiberium3D::Preload_Scenario();
+		TreeMesh::Preload_Scenario();
+		Bridge3D::Preload_Scenario();
+		LowBridge3D::Preload_Scenario();
+		NarrowBridge3D::Preload_Scenario();
+		Tunnel3D::Preload_Scenario();
+		// Alone the map opens when its models are in, so none stands as a voxel or a sprite at first; other players are not kept waiting.
+		GpuMesh_Preload_Flush((Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) ? 10000 : 2500);
+		PsoAhead::Finish(3000);
+		HdPictures::Read_Structures();
+		GpuSprite_Match_Begins();
+		Tactical_Match_Begins();
+		Video_Match_Begins();
+	}
+	FrameProf::Load_Mark("models");
+
+	if (with_progress) {
+		Session.Update_Progress(100 + (Scen->IsRandom ? 100 : 0));
+	}
 
 	Session.SawGameCompletion = false;
 	Session.OutOfSync = false;
 	Sync_Report_Reset();
 	Sync_Recorder_Arm();
 
-	bool all_loaded = Wait_For_Players_To_Load();
-	FrameProf::Load_Mark("wait_for_players");
+	bool all_loaded = true;
+	if (with_progress) {
+		all_loaded = Wait_For_Players_To_Load();
+		FrameProf::Load_Mark("wait_for_players");
 
-	if (Session.Type == GAME_INTERNET) {
-		Session.Init_Fixed_Alliances();
+		if (Session.Type == GAME_INTERNET) {
+			Session.Init_Fixed_Alliances();
+		}
 	}
 
 	ScenarioInit--;
 	Offer_Sight_Discoveries();
 
-	if (!Debug_Map) {
+	if (with_progress && !Debug_Map) {
 		if (all_loaded) {
 
 			Call_Back();
@@ -1191,17 +1350,146 @@ bool Read_Scenario(char const * fname)
 
 	Scen->IsReadingScenario = false;
 
-	Progress.End();
+	if (with_progress) {
+		Progress.End();
 
-	// A campaign briefing stays up for the player to say when they are ready.
-	if (!Shell_Load_Screen_Holds()) {
-		Shell_Load_Screen_End();
+		// A campaign briefing stays up for the player to say when they are ready.
+		if (!Shell_Load_Screen_Holds()) {
+			Shell_Load_Screen_End();
+		}
+
+		FrameProf::Load_Mark("load_screen_end");
+		BEnd(BENCH_SCENARIO);
+	}
+}
+
+
+bool Parse_Scenario_Text(char const * bytes, int length, char const * filename, CCINIClass & ini)
+{
+	if (!LivePlay::Active() || bytes == NULL || length <= 0) {
+		return(false);
 	}
 
-	FrameProf::Load_Mark("load_screen_end");
-	BEnd(BENCH_SCENARIO);
+	BufferStraw straw(bytes, length);
+	if (ini.Load(straw, true, false) == 0) {
+		return(false);
+	}
+
+	if (filename != NULL && filename[0] != '\0') {
+		Apply_Map_Fixes(ini, filename);
+	}
+
+	if (!ini.Section_Present("Basic") || !ini.Section_Present("Map") || !ini.Is_Present("Map", "Size")) {
+		return(false);
+	}
+
+	Rect const size = ini.Get_Rect("Map", "Size", Rect(0, 0, 0, 0));
+	if (!MapBounds::Size_Fits(size.Width, size.Height, MAP_SIZE_SUM_MAX)) {
+		return(false);
+	}
+
+	Rect const local = ini.Get_Rect("Map", "LocalSize", size);
+	if (!local.Is_Valid()) {
+		return(false);
+	}
+
+	TheaterType const theater = ini.Get_TheaterType("Map", "Theater", THEATER_TEMPERATE);
+	if (theater == THEATER_NONE || !Theater_Is_Installed(theater)) {
+		return(false);
+	}
+
+	if (Session.Type == GAME_NORMAL) {
+		AddonType const req = (AddonType)ini.Get_Int("Basic", "RequiredAddOn", ADDON_BASE_GAME);
+		int const houses = ini.Entry_Count("Houses");
+		if (!Addon_Installed(req) || !ini.Section_Present("Houses") || houses <= 0) {
+			return(false);
+		}
+		char player[64] = "";
+		if (ini.Get_String("Basic", "Player", "", player, sizeof(player)) > 0) {
+			bool found = false;
+			for (int i = 0; i < houses && !found; ++i) {
+				char hname[64] = "";
+				if (ini.Get_String("Houses", ini.Get_Entry("Houses", i), "", hname, sizeof(hname)) > 0
+					&& stricmp(hname, player) == 0) {
+					found = true;
+				}
+			}
+			if (!found) {
+				return(false);
+			}
+		}
+	}
 
 	return(true);
+}
+
+
+ScenarioState Reload_Scenario_INI(CCINIClass const & ini, char const * filename)
+{
+	if (!LivePlay::Active()) {
+		return(ScenarioState::NotRead);
+	}
+
+	CampaignType const campaign = Scen->Campaign;
+	int const scenario = Scen->Scenario;
+	char name[_MAX_PATH] = "";
+	if (filename != NULL) {
+		strncpy(name, filename, sizeof(name) - 1);
+		name[sizeof(name) - 1] = '\0';
+	}
+
+	Frame = 0;
+	if (TournamentTime > 0) {
+		TournamentTimer = TournamentTime * TICKS_PER_MINUTE;
+	}
+
+	ScenarioGround = 0;
+	Scen->IsRandom = false;
+	Scen->IsReadingScenario = true;
+	ScenarioInit++;
+	Scen->Set_Scenario_Name(name);
+	Scen->BriefingText[0] = '\0';
+	Scen->NextScenarioName[0] = '\0';
+	Scen->AltNextScenarioName[0] = '\0';
+	for (int i = 0; i < ARRAY_SIZE(Scen->GlobalFlags); ++i) {
+		Scen->GlobalFlags[i].VariableName[0] = '\0';
+		Scen->GlobalFlags[i].Number = 0;
+		Scen->GlobalFlags[i].Value = false;
+	}
+	Scen->IsGlobalChanged = false;
+	if (Session.Type == GAME_NORMAL) {
+		Scen->Special.Init();
+		Special.Init();
+		new (&Environment) EnvironmentClass;
+	}
+
+	GameModes::Reset();
+
+	ScenarioState const state = Read_Scenario_INI(ini, false);
+	_LifeformsOverride = -1;
+
+	Scen->Set_Scenario_Name(name);
+	Scen->Campaign = campaign;
+	Scen->Scenario = scenario;
+
+	if (state != ScenarioState::Ok) {
+		ScenarioInit--;
+		Scen->IsReadingScenario = false;
+		return(state);
+	}
+
+	Scen->IsGlobalChanged = false;
+	Finish_Scenario_Read(false);
+
+	if (!Has_Active_Playthrough_Run()) {
+		Begin_New_Playthrough_Run();
+	}
+	Scen->RunId = Active_Playthrough_Run_Id();
+	AIProfileControl::Disarm_Skirmish_Setup();
+	AIProfileControl::Match_Start(Scen->ScenarioName);
+	AIChatterControl::Reset();
+
+	return(ScenarioState::Ok);
 }
 
 
@@ -1401,10 +1689,15 @@ void Fill_In_Data(void)
  *=============================================================================================*/
 void Post_Load_Game(void)
 {
+	_LifeformsOverride = -1;
+	if (LivePlay::Active()) {
+		Special = Scen->Special;
+	}
 	BuildingTypeClass::Post_Load_Game();
 	TiberiumClass::Post_Load_Game();
 	TiberiumFlora::Rules_Changed();
 	TerrainTypeClass::Load_Living_Art();
+	HdPictures::Read_Ahead();
 	VeinholeMonsterClass::Init(Scen->Theater);
 
 	Map.Post_Load_Radar_Fixup();
@@ -1430,6 +1723,11 @@ void Post_Load_Game(void)
 	AnimClass::Post_Load_Game();
 	NarrowHigh::Read_Wrecks();
 	ArchBridge::Read_Map();
+	Bridge3D::Read_Map();
+	LowBridge3D::Read_Map();
+	NarrowBridge3D::Read_Map();
+	Tunnel3D::Read_Map();
+	GroundRail::Read_Map();
 	Suspension::Read_Map();
 	TrigSound::Resume_After_Load();
 
@@ -1442,7 +1740,23 @@ void Post_Load_Game(void)
 		}
 	}
 	BuildingClass::Post_Load_Multi_Docks();
+
+	// Only a building made for the map lists itself, not one that was loaded. Without the list damaged vehicles of the
+	// computer find no depot.
+	UnitRepairFacilities.Clear();
+	for (int i = 0; i < Buildings.Count(); i++) {
+		if (Buildings[i] != NULL && Buildings[i]->Class != NULL && Buildings[i]->Class->IsCanUnitRepair) {
+			UnitRepairFacilities.Add(Buildings[i]);
+		}
+	}
 	LightSourceClass::Relight_Map();
+	for (int i = 0; i < Buildings.Count(); i++) {
+		if (Buildings[i] != NULL) {
+			Buildings[i]->Reclaim_Anims();
+		}
+	}
+	SimCrowd::Post_Load();
+	RoadTraffic::Post_Load();
 
 	Scen->ScorePlayerColor.reset();
 	Scen->ScoreEnemyColor.reset();
@@ -1452,6 +1766,9 @@ void Post_Load_Game(void)
 			CCINIClass scen_ini;
 			if (scen_ini.Load(scen_file, false)) {
 				Scen->Read_Score_Colors(scen_ini);
+				if (LoadedSaveVersion < SaveStamps::Turns_Posts_Pads) {
+					GasVents::Read_Map(scen_ini);
+				}
 			}
 		}
 	}
@@ -1481,12 +1798,19 @@ void Post_Load_Game(void)
  *=============================================================================================*/
 void Clear_Scenario(void)
 {
+	BadlandsFlood::Reset();
+	// Preserve a pending skirmish Lifeforms override only across the preparatory clear inside Read_Scenario.
+	if (Session.Type != GAME_SKIRMISH || Scen == NULL || !Scen->IsReadingScenario) {
+		_LifeformsOverride = -1;
+	}
+
 	// The objects deleted below may draw random numbers; the scenario to come goes on with the numbers as they were.
 	Random2Class const random = Scen->RandomNumber;
 
 	Sync_Recorder_Disarm();
 	MapGeneratorClass::Invalidate_Init_Cache();
 	RenderInterp::Clear();
+	GroundMarkSystem::Clear();
 	Objective::Clear();
 	TutorialText.Clear_Overrides();
 	TrigSound::Clear();
@@ -1513,9 +1837,11 @@ void Clear_Scenario(void)
 	Drop_LZ_Clear();	// So does Orbital Drop landing zone mode (dropmode.h).
 	BuildPlan::Clear();	// And the queued wall plans and waiting placements (buildplan.h).
 	PavePlan::Clear();	// And a pavement drag in progress (paveplan.h).
+	BuildLevelPlan::Clear();	// And a carried building's levelling preview (buildlevelplan.h).
 	WallRise::Clear();	// And the walls drawn rising (wallrise.h).
 	CollapseFX::Clear();	// And the structures drawn collapsing (collapsefx.h).
 	InfantryPhysicsFX::Clear();	// And flung/crushed infantry ragdolls.
+	PlantFall::Clear();	// And the plants drawn falling (plantfall.h).
 	StructFX::Clear();	// And the upgrades drawn settling (structfx.h).
 	LeapFX::Clear();	// Cliff leaps drawn in progress (leapfx.h).
 	AmphibFX::Clear();	// Amphibious shoreline transitions and splashes (amphibfx.h).
@@ -1523,8 +1849,10 @@ void Clear_Scenario(void)
 	RollerFX::Clear();	// And the turning drums and their sparks (rollerfx.h).
 	ShaderFX::Crate_Clear();	// And map crate appear/disappear/capture visual events.
 	ShaderFX::Contrail_Clear();
+	ShaderFX::Burrow_Clear();
 	GpuBirds::Clear();
 	GpuCrowds::Clear();
+	Observer_View_Reset();
 	SpriteFx_Crate_Clear();
 	CommandStats::Clear();	// And every house's command counts (cmdstats.h).
 	Order_Mode_Clear();	// And a latched command bar order mode (ordermode.h).
@@ -1649,6 +1977,9 @@ void Clear_Scenario(void)
 }
 
 
+static void Lose_Scenario(bool leaving, bool fighting);
+
+
 static void Capture_Skirmish_End_Snapshot(bool watching)
 {
 	// The still is taken before the battlefield stops rendering, for the front end to show.
@@ -1694,6 +2025,8 @@ void Do_Win(void)
 
 	ScenarioActive = false;
 	TacticalActive = false;
+	GpuShell_Clear_Hud_Super();
+	GpuShell_Clear_Hud_Cameos();
 	TrigSound::Clear();
 	KamikazeTracker::Clear();
 	TemplatedText::Clear();
@@ -1709,7 +2042,7 @@ void Do_Win(void)
 	// The result goes to the player's profile now, before any score screen or movie that
 	// the player might leave early. A match that used cheats is unrated: a campaign win is
 	// only marked completed, and nothing else is recorded (cheats.h).
-	if (!Session.Play && !Cheats::Match_Unrated()) {
+	if (!LivePlay::Active() && !Session.Play && !Cheats::Match_Unrated()) {
 		int const seconds = (int)(Scen->ElapsedTimer.Value() / TIMER_SECOND);
 
 		if (Session.Type == GAME_NORMAL) {
@@ -1717,7 +2050,7 @@ void Do_Win(void)
 		} else if (Session.Type == GAME_SKIRMISH && !PlayerPtr->IsObserver) {
 			Profiles.Record_Skirmish(true, seconds);
 		}
-	} else if (!Session.Play && Session.Type == GAME_NORMAL) {
+	} else if (!LivePlay::Active() && !Session.Play && Session.Type == GAME_NORMAL) {
 		Profiles.Record_Mission_Completed_Unrated((int)Scen->Campaign, Scen->ScenarioName);
 	}
 	Achievements_Match_End(STATS_WIN);
@@ -1831,7 +2164,7 @@ void Do_Win(void)
 		*/
 		if (Scen->IsEndOfGame) {
 			if (Scen->Campaign != CAMPAIGN_NONE) {
-				if (!Cheats::Match_Unrated()) {
+				if (!LivePlay::Active() && !Cheats::Match_Unrated()) {
 					Profiles.Record_Campaign_Complete((int)Scen->Campaign);
 				}
 				Play_Movie(Campaigns[Scen->Campaign]->FinalMovie);
@@ -1902,11 +2235,13 @@ void Do_Win(void)
 
 	Show_Mouse();
 
-	Environment.Store();
+	if (!LivePlay::Active()) {
+		Environment.Store();
+	}
 
 	for (;;) {
 		// Map selection has settled which mission comes next, so the campaign can be resumed there.
-		if (Session.Type == GAME_NORMAL && !Session.Play) {
+		if (!LivePlay::Active() && Session.Type == GAME_NORMAL && !Session.Play) {
 			Profiles.Record_Resume((int)Scen->Campaign, Scen->Scenario + 1, Scen->ScenarioName);
 		}
 
@@ -1917,13 +2252,13 @@ void Do_Win(void)
 		*/
 		if (!Session.Play) {
 			if (Campaign_Hop_Button(choice) == HOP_BUTTON_BACK) {
-				Shell_Load_Screen_Back("BACK", "TO CHOOSE ANOTHER MISSION");
+				Shell_Load_Screen_Back("BACK");
 			} else {
-				Shell_Load_Screen_Back("MAIN MENU", "FOR THE MAIN MENU");
+				Shell_Load_Screen_Back("MAIN MENU");
 			}
 		}
 		bool const started = Start_Scenario(Scen->ScenarioName, true, Scen->Campaign);
-		Shell_Load_Screen_Back(nullptr, nullptr);
+		Shell_Load_Screen_Back(nullptr);
 		CampaignHopStepType const step = Campaign_Hop_Step(started, Start_Scenario_Went_Back(), choice);
 		if (started) {
 			break;
@@ -2014,6 +2349,18 @@ void Do_Win(void)
  *=============================================================================================*/
 void Do_Lose(void)
 {
+	Lose_Scenario(false, false);
+}
+
+
+/// <summary>
+/// Ends the scenario as lost.
+/// </summary>
+/// <param name="leaving">The local player was beaten earlier and quits the match it watches. The network closes before
+/// the score screen, so the other machines see it go as they see any player go; a tour battle stays open.</param>
+/// <param name="fighting">Others fight on, so the score screen names no winner.</param>
+static void Lose_Scenario(bool leaving, bool fighting)
+{
 	// The result goes to the player's service record first, so nothing below can end the
 	// game another way and count it twice.
 	Play_Stats_Record(STATS_LOSS);
@@ -2024,12 +2371,18 @@ void Do_Lose(void)
 
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		if (!Session.Play) {
-			Wait_For_End_Of_Queue();
+			if (leaving) {
+				Shutdown_Network();
+			} else {
+				Wait_For_End_Of_Queue();
+			}
 		}
 	}
 
 	ScenarioActive = false;
 	TacticalActive = false;
+	GpuShell_Clear_Hud_Super();
+	GpuShell_Clear_Hud_Cameos();
 	TrigSound::Clear();
 	KamikazeTracker::Clear();
 	TemplatedText::Clear();
@@ -2043,7 +2396,7 @@ void Do_Lose(void)
 
 	Theme.Queue_Song(THEME_QUIET);
 
-	if (!Session.Play && !Cheats::Match_Unrated()) {
+	if (!LivePlay::Active() && !Session.Play && !Cheats::Match_Unrated()) {
 		int const seconds = (int)(Scen->ElapsedTimer.Value() / TIMER_SECOND);
 
 		if (Session.Type == GAME_NORMAL) {
@@ -2054,7 +2407,9 @@ void Do_Lose(void)
 		}
 	}
 	Achievements_Match_End(STATS_LOSS);
-	WDT_Challenge_Judge(false);
+	if (!leaving) {
+		WDT_Challenge_Judge(false);
+	}
 
 	/*
 	**	If this is a multiplayer game, clear the game's name so we won't respond
@@ -2070,12 +2425,15 @@ void Do_Lose(void)
 	int const wait_seconds = Session.Type == GAME_NORMAL ? 15 : 5;
 	int timeout = TickCount + (TIMER_SECOND * wait_seconds);
 
-	while (Is_Speaking() && (timeout > TickCount)) {
+	while (!leaving && Is_Speaking() && (timeout > TickCount)) {
 		Call_Back();
 	}
 
 	Stop_Speaking();
 	Audio.Stop_Effects();
+	if (leaving) {
+		Speak(VOX_CONTROL_EXIT, true);
+	}
 
 	/*
 	**	Stop here if this is a multiplayer game.
@@ -2091,7 +2449,7 @@ void Do_Lose(void)
 			if (Session.SkipScoreScreen || Scen->IsSkipScore) {
 				DebugString("Passing over the score screen.\n");
 			} else {
-				if (!Shell_Score_Screen(false)) {
+				if (!Shell_Score_Screen(false, fighting)) {
 					Multi_Score_Presentation();
 				}
 			}
@@ -2103,13 +2461,13 @@ void Do_Lose(void)
 			}
 
 			MovieSkip::LocalScope local;
-			if (!watching) {
+			if (!watching && !leaving) {
 				Play_Movie(Scen->LoseMovie);
 			}
 		}
 
 		if (Session.IsWDT && !Session.Play && !watching && !Cheats::Match_Unrated()) {
-			WDT_Note_Outcome(WDT_OUTCOME_LOSE);
+			WDT_Note_Outcome(leaving ? WDT_OUTCOME_ABORT : WDT_OUTCOME_LOSE);
 		}
 
 		GameActive = false;
@@ -2211,6 +2569,8 @@ void Do_Restart(void)
 {
 	ScenarioActive = false;
 	TacticalActive = false;
+	GpuShell_Clear_Hud_Super();
+	GpuShell_Clear_Hud_Cameos();
 
 	Scen->ElapsedTimer.Stop();
 	Stop_Ingame_Movie();
@@ -2247,11 +2607,33 @@ void Do_Restart(void)
 /// </summary>
 void Do_Abort(void)
 {
+	/*
+	**	A beaten player who stops watching has lost the match, unless an ally has just won
+	**	it for both.
+	*/
+	if (Session.Type != GAME_NORMAL && !Session.Play && PlayerPtr->IsHuman && PlayerPtr->IsDefeated && !PlayerPtr->IsObserver) {
+		bool won = false;
+		bool lost = false;
+		for (int index = 0; index < Houses.Count(); index++) {
+			if (Houses[index] == NULL) {
+				continue;
+			}
+			won = won || Houses[index]->IsToWin;
+			lost = lost || Houses[index]->IsToLose;
+		}
+		if (!won) {
+			Lose_Scenario(true, !lost);
+			return;
+		}
+	}
+
 	Play_Stats_Record(STATS_ABORT);
 	Achievements_Match_End(STATS_ABORT);
 
 	ScenarioActive = false;
 	TacticalActive = false;
+	GpuShell_Clear_Hud_Super();
+	GpuShell_Clear_Hud_Cameos();
 	TrigSound::Clear();
 	KamikazeTracker::Clear();
 	TemplatedText::Clear();
@@ -2560,8 +2942,11 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 		Scen->CDifficulty = Session.CampaignCDifficulty;
 		Scen->Special.IsFogOfWar = false;
 		Special.IsFogOfWar = false;
-		Scen->Special.IsShroud = true;
-		Special.IsShroud = true;
+		bool const shroud = !LivePlay::Pending() && !LivePlay::Active();
+		Scen->Special.IsShroud = shroud;
+		Special.IsShroud = shroud;
+		Scen->Special.IsVisceroid = false;
+		Special.IsVisceroid = false;
 	} else {
 		GameModes::Apply_Forced(Session.Options);
 
@@ -2764,10 +3149,39 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	/*
 	**
 	*/
+	_IsLeavingOutLifeforms = Session.Type == GAME_SKIRMISH && _LifeformsOverride == 0;
 	if (Session.Type == GAME_NORMAL) {
+		_LifeformsOverride = -1;
 		Special.IsMCVDeploy = Scen->Special.IsMCVDeploy;
+		Special.IsVisceroid = Scen->Special.IsVisceroid;
 	} else {
+		int const life_override = (Session.Type == GAME_SKIRMISH) ? _LifeformsOverride : -1;
+		_LifeformsOverride = -1;
 		Special.IsDestroyBridges = Session.Options.BridgeDestruction;
+		if (is_mapgen || Scen->IsRandom) {
+			if (life_override >= 0) {
+				RandomMapGen.SeedData.TiberiumWildlife = (life_override > 0)
+					? std::max(RandomMapGen.SeedData.TiberiumWildlife, 30)
+					: 0;
+			}
+			bool const life_on = (RandomMapGen.SeedData.TiberiumWildlife > 0);
+			Scen->Special.IsVisceroid = life_on;
+			Special.IsVisceroid = life_on;
+			Scen->IsTiberiumDeathToVisceroid = life_on;
+		} else if (Session.IsWDT) {
+			WDTTerritory const * const territory = WDT_Get_Territory(Session.WDTTerritory);
+			bool const life_on = (territory == NULL || territory->TiberiumCreatures);
+			Scen->Special.IsVisceroid = life_on;
+			Special.IsVisceroid = life_on;
+			Scen->IsTiberiumDeathToVisceroid = life_on;
+		} else if (life_override >= 0) {
+			bool const life_on = (life_override > 0);
+			Scen->Special.IsVisceroid = life_on;
+			Special.IsVisceroid = life_on;
+			Scen->IsTiberiumDeathToVisceroid = life_on;
+		} else {
+			Special.IsVisceroid = Scen->Special.IsVisceroid;
+		}
 	}
 
 	// A skirmish never goes through the network setup that copies the truce across, so the
@@ -2838,7 +3252,7 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 
 	// The trigger types outlive a match; a skirmish or network match starts with no track record. The old match's
 	// teams were deleted by Clear_Scenario above, so their credit is already given.
-	if (Session.Type != GAME_NORMAL) {
+	if (Session.Type != GAME_NORMAL || LivePlay::Pending() || LivePlay::Active()) {
 		AI_Log(NULL, "TRIGRESET triggers=%d", AITriggerTypeClass::Reset_Counts());
 	}
 	FrameProf::Load_Mark("houses_teams_scripts_triggers");
@@ -3054,6 +3468,7 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	/*
 	**	Return with flag saying that the scenario file was read.
 	*/
+	BadlandsFlood::Rebuild_Channel_Map();
 	ScenarioInit--;
 
 	int save_init = ScenarioInit;
@@ -5072,6 +5487,7 @@ void ScenarioClass::Save(IStream * stream) const
 /// </summary>
 bool ScenarioClass::Load(IStream * stream)
 {
+	_LifeformsOverride = -1;
 	ElapsedTimer.Stop();
 
 	SaveStreamClass savestream(stream, SaveStreamClass::MODE_LOAD);
@@ -5910,6 +6326,7 @@ int Adjust_To_CPU_Timing(int time)
 /// </summary>
 void ScenarioClass::Compute_CRC(CRCEngine & crc) const
 {
+	BadlandsFlood::Compute_CRC(crc);
 	crc(Description);
 	crc(IntroMovie);
 	crc(BriefMovie);

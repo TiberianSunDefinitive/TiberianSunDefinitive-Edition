@@ -227,7 +227,18 @@ int main(void)
 	Flora_Pack(s, z, pw);
 	FloraStructure u = Flora_Unpack(z, pw);
 	Check(u.Valid && u.Base == s.Base && u.Crown == s.Crown && u.Top == s.Top && u.Axis == s.Axis
-		&& u.CrownHalf == s.CrownHalf && u.TrunkHalf == s.TrunkHalf, "pack and unpack agree");
+		&& u.CrownHalf == s.CrownHalf && u.TrunkHalf == s.TrunkHalf && !u.Bare, "pack and unpack agree");
+	// Fx_Flora_Bend removes the high byte to recover the reach and axis.
+	for (auto const & stem : { FloraStructure{ true, 0, 23, 50, 11, 6, 17, true }, FloraStructure{ true, 1, 61, 229, 255, 63, 255, true } }) {
+		Flora_Pack(stem, z, pw);
+		FloraStructure const decoded = Flora_Unpack(z, pw);
+		Check(decoded.Valid && decoded.Bare && decoded.Base == stem.Base && decoded.Crown == stem.Crown && decoded.Top == stem.Top
+			&& decoded.Axis == stem.Axis && decoded.TrunkHalf == stem.TrunkHalf && decoded.CrownHalf == stem.CrownHalf, "a bare stem keeps its full silhouette");
+		float const width_code = std::floor(pw / 65536.0f);
+		float const rest = pw - 65536.0f * width_code;
+		float const reach = std::floor(rest / 256.0f);
+		Check(reach == float(stem.CrownHalf) && rest - 256.0f * reach == float(stem.Axis) && reach < 2.5f * width_code, "bare stems skip branch flutter and preserve the crown in the shader");
+	}
 	Flora_Pack(FloraStructure{ false, 0, 0, 0, 0, 0, 0, false }, z, pw);
 	Check(z == 0.0f && !Flora_Unpack(z, pw).Valid, "an invalid structure packs to zero");
 

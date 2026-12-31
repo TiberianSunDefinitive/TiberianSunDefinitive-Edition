@@ -124,6 +124,11 @@ void Test_Armory_Pole_And_Anim(void)
 	Check(!TechFlagLogic::Use_Built_In_Armory_Pole("CAHOSP"), "CAHOSP uses ground corner pole");
 	Check(!TechFlagLogic::Use_Built_In_Armory_Pole(nullptr), "null ini name safe");
 	Check(TechFlagLogic::ARMORY_ZADJUST_EXTRA > 0, "CAARMR extra depth offset pulls flag forward");
+	Check(TechFlagLogic::Use_Deck_Mast("CAPLATN") && TechFlagLogic::Use_Deck_Mast("caplatw"), "platform variants mount on deck");
+	Check(!TechFlagLogic::Use_Deck_Mast("CAP") && !TechFlagLogic::Use_Deck_Mast(nullptr), "short and null names are safe");
+	Check(TechFlagLogic::Use_Roof_Pole("gaollw") && !TechFlagLogic::Use_Roof_Pole("GAOLLW_A"), "GAOLLW uses a roof pole, excluding its animation");
+	Check(TechFlagLogic::ROOF_POLE_X > 0 && TechFlagLogic::ROOF_POLE_Y < 0, "pole stands on the east roof corner");
+
 	Check(TechFlagLogic::Use_Hospital_Corner_Anchor("CAHOSP"), "CAHOSP uses tucked east wall anchor");
 	Check(TechFlagLogic::Use_Hospital_Corner_Anchor("cahosp"), "hospital anchor check is case-insensitive");
 	Check(!TechFlagLogic::Use_Hospital_Corner_Anchor("CAARMR"), "CAARMR does not use hospital anchor");

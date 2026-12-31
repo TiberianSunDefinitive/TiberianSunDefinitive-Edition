@@ -103,9 +103,11 @@ class LoadOptionsClass
 		 * on the kind of the newest save.
 		 */
 		static void Request_List(SaveListKind kind, bool locked);
+		// Select the previewed file in the next load dialog if it is still available.
+		static void Request_Selection(std::string const & file) {RequestedSelection = file;}
 		// The next Load() loads the newest save at once and shows the list only if that fails (the
 		// holotable menu's "load latest").
-		static void Request_Latest(void) {RequestedLatest = true;}
+		static void Request_Latest(void) {RequestedSelection.clear(); RequestedLatest = true;}
 		// The newest save of a kind: its file name and description, false with none.
 		bool Newest_File(SaveListKind kind, std::string & file, std::string & description);
 
@@ -190,6 +192,7 @@ class LoadOptionsClass
 		static SaveListKind RequestedKind;
 		static bool RequestedLocked;
 		static bool RequestedLatest;
+		inline static std::string RequestedSelection;
 
 	public:
 		/*

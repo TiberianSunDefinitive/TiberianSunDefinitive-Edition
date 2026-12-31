@@ -24,6 +24,7 @@
 #include "combat.h"
 #include "crc.h"
 #include "draw.h"
+#include "gpusprite.h"
 #include "house.h"
 #include "inline.h"
 #include "lightcon.h"
@@ -42,6 +43,7 @@
 #include "tracker.h"
 #include "vanimtype.h"
 #include "vanimsound.h"
+#include "vehicle3d.h"
 #include "voc.h"
 #include "voxdrsys.h"
 
@@ -184,6 +186,9 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 {
 	if (!Scen->Special.IsFogOfWar || !Map.Is_Fogged_Apparent(Coord(Position))) {
 		Point2D point = xpoint;
+		if (!IsInvisible && GpuSprite_Skip_Cpu && Vehicle3D_Draw_Voxel_Anim(*this, point, cliprect)) {
+			return;
+		}
 		Coord pos = Position;
 		pos.Z = Map.Get_Height_GL(pos);
 

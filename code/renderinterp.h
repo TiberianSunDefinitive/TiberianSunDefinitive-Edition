@@ -15,6 +15,10 @@
 
 class InfantryClass;
 class ObjectClass;
+class UnitClass;
+
+namespace DigPose { struct Pose; }
+namespace GpuMeshPose { struct WalkMotion; }
 
 
 /*
@@ -75,10 +79,25 @@ namespace RenderInterp
 	double Game_Seconds(void);
 
 	/*
+	 * Game seconds that never pass faster than those on the wall (GameClock::Seen_Step), for machinery that runs by itself: at the fast game
+	 * speeds a dish or a turbine would otherwise race. Render use only.
+	 */
+	double Seen_Seconds(void);
+
+	/*
 	 * Fetches the interpolated center coordinate of an object, and optionally its 16 bit
 	 * body and turret facings. Returns false when the object is not tracked.
 	 */
 	bool Lerp(ObjectClass const * object, Coord & coord, unsigned short * body = nullptr, unsigned short * turret = nullptr);
+
+	// How a machine that tunnels stands in the ground at that moment (digpose.h); one that is not tracked as its locomotor has it.
+	DigPose::Pose Dig_Pose(UnitClass const & unit);
+
+	/*
+	 * Fetches the 16 bit elevation of an object's gun at the moment Lerp places the object. Returns false when
+	 * the object is not tracked.
+	 */
+	bool Barrel_Pitch(ObjectClass const * object, unsigned short & pitch);
 
 	/*
 	 * Fetches what a gliding soldier was doing at the moment Lerp places it: the recorded tick at or before
@@ -86,12 +105,48 @@ namespace RenderInterp
 	 */
 	bool Soldier_Pose(InfantryClass const & soldier, InfantryFrames::Moment & moment, float & share);
 
+	// What a gliding soldier does in the tick after the one of Soldier_Pose, which the frame is on its way to.
+	struct SoldierStride
+	{
+		DoType Next = DO_NOTHING;
+		float Walked = 0.0f;	// How often he has gone through the walk and the crawl by the moment shown, since he set off.
+		float Crawled = 0.0f;
+		bool Moves = false;		// The frame has him between two places.
+	};
+	bool Soldier_Stride(InfantryClass const & soldier, SoldierStride & stride);
+
+	// Milliseconds of real time a tick takes at present. Render use only.
+	double Tick_Ms(void);
+
 	/*
 	 * The motion of a tracked object around the moment the frame shows, averaged over the last few
 	 * ticks: its speed in leptons per tick and its body's heading change per tick in 16-bit units
 	 * (positive clockwise). Returns false when the object is not tracked or has no recorded motion.
 	 */
 	bool Turn_Motion(ObjectClass const * object, double & speed, double & yaw16);
+
+	/*
+	 * How a unit moves around the moment the frame shows, for the feet of a walking machine (walkfeet.h): the most it goes and turns in a
+	 * tick, what its latest tick did, how long a tick takes and whether the simulation has it moving or turning now. Returns false,
+	 * with only the last of these filled in, when the unit is not tracked or has no recorded motion.
+	 */
+	bool Stride_Motion(ObjectClass const * object, GpuMeshPose::WalkMotion & motion);
+
+	/*
+	 * Moves a place on a vehicle to where it is drawn, as of the last tick captured: a little along its way over the cells (evenway.h), and
+	 * beside its place while it rolls round instead of turning on the spot (driveturn.h) or flies its own way in a dogfight (airmotion.h). In
+	 * those two cases its heading and its turret's are turned too, and it returns true. Drawing only.
+	 */
+	bool Rolled_Aside(ObjectClass const * object, Coord & place, unsigned short & heading, unsigned short * turret = nullptr);
+
+	// How far from its place that is, leptons: zero for whatever is drawn at its place, and for null.
+	Coord Aside_Of(ObjectClass const * object);
+
+	/*
+	 * How whatever flies leans at the moment Lerp places it (airmotion.h): nose down and right side down, radians, and the pixels it has
+	 * sunk in its bobbing. False, with nothing changed, for one that is not tracked or does not fly. Drawing only.
+	 */
+	bool Flight_Pose(ObjectClass const * object, float & pitch, float & roll, float & bob);
 
 	/*
 	 * How far the interpolated position of a tracked host lies from its simulation position, in leptons.
@@ -105,6 +160,7 @@ namespace RenderInterp
 	 * cutscenes) so units, aircraft and shadows stay put on pause and resume without jumping.
 	 */
 	void Pause(void);
+	void Pause_At_Tick(void);
 	void Resume(void);
 
 	/*
@@ -113,8 +169,47 @@ namespace RenderInterp
 	void Clear(void);
 
 	/*
+	 * Forgets one object, which is drawn at its own coordinate until the next tick records it. For one that
+	 * was set down somewhere else between two ticks (liveplay.h).
+	 */
+	void Forget(ObjectClass const * object);
+
+	/*
 	 * The pixel shift applied by Tactical::Coord_To_Pixel to everything drawn for the object
 	 * being rendered. The tactical draw loop sets it per object and puts it back to zero.
+	 * DrawZAdjust holds the matching depth-key compensation for vertical draw shifts (such as
+	 * interpolated Z motion and SoftTerrain height offsets) so per-pixel depth and shadows stay
+	 * locked to the rendered surface; always zero outside rendering.
 	 */
 	extern Point2D DrawOffset;
+	extern int DrawZAdjust;
+
+	/*
+	 * What the whole-pixel draw point of the mover being rendered leaves out of its place, in view pixels. The
+	 * 3D models add it: in the zoomed view a pixel is up to four on screen, and a body that moves by whole ones
+	 * jumps between limbs and wheels that move smoothly. Zero at 1x, and for all but units, infantry and aircraft.
+	 */
+	extern float DrawRestX;
+	extern float DrawRestY;
+
+	// Is the view one that shows parts of a pixel?
+	bool Shows_Rest(void);
+
+	// How far a place lies from the pixel it is drawn at, with the part of a pixel its draw point was lifted short of. Zero at 1x.
+	void Draw_Rest(Coord const & drawn, float lift, float & x, float & y);
+
+	// Sets it from the place the object is drawn at and the part of a pixel its draw point was lifted short of; null clears it.
+	void Set_Draw_Rest(Coord const * drawn, float lift = 0.0f);
+
+	// Sinks the mover being rendered by a part of a pixel more. Nothing at 1x.
+	void Sink_Draw_Rest(float pixels);
+
+	// The object's PositionCoord as the picture has it (Lerp): between its ticks, and beside its true place where it is drawn there.
+	Coord Drawn_Place(ObjectClass const & object);
+
+	/*
+	 * The point of the picture a place on the ground is seen at while the object above it is being drawn, with the part of a pixel it
+	 * leaves out: DrawOffset holds the object's height, which has no part in where its shadow lies.
+	 */
+	Point2D Pixel_Under(ObjectClass const & object, Coord const & ground, float & rest_x, float & rest_y);
 }

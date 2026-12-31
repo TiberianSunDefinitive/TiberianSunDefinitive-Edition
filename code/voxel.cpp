@@ -418,7 +418,7 @@ namespace
 
 bool VoxelFacing::Is_Smooth(void)
 {
-	return(Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999);
+	return(true);
 }
 
 

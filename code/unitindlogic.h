@@ -78,7 +78,55 @@ namespace UnitIndLogic
 		float Opacity = 1.0f;		// The opacity drawn, OPACITY_IDLE to 1.
 		unsigned OpacityMs = 0;		// The render-clock time the opacity was last eased at.
 		bool OpacityPrimed = false;
+		float MarkDy = 0.0f;		// Arrow: the last vertical step that found room, tried first so marks do not jitter.
+		bool MarkBar = false;		// Arrow: a big group's bar is up (it leaves 0.03 above the limit it came at).
 	};
+
+
+	// How a selected mobile unit is marked ([Options] UnitIndicatorStyle).
+	enum LookType {
+		LOOK_CLASSIC,
+		LOOK_RING,
+		LOOK_ARROW,
+		LOOK_OUTLINE,
+		LOOK_COUNT
+	};
+
+
+	// How many mobile units are selected decides how much each of them shows.
+	enum CrowdType {
+		CROWD_FEW,
+		CROWD_SQUAD,
+		CROWD_ARMY
+	};
+
+	inline CrowdType Crowd_For(int selected)
+	{
+		return selected <= 5 ? CROWD_FEW : (selected <= 15 ? CROWD_SQUAD : CROWD_ARMY);
+	}
+
+
+	/// <summary>
+	/// Ring and Outline: does a unit whose health may be shown get its bar? One looked at, newly hit or one of a
+	/// few always does; in a squad only a hurt one, in an army only one near the yellow limit (60 percent) or below.
+	/// An unselected unit keeps the general rule (the caller asked for a bar).
+	/// </summary>
+	inline bool Look_Shows_Bar(bool selected, bool hovered, bool newly_hit, float ratio, float yellow, CrowdType crowd)
+	{
+		if (!selected || hovered || newly_hit || crowd == CROWD_FEW) return true;
+		return crowd == CROWD_SQUAD ? ratio < 0.95f : ratio <= std::max(0.60f, yellow);
+	}
+
+
+	// Ring and Outline: the bar's width in tactical pixels, longer for a tougher unit.
+	inline int Look_Bar_Width(int max_strength, bool infantry)
+	{
+		if (infantry) return 17;
+		if (max_strength >= 1400) return 46;
+		if (max_strength >= 750) return 38;
+		if (max_strength >= 480) return 32;
+		return max_strength >= 300 ? 28 : 24;
+	}
 
 
 	/// <summary>
@@ -96,6 +144,8 @@ namespace UnitIndLogic
 			state.Primed = true;
 			state.Damaged = false;
 			state.OpacityPrimed = false;
+			state.MarkDy = 0.0f;
+			state.MarkBar = false;
 			state.Ms = now;
 			return;
 		}
@@ -399,12 +449,15 @@ namespace UnitIndLogic
 		uint32_t const * fill_px, uint32_t const * edge_px, int w, int h,
 		float ink_r, float ink_g, float ink_b,
 		float dark_r, float dark_g, float dark_b,
-		std::vector<TextRun> & runs)
+		std::vector<TextRun> & runs, int stride = 0)
 	{
 		runs.clear();
+		if (fill_px == nullptr || edge_px == nullptr || w <= 0 || h <= 0) return;
+		if (stride == 0) stride = w;
+		if (stride < w) return;
 		for (int y = 0; y < h; y++) {
 			TextRun run = { 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f };
-			size_t const row_off = static_cast<size_t>(y) * static_cast<size_t>(w);
+			size_t const row_off = static_cast<size_t>(y) * static_cast<size_t>(stride);
 			for (int x = 0; x <= w; x++) {
 				float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
 				if (x < w) {
@@ -478,5 +531,277 @@ namespace UnitIndLogic
 		float const dx = wx - ex * h, dy = wy - ey * h;
 		float const d = std::sqrt(dx * dx + dy * dy);
 		return (ex * wy - ey * wx < 0.0f) ? -d : d;
+	}
+
+
+	/// <summary>
+	/// Projects all 8 corners of a 3D mesh's rest-pose AABB [lo, hi] rotated around Z by yaw_rad
+	/// through the orthographic isometric projection used by gpumesh.cpp, returning the highest
+	/// (most negative) screen-Y offset in tactical pixels relative to DrawY.
+	/// </summary>
+	inline float Projected_Top_Offset(float const lo[3], float const hi[3], float yaw_rad)
+	{
+		float constexpr INV_SQRT2 = 0.7071067811865475f;
+		float constexpr VZ = 0.8660254037844386f;
+		if (lo == nullptr || hi == nullptr || lo[0] > hi[0] || lo[1] > hi[1] || lo[2] > hi[2]) {
+			return 0.0f;
+		}
+		float const c = std::cos(yaw_rad);
+		float const s = std::sin(yaw_rad);
+		float min_py = 1.0e9f;
+		for (int ix = 0; ix < 2; ++ix) {
+			float const x = ix ? hi[0] : lo[0];
+			for (int iy = 0; iy < 2; ++iy) {
+				float const y = iy ? hi[1] : lo[1];
+				float const rx = c * x - s * y;
+				float const ry = s * x + c * y;
+				float const xy_py = 0.5f * INV_SQRT2 * (rx - ry);
+				for (int iz = 0; iz < 2; ++iz) {
+					float const z = iz ? hi[2] : lo[2];
+					min_py = std::min(min_py, xy_py - VZ * z);
+				}
+			}
+		}
+		return (min_py < 1.0e8f) ? min_py : 0.0f;
+	}
+
+
+	/// <summary>
+	/// Ground footprint half-extent (in leptons) for a selected 3D unit's grounded isometric
+	/// corner brackets, derived from its mesh XY span and clamped to a clean tactical footprint.
+	/// </summary>
+	inline int Unit_Footprint_Half_Leptons(float const lo[3], float const hi[3])
+	{
+		if (lo == nullptr || hi == nullptr || lo[0] > hi[0] || lo[1] > hi[1]) {
+			return 112;
+		}
+		float const rx = std::max(std::fabs(lo[0]), std::fabs(hi[0]));
+		float const ry = std::max(std::fabs(lo[1]), std::fabs(hi[1]));
+		// ~14.4 mesh units per half-cell (128 leptons); add a small visual margin outside treads/feet.
+		float const span = std::max(rx, ry);
+		int const half_lep = (int)std::lround(span * 8.6f) + 18;
+		return std::clamp(half_lep, 88, 176);
+	}
+
+
+	struct BlockBarVerticalBounds
+	{
+		float TopY;		// Highest (minimum Y) rendered pixel including outline.
+		float BottomY;	// Lowest (maximum Y) rendered pixel including lowest block, side face, and outline.
+	};
+
+
+	/// <summary>
+	/// Exact rendered vertical bounds [TopY, BottomY] of a slanted isometric block bar drawn by
+	/// UnitInd_Block_Bar, including all count blocks, side-face drop, bevel depth, and outline.
+	/// </summary>
+	inline BlockBarVerticalBounds Block_Bar_Vertical_Bounds(int first_y, int count, float scale = 1.0f, bool zoomed = false)
+	{
+		int const n = std::clamp(count, 1, BLOCKS_MAX);
+		float const s = std::max(1.0f, scale);
+		float const sk = std::sqrt(s);
+		float const k = zoomed ? 1.0f : sk;
+		float const dy = 1.8f * k;
+		float const height = 3.0f * k;
+		float const half = std::max(0.4f, 0.32f * sk);
+		float const cy = (float)first_y + 0.5f - (float)BLOCK_STEP_Y * 0.5f - height * 0.5f;
+		float const top_y = cy - dy * 0.5f - half;
+		float const bottom_y = cy + (float)BLOCK_STEP_Y * (float)n + dy * 0.5f + height + half;
+		return BlockBarVerticalBounds{ top_y, bottom_y };
+	}
+
+
+	/// <summary>
+	/// The front edge of the slanted bar, under its side face and outline. The bar falls half a pixel to every pixel leftwards, so
+	/// y + x / 2 is the same all along it.
+	/// </summary>
+	inline float Block_Bar_Front_Line(int first_x, int first_y, float scale = 1.0f, bool zoomed = false)
+	{
+		BlockBarVerticalBounds const one = Block_Bar_Vertical_Bounds(first_y, 1, scale, zoomed);
+		float const k = zoomed ? 1.0f : std::sqrt(std::max(1.0f, scale));
+		// One block's lowest corner lies under the left end of its front edge: a step less half a strip left of where it starts.
+		return one.BottomY + 0.5f * ((float)first_x + 1.9f - (float)BLOCK_STEP_X + 1.8f * k);
+	}
+
+
+	/// <summary>
+	/// Non-positive Y shift (tactical pixels) that clears a structure's slanted bar of what stands under it: under_line is the least
+	/// y + x / 2 of the model's outline within the bar's span. The top stays inside the viewport.
+	/// </summary>
+	inline int Block_Bar_Lift_Over(
+		int first_x,
+		int first_y,
+		int count,
+		float under_line,
+		float scale = 1.0f,
+		bool zoomed = false,
+		int clearance_px = 4,
+		int viewport_top_y = 2)
+	{
+		int const lift = (int)std::floor(under_line - Block_Bar_Front_Line(first_x, first_y, scale, zoomed)) - clearance_px;
+		int const bar_top = (int)std::floor(Block_Bar_Vertical_Bounds(first_y, count, scale, zoomed).TopY);
+		return std::min(0, std::max(lift, std::min(0, viewport_top_y - bar_top)));
+	}
+
+
+	/// <summary>
+	/// Adjusted center.Y for a unit's floating health bar so its bottom clears the projected 3D
+	/// mesh top by at least clearance_px while never dropping lower than the stock draw_y and
+	/// never lifting its top edge above viewport_top_y.
+	/// </summary>
+	inline int Floating_Unit_Center_Y(int draw_y, bool infantry, float mesh_top_dy, int bar_height, int clearance_px = 4, int viewport_top_y = 2)
+	{
+		if (!(mesh_top_dy < 0.0f)) {
+			return draw_y;
+		}
+		int const top_off = infantry ? -27 : -28;
+		int const h = std::max(4, bar_height);
+		int const want_bottom = draw_y + (int)std::floor(mesh_top_dy) - clearance_px;
+		int lifted_y = std::min(draw_y, want_bottom - top_off - h);
+		int const stock_top = draw_y + top_off;
+		if (stock_top >= viewport_top_y) {
+			lifted_y = std::max(lifted_y, viewport_top_y - top_off);
+		} else {
+			lifted_y = draw_y;
+		}
+		return std::min(draw_y, lifted_y);
+	}
+
+
+	/// <summary>
+	/// Non-positive Y shift (tactical pixels) lifting a deployed vehicle's or Core Defender's complete
+	/// slanted block health bar (lowest block, side face, and outline) above its projected 3D mesh
+	/// top by at least clearance_px, while clamping the lifted bar's top against viewport_top_y so
+	/// it never clips off-screen.
+	/// </summary>
+	inline int Floating_Block_Bar_Lift(
+		int first_y,
+		int count,
+		int mesh_top_y,
+		float scale = 1.0f,
+		bool zoomed = false,
+		int clearance_px = 4,
+		int viewport_top_y = 2)
+	{
+		BlockBarVerticalBounds const bounds = Block_Bar_Vertical_Bounds(first_y, count, scale, zoomed);
+		int const bar_top = (int)std::floor(bounds.TopY);
+		int const bar_bottom = (int)std::ceil(bounds.BottomY);
+		int const want_bottom = mesh_top_y - clearance_px;
+		if (want_bottom >= bar_bottom) {
+			return 0;
+		}
+		int lift = want_bottom - bar_bottom;
+		int const min_lift = std::min(0, viewport_top_y - bar_top);
+		if (lift < min_lift) {
+			lift = min_lift;
+		}
+		return std::min(0, lift);
+	}
+
+
+	/// <summary>
+	/// Vertical anchor adjustments for pips and veterancy insignia when a 3D object's health bar
+	/// is lifted by lift_y (<= 0). The pips of block-style objects (buildings and Core Defender) lie
+	/// along the near edge of the footprint, on the ground in front of the model, and stay there;
+	/// standard 3D units tuck pips directly under their floating horizontal bar.
+	/// </summary>
+	inline void Floating_Pip_And_Insignia_Y(
+		StyleType style,
+		int point_y,
+		int stock_pip_y,
+		int lift_y,
+		int & out_pip_y,
+		int & out_center_y,
+		int viewport_top_y = 2)
+	{
+		int const clamped_lift = std::min(0, lift_y);
+		if (clamped_lift == 0 || style == STYLE_BLOCKS) {
+			out_pip_y = stock_pip_y;
+			out_center_y = point_y;
+			return;
+		}
+		out_center_y = std::max(viewport_top_y, point_y + clamped_lift);
+		out_pip_y = std::max(viewport_top_y, point_y + clamped_lift - 18);
+	}
+
+
+	/// <summary>
+	/// Ear-clipping triangulation for a simple (possibly concave) 2D polygon given as count (x, y)
+	/// pairs. Appends 3 * (count - 2) vertex indices into out_tris.
+	/// </summary>
+	inline void Triangulate_Polygon(float const * xy, int count, std::vector<int> & out_tris)
+	{
+		out_tris.clear();
+		if (xy == nullptr || count < 3) {
+			return;
+		}
+		double area2 = 0.0;
+		for (int i = 0; i < count; ++i) {
+			int const j = (i + 1) % count;
+			area2 += (double)xy[i * 2] * (double)xy[j * 2 + 1] - (double)xy[j * 2] * (double)xy[i * 2 + 1];
+		}
+		if (std::fabs(area2) <= 1.0e-5) {
+			return;
+		}
+		float const orient = (area2 >= 0.0) ? 1.0f : -1.0f;
+
+		std::vector<int> ring;
+		ring.reserve((size_t)count);
+		for (int i = 0; i < count; ++i) {
+			ring.push_back(i);
+		}
+
+		auto cross = [&](int ia, int ib, int ic) -> float {
+			float const ax = xy[ia * 2], ay = xy[ia * 2 + 1];
+			float const bx = xy[ib * 2], by = xy[ib * 2 + 1];
+			float const cx = xy[ic * 2], cy = xy[ic * 2 + 1];
+			return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+		};
+		auto point_in_tri = [&](int ip, int ia, int ib, int ic) -> bool {
+			float const c0 = cross(ia, ib, ip) * orient;
+			float const c1 = cross(ib, ic, ip) * orient;
+			float const c2 = cross(ic, ia, ip) * orient;
+			return c0 >= -1.0e-4f && c1 >= -1.0e-4f && c2 >= -1.0e-4f;
+		};
+
+		out_tris.reserve((size_t)(count - 2) * 3u);
+		int guard = count * count + 8;
+		while (ring.size() > 3u && guard-- > 0) {
+			int const n = (int)ring.size();
+			bool clipped = false;
+			for (int i = 0; i < n; ++i) {
+				int const prev = ring[(i + n - 1) % n];
+				int const curr = ring[i];
+				int const next = ring[(i + 1) % n];
+				if (cross(prev, curr, next) * orient <= 1.0e-5f) {
+					continue;
+				}
+				bool contains = false;
+				for (int j = 0; j < n; ++j) {
+					int const p = ring[j];
+					if (p == prev || p == curr || p == next) continue;
+					if (point_in_tri(p, prev, curr, next)) {
+						contains = true;
+						break;
+					}
+				}
+				if (!contains) {
+					out_tris.push_back(prev);
+					out_tris.push_back(curr);
+					out_tris.push_back(next);
+					ring.erase(ring.begin() + i);
+					clipped = true;
+					break;
+				}
+			}
+			if (!clipped) {
+				break;
+			}
+		}
+		if (ring.size() == 3u && cross(ring[0], ring[1], ring[2]) * orient > 1.0e-5f) {
+			out_tris.push_back(ring[0]);
+			out_tris.push_back(ring[1]);
+			out_tris.push_back(ring[2]);
+		}
 	}
 }

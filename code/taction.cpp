@@ -54,6 +54,7 @@
 #include "_rules.h"
 #include "_tactica.h"
 #include "_weapon.h"
+#include "_xmouse.h"
 #include "anim.h"
 #include "savemgr.h"
 #include "blight.h"
@@ -75,6 +76,7 @@
 #include "infantry.h"
 #include "ion.h"
 #include "ionblast.h"
+#include "liveplay.h"
 #include "map.h"
 #include "movie.h"
 #include "partsys.h"
@@ -419,7 +421,7 @@ void TActionClass::Build_INI_Entry(char * ptr) const
 
 	ptr += strlen(ptr);
 	if (code == PARAM_CODE_TEAM_AND_TIME) {
-		sprintf(ptr, "%d,%d,%s,%d,%d,%d,%d,%d",
+		sprintf(ptr, "%d,%d,%s,%d,%d,%d,%d,%ld",
 			Action,
 			code,
 			str,
@@ -1596,12 +1598,30 @@ bool TActionClass::TAction_SET_TIMER(HouseClass * , ObjectClass * , TriggerClass
 }
 
 
+static void Live_Play_Note_Film(VQType vq)
+{
+	if (vq < 0 || vq >= Movies.Count() || Movies[vq] == NULL || Movies[vq][0] == '\0') {
+		return;
+	}
+	char text[96];
+	snprintf(text, sizeof(text), "Film: %s", Movies[vq]);
+	int const color = (PlayerPtr != NULL && PlayerPtr->Scheme >= 0 && PlayerPtr->Scheme < ColorSchemes.Count()) ? PlayerPtr->Scheme : 0;
+	Session.Messages.Add_Message(NULL, 0, text, color,
+		TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW),
+		int(Rule->MessageDelay * TICKS_PER_MINUTE));
+}
+
+
 /// <summary>
 /// Plays a full screen movie.
 /// The mission is interrupted while the movie runs, and no music plays over it.
 /// </summary>
 bool TActionClass::TAction_PLAY_MOVIE(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (LivePlay::Active()) {
+		Live_Play_Note_Film(Data.Movie);
+		return(true);
+	}
 	Play_Movie(Data.Movie, THEME_NONE, true);
 	return(true);
 }
@@ -1614,6 +1634,10 @@ bool TActionClass::TAction_PLAY_MOVIE(HouseClass * , ObjectClass * , TriggerClas
 /// </summary>
 bool TActionClass::TAction_PLAY_INGAME_MOVIE(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (LivePlay::Active()) {
+		Live_Play_Note_Film(Data.Movie);
+		return(true);
+	}
 	Play_Ingame_Movie(Data.Movie);
 	return(true);
 }
@@ -2269,7 +2293,9 @@ bool TActionClass::TAction_ZOOM_IN(HouseClass * , ObjectClass * , TriggerClass *
 	IgnoreInput = true;
 	// Keyboard->Clear(); /// should do this too?? ZOOM_OUT does...
 
-	Hide_Mouse();
+	if (!LivePlay::Active()) {
+		Hide_Mouse();
+	}
 	Map.Abort_Drag_Select();
 	Map.Flag_To_Redraw();
 	Map.Render();
@@ -2290,7 +2316,9 @@ bool TActionClass::TAction_ZOOM_OUT(HouseClass * , ObjectClass * , TriggerClass 
 	Keyboard->Clear();
 	IgnoreInput = Scen->IsInputLocked;
 
-	Show_Mouse();
+	if (!LivePlay::Active() || (MouseCursor != NULL && MouseCursor->Is_Hidden())) {
+		Show_Mouse();
+	}
 	Map.Flag_To_Redraw();
 	Map.Render();
 
@@ -2882,7 +2910,9 @@ bool TActionClass::TAction_DISABLE_ALLY_REVEAL(HouseClass * , ObjectClass * , Tr
 /// </summary>
 bool TActionClass::TAction_CREATE_AUTOSAVE(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
-	SaveManager.Autosave.Arm();
+	if (!LivePlay::Active()) {
+		SaveManager.Autosave.Arm();
+	}
 	return(true);
 }
 

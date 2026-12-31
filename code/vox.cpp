@@ -1622,6 +1622,13 @@ void Speak(VoxType voice, bool now)
 		return;
 	}
 
+	// "Unit lost" is news of this moment. As in the original game it does not wait behind a line that is itself waiting,
+	// or it would be heard long after the fight, when nothing is being lost.
+	if (voice == VOX_UNIT_LOST && SpeakQueueState.Holds_Original()) {
+		MissionTrace::Log("speak %s dropped: other lines are waiting", Speech[voice]);
+		return;
+	}
+
 	// With the volume at zero or no audio device the line cannot play, but its caption still shows.
 	if (!Debug_Quiet && (SpeechVolume <= 0 || !Audio_Available())) {
 		if (AccessOptions.AnnouncerCaptions && voice != VOX_NONE && Is_Speech_Allowed(voice) && Is_Speech_File_Present(voice)) {

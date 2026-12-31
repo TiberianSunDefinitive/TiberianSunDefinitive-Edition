@@ -287,18 +287,19 @@ void const * Fetch_Sound(int side, int index)
 }
 
 
-/// <summary>
-/// Plays a taunt's recording on this machine at the sound effects volume, if there is one.
-/// </summary>
-void Play_Voice(int side, int index)
+bool Play_Voice(int side, int index, float level, bool announcer)
 {
 	void const * const sample = Fetch_Sound(side, index);
-	if (sample != NULL && Audio_Available() && Options.SoundVolume > 0.0f) {
-		int const volume = std::clamp(int(255.0f * Options.SoundVolume + 0.5f), 0, 255);
-		if (volume > 0) {
-			Audio.Play_Sample(sample, 0xFF, volume);
-		}
-	}
+	if (sample == nullptr || !Audio_Available() || !(level > 0.0f)) return(false);
+	int const volume = int(255.0f * std::min(level, 1.0f) + 0.5f);
+	if (volume == 0) return(false);
+	if (!announcer) return(Audio.Play_Sample(sample, 0xFF, volume) != -1);
+
+	// The mixer chooses the bus when playback starts, so mark the preview before it can inherit the effects gain.
+	int const handle = Audio.Get_Free_Sample_Handle(0xFF);
+	if (handle == -1) return(false);
+	Audio.Mark_Announcement(handle);
+	return(Audio.Play_Sample_Handle(sample, 0xFF, volume, handle) != -1);
 }
 
 
@@ -492,18 +493,11 @@ bool Taunt_Local_Is_Nod(void)
 }
 
 
-/// <summary>
-/// Plays a random voice line from a side's whole set on this machine only, for the menus.
-/// The line never repeats the one before it. Does nothing when there is no table, no sound
-/// device or the sound volume is zero.
-/// </summary>
-/// <param name="nod">true for CABAL, false for EVA.</param>
-/// <returns>bool; Was a line started?</returns>
-bool Taunt_Play_Random_Voice(bool nod)
+static bool Play_Random_Voice(bool nod, float level, bool announcer)
 {
 	int const side = nod ? 1 : 0;
 	int const count = Taunt_Count(nod);
-	if (count <= 0 || !Audio_Available() || Options.SoundVolume <= 0.0f) {
+	if (count <= 0 || !Audio_Available() || level <= 0.0f) {
 		return(false);
 	}
 	int pick = (int)(_VoiceRandom() % (unsigned)count);
@@ -511,12 +505,28 @@ bool Taunt_Play_Random_Voice(bool nod)
 		pick = (pick + 1) % count;
 	}
 	_LastVoice[side] = pick;
-	void const * const sample = Fetch_Sound(side, pick);
-	if (sample == NULL) {
-		return(false);
-	}
-	Play_Voice(side, pick);
+	return(Play_Voice(side, pick, level, announcer));
+}
+
+
+bool Taunt_Voice_File(bool nod, std::string & path)
+{
+	int const count = Taunt_Count(nod);
+	if (count <= 0) return(false);
+	path = "Taunts\\" + _Table[nod ? 1 : 0][_VoiceRandom() % (unsigned)count].File;
 	return(true);
+}
+
+
+bool Taunt_Play_Random_Voice(bool nod)
+{
+	return(Play_Random_Voice(nod, Options.SoundVolume, false));
+}
+
+
+bool Taunt_Play_Random_Voice(bool nod, float volume)
+{
+	return(Play_Random_Voice(nod, volume, true));
 }
 
 
@@ -647,5 +657,5 @@ void Taunt_Execute_Event(HouseClass const * house, int value)
 	DebugString("[TAUNT] executed %d side %d house %d\n", index, side, id);
 	std::snprintf(line, sizeof(line), "[%s] %s", _VoiceNames[side], _Table[side][(size_t)index].Text.c_str());
 	Chat_Show(house, ChatScopeType::Everyone, NULL, line);
-	Play_Voice(side, index);
+	Play_Voice(side, index, Options.SoundVolume, false);
 }

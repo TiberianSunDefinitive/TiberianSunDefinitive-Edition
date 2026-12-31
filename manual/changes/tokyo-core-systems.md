@@ -3,6 +3,15 @@ title: Tokyo Blue-Zone core rendering, urban RMG, civilian crowds, and audio
 category: feature
 release: 26.12.20
 targets:
+- type: key
+  id: NeonFlicker
+  effect: added
+- type: key
+  id: ScreenNoise
+  effect: added
+- type: key
+  id: WeatherForecast
+  effect: added
 - type: system
   id: gpu-world-view
   effect: changed

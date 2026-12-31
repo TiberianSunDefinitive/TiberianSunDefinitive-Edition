@@ -14,6 +14,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #pragma comment(lib, "bcrypt.lib")
@@ -143,6 +144,15 @@ bool KeyPairClass::Create(void)
 	SignKey = sign;
 	ShareKey = share;
 	return(true);
+}
+
+
+void KeyPairClass::Swap(KeyPairClass & other) noexcept
+{
+	std::swap(SignKey, other.SignKey);
+	std::swap(ShareKey, other.ShareKey);
+	PublicKey.swap(other.PublicKey);
+	PublicID.swap(other.PublicID);
 }
 
 

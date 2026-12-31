@@ -196,7 +196,7 @@ namespace GpuLightLook {
 	static constexpr float LAMP_KEY_REACH_MIN = 384.0f;	// ... at least, leptons ...
 	static constexpr float LAMP_KEY_REACH_MAX = 768.0f;	// ... at most.
 	static constexpr float LAMP_KEY_BLINK_SHARE = 0.03f;	// A blinker's share in its building's body key light.
-	static constexpr float LAMP_SMOOTH = 0.10f;			// Seconds: a building's summed lamp light follows its lamps this slowly.
+	static constexpr float LAMP_SMOOTH = 0.045f;		// Seconds: a building's summed lamp light follows its lamps in real time.
 	static constexpr float LAMP_FRONT = 48.0f;			// Leptons the lamp stands in front of its face.
 	static constexpr float LAMP_CLEAR = 72.0f;			// Shadow trace clear radius round the lamp.
 	static constexpr int LAMP_LIGHTS_PER_BUILDING = 2;	// Body lamp lights a building throws at most (strongest first, then by place).
@@ -220,7 +220,7 @@ namespace GpuLightLook {
 	 */
 	static constexpr float LAMP_BLINK_LOW = 0.30f;
 	static constexpr float LAMP_BLINK_RISE = 0.06f;
-	static constexpr float LAMP_BLINK_FALL = 0.15f;
+	static constexpr float LAMP_BLINK_FALL = 0.055f;
 	static constexpr float LAMP_CHASE_LOW = 0.25f;
 	// A damaged building's lamps waver smoothly at this rate (value noise) between DAMAGE_LOW and 1.
 	static constexpr float LAMP_DAMAGE_HZ = 1.5f;
@@ -237,7 +237,7 @@ namespace GpuLightLook {
 	 * panels, found in the post's art (GALITE frame 0: two pale panels either side of the head, facing +Y and +X, 19 px
 	 * above the foot). Each panel shows a flare and throws a softly diffused circular downlight pool from head height.
 	 */
-	static constexpr float PANEL_REACH = 1440.0f;		// Leptons (~5.6x cell reach, wide feathered skirt to zero).
+	static constexpr float PANEL_REACH = 1800.0f;		// Leptons (~7x cell reach, wide feathered skirt to zero).
 	static constexpr float PANEL_SHARE = 0.78f;			// Each panel's strength, tuned so two panels combine cleanly with multiplicative ground tint.
 	static constexpr float PANEL_BACK = 0.78f;			// Residual share behind the arm so the pool diffuses seamlessly round the pole.
 	static constexpr float PANEL_OUT = 40.0f;			// Leptons the panel overhangs from the post's centre.
@@ -324,7 +324,7 @@ namespace GpuLightLook {
 	static constexpr float HDR_A_MAX = 0.999f;			// One light's share is capped here (keeps E finite).
 	// Bloom (fs_hdrbloom.sc): only the energy past HDR_HOT, four levels from half size.
 	static constexpr float BLOOM_GAIN = 0.45f;			// Blurred over-range energy added back as energy.
-	static constexpr int BLOOM_MARGIN = 128;			// View pixels the resolve reaches past the flash tiles (the blur's reach).
+	static constexpr int BLOOM_MARGIN = 288;			// View pixels the resolve reaches past the flash tiles (the blur's reach).
 }
 
 /*
@@ -505,6 +505,7 @@ struct GpuLightLossStats {
 void GpuLight_Take_Loss_Stats(GpuLightLossStats & out);
 // Forgets the lists (a frame that does not use the pass), so nothing stale is drawn.
 void GpuLight_Clear(void);
+float GpuLight_Get_Depth_Bias(void);
 // Bench only (SPAWN.INI [Benchmark] LightDebug; viewdiag.cpp): 1 draws how the WORLD list places the pixels near a
 // tower pool instead of lighting them (fs_worldlight.sc u_wlMode.w).
 void GpuLight_Set_Debug(int mode);

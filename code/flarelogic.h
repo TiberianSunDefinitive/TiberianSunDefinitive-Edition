@@ -224,6 +224,48 @@ inline bool Is_Emergency_Strobe_Structure(char const * ini_name)
 	return false;
 }
 
+struct FlareRgb {
+	float R = 1.0f;
+	float G = 1.0f;
+	float B = 1.0f;
+};
+
+// Lifts dark house colors to MIN_PEAK so they still read as burning light, keeping their hue.
+inline FlareRgb House_Flare_Color(int red, int green, int blue)
+{
+	static constexpr float MIN_PEAK = 0.70f;
+	FlareRgb c;
+	c.R = static_cast<float>(std::clamp(red, 0, 255)) / 255.0f;
+	c.G = static_cast<float>(std::clamp(green, 0, 255)) / 255.0f;
+	c.B = static_cast<float>(std::clamp(blue, 0, 255)) / 255.0f;
+	float const peak = std::max(c.R, std::max(c.G, c.B));
+	if (peak < 1.0f / 255.0f) {
+		return FlareRgb{MIN_PEAK, MIN_PEAK, MIN_PEAK};
+	}
+	if (peak < MIN_PEAK) {
+		float const gain = MIN_PEAK / peak;
+		c.R *= gain;
+		c.G *= gain;
+		c.B *= gain;
+	}
+	return c;
+}
+
+// The owner's color for a player's flare, or the stock pyrotechnic color when nobody's color applies.
+struct FlareTint {
+	bool IsHouse = false;
+	FlareRgb Color;
+
+	FlareRgb Or(float r, float g, float b, float white = 0.0f) const
+	{
+		if (!IsHouse) {
+			return FlareRgb{r, g, b};
+		}
+		float const k = 1.0f - white;
+		return FlareRgb{white + k * Color.R, white + k * Color.G, white + k * Color.B};
+	}
+};
+
 // Smooth xenon double-flash envelope (0..1) for BEACON.TC32 over a 1.25 s cycle.
 inline float Beacon_Strobe_Envelope(double game_sec, bool reduce_flashes)
 {

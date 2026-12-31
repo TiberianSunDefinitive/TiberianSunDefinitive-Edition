@@ -19,6 +19,7 @@
 #include "infantry.h"
 #include "infatype.h"
 #include "rules.h"
+#include "savestream.h"
 #include "stimer.h"
 #include "terrain.h"
 #include "viewdiag.h"
@@ -76,6 +77,18 @@ void GasVents::Read_Map(CCINIClass const & ini)
 	_Match = Read(ini, _Match);
 	if (_Match.Damage > 0) {
 		DebugString("[GASVENTS] a puff every %d seconds takes %d strength a second within %d leptons, down to %d percent\n", _Match.Rate, _Match.Damage, _Match.Reach, _Match.Floor);
+	}
+}
+
+
+void GasVents::Serialize(SaveStreamClass & stream)
+{
+	stream.Serialize(_Match.Damage);
+	stream.Serialize(_Match.Rate);
+	stream.Serialize(_Match.Reach);
+	stream.Serialize(_Match.Floor);
+	if (stream.Is_Loading()) {
+		_Match = GasVent::Sanitize(_Match);
 	}
 }
 

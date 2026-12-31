@@ -62,6 +62,7 @@
 #include "garrisonlook.h"
 #include "maprules.h"
 #include "building3d.h"
+#include "buildingcover.h"
 #include "vehicle3d.h"
 #include "veinslope.h"
 #include "aiopportunity.h"
@@ -96,12 +97,14 @@
 #include "houstype.h"
 #include "incdec.h"
 #include "infantry.h"
+#include "infantryphysicsfx.h"
 #include "inline.h"
 #include "ion.h"
 #include "weatherforecast.h"
 #include "weatherword.h"
 #include "isotype.h"
 #include "lightcon.h"
+#include "meshbuilding.h"
 #include "overlay.h"
 #include "overtype.h"
 #include "partsys.h"
@@ -121,15 +124,29 @@
 #include "smudtype.h"
 #include "sun.h"
 #include "syncrechook.h"
+#include "accessoptions.h"
+#include "sign3d.h"
+#include "signinterference.h"
+#include "signpicture.h"
+#include "signsheet.h"
 #include "spritefx.h"
 #include "structfx.h"
 #include "structfxmath.h"
 #include "upgradesellorder.h"
 #include "tactical.h"
 #include "tc_engine_glue.h"
+#include "tc32/tc_registry.hpp"
+#include "abuffer.h"
+#include "zbuffer.h"
+#define TC_WRAP_Z(p) Blit_Wrap_Z_Buffer(p)
+#define TC_WRAP_A(p) Blit_Wrap_A_Buffer(p)
+#include "tc32/tc_blit.hpp"
+#undef TC_WRAP_A
+#undef TC_WRAP_Z
 #include "techno.h"
 #include "gamemode.h"
 #include "tiberium.h"
+#include "tiberium3d.h"
 #include "tracker.h"
 #include "warhead.h"
 
@@ -142,7 +159,10 @@
 #include "turretsinklogic.h"
 
 #include <algorithm>
+#include <climits>
 #include <intrin.h>
+#include <map>
+#include <tuple>
 #include <unordered_map>
 
 
@@ -180,25 +200,69 @@ static bool Is_Rain_Dousable(AnimTypeClass const * type)
 
 struct SiloLookState
 {
-	float Share;
-	float Level;
-	int Blue;
-	int Stage;
-	unsigned Ms;
+	float Share = 0.0f;
+	float Level = 0.0f;
+	int Blue = 0;
+	float DisplayedFill = 0.0f;
+	float DisplayedBlue = 0.0f;
+	double Time = -1.0;
 };
 
-/// <summary>
-/// The palette remap that colours a silo's fill crystals by the Tiberium that silo holds
-/// (tibmix.h), or null when the animation is not a silo's fill or none of it is blue. The
-/// colour holds against small changes of the mix and fades on the render clock; stage is set
-/// to the fill stage to draw, held against rounding jitter, or left alone when no silo is found;
-/// holds is set when the silo found has Tiberium in it. Render only: reads the silo's storage.
-/// </summary>
-static unsigned char const * Silo_Fill_Remap(AnimClass const & anim, int & stage, bool & holds)
+static SiloLookState const & Silo_Look(BuildingClass const & owner)
+{
+	static std::unordered_map<unsigned, SiloLookState> states;
+	static unsigned session = 0;
+	unsigned const serial = ShaderFX::Session_Serial();
+	if (session != serial) {
+		states.clear();
+		session = serial;
+	}
+	double const now = RenderInterp::Game_Seconds();
+	SiloLookState & state = states[unsigned(owner.Fetch_ID())];
+	if (state.Time == now && state.Time >= 0.0) return state;
+
+	using namespace GpuMeshBuilding::SiloFillMath;
+	int const total = owner.Storage.Get_Total_Amount();
+	int blue = 0;
+	for (int i = 0; i < Tiberiums.Count(); ++i) {
+		if (Is_Blue_Tiberium_Type(Tiberiums[i])) blue += owner.Storage.Get_Amount(i);
+	}
+	float const share = Fraction(blue, total);
+	float const target = Fraction(total, owner.Class->Capacity);
+	bool const reset = state.Time < 0.0 || now < state.Time;
+	float const dt = reset ? 0.0f : float(now - state.Time);
+	state.Time = now;
+	state.DisplayedFill = Smooth(state.DisplayedFill, target, dt, reset);
+	state.DisplayedBlue = Smooth(state.DisplayedBlue, share, dt, reset);
+	state.Share = reset ? share : TibMix::Hold_Share(state.Share, share);
+	state.Blue = TibMix::Target_Blue(state.Share, reset ? 0 : state.Blue);
+	state.Level = reset ? float(state.Blue) : TibMix::Fade_Level(state.Level, state.Blue, dt * 1000.0f);
+	return state;
+}
+
+namespace Building3D {
+
+// Sample even when the simulation has no fill animation at low storage.
+void Silo_Levels(BuildingClass const & owner, float & fill, float & blue)
+{
+	auto const & state = Silo_Look(owner);
+	fill = state.DisplayedFill;
+	blue = state.DisplayedBlue;
+}
+
+
+// Lets the silo be seen empty now, and fill from there.
+void Silo_Empty(BuildingClass const & owner)
+{
+	const_cast<SiloLookState &>(Silo_Look(owner)).DisplayedFill = 0.0f;
+}
+
+} // namespace Building3D
+
+static unsigned char const * Silo_Fill_Remap(BuildingClass const & owner, float & fill, int & remap_count)
 {
 	static unsigned char tables[TibMix::FILL_COUNT + 1][256];
 	static bool built = false;
-	static std::unordered_map<BuildingClass const *, SiloLookState> states;
 	if (!built) {
 		for (int count = 0; count <= TibMix::FILL_COUNT; count++) {
 			TibMix::Build_Fill_Remap_Count(count, tables[count]);
@@ -206,52 +270,103 @@ static unsigned char const * Silo_Fill_Remap(AnimClass const & anim, int & stage
 		built = true;
 	}
 
-	// Building animations are not attached to their building, so the silo is found under the fill.
-	Cell const at = anim.Center_Coord().As_Cell();
-	for (int dy = -1; dy <= 1; dy++) {
-		for (int dx = -1; dx <= 1; dx++) {
-			Cell const cell(at.X + dx, at.Y + dy);
-			if (!Map.Is_Valid(cell)) continue;
-			BuildingClass const * b = Map[cell].Cell_Building();
-			if (b == NULL || !b->Class->IsSiloDamage || b->Anims[BANIM_SPECIAL_ONE] != &anim) continue;
-			int const green = b->Storage.Get_Amount(0);
-			int const total = b->Storage.Get_Total_Amount();
-			float const share = (total > 0) ? (float)(total - green) / (float)total : 0.0f;
-			unsigned const now = static_cast<unsigned>(std::max(0.0, RenderInterp::Game_Seconds() * 1000.0));
-			holds = total > 0;
+	auto const & state = Silo_Look(owner);
+	fill = state.DisplayedFill;
+	remap_count = owner.Class->IsRemappable ? std::clamp(int(state.Level + 0.5f), 0, TibMix::FILL_COUNT) : 0;
+	return remap_count > 0 ? tables[remap_count] : nullptr;
+}
 
-			if (states.size() > 512) states.clear();
-			auto found = states.find(b);
-			if (found == states.end()) {
-				SiloLookState first;
-				first.Share = share;
-				first.Blue = TibMix::Target_Blue(share, 0);
-				first.Level = (float)first.Blue;
-				first.Stage = 0;
-				first.Ms = now;
-				found = states.emplace(b, first).first;
+
+// The GPU samples both frames with the same texture coordinates.
+static void Normalize_Silo_Crops(tc32::Tc32File & file)
+{
+	int left = INT_MAX, top = INT_MAX, right = INT_MIN, bottom = INT_MIN;
+	for (auto const & frame : file.frames) {
+		if (frame.rgba.empty()) continue;
+		left = std::min(left, int(frame.x));
+		top = std::min(top, int(frame.y));
+		right = std::max(right, frame.x + frame.w);
+		bottom = std::max(bottom, frame.y + frame.h);
+	}
+	if (left >= right || top >= bottom) return;
+	int const w = right - left, h = bottom - top;
+	if (w > file.canvas_w * file.scale || h > file.canvas_h * file.scale || w > UINT16_MAX || h > UINT16_MAX) return;
+	for (auto & frame : file.frames) {
+		if (frame.rgba.empty() || (frame.w == w && frame.h == h)) continue;
+		auto pad = [&](std::vector<uint8_t> & plane, int channels) {
+			if (plane.empty()) return;
+			std::vector<uint8_t> pixels(size_t(w) * h * channels);
+			for (int y = 0; y < frame.h; ++y) {
+				size_t const dst = size_t(frame.y - top + y) * w + (frame.x - left);
+				std::copy_n(plane.data() + size_t(y) * frame.w * channels, frame.w * channels, pixels.data() + dst * channels);
 			}
-			SiloLookState & state = found->second;
-			if (now < state.Ms) {
-				state.Ms = now;
-			} else if (now > state.Ms) {
-				state.Share = TibMix::Hold_Share(state.Share, share);
-				state.Blue = TibMix::Target_Blue(state.Share, state.Blue);
-				state.Level = TibMix::Fade_Level(state.Level, state.Blue, (float)(now - state.Ms));
-				state.Ms = now;
+			plane.swap(pixels);
+		};
+		pad(frame.rgba, 4);
+		pad(frame.accent, 1);
+		pad(frame.emissive, 1);
+		pad(frame.legacy, 1);
+		frame.x = int16_t(left);
+		frame.y = int16_t(top);
+		frame.w = uint16_t(w);
+		frame.h = uint16_t(h);
+	}
+}
+
+
+// GPU draws keep the sprite and its scaled frames until submission, so every mix needs a stable address.
+static tc32::TcSprite const * Silo_Fill_Sprite(ShapeSet const * shape, unsigned char const * remap, int remap_count)
+{
+	if (!Tc32_Is_Shown()) return nullptr;
+	tc32::TcSprite const * source = Tc32_Sprite(shape);
+	if (source == nullptr) return nullptr;
+
+	using Key = std::tuple<std::string, int, int, unsigned, int, int>;
+	static std::map<Key, tc32::TcSprite> variants;
+	auto [it, fresh] = variants.try_emplace(Key(source->name, source->look, source->form, source->file.src_shp_crc32, source->file.scale, remap_count));
+	tc32::TcSprite & variant = it->second;
+	if (!fresh) return &variant;
+	variant.name = source->name;
+	variant.look = source->look;
+	variant.form = source->form;
+	variant.file = source->file;
+	int const scale = variant.file.scale;
+	for (int i = 0; i < int(variant.file.frames.size()); ++i) {
+		auto & frame = variant.file.frames[i];
+		if (frame.rgba.empty() || !remap) continue;
+		std::vector<unsigned char> indices;
+		int width = 0, height = 0, ox = 0, oy = 0;
+		bool has_indices = false;
+		if (i < shape->Get_Count() && Structure_Frame_Indices(shape, i, indices, width, height, ox, oy)) {
+			ox += shape->Get_Width() / 2;
+			oy += shape->Get_Height() / 2;
+			has_indices = true;
+		}
+		for (int y = 0; y < frame.h; ++y) {
+			for (int x = 0; x < frame.w; ++x) {
+				size_t const pixel = size_t(y) * frame.w + x;
+				unsigned char * rgba = frame.rgba.data() + 4 * pixel;
+				int const green = rgba[1];
+				if (!rgba[3]) continue;
+				// GASILO_A's emissive plane separates crystals from green paint on the damaged roof.
+				bool const crystal = !frame.emissive.empty() ? frame.emissive[pixel] != 0 : green > std::max(rgba[0], rgba[2]);
+				if (!crystal || !has_indices || green <= std::max(rgba[0], rgba[2])) continue;
+				int const sx = (frame.x + x) / scale - ox;
+				int const sy = (frame.y + y) / scale - oy;
+				int index = (sx >= 0 && sx < width && sy >= 0 && sy < height) ? indices[sy * width + sx] : 0;
+				// HD crystal edges can extend past the indexed silhouette.
+				if (index < TibMix::FILL_FIRST || index > TibMix::FILL_LAST) {
+					index = TibMix::FILL_LAST - green * TibMix::FILL_COUNT / 256;
+				}
+				if (remap[index] != index) {
+					rgba[1] = static_cast<unsigned char>((green + 2 * rgba[2]) / 3);
+					rgba[2] = static_cast<unsigned char>(green);
+				}
 			}
-			if (b->Class->Capacity > 0) {
-				state.Stage = TibMix::Hold_Stage(state.Stage, 4.0f * (float)total / (float)b->Class->Capacity);
-				stage = state.Stage;
-			}
-			if (!b->Class->IsRemappable) {
-				return nullptr;
-			}
-			int const count = (int)(state.Level + 0.5f);
-			return (count <= 0) ? nullptr : tables[std::min(count, (int)TibMix::FILL_COUNT)];
 		}
 	}
-	return nullptr;
+	Normalize_Silo_Crops(variant.file);
+	return &variant;
 }
 
 
@@ -468,6 +583,7 @@ AnimClass::AnimClass(void) :
 AnimClass::~AnimClass(void)
 {
 	Detach_This_From_All(this, true);
+	InfantryPhysicsFX::Stock_Body_Gone(Fetch_ID());
 	if (GameActive) {
 
 		/*
@@ -754,12 +870,30 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 		return;
 	}
 
-	// An explosion or a fire at a machine drawn as a 3D model comes as far forward as the model's near side, or the model would hide it.
-	int const nearer = (Class != NULL && !Class->IsFlat && !IsBuildingAnim) ? Vehicle3D::Cover(Center_Coord()) : 0;
+	// A dead soldier's own body is drawn in its place (infantryphysicsfx.h), or it shows where a blast has thrown him.
+	Coord lies;
+	InfantryPhysicsFX::StockBody const body = InfantryPhysicsFX::Stock_Body(Fetch_ID(), lies);
+	if (body == InfantryPhysicsFX::StockBody::Hidden) {
+		return;
+	}
+	bool const thrown = body == InfantryPhysicsFX::StockBody::Moved;
+
+	// An explosion or a fire at a machine or a structure comes as far forward as its near side, or that would hide it.
+	bool const needs_cover = Class != NULL && !Class->IsFlat && !IsBuildingAnim;
+	Coord const covered_at = thrown ? lies : Center_Coord();
+	int const veh_nearer = needs_cover ? Vehicle3D::Cover(covered_at) : 0;
+	int const bldg_nearer = needs_cover ? Building3D::Cover(covered_at, xObject) : 0;
+	int const eff_zadjust = BuildingCover::Effective_ZAdjust(ZAdjust, veh_nearer, bldg_nearer);
+	int const nearer = ZAdjust - eff_zadjust;
+
+	// GPU world view: the sign over a crate that has been picked up is a model that moves as the picture does (sign3d.h).
+	if (Sign3D::Draw(*this, anim_point, cliprect, nearer)) {
+		return;
+	}
 
 	// GPU world view: a fire is a shader flame sized and timed from the frame it replaces (shaderfx.cpp); the animation still runs.
 	if (Class != NULL && !IsBuildingAnim && Class->DetailLevel <= Options.DetailLevel && (!IsFogged || !Class->IsShouldFogRemove)
-		&& ShaderFX::Flame_Anim(*this, ZAdjust - nearer)) {
+		&& ShaderFX::Flame_Anim(*this, eff_zadjust)) {
 		return;
 	}
 
@@ -778,7 +912,17 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 		return;
 	}
 
-	BuildingClass * const building_owner = Building_Owner();
+	BuildingClass * building_owner = Building_Owner();
+	bool const nod_dish = Building3D::Enabled() && Building3D::Is_Radar_Dish(*this);
+	if (nod_dish && building_owner == NULL) {
+		Cell const cell = Center_Coord().As_Cell();
+		if (Map.Is_Valid(cell)) {
+			BuildingClass * candidate = Map[cell].Cell_Building();
+			if (candidate != NULL && candidate->Class != NULL && stricmp(candidate->Class->Graphic_Name(), "NARADR") == 0) {
+				building_owner = candidate;
+			}
+		}
+	}
 	if (IsBuildingAnim && Class != nullptr && FoundryArt::Replaces(building_owner, Class->IniName)) {
 		return;
 	}
@@ -795,13 +939,8 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 	float drop_opacity = 1.0f;
 	bool dropping = IsBuildingAnim && building_owner != NULL && StructFX::Upgrade_Pose(*this, *building_owner, drop_px, drop_opacity);
 	// Sell mode: the upgrade a click would sell alone rises a little and dims in a slow pulse (upgradesell.h; render only).
-	if (IsBuildingAnim && building_owner != NULL) {
-		float const mark = UpgradeSell::Hover_Mark(*this, *building_owner);
-		if (mark > 0.0f) {
-			dropping = true;
-			drop_px += (int)(UpgradeSell::MARK_LIFT_PX * mark + 0.5f);
-			drop_opacity = std::min(drop_opacity, 1.0f - UpgradeSell::MARK_DIM * mark);
-		}
+	if (IsBuildingAnim && building_owner != NULL && UpgradeSell::Mark(*this, *building_owner, drop_px, drop_opacity)) {
+		dropping = true;
 	}
 	if (dropping && drop_opacity <= 0.0f) {
 		return;
@@ -814,13 +953,25 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 	if (IsBuildingAnim && building_owner != NULL && Vehicle3D::Hides_Building_Anim(*this, *building_owner)) {
 		return;
 	}
-	if (IsBuildingAnim && building_owner != NULL && Building3D::Hides_Building_Anim(*this, *building_owner)) {
+	bool const generator_charge = Class != nullptr && stricmp(Class->IniName, "GAFIRE_C") == 0;
+	bool const mesh_overlay = (IsBuildingAnim || nod_dish || generator_charge) && building_owner != NULL && Building3D::Hides_Building_Anim(*this, *building_owner);
+	if (mesh_overlay) {
 		return;
 	}
 	// The firing flash of a machine drawn as a 3D model sits on the model's muzzle, at the depth it had (vehicle3d.h).
 	Point2D const to_muzzle = Vehicle3D::Flash_Shift(*this);
-	Point2D const point(anim_point.X + to_muzzle.X, anim_point.Y - drop_px + to_muzzle.Y);
-	int const drop_depth = StructFxMath::Drop_Depth_Px(drop_px) + to_muzzle.Y - ((to_muzzle.X == 0 && to_muzzle.Y == 0) ? nearer : 0);
+	Point2D point(anim_point.X + to_muzzle.X, anim_point.Y - drop_px + to_muzzle.Y);
+	int drop_depth = StructFxMath::Drop_Depth_Px(drop_px) + to_muzzle.Y - ((to_muzzle.X == 0 && to_muzzle.Y == 0) ? nearer : 0);
+	if (thrown) {
+		Coord const at = Center_Coord();
+		point += TacticalMap->Coord_To_Pixel_Absolute(lies) - TacticalMap->Coord_To_Pixel_Absolute(at);
+		drop_depth += TacticalMap->Z_Lepton_To_Pixel(at.Z) - TacticalMap->Z_Lepton_To_Pixel(lies.Z);
+	}
+	// A dead body is drawn level, so on a slope it comes a height level forward, or the ground would cover most of it.
+	if (GpuSprite_Skip_Cpu && !IsBuildingAnim && Class != NULL && Rule != NULL && Rule->DeadBodies.Is_In_List(Class)
+		&& Map[thrown ? lies : Center_Coord()].Ramp > 0) {
+		drop_depth -= LEVEL_PIXEL_H;
+	}
 
 	// Drop Pod opened on the ground: draw the 3D pod while still letting ShaderFX render crater scorch/dust.
 	bool const pod_open = Rule != NULL && Class != NULL && Rule->DropPod.Is_In_List(Class)
@@ -837,21 +988,20 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 
 	// Render only: what a building's animation is drawn with, which the HD artwork may have a picture of its own for (hdpictures.h).
 	HdPictures::Shown shown;
+	SignInterference::Playback sign_playback{};
 	if (IsBuildingAnim && building_owner != NULL && Class != NULL) {
-		bool const looped = Class->LoopEnd > Class->LoopStart;
-		shown.Shape = static_cast<ShapeSet const *>(Get_Image_Data());
-		shown.Frame = Class->Start + Fetch_Stage();
-		shown.First = Class->Start + (looped ? Class->LoopStart : 0);
-		shown.Last = Class->Start + (looped ? Class->LoopEnd : Class->Stages);
-		if (shown.Shape != NULL) {
-			HdPictures::Replace(*Class, building_owner->ID, !IsDisabled, shown);
-			if (Class->IsWeatherForecast && shown.Shape == static_cast<ShapeSet const *>(Get_Image_Data())) {
-				WeatherWord::Readout sky;
-				if (IonStormClass::Weather_Readout(sky, true) && sky.Now != WeatherWord::WORD_NONE) {
-					int const usable = AnimStyle::Usable_Frame_Count(shown.Shape->Get_Count(), Class->IsShadow);
-					shown.Frame = WeatherForecast::Select_Frame(sky, Fetch_Stage(), usable);
-				}
-			}
+		shown = SignPicture::Shown_Now(*this, building_owner, sign_playback);
+	} else if (Class != NULL && (Class->IsNeonFlicker || Class->IsScreenNoise) && !Class->IsWeatherForecast && !IsDisabled) {
+		if (ShapeSet const * const raw_shape = static_cast<ShapeSet const *>(Get_Image_Data())) {
+			int const usable = AnimStyle::Usable_Frame_Count(raw_shape->Get_Count(), Class->IsShadow);
+			SignInterference::LoopBounds const loop_bounds = SignInterference::Resolve_Loop_Bounds(
+				Class->Start, Class->Stages, Class->LoopStart, Class->LoopEnd, usable);
+			bool const reduce_flashes = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
+			Coord const ac = Render_Coord();
+			uint32_t const inst_hash = SignInterference::Instance_Hash(static_cast<int>(Class->HeapID), static_cast<int>(Class->HeapID), ac.X, ac.Y, ac.Z);
+			sign_playback = SignInterference::Evaluate_Playback(
+				Class->IsNeonFlicker, Class->IsScreenNoise, true, loop_bounds.First, loop_bounds.Last,
+				RenderInterp::Game_Seconds(), inst_hash, reduce_flashes);
 		}
 	}
 
@@ -871,7 +1021,7 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 		}
 		bool const emp_sign_active = (Class->IsScreenNoise || Class->IsNeonFlicker) && building_owner->StunDuration > 0;
 		if (hide_light && !emp_sign_active && building_owner->Lights_Dark()) {
-			if (Structure_Overlay_Is_Light(shown.Shape, Structure_Overlay_Glow_Index(Class->IniName), shown.First, shown.Last)
+			if (Structure_Overlay_Is_Light(shown.Shape, shown.First, shown.Last)
 				&& Structure_Frame_Is_Lamp_Sprite(shown.Shape, shown.Frame)) {
 				return;
 			}
@@ -900,6 +1050,68 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 	} const bld_anim_scope{ (GpuSprite_Skip_Cpu && IsBuildingAnim && building_owner != NULL && !dropping) ? (GpuSprite_Set_Building_Anim(true), true) : false };
 	(void)bld_anim_scope;
 
+	struct SignDeferScope {
+		bool Defer = false;
+		bool Paced = false;
+		bool Glow = false;
+		SignDeferScope(AnimClass const & anim, BuildingClass const * owner, HdPictures::Shown const & shown, SignInterference::Playback const & play)
+		{
+			if (!(GpuSprite_Skip_Cpu && !Debug_Map && anim.IsBuildingAnim && owner != NULL && anim.Class != NULL
+				&& SignPicture::Is_Panel(*anim.Class) && Building3D::Stands_In(*owner))) {
+				return;
+			}
+			bool in_sign_slot = false;
+			for (int const s : { BANIM_ACTIVE_ONE, BANIM_ACTIVE_TWO, BANIM_ACTIVE_THREE, BANIM_ACTIVE_FOUR }) {
+				if (owner->Anims[s] == &anim) {
+					in_sign_slot = true;
+					break;
+				}
+			}
+			if (!in_sign_slot) {
+				return;
+			}
+			if (SignSheet::Takes(shown.Shape, shown.First, shown.Last)) {
+				int next_frame = -1;
+				if (play.Active && play.NextFrame >= 0 && play.NextFrame != shown.Frame) {
+					next_frame = play.NextFrame;
+				} else if (shown.Last > shown.First) {
+					next_frame = (shown.Frame + 1 <= shown.Last) ? (shown.Frame + 1) : shown.First;
+				}
+				GpuSprite_Set_Sign_Defer(true, next_frame);
+				Defer = true;
+			} else if (SignSheet::Room_Held()) {
+				GpuSprite_Set_Sign_Paced(true);
+				Paced = true;
+			}
+			// Match the sign sheet's self-lit brightness at night (gpumesh_sign.sh) via the sprite path's glow channel
+			// so a waiting stand-in does not jump from blue wall lighting to glowing neon when the sheet arrives.
+			bool const dark_lamps = (owner->Lights_Dark() || Gpu_Building_Is_Quarantined(owner)) && owner->StunDuration <= 0;
+			if (!dark_lamps) {
+				float const night = std::clamp(float(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+				float const storm = std::clamp(IonStormClass::Render_Storm_Darkness(), 0.0f, 1.0f);
+				float const level = GpuMeshBuilding::Night_Window_Weight(night, storm, false, true, Options.BuildingNightLights)
+					* (owner->StunDuration > 0 ? 1.0f : std::clamp(Gpu_Building_Glow_Level(owner), 0.0f, 1.0f));
+				float const zero_lift[3] = { 0.0f, 0.0f, 0.0f };
+				GpuSprite_Set_Glow(zero_lift, 1.28f * level, level, false);
+				Glow = true;
+			}
+		}
+		~SignDeferScope() {
+			if (Defer) {
+				GpuSprite_Set_Sign_Defer(false);
+			}
+			if (Paced) {
+				GpuSprite_Set_Sign_Paced(false);
+			}
+			if (Glow) {
+				GpuSprite_Set_Glow(nullptr, 0.0f, 0.0f);
+			}
+		}
+		SignDeferScope(SignDeferScope const &) = delete;
+		SignDeferScope & operator=(SignDeferScope const &) = delete;
+	} const sign_defer_scope(*this, building_owner, shown, sign_playback);
+	(void)sign_defer_scope;
+
 	// GPU world view: the GDI Tech Center's dome animation is glass (spritefx.cpp).
 	struct DomeFxScope {
 		bool Tagged;
@@ -915,11 +1127,22 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 	} const explosion_scope{ !IsBuildingAnim && (ShaderFX::Tag_Fire_Anim(*this) || ShaderFX::Tag_Explosion_Anim(*this) || ShaderFX::Tag_Energy_Death_Anim(*this)) };
 	(void)explosion_scope;
 
-	// GPU world view: city broadcast screens (CRT static/glitch) & neon signage (ballast flicker) under Ion/EMP.
+	// GPU world view: city broadcast screens (CRT static/glitch) & neon signage (ballast flicker + calm night micro-life).
 	struct SignFxScope {
 		bool Tagged;
 		~SignFxScope() { SpriteFx_Clear(Tagged); }
-	} const sign_fx_scope{ !dome_scope.Tagged && !explosion_scope.Tagged && SpriteFx_Tag_Sign_Interference(*this, building_owner) };
+	} const sign_fx_scope{ [&]() {
+		if (dome_scope.Tagged || explosion_scope.Tagged) {
+			return false;
+		}
+		float mode = 0.0f, packed = 0.0f, seed = 0.0f;
+		if (!SignPicture::Unrest(*this, building_owner, mode, packed, seed)) {
+			return false;
+		}
+		SpriteFx_Ensure_Frame();
+		GpuSprite_Set_Fx(GPU_FX_SIGN_FX, mode, packed, seed);
+		return true;
+	}() };
 	(void)sign_fx_scope;
 
 	// GPU world view: a building's animation holds its baked glowing pixels at its owner's glow level (tactical.cpp).
@@ -1000,6 +1223,12 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 	bool detail_ok = IsBuildingAnim || Class->DetailLevel <= Options.DetailLevel;
 
 	if (!IsInvisible && detail_ok && (!IsFogged || !Class->IsShouldFogRemove)) {
+		// The crystals of a large blue Tiberium overlay are the model of the blue Tiberium tree.
+		if (Tiberium3D::Is_Large_Crystal(Class) && !IsBuildingAnim
+			&& Tiberium3D::Draw_Monolith(Map[Render_Coord().As_Cell()], point, cliprect, ZAdjust - TacticalMap->Z_Lepton_To_Pixel(Height) - 1)) {
+			return;
+		}
+
 		BStart(BENCH_ANIMS);
 		ShapeSet const * shapefile = (shown.Shape != NULL) ? shown.Shape : (ShapeSet const *)Get_Image_Data();
 		ShapeSet const * const man_sheet = Class->IsFlamingGuy ? Infantry_Anim_Sheet(*Class) : Infantry_Corpse_Sheet(*this);
@@ -1010,7 +1239,7 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 
 		if (shapefile != NULL) {
 			ShapeFlags_Type flags = ShapeFlags;
-			int shapenum = (shown.Shape != NULL) ? shown.Frame : Class->Start + Fetch_Stage();
+			int shapenum = (shown.Shape != NULL) ? shown.Frame : (sign_playback.Active ? sign_playback.Frame : Class->Start + Fetch_Stage());
 			if (Class->IsWeatherForecast && shown.Shape == NULL) {
 				WeatherWord::Readout sky;
 				if (IonStormClass::Weather_Readout(sky, true) && sky.Now != WeatherWord::WORD_NONE) {
@@ -1114,7 +1343,7 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 					}
 				}
 				if (!Class->IsUseNormalLight) {
-					brightness = Map[Render_Coord().As_Cell()].Display_Object_Brightness();
+					brightness = Map[(thrown ? lies : Render_Coord()).As_Cell()].Display_Object_Brightness();
 				}
 				// AnimDrawer has no light tables, which a true-colour picture needs: a soldier's sheet takes what a living one is drawn with.
 				if (man_sheet != NULL) {
@@ -1130,14 +1359,35 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 				}
 			}
 
-			// A remap draws opaque, so a shadow or translucent draw keeps the art's own colours.
-			unsigned char const * fill_remap = NULL;
-			bool silo_fill = false;
-			if (IsBuildingAnim && !IsAttachedToCell && !Class->IsVeins && AlternativeDrawer != NULL
-				&& (flags & (SHAPE_DARKEN|SHAPE_TRANSLUCENT75)) == 0) {
-				int silo_stage = -1;
-				fill_remap = Silo_Fill_Remap(*this, silo_stage, silo_fill);
-				if (silo_stage > 0 && silo_stage < Class->Stages) shapenum = Class->Start + silo_stage;
+			unsigned char const * fill_remap = nullptr;
+			tc32::TcSprite const * fill_sprite = nullptr;
+			bool const silo_fill = IsBuildingAnim && building_owner && building_owner->Class && building_owner->Class->IsSiloDamage
+				&& building_owner->Anims[BANIM_SPECIAL_ONE] == this && !IsAttachedToCell && !Class->IsVeins;
+			int fill_next = -1;
+			float fill_mix = 0.0f;
+			if (silo_fill) {
+				float fill = 0.0f;
+				int remap_count = 0;
+				fill_remap = Silo_Fill_Remap(*building_owner, fill, remap_count);
+				if (!AlternativeDrawer || (flags & (SHAPE_DARKEN|SHAPE_TRANSLUCENT75)) != 0) {
+					fill_remap = nullptr;
+					remap_count = 0;
+				}
+				// Each health variant has its own four stages, followed by unused shadow slots.
+				int const usable = AnimStyle::Usable_Frame_Count(shapefile->Get_Count(), Class->IsShadow);
+				int const first = std::clamp(Class->Start, 0, std::max(0, usable - 1));
+				int const count = std::min({ 4, Class->Stages, usable - first });
+				if (count > 0) {
+					auto const blend = GpuMeshBuilding::SiloFillMath::Frames(fill, count);
+					shapenum = first + blend.FrameA;
+					fill_sprite = Silo_Fill_Sprite(shapefile, fill_remap, remap_count);
+					if (GpuSprite_Skip_Cpu && fill_sprite && Tc32_Will_Draw(convert, shapefile, shapenum, false)) {
+						fill_next = first + blend.FrameB;
+						fill_mix = blend.Mix;
+					} else if (blend.Mix >= 0.5f) {
+						shapenum = first + blend.FrameB;
+					}
+				}
 			}
 
 			/*
@@ -1159,8 +1409,8 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 			float dish_share = 0.0f;
 			int const soft_from = (!IsBuildingAnim && Delay == 0 && SpriteFx_Active()) ? FrameSmooth::Soft_Anim_From(Class->IniName) : -1;
 			bool const soft_anim = soft_from >= 0;
-			if (Options.SmoothStructureAnims && !Class->IsWeatherForecast && TranslucencyLevel == 0 && !Class->IsTiled && (!Class->IsFlat || soft_anim) && Fetch_Rate() > 0 && Fetch_Step() != 0
-				&& ((IsBuildingAnim && SpriteFx_Anim_Blends_Frames(*Class)) || soft_anim)) {
+			if (!silo_fill && !sign_playback.Active && Options.SmoothStructureAnims && !Class->IsWeatherForecast && TranslucencyLevel == 0 && !Class->IsTiled && (!Class->IsFlat || soft_anim) && Fetch_Rate() > 0 && Fetch_Step() != 0
+				&& ((IsBuildingAnim && (!nod_dish || building_owner != NULL) && SpriteFx_Anim_Blends_Frames(*Class)) || soft_anim)) {
 				int const loop_start = Class->LoopStart - Class->Start;
 				int const loop_end = Class->LoopEnd - Class->Start;
 				/*
@@ -1224,6 +1474,20 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 				fall_fx = SpriteFx_Tag_Waterfall(*Class, fall_cx, fall_cy, (fall_frame_b >= 0) ? 1.0f - fall_blend : 1.0f);
 			}
 
+			auto const draw_body = [&](int z, ZGradientType gradient) {
+				tc32::TcRemapScope const fill_scope(shapefile, fill_sprite);
+				bool const mix_sign = GpuSprite_Skip_Cpu && sign_playback.Active && sign_playback.NextFrame >= 0 && sign_playback.Mix > 0.001f;
+				if (fill_mix > 0.0f) {
+					GpuSprite_Set_Frame_Mix(fill_next, fill_mix);
+				} else if (mix_sign) {
+					GpuSprite_Set_Frame_Mix(sign_playback.NextFrame, sign_playback.Mix);
+				}
+				Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect,
+					ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, z + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2 + drop_depth, gradient, brightness);
+				if (mix_sign || fill_mix > 0.0f) {
+					GpuSprite_Set_Frame_Mix(-1, 0.0f);
+				}
+			};
 			auto const draw_man_shadow = [&]() {
 				Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum + shapefile->Get_Count() / 2, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), NULL, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 3, ZGRAD_GROUND, brightness);
 			};
@@ -1257,7 +1521,7 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 					// A front tunnel roof is drawn at its theatre's depth, whatever value it was attached or saved with (tunnelroof.h).
 					int const flat_zadjust = (IsAttachedToCell ? Tunnel_Roof_Draw_ZAdjust(Class, ZAdjust) : ZAdjust) - (fall_fx ? SpriteFx_Waterfall_Nearer(*shapefile) : 0);
 					bool const flat_drop = dropping && !flat_fade && drop_opacity < 1.0f && SpriteFx_Tag_Frame_Blend(drop_opacity);
-					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, flat_zadjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2 + drop_depth, ZGRAD_GROUND, brightness);
+					draw_body(flat_zadjust, ZGRAD_GROUND);
 					SpriteFx_Clear(flat_fade || flat_drop);
 					if (!IsBouncing) {
 						int const shadow_frame = AnimStyle::Shadow_Frame_Index(shapenum, shapefile->Get_Count(), Class->IsShadow, Class->IsTiled, Class->IsFlamingGuy);
@@ -1271,7 +1535,7 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 					Cell const fill_cell = Center_Coord().As_Cell();
 					bool const fill_fx = silo_fill && !dish_fade && SpriteFx_Tag_Silo_Fill(int(fill_cell.X), int(fill_cell.Y));
 					bool const drop_fx = dropping && !dish_fade && !fill_fx && drop_opacity < 1.0f && SpriteFx_Tag_Frame_Blend(drop_opacity);
-					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2 + drop_depth, ZGRAD_90DEG, brightness);
+					draw_body(ZAdjust, ZGRAD_90DEG);
 					SpriteFx_Clear(dish_fade || fill_fx || drop_fx);
 					if (!IsBouncing) {
 						int const shadow_frame = AnimStyle::Shadow_Frame_Index(shapenum, shapefile->Get_Count(), Class->IsShadow, Class->IsTiled, Class->IsFlamingGuy);
@@ -2117,7 +2381,8 @@ void AnimClass::Detach(AbstractClass const * target, bool all)
 		IsToDelete = true;
 		Mark(MARK_UP);
 	}
-	if (BuildingOwner == target) {
+	// Keep BuildingOwner across non-destructive detaches (capture/garrison, cloak): the building still owns this anim in Anims[].
+	if (all && BuildingOwner == target) {
 		BuildingOwner = NULL;
 	}
 	if (Class == target) {

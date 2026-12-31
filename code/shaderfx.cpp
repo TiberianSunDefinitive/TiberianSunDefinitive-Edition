@@ -16,6 +16,8 @@
 #include "always.h"
 
 #include "shaderfx.h"
+#include "badlandsfloodruntime.h"
+#include "burrowtrailmath.h"
 #include "cratemath.h"
 #include "gaslook.h"
 #include "sprite_replace.h"
@@ -31,6 +33,8 @@
 #include "airctype.h"
 #include "bgfxbackend.h"
 #include "building.h"
+#include "building3d.h"
+#include "buildingcover.h"
 #include "builtype.h"
 #include "bullet.h"
 #include "bullettype.h"
@@ -43,27 +47,33 @@
 #include "elevrail.h"
 #include "ebolt.h"
 #include "empfxmath.h"
+#include "empsparkle.h"
 #include "empulse.h"
 #include "liqtibfxmath.h"
 #include "nukefxmath.h"
 #include "gasfx.h"
 #include "globals.h"
 #include "gpucfx.h"
+#include "cfxfragment.h"
 #include "gpubirds.h"
 #include "gpucrowds.h"
 #include "roadtraffic.h"
 #include "simcrowd.h"
 #include "gpulight.h"
+#include "gpumesh.h"
+#include "meshbuilding.h"
 #include "gpupost.h"
 #include "gpusprite.h"
 #include "goptions.h"
 #include "gputerrain.h"
+#include "building3d.h"
 #include "growthlight.h"
 #include "gpugrass.h"
 #include "habitatmap.h"
 #include "house.h"
 #include "ilocos.h"
 #include "infantry.h"
+#include "infantry3d.h"
 #include "infatype.h"
 #include "inline.h"
 #include "ion.h"
@@ -71,6 +81,7 @@
 #include "isotype.h"
 #include "light.h"
 #include "lightcon.h"
+#include "overtype.h"
 #include "overlay.hh"
 #include "_rect.h"
 #include "_rules.h"
@@ -105,6 +116,8 @@
 #include "session.h"
 #include "shapeset.h"
 #include "shockmath.h"
+#include "smudtype.h"
+#include "spraynozzle.h"
 #include "spritefx.h"
 #include "stimer.h"
 #include "structfx.h"
@@ -121,10 +134,13 @@
 #include "unitactivity.h"
 #include "unitlamps.h"
 #include "veingrip.h"
+#include "veins3d.h"
 #include "veintree.h"
 #include "vector.h"
 #include "vehicle3d.h"
+#include "voxel.h"
 #include "voxtc.h"
+#include "matrix3d.h"
 #include "waterdisp.h"
 #include "wave.h"
 #include "weapon.h"
@@ -159,6 +175,7 @@ int _Sparks = 0;
 int _Clouds = 0;
 int _Shimmers = 0;
 int _Hazes = 0;
+std::vector<EMPulseClass const *> _EmpDrawn;	// Pulses this picture shows already.
 
 static const float LEPTONS_TO_PX = 33.94f / 256.0f;	// Ground radius: pixels per lepton.
 
@@ -179,6 +196,7 @@ void Frame_Counters(void)
 		_Clouds = 0;
 		_Shimmers = 0;
 		_Hazes = 0;
+		_EmpDrawn.clear();
 	}
 }
 
@@ -257,9 +275,11 @@ float Depth(Coord const & c, float bias = 2.0f)
 
 // Projectiles match BulletClass::Draw_It's -30 ZAdjust so shots, tracers, and missiles clear
 // flat building pads/ramps while still occluding behind taller foreground structures.
+float const PROJECTILE_NEARER = 30.0f;
+
 float Projectile_Depth(Coord const & c, float extra_bias = 0.0f)
 {
-	return -static_cast<float>(Tactical::Z_Lepton_To_Pixel(c.Z)) - 30.0f - extra_bias;
+	return -static_cast<float>(Tactical::Z_Lepton_To_Pixel(c.Z)) - PROJECTILE_NEARER - extra_bias;
 }
 
 
@@ -1455,6 +1475,8 @@ struct Tracked
 	float VelX = 0.0f;
 	float VelY = 0.0f;
 	float VelZ = 0.0f;
+	float PrevHeld = 0.0f;		// How near it still is to the muzzle of a 3D model (Vehicle3D::Shot_Left), a tick ago and now.
+	float Held = 0.0f;
 };
 std::unordered_map<int, Tracked> _Bullets;
 int _BulletFrame = -1;
@@ -1497,7 +1519,7 @@ SpriteReplace::BulletVisualKind Bullet_Visual_Kind(BulletClass const * b)
 		b->Class->Name(),
 		b->Class->Graphic_Name(),
 		b->Class->IsInvisible,
-		b->IsHoverRocket,
+		b->Is_Hover_Rocket(),
 		b->Resolve_Shader_Shell_Kind(),
 		is_free_fall);
 }
@@ -1578,13 +1600,17 @@ void Track_Bullets(void)
 		bool const trail_snap = fresh || t.Object != b || !bridged
 			|| std::abs(pos.X - t.Curr.X) > CELL_LEPTON * 2 * tick_gap
 			|| std::abs(pos.Y - t.Curr.Y) > CELL_LEPTON * 2 * tick_gap;
+		float const held = Vehicle3D::Shot_Left(*b);
 		t.Object = b;
 		t.Prev = snap ? pos : t.Curr;
 		t.Curr = pos;
+		t.PrevHeld = snap ? held : t.Held;
+		t.Held = held;
 		t.Seen = Frame;
-		t.VelX = static_cast<float>(b->Velocity.X);
-		t.VelY = static_cast<float>(b->Velocity.Y);
-		t.VelZ = static_cast<float>(b->Velocity.Z);
+		Coord const drift = Vehicle3D::Shot_Drift(*b);
+		t.VelX = static_cast<float>(b->Velocity.X + drift.X);
+		t.VelY = static_cast<float>(b->Velocity.Y + drift.Y);
+		t.VelZ = static_cast<float>(b->Velocity.Z + drift.Z);
 
 		BulletTrailKind trail_kind = Bullet_Trail_Kind(b);
 		if (trail_kind == BTRAIL_NONE && !fresh && !trail_snap) {
@@ -2164,7 +2190,7 @@ struct Shot
 	uint8_t Tracers;	// 0, 1 or 2 per pulse.
 	uint8_t Pulses;		// 1, or LG::STREAM_PULSES for a stream shot.
 	bool Heavy;			// A heavy gun's shot: a bigger, longer flash with a bloom (LG::HEAVY_*).
-	bool OwnFlame;		// The firer is a 3D vehicle that draws its muzzle flame itself (gpumuzzle.h).
+	bool OwnFlame;		// The firer is a 3D vehicle or soldier that draws its muzzle flame itself (gpumuzzle.h).
 	bool HasBackblast;	// Rocket pod stern backblast (TDMLRS, HVR).
 	Coord BackblastAt;
 	float BackblastDx;
@@ -2497,6 +2523,7 @@ struct HitEvent
 	uint8_t Kind;
 	uint8_t Tier;
 	bool Used;
+	bool Wet;			// On water, which keeps no stain.
 };
 
 HitEvent _Hits[LI::EVENTS];
@@ -2514,7 +2541,32 @@ int Damage_Tier(int damage)
 }
 
 
-void Glow_At(Coord const & at, float rad, float r, float g, float b, float a, float bias, float now)
+/*
+ * A light in front of a structure (BuildingCover::Blast_Box_Depths). The LIGHT list has a hard depth test, so the part
+ * below BuildingCover::Flat_Row lies on the ground's own depth, as a light with no structure behind it does.
+ */
+void Covered_Box(GpuCfxShape const & s, Coord const & at, float origin_y, float cx, float cy, float rx, float ry, float z_origin)
+{
+	float const FLAT_BIAS = 8.0f;
+	float const z_flat = std::max(z_origin, Depth(at, FLAT_BIAS));
+	float const top = cy - ry;
+	float const bottom = cy + ry;
+	float const flat = std::clamp(BuildingCover::Flat_Row(origin_y, z_origin, z_flat), top, bottom);
+	float const ly = (flat - cy) / ry;
+	float const x[4] = { cx - rx, cx + rx, cx + rx, cx - rx };
+	float const lx[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+	if (flat > top) {
+		float z_top = 0.0f, z_bot = 0.0f;
+		BuildingCover::Blast_Box_Depths(origin_y, 0.5f * (top + flat), 0.5f * (flat - top), z_origin, z_top, z_bot);
+		GpuCfx_Quad(s, x, { top, top, flat, flat }, lx, { -1.0f, -1.0f, ly, ly }, { z_top, z_top, z_bot, z_bot });
+	}
+	if (flat < bottom) {
+		GpuCfx_Quad(s, x, { flat, flat, bottom, bottom }, lx, { ly, ly, 1.0f, 1.0f }, { z_flat, z_flat, z_flat, z_flat });
+	}
+}
+
+
+void Glow_At(Coord const & at, float rad, float r, float g, float b, float a, float bias, float now, bool covered = false)
 {
 	float x, y;
 	Project(at, x, y);
@@ -2528,7 +2580,17 @@ void Glow_At(Coord const & at, float rad, float r, float g, float b, float a, fl
 	s.B = b;
 	s.A = a;
 	s.P[1] = 1.4f;
-	GpuCfx_Box(s, x + 0.5f, y + 0.5f, rad, rad * 0.8f, Depth(at, bias));
+	float const z = Depth(at, bias);
+	if (covered) {
+		Covered_Box(s, at, y, x + 0.5f, y + 0.5f, rad, rad * 0.8f, z);
+	} else {
+		GpuCfx_Box(s, x + 0.5f, y + 0.5f, rad, rad * 0.8f, z);
+	}
+}
+
+int Structure_Cover(Coord const & at, ObjectClass const * host = nullptr, float reach_x = 36.0f)
+{
+	return std::max(Vehicle3D::Cover(at), Building3D::Cover(at, host, reach_x));
 }
 
 
@@ -2599,14 +2661,16 @@ void Draw_Hit(HitEvent & h, float now, float alpha)
 		if (!Visible(h.At)) {
 			return;
 		}
+		int const hit_cover = Structure_Cover(h.At, nullptr, 18.0f);
+		float const hit_bias = BuildingCover::Effective_Bias(LI::HIT_DEPTH_BIAS, hit_cover, 4.0f);
 		if (age < LI::FLASH_LIFE) {
 			float const f = 1.0f - age / LI::FLASH_LIFE;
-			Glow_At(h.At, LI::FLASH_PX + LI::FLASH_PX_PER_TIER * tier, 1.0f, 0.93f, 0.75f, LI::FLASH_A * f, LI::HIT_DEPTH_BIAS, now);
+			Glow_At(h.At, LI::FLASH_PX + LI::FLASH_PX_PER_TIER * tier, 1.0f, 0.93f, 0.75f, LI::FLASH_A * f, hit_bias, now, hit_cover > 0);
 		}
 		// The struck spot glows hot and cools (a scorch that fades; nothing stays on the object).
 		float const u = age / LI::HOT_LIFE;
 		float const cool = (1.0f - u) * (1.0f - u);
-		Glow_At(h.At, LI::HOT_PX + LI::HOT_PX_PER_TIER * tier, 1.0f, 0.42f + 0.25f * cool, 0.12f, LI::HOT_A * cool * (0.6f + 0.15f * tier), LI::HIT_DEPTH_BIAS, now);
+		Glow_At(h.At, LI::HOT_PX + LI::HOT_PX_PER_TIER * tier, 1.0f, 0.42f + 0.25f * cool, 0.12f, LI::HOT_A * cool * (0.6f + 0.15f * tier), hit_bias, now, hit_cover > 0);
 		return;
 	}
 
@@ -2652,7 +2716,7 @@ void Draw_Hit(HitEvent & h, float now, float alpha)
 	}
 	float const in = std::clamp((age - 3.0f) / 6.0f, 0.0f, 1.0f);
 	float const out = std::clamp((stain_life - age) / (stain_life * 0.5f), 0.0f, 1.0f);
-	if (in * out > 0.0f) {
+	if (in * out > 0.0f && !h.Wet) {
 		Coord g = h.At;
 		g.Z = h.Ground;
 		float x, y;
@@ -2751,12 +2815,13 @@ struct MouthTable
 };
 
 
-MouthTable Air_Mouths(AircraftClass const & a)
+MouthTable Air_Mouths(AircraftClass const & a, bool as_model = false)
 {
 	namespace LJ = ShaderFxLook::Jet;
 	namespace LV = ShaderFxLook::Vapour;
 	static MouthTable const orca = { LJ::ORCA, 2, LV::ORCA_PX };
 	static MouthTable const orcab = { LJ::ORCAB, 2, LV::ORCAB_PX };
+	static MouthTable const orcab_2 = { LJ::ORCAB_2, 1, LV::ORCAB_PX };
 	static MouthTable const orcatran = { LJ::ORCATRAN, 4, LV::ORCATRAN_PX };
 	static MouthTable const carryall = { LJ::CARRYALL, 4, LV::CARRYALL_PX };
 	static MouthTable const dropship = { ShaderFxLook::Dropship::NOZZLES, ShaderFxLook::Dropship::NOZZLE_COUNT, 0.0f };
@@ -2769,7 +2834,12 @@ MouthTable Air_Mouths(AircraftClass const & a)
 	}
 	char const * gname = t->Graphic_Name();
 	if (Is_Orca_Fan(a)) {
-		return (t->HeapID == AIRCRAFT_ORCAB || Contains_No_Case(gname, "ORCAB")) ? orcab : orca;
+		if (t->HeapID == AIRCRAFT_ORCAB || Contains_No_Case(gname, "ORCAB")) {
+			char const * const look = (as_model && gname != nullptr && gname[0] != '\0') ? Vehicle3D::Look(a, gname) : nullptr;
+			bool const single_duct = (look != nullptr && SpriteReplace::Equals_No_Case(look, "ORCAB_2") && Vehicle3D::Stands_In(a, look));
+			return single_duct ? orcab_2 : orcab;
+		}
+		return orca;
 	}
 	// The Orca Transport and the Carryall: aircraft.cpp Draw_Rotors draws no rotor for these types.
 	if (Contains_No_Case(gname, "ORCATRAN")) {
@@ -2806,7 +2876,29 @@ std::unordered_map<int, AirPose> _AirPoses;		// By aircraft ID, of the bodies dr
 
 void Pose_Mouths(AircraftClass const & a, AirPose & pose)
 {
-	MouthTable const table = Air_Mouths(a);
+	if (pose.AsModel && a.Class != nullptr && !a.Class->IsDropship) {
+		char const * const gname = a.Class->Graphic_Name();
+		char const * const look = (gname != nullptr && gname[0] != '\0') ? Vehicle3D::Look(a, gname) : nullptr;
+		if (look != nullptr && SpriteReplace::Equals_No_Case(look, "ORCAB_2") && Vehicle3D::Stands_In(a, look)) {
+			GpuMeshPose::VehicleParts const * const parts = GpuMesh_Vehicle_Parts(look);
+			float const (* const pivots)[3] = GpuMesh_Pivots(look);
+			if (parts != nullptr && pivots != nullptr && parts->DuctCount > 0) {
+				pose.Ducts = std::min(parts->DuctCount, AirPose::DUCTS);
+				for (int k = 0; k < pose.Ducts; k++) {
+					GpuMeshPose::Duct const & duct = parts->Ducts[k];
+					pose.Frames[k] = pose.Body.Hull;
+					pose.Mouths[k] = AirJet::Mouth{
+						pivots[duct.Node][0],
+						pivots[duct.Node][1],
+						pivots[duct.Node][2] - duct.Down,
+						duct.Radius
+					};
+				}
+				return;
+			}
+		}
+	}
+	MouthTable const table = Air_Mouths(a, pose.AsModel);
 	pose.Ducts = std::min(table.Count, AirPose::DUCTS);
 	for (int k = 0; k < pose.Ducts; k++) {
 		pose.Frames[k] = pose.Body.Hull;
@@ -2842,6 +2934,11 @@ AirPose const & Air_Pose(AircraftClass const & a, Coord const & at)
 	static AirPose level;
 	level = AirPose();
 	level.Body = Level_Body(at, a.SecondaryFacing.Current(), 0.0f);
+	if (a.Class != nullptr && !a.Class->IsDropship) {
+		char const * const gname = a.Class->Graphic_Name();
+		char const * const look = (gname != nullptr && gname[0] != '\0') ? Vehicle3D::Look(a, gname) : nullptr;
+		level.AsModel = (look != nullptr && Vehicle3D::Takes_Over(a, look));
+	}
 	Pose_Mouths(a, level);
 	return level;
 }
@@ -2999,6 +3096,8 @@ void Draw_Jumpjets(float now)
 		float const k = std::clamp(speed / LJT::FULL_SPEED, 0.0f, 1.0f);
 		DirType const body = a->PrimaryFacing.Current();
 		DirType const aft(static_cast<Dir256>((static_cast<int>(body.As_Dir256()) + 128) & 0xFF));
+		Infantry3D::PackShown worn;
+		bool const modelled = Infantry3D::Pack_Shown(*a, worn);
 		Coord const pack = Move_Coord(at, aft, static_cast<int>(LJT::PACK_BACK_LEPTONS));
 		float ex, ey, tx, ty;
 		Project(pack, ex, ey);
@@ -3028,7 +3127,7 @@ void Draw_Jumpjets(float now)
 		AirJet::Body const stands = Level_Body(at, body, bob);
 		float const pack_at[3] = { -LJT::PACK_BACK_LEPTONS * LEPTONS_TO_PX * stands.Hull.M[0], -LJT::PACK_BACK_LEPTONS * LEPTONS_TO_PX * stands.Hull.M[4],
 			LJT::PACK_LIFT_PX / GpuMeshPose::SIN_60 };
-		float const pack_z = AirJet::Offset(stands, pack_at) - LJT::PACK_NEARER;
+		float pack_z = AirJet::Offset(stands, pack_at) - LJT::PACK_NEARER;
 		float const fall = jy * 4.0f / 3.0f;		// The depth offset of an upright line down the screen, for each pixel.
 		GpuCfxShape j;
 		j.List = GPU_CFX_LIGHT;
@@ -3044,34 +3143,63 @@ void Draw_Jumpjets(float now)
 		j.P[1] = jhalf;
 		j.P[2] = 1.0f;
 		j.P[4] = -1.0f;		// No ring round it.
-		GpuCfx_Oriented(j, ex + 0.5f, ey + 0.5f, jx, jy, -jhalf * 2.0f, jlen + 2.0f, jhalf * 3.5f,
-				pack_z - fall * jhalf * 2.0f, pack_z + fall * (jlen + 2.0f));
-
-		// Contrail and hot spot, as the GDI aircraft's (Draw_Aircraft); a wounded soldier trails none.
-		float const len = LJT::TRAIL_MIN_PX + (LJT::TRAIL_PX - LJT::TRAIL_MIN_PX) * k;
-		float const strength = LJT::A * (0.45f + 0.55f * k);
-		GpuCfxShape s;
-		s.List = GPU_CFX_LIGHT;
-		s.Blend = GPU_CFX_SCREEN;
-		s.Kind = GPU_CFX_HEAT;
-		s.Seed = ShaderFX::Hash(static_cast<unsigned>(a->ID), 171u);
-		s.Time = now;
-		s.R = LA::GDI_R;
-		s.G = LA::GDI_G;
-		s.B = LA::GDI_B;
-		s.A = strength;
-		s.P[1] = LJT::TRAIL_W_PX;
-		s.P[3] = pack_z - Ground_Depth_Row(pack, LA::DEPTH_MARGIN, ey);
-		s.P[4] = GPU_CFX_FLIER;
-		if (Rule == nullptr || a->Get_Health_Ratio() > Rule->ConditionYellow) {
-			GpuCfx_Line(s, ex + dx * len, ey + dy * len, ex, ey, s.P[1] * 2.5f, 1.0f,
-					Ground_Depth_Row(pack, LA::DEPTH_MARGIN, ey + dy * len), Ground_Depth_Row(pack, LA::DEPTH_MARGIN, ey));
+		AirPose pose;
+		if (modelled) {
+			pose.AsModel = true;
+			pose.Body.Hull = stands.Hull;
+			pose.Body.X = worn.DrawX;
+			pose.Body.Y = worn.DrawY;
+			pose.Body.ZAdjust = worn.ZAdjust;
+			pose.Ducts = 2;
+			for (int n = 0; n < pose.Ducts; n++) {
+				pose.Frames[n] = worn.Frame;
+				pose.Mouths[n] = AirJet::Mouth{ worn.Nozzles.At[n][0], worn.Nozzles.At[n][1], worn.Nozzles.At[n][2], worn.Nozzles.Radius[n] };
+				j.Seed = ShaderFX::Hash(static_cast<unsigned>(a->ID), 170u + static_cast<unsigned>(n) * 3u);
+				Draw_Air_Jet(pose, n, j, LJT::NOZZLE_TILT * k, at, 0.0f, 0.0f, 0.0f, 0u);
+			}
+		} else {
+			GpuCfx_Oriented(j, ex + 0.5f, ey + 0.5f, jx, jy, -jhalf * 2.0f, jlen + 2.0f, jhalf * 3.5f,
+					pack_z - fall * jhalf * 2.0f, pack_z + fall * (jlen + 2.0f));
 		}
-		GpuCfxShape g = s;
-		g.Kind = GPU_CFX_GLOW;
-		g.A = strength * 1.3f;
-		g.P[1] = 1.4f;
-		GpuCfx_Box(g, ex + 0.5f, ey + 0.5f, LJT::GLOW_PX, LJT::GLOW_PX * 0.8f, Ground_Depth_Row(pack, LA::DEPTH_MARGIN, ey + 0.5f));
+
+		// Contrail and hot spot, as the GDI aircraft's (Draw_Aircraft); a wounded soldier trails none. The two nozzles of a model share them.
+		float const len = LJT::TRAIL_MIN_PX + (LJT::TRAIL_PX - LJT::TRAIL_MIN_PX) * k;
+		float const share = modelled ? LJT::NOZZLE_SHARE : 1.0f;
+		float const strength = LJT::A * (0.45f + 0.55f * k) * share;
+		for (int n = 0; n < (modelled ? pose.Ducts : 1); n++) {
+			Coord from = pack;
+			if (modelled) {
+				float mouth[3];
+				pose.Frames[n].Transform_Point(pose.Mouths[n].X, pose.Mouths[n].Y, pose.Mouths[n].Z, mouth[0], mouth[1], mouth[2]);
+				from = Coord(at.X + static_cast<int>(mouth[0] / LEPTONS_TO_PX), at.Y - static_cast<int>(mouth[1] / LEPTONS_TO_PX), at.Z);
+				AirJet::Jet const jet = AirJet::Find(pose.Body, pose.Frames[n], pose.Mouths[n], LJT::NOZZLE_TILT * k);
+				ex = jet.X;
+				ey = jet.Y;
+				pack_z = jet.Z - LJT::PACK_NEARER;
+			}
+			GpuCfxShape s;
+			s.List = GPU_CFX_LIGHT;
+			s.Blend = GPU_CFX_SCREEN;
+			s.Kind = GPU_CFX_HEAT;
+			s.Seed = ShaderFX::Hash(static_cast<unsigned>(a->ID), 171u + static_cast<unsigned>(n) * 3u);
+			s.Time = now;
+			s.R = LA::GDI_R;
+			s.G = LA::GDI_G;
+			s.B = LA::GDI_B;
+			s.A = strength;
+			s.P[1] = LJT::TRAIL_W_PX * share;
+			s.P[3] = pack_z - Ground_Depth_Row(from, LA::DEPTH_MARGIN, ey);
+			s.P[4] = GPU_CFX_FLIER;
+			if (Rule == nullptr || a->Get_Health_Ratio() > Rule->ConditionYellow) {
+				GpuCfx_Line(s, ex + dx * len, ey + dy * len, ex, ey, s.P[1] * 2.5f, 1.0f,
+						Ground_Depth_Row(from, LA::DEPTH_MARGIN, ey + dy * len), Ground_Depth_Row(from, LA::DEPTH_MARGIN, ey));
+			}
+			GpuCfxShape g = s;
+			g.Kind = GPU_CFX_GLOW;
+			g.A = strength * 1.3f;
+			g.P[1] = 1.4f;
+			GpuCfx_Box(g, ex + 0.5f, ey + 0.5f, LJT::GLOW_PX * share, LJT::GLOW_PX * 0.8f * share, Ground_Depth_Row(from, LA::DEPTH_MARGIN, ey + 0.5f));
+		}
 	}
 }
 
@@ -3329,7 +3457,7 @@ void Track_Vapour(void)
 		float own[2];
 		float const k = laying ? Vapour_Strength(*a, track->second) : 0.0f;
 		if (k > 0.0f) {
-			Vapour_Points(*a, pose, banshee, a->PositionCoord, points, own);
+			Vapour_Points(*a, pose, banshee, a->PositionCoord + RenderInterp::Aside_Of(a), points, own);
 			for (int e = 0; e < 2; e++) {
 				int const key = a->ID * 2 + e;
 				auto found = _Vapour.find(key);
@@ -3339,7 +3467,7 @@ void Track_Vapour(void)
 					}
 					found = _Vapour.emplace(key, VapourTrail()).first;
 					found->second.Banshee = banshee;
-					found->second.HalfPx = banshee ? LV::BANSHEE_PX : Air_Mouths(*a).TrailPx;
+					found->second.HalfPx = banshee ? LV::BANSHEE_PX : Air_Mouths(*a, pose.AsModel).TrailPx;
 				}
 				Lay_Vapour(found->second, points[e], k, lift, own[e]);
 			}
@@ -3735,10 +3863,10 @@ struct UnitTrack
 	int Seen;
 	float Slime;		// Distance travelled since the last slime mark.
 	int Gap = 1;		// Game frames between Prev and Curr: more than one when ticks were not drawn.
-	float Print;		// Distance travelled since the last snow print.
 	int Side;			// Alternating foot or track side of the next print.
 	float Step;			// Distance travelled since the last walker footfall dust burst.
 	int StepSide;		// Alternating foot of the next walker dust burst.
+	int Landed = -1;	// The last footfall seen of a walker drawn as a model (MechPrint::Last_Footfall).
 	Dir256 PrevFacing = DIR_N;
 };
 std::unordered_map<int, UnitTrack> _UnitTracks;
@@ -3773,6 +3901,62 @@ struct BurrowTrack
 	int Seen = 0;
 };
 std::unordered_map<int, BurrowTrack> _Burrows;
+
+namespace LBT = BurrowTrailMath::Look;
+
+// One ground sample along a subterranean unit's settling furrow behind its moving ridge.
+struct FurrowNode
+{
+	Coord At;
+	float DirX = 1.0f;
+	float DirY = 0.0f;
+	float W = LBT::W_DEFAULT_PX;
+	float TravelU = 0.0f;
+	double StampSec = 0.0;
+	unsigned Seed = 0u;
+	int UnitId = -1;
+	int HouseId = -1;
+	int PrevIdx = -1;
+	BurrowTrailMath::SurfaceMode Surface = BurrowTrailMath::SurfaceMode::NONE;
+	bool Used = false;
+};
+
+FurrowNode _Furrows[LBT::NODE_POOL];
+int _FurrowHead = 0;
+
+struct UndergroundTrail
+{
+	int UnitId = -1;
+	int HouseId = -1;
+	int Seen = 0;
+	int LastNodeIdx = -1;
+	Coord PrevPos;
+	Coord ExitAt;
+	float DirX = 1.0f;
+	float DirY = 0.0f;
+	float W = LBT::W_DEFAULT_PX;
+	float CarryLeptons = 0.0f;
+	float TravelPx = 0.0f;
+	float LastSpeed = 0.0f;
+	float LastTickDt = 0.016f;
+	double StartSec = 0.0;
+	double LastSeenSec = 0.0;
+	double ExitSec = -1.0;
+	unsigned Seed = 0u;
+	bool Active = false;
+	bool HasHeading = false;
+};
+std::unordered_map<int, UndergroundTrail> _UnderTrails;
+
+struct SensorOutlineState
+{
+	float Fade = 0.0f;
+	double LastSec = 0.0;
+	unsigned Serial = 0u;
+};
+std::unordered_map<int, SensorOutlineState> _SensorOutlines;
+unsigned _SensorOutlineSerial = 0u;
+double _SensorOutlinePrevSec = -1.0;
 
 namespace LS = ShaderFxLook::Slime;
 
@@ -4147,59 +4331,6 @@ Coord Side_Of(Coord const & pos, DirType const & body, bool right, float leptons
 }
 
 
-// Tracked and wheeled vehicles leave two bands; hover and air nothing. Walkers press GroundMarkSystem's pad prints
-// (MechPrint): a round stain under each footfall read as a smudge once the pads had faded.
-void Vehicle_Prints(UnitClass const & u, Coord const & pos, float speed, int gap, UnitTrack & track)
-{
-	if (Scen == nullptr || Scen->Theater != THEATER_SNOW) {
-		return;
-	}
-	UnitTypeClass const * t = u.Class;
-	if (t == nullptr || !u.Considered_Vehicle() || t->IsTrain || t->IsRestsOnGround || u.HeightAGL > 16 || u.IsOnBridge
-		|| (u.IsInTransport && u.IsInLimbo) || u.IsSinking
-		|| ShaderFX::Is_Underground_Or_Buried(u.In_Which_Layer() != LAYER_GROUND, u.HeightAGL)
-		|| speed < LP::MIN_SPEED || speed > CELL_LEPTON) {
-		return;
-	}
-	bool const dry_amphib = (t->Speed == SPEED_AMPHIBIOUS && !AmphibFX::Suppress_Dry_Dust(u));
-	if (Is_Walker_Unit(*t) || (t->Speed != SPEED_TRACK && t->Speed != SPEED_WHEEL && !dry_amphib)) {
-		return;
-	}
-	if (!GroundMarkSystem::Can_Leave_Marks(&u) || !On_View(pos, VehicleDustMath::EMIT_MARGIN_PX)) {
-		return;
-	}
-	// A band is a chain of ground discs as wide as the vehicle's own contact strips, close enough to touch.
-	TrackGauge const gauge = GroundMarkSystem::Track_Gauge(&u);
-	float const spacing = std::min(LP::TRACK_SPACING, gauge.Contact * 0.75f);
-	float const moved = speed * static_cast<float>(gap);
-	bool const hidden = MainWindow && !Debug_Map && const_cast<UnitClass &>(u).Visual_Character() == VISUAL_HIDDEN;
-	DirType const body = u.PrimaryFacing.Current();
-	bool const tracked = (t->Speed == SPEED_TRACK || dry_amphib);
-	// The disc's radius across the screen; the 2:1 projection halves it down the screen.
-	float const r = gauge.Contact * 0.5f * static_cast<float>(ISO_TILE_PIXEL_W) / (std::sqrt(2.0f) * static_cast<float>(CELL_LEPTON));
-	float const a = tracked ? LP::TRACK_A : LP::WHEEL_A;
-	Coord const from = track.Prev;
-	track.Print = TrackGap::Lay_Marks(track.Print, moved, spacing, [&](float at) {
-		if (hidden) {
-			return;
-		}
-		float const share = std::clamp(at / std::max(moved, 1.0f), 0.0f, 1.0f);
-		Coord p = from;
-		p.X += static_cast<int>(static_cast<float>(pos.X - from.X) * share);
-		p.Y += static_cast<int>(static_cast<float>(pos.Y - from.Y) * share);
-		if (!Visible(p) || !Snow_Ground(p)) {
-			return;
-		}
-		int const made = TrackGap::Mark_Tick(Frame, gap, at, moved);
-		unsigned const seed = static_cast<unsigned>(u.ID) * 2654435761u ^ static_cast<unsigned>(made) * 97u ^ static_cast<unsigned>(at);
-		Add_Print(Side_Of(p, body, false, gauge.Left), r, r * 0.5f, a, seed);
-		if (gauge.Right != gauge.Left) {
-			Add_Print(Side_Of(p, body, false, gauge.Right), r, r * 0.5f, a, seed ^ 0x5bd1e995u);
-		}
-	});
-}
-
-
 // Moving walkers kick up an alternating scaled radial dust/snow burst on each footfall.
 void Walker_Dust(
 	UnitClass const & u,
@@ -4228,7 +4359,15 @@ void Walker_Dust(
 	float const foot_scale = have_3d ? v_scale : (foot_px / LP::WALKER_RX_PX);
 	float const spacing = have_3d ? v_stride : (foot_px * (LP::WALKER_SPACING / LP::WALKER_RX_PX));
 	track.Step += speed;
+	// A model kicks it up where and when its foot comes down; as often as before, though its feet may be quicker.
+	MechPrint::Footfall const * const fall = MechPrint::Last_Footfall(u.ID);
+	bool const lands = fall != nullptr && track.Landed >= 0 && fall->Count > track.Landed;
+	track.Landed = (fall != nullptr) ? fall->Count : -1;
 	if (track.Step < spacing) {
+		return;
+	}
+	if (fall != nullptr && !lands) {
+		track.Step = std::min(track.Step, 2.0f * spacing);
 		return;
 	}
 	track.Step = std::fmod(track.Step, spacing);
@@ -4243,7 +4382,7 @@ void Walker_Dust(
 	}
 	track.StepSide ^= 1;
 	float const side_off = have_3d ? v_side : (foot_px * (LP::WALKER_SIDE / LP::WALKER_RX_PX));
-	Coord const foot = Side_Of(pos, u.PrimaryFacing.Current(), track.StepSide != 0, side_off);
+	Coord const foot = (fall != nullptr) ? Coord(fall->X, fall->Y, fall->Z) : Side_Of(pos, u.PrimaryFacing.Current(), track.StepSide != 0, side_off);
 	unsigned const base_seed = static_cast<unsigned>(u.ID) * 2654435761u ^ static_cast<unsigned>(Frame) * 193u;
 	float const k_base = LD::WALKER_K * std::clamp(0.7f + 0.3f * foot_scale, 0.7f, 1.0f);
 	float const ring = LD::WALKER_RING_LEPTONS * foot_scale;
@@ -4340,8 +4479,8 @@ void Track_Feet(void)
 // Half width of a digging unit's footprint in pixels, from its model's largest size.
 float Burrow_Half_Width(UnitClass const & u)
 {
-	if (u.Class != nullptr && _stricmp(u.Class->Graphic_Name(), "MNTK") == 0 && Vehicle3D::Stands_In(u, u.Class->Graphic_Name())) {
-		return 22.0f;
+	if (u.Class != nullptr && (_stricmp(u.Class->Graphic_Name(), "MNTK") == 0 || _stricmp(u.Class->IniName, "MNTK") == 0)) {
+		return LK::W_MONTAUK_PX;
 	}
 	int const size = (u.Class != nullptr) ? u.Class->MaxSize : 0;
 	if (size <= 0) {
@@ -4351,9 +4490,184 @@ float Burrow_Half_Width(UnitClass const & u)
 }
 
 
+float Burrow_Trail_Width(UnitClass const & u)
+{
+	bool const is_mntk = (u.Class != nullptr)
+		&& (_stricmp(u.Class->Graphic_Name(), "MNTK") == 0 || _stricmp(u.Class->IniName, "MNTK") == 0);
+	int const size = (u.Class != nullptr) ? u.Class->MaxSize : 0;
+	return(BurrowTrailMath::Trail_Half_Width_Px(is_mntk, size));
+}
+
+
+BurrowTrailMath::SurfaceMode BurrowTrail_Surface(Coord const & at)
+{
+	Cell const cell = at.As_Cell();
+	if (!Map.In_Radar(cell)) {
+		return(BurrowTrailMath::SurfaceMode::NONE);
+	}
+	CellClass const & c = Map[cell];
+	bool const has_building = (c.Cell_Building() != nullptr);
+	bool const is_bridge = c.IsBridgeDeck || c.IsUnderBridge || c.Is_Overlay_Bridge() || c.Is_Overlay_Rail_Bridge();
+	bool allow_burrowing = true;
+	if (c.ITType >= ISOTILE_FIRST && c.ITType < IsometricTileTypes.Count() && IsometricTileTypes[c.ITType] != nullptr) {
+		allow_burrowing = IsometricTileTypes[c.ITType]->IsAllowBurrowing;
+	}
+	LandType const land = c.Land_Type();
+	int const gclass = GpuTerrain_Ground_Class_At(cell.X, cell.Y);
+	bool const is_ice = (land == LAND_ICE) || (gclass == GROUND_ICE) || (gclass == GROUND_ICE_CRACKED);
+	bool const is_water = (land == LAND_WATER) || BadlandsFlood::Is_Closed(cell);
+	return(BurrowTrailMath::Classify_Surface(
+		true,
+		has_building,
+		is_bridge,
+		allow_burrowing,
+		is_water,
+		land == LAND_ROAD,
+		land == LAND_RAILROAD,
+		land == LAND_TUNNEL,
+		land == LAND_ROCK,
+		land == LAND_WALL,
+		is_ice));
+}
+
+
+bool BurrowTrail_House_Friendly(HouseClass const * house)
+{
+	if (Debug_Map || Session.ObiWan) {
+		return(true);
+	}
+	if (house == nullptr) {
+		return(false);
+	}
+	if (house == PlayerPtr || house->Is_Player_Control()) {
+		return(true);
+	}
+	return(PlayerPtr != nullptr && PlayerPtr->Is_Ally(house));
+}
+
+
+void BurrowTrail_Ground_Hidden(Coord const & at, bool & shrouded, bool & fogged)
+{
+	shrouded = false;
+	fogged = false;
+	Cell const cell = at.As_Cell();
+	if (!Map.In_Radar(cell)) {
+		shrouded = true;
+		return;
+	}
+	if (Debug_Map || Debug_Unshroud || Session.ObiWan) {
+		return;
+	}
+	if (MainWindow) {
+		if ((!Map.In_Local_Radar(cell, true) && !EdgeScenery::Shows(cell)) || Map.Is_Shrouded_Apparent(at)) {
+			shrouded = true;
+		}
+	}
+	if (Scen != nullptr && Scen->Special.IsFogOfWar && Map.Is_Fogged_Apparent(at)) {
+		fogged = true;
+	}
+}
+
+
+bool BurrowTrail_Cell_Sensed(Cell const & cell)
+{
+	if (PlayerPtr == nullptr || !Map.In_Radar(cell)) {
+		return(false);
+	}
+	CellClass const & c = Map[cell];
+	if (c.Is_Sensed(PlayerPtr->HeapID)) {
+		return(true);
+	}
+	for (int i = 0; i < Houses.Count(); ++i) {
+		HouseClass const * ally = Houses[i];
+		if (ally != nullptr && ally != PlayerPtr && PlayerPtr->Is_Ally(ally) && ally->Shares_View_With(PlayerPtr)
+			&& c.Is_Sensed(ally->HeapID)) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+bool BurrowTrail_Entitled_Unit(UnitClass const & u, Coord const & at)
+{
+	if (u.House == nullptr || PlayerPtr == nullptr) {
+		return(false);
+	}
+	bool const is_friendly = u.IsOwnedByPlayer || BurrowTrail_House_Friendly(u.House);
+	bool const cell_sensed = BurrowTrail_Cell_Sensed(at.As_Cell());
+	bool const visual_hidden = (const_cast<UnitClass &>(u).Visual_Character() == VISUAL_HIDDEN);
+	bool shrouded = false;
+	bool fogged = false;
+	BurrowTrail_Ground_Hidden(at, shrouded, fogged);
+	return(BurrowTrailMath::Can_Show_Unit(is_friendly, cell_sensed, u.HeightAGL, visual_hidden, shrouded, fogged));
+}
+
+
+bool BurrowTrail_Entitled_Node(int house_id, Coord const & at)
+{
+	if (PlayerPtr == nullptr) {
+		return(false);
+	}
+	HouseClass const * house = (house_id >= 0 && house_id < Houses.Count()) ? Houses[house_id] : nullptr;
+	bool const is_friendly = BurrowTrail_House_Friendly(house);
+	bool const cell_sensed = BurrowTrail_Cell_Sensed(at.As_Cell());
+	bool shrouded = false;
+	bool fogged = false;
+	BurrowTrail_Ground_Hidden(at, shrouded, fogged);
+	return(BurrowTrailMath::Can_Show_Furrow_Node(is_friendly, cell_sensed, shrouded, fogged));
+}
+
+
+void Stamp_Furrow_Node(UndergroundTrail & tr, Coord const & raw_at, double stamp_sec, float travel_px)
+{
+	Coord g = raw_at;
+	g.Z = Map.Get_Height_GL(raw_at);
+	BurrowTrailMath::SurfaceMode const surf = BurrowTrail_Surface(g);
+	if (surf != BurrowTrailMath::SurfaceMode::SOIL) {
+		tr.LastNodeIdx = -1;
+		return;
+	}
+	int prev_idx = -1;
+	if (tr.LastNodeIdx >= 0 && tr.LastNodeIdx < LBT::NODE_POOL) {
+		FurrowNode const & prev = _Furrows[tr.LastNodeIdx];
+		if (prev.Used && prev.UnitId == tr.UnitId && prev.Surface == BurrowTrailMath::SurfaceMode::SOIL
+			&& stamp_sec >= prev.StampSec && (stamp_sec - prev.StampSec) < 1.5) {
+			long long const dx = static_cast<long long>(g.X) - prev.At.X;
+			long long const dy = static_cast<long long>(g.Y) - prev.At.Y;
+			int const dist = static_cast<int>(std::sqrt(static_cast<double>(dx * dx + dy * dy)));
+			int const dz = g.Z - prev.At.Z;
+			if (dist <= 2) {
+				return;
+			}
+			if (BurrowTrailMath::Can_Connect_Nodes(dist, dz)) {
+				prev_idx = tr.LastNodeIdx;
+			}
+		}
+	}
+	int const idx = _FurrowHead;
+	_FurrowHead = (_FurrowHead + 1) % LBT::NODE_POOL;
+	FurrowNode & n = _Furrows[idx];
+	n.At = g;
+	n.DirX = tr.DirX;
+	n.DirY = tr.DirY;
+	n.W = tr.W;
+	float const half_w = std::max(tr.W * LBT::FURROW_HALF_W_K, 4.0f);
+	n.TravelU = travel_px / half_w;
+	n.StampSec = stamp_sec;
+	n.Seed = tr.Seed;
+	n.UnitId = tr.UnitId;
+	n.HouseId = tr.HouseId;
+	n.PrevIdx = prev_idx;
+	n.Surface = surf;
+	n.Used = true;
+	tr.LastNodeIdx = idx;
+}
+
+
 // Follows one digger each game frame: closes the dig site it has open once it is through (underground for a dive,
-// at rest for a surfacing). Does not emit surface heave while the unit travels underground.
-void Burrow_Watch(UnitClass const & u)
+// at rest for a surfacing), and tracks its moving ridge and settling furrow while travelling underground.
+void Burrow_Watch(UnitClass const & u, int gap)
 {
 	BurrowTrack & b = _Burrows[u.ID];
 	b.Seen = Frame;
@@ -4369,12 +4683,109 @@ void Burrow_Watch(UnitClass const & u)
 			b.Rec = -1;
 		}
 	}
+
+	double const now_s = RenderInterp::Game_Seconds();
+	Coord const pos = u.PositionCoord;
+	if (under) {
+		UndergroundTrail & tr = _UnderTrails[u.ID];
+		bool const starting = !tr.Active;
+		tr.UnitId = u.ID;
+		tr.HouseId = (u.House != nullptr) ? static_cast<int>(u.House->HeapID) : -1;
+		tr.Seen = Frame;
+		tr.W = Burrow_Trail_Width(u);
+
+		float hx = tr.DirX;
+		float hy = tr.DirY;
+		bool got_dir = false;
+		if (!starting) {
+			got_dir = BurrowTrailMath::Heading_From_Step(pos.X - tr.PrevPos.X, pos.Y - tr.PrevPos.Y, hx, hy);
+		}
+		if (!got_dir && u.Locomotion != nullptr) {
+			Coord const dst = u.Locomotion->Destination();
+			if (dst != COORD_NONE) {
+				got_dir = BurrowTrailMath::Heading_From_Step(dst.X - pos.X, dst.Y - pos.Y, hx, hy);
+			}
+		}
+		if (!got_dir) {
+			Coord const fv = Move_Coord(Coord(0, 0, 0), u.PrimaryFacing.Current(), 1024);
+			float const ang = std::atan2(static_cast<float>(fv.Y), static_cast<float>(fv.X));
+			hx = std::cos(ang);
+			hy = std::sin(ang);
+		}
+
+		if (starting) {
+			tr.Active = true;
+			tr.ExitSec = -1.0;
+			tr.StartSec = now_s;
+			tr.LastSeenSec = now_s;
+			tr.LastTickDt = 0.016f;
+			tr.PrevPos = pos;
+			tr.CarryLeptons = 0.0f;
+			tr.TravelPx = 0.0f;
+			tr.LastSpeed = 0.0f;
+			tr.LastNodeIdx = -1;
+			tr.Seed = static_cast<unsigned>(u.ID) * 2654435761u ^ static_cast<unsigned>(Frame) * 83492791u;
+			tr.DirX = hx;
+			tr.DirY = hy;
+			tr.HasHeading = true;
+			if (BurrowTrail_Entitled_Unit(u, pos)) {
+				Stamp_Furrow_Node(tr, pos, now_s, 0.0f);
+			}
+		} else {
+			BurrowTrailMath::Smooth_Heading(tr.DirX, tr.DirY, hx, hy, 0.38f);
+			long long const dx = static_cast<long long>(pos.X) - tr.PrevPos.X;
+			long long const dy = static_cast<long long>(pos.Y) - tr.PrevPos.Y;
+			float const moved = static_cast<float>(std::sqrt(static_cast<double>(dx * dx + dy * dy)));
+			int const step_gap = std::max(gap, 1);
+			double const elapsed = (tr.LastSeenSec > 0.0) ? std::clamp(now_s - tr.LastSeenSec, 0.004, 0.5) : 0.016;
+			tr.LastSeenSec = now_s;
+			tr.LastTickDt = static_cast<float>(elapsed / static_cast<double>(step_gap));
+			tr.LastSpeed = moved / static_cast<float>(step_gap);
+			if (moved > 0.0f && moved <= static_cast<float>(LBT::MAX_BRIDGE_LEPTONS) * 2.0f) {
+				Coord const from = tr.PrevPos;
+				float const prev_travel = tr.TravelPx;
+				tr.TravelPx += moved * LEPTONS_TO_PX;
+				tr.CarryLeptons = TrackGap::Lay_Marks(tr.CarryLeptons, moved, LBT::NODE_SPACING_LEPTONS, [&](float at) {
+					float const share = std::clamp(at / std::max(moved, 1.0f), 0.0f, 1.0f);
+					Coord p = from;
+					p.X += static_cast<int>(static_cast<float>(pos.X - from.X) * share);
+					p.Y += static_cast<int>(static_cast<float>(pos.Y - from.Y) * share);
+					if (!BurrowTrail_Entitled_Unit(u, p)) {
+						tr.LastNodeIdx = -1;
+						return;
+					}
+					double const stamp = now_s - static_cast<double>(1.0f - share) * elapsed;
+					Stamp_Furrow_Node(tr, p, stamp, prev_travel + at * LEPTONS_TO_PX);
+				});
+			} else if (moved > static_cast<float>(LBT::MAX_BRIDGE_LEPTONS) * 2.0f) {
+				tr.LastNodeIdx = -1;
+			}
+			tr.PrevPos = pos;
+		}
+	} else {
+		auto found = _UnderTrails.find(u.ID);
+		if (found != _UnderTrails.end()) {
+			UndergroundTrail & tr = found->second;
+			tr.Seen = Frame;
+			tr.LastSeenSec = now_s;
+			if (tr.Active) {
+				if (BurrowTrail_Entitled_Unit(u, pos)) {
+					Stamp_Furrow_Node(tr, pos, now_s, tr.TravelPx);
+				}
+				tr.Active = false;
+				tr.ExitSec = now_s;
+				tr.ExitAt = pos;
+				tr.ExitAt.Z = Map.Get_Height_GL(pos);
+			}
+		}
+	}
 }
 
 
 // Forgets diggers that were not seen this frame (destroyed, loaded away); their open sites are closed.
 void Burrow_Sweep(void)
 {
+	double const now_s = RenderInterp::Game_Seconds();
 	for (auto it = _Burrows.begin(); it != _Burrows.end(); ) {
 		if (it->second.Seen != Frame) {
 			int const rec = it->second.Rec;
@@ -4382,6 +4793,16 @@ void Burrow_Sweep(void)
 				_Digs[rec].End = Frame;
 			}
 			it = _Burrows.erase(it);
+		} else {
+			++it;
+		}
+	}
+	for (auto it = _UnderTrails.begin(); it != _UnderTrails.end(); ) {
+		UndergroundTrail const & tr = it->second;
+		bool const gone = (tr.Seen != Frame);
+		bool const done = (!tr.Active && (tr.ExitSec < 0.0 || (now_s - tr.ExitSec) > static_cast<double>(LBT::EXIT_BLEND_S) + 0.15));
+		if (gone || done) {
+			it = _UnderTrails.erase(it);
 		} else {
 			++it;
 		}
@@ -4401,6 +4822,13 @@ void Track_Units(void)
 	if (_UnitFrame < 0 || Frame < _UnitFrame || Frame - _UnitFrame > 30) {
 		_UnitTracks.clear();
 		_Burrows.clear();
+		_UnderTrails.clear();
+		_SensorOutlines.clear();
+		_SensorOutlinePrevSec = -1.0;
+		for (int i = 0; i < LBT::NODE_POOL; ++i) {
+			_Furrows[i].Used = false;
+		}
+		_FurrowHead = 0;
 		_MassGrid.Clear();
 		for (int i = 0; i < LK::EVENTS; i++) {
 			if (_Digs[i].Used && _Digs[i].End < 0) {
@@ -4420,6 +4848,7 @@ void Track_Units(void)
 	{
 		UnitClass const * Unit = nullptr;
 		Coord Pos;
+		int Veer = 0;			// How much farther round it is drawn than it stands, 16 bit.
 		float Sx = 0.0f;
 		float Sy = 0.0f;
 		float Speed = 0.0f;
@@ -4437,8 +4866,13 @@ void Track_Units(void)
 		if (u == nullptr || !u->IsActive || u->IsInLimbo) {
 			continue;
 		}
-		Coord const pos = u->PositionCoord;
-		Dir256 const curr_facing = u->PrimaryFacing.Current().As_Dir256();
+		// Where it is drawn: beside its place while it rolls round instead of turning on the spot.
+		Coord pos = u->PositionCoord;
+		unsigned short const true_heading = static_cast<unsigned short>(u->PrimaryFacing.Current().As_Int());
+		unsigned short drawn_heading = true_heading;
+		bool const aside = RenderInterp::Rolled_Aside(u, pos, drawn_heading);
+		DirType const drawn_facing = aside ? DirType(static_cast<int>(drawn_heading)) : u->PrimaryFacing.Current();
+		Dir256 const curr_facing = drawn_facing.As_Dir256();
 		auto found = _UnitTracks.find(u->ID);
 		float speed = 0.0f;		// Leptons a game frame.
 		int gap = 1;			// Game frames since the unit was last tracked: more than one when frames were not drawn.
@@ -4467,7 +4901,7 @@ void Track_Units(void)
 			signed_turn = 0;
 		}
 		if ((u->Class != nullptr && u->Class->IsSubterranean) || u->In_Which_Layer() == LAYER_UNDERGROUND) {
-			Burrow_Watch(*u);
+			Burrow_Watch(*u, gap);
 		}
 		if (speed > 0.0f && speed <= CELL_LEPTON && u->Class != nullptr && (u->Class->IsSmallVisceroid || u->Class->IsLargeVisceroid)) {
 			UnitTrack & track = _UnitTracks[u->ID];
@@ -4495,9 +4929,6 @@ void Track_Units(void)
 				m.K = u->Class->IsLargeVisceroid ? LS::LARGE_K : 1.0f;
 				m.Used = true;
 			});
-		}
-		if (speed > 0.0f) {
-			Vehicle_Prints(*u, pos, speed, gap, _UnitTracks[u->ID]);
 		}
 
 		float sx = 0.0f, sy = 0.0f;
@@ -4564,6 +4995,7 @@ void Track_Units(void)
 		PendingDustUnit item{};
 		item.Unit = u;
 		item.Pos = pos;
+		item.Veer = static_cast<short>(static_cast<unsigned short>(drawn_heading - true_heading));
 		item.Sx = sx;
 		item.Sy = sy;
 		item.Speed = speed;
@@ -4576,7 +5008,10 @@ void Track_Units(void)
 
 	for (PendingDustUnit const & item : _Pending) {
 		UnitClass const * u = item.Unit;
-		DirType const body = u->Travel_Facing();
+		DirType body = u->Travel_Facing();
+		if (item.Veer != 0) {
+			body = DirType(static_cast<int>(static_cast<unsigned short>(body.As_Int() + item.Veer)));
+		}
 		DirType const aft(static_cast<Dir256>((static_cast<int>(body.As_Dir256()) + 128) & 0xFF));
 		Coord const aft_pt = Move_Coord(item.Pos, aft, 128);
 		float ax = item.Sx, ay = item.Sy;
@@ -6386,6 +6821,693 @@ void Draw_Digs(float now, float alpha)
 }
 
 
+// Projects one world ground point with exact SoftTerrain lift & depth (matching Emit_Soft_Mesh) and cliff clamping.
+void Project_Burrow_Ground(Coord const & raw, int ref_z, float margin, float & px, float & py, float & pz)
+{
+	Coord g = raw;
+	int const gz = Map.Get_Height_GL(raw);
+	g.Z = (std::abs(gz - ref_z) > LEVEL_LEPTON_H) ? ref_z : gz;
+	Project(g, px, py);
+	Cell const cell = g.As_Cell();
+	bool const soft_meshed = Map.In_Radar(cell) && GpuTerrain_Soft_Cell_Meshed(cell.X, cell.Y);
+	if (GpuTerrain_Soft_Mesh_Active()) {
+		float const dh = GpuTerrain_Soft_Delta_Levels(g.X, g.Y);
+		if (std::fabs(dh) > 0.002f) {
+			py -= dh * static_cast<float>(LEVEL_PIXEL_H_1);
+		}
+	}
+	px += 0.5f;
+	py += 0.5f;
+	if (soft_meshed) {
+		// Emit_Soft_Mesh stores Depth = 32767 - y_flat; vs_cfx.sc computes 32768 - py + offset.
+		float fx0 = 0.0f, y_flat = 0.0f;
+		Project(Coord(g.X, g.Y, 0), fx0, y_flat);
+		pz = (py - (y_flat + 0.5f)) - 1.0f - margin;
+	} else {
+		pz = Ground_Depth_Row(g, margin, py);
+	}
+}
+
+
+void Emit_Furrow_Segment(
+	Coord const & a_at,
+	float a_dx,
+	float a_dy,
+	float a_w,
+	float a_u,
+	float a_age_s,
+	float a_end_fade,
+	Coord const & b_at,
+	float b_dx,
+	float b_dy,
+	float b_w,
+	float b_u,
+	float b_age_s,
+	float b_end_fade,
+	unsigned seed,
+	float sun_ang,
+	float burrow_k,
+	float now)
+{
+	float const alpha_a = BurrowTrailMath::Furrow_Alpha(a_age_s) * std::min(1.0f, burrow_k) * a_end_fade;
+	float const alpha_b = BurrowTrailMath::Furrow_Alpha(b_age_s) * std::min(1.0f, burrow_k) * b_end_fade;
+	if (alpha_a <= 0.004f && alpha_b <= 0.004f) {
+		return;
+	}
+	Coord mid((a_at.X + b_at.X) / 2, (a_at.Y + b_at.Y) / 2, 0);
+	mid.Z = Map.Get_Height_GL(mid);
+	float subsoil[3];
+	float shard_bright[3];
+	float dust[3];
+	float dust_mat_k = 1.0f;
+	int const mat = Burrow_Material(mid, subsoil, shard_bright, dust, dust_mat_k);
+	float const sand_k = (mat == 2) ? 0.80f : 1.0f;
+	float const lift_scale = std::min(burrow_k, 1.35f) * sand_k;
+	float const lift_a = a_w * LBT::FURROW_LIFT_K * BurrowTrailMath::Furrow_Relief_Share(a_age_s) * lift_scale * a_end_fade;
+	float const lift_b = b_w * LBT::FURROW_LIFT_K * BurrowTrailMath::Furrow_Relief_Share(b_age_s) * lift_scale * b_end_fade;
+
+	float const hw_a = (a_w * LBT::FURROW_HALF_W_K) / LEPTONS_TO_PX;
+	float const hw_b = (b_w * LBT::FURROW_HALF_W_K) / LEPTONS_TO_PX;
+	// World right perpendicular (-fy, fx) maps to ground-ellipse right (-sfwd.y, sfwd.x).
+	int const arx = static_cast<int>(std::lround(-a_dy * hw_a));
+	int const ary = static_cast<int>(std::lround( a_dx * hw_a));
+	int const brx = static_cast<int>(std::lround(-b_dy * hw_b));
+	int const bry = static_cast<int>(std::lround( b_dx * hw_b));
+
+	Coord const wc[4] = {
+		Coord(a_at.X - arx, a_at.Y - ary, a_at.Z),
+		Coord(a_at.X + arx, a_at.Y + ary, a_at.Z),
+		Coord(b_at.X + brx, b_at.Y + bry, b_at.Z),
+		Coord(b_at.X - brx, b_at.Y - bry, b_at.Z)
+	};
+	int const ref_z[4] = { a_at.Z, a_at.Z, b_at.Z, b_at.Z };
+
+	float seg_dx = static_cast<float>(b_at.X - a_at.X);
+	float seg_dy = static_cast<float>(b_at.Y - a_at.Y);
+	float const seg_len = std::sqrt(seg_dx * seg_dx + seg_dy * seg_dy);
+	if (seg_len > 1.0f) {
+		seg_dx /= seg_len;
+		seg_dy /= seg_len;
+	} else {
+		seg_dx = b_dx;
+		seg_dy = b_dy;
+	}
+	float const fwd_ang = std::atan2(seg_dx + seg_dy, seg_dx - seg_dy);
+	float const seed_f = ShaderFX::Hash(seed, 5u);
+	float const mode_f = static_cast<float>(mat) + 8.0f;
+	float const settle_a = BurrowTrailMath::Furrow_Settle_Age(a_age_s);
+	float const settle_b = BurrowTrailMath::Furrow_Settle_Age(b_age_s);
+
+	float const lx[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+	float const ly[4] = { a_u, a_u, b_u, b_u };
+	float const lifts[4] = { lift_a, lift_a, lift_b, lift_b };
+	float const ages[4] = { settle_a, settle_a, settle_b, settle_b };
+	float const alphas[4] = { alpha_a, alpha_a, alpha_b, alpha_b };
+
+	GpuCfxCorner corners[4];
+	for (int k = 0; k < 4; ++k) {
+		float px = 0.0f, py = 0.0f, pz = 0.0f;
+		Project_Burrow_Ground(wc[k], ref_z[k], 2.6f, px, py, pz);
+		corners[k].X = px;
+		corners[k].Y = py;
+		corners[k].Z = pz;
+		corners[k].T0[0] = lx[k];
+		corners[k].T0[1] = ly[k];
+		corners[k].T0[2] = lifts[k];
+		corners[k].T0[3] = 0.0f;
+		corners[k].T1[0] = seed_f;
+		corners[k].T1[1] = ages[k];
+		corners[k].T1[2] = now;
+		corners[k].T2[0] = mode_f;
+		corners[k].T2[1] = sun_ang;
+		corners[k].T2[2] = fwd_ang;
+		corners[k].Rgba[0] = subsoil[0];
+		corners[k].Rgba[1] = subsoil[1];
+		corners[k].Rgba[2] = subsoil[2];
+		corners[k].Rgba[3] = alphas[k];
+	}
+	GpuCfx_Corners(GPU_CFX_GROUND, GPU_CFX_ALPHA, GPU_CFX_BURROW_RIDGE, corners);
+}
+
+
+// Emits an enemy digger's own 3D silhouette outline at ground level on top of the ridge when detected by a sensor.
+void Emit_Sensor_Outline(UnitClass const & u, UndergroundTrail const & tr, Coord const & g, float fade, float pulse)
+{
+	if (fade <= 0.002f || u.Class == nullptr || u.House == nullptr || TacticalMap == nullptr) {
+		return;
+	}
+	char const * const raw_name = u.Class->Graphic_Name();
+	if (raw_name == nullptr || raw_name[0] == '\0') {
+		return;
+	}
+	char const * const model = Vehicle3D::Look(u, raw_name);
+	if (model == nullptr || !GpuMesh_Available() || !GpuMesh_Has_Room() || GpuMesh_Rig(model) != GpuMeshPose::RIG_VEHICLE) {
+		return;
+	}
+
+	Point2D pt(0, 0);
+	TacticalMap->Coord_To_Pixel(g, pt);
+	float soft_lift = 0.0f;
+	if (GpuTerrain_Soft_Mesh_Active()) {
+		float const dh = GpuTerrain_Soft_Delta_Levels(g.X, g.Y);
+		if (std::fabs(dh) > 0.002f) {
+			soft_lift = dh * static_cast<float>(LEVEL_PIXEL_H_1);
+		}
+	}
+	float rest_x = 0.0f;
+	float rest_y = 0.0f;
+	RenderInterp::Draw_Rest(g, 0.0f, rest_x, rest_y);
+
+	float yaw = 0.0f;
+	if (tr.HasHeading) {
+		yaw = std::atan2(-tr.DirY, tr.DirX);
+	} else {
+		yaw = static_cast<float>(VoxelFacing::Exact_Radian(u.PrimaryFacing.Current()));
+	}
+	Matrix3D hull_mtx(true);
+	hull_mtx.Rotate_Z(yaw);
+	Cell const cell = g.As_Cell();
+	if (Map.In_Radar(cell)) {
+		int const ramp = Map[cell].Ramp;
+		if (ramp != 0) {
+			hull_mtx = Get_Slope_Matrix(ramp) * hull_mtx;
+		}
+	}
+	GpuMeshPose::Mat34 hull;
+	for (int r = 0; r < 3; ++r) {
+		hull.M[r * 4 + 0] = hull_mtx[r].X;
+		hull.M[r * 4 + 1] = hull_mtx[r].Y;
+		hull.M[r * 4 + 2] = hull_mtx[r].Z;
+		hull.M[r * 4 + 3] = hull_mtx[r].W;
+	}
+
+	GpuMeshInstance inst;
+	std::strncpy(inst.Name, model, sizeof(inst.Name) - 1);
+	inst.Name[sizeof(inst.Name) - 1] = '\0';
+	inst.SensorOutline = true;
+	inst.Card = true;
+	inst.CastShadow = false;
+	inst.Vehicle.Hull = hull;
+	if (u.Class->IsTurretEquipped) {
+		inst.Vehicle.HasTurret = true;
+		inst.Vehicle.Turret = hull;
+		inst.Vehicle.TurretX = static_cast<float>(u.Class->TurretOffset / 8);
+	}
+
+	// Keep the Montauk's mouth hood shut while travelling underground.
+	GpuMeshShown special_shown;
+	if (_stricmp(model, "MNTK") == 0 && GpuMesh_Pose(inst, special_shown)) {
+		int const n_hood = GpuMesh_Node(model, "hood");
+		if (n_hood >= 0 && n_hood < special_shown.NodeCount) {
+			special_shown.Nodes[n_hood] = GpuMeshPose::Multiply(special_shown.Nodes[n_hood], GpuMeshPose::Mat34::RotY(GpuMeshPose::Montauk_Mouth_Rad(0.0f)));
+		}
+		inst.Parts = special_shown.Nodes;
+	}
+
+	inst.DrawX = static_cast<float>(pt.X) + rest_x;
+	inst.DrawY = static_cast<float>(pt.Y) - soft_lift + rest_y;
+	inst.ZAdjust = -Tactical::Z_Lepton_To_Pixel(g.Z);
+	inst.SteppedDepthKey = static_cast<float>(0x8000 + inst.ZAdjust) - inst.DrawY;
+	inst.ClipX0 = 0;
+	inst.ClipY0 = 0;
+	inst.ClipX1 = TacticalRect.Width;
+	inst.ClipY1 = TacticalRect.Height;
+
+	// Use the scheme's base HSV hue (full house colour, not the desaturated bright text ramp in RemapColorRGB).
+	RGBClass rgb = u.House->RemapColorRGB;
+	if (u.House->Scheme >= 0 && u.House->Scheme < ColorSchemes.Count() && ColorSchemes[u.House->Scheme] != nullptr) {
+		rgb = static_cast<RGBClass>(ColorSchemes[u.House->Scheme]->HSV);
+	}
+	float cr = 0.0f, cg = 0.0f, cb = 0.0f;
+	BurrowTrailMath::Sensor_Outline_Color(
+		static_cast<float>(rgb.Get_Red()) / 255.0f,
+		static_cast<float>(rgb.Get_Green()) / 255.0f,
+		static_cast<float>(rgb.Get_Blue()) / 255.0f,
+		cr, cg, cb);
+	inst.SensorColor[0] = cr;
+	inst.SensorColor[1] = cg;
+	inst.SensorColor[2] = cb;
+	inst.SensorColor[3] = fade;
+	inst.SensorPulse = pulse;
+	GpuMesh_Add_Instance(inst);
+}
+
+
+// Moving broken soil ridges, settling furrows (~3s), head crumbs, and dust for subterranean units travelling
+// underground. Strictly honours live viewer entitlement (owner, allies, or sensors) on every ridge and furrow node.
+void Draw_Underground_Trails(float now, float alpha)
+{
+	(void)alpha;
+	if (!ShaderFX::Draws_Underground_Trail()) {
+		_SensorOutlines.clear();
+		_SensorOutlinePrevSec = -1.0;
+		return;
+	}
+	double const now_s = RenderInterp::Game_Seconds();
+	float const frame_dt_s = (_SensorOutlinePrevSec >= 0.0 && now_s >= _SensorOutlinePrevSec)
+		? static_cast<float>(std::clamp(now_s - _SensorOutlinePrevSec, 0.0, 0.1))
+		: 0.016f;
+	_SensorOutlinePrevSec = now_s;
+	++_SensorOutlineSerial;
+	float const sensor_pulse = BurrowTrailMath::Sensor_Outline_Pulse(now_s);
+	float const burrow_k = Dev_Look(DEVLOOK_BURROW);
+	float const sun_ang = Burrow_Sun_Angle();
+	float const view_w = static_cast<float>(TacticalRect.Width);
+	float const view_h = static_cast<float>(TacticalRect.Height);
+	float wet = 0.0f, rain = 0.0f, snowfall = 0.0f, film = 0.0f;
+	IonStormClass::Render_Surface_State(wet, rain, snowfall, film);
+	float const wet_k = 1.0f - LK::WET_DUST_CUT * std::clamp(wet, 0.0f, 1.0f);
+
+	// Track which furrow nodes have a valid live successor so open ribbon ends feather smoothly into the ground.
+	bool has_next[LBT::NODE_POOL] = {};
+	for (int i = 0; i < LBT::NODE_POOL; ++i) {
+		FurrowNode const & n = _Furrows[i];
+		if (!n.Used || n.PrevIdx < 0 || n.PrevIdx >= LBT::NODE_POOL || n.Surface != BurrowTrailMath::SurfaceMode::SOIL) {
+			continue;
+		}
+		float const age_b = static_cast<float>(now_s - n.StampSec);
+		if (age_b < 0.0f || age_b >= LBT::FURROW_SETTLE_S) {
+			continue;
+		}
+		FurrowNode const & prev = _Furrows[n.PrevIdx];
+		if (prev.Used && prev.UnitId == n.UnitId && prev.Surface == BurrowTrailMath::SurfaceMode::SOIL && prev.StampSec <= n.StampSec
+			&& BurrowTrail_Entitled_Node(n.HouseId, prev.At) && BurrowTrail_Entitled_Node(n.HouseId, n.At)
+			&& BurrowTrail_Surface(prev.At) == BurrowTrailMath::SurfaceMode::SOIL
+			&& BurrowTrail_Surface(n.At) == BurrowTrailMath::SurfaceMode::SOIL) {
+			has_next[n.PrevIdx] = true;
+		}
+	}
+	for (auto const & kv : _UnderTrails) {
+		UndergroundTrail const & tr = kv.second;
+		if (tr.Active && tr.LastNodeIdx >= 0 && tr.LastNodeIdx < LBT::NODE_POOL) {
+			has_next[tr.LastNodeIdx] = true;
+		}
+	}
+
+	// Pass 1: Settling furrow ribbon segments behind active and recently surfaced diggers.
+	for (int i = 0; i < LBT::NODE_POOL; ++i) {
+		FurrowNode & n = _Furrows[i];
+		if (!n.Used) {
+			continue;
+		}
+		float const age_b = static_cast<float>(now_s - n.StampSec);
+		if (age_b < 0.0f) {
+			continue;
+		}
+		if (age_b >= LBT::FURROW_SETTLE_S) {
+			n.Used = false;
+			continue;
+		}
+		if (n.PrevIdx < 0 || n.PrevIdx >= LBT::NODE_POOL || n.Surface != BurrowTrailMath::SurfaceMode::SOIL) {
+			continue;
+		}
+		FurrowNode const & prev = _Furrows[n.PrevIdx];
+		if (!prev.Used || prev.UnitId != n.UnitId || prev.Surface != BurrowTrailMath::SurfaceMode::SOIL || prev.StampSec > n.StampSec) {
+			continue;
+		}
+		float const age_a = std::min(static_cast<float>(now_s - prev.StampSec), LBT::FURROW_SETTLE_S);
+		if (age_a < 0.0f) {
+			continue;
+		}
+		if (!BurrowTrail_Entitled_Node(n.HouseId, prev.At) || !BurrowTrail_Entitled_Node(n.HouseId, n.At)) {
+			continue;
+		}
+		if (BurrowTrail_Surface(prev.At) != BurrowTrailMath::SurfaceMode::SOIL
+			|| BurrowTrail_Surface(n.At) != BurrowTrailMath::SurfaceMode::SOIL) {
+			continue;
+		}
+		long long const dx = static_cast<long long>(n.At.X) - prev.At.X;
+		long long const dy = static_cast<long long>(n.At.Y) - prev.At.Y;
+		int const dist = static_cast<int>(std::sqrt(static_cast<double>(dx * dx + dy * dy)));
+		if (!BurrowTrailMath::Can_Connect_Nodes(dist, n.At.Z - prev.At.Z)) {
+			continue;
+		}
+		float mx = 0.0f, my = 0.0f;
+		Coord mid((prev.At.X + n.At.X) / 2, (prev.At.Y + n.At.Y) / 2, (prev.At.Z + n.At.Z) / 2);
+		Project(mid, mx, my);
+		float const pad = std::max(n.W, prev.W) * 2.5f + 48.0f;
+		if (mx < -pad || my < -pad || mx > view_w + pad || my > view_h + pad) {
+			continue;
+		}
+		// Feather open ribbon ends smoothly into the ground where a ribbon starts or terminates at a road/cliff/building.
+		bool const prev_has_pred = (prev.PrevIdx >= 0 && prev.PrevIdx < LBT::NODE_POOL
+			&& _Furrows[prev.PrevIdx].Used && _Furrows[prev.PrevIdx].UnitId == n.UnitId
+			&& _Furrows[prev.PrevIdx].Surface == BurrowTrailMath::SurfaceMode::SOIL
+			&& BurrowTrail_Entitled_Node(n.HouseId, _Furrows[prev.PrevIdx].At)
+			&& BurrowTrail_Surface(_Furrows[prev.PrevIdx].At) == BurrowTrailMath::SurfaceMode::SOIL);
+		float const fade_a = prev_has_pred ? 1.0f : 0.0f;
+		float const fade_b = has_next[i] ? 1.0f : 0.0f;
+		Emit_Furrow_Segment(
+			prev.At, prev.DirX, prev.DirY, prev.W, prev.TravelU, age_a, fade_a,
+			n.At, n.DirX, n.DirY, n.W, n.TravelU, age_b, fade_b,
+			n.Seed, sun_ang, burrow_k, now);
+	}
+
+	if (_UnderTrails.empty()) {
+		_SensorOutlines.clear();
+		return;
+	}
+
+	// Map currently active underground units by ID so we never keep raw unit pointers across ticks.
+	static std::unordered_map<int, UnitClass const *> active_units;
+	active_units.clear();
+	for (int i = 0; i < Units.Count(); ++i) {
+		UnitClass const * u = Units[i];
+		if (u != nullptr && u->IsActive && !u->IsInLimbo && u->In_Which_Layer() == LAYER_UNDERGROUND) {
+			active_units[u->ID] = u;
+		}
+	}
+
+	// Pass 2: Live furrow bridge, moving directional soil ridge, head crumbs, and dust (or faint dust on unliftable ground).
+	for (auto const & kv : _UnderTrails) {
+		UndergroundTrail const & tr = kv.second;
+		UnitClass const * active_unit = nullptr;
+		Coord draw_pos;
+		float scale = 1.0f;
+		float speed_k = 0.0f;
+		bool entitled = false;
+		if (tr.Active) {
+			auto const uf = active_units.find(tr.UnitId);
+			if (uf == active_units.end()) {
+				continue;
+			}
+			active_unit = uf->second;
+			draw_pos = Draw_Position(active_unit);
+			entitled = BurrowTrail_Entitled_Unit(*active_unit, draw_pos);
+			scale = BurrowTrailMath::Ridge_Entry_Scale(static_cast<float>(now_s - tr.StartSec));
+			speed_k = std::clamp(tr.LastSpeed / 16.0f, 0.0f, 1.0f);
+		} else {
+			float const since_exit = static_cast<float>(now_s - tr.ExitSec);
+			scale = BurrowTrailMath::Ridge_Exit_Scale(since_exit);
+			if (scale <= 0.004f) {
+				continue;
+			}
+			draw_pos = tr.ExitAt;
+			entitled = BurrowTrail_Entitled_Node(tr.HouseId, draw_pos);
+			speed_k = 0.0f;
+		}
+		if (!entitled) {
+			continue;
+		}
+
+		Coord g = draw_pos;
+		g.Z = Map.Get_Height_GL(draw_pos);
+		BurrowTrailMath::SurfaceMode const surf = BurrowTrail_Surface(g);
+		if (surf == BurrowTrailMath::SurfaceMode::NONE) {
+			continue;
+		}
+
+		// Update enemy-sensed silhouette fade before screen culling so panning onto a detected digger does not re-fade.
+		float sensor_fade = 0.0f;
+		if (active_unit != nullptr && active_unit->House != nullptr && PlayerPtr != nullptr) {
+			bool const is_friendly = active_unit->IsOwnedByPlayer || BurrowTrail_House_Friendly(active_unit->House);
+			bool const cell_sensed = BurrowTrail_Cell_Sensed(g.As_Cell());
+			bool const visual_hidden = (const_cast<UnitClass *>(active_unit)->Visual_Character() == VISUAL_HIDDEN);
+			bool shrouded = false;
+			bool fogged = false;
+			BurrowTrail_Ground_Hidden(g, shrouded, fogged);
+			bool const want_outline = BurrowTrailMath::Should_Highlight_Enemy_Sensor(
+				true, is_friendly, cell_sensed, active_unit->HeightAGL, visual_hidden, shrouded, fogged, surf);
+			if (want_outline) {
+				SensorOutlineState & so = _SensorOutlines[active_unit->ID];
+				float const dt = (so.Serial == 0u)
+					? frame_dt_s
+					: ((now_s >= so.LastSec) ? static_cast<float>(std::clamp(now_s - so.LastSec, 0.0, 0.1)) : frame_dt_s);
+				so.Fade = BurrowTrailMath::Sensor_Outline_Fade_Step(so.Fade, true, dt);
+				so.LastSec = now_s;
+				so.Serial = _SensorOutlineSerial;
+				sensor_fade = BurrowTrailMath::Sensor_Outline_Fade_Curve(so.Fade);
+			}
+		}
+
+		float gx = 0.0f, gy = 0.0f, gz = 0.0f;
+		Project_Burrow_Ground(g, g.Z, 2.2f, gx, gy, gz);
+		float const W = tr.W;
+		float const pad = W * 3.0f + 64.0f;
+		if (gx < -pad || gy < -pad || gx > view_w + pad || gy > view_h + pad) {
+			continue;
+		}
+		if (active_unit != nullptr && sensor_fade > 0.002f) {
+			Emit_Sensor_Outline(*active_unit, tr, g, sensor_fade, sensor_pulse);
+		}
+
+		float const fx = tr.DirX;
+		float const fy = tr.DirY;
+		float const rx = -fy;
+		float const ry = fx;
+		float const extra_lpt = static_cast<float>(draw_pos.X - tr.PrevPos.X) * fx
+			+ static_cast<float>(draw_pos.Y - tr.PrevPos.Y) * fy;
+		float const draw_travel_px = tr.TravelPx + extra_lpt * LEPTONS_TO_PX;
+
+		float subsoil[3];
+		float shard_bright[3];
+		float dust[3];
+		float dust_mat_k = 1.0f;
+		int const mat = Burrow_Material(g, subsoil, shard_bright, dust, dust_mat_k);
+		bool const is_sand = (mat == 2);
+		bool const is_snow = (mat == 3);
+		float const size_k = W / LBT::W_DEFAULT_PX;
+		auto H = [&tr](unsigned n) { return ShaderFX::Hash(tr.Seed, n); };
+
+		if (surf == BurrowTrailMath::SurfaceMode::SOIL) {
+			// Live furrow bridge from the latest stamped furrow node straight into the moving ridge.
+			if (tr.Active && tr.LastNodeIdx >= 0 && tr.LastNodeIdx < LBT::NODE_POOL) {
+				FurrowNode const & prev = _Furrows[tr.LastNodeIdx];
+				if (prev.Used && prev.UnitId == tr.UnitId && prev.Surface == BurrowTrailMath::SurfaceMode::SOIL) {
+					float const age_a = static_cast<float>(now_s - prev.StampSec);
+					if (age_a >= 0.0f && age_a < LBT::FURROW_SETTLE_S
+						&& BurrowTrail_Entitled_Node(tr.HouseId, prev.At)
+						&& BurrowTrail_Surface(prev.At) == BurrowTrailMath::SurfaceMode::SOIL) {
+						long long const dx = static_cast<long long>(g.X) - prev.At.X;
+						long long const dy = static_cast<long long>(g.Y) - prev.At.Y;
+						int const dist = static_cast<int>(std::sqrt(static_cast<double>(dx * dx + dy * dy)));
+						if (BurrowTrailMath::Can_Connect_Nodes(dist, g.Z - prev.At.Z)) {
+							float const cur_u = draw_travel_px / std::max(W * LBT::FURROW_HALF_W_K, 4.0f);
+							float const live_fade_a = (prev.PrevIdx >= 0) ? 1.0f : 0.0f;
+							Emit_Furrow_Segment(
+								prev.At, prev.DirX, prev.DirY, prev.W, prev.TravelU, age_a, live_fade_a,
+								g, fx, fy, W, cur_u, 0.0f, 1.0f,
+								tr.Seed, sun_ang, burrow_k * scale, now);
+						}
+					}
+				}
+			}
+
+			// Moving directional broken soil ridge split into two lengthwise quads (-1..0 and 0..+1) so it bends cleanly over convex ramp crests.
+			float const half_w_px = W * LBT::RIDGE_HALF_W_K;
+			float const rear_px = W * LBT::RIDGE_REAR_K;
+			float const front_px = W * LBT::RIDGE_FRONT_K;
+			float const hw_lpt = half_w_px / LEPTONS_TO_PX;
+			float const rear_lpt = rear_px / LEPTONS_TO_PX;
+			float const front_lpt = front_px / LEPTONS_TO_PX;
+			float const mid_lpt = 0.5f * (front_lpt - rear_lpt);
+
+			Coord const r_back_l(g.X + static_cast<int>(std::lround(-fx * rear_lpt  - rx * hw_lpt)), g.Y + static_cast<int>(std::lround(-fy * rear_lpt  - ry * hw_lpt)), g.Z);
+			Coord const r_back_r(g.X + static_cast<int>(std::lround(-fx * rear_lpt  + rx * hw_lpt)), g.Y + static_cast<int>(std::lround(-fy * rear_lpt  + ry * hw_lpt)), g.Z);
+			Coord const r_mid_l (g.X + static_cast<int>(std::lround( fx * mid_lpt   - rx * hw_lpt)), g.Y + static_cast<int>(std::lround( fy * mid_lpt   - ry * hw_lpt)), g.Z);
+			Coord const r_mid_r (g.X + static_cast<int>(std::lround( fx * mid_lpt   + rx * hw_lpt)), g.Y + static_cast<int>(std::lround( fy * mid_lpt   + ry * hw_lpt)), g.Z);
+			Coord const r_fwd_l (g.X + static_cast<int>(std::lround( fx * front_lpt - rx * hw_lpt)), g.Y + static_cast<int>(std::lround( fy * front_lpt - ry * hw_lpt)), g.Z);
+			Coord const r_fwd_r (g.X + static_cast<int>(std::lround( fx * front_lpt + rx * hw_lpt)), g.Y + static_cast<int>(std::lround( fy * front_lpt + ry * hw_lpt)), g.Z);
+
+			float bx_l, by_l, bz_l, bx_r, by_r, bz_r;
+			float mx_l, my_l, mz_l, mx_r, my_r, mz_r;
+			float fx_l, fy_l, fz_l, fx_r, fy_r, fz_r;
+			Project_Burrow_Ground(r_back_l, g.Z, 4.0f, bx_l, by_l, bz_l);
+			Project_Burrow_Ground(r_back_r, g.Z, 4.0f, bx_r, by_r, bz_r);
+			Project_Burrow_Ground(r_mid_l,  g.Z, 4.5f, mx_l, my_l, mz_l);
+			Project_Burrow_Ground(r_mid_r,  g.Z, 4.5f, mx_r, my_r, mz_r);
+			Project_Burrow_Ground(r_fwd_l,  g.Z, 4.0f, fx_l, fy_l, fz_l);
+			Project_Burrow_Ground(r_fwd_r,  g.Z, 4.0f, fx_r, fy_r, fz_r);
+
+			float const half_len_px = std::max(0.5f * (rear_px + front_px), 4.0f);
+			float const travel_u = (draw_travel_px / half_len_px) * 1.45f;
+			float const lift_px = W * LBT::RIDGE_LIFT_K * scale * std::min(burrow_k, 1.35f) * (is_sand ? 0.80f : 1.0f);
+			float const fwd_ang = std::atan2(fx + fy, fx - fy);
+
+			GpuCfxShape s;
+			s.List = GPU_CFX_GROUND;
+			s.Blend = GPU_CFX_ALPHA;
+			s.Kind = GPU_CFX_BURROW_RIDGE;
+			s.Seed = H(5u);
+			s.Age = speed_k;
+			s.Time = now;
+			s.R = subsoil[0];
+			s.G = subsoil[1];
+			s.B = subsoil[2];
+			s.A = std::min(1.0f, burrow_k) * scale;
+			s.P[0] = lift_px;
+			s.P[1] = travel_u;
+			s.P[2] = static_cast<float>(mat);
+			s.P[3] = sun_ang;
+			s.P[4] = fwd_ang;
+
+			float const qx0[4] = { bx_l, bx_r, mx_r, mx_l };
+			float const qy0[4] = { by_l, by_r, my_r, my_l };
+			float const lx0[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+			float const ly0[4] = { -1.0f, -1.0f, 0.0f, 0.0f };
+			float const qz0[4] = { bz_l, bz_r, mz_r, mz_l };
+			GpuCfx_Quad(s, qx0, qy0, lx0, ly0, qz0);
+
+			float const qx1[4] = { mx_l, mx_r, fx_r, fx_l };
+			float const qy1[4] = { my_l, my_r, fy_r, fy_l };
+			float const lx1[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+			float const ly1[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+			float const qz1[4] = { mz_l, mz_r, fz_r, fz_l };
+			GpuCfx_Quad(s, qx1, qy1, lx1, ly1, qz1);
+
+			// Small hopping crumbs and low earthy dust right at the moving ridge's prow.
+			if (tr.Active && speed_k > 0.08f && scale > 0.15f) {
+				float const ts = static_cast<float>(now_s - tr.StartSec);
+				float const lpt_per_s = tr.LastSpeed / std::max(tr.LastTickDt, 0.008f);
+				float const rate_prob = std::clamp(speed_k * (0.75f + 0.25f * size_k), 0.0f, 1.0f);
+
+				int const kmax = static_cast<int>(std::floor(ts * LBT::CRUMB_RATE));
+				int const kmin = std::max(0, static_cast<int>(std::floor((ts - LBT::CRUMB_FLIGHT_MAX_S) * LBT::CRUMB_RATE)));
+				for (int k = kmin; k <= kmax; ++k) {
+					unsigned const kk = 7100u + static_cast<unsigned>(k) * 9u;
+					if (H(kk) > rate_prob) {
+						continue;
+					}
+					float const sk = static_cast<float>(k) / LBT::CRUMB_RATE;
+					float const tf = Dig_Mix(LBT::CRUMB_FLIGHT_MIN_S, LBT::CRUMB_FLIGHT_MAX_S, H(kk + 1u));
+					float const age_c = ts - sk;
+					if (age_c < 0.0f || age_c >= tf) {
+						continue;
+					}
+					float const u = age_c / tf;
+					float const prow_f = (0.30f + 0.65f * H(kk + 2u)) * W / LEPTONS_TO_PX - age_c * lpt_per_s;
+					float const prow_s = (H(kk + 3u) - 0.5f) * 0.95f * W / LEPTONS_TO_PX;
+					Coord src(
+						g.X + static_cast<int>(std::lround(fx * prow_f + rx * prow_s)),
+						g.Y + static_cast<int>(std::lround(fy * prow_f + ry * prow_s)),
+						g.Z);
+					src.Z = Map.Get_Height_GL(src);
+					if (BurrowTrail_Surface(src) != BurrowTrailMath::SurfaceMode::SOIL
+						|| !BurrowTrail_Entitled_Node(tr.HouseId, src)) {
+						continue;
+					}
+					float const side_sign = (prow_s >= 0.0f) ? 1.0f : -1.0f;
+					float const out_s = side_sign * (0.28f + 0.45f * H(kk + 4u)) * W / LEPTONS_TO_PX * u;
+					float const out_f = (0.12f + 0.30f * H(kk + 5u)) * W / LEPTONS_TO_PX * u;
+					Coord at(
+						src.X + static_cast<int>(std::lround(fx * out_f + rx * out_s)),
+						src.Y + static_cast<int>(std::lround(fy * out_f + ry * out_s)),
+						src.Z);
+					float sx = 0.0f, sy = 0.0f, sz_src = 0.0f;
+					float cx = 0.0f, cy = 0.0f, cz_g = 0.0f;
+					Project_Burrow_Ground(src, g.Z, 2.0f, sx, sy, sz_src);
+					Project_Burrow_Ground(at, g.Z, 2.0f, cx, cy, cz_g);
+					float const apex = W * Dig_Mix(LBT::CRUMB_RISE_MIN_K, LBT::CRUMB_RISE_MAX_K, H(kk + 6u));
+					float const lift = 4.0f * apex * u * (1.0f - u);
+					float const cr_rad = Dig_Mix(LBT::CRUMB_PX_MIN, LBT::CRUMB_PX_MAX, H(kk + 7u)) * (0.85f + 0.25f * size_k);
+					float sc[3];
+					float const * src_c = (is_snow ? (H(kk + 8u) < 0.72f ? shard_bright : subsoil) : (H(kk + 8u) < 0.35f ? shard_bright : subsoil));
+					sc[0] = src_c[0];
+					sc[1] = src_c[1];
+					sc[2] = src_c[2];
+					float const cr_a = LBT::CRUMB_A * std::min(1.0f, u / 0.12f) * (1.0f - u * u) * scale * std::min(1.0f, burrow_k);
+					Burrow_Shard(cx, cy - lift, lift, cr_rad, sx, sy, true, false, u, sun_ang, (H(kk + 8u) - 0.5f) * 12.0f, cr_a, H(kk + 7u), sc, cz_g - 2.0f - lift, cz_g, now);
+				}
+
+				int const mmax = static_cast<int>(std::floor(ts * LBT::HEAD_DUST_RATE));
+				int const mmin = std::max(0, static_cast<int>(std::floor((ts - LBT::HEAD_DUST_LIFE_S) * LBT::HEAD_DUST_RATE)));
+				for (int m = mmin; m <= mmax; ++m) {
+					unsigned const mk = 8500u + static_cast<unsigned>(m) * 7u;
+					if (H(mk) > rate_prob) {
+						continue;
+					}
+					float const sm = static_cast<float>(m) / LBT::HEAD_DUST_RATE;
+					float const age_d = ts - sm;
+					if (age_d < 0.0f || age_d >= LBT::HEAD_DUST_LIFE_S) {
+						continue;
+					}
+					float const u = age_d / LBT::HEAD_DUST_LIFE_S;
+					float const prow_f = (0.35f + 0.55f * H(mk + 1u)) * W / LEPTONS_TO_PX - age_d * lpt_per_s;
+					float const prow_s = (H(mk + 2u) - 0.5f) * 0.80f * W / LEPTONS_TO_PX;
+					Coord at(
+						g.X + static_cast<int>(std::lround(fx * prow_f + rx * prow_s)),
+						g.Y + static_cast<int>(std::lround(fy * prow_f + ry * prow_s)),
+						g.Z);
+					at.Z = Map.Get_Height_GL(at);
+					if (BurrowTrail_Surface(at) != BurrowTrailMath::SurfaceMode::SOIL
+						|| !BurrowTrail_Entitled_Node(tr.HouseId, at)) {
+						continue;
+					}
+					float px = 0.0f, py = 0.0f, pz = 0.0f;
+					Project_Burrow_Ground(at, g.Z, 3.0f, px, py, pz);
+					float const rise = W * (0.06f + 0.26f * u);
+					float const rad = W * Dig_Mix(LBT::HEAD_DUST_R0_K, LBT::HEAD_DUST_R1_K, std::sqrt(u)) * (0.85f + 0.30f * H(mk + 3u));
+					float const da = std::min(0.65f, LBT::HEAD_DUST_A * dust_mat_k * wet_k * burrow_k) * scale * (1.0f - u) * std::min(1.0f, u / 0.12f);
+					Soil_Puff(px, py - rise, rad, da, H(mk + 4u), u, dust, pz - rise * 0.5f, now);
+				}
+			}
+		} else {
+			// Unliftable surface (pavement, road, bridge, water, ice, rock, wall): faint dust only, no soil lift or furrow.
+			if (tr.Active && speed_k > 0.08f && scale > 0.15f) {
+				Cell const cell = g.As_Cell();
+				bool const wet_surf = Map.In_Radar(cell) && (Map[cell].Land_Type() == LAND_WATER || BadlandsFlood::Is_Closed(cell));
+				float faint_rgb[3];
+				if (wet_surf) {
+					float const shade = Map.In_Radar(cell)
+						? std::clamp(static_cast<float>(GpuTerrain_Cell_Shade(Map[cell])) / 127.0f, 0.35f, 1.15f)
+						: 0.9f;
+					faint_rgb[0] = std::min(1.0f, 0.72f * shade);
+					faint_rgb[1] = std::min(1.0f, 0.76f * shade);
+					faint_rgb[2] = std::min(1.0f, 0.80f * shade);
+				} else {
+					faint_rgb[0] = dust[0] * 0.86f + 0.08f;
+					faint_rgb[1] = dust[1] * 0.86f + 0.08f;
+					faint_rgb[2] = dust[2] * 0.86f + 0.08f;
+				}
+				float const ts = static_cast<float>(now_s - tr.StartSec);
+				float const lpt_per_s = tr.LastSpeed / std::max(tr.LastTickDt, 0.008f);
+				float const rate_prob = std::clamp(speed_k * (0.70f + 0.30f * size_k), 0.0f, 1.0f);
+				int const mmax = static_cast<int>(std::floor(ts * LBT::FAINT_DUST_RATE));
+				int const mmin = std::max(0, static_cast<int>(std::floor((ts - LBT::FAINT_DUST_LIFE_S) * LBT::FAINT_DUST_RATE)));
+				for (int m = mmin; m <= mmax; ++m) {
+					unsigned const mk = 9400u + static_cast<unsigned>(m) * 7u;
+					if (H(mk) > rate_prob) {
+						continue;
+					}
+					float const sm = static_cast<float>(m) / LBT::FAINT_DUST_RATE;
+					float const age_d = ts - sm;
+					if (age_d < 0.0f || age_d >= LBT::FAINT_DUST_LIFE_S) {
+						continue;
+					}
+					float const u = age_d / LBT::FAINT_DUST_LIFE_S;
+					float const off_f = (H(mk + 1u) - 0.35f) * 0.65f * W / LEPTONS_TO_PX - age_d * lpt_per_s;
+					float const off_s = (H(mk + 2u) - 0.5f) * 0.70f * W / LEPTONS_TO_PX;
+					Coord at(
+						g.X + static_cast<int>(std::lround(fx * off_f + rx * off_s)),
+						g.Y + static_cast<int>(std::lround(fy * off_f + ry * off_s)),
+						g.Z);
+					at.Z = Map.Get_Height_GL(at);
+					if (BurrowTrail_Surface(at) != BurrowTrailMath::SurfaceMode::DUST_ONLY
+						|| !BurrowTrail_Entitled_Node(tr.HouseId, at)) {
+						continue;
+					}
+					float px = 0.0f, py = 0.0f, pz = 0.0f;
+					Project_Burrow_Ground(at, g.Z, 3.0f, px, py, pz);
+					float const rise = W * (0.04f + 0.18f * u);
+					float const rad = W * Dig_Mix(LBT::FAINT_DUST_R0_K, LBT::FAINT_DUST_R1_K, std::sqrt(u)) * (0.85f + 0.30f * H(mk + 3u));
+					float const da = std::min(0.32f, LBT::FAINT_DUST_A * wet_k * burrow_k) * scale * (1.0f - u) * std::min(1.0f, u / 0.14f);
+					Soil_Puff(px, py - rise, rad, da, H(mk + 4u), u, faint_rgb, pz - rise * 0.5f, now);
+				}
+			}
+		}
+	}
+
+	// Any enemy digger no longer actively detected loses its outline state at once so re-entry fades in fresh.
+	for (auto it = _SensorOutlines.begin(); it != _SensorOutlines.end(); ) {
+		if (it->second.Serial != _SensorOutlineSerial) {
+			it = _SensorOutlines.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
+
 // Direction to the sun in ground axes (x right, y toward the viewer, z up), from the engine's voxel light the way
 // tactical.cpp's sun state takes it, so the goo catches the light the painted art and the shadows agree with.
 void Goo_Sun_Update(void)
@@ -6601,15 +7723,16 @@ void Draw_Puddles(float now, float alpha)
 }
 
 
-// Pressed snow: dark blue-shadowed marks on the ground layer, fading on the snow clock (game time, faster in snowfall).
+// Pressed snow: dark blue-shadowed marks on the ground layer, fading on the snow clock (game time, moderated in snowfall).
 void Draw_Prints(float now)
 {
 	float wet = 0.0f, rain = 0.0f, snowfall = 0.0f, film = 0.0f;
 	IonStormClass::Render_Surface_State(wet, rain, snowfall, film);
+	float const snow_rate = std::clamp(snowfall, 0.0f, 1.0f);
 	double const wall = RenderInterp::Game_Seconds();
 	if (_PrintWall >= 0.0) {
 		float const dt = std::clamp(static_cast<float>(wall - _PrintWall), 0.0f, 1.0f);
-		_PrintClock += dt * (1.0f + LP::SNOWFALL_RATE * snowfall);
+		_PrintClock += dt * (1.0f + LP::SNOWFALL_RATE * snow_rate);
 	}
 	_PrintWall = wall;
 	// Pressed snow is a daylight colour: at night it takes the ground's share, or the prints show paler than the snow.
@@ -6618,7 +7741,8 @@ void Draw_Prints(float now)
 	IonStormClass::Render_Night_Tint(tint);
 	NightShade::Scale(IonStormClass::Render_Night_Headroom(false), tint, shade);
 	int drawn = 0;
-	for (int i = 0; i < LP::POOL && drawn < LP::MAX_DRAWN; i++) {
+	int quads = 0;
+	for (int i = 0; i < LP::POOL && drawn < LP::MAX_DRAWN && quads < LP::MAX_QUADS; i++) {
 		PrintMark & m = _Prints[i];
 		if (!m.Used) {
 			continue;
@@ -6632,8 +7756,18 @@ void Draw_Prints(float now)
 			continue;
 		}
 		float const u = age / LP::LIFE_S;
+		// Hold crisp pressed-snow legibility across early/mid life before smoothly filling in toward the end.
+		float const life_fade = (1.0f - u * u) * std::clamp((1.0f - u) * 2.25f, 0.0f, 1.0f);
+		float const alpha = m.A * life_fade * std::min(1.0f, age / LP::FRESH_S);
+		if (alpha <= 0.005f) {
+			continue;
+		}
+		if (!GpuCfx_Can_Record(1)) {
+			break;
+		}
 		float x, y;
 		Project(m.At, x, y);
+		float const depth = Ground_Depth(m.At, LP::DEPTH_MARGIN);
 		GpuCfxShape s;
 		s.List = GPU_CFX_GROUND;
 		s.Blend = GPU_CFX_ALPHA;
@@ -6643,10 +7777,21 @@ void Draw_Prints(float now)
 		s.R = LP::R * shade[0];
 		s.G = LP::G * shade[1];
 		s.B = LP::B * shade[2];
-		s.A = m.A * (1.0f - u) * std::min(1.0f, age / LP::FRESH_S);
-		s.P[2] = 0.3f;
-		// The stain shape fills about three quarters of its box.
-		GpuCfx_Box(s, x + 0.5f, y + 0.5f, m.Rx * 1.3f, m.Ry * 1.3f, Ground_Depth(m.At, LP::DEPTH_MARGIN));
+		s.A = alpha;
+		// Tighter raggedness + compact 1.10x box sharpens track edge falloff in screen pixels.
+		s.P[2] = 0.12f;
+		GpuCfx_Box(s, x + 0.5f, y + 0.5f, m.Rx * 1.10f, m.Ry * 1.10f, depth);
+		quads++;
+		if (m.Rx >= 2.8f && quads < LP::MAX_QUADS && GpuCfx_Can_Record(1)) {
+			// Crisp pressed-rut shoulder band reinforces the outer tread/tire wall for sharp edge contrast.
+			GpuCfxShape rim = s;
+			rim.Kind = GPU_CFX_RING;
+			rim.A = std::min(1.0f, alpha * 0.44f);
+			rim.P[2] = 0.58f;
+			rim.P[3] = 0.28f;
+			GpuCfx_Box(rim, x + 0.5f, y + 0.5f, m.Rx * 1.06f, m.Ry * 1.06f, depth);
+			quads++;
+		}
 		drawn++;
 	}
 }
@@ -7078,446 +8223,261 @@ void Draw_Emp_Balls(float now, float alpha)
 }
 
 
-// True when a cell is inside a live pulse (with one cell of margin).
-bool In_Emp_Pulse(Cell const & cell)
+/*
+ * The EM pulse's picture is the animation of 1999 that its warhead plays: PULSEFX1 or PULSEFX2 for the cannon, MEMPFX for the mobile pulse.
+ * The animation says which one it is and how far it has come; its shapes are drawn again at the view's own resolution (fs_cfx.sc kind 40): the
+ * flash upright, the disc and the ring over the ground out to the edge of the effect area. A pulse that came without one shows PULSEFX1.
+ */
+enum EmpPictureKind
 {
-	for (int i = 0; i < EMPulseClass::EMPulses.Count(); i++) {
-		EMPulseClass const * p = EMPulseClass::EMPulses[i];
-		if (p == nullptr) {
+	EMP_PICTURE_NONE,
+	EMP_PICTURE_VIOLET,
+	EMP_PICTURE_CYAN,
+	EMP_PICTURE_RING
+};
+
+struct EmpPicture
+{
+	EmpPictureKind Kind;
+	float Frame;			// Of its animation, smoothed between game frames.
+};
+
+unsigned _EmpAnimated[LE::PULSES] = {};		// Pulses whose animation has been seen: nothing takes its place once it is over.
+int _EmpAnimatedNext = 0;
+unsigned _EmpBare[LE::PULSES] = {};			// Pulses that have none, whose disc has been begun in its place.
+int _EmpBareNext = 0;
+
+float Anim_Progress_Now(AnimClass const & anim, float alpha);
+Coord Front_Point(Coord const & at, float radius_px, float phi);
+
+
+EmpPicture Emp_Picture_Of(AnimClass const & anim, float alpha)
+{
+	if (anim.Class == nullptr) {
+		return EmpPicture{ EMP_PICTURE_NONE, 0.0f };
+	}
+	auto const is = [&anim](char const * name) {
+		return SpriteReplace::Match_Any(anim.Class->Name(), anim.Class->Graphic_Name(), name);
+	};
+	EmpPictureKind const kind = is("PULSEFX1") ? EMP_PICTURE_VIOLET : (is("PULSEFX2") ? EMP_PICTURE_CYAN : (is("MEMPFX") ? EMP_PICTURE_RING : EMP_PICTURE_NONE));
+	return EmpPicture{ kind, (kind != EMP_PICTURE_NONE) ? Anim_Progress_Now(anim, alpha) * static_cast<float>(anim.Class->Stages) : 0.0f };
+}
+
+
+// Did this animation begin with a pulse of that age? Another shot at the same cell has one of its own.
+bool Emp_Began_With(AnimClass const & anim, int age)
+{
+	int const rate = anim.Fetch_Rate();
+	int const ticks = (anim.Fetch_Stage() + 1) * rate - anim.Fetch_Timer();
+	return rate > 0 && std::abs(ticks - age) <= 1;
+}
+
+
+// What a pulse shows at this moment; false when it has nothing to show any more.
+bool Emp_Picture_Now(EMPulseClass const & pulse, float alpha, EmpPicture & out)
+{
+	int const age = pulse.Frames_Alive();
+	if (pulse.Radius_Cells() <= 0 || age < 0 || age >= EmpFxMath::PICTURE_TICKS) {
+		return false;
+	}
+	Cell const cell = pulse.Center_Cell();
+	unsigned const key = Coord_Key(Coord(cell.X, cell.Y, Frame - age));
+	auto const is_noted = [key](unsigned const (& keys)[LE::PULSES]) { return std::find(std::begin(keys), std::end(keys), key) != std::end(keys); };
+	auto const note = [key](unsigned (& keys)[LE::PULSES], int & next) {
+		keys[next] = key;
+		next = (next + 1) % LE::PULSES;
+	};
+	bool const animated = is_noted(_EmpAnimated);
+	for (int i = 0; i < Anims.Count(); i++) {
+		AnimClass const * a = Anims[i];
+		if (a == nullptr || !a->IsActive || a->IsInLimbo || a->Center_Coord().As_Cell() != cell || !Emp_Began_With(*a, age)) {
 			continue;
 		}
-		int const r = p->Radius_Cells() + 1;
-		int const dx = cell.X - p->Center_Cell().X;
-		int const dy = cell.Y - p->Center_Cell().Y;
-		if (dx * dx + dy * dy <= r * r) {
+		out = Emp_Picture_Of(*a, alpha);
+		if (out.Kind != EMP_PICTURE_NONE) {
+			if (!animated) {
+				note(_EmpAnimated, _EmpAnimatedNext);
+			}
 			return true;
 		}
 	}
-	return false;
+	if (animated) {
+		return false;
+	}
+	if (!is_noted(_EmpBare)) {
+		if (age >= static_cast<int>(EmpFxMath::RING_FRAMES)) {
+			return false;		// Its animation may have ended before the game was saved.
+		}
+		note(_EmpBare, _EmpBareNext);
+	}
+	out = EmpPicture{ EMP_PICTURE_VIOLET, static_cast<float>(age) + alpha };
+	return out.Frame < EmpFxMath::VIOLET_FRAMES;
 }
 
 
-Coord Front_Point(Coord const & at, float radius_px, float phi);
-bool Ring_Seen(Coord const & at, float radius_leptons);
-bool On_View(Coord const & c, float margin);
-
-
-// Renders a smooth 3D volumetric electrical plasma ball, core discharge flare, and crooked multi-segment
-// 3D branching lightning bolts expanding all the way to full_px (the exact end of the pulse's effect area).
-void Draw_Emp_Ball_Burst(Coord const & center, float full_px, float age, float total_frames, unsigned seed_id, float now, bool allow_refract)
+// Lays a shape over the ground out to reach_px, a quad for each cell of it that is seen, so that it follows slopes and goes round the feet of
+// what stands in it. Its local coordinates are pixels on the ground from the middle, along the view's axes.
+void Draw_Emp_Ground(GpuCfxShape const & s, Coord const & at, float reach_px)
 {
-	if (full_px < 6.0f || age < 0.0f) {
-		return;
-	}
-	float const u = age / std::max(total_frames, 1.0f);
-	float const after_end = total_frames + EmpFxMath::AFTER_FRAMES;
-	if (age >= after_end) {
-		return;
-	}
-	if (!On_View(center, full_px * 1.35f + 80.0f)) {
-		return;
-	}
-
-	bool const reduced = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
-	float const flash_k = reduced ? 0.52f : 1.0f;
-	float const arc_scale = reduced ? 0.68f : 1.0f;
-	float const seed = ShaderFX::Hash(seed_id, 17u);
-
-	Coord g = center;
-	g.Z = Map.Get_Height_GL(center);
-	bool const center_seen = Visible(g);
-
-	float const radius_share = EmpFxMath::Ball_Radius_Share(std::min(u, 1.0f));
-	float const radius_px = std::max(8.0f, full_px * radius_share);
-	float const env = EmpFxMath::Dome_Envelope(u);
-	float const lock_surge = EmpFxMath::Boundary_Lock_Surge(u);
-	float const wave2_r = EmpFxMath::Secondary_Wave_Share(u);
-	float const core_r = EmpFxMath::Core_Orb_Share(u);
-	float const apex_lift = EmpFxMath::Dome_Apex_Lift_Px(radius_px, std::min(u, 1.0f));
-
-	float cx = 0.0f, cy_ground = 0.0f;
-	Project(g, cx, cy_ground);
-	float const cz_ground = Ground_Depth(g, 5.0f);
-	float const cy_dome = cy_ground - apex_lift;
-	float const cz_dome = cz_ground - apex_lift * 1.32f;
-
-	// Helper: projects a smooth 3D sphere point (zero cliff stair-step kinks) while lifting depth over uphill plateaus.
-	auto dome_point = [&](float r_px, float phi, float lift_px, float & sx, float & sy, float & sz, Coord & ground_pt) {
-		ground_pt = Front_Point(g, r_px, phi);
-		Coord flat_pt(ground_pt.X, ground_pt.Y, g.Z);
-		Project(flat_pt, sx, sy);
-		sy -= lift_px;
-		float const z_sphere = cz_ground - lift_px * 1.32f;
-		if (ground_pt.Z > g.Z) {
-			float const z_uphill = Ground_Depth_Row(ground_pt, 5.0f, sy);
-			sz = std::min(z_sphere, z_uphill);
-		} else {
-			sz = z_sphere;
-		}
+	struct Corner
+	{
+		bool Set;
+		float X, Y, Z, Lx, Ly;
 	};
-
-	// 1. Smooth 3D electrical plasma hemisphere reaching exact r = 1.00 of the pulse's effect area.
-	if (u < 1.0f && env > 0.005f) {
-		constexpr int N = LE::DOME_SLICES;
-		static_assert((N % 2) == 0, "DOME_SLICES must be even");
-		float const mid_rho = EmpFxMath::MID_RING_RHO;
-		float const out_rho = EmpFxMath::OUTER_PAD_RHO;
-		float const mid_zn = std::sqrt(std::max(0.0f, 1.0f - mid_rho * mid_rho));
-		float const mid_lift = apex_lift * mid_zn;
-
-		float mx[N + 1], my[N + 1], mz[N + 1], mlx[N + 1], mly[N + 1];
-		float ox[N + 1], oy[N + 1], oz[N + 1], olx[N + 1], oly[N + 1];
-		bool mseen[N + 1], rseen[N + 1];
-
-		for (int i = 0; i <= N; i++) {
-			float const phi = 6.2831853f * static_cast<float>(i) / static_cast<float>(N);
-			float const cs = std::cos(phi);
-			float const sn = std::sin(phi);
-
-			Coord pm, po;
-			dome_point(radius_px * mid_rho, phi, mid_lift, mx[i], my[i], mz[i], pm);
-			dome_point(radius_px * out_rho, phi, 0.0f, ox[i], oy[i], oz[i], po);
-			Coord const pr = Front_Point(g, radius_px, phi);
-
-			mseen[i] = Visible(pm);
-			rseen[i] = Visible(pr);
-			mlx[i] = cs * mid_rho;
-			mly[i] = sn * mid_rho;
-			olx[i] = cs * out_rho;
-			oly[i] = sn * out_rho;
+	Cell const mid = at.As_Cell();
+	float const cell_px = EmpFxMath::Full_Radius_Px(1);
+	int const n = std::min(static_cast<int>(reach_px / cell_px) + 2, LE::PULSE_MAX_CELLS);
+	int const side = 2 * n + 2;
+	std::vector<Corner> corners(static_cast<size_t>(side) * static_cast<size_t>(side));
+	auto const local_x = [&at](Coord const & c) { return static_cast<float>((c.X - at.X) - (c.Y - at.Y)) * 0.70710678f * LEPTONS_TO_PX; };
+	auto const local_y = [&at](Coord const & c) { return static_cast<float>((c.X - at.X) + (c.Y - at.Y)) * 0.70710678f * LEPTONS_TO_PX; };
+	auto const corner = [&](int i, int j) -> Corner const & {
+		Corner & c = corners[static_cast<size_t>(j) * static_cast<size_t>(side) + static_cast<size_t>(i)];
+		if (!c.Set) {
+			Coord p((mid.X - n + i) * CELL_LEPTON_W, (mid.Y - n + j) * CELL_LEPTON_H, 0);
+			p.Z = Map.Get_Height_GL(p);
+			Project(p, c.X, c.Y);
+			c.Z = Ground_Depth(p, LE::PULSE_RISE);
+			c.Lx = local_x(p);
+			c.Ly = local_y(p);
+			c.Set = true;
 		}
-
-		if (GpuCfx_Can_Record(N / 2 + N)) {
-			GpuCfxShape dome;
-			dome.List = GPU_CFX_LIGHT;
-			dome.Blend = GPU_CFX_SCREEN;
-			dome.Kind = GPU_CFX_EMP_DOME;
-			dome.Seed = seed;
-			dome.Age = u;
-			dome.Time = now;
-			dome.R = LE::R;
-			dome.G = LE::G;
-			dome.B = LE::B;
-			dome.A = LE::DOME_A * env * (reduced ? 0.78f : 0.94f);
-			dome.P[0] = radius_px;
-			dome.P[1] = wave2_r;
-			dome.P[2] = core_r;
-			dome.P[3] = flash_k;
-			dome.P[4] = lock_surge;
-
-			for (int j = 0; j < N / 2; j++) {
-				int const i0 = j * 2;
-				int const i1 = i0 + 1;
-				int const i2 = i0 + 2;
-				if (!center_seen && !mseen[i0] && !mseen[i1] && !mseen[i2]) {
-					continue;
-				}
-				float const x[4] = { cx + 0.5f, mx[i0] + 0.5f, mx[i1] + 0.5f, mx[i2] + 0.5f };
-				float const y[4] = { cy_dome + 0.5f, my[i0] + 0.5f, my[i1] + 0.5f, my[i2] + 0.5f };
-				float const lx[4] = { 0.0f, mlx[i0], mlx[i1], mlx[i2] };
-				float const ly[4] = { 0.0f, mly[i0], mly[i1], mly[i2] };
-				float const z[4] = { cz_dome, mz[i0], mz[i1], mz[i2] };
-				GpuCfx_Quad(dome, x, y, lx, ly, z);
-			}
-
-			for (int i = 0; i < N; i++) {
-				if (!mseen[i] && !mseen[i + 1] && !rseen[i] && !rseen[i + 1]) {
-					continue;
-				}
-				float const x[4] = { mx[i] + 0.5f, mx[i + 1] + 0.5f, ox[i + 1] + 0.5f, ox[i] + 0.5f };
-				float const y[4] = { my[i] + 0.5f, my[i + 1] + 0.5f, oy[i + 1] + 0.5f, oy[i] + 0.5f };
-				float const lx[4] = { mlx[i], mlx[i + 1], olx[i + 1], olx[i] };
-				float const ly[4] = { mly[i], mly[i + 1], oly[i + 1], oly[i] };
-				float const z[4] = { mz[i], mz[i + 1], oz[i + 1], oz[i] };
-				GpuCfx_Quad(dome, x, y, lx, ly, z);
-			}
-		}
-
-		// 2. Crisp central plasma orb & horizontal PULSEFX1 discharge flare spikes during initial detonation.
-		if (center_seen && u < 0.36f && GpuCfx_Can_Record(3)) {
-			float const cu = u / 0.36f;
-			float const swell = EmpFxMath::Smooth01(0.0f, 0.22f, cu);
-			float const cfade = std::pow(1.0f - cu, 1.65f);
-			float const orb_px = std::min(full_px * 0.32f, (18.0f + full_px * 0.16f) * (0.45f + 0.55f * swell));
-			float const orb_y = cy_ground - orb_px * 0.25f;
-			float const orb_z = cz_ground - orb_px * 0.40f;
-
-			GpuCfxShape corona;
-			corona.List = GPU_CFX_LIGHT;
-			corona.Blend = GPU_CFX_SCREEN;
-			corona.Kind = GPU_CFX_GLOW;
-			corona.Seed = ShaderFX::Hash(seed_id, 41u);
-			corona.Time = now;
-			corona.R = 0.36f;
-			corona.G = 0.26f;
-			corona.B = 1.0f;
-			corona.A = std::min(1.0f, 0.85f * cfade * flash_k);
-			corona.P[1] = 1.3f;
-			GpuCfx_Box(corona, cx + 0.5f, orb_y + 0.5f, orb_px * 1.35f, orb_px * 1.05f, orb_z);
-
-			if (u < 0.24f) {
-				float const sf = (1.0f - u / 0.24f) * flash_k;
-				GpuCfxShape spike;
-				spike.List = GPU_CFX_LIGHT;
-				spike.Blend = GPU_CFX_SCREEN;
-				spike.Kind = GPU_CFX_GLINT;
-				spike.Seed = ShaderFX::Hash(seed_id, 47u);
-				spike.Age = sf;
-				spike.Time = now;
-				spike.R = 0.52f;
-				spike.G = 0.78f;
-				spike.B = 1.0f;
-				spike.A = 0.88f * sf;
-				spike.P[0] = 8.5f;
-				spike.P[1] = 0.0f;
-				GpuCfx_Box(spike, cx + 0.5f, orb_y + 0.5f, orb_px * 2.6f, orb_px * 0.92f, orb_z - 2.0f);
-			}
-		}
-
-		// 3. Crooked fractal 3D branching lightning bolts & perimeter rim arcs reaching 1.00 * full_px.
-		float const size_share = std::clamp(full_px / 340.0f, 0.35f, 1.15f);
-		int const tendril_count = std::max(4, static_cast<int>(std::lround(static_cast<float>(LE::RADIAL_TENDRILS) * size_share)));
-		int const rim_count = std::max(5, static_cast<int>(std::lround(static_cast<float>(LE::RIM_ARCS) * size_share)));
-		float const hz = reduced ? (LE::ARC_STEP_HZ * 0.4f) : LE::ARC_STEP_HZ;
-		unsigned const step = static_cast<unsigned>(now * hz);
-
-		// Tier A: 5-segment crooked zig-zagging 3D lightning tendrils arching over the dome and striking the outer boundary.
-		for (int n = 0; n < tendril_count && _Bolts < LB::MAX_BOLT_SEGMENTS - 12; n++) {
-			unsigned const k = seed_id * 37u + static_cast<unsigned>(n) * 151u;
-			// Dynamic intermittent firing (~72% active per step) prevents a static wheel-spoke look.
-			if (ShaderFX::Hash(k, step * 3u + 7u) > 0.72f) {
+		return c;
+	};
+	float const view_w = static_cast<float>(TacticalRect.Width);
+	float const view_h = static_cast<float>(TacticalRect.Height);
+	for (int j = 0; j < side - 1; j++) {
+		for (int i = 0; i < side - 1; i++) {
+			Cell const cell(mid.X - n + i, mid.Y - n + j);
+			Coord c = cell.As_Coord();
+			if (std::hypot(local_x(c), local_y(c)) > reach_px + cell_px * 0.75f || !Map.In_Radar(cell)) {
 				continue;
 			}
-			float const base_phi = ShaderFX::Hash(k ^ step, 1u) * 6.2831853f;
-			float const s_curve = (ShaderFX::Hash(k ^ step, 2u) - 0.5f) * 0.65f;
-			float const end_rho = 0.96f + 0.04f * ShaderFX::Hash(k ^ step, 3u);
-			float const r_end = radius_px * end_rho;
-
-			constexpr int PTS = 6;
-			float bx[PTS], by[PTS], bz[PTS];
-			Coord end_ground = g;
-			bool any_vis = false;
-			for (int m = 0; m < PTS; m++) {
-				float const t_seg = static_cast<float>(m) / static_cast<float>(PTS - 1);
-				float const rho_m = 0.05f + 0.95f * t_seg;
-				float const zig = (m == 0 || m == PTS - 1)
-					? 0.0f
-					: ((ShaderFX::Hash(k ^ step, 10u + static_cast<unsigned>(m)) * 2.0f - 1.0f) * (0.28f - 0.10f * t_seg));
-				float const phi_m = base_phi + s_curve * std::sin(t_seg * 3.14159265f) + zig;
-				float const zn_m = std::sqrt(std::max(0.0f, 1.0f - rho_m * rho_m));
-				float const v_kink = (m == 0 || m == PTS - 1)
-					? 0.0f
-					: ((ShaderFX::Hash(k ^ step, 20u + static_cast<unsigned>(m)) * 2.0f - 1.0f) * 9.0f * size_share);
-				float const lift_m = std::max(0.0f, apex_lift * zn_m * 0.95f + v_kink);
-				Coord gp;
-				dome_point(r_end * rho_m, phi_m, lift_m, bx[m], by[m], bz[m], gp);
-				if (m == PTS - 1) {
-					end_ground = gp;
-				}
-				if (m >= 2 && Visible(gp)) {
-					any_vis = true;
-				}
-			}
-			if (!any_vis) {
+			c.Z = Map.Get_Height_GL(c);
+			if (!Visible(c)) {
 				continue;
 			}
-
-			float const bolt_a = LE::ARC_A * env * arc_scale * (0.86f + 0.22f * lock_surge);
-			for (int m = 0; m + 1 < PTS && _Bolts < LB::MAX_BOLT_SEGMENTS - 2; m++) {
-				float const taper = 1.06f - 0.22f * (static_cast<float>(m) / static_cast<float>(PTS - 1));
-				Emp_Arc_Styled(bx[m], by[m], bx[m + 1], by[m + 1], bz[m], bz[m + 1],
-					k + 31u + static_cast<unsigned>(m) * 17u, now, bolt_a * taper,
-					LE::BOLT_CORE_PX * taper, LE::BOLT_GLOW_PX * taper, LE::BOLT_JAG_PX * 1.15f,
-					0.36f, 0.66f, 1.0f);
-			}
-
-			// Sharp angular fork splitting from node 3 or 4 onto the outer perimeter.
-			int const fk_idx = 2 + static_cast<int>((k ^ step) & 1u);
-			if (_Bolts < LB::MAX_BOLT_SEGMENTS - 3) {
-				float const dir_sign = (ShaderFX::Hash(k ^ step, 35u) > 0.5f) ? 1.0f : -1.0f;
-				float const fork_phi = base_phi + dir_sign * (0.20f + 0.22f * ShaderFX::Hash(k ^ step, 36u));
-				float fx1, fy1, fz1, fx2, fy2, fz2;
-				Coord fp1, fp2;
-				dome_point(radius_px * 0.80f, 0.5f * (base_phi + fork_phi), apex_lift * 0.45f, fx1, fy1, fz1, fp1);
-				dome_point(radius_px * (0.95f + 0.05f * ShaderFX::Hash(k ^ step, 37u)), fork_phi, 0.0f, fx2, fy2, fz2, fp2);
-				if (Visible(fp2)) {
-					Emp_Arc_Styled(bx[fk_idx], by[fk_idx], fx1, fy1, bz[fk_idx], fz1, k + 113u, now, bolt_a * 0.80f,
-						LE::ARC_CORE_PX * 1.2f, LE::ARC_GLOW_PX * 1.35f, LE::BOLT_JAG_PX, 0.34f, 0.62f, 1.0f);
-					Emp_Arc_Styled(fx1, fy1, fx2, fy2, fz1, fz2, k + 127u, now, bolt_a * 0.74f,
-						LE::ARC_CORE_PX * 1.05f, LE::ARC_GLOW_PX * 1.2f, LE::BOLT_JAG_PX * 0.9f, 0.34f, 0.62f, 1.0f);
-				}
-			}
-
-			// Crisp electric spark node where the tendril strikes the outer boundary.
-			if (Visible(end_ground) && GpuCfx_Can_Record(1)) {
-				GpuCfxShape node;
-				node.List = GPU_CFX_LIGHT;
-				node.Blend = GPU_CFX_SCREEN;
-				node.Kind = GPU_CFX_GLOW;
-				node.Seed = ShaderFX::Hash(k ^ step, 61u);
-				node.Time = now;
-				node.R = 0.62f;
-				node.G = 0.88f;
-				node.B = 1.0f;
-				node.A = 0.84f * env * arc_scale;
-				node.P[1] = 3.6f;
-				GpuCfx_Box(node, bx[PTS - 1] + 0.5f, by[PTS - 1] + 0.5f, 5.5f + 3.0f * size_share, 3.8f + 2.0f * size_share, bz[PTS - 1] - 1.0f);
-			}
-		}
-
-		// Tier B: Perimeter rim-crawling lightning arcs dancing tangentially along the outer boundary (0.95..1.00 * radius_px).
-		for (int n = 0; n < rim_count && _Bolts < LB::MAX_BOLT_SEGMENTS - 3; n++) {
-			unsigned const k = seed_id * 59u + static_cast<unsigned>(n) * 179u;
-			if (ShaderFX::Hash(k, step) > 0.80f) {
+			Corner const & c0 = corner(i, j);
+			Corner const & c1 = corner(i + 1, j);
+			Corner const & c2 = corner(i + 1, j + 1);
+			Corner const & c3 = corner(i, j + 1);
+			float const x[4] = { c0.X, c1.X, c2.X, c3.X };
+			float const y[4] = { c0.Y, c1.Y, c2.Y, c3.Y };
+			auto const xs = std::minmax({ x[0], x[1], x[2], x[3] });
+			auto const ys = std::minmax({ y[0], y[1], y[2], y[3] });
+			if (xs.second < 0.0f || ys.second < 0.0f || xs.first > view_w || ys.first > view_h) {
 				continue;
 			}
-			float const phi_a = (static_cast<float>(n) + ShaderFX::Hash(k ^ step, 11u) * 0.80f) * (6.2831853f / static_cast<float>(rim_count));
-			float const span = (0.30f + 0.32f * ShaderFX::Hash(k ^ step, 12u)) * (6.2831853f / static_cast<float>(std::max(rim_count, 6)));
-			float const phi_m = phi_a + span * 0.5f;
-			float const phi_b = phi_a + span;
-			float xa, ya, za, xm, ym, zm, xb, yb, zb;
-			Coord pa, pm, pb;
-			float const rim_lift = 1.5f + 3.5f * ShaderFX::Hash(k ^ step, 15u);
-			dome_point(radius_px * (0.96f + 0.04f * ShaderFX::Hash(k ^ step, 13u)), phi_a, rim_lift, xa, ya, za, pa);
-			dome_point(radius_px * (0.94f + 0.07f * ShaderFX::Hash(k ^ step, 16u)), phi_m, rim_lift + 3.0f, xm, ym, zm, pm);
-			dome_point(radius_px * (0.96f + 0.04f * ShaderFX::Hash(k ^ step, 14u)), phi_b, rim_lift, xb, yb, zb, pb);
-			if (!Visible(pa) || !Visible(pb)) {
-				continue;
+			if (!GpuCfx_Can_Record(1)) {
+				return;
 			}
-			float const ra = LE::ARC_A * env * arc_scale * (0.88f + 0.22f * lock_surge);
-			Emp_Arc_Styled(xa, ya, xm, ym, za, zm, k + 71u, now, ra,
-				LE::BOLT_CORE_PX * 0.82f, LE::BOLT_GLOW_PX * 0.88f, LE::BOLT_JAG_PX, 0.38f, 0.68f, 1.0f);
-			Emp_Arc_Styled(xm, ym, xb, yb, zm, zb, k + 79u, now, ra,
-				LE::BOLT_CORE_PX * 0.82f, LE::BOLT_GLOW_PX * 0.88f, LE::BOLT_JAG_PX, 0.38f, 0.68f, 1.0f);
-		}
-
-		// 4. Refractive electromagnetic pressure ripple riding the expanding outer front to 1.00 * full_px.
-		if (allow_refract && GpuPost_Fx_Scene_Recording()) {
-			float const half_px = LE::BEND_HALF_PX * std::clamp(full_px / 280.0f, 0.45f, 1.15f);
-			float const quad = radius_px + half_px + 3.0f;
-			float const bend = LE::BEND_PX * env * Ion_Ramp(age * 2.0f) * (reduced ? 0.55f : 1.0f);
-			if (bend > 0.05f && Ring_Seen(g, quad / LEPTONS_TO_PX)) {
-				float const z = 32768.0f - cy_ground + Ground_Depth(g, 4.0f);
-				GpuPost_Fx_Scene_Ring(cx + 0.5f, cy_ground + 0.5f, quad, radius_px / quad, half_px / quad, bend, seed, z);
-			}
-		}
-	}
-
-	// Tier C: Ground residual ionization discharges snapping across the full effect area through peak and aftershock.
-	if (age >= total_frames * 0.25f) {
-		float const au = (age - total_frames * 0.25f) / std::max(after_end - total_frames * 0.25f, 1.0f);
-		float const afade = std::sin(std::clamp(au, 0.0f, 1.0f) * 3.14159265f);
-		float const hz = reduced ? (LE::ARC_STEP_HZ * 0.35f) : (LE::ARC_STEP_HZ * 0.85f);
-		unsigned const step = static_cast<unsigned>(now * hz);
-		int const count = std::max(3, static_cast<int>(std::lround(static_cast<float>(LE::AFTER_ARCS + 2) * std::clamp(full_px / 320.0f, 0.35f, 1.15f))));
-		for (int n = 0; n < count && _Bolts < LB::MAX_BOLT_SEGMENTS - 2; n++) {
-			unsigned const k = seed_id * 97u + static_cast<unsigned>(n) * 211u;
-			if (ShaderFX::Hash(k, step) > 0.72f) {
-				continue;
-			}
-			float const phi = ShaderFX::Hash(k ^ step, 21u) * 6.2831853f;
-			float const dist = radius_px * (0.18f + 0.80f * std::sqrt(ShaderFX::Hash(k ^ step, 22u)));
-			Coord const pa = Front_Point(g, dist, phi);
-			if (!Visible(pa)) {
-				continue;
-			}
-			float xa, ya;
-			Project(pa, xa, ya);
-			float const ang = ShaderFX::Hash(k ^ step, 23u) * 6.2831853f;
-			float const len = (12.0f + 24.0f * ShaderFX::Hash(k ^ step, 24u)) * std::clamp(full_px / 240.0f, 0.55f, 1.15f);
-			float const za = Ground_Depth(pa, 4.5f);
-			Emp_Arc_Styled(xa, ya - 3.0f, xa + std::cos(ang) * len, ya - 3.0f + std::sin(ang) * len * 0.65f,
-				za - 3.0f, za - 3.0f, k + 89u, now, LE::ARC_A * 0.86f * afade * arc_scale,
-				LE::ARC_CORE_PX * 1.15f, LE::ARC_GLOW_PX * 1.3f, LE::JAG_PX * 1.25f, 0.38f, 0.68f, 1.0f);
+			float const lx[4] = { c0.Lx, c1.Lx, c2.Lx, c3.Lx };
+			float const ly[4] = { c0.Ly, c1.Ly, c2.Ly, c3.Ly };
+			float const z[4] = { c0.Z, c1.Z, c2.Z, c3.Z };
+			GpuCfx_Quad(s, x, y, lx, ly, z);
 		}
 	}
 }
 
 
-// The burst: a 3D volumetric electrical plasma ball, upright corona front and branching lightning tendrils
-// sweeping all the way out to the exact boundary of each live EMPulseClass's effect area (read only).
-void Draw_Emp_Pulses(float now, float alpha)
+// One moment of a pulse whose effect area is full_px wide from its middle.
+void Draw_Emp_Picture(Coord const & at, float full_px, EmpPicture const & pic, unsigned seed_id)
+{
+	Coord g = at;
+	g.Z = Map.Get_Height_GL(at);
+	if (pic.Kind == EMP_PICTURE_NONE || full_px < 1.0f || !On_View(g, std::max(full_px, EmpFxMath::DISC_FULL_PX) * 1.2f)) {
+		return;
+	}
+	bool const reduced = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
+	GpuCfxShape s;
+	s.List = GPU_CFX_WORLD;
+	s.Blend = GPU_CFX_ALPHA;
+	s.Kind = GPU_CFX_EMP_PULSE;
+	s.Seed = ShaderFX::Hash(seed_id, 17u);
+	s.A = reduced ? LE::PULSE_REDUCED_A : 1.0f;
+
+	if (pic.Kind == EMP_PICTURE_RING) {
+		s.Age = pic.Frame;
+		s.P[0] = EmpFxMath::Ring_Radius_Px(pic.Frame, full_px);
+		s.P[2] = 2.0f;
+		s.P[4] = EmpFxMath::Ring_Band_Px(pic.Frame, full_px);
+		Draw_Emp_Ground(s, g, s.P[0] + s.P[4]);
+		return;
+	}
+
+	bool const cyan = (pic.Kind == EMP_PICTURE_CYAN);
+	s.P[1] = cyan ? 1.0f : 0.0f;
+	float const disc = pic.Frame + (cyan ? EmpFxMath::CYAN_LEAD : 0.0f);
+	if (disc >= EmpFxMath::DISC_FROM && disc < EmpFxMath::DISC_END) {
+		s.Age = disc;
+		s.P[0] = EmpFxMath::Disc_Radius_Px(disc, full_px);
+		s.P[2] = 1.0f;
+		s.P[3] = reduced ? LE::BOLT_HOLD_REDUCED : 1.0f;
+		s.P[4] = s.P[0] / EmpFxMath::Disc_Radius_1999_Px(disc);
+		Draw_Emp_Ground(s, g, s.P[0] * LE::DISC_EDGE);
+	}
+
+	float const left = EmpFxMath::Flash_Strength(pic.Frame, cyan);
+	if (left <= 0.01f || !Visible(g)) {
+		return;
+	}
+	float const scale = std::min(1.0f, full_px / EmpFxMath::DISC_FULL_PX);
+	s.Age = pic.Frame;
+	s.A *= left;
+	s.P[0] = EmpFxMath::Flash_Radius_Px(pic.Frame, cyan) * scale;
+	s.P[2] = 0.0f;
+	s.P[3] = 0.0f;
+	s.P[4] = EmpFxMath::Flash_Points_Px(pic.Frame, cyan) * scale;
+	float cx = 0.0f, cy = 0.0f;
+	Project(g, cx, cy);
+	cx += 0.5f;
+	cy += 0.5f - LE::FLASH_LIFT_PX * scale;
+	float const h = s.P[0] * LE::FLASH_HALO;
+	float const w = std::max(h, s.P[4] + 2.0f);
+	float const z = Ground_Depth(g, LE::FLASH_NEAR);
+	// It stands over the middle: above that point it keeps one depth, below it the ground's, or the ground nearer to the viewer would cut it off.
+	for (int k = 0; k < 2; k++) {
+		float const top = (k == 0) ? -h : 0.0f;
+		float const end = (k == 0) ? 0.0f : h;
+		float const x[4] = { cx - w, cx + w, cx + w, cx - w };
+		float const y[4] = { cy + top, cy + top, cy + end, cy + end };
+		float const lx[4] = { -w, w, w, -w };
+		float const ly[4] = { top, top, end, end };
+		float const zz[4] = { z + top, z + top, z, z };
+		GpuCfx_Quad(s, x, y, lx, ly, zz);
+	}
+}
+
+
+// Draws a pulse, once in a picture.
+void Draw_Emp_Pulse(EMPulseClass const & pulse, EmpPicture const & pic)
+{
+	if (std::find(_EmpDrawn.begin(), _EmpDrawn.end(), &pulse) == _EmpDrawn.end()) {
+		_EmpDrawn.push_back(&pulse);
+		Coord const at = pulse.Center_Cell().As_Coord();
+		Draw_Emp_Picture(at, EmpFxMath::Full_Radius_Px(pulse.Radius_Cells()), pic, Coord_Key(at));
+	}
+}
+
+
+// Those whose animation has not been drawn (Render_Emp_Pulse_Anim): its middle is out of view, or there is none.
+void Draw_Emp_Pulses(float alpha)
 {
 	if (Dev_Look(DEVLOOK_COMBAT) <= 0.0f) {
 		return;
 	}
-	for (int i = 0; i < EMPulseClass::EMPulses.Count(); i++) {
+	// With less room left the old animations are drawn.
+	for (int i = 0; i < EMPulseClass::EMPulses.Count() && GpuCfx_Can_Record(LE::PULSE_MIN_QUADS); i++) {
 		EMPulseClass const * p = EMPulseClass::EMPulses[i];
-		if (p == nullptr || p->Radius_Cells() <= 0) {
-			continue;
-		}
-		float const age = static_cast<float>(p->Frames_Alive()) + alpha;
-		if (age < 0.0f || age >= EmpFxMath::DOME_FRAMES + EmpFxMath::AFTER_FRAMES) {
-			continue;
-		}
-		Coord const center = p->Center_Cell().As_Coord();
-		float const full_px = static_cast<float>(p->Radius_Cells()) * static_cast<float>(CELL_LEPTON) * LEPTONS_TO_PX;
-		unsigned const seed_id = static_cast<unsigned>(center.X * 73856093) ^ static_cast<unsigned>(center.Y * 19349663);
-		Draw_Emp_Ball_Burst(center, full_px, age, EmpFxMath::DOME_FRAMES, seed_id, now, true);
-	}
-}
-
-
-// Arcs crawling over each vehicle, soldier and structure that is stunned inside a live pulse.
-void Draw_Emp_Stunned(float now)
-{
-	if (EMPulseClass::EMPulses.Count() == 0) {
-		return;
-	}
-	unsigned const step = static_cast<unsigned>(now * LE::ARC_STEP_HZ);
-	int count = 0;
-	auto arcs = [&](TechnoClass const & t, Coord const & c, float reach, float lift) {
-		if (count >= LE::MAX_STUNNED || t.StunDuration <= 0 || !t.IsActive || t.IsInLimbo || t.Strength <= 0
-			|| ShaderFX::Is_Underground_Or_Buried(t.In_Which_Layer() == LAYER_UNDERGROUND, t.HeightAGL)) {
-			return;
-		}
-		if (MainWindow && !Debug_Map && t.Visual_Character() == VISUAL_HIDDEN) {
-			return;
-		}
-		if (!Visible(c) || !In_Emp_Pulse(c.As_Cell())) {
-			return;
-		}
-		count++;
-		float x, y;
-		Project(c, x, y);
-		y -= lift;
-		float const z = Depth(c, 10.0f);
-		unsigned const id = static_cast<unsigned>(t.ID);
-		for (int n = 0; n < LE::STUN_ARCS; n++) {
-			unsigned const k = id * 5u + static_cast<unsigned>(n);
-			if (ShaderFX::Hash(k, step) > LE::STUN_KEEP) {
-				continue;
-			}
-			float const ox = (ShaderFX::Hash(k ^ step, 1u) * 2.0f - 1.0f) * reach;
-			float const oy = (ShaderFX::Hash(k ^ step, 2u) * 2.0f - 1.0f) * reach * 0.6f;
-			float const ang = ShaderFX::Hash(k ^ step, 3u) * 6.2831853f;
-			float const l = reach * (0.35f + 0.5f * ShaderFX::Hash(k ^ step, 4u));
-			Emp_Arc(x + ox, y + oy, x + ox + std::cos(ang) * l, y + oy + std::sin(ang) * l * 0.7f, z, k, now, LE::ARC_A * 0.8f);
-		}
-	};
-	for (int i = 0; i < Units.Count(); i++) {
-		UnitClass const * u = Units[i];
-		if (u != nullptr) {
-			arcs(*u, Draw_Position(u), LE::STUN_ARC_PX, 8.0f);
-		}
-	}
-	for (int i = 0; i < Infantry.Count(); i++) {
-		InfantryClass const * u = Infantry[i];
-		if (u != nullptr) {
-			arcs(*u, Draw_Position(u), LE::STUN_ARC_PX * 0.5f, 6.0f);
-		}
-	}
-	for (int i = 0; i < Buildings.Count(); i++) {
-		BuildingClass const * bld = Buildings[i];
-		if (bld != nullptr && bld->Class != nullptr && !bld->Class->IsInvisibleInGame) {
-			float const size = static_cast<float>(std::max(bld->Class->Width(), bld->Class->Height()));
-			arcs(*bld, bld->Center_Coord(), LE::STUN_ARC_PX * (0.8f + 0.6f * size), 12.0f);
+		EmpPicture pic;
+		if (p != nullptr && Emp_Picture_Now(*p, alpha, pic)) {
+			Draw_Emp_Pulse(*p, pic);
 		}
 	}
 }
 
 
-void Emp_Flash_Light(Coord const & p, float reach, float strength)
+void Emp_Flash_Light(Coord const & p, float reach, float strength, float r = LE::R, float g = LE::G, float b = LE::B)
 {
 	GpuWorldLight w;
 	w.Kind = GPU_LIGHT_POINT;
@@ -7525,9 +8485,9 @@ void Emp_Flash_Light(Coord const & p, float reach, float strength)
 	w.Y = static_cast<float>(p.Y);
 	w.Z = static_cast<float>(p.Z);
 	w.Reach = reach;
-	w.R = std::min(0.92f, LE::R * strength);
-	w.G = std::min(0.92f, LE::G * strength);
-	w.B = std::min(0.92f, LE::B * strength);
+	w.R = std::min(0.92f, r * strength);
+	w.G = std::min(0.92f, g * strength);
+	w.B = std::min(0.92f, b * strength);
 	w.KZ = 1.0f;
 	float sx = 0.0f;
 	float sy = 0.0f;
@@ -7539,7 +8499,7 @@ void Emp_Flash_Light(Coord const & p, float reach, float strength)
 }
 
 
-// A light that rides with each ball, plus an expanding dome light and travelling wavefront lights reaching the full pulse boundary.
+// A light that rides with each ball, and those of the pulse: the flash's in its middle, and some that run outwards with the disc or the ring.
 void Emp_Lights(float alpha)
 {
 	Track_Bullets();
@@ -7560,40 +8520,35 @@ void Emp_Lights(float alpha)
 	}
 	for (int i = 0; i < EMPulseClass::EMPulses.Count(); i++) {
 		EMPulseClass const * p = EMPulseClass::EMPulses[i];
-		if (p == nullptr || p->Radius_Cells() <= 0) {
+		EmpPicture pic;
+		if (p == nullptr || !Emp_Picture_Now(*p, alpha, pic)) {
 			continue;
 		}
-		float const age = static_cast<float>(p->Frames_Alive()) + alpha;
-		if (age < 0.0f || age >= EmpFxMath::DOME_FRAMES) {
-			continue;
-		}
-		float const u = age / EmpFxMath::DOME_FRAMES;
-		float const env = EmpFxMath::Dome_Envelope(u);
-		if (env <= 0.01f) {
-			continue;
-		}
-		int const r_cells = p->Radius_Cells();
-		float const size_scale = std::clamp(static_cast<float>(r_cells) / 8.0f, 0.35f, 1.0f);
+		bool const cyan = (pic.Kind == EMP_PICTURE_CYAN);
+		bool const ring = (pic.Kind == EMP_PICTURE_RING);
+		float const cells = static_cast<float>(p->Radius_Cells());
+		float const full_px = EmpFxMath::Full_Radius_Px(p->Radius_Cells());
+		float const strength = std::clamp(cells / 8.0f, 0.35f, 1.0f) * flash_k;
 		Coord g = p->Center_Cell().As_Coord();
-		if (Visible(g)) {
-			g.Z = Map.Get_Height_GL(g) + 180;
-			float const reach = EmpFxMath::Center_Light_Reach_Cells(r_cells, u);
-			float const core_boost = 0.55f + 0.45f * (1.0f - Ion_Ramp(age / 14.0f));
-			Emp_Flash_Light(g, static_cast<float>(CELL_LEPTON) * reach, LE::FLASH_STRENGTH * env * core_boost * size_scale * flash_k);
+		g.Z = Map.Get_Height_GL(g);
+		float const flash = ring ? 0.0f : EmpFxMath::Flash_Light(pic.Frame, cyan) * strength;
+		if (flash > 0.01f && Visible(g)) {
+			Emp_Flash_Light(Coord(g.X, g.Y, g.Z + 180), static_cast<float>(CELL_LEPTON) * std::min(LE::FLASH_REACH, cells + 1.5f),
+				LE::FLASH_STRENGTH * flash, LE::FLASH_R, LE::FLASH_G, LE::FLASH_B);
 		}
-		if (r_cells >= 4) {
-			float const wave_cells = EmpFxMath::Wavefront_Light_Radius_Cells(r_cells, u);
-			float const wave_px = wave_cells * static_cast<float>(CELL_LEPTON) * LEPTONS_TO_PX;
-			float const lock = EmpFxMath::Boundary_Lock_Surge(u);
-			float const wave_s = LE::WAVE_LIGHT_STRENGTH * env * (0.80f + 0.30f * lock) * size_scale * flash_k;
-			float const lreach = static_cast<float>(CELL_LEPTON) * std::min(LE::WAVE_LIGHT_REACH, static_cast<float>(r_cells) * 0.45f + 1.0f);
-			for (int n = 0; n < LE::WAVE_LIGHTS; n++) {
-				float const phi = 6.2831853f * static_cast<float>(n) / static_cast<float>(LE::WAVE_LIGHTS) + u * 0.45f;
-				Coord wp = Front_Point(g, wave_px, phi);
-				if (Visible(wp)) {
-					wp.Z += 110;
-					Emp_Flash_Light(wp, lreach, wave_s);
-				}
+		// Lights that run outwards under the rim of the disc or the ring.
+		float const disc = pic.Frame + (cyan ? EmpFxMath::CYAN_LEAD : 0.0f);
+		float const wave = (ring ? EmpFxMath::Ring_Light(pic.Frame) : EmpFxMath::Disc_Light(disc)) * strength;
+		if (wave <= 0.01f) {
+			continue;
+		}
+		float const wave_px = (ring ? EmpFxMath::Ring_Radius_Px(pic.Frame, full_px) : EmpFxMath::Disc_Radius_Px(disc, full_px)) * 0.8f;
+		float const reach = static_cast<float>(CELL_LEPTON) * std::min(LE::WAVE_LIGHT_REACH, cells * 0.45f + 1.0f);
+		for (int n = 0; n < LE::WAVE_LIGHTS; n++) {
+			Coord wp = Front_Point(g, wave_px, 6.2831853f * static_cast<float>(n) / static_cast<float>(LE::WAVE_LIGHTS));
+			if (Visible(wp)) {
+				wp.Z += 110;
+				Emp_Flash_Light(wp, reach, LE::WAVE_LIGHT_STRENGTH * wave, LE::WAVE_R, LE::WAVE_G, LE::WAVE_B);
 			}
 		}
 	}
@@ -8085,9 +9040,12 @@ void Meteor_Light(Coord const & p, float reach_cells, float r, float g, float b)
 {
 	GpuWorldLight w;
 	w.Kind = GPU_LIGHT_POINT;
+	w.Flags |= GPU_LIGHT_SHADOW;
 	w.X = static_cast<float>(p.X);
 	w.Y = static_cast<float>(p.Y);
 	w.Z = static_cast<float>(p.Z);
+	w.ShadowZ = w.Z + GpuLightLook::SHADOW_FLASH_LIFT;
+	w.Clear = GpuLightLook::SHADOW_FLASH_CLEAR;
 	w.Reach = static_cast<float>(CELL_LEPTON) * reach_cells;
 	w.R = std::min(0.92f, r);
 	w.G = std::min(0.92f, g);
@@ -8521,7 +9479,7 @@ void Begin_Fireball(AnimClass const & a, FireType const & type)
 	f.Used = true;
 	f.Key = reinterpret_cast<uintptr_t>(&a);
 	f.AnimId = a.ID;
-	f.At = a.Render_Coord();
+	f.At = a.Render_Coord() + Vehicle3D::Struck_Shift(a);
 	f.YOff = a.Class->YDrawOffset;
 	int const rate = std::max(1, a.Fetch_Rate());
 	f.Frame = Frame - a.Fetch_Stage() * rate;
@@ -8636,6 +9594,25 @@ void Fire_Colour(float u, float & r, float & g, float & b)
 	r = 1.0f;
 	g = 0.82f - 0.52f * k;
 	b = 0.45f - 0.35f * k;
+}
+
+
+void Glow_Box_Covered(Coord const & at, float x, float y, float origin_y, float rx, float ry, float r, float g, float b, float a, float z_origin, float now, float sharpness)
+{
+	if (a <= 0.01f) {
+		return;
+	}
+	GpuCfxShape s;
+	s.List = GPU_CFX_LIGHT;
+	s.Blend = GPU_CFX_SCREEN;
+	s.Kind = GPU_CFX_GLOW;
+	s.Time = now;
+	s.R = r;
+	s.G = g;
+	s.B = b;
+	s.A = a;
+	s.P[1] = sharpness;
+	Covered_Box(s, at, origin_y, x + 0.5f, y + 0.5f, rx, ry, z_origin);
 }
 
 
@@ -9159,9 +10136,9 @@ void Draw_Fireballs(float now, float alpha)
 			continue;
 		}
 		float const age = std::max(0.0f, static_cast<float>(Frame - f.Frame) + alpha);
-		float x, y;
-		Project(f.At, x, y);
-		y += static_cast<float>(f.YOff);
+		float x, y0;
+		Project(f.At, x, y0);
+		float const y = y0 + static_cast<float>(f.YOff);
 		float const margin = LX::RING_MAX_PX + 60.0f;
 		if (x < -margin || x > view_w + margin || y < -margin || y > view_h + margin) {
 			continue;
@@ -9183,14 +10160,22 @@ void Draw_Fireballs(float now, float alpha)
 			} else {
 				Fire_Colour(u, r, g, b);
 			}
-			float const z = Depth(f.At, LX::DEPTH_BIAS);
 			float const halo_mult = (f.Source == FIRE_BLUE_HARV) ? 0.92f : (blue_fire ? 0.82f : 1.0f);
+			int const fire_cover = Structure_Cover(f.At, nullptr, radius * LX::HALO_RX * halo_mult);
+			float const z = Depth(f.At, BuildingCover::Effective_Bias(LX::DEPTH_BIAS, fire_cover, 4.0f));
 			float const halo_a = blue_fire ? (LX::HALO_A * 0.55f) : LX::HALO_A;
 			float const core_a = blue_fire ? (LX::CORE_A * 0.42f) : LX::CORE_A;
-			Glow_Box(x, y, radius * LX::HALO_RX * halo_mult, radius * LX::HALO_RY * halo_mult, r, g, b, std::min(0.85f, halo_a * heat * size_share * scale), z, now, 1.4f);
-			Glow_Box(x, y, radius * LX::CORE_RX * halo_mult, radius * LX::CORE_RY * halo_mult,
-				blue_fire ? 0.76f : 1.0f, blue_fire ? 0.94f : 0.95f, blue_fire ? 1.0f : 0.75f,
-				std::min(0.80f, core_a * heat * heat * scale), z, now, 2.5f);
+			if (fire_cover > 0) {
+				Glow_Box_Covered(f.At, x, y, y0, radius * LX::HALO_RX * halo_mult, radius * LX::HALO_RY * halo_mult, r, g, b, std::min(0.85f, halo_a * heat * size_share * scale), z, now, 1.4f);
+				Glow_Box_Covered(f.At, x, y, y0, radius * LX::CORE_RX * halo_mult, radius * LX::CORE_RY * halo_mult,
+					blue_fire ? 0.76f : 1.0f, blue_fire ? 0.94f : 0.95f, blue_fire ? 1.0f : 0.75f,
+					std::min(0.80f, core_a * heat * heat * scale), z, now, 2.5f);
+			} else {
+				Glow_Box(x, y, radius * LX::HALO_RX * halo_mult, radius * LX::HALO_RY * halo_mult, r, g, b, std::min(0.85f, halo_a * heat * size_share * scale), z, now, 1.4f);
+				Glow_Box(x, y, radius * LX::CORE_RX * halo_mult, radius * LX::CORE_RY * halo_mult,
+					blue_fire ? 0.76f : 1.0f, blue_fire ? 0.94f : 0.95f, blue_fire ? 1.0f : 0.75f,
+					std::min(0.80f, core_a * heat * heat * scale), z, now, 2.5f);
+			}
 			if (_WarmCount < LX::MAX_WARM && !blue_fire) {
 				FireWarm & w = _Warm[_WarmCount++];
 				w.X = static_cast<float>(f.At.X);
@@ -9203,18 +10188,6 @@ void Draw_Fireballs(float now, float alpha)
 				Shimmer(f.At, radius * 0.6f, radius * 0.9f, radius * 1.1f, LX::SHIMMER_PX * std::min(f.K, 1.2f) * (1.0f - u), f.Seed);
 			}
 		}
-		if (f.Ground && age < LX::GROUND_FRAMES) {
-			float const gu = age / LX::GROUND_FRAMES;
-			float const cool = (1.0f - gu) * (1.0f - gu);
-			Coord g = f.At;
-			g.Z = Map.Get_Height_GL(f.At);
-			float const gr_r = blue_fire ? (0.18f - 0.08f * gu) : 1.0f;
-			float const gr_g = blue_fire ? (0.76f - 0.28f * gu) : (0.52f - 0.24f * gu);
-			float const gr_b = blue_fire ? (1.0f - 0.14f * gu) : (0.14f - 0.08f * gu);
-			float const gr_rx = (f.Source == FIRE_BLUE_HARV) ? (LX::GROUND_RX * 1.45f) : (blue_fire ? (LX::GROUND_RX * 1.20f) : LX::GROUND_RX);
-			Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_SCREEN, GPU_CFX_GLOW, gr_r, gr_g, gr_b,
-				LX::GROUND_A * (blue_fire ? 1.30f : 1.0f) * cool * Ion_Ramp(age / 3.0f) * scale, radius * gr_rx, 0.0f, 0.0f, ShaderFX::Hash(f.Seed, 29u), now);
-		}
 		if (f.Shock && rings < LX::MAX_RINGS && age < LX::RING_FRAMES_BASE + LX::RING_FRAMES_PER_K * 1.4f) {
 			rings++;
 			Draw_Fire_Ring(f, age, now);
@@ -9223,7 +10196,136 @@ void Draw_Fireballs(float now, float alpha)
 }
 
 
-// Extra flash lights, only where the simulation's own explosion light is not already there.
+/*
+ * Presentation-only early ground blast scorch/crater preview decal (#17): provides immediate ground
+ * impact feedback on frames before AnimClass::Middle() places the authoritative Smudge, using a pure
+ * cosmetic hash of cell/coord with zero RNG calls and zero cell/simulation mutation.
+ */
+void Draw_Early_Blast_Ground_Previews(float now, float alpha)
+{
+	if (Dev_Look(DEVLOOK_COMBAT) <= 0.0f) {
+		return;
+	}
+	float tint[3];
+	float shade[3];
+	IonStormClass::Render_Night_Tint(tint);
+	NightShade::Scale(IonStormClass::Render_Night_Headroom(false), tint, shade);
+
+	int drawn = 0;
+	for (int i = 0; i < Anims.Count() && drawn < 48; i++) {
+		AnimClass const * const a = Anims[i];
+		if (a == nullptr || !a->IsActive || a->IsInLimbo || a->Delay > 0 || a->IsBouncing
+			|| a->IsBuildingAnim || a->xObject != nullptr || a->Is_Invisible() || a->Class == nullptr) {
+			continue;
+		}
+		AnimTypeClass const * const cls = a->Class;
+		if ((!cls->IsScorcher && !cls->IsCraterForming) || cls->IsReverse || a->HeightAGL >= 30) {
+			continue;
+		}
+		int mid_frame = -1;
+		if (!cls->HasExplicitMiddleFrames) {
+			mid_frame = cls->Biggest;
+		} else {
+			for (int m = 0; m < cls->MiddleFrames.Count(); m++) {
+				int const mf = cls->MiddleFrames[m];
+				if (mf > cls->Start && (mid_frame < 0 || mf < mid_frame)) {
+					mid_frame = mf;
+				}
+			}
+		}
+		if (mid_frame <= cls->Start || (cls->Stages > 0 && mid_frame >= cls->Start + cls->Stages)) {
+			continue;
+		}
+		int const cur_frame = cls->Start + a->Fetch_Stage();
+		if (cur_frame < cls->Start || cur_frame >= mid_frame) {
+			continue;
+		}
+		Coord const center = a->Center_Coord();
+		Cell const cell = center.As_Cell();
+		if (!Map.In_Radar(cell) || !Visible(center)) {
+			continue;
+		}
+		CellClass const & c = Map[cell];
+		if (c.Smudge != SMUDGE_NONE || c.Cell_Building() != nullptr
+			|| c.Land_Type() == LAND_WATER || c.Is_Tile_With_Water()) {
+			continue;
+		}
+
+		unsigned const h_seed = static_cast<unsigned>(cell.X) * 73856093u
+			^ static_cast<unsigned>(cell.Y) * 19349663u
+			^ static_cast<unsigned>(center.X & 0xFF) * 83492791u
+			^ static_cast<unsigned>(center.Y & 0xFF) * 2654435761u;
+		bool const as_crater = cls->IsCraterForming && (!cls->IsScorcher || ShaderFX::Hash(h_seed, 1u) >= 0.5f);
+		if (!SmudgeTypeClass::Any_Can_Place_Here(cell, as_crater)) {
+			continue;		// A road, a slope or a Tiberium field takes no mark.
+		}
+		if (!GpuCfx_Can_Record(as_crater ? 2 : 1)) {
+			break;
+		}
+
+		int w_px = 30;
+		int h_px = 30;
+		if (ShapeSet const * const shp = static_cast<ShapeSet const *>(cls->Get_Image_Data())) {
+			int const rf = (mid_frame < shp->Get_Count()) ? mid_frame : 0;
+			if (rf < shp->Get_Count()) {
+				Rect const rc = shp->Get_Rect(rf);
+				if (rc.Width > 0) w_px = rc.Width;
+				if (rc.Height > 0) h_px = rc.Height;
+			}
+		}
+		float const max_rx = cls->IsForceBigCraters ? 30.0f : 24.0f;
+		float const base_rx = std::clamp(0.32f * static_cast<float>(std::max(w_px, h_px)), 10.0f, max_rx)
+			* (0.92f + 0.16f * ShaderFX::Hash(h_seed, 2u));
+		float const span = static_cast<float>(std::max(1, mid_frame - cls->Start));
+		float const prog = std::clamp((static_cast<float>(cur_frame - cls->Start) + alpha) / span, 0.0f, 1.0f);
+		float const env = std::min(1.0f, 0.52f + 0.72f * prog);
+		float const rx = base_rx * (0.86f + 0.14f * prog);
+
+		Coord g = center;
+		g.Z = Map.Get_Height_GL(center);
+		float gx = 0.0f, gy = 0.0f;
+		Project(g, gx, gy);
+		if (!On_View(g, rx + 32.0f)) {
+			continue;
+		}
+		float const gz = Ground_Depth(g, 3.5f);
+
+		GpuCfxShape stain;
+		stain.List = GPU_CFX_GROUND;
+		stain.Blend = GPU_CFX_ALPHA;
+		stain.Kind = GPU_CFX_STAIN;
+		stain.Seed = ShaderFX::Hash(h_seed, 7u);
+		stain.Time = now;
+		stain.R = (as_crater ? 0.055f : 0.045f) * shade[0];
+		stain.G = (as_crater ? 0.048f : 0.040f) * shade[1];
+		stain.B = (as_crater ? 0.042f : 0.036f) * shade[2];
+		stain.A = (as_crater ? 0.62f : 0.54f) * env;
+		stain.P[2] = as_crater ? 0.45f : 0.72f;
+		GpuCfx_Box(stain, gx + 0.5f, gy + 0.5f, rx, rx * 0.5f, gz);
+
+		if (as_crater) {
+			float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+			Soil_Colour(Snow_Ground(g), 1.0f, sr, sg, sb);
+			GpuCfxShape rim;
+			rim.List = GPU_CFX_GROUND;
+			rim.Blend = GPU_CFX_ALPHA;
+			rim.Kind = GPU_CFX_RING;
+			rim.Seed = ShaderFX::Hash(h_seed, 11u);
+			rim.Time = now;
+			rim.R = sr * 0.52f * shade[0];
+			rim.G = sg * 0.50f * shade[1];
+			rim.B = sb * 0.48f * shade[2];
+			rim.A = 0.46f * env;
+			rim.P[2] = 0.66f;
+			rim.P[3] = 0.24f;
+			GpuCfx_Box(rim, gx + 0.5f, gy + 0.5f, rx * 0.94f, rx * 0.47f, gz);
+		}
+		drawn++;
+	}
+}
+
+
+// Extra shadow-casting flash lights (via Meteor_Light with GPU_LIGHT_SHADOW), where no sim explosion light is already present.
 void Fire_Lights(float alpha)
 {
 	Track_Fireballs();
@@ -9633,8 +10735,10 @@ void Draw_Ground_Fires(float now)
 		Coord at = s.At;
 		at.Z += static_cast<int>(LFR::GLOW_LIFT);
 		float const body = (0.5f + 0.5f * s.Size) * share;
-		Glow_At(at, halo, 1.0f, 0.55f, 0.18f, LFR::HALO_A * body * s.Flicker, 8.0f, now);
-		Glow_At(at, halo * LFR::CORE_SHARE, 1.0f, 0.86f, 0.52f, LFR::CORE_A * body * s.Flicker, 8.0f, now);
+		int const fire_cover = Structure_Cover(s.At, nullptr, halo);
+		float const glow_bias = BuildingCover::Effective_Bias(8.0f, fire_cover, 4.0f);
+		Glow_At(at, halo, 1.0f, 0.55f, 0.18f, LFR::HALO_A * body * s.Flicker, glow_bias, now, fire_cover > 0);
+		Glow_At(at, halo * LFR::CORE_SHARE, 1.0f, 0.86f, 0.52f, LFR::CORE_A * body * s.Flicker, glow_bias, now, fire_cover > 0);
 		// The ground the flame stands on, lit in a flattened warm patch (shared out like the glow).
 		Coord g = s.At;
 		g.Z = Map.Get_Height_GL(s.At);
@@ -9697,7 +10801,15 @@ void Draw_Ground_Fires(float now)
 			s.P[0] = rad;
 			s.P[2] = 0.7f;
 			s.P[3] = 0.8f * (1.0f - u);
-			GpuCfx_Box(s, x + 0.5f, y + 0.5f, rad, rad * 0.8f, Depth(p, 6.0f));
+			int const wisp_cover = Structure_Cover(at, nullptr, rad + 8.0f);
+			float const wz = Depth(p, BuildingCover::Effective_Bias(6.0f, wisp_cover, 4.0f));
+			if (wisp_cover > 0) {
+				float z_top = 0.0f, z_bot = 0.0f;
+				BuildingCover::Blast_Box_Depths(y, y + 0.5f, rad * 0.8f, wz, z_top, z_bot);
+				GpuCfx_Box_Depths(s, x + 0.5f, y + 0.5f, rad, rad * 0.8f, z_top, z_bot);
+			} else {
+				GpuCfx_Box(s, x + 0.5f, y + 0.5f, rad, rad * 0.8f, wz);
+			}
 		}
 	}
 }
@@ -9785,7 +10897,10 @@ void Flame_Smoke(float cx, float top, float half, float heat, unsigned id, float
 		s.P[0] = rad;
 		s.P[2] = 0.7f;
 		s.P[3] = 0.6f * (1.0f - u);
-		GpuCfx_Box(s, cx + east * 9.0f * u + 0.5f, top - rise + 0.5f, rad, rad * 0.85f, z - rise);
+		float const sy = top - rise + 0.5f;
+		float z_top = 0.0f, z_bot = 0.0f;
+		BuildingCover::Blast_Box_Depths(top, sy, rad * 0.85f, z, z_top, z_bot);
+		GpuCfx_Box_Depths(s, cx + east * 9.0f * u + 0.5f, sy, rad, rad * 0.85f, z_top, z_bot);
 	}
 }
 
@@ -10144,6 +11259,8 @@ bool Flame_Particle(ParticleClass const & particle)
 	bool has_muzzle = false;
 	if (!Stream_Prev_Point(particle, span, age, prev_at, prev_age, has_muzzle)) {
 		float const rad = 10.0f + 12.0f * age;
+		int const c1 = Structure_Cover(at, nullptr, rad + 8.0f);
+		float const zb = Depth(at, BuildingCover::Effective_Bias(30.0f, c1, rad));
 		for (int o = 0; o < origins && _BallCount < LFL::MAX_BALLS; o++) {
 			_BallCount++;
 			GpuCfxShape s;
@@ -10158,7 +11275,11 @@ bool Flame_Particle(ParticleClass const & particle)
 			s.P[2] = 1.0f;
 			s.P[3] = 1.0f - 0.5f * age;
 			s.P[4] = Flame_Flicker();
-			GpuCfx_Box(s, x1 + odx1[o] + 0.5f, y1 + ody1[o] + 0.5f, rad, rad, Depth(at, 30.0f));
+			if (c1 > 0) {
+				Covered_Box(s, at, y1, x1 + odx1[o] + 0.5f, y1 + ody1[o] + 0.5f, rad, rad, zb);
+			} else {
+				GpuCfx_Box(s, x1 + odx1[o] + 0.5f, y1 + ody1[o] + 0.5f, rad, rad, zb);
+			}
 		}
 		return true;
 	}
@@ -10189,8 +11310,11 @@ bool Flame_Particle(ParticleClass const & particle)
 	float const hw1 = (5.8f + 20.0f * std::pow(age, 0.72f)) * w_scale;
 	float const across = std::max(hw0, hw1) * 1.15f;
 	float const pad = std::clamp(0.45f * std::max(hw0, hw1), 3.0f, 10.0f);
-	float const z0 = Depth(prev_at, 30.0f);
-	float const z1 = Depth(at, 30.0f);
+	int const c0 = Structure_Cover(prev_at, nullptr, hw0 + 10.0f);
+	int const c1 = Structure_Cover(at, nullptr, hw1 + 10.0f);
+	float z0 = Depth(prev_at, BuildingCover::Effective_Bias(30.0f, c0, across));
+	float z1 = Depth(at, BuildingCover::Effective_Bias(30.0f, c1, across));
+	BuildingCover::Line_Segment_Depths(y0, y1, c0, c1, z0, z1);
 	unsigned const stream_id = (particle.System != nullptr) ? static_cast<unsigned>(particle.System->ID) : static_cast<unsigned>(particle.ID);
 	float const fl = Flame_Flicker();
 
@@ -10267,6 +11391,15 @@ bool Chem_Stream_Particle(ParticleClass const & particle)
 		fwd_dx = tx - x1;
 		fwd_dy = ty - y1;
 	}
+	// A soldier drawn as a model sprays from the nozzle in his hands.
+	AbstractClass const * const source = (particle.System != nullptr) ? particle.System->Source_Object() : nullptr;
+	float nozzle[2];
+	if (source != nullptr && source->RTTI == RTTI_INFANTRY && Infantry3D::Spray_Offset(*static_cast<InfantryClass const *>(source), nozzle)) {
+		x0 += nozzle[0] * SprayNozzle::Share(prev_age);
+		y0 += nozzle[1] * SprayNozzle::Share(prev_age);
+		x1 += nozzle[0] * SprayNozzle::Share(age);
+		y1 += nozzle[1] * SprayNozzle::Share(age);
+	}
 	// A narrow liquid jet, not a flame tongue: about a third of the old width (the flame stream reaches ~26 px half width).
 	float const hw0 = 1.6f + 3.4f * std::pow(prev_age, 1.1f);
 	float const hw1 = 1.6f + 3.4f * std::pow(age, 1.1f);
@@ -10336,7 +11469,7 @@ void Gather_Generators(void)
 			continue;
 		}
 		BuildingClass const * b = a->Building_Owner();
-		if (b->Class != Rule->GDIFirestormGenerator || b->IsInLimbo || b->Strength <= 0 || b->Lights_Dark() || b->Visual_Character() == VISUAL_HIDDEN) {
+		if (b->Class != Rule->GDIFirestormGenerator || b->IsInLimbo || b->Strength <= 0 || b->Lights_Dark() || b->Visual_Character() == VISUAL_HIDDEN || Building3D::Stands_In(*b)) {
 			continue;
 		}
 		bool dup = false;
@@ -11117,7 +12250,7 @@ Coord Anim_Draw_Coord(AnimClass const & anim)
 {
 	Coord at = anim.Render_Coord();
 	int host_dx, host_dy, host_dz;
-	if (!anim.IsBuildingAnim && RenderInterp::Host_Shift(anim.xObject, host_dx, host_dy, host_dz)) {
+	if (!anim.IsBuildingAnim && Vehicle3D::Anim_Shift(anim, host_dx, host_dy, host_dz)) {
 		at = Coord(at.X + host_dx, at.Y + host_dy, at.Z + host_dz);
 	}
 	return at;
@@ -11145,6 +12278,329 @@ int Tiberium_Cell_Species(Coord const & coord)
 	int const tib = static_cast<int>(c.Tiberium_Type_Here());
 	return (tib >= 0 && tib <= 2) ? tib : 0;
 }
+
+// The ring shader also fills a disc at radius zero. A tapered quad clips the same gradient to a metal facet.
+struct EffectPlane {
+	float X, Y, Z, Dx, Dy;
+
+	void Face(float start, float end, float back, float front, float r, float g, float b, bool round = false) const
+	{
+		GpuCfxShape face;
+		face.List = GPU_CFX_WORLD;
+		face.Blend = GPU_CFX_ALPHA;
+		face.Kind = GPU_CFX_RING;
+		face.P[3] = 5.0f;
+		face.R = r;
+		face.G = g;
+		face.B = b;
+		float const x[] = { X + Dx * start + Dy * back, X + Dx * start - Dy * back,
+			X + Dx * end - Dy * front, X + Dx * end + Dy * front };
+		float const y[] = { Y + Dy * start - Dx * back, Y + Dy * start + Dx * back,
+			Y + Dy * end + Dx * front, Y + Dy * end - Dx * front };
+		float const z[] = { Z, Z, Z, Z };
+		float const radius = round ? 1.0f : 0.45f;
+		float const lx[] = { -radius, radius, radius, -radius };
+		float const ly[] = { -radius, -radius, radius, radius };
+		GpuCfx_Quad(face, x, y, lx, ly, z);
+	}
+};
+
+
+/*
+ * held is 1 while the bomb hangs in the bomber's belly and 0 once it falls free. In the bay it has its true depth, so the plane
+ * covers it, and lies as the plane does; the nose goes down as it drops away.
+ */
+bool Draw_Orca_Bomb(BulletClass const & bullet, Coord const & at, Coord const & prev, Coord const & curr, float held)
+{
+	if (!bullet.Class || !bullet.Warhead || !SpriteReplace::Equals_No_Case(bullet.Class->IniName, "Cannon2")
+		|| !SpriteReplace::Equals_No_Case(bullet.Warhead->IniName, "ORCAHE")) return false;
+	auto const * source = bullet.Get_Payback();
+	if (source) {
+		if (source->RTTI != RTTI_AIRCRAFT) return false;
+		auto const * source_ac = static_cast<AircraftClass const *>(source);
+		if (!source_ac->Class || source_ac->Class->HeapID != AIRCRAFT_ORCAB) return false;
+	}
+	if (!GpuMesh_Available() || !GpuMesh_Has_Model("ORCABOMB") || !GpuMesh_Has_Room()
+		|| !Building3D::Single_Node_Model("ORCABOMB")) return false;
+
+	float vx = float(bullet.Velocity.X), vy = float(bullet.Velocity.Y), vz = float(bullet.Velocity.Z);
+	if (vx == 0 && vy == 0 && vz == 0) {
+		vx = float(curr.X - prev.X);
+		vy = float(curr.Y - prev.Y);
+		vz = float(curr.Z - prev.Z);
+	}
+	GpuMeshPose::Mat34 parts[GpuMeshPose::RIG_NODES_MAX] = {};
+	parts[0] = GpuMeshBuilding::Bomb_Pose(vx, vy, vz * (1.0f - held));
+	GpuMeshInstance inst;
+	std::strcpy(inst.Name, "ORCABOMB");
+	inst.Parts = parts;
+	Project(at, inst.DrawX, inst.DrawY);
+	inst.Flies = true;
+	inst.ClipX0 = 0;
+	inst.ClipY0 = 0;
+	inst.ClipX1 = TacticalRect.Width;
+	inst.ClipY1 = TacticalRect.Height;
+	inst.ZAdjust = int(Projectile_Depth(at, -PROJECTILE_NEARER * held));
+	inst.SteppedDepthKey = 0x8000 - inst.DrawY + inst.ZAdjust;
+	Coord ground = at;
+	ground.Z = Map.Get_Height_GL(at);
+	auto const & cell = Map[ground.As_Cell()];
+	float const level = std::clamp(float(cell.Display_Object_Brightness()) / 1000.0f, 0.0f, 2.0f);
+	for (float & channel : inst.Light) channel = level;
+	if (auto const * drawer = cell.Drawer) {
+		bool const ion = drawer->UseIonLighting;
+		inst.Light[0] *= float(ion ? drawer->IonRedTint : drawer->NormalRedTint) / 1000.0f;
+		inst.Light[1] *= float(ion ? drawer->IonGreenTint : drawer->NormalGreenTint) / 1000.0f;
+		inst.Light[2] *= float(ion ? drawer->IonBlueTint : drawer->NormalBlueTint) / 1000.0f;
+	}
+	inst.CastShadow = inst.GroundShadow = cell.IsMapped && cell.IsVisible && !cell.IsFogged && Visible(ground);
+	if (inst.CastShadow) {
+		Project(ground, inst.ShadowX, inst.ShadowY);
+		inst.ShadowZAdjust = -Tactical::Z_Lepton_To_Pixel(ground.Z);
+		inst.ShadowLift = std::max(0.0f, float(at.Z - ground.Z) * LEPTONS_TO_PX);
+	}
+	return GpuMesh_Add_Instance(inst);
+}
+
+// The shadow BulletClass::Draw_It lays under a thrown object drawn from its picture, on the ground or the bridge below it.
+void Projectile_Shadow(BulletClass const & bullet, Coord const & at, float rx, float ry)
+{
+	Coord ground = at;
+	ground.Z = Map.Get_Height_GL(at);
+	if (!bullet.IsOnBridge && Map[at.As_Cell()].IsUnderBridge && at.Z - ground.Z >= BRIDGE_LEPTON_HEIGHT) {
+		ground.Z += BRIDGE_LEPTON_HEIGHT;
+	}
+	if (at.Z <= ground.Z || !Visible(ground)) return;
+	float x, y;
+	Project(ground, x, y);
+	GpuCfxShape shadow;
+	shadow.List = GPU_CFX_GROUND;
+	shadow.Blend = GPU_CFX_ALPHA;
+	shadow.Kind = GPU_CFX_STAIN;
+	shadow.Seed = ShaderFX::Hash(static_cast<unsigned>(bullet.ID), 71u);
+	shadow.Time = Clock();
+	shadow.R = 0.02f;
+	shadow.G = 0.02f;
+	shadow.B = 0.03f;
+	shadow.A = LBS::SHADOW_A;
+	shadow.P[2] = 0.35f;
+	GpuCfx_Box(shadow, x + 0.5f, y + 0.5f, rx, ry, (ground.Z > Map.Get_Height_GL(at)) ? Depth(ground) : Ground_Depth(ground, 2.0f));
+}
+
+
+bool Render_Projectile(BulletClass const & bullet, SpriteReplace::BulletVisualKind kind, SpriteReplace::ProjectileStyle style)
+{
+	auto const found = _Bullets.find(bullet.ID);
+	if (found == _Bullets.end() || found->second.Object != &bullet) return false;
+	auto const & track = found->second;
+	float const alpha = std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f);
+	Coord const at = Lerp(track.Prev, track.Curr, alpha);
+	if (!Visible(at)) return true;
+	if (kind == SpriteReplace::BULLET_VIS_BOMB_120MM
+		&& Draw_Orca_Bomb(bullet, at, track.Prev, track.Curr, track.PrevHeld + (track.Held - track.PrevHeld) * alpha)) return true;
+	bool const disc = kind == SpriteReplace::BULLET_VIS_DISCUS;
+	if (disc && !GpuCfx_Can_Record(10)) return false;
+	Projectile_Shadow(bullet, at, style.HalfLength, disc ? style.HalfWidth : 0.5f * style.HalfLength);
+	float const now = Clock();
+	float const seed = ShaderFX::Hash(static_cast<unsigned>(bullet.ID), 91u);
+	float const angle = style.Spin == 0.0f ? 1.57079633f : seed * 6.2831853f + now * style.Spin;
+	float const l = style.HalfLength;
+	float const w = style.HalfWidth;
+	if (disc) {
+		float px = 0.0f, py = 0.0f, px0 = 0.0f, py0 = 0.0f, px1 = 0.0f, py1 = 0.0f;
+		Project(at, px, py);
+		Project(track.Prev, px0, py0);
+		Project(track.Curr, px1, py1);
+		float const fdx = px1 - px0;
+		float const fdy = py1 - py0;
+		float const flen = std::hypot(fdx, fdy);
+		float const ux = (flen > 0.25f) ? (fdx / flen) : 1.0f;
+		float const uy = (flen > 0.25f) ? (fdy / flen) : 0.0f;
+		// Keep the thrown disc flat in isometric 2:1 perspective (tiny aerodynamic bank only; never end-over-end oval tumbling).
+		float const bank = (flen > 0.25f) ? std::clamp(ux * 0.08f, -0.08f, 0.08f) : 0.0f;
+		float const cb = std::cos(bank);
+		float const sb = std::sin(bank);
+		float const cx = px + 0.5f;
+		float const cy = py + 0.5f;
+		float const z = Projectile_Depth(at);
+
+		// Subtle amber-white aerodynamic slipstream wake behind the spinning rim.
+		if (flen > 0.25f) {
+			float const trail_len = std::clamp(flen * 2.5f, 6.0f, 16.0f);
+			GpuCfxShape wake;
+			wake.List = GPU_CFX_LIGHT;
+			wake.Blend = GPU_CFX_SCREEN;
+			wake.Kind = GPU_CFX_TRACER;
+			wake.Time = now;
+			wake.R = 1.0f;
+			wake.G = 0.72f;
+			wake.B = 0.28f;
+			wake.A = 0.30f;
+			wake.P[1] = 1.50f;
+			GpuCfx_Line(wake, cx - ux * trail_len, cy - uy * trail_len, cx - ux * 1.4f, cy - uy * 1.4f, 3.2f, 1.0f, z + 0.6f, z + 0.3f);
+
+			wake.R = 1.0f;
+			wake.G = 0.93f;
+			wake.B = 0.78f;
+			wake.A = 0.38f;
+			wake.P[1] = 0.65f;
+			float const inner_len = trail_len * 0.76f;
+			GpuCfx_Line(wake, cx - ux * inner_len, cy - uy * inner_len, cx - ux * 1.0f, cy - uy * 1.0f, 2.0f, 0.8f, z + 0.5f, z + 0.2f);
+		}
+
+		// 3D beveled isometric 2:1 metallic tactical disc body (shadowed lower thickness rim + sharpened steel bevel + GDI hub).
+		EffectPlane const under_plane{ cx, cy + 0.80f, z + 0.25f, cb, sb };
+		under_plane.Face(-l, l, w, w, 0.13f, 0.16f, 0.20f, true);
+
+		EffectPlane const disc_plane{ cx, cy, z, cb, sb };
+		disc_plane.Face(-l, l, w, w, 0.30f, 0.35f, 0.42f, true);
+
+		EffectPlane const top_bevel{ cx - 0.20f, cy - 0.16f, z - 0.05f, cb, sb };
+		top_bevel.Face(-l * 0.84f, l * 0.84f, w * 0.82f, w * 0.82f, style.R, style.G, style.B, true);
+
+		GpuCfxShape rim_ring;
+		rim_ring.List = GPU_CFX_WORLD;
+		rim_ring.Blend = GPU_CFX_ALPHA;
+		rim_ring.Kind = GPU_CFX_RING;
+		rim_ring.Time = now;
+		rim_ring.R = 0.91f;
+		rim_ring.G = 0.95f;
+		rim_ring.B = 0.99f;
+		rim_ring.A = 0.72f;
+		rim_ring.P[2] = 0.80f;
+		rim_ring.P[3] = 0.12f;
+		float const rim_x[4] = {
+			cx - cb * l + sb * w,
+			cx - cb * l - sb * w,
+			cx + cb * l - sb * w,
+			cx + cb * l + sb * w
+		};
+		float const rim_y[4] = {
+			cy - sb * l - cb * w,
+			cy - sb * l + cb * w,
+			cy + sb * l + cb * w,
+			cy + sb * l - cb * w
+		};
+		float const rim_lx[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+		float const rim_ly[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
+		float const rim_z[4] = { z - 0.10f, z - 0.10f, z - 0.10f, z - 0.10f };
+		GpuCfx_Quad(rim_ring, rim_x, rim_y, rim_lx, rim_ly, rim_z);
+
+		disc_plane.Face(-l * 0.40f, l * 0.40f, w * 0.40f, w * 0.40f, 0.20f, 0.18f, 0.15f, true);
+
+		GpuCfxShape hub;
+		hub.List = GPU_CFX_LIGHT;
+		hub.Blend = GPU_CFX_SCREEN;
+		hub.Kind = GPU_CFX_GLOW;
+		hub.Time = now;
+		hub.R = 1.0f;
+		hub.G = 0.70f;
+		hub.B = 0.20f;
+		hub.A = 0.68f * Flash_Scale();
+		hub.P[1] = 2.4f;
+		GpuCfx_Box(hub, cx, cy - 0.10f, 1.85f, 1.05f, z - 0.18f);
+
+		// High-RPM specular rim glint orbiting the flat 2:1 foreshortened bevel perimeter.
+		float const ca = std::cos(angle);
+		float const sa = std::sin(angle);
+		float const lx_rim = ca * l * 0.84f;
+		float const ly_rim = sa * w * 0.84f;
+		float const gx = cx + cb * lx_rim - sb * ly_rim;
+		float const gy = cy + sb * lx_rim + cb * ly_rim;
+		float const sun_catch = 0.52f + 0.48f * std::clamp(-0.62f * ca - 0.48f * sa + 0.25f, 0.0f, 1.0f);
+		GpuCfxShape glint;
+		glint.List = GPU_CFX_LIGHT;
+		glint.Blend = GPU_CFX_SCREEN;
+		glint.Kind = GPU_CFX_GLINT;
+		glint.Time = now;
+		glint.Seed = seed;
+		glint.Age = sun_catch;
+		glint.R = 0.95f;
+		glint.G = 0.98f;
+		glint.B = 1.0f;
+		glint.A = 0.84f * sun_catch * Flash_Scale();
+		glint.P[0] = 9.0f;
+		glint.P[1] = std::atan2(ca * w, -sa * l) + bank;
+		GpuCfx_Box(glint, gx, gy, 3.3f, 2.1f, z - 0.28f);
+		return true;
+	}
+	EffectPlane plane{0, 0, Projectile_Depth(at), std::cos(angle), std::sin(angle)};
+	Project(at, plane.X, plane.Y);
+	bool const web = kind == SpriteReplace::BULLET_VIS_WEB;
+	if (web) {
+		plane.Face(-l, l, w, w, 0.08f, 0.14f, 0.19f, true);
+		plane.Face(-l * 0.80f, l * 0.80f, w * 0.72f, w * 0.72f, style.R, style.G, style.B, true);
+		GpuCfxShape glint;
+		glint.Kind = GPU_CFX_GLINT;
+		glint.Time = now;
+		glint.Seed = seed;
+		glint.Age = 1.0f;
+		glint.P[0] = 9.0f;
+		glint.P[1] = now * 4.0f;
+		GpuCfx_Box(glint, plane.X, plane.Y, 6.0f, 6.0f, plane.Z);
+	} else {
+		bool const bomb = kind == SpriteReplace::BULLET_VIS_BOMB_120MM;
+		if (bomb) plane.Face(-l, -l * 0.32f, w * 1.28f, w * 0.4f, 0.45f, 0.52f, 0.57f);
+		plane.Face(bomb ? -l * 0.68f : -l, l, w, bomb ? w * 0.55f : w, 0.11f, 0.15f, 0.17f, bomb);
+		plane.Face(-l * 0.52f, l * 0.75f, w * 0.55f, w * 0.38f, 0.48f, 0.56f, 0.59f);
+		plane.Face(-0.6f, 1.0f, w * 0.88f, w * 0.83f, style.R, style.G, style.B);
+	}
+	return true;
+}
+
+
+bool Render_Fragment_Or_Flash(AnimClass const & anim, Coord const & at, int zadjust,
+	SpriteReplace::AnimClassification cls, float u, float now)
+{
+	float x, y;
+	Project(at, x, y);
+	y += static_cast<float>(anim.Class->YDrawOffset);
+	float const z = Depth(at) + static_cast<float>(zadjust);
+	GpuCfxShape fx;
+	fx.Time = now;
+	fx.Seed = ShaderFX::Hash(static_cast<unsigned>(anim.ID), 53u + cls.SubKind);
+	if (cls.Kind == SpriteReplace::ANIM_REP_MUZZLE) {
+		auto const dir = SpriteReplace::Muzzle_Direction(cls.SubKind);
+		Point2D const shift = Vehicle3D::Flash_Shift(anim);
+		x += static_cast<float>(shift.X);
+		y += static_cast<float>(shift.Y);
+		fx.Kind = GPU_CFX_MUZZLE;
+		fx.Age = u;
+		fx.G = 0.72f;
+		fx.B = 0.30f;
+		fx.A = (1.0f - u) * Flash_Scale();
+		fx.P[0] = 10.0f - 4.0f * u;
+		fx.P[1] = 2.3f;
+		float const muzzle_z = z + static_cast<float>(shift.Y);
+		GpuCfx_Oriented(fx, x, y, dir.X, dir.Y, -3.0f, 12.0f, 6.0f, muzzle_z, muzzle_z);
+		return true;
+	}
+	float const l = SpriteReplace::Fragment_Half_Length(cls);
+	float const angle = fx.Seed * 6.2831853f + now * (5.0f + 8.0f * fx.Seed);
+	float const dx = std::cos(angle), dy = std::sin(angle);
+	if (cls.Kind == SpriteReplace::ANIM_REP_METEOR_SHARD) {
+		fx.List = GPU_CFX_WORLD;
+		fx.Blend = GPU_CFX_ALPHA;
+		fx.Kind = GPU_CFX_SHARD;
+		fx.R = 0.27f;
+		fx.B = 0.47f;
+		fx.P[0] = l * 1.5f;
+		fx.P[1] = 2.4f;
+		GpuCfx_Oriented(fx, x - dx * 2.0f, y - dy * 2.0f, dx, dy, -4.0f, l * 1.5f, 3.0f, z, z);
+		return true;
+	}
+	if (!GpuCfx_Can_Record(1)) return false;
+	fx.List = GPU_CFX_WORLD;
+	fx.Blend = GPU_CFX_ALPHA;
+	float const tone = 0.40f + 0.19f * fx.Seed;
+	fx.R = tone;
+	fx.G = tone * 0.97f;
+	fx.B = tone * 0.91f;
+	fx.A = 1.0f;
+	Cfx_Fragment(fx, x, y, z, l * 1.24f, l * 0.73f, angle, angle * 1.25f, true);
+	return true;
+}
+
 
 bool Render_Smoke_Anim(AnimClass const & anim, Coord const & at, int zadjust, uint8_t style, float u, float now)
 {
@@ -11253,6 +12709,7 @@ bool Render_Smoke_Anim(AnimClass const & anim, Coord const & at, int zadjust, ui
 		sc.Y += static_cast<int>((h2 - 0.5f) * 44.0f);
 		float px = 0.0f, py = 0.0f;
 		Project(sc, px, py);
+		float const origin_y = py;
 		py -= rise;
 		GpuCfxShape p;
 		p.List = GPU_CFX_WORLD;
@@ -11284,31 +12741,66 @@ bool Render_Smoke_Anim(AnimClass const & anim, Coord const & at, int zadjust, ui
 			Coord g = at;
 			g.Z = Map.Get_Height_GL(at);
 			puff_z = std::min(Depth(at, -5.0f), Ground_Depth(g, 1.5f));
+			GpuCfx_Box(p, px + 0.5f, py + 0.5f, p.P[0], p.P[0] * 0.86f, puff_z);
+		} else if (zadjust < 0) {
+			float z_top = 0.0f, z_bot = 0.0f;
+			BuildingCover::Blast_Box_Depths(origin_y, py + 0.5f, p.P[0] * 0.86f, puff_z, z_top, z_bot);
+			GpuCfx_Box_Depths(p, px + 0.5f, py + 0.5f, p.P[0], p.P[0] * 0.86f, z_top, z_bot);
+		} else {
+			GpuCfx_Box(p, px + 0.5f, py + 0.5f, p.P[0], p.P[0] * 0.86f, puff_z);
 		}
-		GpuCfx_Box(p, px + 0.5f, py + 0.5f, p.P[0], p.P[0] * 0.86f, puff_z);
 		_Puffs++;
 	}
 	return true;
 }
 
-bool Render_Water_Splash_Anim(AnimClass const & anim, Coord const & at, int zadjust, uint8_t tier, float u, float now)
+bool Draw_Water_Splash(unsigned id, Coord const & at, int zadjust, float scale, float u, float now)
 {
 	if (!GpuCfx_Can_Record(3)) {
 		return false;
-	}
-	float const scale = (tier == 1) ? 1.38f : ((tier == 3) ? 0.72f : 1.0f);
-	float const water_look = std::min(Dev_Look(DEVLOOK_WATER), 1.5f);
-	unsigned const id = static_cast<unsigned>(anim.ID);
-	if (u < 0.4f) {
-		WaterDisp::Impact(WaterDisp::Key(WaterDisp::SPLASH, id), static_cast<float>(at.X) / CELL_LEPTON_W, static_cast<float>(at.Y) / CELL_LEPTON_H,
-			0.45f * scale, 7.0f * scale * scale, 0.35f * scale);
 	}
 	Coord g = at;
 	g.Z = Map.Get_Height_GL(at);
 	float gx = 0.0f, gy = 0.0f;
 	Project(g, gx, gy);
+	float const cx = gx + 0.5f;
+	float const cy = gy + 0.5f;
+	float const ground_z = Ground_Depth(g, 4.0f);
+	float const base_z = Depth(at, 8.0f) + static_cast<float>(zadjust);
 
-	// Surface ripple + foam crown ring on GROUND list.
+	// Directional 3D sun vector in ground/isometric axes + time-of-day ambient night/storm shade.
+	float sun[3] = { LGO::FALLBACK_SUN[0], LGO::FALLBACK_SUN[1], LGO::FALLBACK_SUN[2] };
+	{
+		Vector3 const vl = VoxelLightSource;
+		float const vlen = std::sqrt(vl.X * vl.X + vl.Y * vl.Y + vl.Z * vl.Z);
+		if (vlen >= 1.0e-4f) {
+			float up_y = 0.866f, up_z = 0.5f;
+			VoxelTc::View_Up(up_y, up_z);
+			float const vx = static_cast<float>(vl.X) / vlen;
+			float const vy = static_cast<float>(vl.Y) / vlen;
+			float const vz = static_cast<float>(vl.Z) / vlen;
+			sun[0] = vx;
+			sun[1] = -vy * up_z + vz * up_y;
+			sun[2] = std::max(vy * up_y + vz * up_z, LGO::SUN_MIN_Z);
+			float const sl = std::sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+			sun[0] /= sl;
+			sun[1] /= sl;
+			sun[2] /= sl;
+		}
+	}
+	float tint[3];
+	float shade[3];
+	IonStormClass::Render_Night_Tint(tint);
+	NightShade::Scale(IonStormClass::Render_Night_Headroom(false), tint, shade);
+	auto lit_water = [&](float ndotl, float & or_r, float & or_g, float & or_b) {
+		float const k = std::clamp(0.42f + 0.68f * ndotl, 0.0f, 1.0f);
+		or_r = (0.40f + 0.54f * k) * shade[0];
+		or_g = (0.64f + 0.34f * k) * shade[1];
+		or_b = (0.80f + 0.20f * k) * shade[2];
+	};
+	float const white = NightShade::Luma(shade);
+
+	// 1. Expanding 2:1 isometric ground foam ring & outer capillary swell on GROUND list.
 	GpuCfxShape ring;
 	ring.List = GPU_CFX_GROUND;
 	ring.Blend = GPU_CFX_ALPHA;
@@ -11316,52 +12808,72 @@ bool Render_Water_Splash_Anim(AnimClass const & anim, Coord const & at, int zadj
 	ring.Seed = ShaderFX::Hash(id, 13u);
 	ring.Age = u;
 	ring.Time = now;
-	ring.R = 0.72f;
-	ring.G = 0.88f;
-	ring.B = 0.96f;
-	ring.A = 0.82f;
+	lit_water(0.55f * sun[2] + 0.20f, ring.R, ring.G, ring.B);
+	ring.A = 0.84f;
 	ring.P[0] = scale;
+	ring.P[1] = white;
 	ring.P[2] = 1.0f;
-	ring.P[3] = 0.065f;
-	float const ring_r = 38.0f * scale;
-	GpuCfx_Box(ring, gx + 0.5f, gy + 0.5f, ring_r, ring_r * 0.5f, Ground_Depth(g, 4.0f));
+	ring.P[3] = 0.062f;
+	float const ring_r = 37.0f * scale;
+	GpuCfx_Box(ring, cx, cy, ring_r, ring_r * 0.5f, ground_z);
 
-	// Upward water column & ballistic droplet spray on WORLD list.
-	GpuCfxShape plume;
-	plume.List = GPU_CFX_WORLD;
-	plume.Blend = GPU_CFX_ALPHA;
-	plume.Kind = GPU_CFX_SPLASH;
-	plume.Seed = ShaderFX::Hash(id, 29u);
-	plume.Age = u;
-	plume.Time = now;
-	plume.R = 0.78f;
-	plume.G = 0.92f;
-	plume.B = 0.98f;
-	plume.A = 0.92f;
-	plume.P[0] = scale;
-	plume.P[2] = 0.0f;
-	plume.Upright = true;
-	GpuCfx_Upright(plume, gx + 0.5f, gy + 3.0f, 24.0f * scale, 40.0f * scale, Depth(at, 8.0f) + static_cast<float>(zadjust));
-
-	// Soft aerated sea-spray mist scaled cleanly by DEVLOOK_WATER.
-	if (_Puffs < LG::MAX_PUFFS) {
-		GpuCfxShape mist;
-		mist.List = GPU_CFX_WORLD;
-		mist.Blend = GPU_CFX_ALPHA;
-		mist.Kind = GPU_CFX_PUFF;
-		mist.Seed = ShaderFX::Hash(id, 41u);
-		mist.Age = u;
-		mist.Time = now;
-		mist.R = 0.90f;
-		mist.G = 0.96f;
-		mist.B = 1.0f;
-		mist.A = 0.34f * std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f) * water_look;
-		mist.P[0] = 15.0f * scale * (0.5f + 0.6f * u);
-		mist.P[2] = 0.55f;
-		mist.Upright = true;
-		GpuCfx_Box(mist, gx + 0.5f, gy - 8.0f * scale * u, mist.P[0], mist.P[0] * 0.8f, Depth(at, 9.0f) + static_cast<float>(zadjust));
-		_Puffs++;
+	float const outer_env = std::min(1.0f, u * 9.0f) * (1.0f - u);
+	if (outer_env > 0.02f) {
+		GpuCfxShape crest;
+		crest.List = GPU_CFX_GROUND;
+		crest.Blend = GPU_CFX_ALPHA;
+		crest.Kind = GPU_CFX_RING;
+		crest.Seed = ShaderFX::Hash(id, 17u);
+		crest.Time = now;
+		lit_water(0.65f * sun[2] + 0.25f, crest.R, crest.G, crest.B);
+		crest.A = 0.42f * outer_env;
+		crest.P[2] = 0.20f + 0.70f * std::sqrt(std::clamp(u, 0.001f, 1.0f));
+		crest.P[3] = 0.072f * (1.0f - 0.32f * u);
+		float const crest_r = 44.0f * scale;
+		GpuCfx_Box(crest, cx, cy, crest_r, crest_r * 0.5f, ground_z);
 	}
+
+	// 2. The water itself (fs_cfx.sc Water_Burst), in radii of its foot: upright over the hit, with the near side of the foot lying on the water.
+	constexpr float HALF_W = 1.42f, FOOT = 0.62f, TOP = 3.05f;
+	float const foot_r = 22.5f * scale;
+	GpuCfxShape burst;
+	burst.List = GPU_CFX_WORLD;
+	burst.Blend = GPU_CFX_ALPHA;
+	burst.Kind = GPU_CFX_SPLASH;
+	burst.Seed = ShaderFX::Hash(id, 29u);
+	burst.Age = u;
+	burst.Time = now;
+	burst.R = shade[0];
+	burst.G = shade[1];
+	burst.B = shade[2];
+	burst.A = 0.97f;
+	burst.P[0] = HALF_W;
+	burst.P[1] = -FOOT;
+	burst.P[2] = 0.0f;
+	burst.P[3] = TOP;
+	burst.P[4] = foot_r;
+	// Water_Burst measures the distance to the scene from the plane through the hit.
+	GpuCfx_Upright(burst, cx, cy + FOOT * foot_r, HALF_W * foot_r, (TOP + FOOT) * foot_r, base_z + FOOT * foot_r);
+	return true;
+}
+
+// The water gives way where something falls in, as long as the crown rises.
+void Press_Water(unsigned id, Coord const & at, float scale, float u)
+{
+	if (u < 0.4f) {
+		WaterDisp::Impact(WaterDisp::Key(WaterDisp::SPLASH, id), static_cast<float>(at.X) / CELL_LEPTON_W, static_cast<float>(at.Y) / CELL_LEPTON_H,
+			0.45f * scale, 2.6f * scale * scale, 0.35f * scale);
+	}
+}
+
+bool Render_Water_Splash_Anim(AnimClass const & anim, Coord const & at, int zadjust, uint8_t tier, float u, float now)
+{
+	float const scale = (tier == 1) ? 1.38f : ((tier == 3) ? 0.72f : 1.0f);
+	unsigned const id = static_cast<unsigned>(anim.ID);
+	if (!Draw_Water_Splash(id, at, zadjust, scale, u, now)) {
+		return false;
+	}
+	Press_Water(id, at, scale, u);
 	return true;
 }
 
@@ -11382,11 +12894,13 @@ bool Render_Water_Wake_Ring(AnimClass const & anim, Coord const & at, float u, f
 	ring.Seed = ShaderFX::Hash(id, 53u);
 	ring.Age = u;
 	ring.Time = now;
-	ring.R = 0.76f;
-	ring.G = 0.90f;
-	ring.B = 0.98f;
+	float const light = ShaderFX::Water_Light();
+	ring.R = 0.76f * light;
+	ring.G = 0.90f * light;
+	ring.B = 0.98f * light;
 	ring.A = 0.66f;
 	ring.P[0] = 0.85f;
+	ring.P[1] = light;
 	ring.P[2] = 1.0f;
 	ring.P[3] = 0.075f;
 	GpuCfx_Box(ring, gx + 0.5f, gy + 0.5f, 24.0f, 12.0f, Ground_Depth(g, 3.0f));
@@ -11456,75 +12970,76 @@ bool Render_Firestorm_Hit_Anim(AnimClass const & anim, Coord const & at, float u
 	return true;
 }
 
-bool Render_Emp_Pulse_Anim(AnimClass const & anim, Coord const & at, float u, float now)
+// The pulse's own animation shows its pulse. One without a pulse, as other warheads play them, keeps its size of 1999.
+bool Render_Emp_Pulse_Anim(AnimClass const & anim, Coord const & at, float alpha)
 {
-	if (!GpuCfx_Can_Record(6)) {
+	if (!GpuCfx_Can_Record(LE::PULSE_MIN_QUADS)) {
 		return false;
 	}
-	unsigned const id = static_cast<unsigned>(anim.ID);
-	// When no EMPulseClass owns this cell (e.g. Firestorm's Stinger warhead reusing PULSEFX1/2), emit a compact 3D electrical ball burst.
-	if (!In_Emp_Pulse(at.As_Cell())) {
-		Draw_Emp_Ball_Burst(at, 64.0f, u * 22.0f, 22.0f, id, now, false);
-		return true;
+	for (int i = 0; i < EMPulseClass::EMPulses.Count(); i++) {
+		EMPulseClass const * p = EMPulseClass::EMPulses[i];
+		EmpPicture shown;
+		if (p != nullptr && p->Center_Cell() == at.As_Cell() && Emp_Began_With(anim, p->Frames_Alive()) && Emp_Picture_Now(*p, alpha, shown)) {
+			Draw_Emp_Pulse(*p, shown);
+			return true;
+		}
 	}
-	float px = 0.0f, py = 0.0f;
-	Project(at, px, py);
-	float const z = Depth(at, 12.0f);
-	float const fade = 1.0f - u;
-	unsigned const step = static_cast<unsigned>(now * LE::ARC_STEP_HZ);
-	for (int n = 0; n < 5; n++) {
-		float const a0 = ShaderFX::Hash(id ^ step, 40u + static_cast<unsigned>(n)) * 6.2831853f;
-		float const r0 = 14.0f + 44.0f * ShaderFX::Hash(id ^ step, 55u + static_cast<unsigned>(n)) * (0.45f + 0.55f * (1.0f - u));
-		Emp_Arc_Styled(px, py - 6.0f, px + std::cos(a0) * r0, py - 6.0f + std::sin(a0) * r0 * 0.72f, z, z,
-			id + static_cast<unsigned>(n) * 97u, now, LE::ARC_A * fade,
-			LE::BOLT_CORE_PX * 0.85f, LE::BOLT_GLOW_PX * 0.85f, LE::JAG_PX * 1.3f, 0.76f, 0.92f, 1.0f);
-	}
+	EmpPicture const pic = Emp_Picture_Of(anim, alpha);
+	Draw_Emp_Picture(at, (pic.Kind == EMP_PICTURE_RING) ? EmpFxMath::RING_FULL_PX : EmpFxMath::DISC_FULL_PX, pic, static_cast<unsigned>(anim.ID));
 	return true;
 }
 
-bool Render_Emp_Sparkle_Anim(AnimClass const & anim, Coord const & at, float now)
+// The sparks on what a pulse has disabled: the lines of EMP_FX01, frame by frame, as fine light.
+bool Render_Emp_Sparkle_Anim(AnimClass const & anim, Coord const & at, int zadjust, float now)
 {
-	if (!GpuCfx_Can_Record(9)) {
+	if (!SpriteReplace::Match_Any(anim.Class->Name(), anim.Class->Graphic_Name(), "EMP_FX01")) {
+		return false;		// The rules name another animation for them.
+	}
+	bool const reduced = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
+	int frame = std::max(anim.Fetch_Stage(), 0) % EmpSparkle::FRAMES;
+	if (reduced) {
+		frame -= frame % 3;
+	}
+	int const first = EmpSparkle::FIRST[frame];
+	int const last = EmpSparkle::FIRST[frame + 1];
+	if (!GpuCfx_Can_Record(last - first + 1)) {
 		return false;
 	}
 	float px = 0.0f, py = 0.0f;
 	Project(at, px, py);
-	float const z = Ground_Depth(at, 2.15f);
-	unsigned const id = static_cast<unsigned>(anim.ID);
-	unsigned const step = static_cast<unsigned>(now * LE::ARC_STEP_HZ);
-	int const arc_count = 3 + static_cast<int>((id ^ step) & 1u);
-	int const node_count = 1 + static_cast<int>((id ^ (step >> 1)) & 1u);
-	for (int n = 0; n < arc_count; n++) {
-		float const ang = ShaderFX::Hash(id ^ step, 10u + static_cast<unsigned>(n)) * 6.2831853f;
-		float const rad = 4.5f + 6.0f * ShaderFX::Hash(id ^ step, 24u + static_cast<unsigned>(n));
-		float const ox = (ShaderFX::Hash(id ^ step, 31u + static_cast<unsigned>(n)) - 0.5f) * 9.0f;
-		float const oy = (ShaderFX::Hash(id ^ step, 41u + static_cast<unsigned>(n)) - 0.5f) * 6.4f;
-		Emp_Arc(px + ox, py + oy, px + ox + std::cos(ang) * rad, py + oy + std::sin(ang) * rad * 0.7f, z, id + static_cast<unsigned>(n) * 71u, now, LE::ARC_A * 0.90f);
-		if (n < node_count) {
-			GpuCfxShape node;
-			node.List = GPU_CFX_LIGHT;
-			node.Blend = GPU_CFX_SCREEN;
-			node.Kind = GPU_CFX_GLOW;
-			node.Time = now;
-			node.R = 0.86f;
-			node.G = 0.96f;
-			node.B = 1.0f;
-			node.A = 0.72f * (0.65f + 0.35f * ShaderFX::Hash(id ^ step, 53u + static_cast<unsigned>(n)));
-			node.P[1] = 4.0f;
-			GpuCfx_Box(node, px + ox + 0.5f, py + oy + 0.5f, 2.4f, 2.0f, z);
-		}
+	py += static_cast<float>(anim.Class->YDrawOffset);
+	float const z = Depth(at, LE::SPARK_NEAR) + static_cast<float>(zadjust);
+
+	GpuCfxShape s;
+	s.List = GPU_CFX_WORLD;
+	s.Blend = GPU_CFX_ALPHA;
+	s.Kind = GPU_CFX_BEAM;
+	s.Time = now;
+	s.R = LE::SPARK_R;
+	s.G = LE::SPARK_G;
+	s.B = LE::SPARK_B;
+	s.A = LE::SPARK_A * (reduced ? LE::PULSE_REDUCED_A : 1.0f);
+	s.P[1] = LE::SPARK_CORE_PX;
+	s.P[2] = LE::SPARK_GLOW_PX;
+	for (int i = first; i < last; i++) {
+		EmpSparkle::Line const & l = EmpSparkle::LINES[i];
+		float const y0 = 0.5f * static_cast<float>(l.Y0);
+		float const y1 = 0.5f * static_cast<float>(l.Y1);
+		GpuCfx_Line(s, px + 0.5f * static_cast<float>(l.X0), py + y0, px + 0.5f * static_cast<float>(l.X1), py + y1, 3.2f, 1.5f, z + y0, z + y1);
 	}
+
 	GpuCfxShape glow;
 	glow.List = GPU_CFX_LIGHT;
 	glow.Blend = GPU_CFX_SCREEN;
 	glow.Kind = GPU_CFX_GLOW;
 	glow.Time = now;
-	glow.R = 0.70f;
-	glow.G = 0.92f;
-	glow.B = 1.0f;
-	glow.A = 0.22f * (0.6f + 0.4f * std::sin(now * 24.0f + ShaderFX::Hash(id, 5u) * 6.28f));
-	glow.P[1] = 3.2f;
-	GpuCfx_Box(glow, px + 0.5f, py + 0.5f, 3.0f, 2.4f, z);
+	glow.R = LE::SPARK_R;
+	glow.G = LE::SPARK_G;
+	glow.B = LE::SPARK_B;
+	glow.A = ((last - first >= LE::SPARK_BOLT_LINES) ? LE::SPARK_LIGHT_A : LE::SPARK_LIGHT_A * 0.35f) * (reduced ? 0.5f : 1.0f);
+	glow.P[1] = 1.4f;
+	glow.Upright = true;
+	GpuCfx_Box(glow, px, py, LE::SPARK_LIGHT_PX, LE::SPARK_LIGHT_PX, z);
 	return true;
 }
 
@@ -11657,6 +13172,7 @@ bool Render_Blue_Tiberium_Fireball_Anim(AnimClass const & anim, Coord const & at
 	float const flash = Flash_Scale();
 	float px = 0.0f, py = 0.0f;
 	Project(at, px, py);
+	float const origin_y = py;
 	py += (anim.Class != nullptr) ? static_cast<float>(anim.Class->YDrawOffset) : 0.0f;
 	float const z_fire = Depth(at, 10.0f) + static_cast<float>(zadjust);
 
@@ -11719,8 +13235,14 @@ bool Render_Blue_Tiberium_Fireball_Anim(AnimClass const & anim, Coord const & at
 	blast.P[0] = rad;
 	blast.P[2] = 3.0f;
 	blast.P[3] = flash * (harvester ? 1.15f : 0.95f);
-	blast.Upright = true;
-	GpuCfx_Box(blast, px + 0.5f, py - rad * 0.16f + 0.5f, rad * 1.22f, rad * 1.12f, z_fire);
+	blast.Upright = false;
+	{
+		float const bcy = py - rad * 0.16f + 0.5f;
+		float const bry = rad * 1.12f;
+		float z_top = 0.0f, z_bot = 0.0f;
+		BuildingCover::Blast_Box_Depths(origin_y, bcy, bry, z_fire, z_top, z_bot);
+		GpuCfx_Box_Depths(blast, px + 0.5f, bcy, rad * 1.22f, bry, z_top, z_bot);
+	}
 
 	// Tight diamond-cyan ignition flash + crystal diffraction star without washing out the multi-lobe plasma billows.
 	if (u < 0.36f) {
@@ -11735,7 +13257,11 @@ bool Render_Blue_Tiberium_Fireball_Anim(AnimClass const & anim, Coord const & at
 		glow.B = 1.0f;
 		glow.A = 0.56f * (1.0f - fu) * (1.0f - fu) * flash;
 		glow.P[1] = 2.4f;
-		GpuCfx_Box(glow, px + 0.5f, py - rad * 0.08f + 0.5f, rad * (0.72f + 0.34f * fu), rad * 0.62f, z_fire - 1.0f);
+		{
+			float const gcy = py - rad * 0.08f + 0.5f;
+			float const gry = rad * 0.62f;
+			Covered_Box(glow, at, origin_y, px + 0.5f, gcy, rad * (0.72f + 0.34f * fu), gry, z_fire - 1.0f);
+		}
 
 		if (u < 0.26f && GpuCfx_Can_Record(1)) {
 			float const gu = u / 0.26f;
@@ -11753,7 +13279,8 @@ bool Render_Blue_Tiberium_Fireball_Anim(AnimClass const & anim, Coord const & at
 			glint.P[0] = 4.8f;
 			glint.P[1] = ShaderFX::Hash(id, 23u) * 3.14159f;
 			float const gr = rad * (harvester ? 1.05f : 0.84f);
-			GpuCfx_Box(glint, px + 0.5f, py - rad * 0.10f + 0.5f, gr, gr * 0.85f, z_fire - 1.5f);
+			float const gcy = py - rad * 0.10f + 0.5f;
+			Covered_Box(glint, at, origin_y, px + 0.5f, gcy, gr, gr * 0.85f, z_fire - 1.5f);
 		}
 	}
 
@@ -11762,13 +13289,15 @@ bool Render_Blue_Tiberium_Fireball_Anim(AnimClass const & anim, Coord const & at
 		float const au = u / 0.44f;
 		unsigned const step = static_cast<unsigned>(now * 22.0f);
 		int const arcs = harvester ? 5 : 3;
+		float const arc_y = py - rad * 0.12f;
+		float const arc_z = BuildingCover::Shifted_Depth(z_fire - 1.2f, origin_y, arc_y);
 		for (int a_i = 0; a_i < arcs; a_i++) {
 			float const ang = ShaderFX::Hash(id ^ step, 160u + static_cast<unsigned>(a_i)) * 6.2831853f;
 			float const reach = rad * (0.75f + 0.70f * ShaderFX::Hash(id ^ step, 180u + static_cast<unsigned>(a_i)));
-			Emp_Arc(px, py - rad * 0.12f,
+			Emp_Arc(px, arc_y,
 				px + std::cos(ang) * reach,
-				py - rad * 0.12f + std::sin(ang) * reach * 0.68f,
-				z_fire - 1.2f, id + static_cast<unsigned>(a_i) * 97u, now,
+				arc_y + std::sin(ang) * reach * 0.68f,
+				arc_z, id + static_cast<unsigned>(a_i) * 97u, now,
 				LE::ARC_A * (1.0f - au * 0.75f) * flash);
 		}
 	}
@@ -11797,7 +13326,10 @@ bool Render_Blue_Tiberium_Fireball_Anim(AnimClass const & anim, Coord const & at
 			sp.P[2] = 0.72f;
 			sp.P[3] = 0.0f;
 			sp.Upright = false;
-			GpuCfx_Box(sp, px + off_x + 0.5f, py - rise_y + 0.5f, sp.P[0], sp.P[0] * 0.88f, z_fire - 0.5f);
+			float const spy = py - rise_y + 0.5f;
+			float z_top = 0.0f, z_bot = 0.0f;
+			BuildingCover::Blast_Box_Depths(origin_y, spy, sp.P[0] * 0.88f, z_fire - 0.5f, z_top, z_bot);
+			GpuCfx_Box_Depths(sp, px + off_x + 0.5f, spy, sp.P[0], sp.P[0] * 0.88f, z_top, z_bot);
 			_Puffs++;
 		}
 	}
@@ -11836,7 +13368,8 @@ bool Render_Blue_Tiberium_Fireball_Anim(AnimClass const & anim, Coord const & at
 			sh.A = 0.95f * (1.0f - eu * eu) * flash;
 			sh.P[0] = slen;
 			sh.P[1] = shw;
-			GpuCfx_Oriented(sh, ex, ey, tdx, tdy, -shw * 1.6f, slen + 1.5f, shw * 1.8f, z_fire - 1.2f, z_fire - 1.2f);
+			float const sz = BuildingCover::Shifted_Depth(z_fire - 1.2f, origin_y, ey);
+			GpuCfx_Oriented(sh, ex, ey, tdx, tdy, -shw * 1.6f, slen + 1.5f, shw * 1.8f, sz, sz);
 			_Tracers++;
 		}
 	}
@@ -11851,7 +13384,7 @@ bool Render_Explosion_Fireball_Anim(AnimClass const & anim, Coord const & at, in
 	if (is_chain_blue || Find_Blue_Tiberium_Mark(at, blue_scale, blue_harv)) {
 		return Render_Blue_Tiberium_Fireball_Anim(anim, at, zadjust, static_cast<float>(tier_px), blue_scale, blue_harv, u, now);
 	}
-	if (!GpuCfx_Can_Record(12)) {
+	if (!GpuCfx_Can_Record(13)) {
 		return false;
 	}
 	unsigned const id = static_cast<unsigned>(anim.ID);
@@ -11861,6 +13394,7 @@ bool Render_Explosion_Fireball_Anim(AnimClass const & anim, Coord const & at, in
 	float const flash = Flash_Scale();
 	float px = 0.0f, py = 0.0f;
 	Project(at, px, py);
+	float const origin_y = py;
 	py += (anim.Class != nullptr) ? static_cast<float>(anim.Class->YDrawOffset) : 0.0f;
 	float const z_fire = Depth(at, 10.0f) + static_cast<float>(zadjust);
 
@@ -11904,7 +13438,11 @@ bool Render_Explosion_Fireball_Anim(AnimClass const & anim, Coord const & at, in
 		}
 	}
 
-	// Main multi-billow volumetric blackbody fireball transitioning to dark smoke.
+	// The fire and the smoke it turns into. The world's grade would paint the fire blue and green at night: it keeps its hue here, and the
+	// light the grade takes from it comes back over the graded picture.
+	float grade[3];
+	GpuPost_World_Grade(grade);
+	float const least = std::min({ grade[0], grade[1], grade[2] });
 	GpuCfxShape blast;
 	blast.List = GPU_CFX_WORLD;
 	blast.Blend = GPU_CFX_ALPHA;
@@ -11912,15 +13450,30 @@ bool Render_Explosion_Fireball_Anim(AnimClass const & anim, Coord const & at, in
 	blast.Seed = ShaderFX::Hash(id, 13u);
 	blast.Age = u;
 	blast.Time = now;
-	blast.R = 1.0f;
-	blast.G = 1.0f;
-	blast.B = 1.0f;
-	blast.A = 0.96f;
+	blast.R = least / grade[0];
+	blast.G = least / grade[1];
+	blast.B = least / grade[2];
+	blast.A = 0.98f;
 	blast.P[0] = rad;
+	blast.P[1] = std::max(0.0f, static_cast<float>(at.Z - g.Z) * (LEVEL_PIXEL_H_1 / 0.8660254f) / static_cast<float>(LEVEL_LEPTON_H) / rad);
 	blast.P[2] = 0.0f;
 	blast.P[3] = flash;
-	blast.Upright = true;
-	GpuCfx_Box(blast, px + 0.5f, py - rad * 0.14f + 0.5f, rad * 1.18f, rad * 1.08f, z_fire);
+	// The picture plane through the impact holds the impact's key all over: the ball's rays end at the scene as seen from it.
+	auto draw_ball = [&]() {
+		float const middle = py - rad * 0.14f + 0.5f;
+		float const half = rad * 1.08f;
+		GpuCfx_Box_Depths(blast, px + 0.5f, middle, rad * 1.18f, half,
+			BuildingCover::Shifted_Depth(z_fire, origin_y, middle - half), BuildingCover::Shifted_Depth(z_fire, origin_y, middle + half));
+	};
+	draw_ball();
+	if (least < 0.9f) {
+		blast.List = GPU_CFX_LIGHT;
+		blast.Blend = GPU_CFX_SCREEN;
+		blast.R = blast.G = blast.B = 1.0f;
+		blast.A = std::min(1.0f, (1.0f - least) * 1.3f);
+		blast.P[2] = 4.0f;
+		draw_ball();
+	}
 
 	// Hot early additive flash core.
 	if (u < 0.45f) {
@@ -11935,36 +13488,7 @@ bool Render_Explosion_Fireball_Anim(AnimClass const & anim, Coord const & at, in
 		glow.B = 0.45f - 0.30f * fu;
 		glow.A = 0.85f * (1.0f - fu) * (1.0f - fu) * flash;
 		glow.P[1] = 2.2f;
-		GpuCfx_Box(glow, px + 0.5f, py + 0.5f, rad * (0.75f + 0.45f * fu), rad * 0.70f, z_fire - 1.0f);
-	}
-
-	// Trailing smoke billows for large fireballs.
-	if (diam >= 50.0f) {
-		int const plumes = (diam >= 74.0f) ? 3 : 2;
-		for (int p_i = 0; p_i < plumes && _Puffs < LG::MAX_PUFFS; p_i++) {
-			float const h0 = ShaderFX::Hash(id, 70u + static_cast<unsigned>(p_i));
-			float const h1 = ShaderFX::Hash(id, 85u + static_cast<unsigned>(p_i));
-			float const ang = h0 * 6.2831853f;
-			float const off_x = std::cos(ang) * rad * (0.28f + 0.35f * u);
-			float const rise_y = rad * (0.25f + 0.55f * u) * (0.8f + 0.4f * h1);
-			GpuCfxShape sp;
-			sp.List = GPU_CFX_WORLD;
-			sp.Blend = GPU_CFX_ALPHA;
-			sp.Kind = GPU_CFX_PUFF;
-			sp.Seed = h0;
-			sp.Age = u;
-			sp.Time = now;
-			sp.R = 0.24f;
-			sp.G = 0.23f;
-			sp.B = 0.24f;
-			sp.A = 0.52f * std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f);
-			sp.P[0] = rad * (0.40f + 0.38f * u);
-			sp.P[2] = 0.72f;
-			sp.P[3] = std::max(0.0f, 1.0f - u * 1.8f) * 0.85f * flash;
-			sp.Upright = false;
-			GpuCfx_Box(sp, px + off_x + 0.5f, py - rise_y + 0.5f, sp.P[0], sp.P[0] * 0.88f, z_fire - 0.5f);
-			_Puffs++;
-		}
+		Covered_Box(glow, at, origin_y, px + 0.5f, py + 0.5f, rad * (0.75f + 0.45f * fu), rad * 0.70f, z_fire - 1.0f);
 	}
 
 	// Flying glowing embers arcing outward.
@@ -11992,7 +13516,7 @@ bool Render_Explosion_Fireball_Anim(AnimClass const & anim, Coord const & at, in
 			m.P[1] = 1.0f;
 			m.P[2] = 1.0f;
 			float const mr = 1.6f + 0.8f * k * (1.0f - 0.5f * eu);
-			GpuCfx_Box(m, ex + 0.5f, ey + 0.5f, mr, mr, z_fire - 1.0f);
+			GpuCfx_Box(m, ex + 0.5f, ey + 0.5f, mr, mr, BuildingCover::Shifted_Depth(z_fire - 1.0f, origin_y, ey));
 			_Tracers++;
 		}
 	}
@@ -12019,6 +13543,7 @@ bool Render_Explosion_Smoke_Puff_Anim(AnimClass const & anim, Coord const & at, 
 	unsigned const id = static_cast<unsigned>(anim.ID);
 	float px = 0.0f, py = 0.0f;
 	Project(at, px, py);
+	float const origin_y = py;
 	py += (anim.Class != nullptr) ? static_cast<float>(anim.Class->YDrawOffset) : 0.0f;
 	float const z_burst = Depth(at, 8.0f) + static_cast<float>(zadjust);
 
@@ -12057,8 +13582,14 @@ bool Render_Explosion_Smoke_Puff_Anim(AnimClass const & anim, Coord const & at, 
 	burst.P[0] = rad;
 	burst.P[2] = 1.0f;
 	burst.P[3] = dirt_style ? (0.35f * flash) : (0.75f * flash);
-	burst.Upright = true;
-	GpuCfx_Box(burst, px + 0.5f, py - rad * 0.14f + 0.5f, rad * 1.15f, rad * 1.05f, z_burst);
+	burst.Upright = false;
+	{
+		float const bcy = py - rad * 0.14f + 0.5f;
+		float const bry = rad * 1.05f;
+		float z_top = 0.0f, z_bot = 0.0f;
+		BuildingCover::Blast_Box_Depths(origin_y, bcy, bry, z_burst, z_top, z_bot);
+		GpuCfx_Box_Depths(burst, px + 0.5f, bcy, rad * 1.15f, bry, z_top, z_bot);
+	}
 
 	// Brief concussive flash at the center early in the burst.
 	if (!dirt_style && u < 0.28f) {
@@ -12073,7 +13604,7 @@ bool Render_Explosion_Smoke_Puff_Anim(AnimClass const & anim, Coord const & at, 
 		glow.B = 0.34f;
 		glow.A = 0.72f * (1.0f - fu) * (1.0f - fu) * flash;
 		glow.P[1] = 2.4f;
-		GpuCfx_Box(glow, px + 0.5f, py + 0.5f, rad * 0.65f, rad * 0.52f, z_burst - 1.0f);
+		Covered_Box(glow, at, origin_y, px + 0.5f, py + 0.5f, rad * 0.65f, rad * 0.52f, z_burst - 1.0f);
 	}
 
 	// Surrounding outward-surging smoke & dust billows.
@@ -12100,7 +13631,10 @@ bool Render_Explosion_Smoke_Puff_Anim(AnimClass const & anim, Coord const & at, 
 		p.P[2] = 0.68f;
 		p.P[3] = (!dirt_style && u < 0.25f) ? ((1.0f - u / 0.25f) * 0.60f * flash) : 0.0f;
 		p.Upright = false;
-		GpuCfx_Box(p, px + std::cos(ang) * dist + 0.5f, py + std::sin(ang) * dist * 0.52f - rise + 0.5f, p.P[0], p.P[0] * 0.80f, z_burst - 0.5f);
+		float const pcy = py + std::sin(ang) * dist * 0.52f - rise + 0.5f;
+		float z_top = 0.0f, z_bot = 0.0f;
+		BuildingCover::Blast_Box_Depths(origin_y, pcy, p.P[0] * 0.80f, z_burst - 0.5f, z_top, z_bot);
+		GpuCfx_Box_Depths(p, px + std::cos(ang) * dist + 0.5f, pcy, p.P[0], p.P[0] * 0.80f, z_top, z_bot);
 		_Puffs++;
 	}
 
@@ -12114,6 +13648,8 @@ bool Render_Explosion_Smoke_Puff_Anim(AnimClass const & anim, Coord const & at, 
 			float const spd = rad * (0.75f + 0.80f * h1);
 			float const sx0 = px + std::cos(ang) * spd * tu;
 			float const sy0 = py + std::sin(ang) * spd * 0.5f * tu - rad * 0.35f * (4.0f * tu * (1.0f - tu));
+			float const sx1 = sx0 + std::cos(ang) * 4.5f;
+			float const sy1 = sy0 + std::sin(ang) * 2.25f - 2.0f * (1.0f - 2.0f * tu);
 			GpuCfxShape tr;
 			tr.List = GPU_CFX_LIGHT;
 			tr.Blend = GPU_CFX_SCREEN;
@@ -12124,7 +13660,9 @@ bool Render_Explosion_Smoke_Puff_Anim(AnimClass const & anim, Coord const & at, 
 			tr.B = 0.32f;
 			tr.A = 0.75f * (1.0f - tu) * flash;
 			tr.P[1] = 0.85f;
-			GpuCfx_Line(tr, sx0, sy0, sx0 + std::cos(ang) * 4.5f, sy0 + std::sin(ang) * 2.25f - 2.0f * (1.0f - 2.0f * tu), 2.4f, 0.8f, z_burst - 1.0f, z_burst - 1.0f);
+			GpuCfx_Line(tr, sx0, sy0, sx1, sy1, 2.4f, 0.8f,
+				BuildingCover::Shifted_Depth(z_burst - 1.0f, origin_y, sy0),
+				BuildingCover::Shifted_Depth(z_burst - 1.0f, origin_y, sy1));
 			_Tracers++;
 		}
 	}
@@ -12142,6 +13680,7 @@ bool Render_Explosion_Spark_Anim(AnimClass const & anim, Coord const & at, int z
 	unsigned const id = static_cast<unsigned>(anim.ID);
 	float px = 0.0f, py = 0.0f;
 	Project(at, px, py);
+	float const origin_y = py;
 	py += (anim.Class != nullptr) ? static_cast<float>(anim.Class->YDrawOffset) : 0.0f;
 	float const z = Depth(at, 10.0f) + static_cast<float>(zadjust);
 
@@ -12158,7 +13697,7 @@ bool Render_Explosion_Spark_Anim(AnimClass const & anim, Coord const & at, int z
 		glow.B = 0.55f - 0.35f * fu;
 		glow.A = 0.92f * (1.0f - fu) * (1.0f - fu) * flash;
 		glow.P[1] = 3.4f;
-		GpuCfx_Box(glow, px + 0.5f, py + 0.5f, 9.5f * scale, 8.0f * scale, z - 1.0f);
+		Covered_Box(glow, at, origin_y, px + 0.5f, py + 0.5f, 9.5f * scale, 8.0f * scale, z - 1.0f);
 	}
 
 	// Velocity-stretched AP sparks spraying outward.
@@ -12172,6 +13711,8 @@ bool Render_Explosion_Spark_Anim(AnimClass const & anim, Coord const & at, int z
 			float const spd = (12.0f + 16.0f * h1) * scale;
 			float const d0 = spd * su * 0.72f;
 			float const d1 = d0 + (4.5f + 3.5f * h1) * scale * (1.0f - 0.5f * su);
+			float const sy0 = py + std::sin(ang) * d0 * 0.68f - 4.0f * su * (1.0f - su);
+			float const sy1 = py + std::sin(ang) * d1 * 0.68f - 4.0f * su * (1.0f - su);
 			GpuCfxShape tr;
 			tr.List = GPU_CFX_LIGHT;
 			tr.Blend = GPU_CFX_SCREEN;
@@ -12183,9 +13724,11 @@ bool Render_Explosion_Spark_Anim(AnimClass const & anim, Coord const & at, int z
 			tr.A = 0.94f * (1.0f - su) * flash;
 			tr.P[1] = 0.85f * std::min(scale, 1.35f);
 			GpuCfx_Line(tr,
-				px + std::cos(ang) * d0, py + std::sin(ang) * d0 * 0.68f - 4.0f * su * (1.0f - su),
-				px + std::cos(ang) * d1, py + std::sin(ang) * d1 * 0.68f - 4.0f * su * (1.0f - su),
-				2.6f, 0.9f, z - 1.0f, z - 1.0f);
+				px + std::cos(ang) * d0, sy0,
+				px + std::cos(ang) * d1, sy1,
+				2.6f, 0.9f,
+				BuildingCover::Shifted_Depth(z - 1.0f, origin_y, sy0),
+				BuildingCover::Shifted_Depth(z - 1.0f, origin_y, sy1));
 			_Tracers++;
 		}
 	}
@@ -12208,7 +13751,10 @@ bool Render_Explosion_Spark_Anim(AnimClass const & anim, Coord const & at, int z
 		p.P[0] = (5.5f + 2.5f * static_cast<float>(w_i)) * scale * (0.65f + 0.55f * u);
 		p.P[2] = 0.70f;
 		p.Upright = false;
-		GpuCfx_Box(p, px + (h0 - 0.5f) * 7.0f * scale + 0.5f, py - (5.0f + 6.0f * h0) * scale * u + 0.5f, p.P[0], p.P[0] * 0.82f, z);
+		float const wcy = py - (5.0f + 6.0f * h0) * scale * u + 0.5f;
+		float z_top = 0.0f, z_bot = 0.0f;
+		BuildingCover::Blast_Box_Depths(origin_y, wcy, p.P[0] * 0.82f, z, z_top, z_bot);
+		GpuCfx_Box_Depths(p, px + (h0 - 0.5f) * 7.0f * scale + 0.5f, wcy, p.P[0], p.P[0] * 0.82f, z_top, z_bot);
 		_Puffs++;
 	}
 	return true;
@@ -12265,8 +13811,11 @@ bool Render_Chem_Splash_Anim(AnimClass const & anim, Coord const & at, int zadju
 		mist.A = 0.38f * mist_env;
 		mist.P[0] = (9.0f + 4.0f * h0) * (0.55f + 0.65f * u);
 		mist.P[2] = 0.60f;
-		mist.Upright = true;
-		GpuCfx_Box(mist, gx + std::cos(ang) * dist + 0.5f, gy + std::sin(ang) * dist * 0.5f - 7.0f * u + 0.5f, mist.P[0], mist.P[0] * 0.82f, Depth(at, 9.0f) + static_cast<float>(zadjust));
+		mist.Upright = false;
+		float const mcy = gy + std::sin(ang) * dist * 0.5f - 7.0f * u + 0.5f;
+		float z_top = 0.0f, z_bot = 0.0f;
+		BuildingCover::Blast_Box_Depths(gy, mcy, mist.P[0] * 0.82f, Depth(at, 9.0f) + static_cast<float>(zadjust), z_top, z_bot);
+		GpuCfx_Box_Depths(mist, gx + std::cos(ang) * dist + 0.5f, mcy, mist.P[0], mist.P[0] * 0.82f, z_top, z_bot);
 		_Puffs++;
 	}
 	return true;
@@ -12679,6 +14228,8 @@ void Draw_Tendril(VeinGrip::Tendril const & t, TendrilHull const & hull, float s
 		int Cord;
 	};
 	Piece pieces[VeinGrip::CORDS * VeinGrip::CORD_SEGMENTS];
+	static_assert(VeinGrip::CORDS == 4 && VeinGrip::CORD_SEGMENTS == 8);
+	Veins3D::Braid braid;
 	float cord_r[VeinGrip::CORDS];
 	float cord_g[VeinGrip::CORDS];
 	float cord_b[VeinGrip::CORDS];
@@ -12746,6 +14297,8 @@ void Draw_Tendril(VeinGrip::Tendril const & t, TendrilHull const & hull, float s
 			} else {
 				along = 0.0f;
 			}
+			// The same guide as the fallback, before its artificial depth margins. Account for the climb from root to unit.
+			braid.Cord[k][i] = { x, y, h + (o_root - o_tip) * s, w, front * r, along };
 			lx = x;
 			ly = y;
 			lz = z;
@@ -12769,6 +14322,9 @@ void Draw_Tendril(VeinGrip::Tendril const & t, TendrilHull const & hull, float s
 		}
 	}
 
+	if (Veins3D::Draw_Grip(Map[root.As_Cell()], braid, ncord, nseg, cord_seed, hull.Infantry, rx, ry, o_root, sec, alpha)) {
+		return;
+	}
 	// The braid: pieces on the far side of the shared path first, so the cords cross over and under each other.
 	for (int i = 1; i < count; ++i) {
 		Piece const pc = pieces[i];
@@ -12990,7 +14546,7 @@ int _CrateEventHead = 0;
 
 void Push_Crate_Event(int kind, Coord const & coord, Cell const & cell, float duration_s, float r, float g, float b, float power)
 {
-	if (TacticalMap == nullptr || Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) {
+	if (TacticalMap == nullptr) {
 		return;
 	}
 	for (int i = 0; i < CRATE_EVENTS_MAX; i++) {
@@ -15009,6 +16565,90 @@ bool Rail_Is_Grade_Crossing_Cell(Cell const & cell_id)
 }
 
 
+// True only when an actual rail crossing signal/gate/guard prop stands adjacent to cross_cell
+// and cross_cell is that guard's nearest elevation-compatible grade crossing.
+static bool Has_Rail_Crossing_Guard(Cell const & cross_cell)
+{
+	if (!Map.In_Radar(cross_cell)) {
+		return false;
+	}
+	auto cell_has_crossing_guard = [](Cell const & c) {
+		CellClass const & cell = Map[c];
+		for (ObjectClass const * obj = cell.Cell_Occupier(); obj != nullptr; obj = obj->Next) {
+			if (obj->RTTI == RTTI_TERRAIN) {
+				TerrainClass const * const t = static_cast<TerrainClass const *>(obj);
+				if (t->IsActive && !t->IsInLimbo && t->Class != nullptr) {
+					TrafficSignal::Mode const mode = t->Class->TrafficSignalMode;
+					if (mode == TrafficSignal::Mode::RAIL_GATE || mode == TrafficSignal::Mode::RAIL_STUCK) {
+						return true;
+					}
+					if (mode == TrafficSignal::Mode::NONE
+						&& (TrafficSignal::Is_Rail_Crossing_Prop(t->Class->Name())
+							|| TrafficSignal::Is_Rail_Crossing_Prop(t->Class->Graphic_Name()))) {
+						return true;
+					}
+				}
+			}
+		}
+		BuildingClass const * const b = cell.Cell_Building();
+		if (b != nullptr && b->IsActive && !b->IsInLimbo && b->Strength > 0 && b->Class != nullptr) {
+			if (TrafficSignal::Is_Rail_Crossing_Prop(b->Class->Name())
+				|| TrafficSignal::Is_Rail_Crossing_Prop(b->Class->Graphic_Name())) {
+				return true;
+			}
+		}
+		OverlayType const ov = cell.Overlay;
+		if (ov != OVERLAY_NONE && static_cast<int>(ov) < OverlayTypes.Count() && OverlayTypes[ov] != nullptr) {
+			if (TrafficSignal::Is_Rail_Crossing_Prop(OverlayTypes[ov]->Name())
+				|| TrafficSignal::Is_Rail_Crossing_Prop(OverlayTypes[ov]->Graphic_Name())) {
+				return true;
+			}
+		}
+		return false;
+	};
+	auto guard_associates_with = [](Cell const & guard_cell, Cell const & target_crossing, int target_d2) {
+		int const guard_h = static_cast<int>(Map[guard_cell].Height);
+		if (std::abs(guard_h - static_cast<int>(Map[target_crossing].Height)) > 1) {
+			return false;
+		}
+		int best_d2 = 99;
+		for (int oy = -2; oy <= 2; ++oy) {
+			for (int ox = -2; ox <= 2; ++ox) {
+				int const d2 = ox * ox + oy * oy;
+				if (d2 > 5 || d2 >= best_d2) {
+					continue;
+				}
+				Cell const other(static_cast<short>(guard_cell.X + ox), static_cast<short>(guard_cell.Y + oy));
+				if (!Map.In_Radar(other) || std::abs(guard_h - static_cast<int>(Map[other].Height)) > 1) {
+					continue;
+				}
+				if (Rail_Is_Grade_Crossing_Cell(other) || RailTraffic::Is_Crossing_Warning_Active(other)) {
+					best_d2 = d2;
+				}
+			}
+		}
+		return target_d2 <= best_d2;
+	};
+
+	for (int dy = -2; dy <= 2; ++dy) {
+		for (int dx = -2; dx <= 2; ++dx) {
+			int const d2 = dx * dx + dy * dy;
+			if (d2 > 5) {
+				continue;
+			}
+			Cell const c(static_cast<short>(cross_cell.X + dx), static_cast<short>(cross_cell.Y + dy));
+			if (!Map.In_Radar(c)) {
+				continue;
+			}
+			if (cell_has_crossing_guard(c) && guard_associates_with(c, cross_cell, d2)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+
 int Collect_Active_Rail_Crossings(Cell * out_cells, int max_cells)
 {
 	int count = 0;
@@ -15028,6 +16668,9 @@ int Collect_Active_Rail_Crossings(Cell * out_cells, int max_cells)
 			if (out_cells[k] == c) {
 				return;
 			}
+		}
+		if (!Has_Rail_Crossing_Guard(c)) {
+			return;
 		}
 		out_cells[count++] = c;
 	};
@@ -15114,7 +16757,7 @@ void Rail_Lights(void)
 				la.Reach = 250.0f;
 				la.KZ = 1.0f;
 				la.R = std::min(0.95f, 1.00f * base_s * lamp_a);
-				la.G = std::min(0.95f, 0.38f * base_s * lamp_a);
+				la.G = std::min(0.95f, 0.16f * base_s * lamp_a);
 				la.B = std::min(0.95f, 0.08f * base_s * lamp_a);
 				GpuLight_Add(GPU_LIGHT_WORLD, la);
 			}
@@ -15170,61 +16813,12 @@ void Rail_Lights(void)
 }
 
 
-static bool Has_Physical_Rail_Crossing_Prop(Cell const & cross_cell)
-{
-	for (int dy = -2; dy <= 2; ++dy) {
-		for (int dx = -2; dx <= 2; ++dx) {
-			Cell const c = cross_cell + Cell(dx, dy);
-			if (!Map.In_Radar(c)) continue;
-			TerrainClass const * t = Map[c].Cell_Terrain(false);
-			if (t != nullptr && t->Class != nullptr && TrafficSignal::Is_Rail_Crossing_Prop(t->Class->Name())) {
-				return true;
-			}
-		}
-	}
-	return false;
-}
-
-
-// Presentation-only rail visual effects: crossing lamp glows and electric guide-rail contact arc sparks.
+// Presentation-only rail visual effects: electric guide-rail contact arc sparks (crossing caution lights are strictly guarded-only).
 void Draw_Rail_Effects(float now)
 {
 	float const flash = Flash_Scale();
-	float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
 
-	// 1. Alternating amber/red grade-crossing warning beacons on active crossings without physical masts.
-	Cell crossings[16];
-	int const n = Collect_Active_Rail_Crossings(crossings, 16);
-	if (n > 0) {
-		float lamp_a = 0.0f, lamp_b = 0.0f;
-		RailFX::Crossing_Pulse(static_cast<double>(now), true, lamp_a, lamp_b);
-		float const gain = (0.62f + 0.38f * night) * flash;
-		for (int i = 0; i < n && GpuCfx_Can_Record(4); ++i) {
-			if (Has_Physical_Rail_Crossing_Prop(crossings[i])) {
-				continue;
-			}
-			Coord const center = Map[crossings[i]].Cell_Coord();
-			int const gz = Map.Get_Height_GL(center);
-			if (lamp_a > 0.02f) {
-				Coord pos_a(center.X - 76, center.Y - 48, gz + 58);
-				float sx = 0.0f, sy = 0.0f;
-				Project(pos_a, sx, sy);
-				float const z = Depth(pos_a, 14.0f);
-				Glow_Box(sx, sy, 10.5f, 9.0f, 1.00f, 0.42f, 0.08f, 0.55f * gain * lamp_a, z, now, 1.8f);
-				Glow_Box(sx, sy, 3.8f, 3.4f, 1.00f, 0.84f, 0.52f, 0.88f * gain * lamp_a, z - 1.0f, now, 2.4f);
-			}
-			if (lamp_b > 0.02f) {
-				Coord pos_b(center.X + 76, center.Y + 48, gz + 58);
-				float sx = 0.0f, sy = 0.0f;
-				Project(pos_b, sx, sy);
-				float const z = Depth(pos_b, 14.0f);
-				Glow_Box(sx, sy, 10.5f, 9.0f, 1.00f, 0.16f, 0.06f, 0.58f * gain * lamp_b, z, now, 1.8f);
-				Glow_Box(sx, sy, 3.8f, 3.4f, 1.00f, 0.68f, 0.48f, 0.88f * gain * lamp_b, z - 1.0f, now, 2.4f);
-			}
-		}
-	}
-
-	// 2. Blue-white electric guide-rail contact arc sparks on curves and MonorailSlopes (no exhaust smoke).
+	// Blue-white electric guide-rail contact arc sparks on curves and MonorailSlopes (no exhaust smoke).
 	uint32_t const spark_bucket = static_cast<uint32_t>(now * 14.0f);
 	for (int i = 0; i < Units.Count(); ++i) {
 		UnitClass const * u = Units[i];
@@ -15292,6 +16886,485 @@ void Draw_Rail_Effects(float now)
 			spark.Upright = true;
 			GpuCfx_Box(spark, sx + 0.5f, sy + 0.5f, 6.5f, 5.0f, z);
 			Glow_Box(sx, sy, 4.2f, 3.2f, 0.84f, 0.94f, 1.00f, (0.38f + 0.25f * speed01) * flash, z - 1.0f, now, 2.2f);
+		}
+	}
+}
+
+
+void Project_Transport_Hull_Point(
+	Vehicle3D::TransportDoorFx const & fx,
+	float lx,
+	float ly,
+	float lz,
+	float nearer_bias,
+	float & out_sx,
+	float & out_sy,
+	float & out_z)
+{
+	float wx = 0.0f, wy = 0.0f, wz = 0.0f;
+	fx.Hull.Transform_Point(lx, ly, lz, wx, wy, wz);
+	float const rx = 0.70710678f * (wx + wy);
+	float const ry = 0.70710678f * (-wx + wy);
+	out_sx = static_cast<float>(fx.DrawPoint.X) + rx + 0.5f;
+	out_sy = static_cast<float>(fx.DrawPoint.Y) - (0.5f * ry + 0.86602540f * wz) + 0.5f;
+	out_z = static_cast<float>(fx.ZAdjust) - GpuMeshPose::LIFT_PER_WORLD_Z * wz - 2.0f - nearer_bias;
+}
+
+
+void Transport_Hull_View_Normal(
+	Vehicle3D::TransportDoorFx const & fx,
+	float nx_l,
+	float ny_l,
+	float nz_l,
+	float & out_vx,
+	float & out_vy,
+	float & out_vz)
+{
+	float wnx = 0.0f, wny = 0.0f, wnz = 0.0f;
+	fx.Hull.Rotate_Vec(nx_l, ny_l, nz_l, wnx, wny, wnz);
+	float const nrx = 0.70710678f * (wnx + wny);
+	float const nry = 0.70710678f * (-wnx + wny);
+	out_vx = nrx;
+	out_vy = 0.5f * nry + 0.86602540f * wnz;
+	out_vz = -0.86602540f * nry + 0.5f * wnz;
+	float const len = std::sqrt(out_vx * out_vx + out_vy * out_vy + out_vz * out_vz);
+	if (len > 1.0e-4f) {
+		out_vx /= len;
+		out_vy /= len;
+		out_vz /= len;
+	}
+}
+
+
+void Emit_Transport_Solid_Quad(
+	int list,
+	int blend,
+	float const (&sx)[4],
+	float const (&sy)[4],
+	float const (&sz)[4],
+	float const (&rgb01)[4][4],
+	float now)
+{
+	static float const u0[4] = { -0.06f, 0.06f, 0.06f, -0.06f };
+	static float const v0[4] = { -0.06f, -0.06f, 0.06f, 0.06f };
+	GpuCfxCorner corners[4] = {};
+	for (int k = 0; k < 4; ++k) {
+		corners[k].X = sx[k];
+		corners[k].Y = sy[k];
+		corners[k].Z = sz[k];
+		corners[k].T0[0] = u0[k];
+		corners[k].T0[1] = v0[k];
+		corners[k].T0[2] = 0.0f;
+		corners[k].T0[3] = 0.0f;
+		corners[k].T1[0] = 0.0f;
+		corners[k].T1[1] = 0.0f;
+		corners[k].T1[2] = now;
+		corners[k].T2[0] = 0.0f;
+		corners[k].T2[1] = 50.0f;
+		corners[k].T2[2] = 0.0f;
+		corners[k].Rgba[0] = rgb01[k][0];
+		corners[k].Rgba[1] = rgb01[k][1];
+		corners[k].Rgba[2] = rgb01[k][2];
+		corners[k].Rgba[3] = rgb01[k][3];
+	}
+	GpuCfx_Corners(list, blend, GPU_CFX_RING, corners);
+}
+
+
+// Subtle warm interior troop-bay spill point light behind open 3D ground transports (stronger at night).
+void Transport_Door_Lights(void)
+{
+	float const look_scale = Dev_Look(DEVLOOK_VEHICLE_LIGHTS);
+	if (look_scale <= 0.01f) {
+		return;
+	}
+	Vehicle3D::TransportDoorFx doors[Vehicle3D::MAX_TRANSPORT_DOORS];
+	int const count = Vehicle3D::Transport_Doors_For_Fx(doors, Vehicle3D::MAX_TRANSPORT_DOORS);
+	if (count <= 0) {
+		return;
+	}
+	float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+	float const flash = Flash_Scale();
+
+	for (int i = 0; i < count; ++i) {
+		Vehicle3D::TransportDoorFx const & fx = doors[i];
+		if (fx.Open <= 0.03f || fx.CabinGlow <= 0.02f || !Visible(fx.WorldCoord)) {
+			continue;
+		}
+		float const out_sign = fx.Front ? 1.0f : -1.0f;
+		float wx = 0.0f, wy = 0.0f, wz = 0.0f;
+		fx.Hull.Transform_Point(fx.HingeX + 0.5f * fx.LeanX + out_sign * 3.6f, 0.0f, 0.5f * (fx.HingeZ + fx.TopZ), wx, wy, wz);
+		Coord const light_at(
+			fx.WorldCoord.X + static_cast<int>(std::lround(wx / LEPTONS_TO_PX)),
+			fx.WorldCoord.Y - static_cast<int>(std::lround(wy / LEPTONS_TO_PX)),
+			fx.WorldCoord.Z + static_cast<int>(std::lround((wz + fx.LiftPx / GpuMeshPose::SIN_60) / LEPTONS_TO_PX)));
+		if (!Visible(light_at) || !On_View(light_at, 140.0f)) {
+			continue;
+		}
+		float const s = (0.09f + 0.24f * night) * fx.CabinGlow * fx.Open * look_scale * flash;
+		if (s <= 0.01f) {
+			continue;
+		}
+		GpuWorldLight bay;
+		bay.Kind = GPU_LIGHT_POINT;
+		bay.X = static_cast<float>(light_at.X);
+		bay.Y = static_cast<float>(light_at.Y);
+		bay.Z = static_cast<float>(light_at.Z);
+		bay.Reach = 148.0f;
+		bay.KZ = 1.0f;
+		bay.R = std::min(0.88f, 1.00f * s);
+		bay.G = std::min(0.88f, 0.66f * s);
+		bay.B = std::min(0.88f, 0.26f * s);
+		GpuLight_Add(GPU_LIGHT_WORLD, bay);
+	}
+}
+
+
+// 3D-projected recessed rear troop bay, subtle warm cabin glow, hinged steel ramp plate, and boarding soldier step-in ghosts.
+void Draw_Transport_Doors(float now)
+{
+	Vehicle3D::TransportDoorFx doors[Vehicle3D::MAX_TRANSPORT_DOORS];
+	Vehicle3D::TransportGhostFx ghosts[Vehicle3D::MAX_TRANSPORT_GHOSTS];
+	int ghost_count = 0;
+	int const door_count = Vehicle3D::Transport_Doors_For_Fx(
+		doors,
+		Vehicle3D::MAX_TRANSPORT_DOORS,
+		ghosts,
+		Vehicle3D::MAX_TRANSPORT_GHOSTS,
+		&ghost_count);
+	if (door_count <= 0) {
+		return;
+	}
+
+	float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+	float const flash = Flash_Scale();
+	float sun_vx = -0.48f, sun_vy = 0.58f, sun_vz = 0.66f;
+	GpuSunState sun;
+	if (GpuSprite_Get_Sun(sun)) {
+		float const slen = std::sqrt(sun.View[0] * sun.View[0] + sun.View[1] * sun.View[1] + sun.View[2] * sun.View[2]);
+		if (slen > 0.05f) {
+			sun_vx = sun.View[0] / slen;
+			sun_vy = sun.View[1] / slen;
+			sun_vz = sun.View[2] / slen;
+		}
+	}
+
+	auto const smooth01 = [](float u) {
+		float const t = std::clamp(u, 0.0f, 1.0f);
+		return t * t * (3.0f - 2.0f * t);
+	};
+
+	for (int di = 0; di < door_count; ++di) {
+		Vehicle3D::TransportDoorFx const & fx = doors[di];
+		if (!Visible(fx.WorldCoord) || !On_View(fx.WorldCoord, 160.0f) || !GpuCfx_Can_Record(10)) {
+			continue;
+		}
+
+		float const out_sign = fx.Front ? 1.0f : -1.0f;
+		float const hw = std::max(fx.HalfWidth, 2.5f);
+		float const z0 = fx.HingeZ;
+		float const z1 = fx.Front ? std::max(fx.TopZ, z0 + 0.5f) : std::max(fx.TopZ, z0 + 4.5f);
+		float const dz = z1 - z0;
+		float const ramp_len = (fx.Front || fx.LeanX != 0.0f) ? std::max(std::hypot(fx.LeanX, dz), 3.0f) : dz;
+
+		float rvx = 0.0f, rvy = 0.0f, rvz = 0.0f;
+		Transport_Hull_View_Normal(fx, out_sign, 0.0f, 0.0f, rvx, rvy, rvz);
+
+		// 1. Dark recessed troop-bay interior & warm/amber cabin light. A model with a ramp has a bay behind it.
+		if (fx.Open > 0.015f) {
+			float const bay_open_a = std::clamp(fx.Open * 1.45f, 0.0f, 0.94f);
+			float const warm_k = fx.CabinGlow * (0.28f + 0.56f * night);
+
+			if (!fx.HasRiggedRamp && rvz > 0.025f) {
+				float const bay_bot_x = fx.HingeX + out_sign * 0.12f;
+				float const bay_top_x = fx.HingeX + fx.LeanX + out_sign * 0.12f;
+				float const bay_hw = hw * 0.94f;
+				float bx[4], by[4], bz[4];
+				Project_Transport_Hull_Point(fx, bay_top_x,  bay_hw, z1, 1.10f, bx[0], by[0], bz[0]);
+				Project_Transport_Hull_Point(fx, bay_top_x, -bay_hw, z1, 1.10f, bx[1], by[1], bz[1]);
+				Project_Transport_Hull_Point(fx, bay_bot_x, -bay_hw, z0, 1.10f, bx[2], by[2], bz[2]);
+				Project_Transport_Hull_Point(fx, bay_bot_x,  bay_hw, z0, 1.10f, bx[3], by[3], bz[3]);
+
+				float const face_vis = std::clamp((rvz - 0.025f) / 0.18f, 0.25f, 1.0f);
+				float const ba = bay_open_a * face_vis;
+				float const top_r = 0.026f + 0.045f * warm_k;
+				float const top_g = 0.024f + 0.028f * warm_k;
+				float const top_b = 0.024f + 0.010f * warm_k;
+				float const bot_r = 0.055f + 0.220f * warm_k;
+				float const bot_g = 0.044f + 0.135f * warm_k;
+				float const bot_b = 0.036f + 0.048f * warm_k;
+				float const bay_rgba[4][4] = {
+					{ top_r, top_g, top_b, ba },
+					{ top_r, top_g, top_b, ba },
+					{ bot_r, bot_g, bot_b, ba },
+					{ bot_r, bot_g, bot_b, ba }
+				};
+				Emit_Transport_Solid_Quad(GPU_CFX_WORLD, GPU_CFX_ALPHA, bx, by, bz, bay_rgba, now);
+
+				// Warm amber interior dome fixture glow recessed inside the upper troop bay.
+				float gx = 0.0f, gy = 0.0f, gz = 0.0f;
+				Project_Transport_Hull_Point(fx, fx.HingeX + 0.58f * fx.LeanX + out_sign * 0.28f, 0.0f, z0 + 0.58f * dz, 1.25f, gx, gy, gz);
+				float const dome_a = std::clamp((0.18f + 0.42f * night) * fx.CabinGlow * fx.Open * face_vis * flash, 0.0f, 0.72f);
+				if (dome_a > 0.01f) {
+					Glow_Box(gx - 0.5f, gy - 0.5f, 5.2f + 1.4f * night, 4.4f + 1.2f * night, 1.00f, 0.68f, 0.26f, dome_a, gz, now, 1.8f);
+				}
+			}
+
+			// Subtle warm cabin ground spill outside the open hatch.
+			if (rvz > -0.55f) {
+				float spx = 0.0f, spy = 0.0f, spz = 0.0f;
+				Project_Transport_Hull_Point(fx, fx.HingeX + out_sign * (0.52f * ramp_len), 0.0f, fx.GroundZ + 0.20f, 0.55f, spx, spy, spz);
+				float const spill_a = std::clamp((0.08f + 0.26f * night) * fx.CabinGlow * fx.Open * flash, 0.0f, 0.46f);
+				if (spill_a > 0.01f) {
+					GpuCfxShape spill;
+					spill.List = GPU_CFX_LIGHT;
+					spill.Blend = GpuCfx_Lift_Wanted() ? GPU_CFX_LIFT : GPU_CFX_SCREEN;
+					spill.Kind = GPU_CFX_GLOW;
+					spill.Time = now;
+					spill.R = 1.00f;
+					spill.G = 0.68f;
+					spill.B = 0.28f;
+					spill.A = spill_a;
+					spill.P[1] = 1.35f;
+					GpuCfx_Box(spill, spx, spy, 8.5f + 2.5f * night, 4.8f + 1.4f * night, spz);
+				}
+			}
+		}
+
+		// 2. Crisp 3D-projected hinged steel ramp plate when the .TSM does not yet have a rigged ramp node.
+		GpuMeshPose::TransportDoorPlace door_place = { "", fx.HingeX, hw, z0, z1, fx.GroundZ, fx.LeanX, fx.Front };
+		float const rot = fx.Open * GpuMeshPose::Transport_Door_Full_Open_Rad(door_place);
+		float const cr = std::cos(rot);
+		float const sr = std::sin(rot);
+		float const vec_x = cr * fx.LeanX + sr * dz;
+		float const vec_z = -sr * fx.LeanX + cr * dz;
+		float const vec_len = std::max(std::hypot(vec_x, vec_z), 1.0e-4f);
+		float const dir_x = vec_x / vec_len;
+		float const dir_z = vec_z / vec_len;
+		float const hng_x = fx.HingeX + out_sign * 0.16f;
+		float const hng_z = z0;
+		float const tip_x = hng_x + vec_x;
+		float const tip_z = hng_z + vec_z;
+
+		if (!fx.HasRiggedRamp && fx.Open > 0.01f && GpuCfx_Can_Record(6)) {
+			// Ground contact shadow beneath the lowered steel ramp plate.
+			if (fx.Open > 0.30f) {
+				float const sh_a = 0.38f * smooth01((fx.Open - 0.30f) / 0.70f);
+				float sx_sh[4], sy_sh[4], sz_sh[4];
+				float const sh_z = fx.GroundZ + 0.06f;
+				float const sh_tip_x = hng_x + vec_x * 1.03f;
+				Project_Transport_Hull_Point(fx, hng_x,     hw * 0.96f, sh_z, 0.35f, sx_sh[0], sy_sh[0], sz_sh[0]);
+				Project_Transport_Hull_Point(fx, hng_x,    -hw * 0.96f, sh_z, 0.35f, sx_sh[1], sy_sh[1], sz_sh[1]);
+				Project_Transport_Hull_Point(fx, sh_tip_x, -hw * 0.92f, sh_z, 0.35f, sx_sh[2], sy_sh[2], sz_sh[2]);
+				Project_Transport_Hull_Point(fx, sh_tip_x,  hw * 0.92f, sh_z, 0.35f, sx_sh[3], sy_sh[3], sz_sh[3]);
+				float const sh_rgba[4][4] = {
+					{ 0.02f, 0.02f, 0.03f, sh_a },
+					{ 0.02f, 0.02f, 0.03f, sh_a },
+					{ 0.02f, 0.02f, 0.03f, sh_a * 0.72f },
+					{ 0.02f, 0.02f, 0.03f, sh_a * 0.72f }
+				};
+				Emit_Transport_Solid_Quad(GPU_CFX_WORLD, GPU_CFX_ALPHA, sx_sh, sy_sh, sz_sh, sh_rgba, now);
+			}
+
+			// Inner walk-on tread normal (-out_sign * dir_z, 0, +out_sign * dir_x) vs outer armor plate normal.
+			float ivx = 0.0f, ivy = 0.0f, ivz = 0.0f;
+			Transport_Hull_View_Normal(fx, -out_sign * dir_z, 0.0f, out_sign * dir_x, ivx, ivy, ivz);
+			bool const tread_side = (ivz >= 0.0f);
+			float const nvx = tread_side ? ivx : -ivx;
+			float const nvy = tread_side ? ivy : -ivy;
+			float const nvz = tread_side ? ivz : -ivz;
+			float const ndotl = std::clamp(nvx * sun_vx + nvy * sun_vy + nvz * sun_vz, 0.0f, 1.0f);
+			float const face_shade = fx.CellLight * (0.46f + 0.58f * ndotl) * (tread_side ? 0.88f : 1.04f);
+			float const bay_warm = tread_side ? (fx.CabinGlow * fx.Open * (0.12f + 0.24f * night)) : 0.0f;
+
+			float const hng_hw = hw * 0.93f;
+			float const tip_hw = hw * 0.88f;
+			float rx_p[4], ry_p[4], rz_p[4];
+			Project_Transport_Hull_Point(fx, hng_x,  hng_hw, hng_z, 1.45f, rx_p[0], ry_p[0], rz_p[0]);
+			Project_Transport_Hull_Point(fx, hng_x, -hng_hw, hng_z, 1.45f, rx_p[1], ry_p[1], rz_p[1]);
+			Project_Transport_Hull_Point(fx, tip_x, -tip_hw, tip_z, 1.45f, rx_p[2], ry_p[2], rz_p[2]);
+			Project_Transport_Hull_Point(fx, tip_x,  tip_hw, tip_z, 1.45f, rx_p[3], ry_p[3], rz_p[3]);
+
+			float const hr = std::clamp(fx.ArmorTint[0] * face_shade * 0.92f + bay_warm * 0.95f, 0.04f, 1.0f);
+			float const hg = std::clamp(fx.ArmorTint[1] * face_shade * 0.92f + bay_warm * 0.62f, 0.04f, 1.0f);
+			float const hb = std::clamp(fx.ArmorTint[2] * face_shade * 0.92f + bay_warm * 0.24f, 0.04f, 1.0f);
+			float const tr = std::clamp(fx.ArmorTint[0] * face_shade * 1.06f, 0.05f, 1.0f);
+			float const tg = std::clamp(fx.ArmorTint[1] * face_shade * 1.06f, 0.05f, 1.0f);
+			float const tb = std::clamp(fx.ArmorTint[2] * face_shade * 1.06f, 0.05f, 1.0f);
+			float const ramp_rgba[4][4] = {
+				{ hr, hg, hb, 0.98f },
+				{ hr, hg, hb, 0.98f },
+				{ tr, tg, tb, 0.98f },
+				{ tr, tg, tb, 0.98f }
+			};
+			Emit_Transport_Solid_Quad(GPU_CFX_WORLD, GPU_CFX_ALPHA, rx_p, ry_p, rz_p, ramp_rgba, now);
+
+			// Raised steel side-rail bevels and leading-edge lip highlight.
+			float lvx = 0.0f, lvy = 0.0f, lvz = 0.0f;
+			Transport_Hull_View_Normal(fx, 0.0f, 1.0f, 0.0f, lvx, lvy, lvz);
+			float const left_sun = std::clamp(0.65f + 0.55f * (lvx * sun_vx + lvy * sun_vy + lvz * sun_vz), 0.55f, 1.35f);
+			float const right_sun = std::clamp(0.65f - 0.55f * (lvx * sun_vx + lvy * sun_vy + lvz * sun_vz), 0.55f, 1.35f);
+			float const rail_w = 0.62f;
+			for (int side = 0; side < 2; ++side) {
+				float const sgn = (side == 0) ? 1.0f : -1.0f;
+				float const k_lit = ((side == 0) ? left_sun : right_sun) * std::max(face_shade, 0.30f * fx.CellLight) * 1.24f;
+				float const rr = std::clamp(fx.ArmorTint[0] * k_lit + 0.06f * fx.CellLight, 0.06f, 1.0f);
+				float const rg = std::clamp(fx.ArmorTint[1] * k_lit + 0.06f * fx.CellLight, 0.06f, 1.0f);
+				float const rb = std::clamp(fx.ArmorTint[2] * k_lit + 0.06f * fx.CellLight, 0.06f, 1.0f);
+				float bx_r[4], by_r[4], bz_r[4];
+				Project_Transport_Hull_Point(fx, hng_x, sgn * hng_hw,            hng_z, 1.62f, bx_r[0], by_r[0], bz_r[0]);
+				Project_Transport_Hull_Point(fx, hng_x, sgn * (hng_hw - rail_w), hng_z, 1.62f, bx_r[1], by_r[1], bz_r[1]);
+				Project_Transport_Hull_Point(fx, tip_x, sgn * (tip_hw - rail_w), tip_z, 1.62f, bx_r[2], by_r[2], bz_r[2]);
+				Project_Transport_Hull_Point(fx, tip_x, sgn * tip_hw,            tip_z, 1.62f, bx_r[3], by_r[3], bz_r[3]);
+				float const rail_rgba[4][4] = {
+					{ rr, rg, rb, 0.96f },
+					{ rr, rg, rb, 0.96f },
+					{ rr, rg, rb, 0.96f },
+					{ rr, rg, rb, 0.96f }
+				};
+				Emit_Transport_Solid_Quad(GPU_CFX_WORLD, GPU_CFX_ALPHA, bx_r, by_r, bz_r, rail_rgba, now);
+			}
+
+			// Leading-edge steel ramp lip bevel.
+			{
+				float const lip_s0 = std::max(vec_len - 0.55f, 0.0f);
+				float const lip_x0 = hng_x + lip_s0 * dir_x;
+				float const lip_z0 = hng_z + lip_s0 * dir_z;
+				float const lr = std::clamp(tr * 1.24f + 0.05f * fx.CellLight, 0.08f, 1.0f);
+				float const lg = std::clamp(tg * 1.24f + 0.05f * fx.CellLight, 0.08f, 1.0f);
+				float const lb = std::clamp(tb * 1.24f + 0.05f * fx.CellLight, 0.08f, 1.0f);
+				float lx_q[4], ly_q[4], lz_q[4];
+				Project_Transport_Hull_Point(fx, lip_x0,  tip_hw, lip_z0, 1.64f, lx_q[0], ly_q[0], lz_q[0]);
+				Project_Transport_Hull_Point(fx, lip_x0, -tip_hw, lip_z0, 1.64f, lx_q[1], ly_q[1], lz_q[1]);
+				Project_Transport_Hull_Point(fx, tip_x,  -tip_hw, tip_z,  1.64f, lx_q[2], ly_q[2], lz_q[2]);
+				Project_Transport_Hull_Point(fx, tip_x,   tip_hw, tip_z,  1.64f, lx_q[3], ly_q[3], lz_q[3]);
+				float const lip_rgba[4][4] = {
+					{ lr, lg, lb, 0.94f },
+					{ lr, lg, lb, 0.94f },
+					{ lr, lg, lb, 0.94f },
+					{ lr, lg, lb, 0.94f }
+				};
+				Emit_Transport_Solid_Quad(GPU_CFX_WORLD, GPU_CFX_ALPHA, lx_q, ly_q, lz_q, lip_rgba, now);
+			}
+
+			// Lateral anti-slip tread bars across the inner walk-on deck when visible.
+			if (tread_side && ivz > 0.06f && GpuCfx_Can_Record(3)) {
+				static float const TREAD_SHARES[3] = { 0.25f, 0.50f, 0.75f };
+				float const gr = std::clamp(fx.ArmorTint[0] * face_shade * 0.48f, 0.02f, 0.65f);
+				float const gg = std::clamp(fx.ArmorTint[1] * face_shade * 0.48f, 0.02f, 0.65f);
+				float const gb = std::clamp(fx.ArmorTint[2] * face_shade * 0.48f, 0.02f, 0.65f);
+				for (float share : TREAD_SHARES) {
+					float const s_a = (share - 0.028f) * vec_len;
+					float const s_b = (share + 0.028f) * vec_len;
+					float const tread_hw = (hng_hw + (tip_hw - hng_hw) * share) - rail_w * 1.15f;
+					if (tread_hw <= 0.5f) {
+						continue;
+					}
+					float tx_q[4], ty_q[4], tz_q[4];
+					Project_Transport_Hull_Point(fx, hng_x + s_a * dir_x,  tread_hw, hng_z + s_a * dir_z, 1.66f, tx_q[0], ty_q[0], tz_q[0]);
+					Project_Transport_Hull_Point(fx, hng_x + s_a * dir_x, -tread_hw, hng_z + s_a * dir_z, 1.66f, tx_q[1], ty_q[1], tz_q[1]);
+					Project_Transport_Hull_Point(fx, hng_x + s_b * dir_x, -tread_hw, hng_z + s_b * dir_z, 1.66f, tx_q[2], ty_q[2], tz_q[2]);
+					Project_Transport_Hull_Point(fx, hng_x + s_b * dir_x,  tread_hw, hng_z + s_b * dir_z, 1.66f, tx_q[3], ty_q[3], tz_q[3]);
+					float const tread_rgba[4][4] = {
+						{ gr, gg, gb, 0.88f },
+						{ gr, gg, gb, 0.88f },
+						{ gr * 1.45f, gg * 1.45f, gb * 1.45f, 0.88f },
+						{ gr * 1.45f, gg * 1.45f, gb * 1.45f, 0.88f }
+					};
+					Emit_Transport_Solid_Quad(GPU_CFX_WORLD, GPU_CFX_ALPHA, tx_q, ty_q, tz_q, tread_rgba, now);
+				}
+			}
+		}
+
+		// 3. Boarding soldier ghost figures stepping smoothly from StartWorld up the moving rear ramp into the recessed bay (~0.28s).
+		for (int gi = 0; gi < ghost_count; ++gi) {
+			Vehicle3D::TransportGhostFx const & g = ghosts[gi];
+			if (g.IsQuadruped || g.TransportId != fx.TransportId || !Visible(g.StartWorld) || !GpuCfx_Can_Record(3)) {
+				continue;
+			}
+			float const u = std::clamp(g.Progress, 0.0f, 1.0f);
+			// Smooth brisk stride progression: steady climb up the ramp and into the dark bay without snapping.
+			float const s = 0.32f * u + 0.68f * (1.0f - (1.0f - u) * (1.0f - u));
+
+			float x0_raw = 0.0f, y0_raw = 0.0f;
+			Project(g.StartWorld, x0_raw, y0_raw);
+			float const x0 = x0_raw + 0.5f;
+			float const y0 = y0_raw + 0.5f;
+			float const z_start = Ground_Depth_Row(g.StartWorld, 3.2f, y0_raw);
+
+			float x_sill = 0.0f, y_sill = 0.0f, z_sill = 0.0f;
+			Project_Transport_Hull_Point(fx, fx.HingeX + out_sign * 0.65f, g.LateralMeshY * 0.72f, z0 + 0.35f, 1.95f, x_sill, y_sill, z_sill);
+
+			float x_bay = 0.0f, y_bay = 0.0f, z_bay = 0.0f;
+			Project_Transport_Hull_Point(fx, fx.HingeX - out_sign * 3.40f, g.LateralMeshY * 0.38f, z0 + 0.85f, 1.05f, x_bay, y_bay, z_bay);
+
+			float const inv_s = 1.0f - s;
+			float const w0 = inv_s * inv_s;
+			float const w1 = 2.0f * inv_s * s;
+			float const w2 = s * s;
+			float const foot_x = w0 * x0 + w1 * x_sill + w2 * x_bay;
+			float const foot_y = w0 * y0 + w1 * y_sill + w2 * y_bay - 0.9f * std::fabs(std::sin(u * 2.5f * GpuMeshPose::PI_F));
+			float const foot_z = w0 * z_start + w1 * z_sill + w2 * z_bay;
+
+			// Ducking scale & bay-shadow absorption as the soldier enters the recessed troop bay (zero abrupt pop-out).
+			float const enter_u = smooth01((u - 0.36f) / 0.64f);
+			float const duck_scale = 1.0f - 0.24f * enter_u;
+			float const bay_dark = 1.0f - 0.84f * smooth01((u - 0.42f) / 0.54f);
+			float const deep_absorb = 1.0f - smooth01((u - 0.74f) / 0.26f);
+			float const cabin_rim = fx.CabinGlow * (0.20f + 0.35f * night) * std::sin(smooth01((u - 0.25f) / 0.65f) * GpuMeshPose::PI_F);
+
+			float const fig_h = std::max(15.2f * g.HeightScale * duck_scale, 6.5f);
+			float const fig_hw = std::max(0.45f * fig_h * g.WidthScale, 3.0f);
+			float const dx_screen = (x_bay - x0);
+			float const facing_sign = (dx_screen >= 0.0f) ? 0.10f : -0.10f;	// |p4| < 0.15 keeps umbrella off in GPU_CFX_CROWD.
+			float const stride = std::sin(u * 2.5f * 2.0f * GpuMeshPose::PI_F + ShaderFX::Hash(g.Seed, 7u) * 6.2831853f);
+
+			// Boot contact shadow on the ramp / ground.
+			{
+				GpuCfxShape bsh;
+				bsh.List = GPU_CFX_WORLD;
+				bsh.Blend = GPU_CFX_ALPHA;
+				bsh.Kind = GPU_CFX_CROWD;
+				bsh.Seed = ShaderFX::Hash(g.Seed, 11u);
+				bsh.Time = now;
+				bsh.A = 0.34f * deep_absorb * (1.0f - 0.5f * enter_u);
+				bsh.P[0] = fig_h;
+				bsh.P[2] = 1.0f;
+				GpuCfx_Box(bsh, foot_x, foot_y, fig_hw * 0.68f, fig_hw * 0.34f, foot_z + 0.15f);
+			}
+
+			float const lit = fx.CellLight * bay_dark;
+			GpuCfxShape fig;
+			fig.List = GPU_CFX_WORLD;
+			fig.Blend = GPU_CFX_ALPHA;
+			fig.Kind = GPU_CFX_CROWD;
+			fig.Seed = ShaderFX::Hash(g.Seed, 19u);
+			fig.Age = 0.0f;
+			fig.Time = now;
+			fig.R = std::clamp(g.Color[0] * lit + cabin_rim * 0.95f, 0.02f, 1.0f);
+			fig.G = std::clamp(g.Color[1] * lit + cabin_rim * 0.62f, 0.02f, 1.0f);
+			fig.B = std::clamp(g.Color[2] * lit + cabin_rim * 0.24f, 0.02f, 1.0f);
+			fig.A = std::clamp(0.96f * deep_absorb, 0.0f, 1.0f);
+			fig.P[0] = fig_h;
+			fig.P[1] = stride;
+			fig.P[2] = 0.0f;
+			fig.P[3] = 1.0f;
+			fig.P[4] = facing_sign;
+			GpuCfx_Upright(fig, foot_x, foot_y, fig_hw, fig_h, foot_z);
+
+			if (g.IsCyborg && deep_absorb > 0.08f) {
+				GpuCfxShape visor;
+				visor.List = GPU_CFX_LIGHT;
+				visor.Blend = GPU_CFX_SCREEN;
+				visor.Kind = GPU_CFX_GLOW;
+				visor.Time = now;
+				visor.R = g.Accent[0];
+				visor.G = g.Accent[1];
+				visor.B = g.Accent[2];
+				visor.A = 0.52f * deep_absorb * flash;
+				visor.P[1] = 2.2f;
+				GpuCfx_Box(visor, foot_x + facing_sign * 4.0f, foot_y - 0.76f * fig_h, 1.8f, 1.4f, foot_z - 0.76f * fig_h - 0.2f);
+			}
 		}
 	}
 }
@@ -15375,6 +17448,7 @@ void ShaderFX::Add_Lights(void)
 	Drop_Pod_Lights(std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f));
 	Crate_Lights();
 	Rail_Lights();
+	Transport_Door_Lights();
 }
 
 
@@ -15607,13 +17681,13 @@ void ShaderFX::Render(void)
 	Draw_Blue_Tiberium_Reactions(now, alpha);
 	Draw_Bullet_Trails(now, alpha);
 	Draw_Emp_Balls(now, alpha);
-	Draw_Emp_Pulses(now, alpha);
-	Draw_Emp_Stunned(now);
+	Draw_Emp_Pulses(alpha);
 	Draw_Nuke_Detonations(now, alpha);
 	Draw_LiqTib_Detonations(now, alpha);
 	Draw_Tiberium_Storage_Ruptures(now, alpha);
 	Draw_Meteors(now, alpha);
 	Draw_Meteor_Impacts(now, alpha);
+	Draw_Early_Blast_Ground_Previews(now, alpha);
 	Draw_Fireballs(now, alpha);
 	Draw_Leap_Fronts(now, alpha);
 	Draw_Debris(now, alpha);
@@ -15628,6 +17702,7 @@ void ShaderFX::Render(void)
 	AmphibFX::Draw_Splashes(now);
 	Judge_Wake_Anims();
 	Draw_Digs(now, alpha);
+	Draw_Underground_Trails(now, alpha);
 	Draw_Vein_Tendrils(now);
 	Goo_Sun_Update();
 	Draw_Heat_Haze();
@@ -15652,6 +17727,7 @@ void ShaderFX::Render(void)
 	StructFX::Draw();
 	Draw_Crate_Effects(now);
 	Draw_Rail_Effects(now);
+	Draw_Transport_Doors(now);
 	GpuBirds::Render();
 	SimCrowd::Render_Accessories();
 	RoadTraffic::Render_FX();
@@ -15667,11 +17743,12 @@ void ShaderFX::Dig_Event(Coord const & at, int kind, TechnoClass const * unit)
 	}
 	bool const pre_breach = (kind == 2);
 	int const eff_kind = pre_breach ? 1 : kind;
+	UnitClass const * u = (unit != nullptr && unit->RTTI == RTTI_UNIT) ? static_cast<UnitClass const *>(unit) : nullptr;
+	float const half_width = (u != nullptr) ? Burrow_Half_Width(*u) : LK::W_DEFAULT_PX;
 	if (Visible(at)) {
-		GpuGrass_Stamp_Burrow(at.X, at.Y, LK::GRASS_TRAMPLE_CELLS);
+		GpuGrass_Stamp_Burrow(at.X, at.Y, LK::GRASS_TRAMPLE_CELLS * std::max(1.0f, half_width / LK::W_DEFAULT_PX));
 		GpuBirds::Disturb(at, 0.8f, 6.0f);
 	}
-	UnitClass const * u = (unit != nullptr && unit->RTTI == RTTI_UNIT) ? static_cast<UnitClass const *>(unit) : nullptr;
 	BurrowTrack * track = nullptr;
 	if (u != nullptr) {
 		track = &_Burrows[u->ID];
@@ -15713,7 +17790,7 @@ void ShaderFX::Dig_Event(Coord const & at, int kind, TechnoClass const * unit)
 	e.Kind = eff_kind;
 	e.Id = (u != nullptr) ? u->ID : -1;
 	e.Dir = (u != nullptr) ? static_cast<int>(u->PrimaryFacing.Current().As_Dir256()) : 0;
-	e.W = (u != nullptr) ? Burrow_Half_Width(*u) : LK::W_DEFAULT_PX;
+	e.W = half_width;
 	e.Used = true;
 	if (track != nullptr) {
 		track->Rec = index;
@@ -15724,6 +17801,12 @@ void ShaderFX::Dig_Event(Coord const & at, int kind, TechnoClass const * unit)
 bool ShaderFX::Replaces_Dig_Anim(void)
 {
 	return TacticalMap != nullptr && GpuCfx_Recording();
+}
+
+
+bool ShaderFX::Draws_Underground_Trail(void)
+{
+	return Options.BurrowTrail && TacticalMap != nullptr && GpuCfx_Recording() && GpuTerrain_True_Colour_Frame() && Dev_Look(DEVLOOK_BURROW) > 0.004f;
 }
 
 
@@ -15789,6 +17872,17 @@ void Judge_Wake_Anims(void)
 }
 
 
+void ShaderFX::Water_Splash(unsigned id, Coord const & at, float share)
+{
+	if (GpuCfx_Recording() && Visible(at)) {
+		static constexpr float SCALE = 0.4f;
+		Frame_Counters();
+		Press_Water(id, at, SCALE, share);
+		Draw_Water_Splash(id, at, 0, SCALE, share, Clock());
+	}
+}
+
+
 bool ShaderFX::Replaces_Wake_Anim(AnimClass const & anim)
 {
 	if (TacticalMap == nullptr || !GpuCfx_Recording() || anim.Class == nullptr || Dev_Look(DEVLOOK_WATER) <= 0.0f) {
@@ -15841,6 +17935,8 @@ bool ShaderFX::Replaces_Firestorm_Anim(AnimClass const & anim)
 
 bool ShaderFX::Replaced_Anim(AnimClass const & anim, int zadjust)
 {
+	// Only the draw path can commit a turret to the sprite fallback before its owner draws.
+	if (anim.IsBuildingAnim && Building3D::Enabled()) Building3D::Note_Turret_Sprite(anim);
 	if (TacticalMap == nullptr || !GpuCfx_Recording() || anim.Class == nullptr) {
 		return false;
 	}
@@ -15901,7 +17997,7 @@ bool ShaderFX::Replaced_Anim(AnimClass const & anim, int zadjust)
 		return true;
 	}
 
-	if (!Visible(at)) {
+	if (!Visible(at) && cls.Kind != SpriteReplace::ANIM_REP_EMP_PULSE) {
 		return false;
 	}
 	Frame_Counters();
@@ -15910,6 +18006,10 @@ bool ShaderFX::Replaced_Anim(AnimClass const & anim, int zadjust)
 	float const u = Anim_Progress_Now(anim, alpha);
 
 	switch (cls.Kind) {
+		case SpriteReplace::ANIM_REP_MUZZLE:
+		case SpriteReplace::ANIM_REP_METAL:
+		case SpriteReplace::ANIM_REP_METEOR_SHARD:
+			return Render_Fragment_Or_Flash(anim, at, zadjust, cls, u, now);
 		case SpriteReplace::ANIM_REP_SMOKE:
 			return Render_Smoke_Anim(anim, at, zadjust, cls.SubKind, u, now);
 		case SpriteReplace::ANIM_REP_WATER_SPLASH:
@@ -15917,9 +18017,9 @@ bool ShaderFX::Replaced_Anim(AnimClass const & anim, int zadjust)
 		case SpriteReplace::ANIM_REP_FIRESTORM_AIR:
 			return Render_Firestorm_Hit_Anim(anim, at, u, now);
 		case SpriteReplace::ANIM_REP_EMP_PULSE:
-			return Render_Emp_Pulse_Anim(anim, at, u, now);
+			return Render_Emp_Pulse_Anim(anim, at, alpha);
 		case SpriteReplace::ANIM_REP_EMP_SPARKLE:
-			return Render_Emp_Sparkle_Anim(anim, at, now);
+			return Render_Emp_Sparkle_Anim(anim, at, zadjust, now);
 		case SpriteReplace::ANIM_REP_POD_RING:
 			return Render_Shock_Ring_Anim(anim, at, true, cls.SubKind, u, now);
 		case SpriteReplace::ANIM_REP_DUST_RING:
@@ -16522,16 +18622,26 @@ bool ShaderFX::Draws_Bullet(BulletClass const * bullet)
 		return false;
 	}
 	Track_Bullets();
-	return Is_Plasma(bullet) || Is_Emp_Ball(bullet) || Is_Crystal_Shard(bullet) || Bullet_Trail_Kind(bullet) != BTRAIL_NONE;
+	return SpriteReplace::Projectile_Style(Bullet_Visual_Kind(bullet)).HalfLength > 0.0f
+		|| Is_Plasma(bullet) || Is_Emp_Ball(bullet) || Is_Crystal_Shard(bullet) || Bullet_Trail_Kind(bullet) != BTRAIL_NONE;
 }
 
 
 bool ShaderFX::Replaces_Bullet_Sprite(BulletClass const & bullet)
 {
-	if (TacticalMap == nullptr || !GpuCfx_Recording() || Dev_Look(DEVLOOK_COMBAT) <= 0.0f || !GpuCfx_Can_Record(4)) {
+	if (TacticalMap == nullptr || !GpuCfx_Recording() || Dev_Look(DEVLOOK_COMBAT) <= 0.0f) {
 		return false;
 	}
 	Track_Bullets();
+	auto const kind = Bullet_Visual_Kind(&bullet);
+	int const min_quads = (kind == SpriteReplace::BULLET_VIS_DISCUS) ? 10 : 5;
+	if (!GpuCfx_Can_Record(min_quads)) {
+		return false;
+	}
+	auto const style = SpriteReplace::Projectile_Style(kind);
+	if (style.HalfLength > 0.0f) {
+		return Render_Projectile(bullet, kind, style);
+	}
 	if (Bullet_Trail_Kind(&bullet) != BTRAIL_NONE) {
 		auto found = _BulletTrails.find(bullet.ID);
 		return found != _BulletTrails.end() && found->second.Object == &bullet;
@@ -16627,6 +18737,8 @@ void ShaderFX::Object_Hit(HitInfo const & hit, int damage, WarheadTypeClass cons
 	if (infantry) {
 		e.Kind = hit.Cyborg ? HIT_CYBORG : HIT_BLOOD;
 		e.At = hit.Center;
+		float const water = GpuTerrain_Water_Share_At(e.At.X, e.At.Y);
+		e.Wet = (water >= 0.0f) ? (water > 0.5f) : (Map[e.At.As_Cell()].Land_Type() == LAND_WATER);
 	} else {
 		// The point on the object facing the blast, inside its size, a little up its side.
 		float dx = static_cast<float>(hit.Blast.X - hit.Center.X);
@@ -16657,6 +18769,13 @@ bool ShaderFX::Replaces_Muzzle_Anim(AnimClass const & anim)
 bool ShaderFX::Replaces_Trailer_Anim(AnimClass const & anim)
 {
 	return(anim.Is_Gpu_Trailer() && TacticalMap != nullptr && GpuCfx_Recording() && Dev_Look(DEVLOOK_COMBAT) > 0.0f);
+}
+
+
+ShaderFX::MuzzleFlash ShaderFX::Muzzle_Flash(TechnoClass const & firer, WeaponTypeClass const & weapon)
+{
+	uint8_t const cls = (TacticalMap != nullptr && GpuCfx_Recording()) ? Classify(firer, weapon) : SHOT_NONE;
+	return(cls == SHOT_NONE ? MuzzleFlash::NONE : (cls == SHOT_RIFLE || cls == SHOT_MG) ? MuzzleFlash::RIFLE : MuzzleFlash::BIG);
 }
 
 
@@ -16716,7 +18835,8 @@ bool ShaderFX::Weapon_Fired(TechnoClass const & firer, WeaponTypeClass const & w
 	s.Target = target;
 	s.Frame = Frame;
 	s.Class = cls;
-	s.OwnFlame = firer.RTTI == RTTI_UNIT && static_cast<UnitClass const &>(firer).Shows_Own_Flame();
+	s.OwnFlame = (firer.RTTI == RTTI_UNIT && static_cast<UnitClass const &>(firer).Shows_Own_Flame())
+		|| (firer.RTTI == RTTI_INFANTRY && Infantry3D::Shows_Own_Flame(static_cast<InfantryClass const &>(firer), weapon));
 	s.Seed = static_cast<unsigned>(firer.ID) * 2654435761u ^ static_cast<unsigned>(Frame) * 40503u;
 	s.Size = std::clamp(static_cast<float>(weapon.Attack) / LG::CANNON_SIZE_DAMAGE, 0.0f, 1.0f);
 	s.Heavy = (cls == SHOT_CANNON || cls == SHOT_LOB) && static_cast<float>(weapon.Attack) >= LG::HEAVY_DAMAGE
@@ -16903,14 +19023,36 @@ void ShaderFX::Note_Aircraft(AircraftClass const & aircraft, Matrix3D const & hu
 }
 
 
+unsigned _SessionSerial = 1u;
+
 void ShaderFX::Contrail_Clear(void)
 {
+	++_SessionSerial;
 	_Air.clear();
 	_AirFrame = -1;
 	_Vapour.clear();
 	_VapourFrame = -1;
 	_AirPoses.clear();
 	_VapourCrowd = 1.0f;
+}
+
+
+void ShaderFX::Burrow_Clear(void)
+{
+	_Burrows.clear();
+	_UnderTrails.clear();
+	_SensorOutlines.clear();
+	_SensorOutlinePrevSec = -1.0;
+	for (int i = 0; i < LBT::NODE_POOL; ++i) {
+		_Furrows[i].Used = false;
+	}
+	_FurrowHead = 0;
+}
+
+
+unsigned ShaderFX::Session_Serial(void)
+{
+	return _SessionSerial;
 }
 
 
@@ -17003,7 +19145,7 @@ bool ShaderFX::Flame_Anim(AnimClass const & anim, int zadjust)
 	ShapeSet const * shapes = static_cast<ShapeSet const *>(anim.Get_Image_Data());
 	Coord at = anim.Render_Coord();
 	int host_dx, host_dy, host_dz;
-	if (!anim.IsBuildingAnim && RenderInterp::Host_Shift(anim.xObject, host_dx, host_dy, host_dz)) {
+	if (!anim.IsBuildingAnim && Vehicle3D::Anim_Shift(anim, host_dx, host_dy, host_dz)) {
 		at = Coord(at.X + host_dx, at.Y + host_dy, at.Z + host_dz);
 	}
 	if (shapes == nullptr || !Visible(at)) {
@@ -17059,8 +19201,9 @@ bool ShaderFX::Flame_Anim(AnimClass const & anim, int zadjust)
 	FlameTrack const & tr = found->second;
 	float const cx = x + tr.Dx;
 	float const base = y + tr.Db;
-	// The whole flame sorts at the animation's own point (Upright keeps the base row's depth up the quad).
-	float const z = Depth(at, LFL::DEPTH_BIAS) + static_cast<float>(zadjust) + (base - y);
+	// The whole flame sorts at the animation's own point (Upright keeps the base row's depth up the quad), or at its foot
+	// where that is further down the screen: the ground in between would cut it off in a straight line.
+	float const z = Depth(at, LFL::DEPTH_BIAS) + static_cast<float>(zadjust) + std::min(base - y, 0.0f);
 	float const seed = ShaderFX::Hash(static_cast<unsigned>(anim.ID), 23u);
 	GpuCfxShape s;
 	s.List = GPU_CFX_LIGHT;
@@ -17115,6 +19258,10 @@ void ShaderFX::Clear(void)
 	_FireSizes.clear();
 	_FireFrame = -1;
 	_TreeFires.clear();
+	std::fill(std::begin(_EmpAnimated), std::end(_EmpAnimated), 0u);
+	_EmpAnimatedNext = 0;
+	std::fill(std::begin(_EmpBare), std::end(_EmpBare), 0u);
+	_EmpBareNext = 0;
 	_HitObject = -1;
 	for (FireMark & m : _Marks) {
 		m = FireMark();
@@ -17138,6 +19285,13 @@ void ShaderFX::Clear(void)
 	}
 	_DigHead = 0;
 	_Burrows.clear();
+	_UnderTrails.clear();
+	_SensorOutlines.clear();
+	_SensorOutlinePrevSec = -1.0;
+	for (int i = 0; i < LBT::NODE_POOL; ++i) {
+		_Furrows[i].Used = false;
+	}
+	_FurrowHead = 0;
 	for (int i = 0; i < LS::POOL; i++) {
 		_Slime[i].Used = false;
 	}
@@ -17258,9 +19412,9 @@ bool ShaderFX::Laser(LaserDrawClass const & laser)
 	float const pad = 2.0f;
 
 	float lens_x, lens_y;
-	int gun = 0;
+	TurretSinkLogic::GunPose gun{};
 	if (TurretSink::Lens(laser.FxSource, lens_x, lens_y, gun)) {
-		// Out of the lens of a gun drawn as a picture of its own, at the depth the shot's own start has. Where the gun is in front of the
+		// Out of the lens of a gun with a picture or a model of its own, at the depth the shot's own start has. Where the gun is in front of the
 		// beam only the glow round it shows.
 		z0 += lens_y - y0;
 		x0 = lens_x;
@@ -17355,9 +19509,31 @@ bool ShaderFX::Electric_Bolt(EBoltDrawClass const & bolt)
 }
 
 
+void ShaderFX::Water_Splash(unsigned id, Coord const & at, float scale, float u, float now)
+{
+	Draw_Water_Splash(id, at, 0, scale, u, now);
+}
+
+
+float ShaderFX::Water_Light(void)
+{
+	float tint[3];
+	float shade[3];
+	IonStormClass::Render_Night_Tint(tint);
+	NightShade::Scale(IonStormClass::Render_Night_Headroom(false), tint, shade);
+	return NightShade::Luma(shade);
+}
+
+
 bool ShaderFX::Replaces_Laser_Waves(void)
 {
 	return GpuCfx_Recording();
+}
+
+
+bool ShaderFX::Rail_Crossing_Has_Guard(Cell const & cell)
+{
+	return Has_Rail_Crossing_Guard(cell);
 }
 
 
@@ -17366,9 +19542,6 @@ bool ShaderFX::Rail_Particle(ParticleClass const & particle, int red, int green,
 	if (TacticalMap == nullptr || !GpuCfx_Recording()) {
 		return false;
 	}
-	Coord const place = Vehicle3D::Beam_Place(particle.PositionCoord);
-	float x, y;
-	Project(place, x, y);
 	GpuCfxShape s;
 	s.List = GPU_CFX_LIGHT;
 	s.Blend = GPU_CFX_SCREEN;
@@ -17382,7 +19555,15 @@ bool ShaderFX::Rail_Particle(ParticleClass const & particle, int red, int green,
 	s.B /= peak;
 	s.A = LB::RAIL_COIL_STRENGTH * peak;	// The particle's own fade (already in its colour) sets the strength.
 	s.P[1] = 1.2f;
-	GpuCfx_Box(s, x + 0.5f, y + 0.5f, LB::RAIL_COIL_PX, LB::RAIL_COIL_PX, Depth(place, 50.0f));
+	auto const glow = [&s](Coord const & place) {
+		float x, y;
+		Project(place, x, y);
+		GpuCfx_Box(s, x + 0.5f, y + 0.5f, LB::RAIL_COIL_PX, LB::RAIL_COIL_PX, Depth(place, 50.0f));
+	};
+	glow(Vehicle3D::Beam_Place(particle.PositionCoord));
+	if (Coord twin; Vehicle3D::Twin_Place(particle.PositionCoord, twin)) {
+		glow(twin);
+	}
 	return true;
 }
 
@@ -17424,7 +19605,17 @@ bool ShaderFX::Spark_Particle(ParticleClass const & particle, int red, int green
 	SpriteReplace::Spark_Color_Intensity(red, green, blue, ur, ug, ub, intensity);
 	float const now = Clock();
 	float hx = 0.0f, hy = 0.0f, px = 0.0f, py = 0.0f;
-	Coord const place = Vehicle3D::Beam_Place(particle.PositionCoord);		// A Repair Vehicle's, drawn as a 3D model, fly from its welding lamp.
+	Coord place = particle.PositionCoord;
+	int repair_spark = -1;
+	if (particle.System != nullptr && particle.System->Source_Object() != nullptr) {
+		repair_spark = Vehicle3D::Repair_Spark(particle.System->Source_Object(), particle.PositionCoord, particle.System->PositionCoord, place);
+		if (repair_spark == 0) {
+			return true;
+		}
+	}
+	if (repair_spark < 0) {
+		place = Vehicle3D::Beam_Place(particle.PositionCoord);
+	}
 	Coord const prev_coord = place - Coord(
 		static_cast<int>(std::lround(particle.MovementDirection.X)),
 		static_cast<int>(std::lround(particle.MovementDirection.Y)),
@@ -18139,8 +20330,17 @@ bool ShaderFX::Particle_Cloud(ParticleClass const & particle)
 		s.P[0] = rad;
 		s.P[2] = ShaderFxLook::Impact::PUFF_TURBULENCE;
 		// Particles are drawn this high above their point (ParticleClass::Draw_It height_offset).
+		float const origin_y = y;
 		y -= 15.0f + static_cast<float>(Tactical::Z_Lepton_To_Pixel(particle.Height));
-		GpuCfx_Box(s, x + 0.5f, y + 0.5f, rad, rad * 0.85f, Depth(at, 30.0f));
+		int const smoke_cover = Structure_Cover(at, nullptr, rad + 8.0f);
+		float const sz = Depth(at, BuildingCover::Effective_Bias(30.0f, smoke_cover, 4.0f));
+		if (smoke_cover > 0) {
+			float z_top = 0.0f, z_bot = 0.0f;
+			BuildingCover::Blast_Box_Depths(origin_y, y + 0.5f, rad * 0.85f, sz, z_top, z_bot);
+			GpuCfx_Box_Depths(s, x + 0.5f, y + 0.5f, rad, rad * 0.85f, z_top, z_bot);
+		} else {
+			GpuCfx_Box(s, x + 0.5f, y + 0.5f, rad, rad * 0.85f, sz);
+		}
 	}
 	_Clouds++;
 	return true;

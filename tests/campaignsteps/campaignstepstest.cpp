@@ -100,6 +100,17 @@ int main(void)
 	Check(Code(gdi_steps, "GDI10A") == "10A" && Code(gdi_steps, "GDI10B") == "10B", "GDI: the two Prototype Facility missions are 10A and 10B");
 	Check(Code(gdi_steps, "GDI12A") == "12A", "GDI: Final Conflict is mission 12");
 
+	std::vector<SavedMissionType> const choices = {
+		{1, "THE MESSIAH RETURNS"}, {3, "HASSAN'S TEMPLE"}, {3, "FREE REBEL COMMANDER"},
+		{6, "CAPTURE UMAGON"}, {6, "CAPTURE UMAGON"}, {7, "SHEEP'S CLOTHING"}
+	};
+	Check(Saved_Missions(choices, 1, "CUSTOM NAME") == std::vector<int>{0}, "A unique step identifies a renamed save");
+	Check(Saved_Missions(choices, 3, "AUTO-SAVE 1: FREE REBEL COMMANDER") == std::vector<int>{2}, "Autosaves identify a side mission by name");
+	Check(Saved_Missions(choices, 7, "HASSAN'S TEMPLE") == std::vector<int>{1}, "A side mission can advance the counter beyond the shortest path");
+	Check(Saved_Missions(choices, 3, "CUSTOM NAME") == std::vector<int>{1, 2}, "A shared step alone does not identify a branch");
+	Check(Saved_Missions(choices, 7, "CAPTURE UMAGON") == std::vector<int>{3, 4}, "Multiple branches can share a briefing");
+	Check(Saved_Missions(choices, 0, "").empty(), "An unrecognized save has no matching mission");
+
 	// Firestorm runs straight through.
 	std::vector<std::string> const fs_maps = {"FSNOD01", "FSNOD02", "FSNOD03"};
 	std::vector<StepType> const fs_steps = Steps_Of("FSNOD01", fs_maps, Links({{"FSNOD01", "FSNOD02"}, {"FSNOD02", "FSNOD03"}}));

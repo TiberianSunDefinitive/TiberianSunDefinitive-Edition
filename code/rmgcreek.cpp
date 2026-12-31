@@ -229,7 +229,7 @@ bool Is_Creek_Ground(Cell const & cell)
 {
 	CellClass const & ground = Map[cell];
 	LandType const land = ground.Land_Type();
-	if (land != LAND_CLEAR && land != LAND_ROUGH) {
+	if ((land != LAND_CLEAR && land != LAND_ROUGH) || RMG_Is_Planned_Rail(cell)) {
 		return(false);
 	}
 	return(ground.Ramp == RAMP_NONE ? ground.Is_Tile_Clear() || Is_Sand(ground) || Is_Lush(ground) : Is_Slope(cell));

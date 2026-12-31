@@ -22,6 +22,7 @@
 
 #include "_bench.h"
 #include "_command.h"
+#include "_keyboar.h"
 #include "_logic.h"
 #include "_map.h"
 #include "_palette.h"
@@ -50,6 +51,7 @@
 #include "dsurface.h"
 #include "fog.h"
 #include "globals.h"
+#include "liveplay.h"
 #include "goptions.h"
 #include "hud.h"
 #include "ipxmgr.h"
@@ -73,6 +75,7 @@
 #include "session.h"
 #include "shellscore.h"
 #include "playstats.h"
+#include "previewfilm.h"
 #include "achievements.h"
 #include "shroudfx.h"
 #include "spawner.h"
@@ -182,11 +185,24 @@ static bool Render_Pace_Due(void)
 }
 
 
-// Gives Sleep(1) a one millisecond resolution for the rest of the run.
+// Gives Sleep(1) a one millisecond resolution for the rest of the run, and opts out of Windows 11 timer throttling.
 static void Pace_Timer_Resolution(void)
 {
 	static bool _done = false;
 	if (!_done) {
+		using SetProcessInfoFn = BOOL (WINAPI *)(HANDLE, PROCESS_INFORMATION_CLASS, LPVOID, DWORD);
+		static SetProcessInfoFn set_info = reinterpret_cast<SetProcessInfoFn>(
+			GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation"));
+		if (set_info != NULL) {
+			#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+			#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+			#endif
+			PROCESS_POWER_THROTTLING_STATE state = {};
+			state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+			state.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+			state.StateMask = 0;
+			set_info(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+		}
 		timeBeginPeriod(1);
 		_done = true;
 	}
@@ -233,6 +249,10 @@ static double Paced_Tick_Ms(void)
 // Should the tick about to run be drawn first? False while the paced schedule is a tick behind.
 static bool Paced_Draw_Due(void)
 {
+	// The preview recorder draws every picture itself.
+	if (PreviewFilm::Running) {
+		return(false);
+	}
 	int const every = Viewdiag_Draw_Every();
 	if (every > 1) {
 		return((Frame % every) == 0 || (Frame & 127) == 0);
@@ -355,6 +375,36 @@ static bool Should_Render_Current_Frame(bool is_network_session)
 
 bool InMainLoop = false;
 
+
+// One drawn frame while the map editor holds time (liveplay.h): what Sync_Delay does between two ticks, and no tick after it.
+static void Held_Pass(void)
+{
+	Pace_Timer_Resolution();
+	Call_Back();
+	while (GameInFocus && SpecialDialog == SDLG_NONE && !Render_Pace_Due()) {
+		Sleep(1);
+	}
+	if (GameActive && GameInFocus && SpecialDialog == SDLG_NONE) {
+		KeyNumType input = KN_NONE;
+		int x, y;
+		Map.Input(input, x, y);
+		Keyboard_Process(input);
+
+		// Main_Loop does both of these in every tick. The minimap takes no order while the flag is set; a release still
+		// queued has to find it so.
+		if (Keyboard->Check() == KN_NONE) {
+			drag_select_aborted = false;
+		}
+		Session.Messages.Manage();
+		TacticalMap->AI();
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		RenderJobs::Scope jobs;
+		Map.Render();
+	}
+	Sleep(1);
+}
+
+
 /***********************************************************************************************
  * Main_Loop -- This is the main game loop (as a single loop).                                 *
  *                                                                                             *
@@ -395,17 +445,33 @@ bool Main_Loop(void)
 	#if 0
 	Check_For_Focus_Loss();
 	#else
+	bool const solo_focus_pause = (!GameInFocus || Overlay_Wants_Pause())
+		&& (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)
+		&& Scen != NULL && Scen->ElapsedTimer.Is_Active();
+	if (solo_focus_pause) {
+		Scen->ElapsedTimer.Stop();
+	}
 	while (!GameInFocus || (Overlay_Wants_Pause() && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH))) {
 		if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
-			Sleep(Overlay_Needs_Present() ? 16 : 500);
+			Sleep(16);
 			Windows_Message_Handler();
 		} else {
-			Sleep(10);
 			Windows_Message_Handler();
 			break;
 		}
 	}
+	if (solo_focus_pause && Scen != NULL) {
+		Scen->ElapsedTimer.Start();
+	}
 	#endif
+
+	if (LivePlay::Active() && LivePlay::Hold_Tick()) {
+		if (GameActive) {
+			Held_Pass();
+		}
+		InMainLoop = false;
+		return !GameActive;
+	}
 
 	/*
 	**	Sync-bug trapping code
@@ -467,25 +533,16 @@ bool Main_Loop(void)
 			framedelay = 1000 / Session.DesiredFrameRate;
 			NetFrameTimer = framedelay;
 
-			int maxahead = Session.MaxAhead;
 			int worst_latency = 0;
 			if (Session.Type == GAME_INTERNET) {
 				for (int i = 0; i < Ipx.Num_Connections(); i++) {
-					if (worst_latency <= Session.PlayerLatency[i]) {
+					if (worst_latency < Session.PlayerLatency[i]) {
 						worst_latency = Session.PlayerLatency[i];
 					}
 				}
-
-				if (worst_latency) {
-					if (worst_latency >= maxahead / 4) {
-						NetFrameTimer = NetFrameTimer + 10;
-					}
-					if (worst_latency >= maxahead / 2) {
-						NetFrameTimer = NetFrameTimer + 10;
-					}
-					if (worst_latency >= (3 * maxahead) / 4) {
-						NetFrameTimer = NetFrameTimer + 10;
-					}
+				int const lead = worst_latency - static_cast<int>(Session.FrameSendRate);
+				if (lead >= 1) {
+					NetFrameTimer = NetFrameTimer + 3;
 				}
 			}
 
@@ -509,6 +566,9 @@ bool Main_Loop(void)
 	}
 	if (!_ZoomPaced) {
 		_PacedDue = 0;
+	}
+	if (PreviewFilm::Running) {
+		_TickMs = PreviewFilm::Tick_Ms();
 	}
 	RenderInterp::Mark_Tick_Start();
 
@@ -545,7 +605,7 @@ bool Main_Loop(void)
 			}
 			Update_Fogged_Objects();
 			FrameProf::Add_Since(FrameProf::S_Input, prof_at);
-			if (Paced_Draw_Due()) {
+			if (Paced_Draw_Due() || ScreenCapture_Wants_Render()) {
 				FrameProf::Scope prof_render(FrameProf::S_Map_Render);
 				RenderJobs::Scope jobs;
 				Render_Pace_Mark();
@@ -613,7 +673,17 @@ bool Main_Loop(void)
 	FrameProf::Add_Since(FrameProf::S_Sim_Callback, prof_at);
 	prof_at = FrameProf::Now();
 
+	int const bench_frames = Spawner_Benchmark_Frames();
+	static unsigned int bench_start_time = 0;
+	static int bench_start_frame = 0;
+	unsigned int const bench_now = (bench_frames > 0) ? timeGetTime() : 0;
+	if (bench_frames > 0 && bench_start_time == 0) {
+		bench_start_time = bench_now;
+		bench_start_frame = Frame;
+	}
+
 	bool done = false;
+	if (LivePlay::Active()) LivePlay::Check_Outcome();
 	if (PlayerWins || PlayerLoses || PlayerRestarts || PlayerAborts) {
 		Unlock_Scenario_Input();
 		AI_Log_Match_End();
@@ -621,34 +691,52 @@ bool Main_Loop(void)
 		/*
 		**	Check for player wins or loses according to global event flag.
 		*/
-		if (PlayerWins) {
-			if (Session.Type == GAME_INTERNET && !GameStatisticsPacketSent && !PlayerPtr->IsObserver) {
-				if (WestwoodOnline_Tournament) {
-					Session.SawGameCompletion = true;
+		if (PlayerWins || PlayerLoses) {
+			bool const won = PlayerWins;
+			if (bench_frames > 0) {
+				unsigned int elapsed = bench_now - bench_start_time;
+				double avgfps = elapsed > 0 ? (double)(Frame - bench_start_frame) * 1000.0 / (double)elapsed : 0.0;
+				DebugString("BENCH_DONE frames=%d avgfps=%.2f elapsed_ms=%u ended=%s\n",
+					Frame, avgfps, elapsed, won ? "campaign_win" : "campaign_loss");
+				Benchplay_Log_Memory("end");
+				if (Spawner_Frame_Checksum()) {
+					Net_Bundle_Log("end");
 				}
-				Register_Game_End_Time();
-				Send_Statistics_Packet();		// Player just won.
-			}
-			PlayerLoses = false;
-			PlayerWins = false;
-			PlayerRestarts = false;
-			PlayerAborts = false;
-			Do_Win();
-			done = true;
-		} else if (PlayerLoses) {
-			if (Session.Type == GAME_INTERNET && !GameStatisticsPacketSent && !PlayerPtr->IsObserver) {
-				if (WestwoodOnline_Tournament) {
-					Session.SawGameCompletion = true;
+				PlayerWins = false;
+				PlayerLoses = false;
+				PlayerRestarts = false;
+				PlayerAborts = false;
+				GameActive = false;
+				done = true;
+			} else if (won) {
+				if (Session.Type == GAME_INTERNET && !GameStatisticsPacketSent && !PlayerPtr->IsObserver) {
+					if (WestwoodOnline_Tournament) {
+						Session.SawGameCompletion = true;
+					}
+					Register_Game_End_Time();
+					Send_Statistics_Packet();		// Player just won.
 				}
-				Register_Game_End_Time();
-				Send_Statistics_Packet();		// Player just lost.
+				PlayerLoses = false;
+				PlayerWins = false;
+				PlayerRestarts = false;
+				PlayerAborts = false;
+				Do_Win();
+				done = true;
+			} else {
+				if (Session.Type == GAME_INTERNET && !GameStatisticsPacketSent && !PlayerPtr->IsObserver) {
+					if (WestwoodOnline_Tournament) {
+						Session.SawGameCompletion = true;
+					}
+					Register_Game_End_Time();
+					Send_Statistics_Packet();		// Player just lost.
+				}
+				PlayerWins = false;
+				PlayerLoses = false;
+				PlayerRestarts = false;
+				PlayerAborts = false;
+				Do_Lose();
+				done = true;
 			}
-			PlayerWins = false;
-			PlayerLoses = false;
-			PlayerRestarts = false;
-			PlayerAborts = false;
-			Do_Lose();
-			done = true;
 		}
 	}
 
@@ -685,7 +773,9 @@ bool Main_Loop(void)
 		*/
 		Frame++;
 		Shell_Score_Sample();
-		Achievements_Match_Sample();
+		// The normal unrated path rolls back achievement progress by rewriting the profile.
+		// A sandbox never opens that record in the first place.
+		if (!LivePlay::Active()) Achievements_Match_Sample();
 		WDT_Challenge_Sample();
 		Play_Stats_Arm();
 
@@ -708,7 +798,7 @@ bool Main_Loop(void)
 
 		Sync_Delay();
 		Process_Deferred_Deletion();
-		SaveManager.Service();
+		if (!LivePlay::Active()) SaveManager.Service();
 		FrameProf::Add_Since(FrameProf::S_Sim_Tail, prof_at);
 
 		/*
@@ -722,16 +812,9 @@ bool Main_Loop(void)
 		Holo_Shot_Match_Tick();	// test only: HoloShotSet=p2cmatch (queue/w2/holopages-2520.md)
 		Holo_Shot_Briefing_Tick();	// test only: HoloShotSet=s3001 (queue/w2/wave-3000.md)
 		KeyHold_Tick();
-		int bench_frames = Spawner_Benchmark_Frames();
 		if (bench_frames > 0) {
-			static unsigned int bench_start_time = 0;
-			static int bench_start_frame = 0;
-			if (bench_start_time == 0) {
-				bench_start_time = timeGetTime();
-				bench_start_frame = Frame;
-			}
-			if (Frame >= bench_frames) {
-				unsigned int elapsed = timeGetTime() - bench_start_time;
+			if (Frame >= bench_frames || Viewdiag_Play_Over()) {
+				unsigned int elapsed = bench_now - bench_start_time;
 				double avgfps = elapsed > 0 ? (double)(Frame - bench_start_frame) * 1000.0 / (double)elapsed : 0.0;
 				DebugString("BENCH_DONE frames=%d avgfps=%.2f elapsed_ms=%u\n", Frame, avgfps, elapsed);
 				Benchplay_Log_Memory("end");
@@ -763,27 +846,8 @@ bool Main_Loop(void)
 
 void Ingame_Menu_Dialog(void);
 
-/***********************************************************************************************
- * Toggle_Visual_Mode -- Toggles rendering between Classic 1999 and Modernized HD PBR          *
- *                                                                                             *
- * INPUT:   none                                                                               *
- *                                                                                             *
- * OUTPUT:  none                                                                               *
- *=============================================================================================*/
 void Toggle_Visual_Mode(void)
 {
-	Backend_Toggle_Visual_Mode();
-	Map.Flag_To_Redraw(GS_REDRAW_ALL);
-
-	char const * modemsg = (Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD)
-		? "Visual Mode: Modern HD"
-		: "Visual Mode: Classic 1999";
-	Session.Messages.Add_Message(NULL, 0, modemsg, PlayerPtr != NULL ? PlayerPtr->Scheme : 0,
-		TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW),
-		15 * 4);
-	if (TacticalMap != NULL) {
-		TacticalMap->Flash_Visual_Mode_Banner(modemsg);
-	}
 }
 
 
@@ -834,11 +898,26 @@ void Keyboard_Process(KeyNumType & input)
 		return;
 	}
 
+	if (LivePlay::Search_Focused()) {
+		int const code = int(input & 0xFF);
+		if ((input & KN_BUTTON) == 0 && code != VK_LBUTTON && code != VK_RBUTTON && code != VK_MBUTTON) {
+			if ((input & KN_RLSE_BIT) == 0) {
+				LivePlay::Search_Key(input);
+			}
+			input = KN_NONE;
+			return;
+		}
+	}
+
 	// A scripted input lock blocks beacons, hotkeys and HUD modes; chat still runs and only
 	// the bound "Options" command (or unbound Escape) may open the options menu.
-	if (Scen != NULL && Scen->IsInputLocked) {
+	if (Scen != NULL && Scen->IsInputLocked && !LivePlay::Editing()) {
 		Message_Input(input);
 		if (input == KN_NONE) {
+			return;
+		}
+		if (LivePlay::Active() && !Session.Messages.Is_Edit() && LivePlay::Take_Key(input)) {
+			input = KN_NONE;
 			return;
 		}
 		KeyNumType plain = KeyNumType(input & ~(WWKEY_SHIFT_BIT|WWKEY_ALT_BIT|WWKEY_CTRL_BIT|WWKEY_VK_BIT));
@@ -887,6 +966,12 @@ void Keyboard_Process(KeyNumType & input)
 
 	// Escape leaves a latched order mode such as attack-move (ordermode.h) before it opens the options.
 	if (Order_Mode_Keyboard(input)) {
+		input = KN_NONE;
+		return;
+	}
+
+	// The map editor has a few keys of its own (liveplay.h), and those are never a command.
+	if (LivePlay::Active() && !Session.Messages.Is_Edit() && LivePlay::Take_Key(input)) {
 		input = KN_NONE;
 		return;
 	}

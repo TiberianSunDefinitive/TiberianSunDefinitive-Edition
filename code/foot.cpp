@@ -77,6 +77,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "badlandsfloodruntime.h"
 #include "aisearchctl.h"
 #include "aivision.h"
 #include <climits>
@@ -100,9 +101,13 @@
 #include "_tactica.h"
 #include "_uicontrol.h"
 #include "actionline.h"
+#include "actionspot.h"
 #include "aiopportunity.h"
 #include "aircraft.h"
 #include "areaguardescort.h"
+#include "backout.h"
+#include "keepdistance.h"
+#include "mech.h"
 #include "opportunityfire.h"
 #include "tiberium.h"
 #include "tiberiumheal.h"
@@ -124,6 +129,7 @@
 #include "defenceresponse.h"
 #include "elevrail.h"
 #include "gamemode.h"
+#include "halfcliff.h"
 #include "harvkind.h"
 #include "harvwait.h"
 #include "healertriage.h"
@@ -137,6 +143,7 @@
 #include "infantry.h"
 #include "infatype.h"
 #include "inline.h"
+#include "isotype.h"
 #include "ion.h"
 #include "weathersurface.h"
 #include "ipiggy.h"
@@ -154,8 +161,10 @@
 #include "startdelivery.h"
 #include "tibavoid.h"
 #include "partsys.h"
+#include "mechprint.h"
 #include "revent.h"
 #include "reversemove.h"
+#include "roadtraffic.h"
 #include "rules.h"
 #include "savestamps.h"
 #include "savestream.h"
@@ -446,7 +455,9 @@ bool FootClass::Is_In_Same_Zone(Coord const & coord) const
 
 	Cell cell2 = Destination_Coord().As_Cell();
 
-	if (TClass->IsTrain && (Map[cell1].Is_Overlay_Elevated_Rail() || (Map.In_Radar(cell2) && Map[cell2].Is_Overlay_Elevated_Rail()))) {
+	if (TClass->IsTrain && Map.In_Radar(cell1)
+		&& (Map[cell1].Is_Overlay_Elevated_Rail() || Map[cell1].IsUnderBridge
+			|| (Map.In_Radar(cell2) && (Map[cell2].Is_Overlay_Elevated_Rail() || Map[cell2].IsUnderBridge)))) {
 		return(true);
 	}
 
@@ -488,6 +499,15 @@ void FootClass::Train_Route_Cars(FacingType const * moves, int count, int path_o
 
 	Cell step = Destination_Coord().As_Cell();
 	if (step != route.back()) {
+		if (Locomotion != NULL) {
+			int const trk = Locomotion->Get_Track_Number();
+			if (trk >= 0 && trk < 64 && (trk / 8) != (trk % 8)) {
+				Cell const mid = Adjacent_Cell(PositionCell, static_cast<FacingType>(trk / 8));
+				if (mid != PositionCell && mid != step && Adjacent_Cell(mid, static_cast<FacingType>(trk % 8)) == step) {
+					route.push_back(mid);
+				}
+			}
+		}
 		route.push_back(step);
 	}
 
@@ -1204,6 +1224,151 @@ bool FootClass::Decide_Reverse_Step(void)
 }
 
 
+bool FootClass::Can_Back_Out(void) const
+{
+	if (!Rule->VehiclesBackOut || !RuleGate::Vehicles_Back_Out() || RTTI != RTTI_UNIT || !IsActive || IsInLimbo || Strength <= 0) {
+		return(false);
+	}
+
+	// Only a machine on tracks or wheels: a walker drawn from sprites (the Cyborg Reaper) and the beasts turn on their legs.
+	UnitClass const * unit = (UnitClass const *)this;
+	UnitTypeClass const * type = unit->Class;
+	if (!type->IsVoxel || !type->IsReverse || type->IsNonVehicle || type->IsTrain || unit->IsFollowing
+		|| type->IsSmallVisceroid || type->IsLargeVisceroid || type->IsJellyfish) {
+		return(false);
+	}
+	if (IsTethered || IsSinking || IsFalling || IsDeploying || CurrentTube >= 0) {
+		return(false);
+	}
+	return(!RoadTraffic::Is_Managed_Unit(Fetch_ID()));
+}
+
+
+/*
+ * The friend this vehicle drives up behind: the first one that is in the cell it makes for, or in the next two of its route, and does not come
+ * toward it. ahead is how fast that one gets away, leptons a tick.
+ */
+FootClass const * FootClass::Friend_Ahead(Coord const & head, FacingType const * route, int & ahead) const
+{
+	ahead = 0;
+	if (!Rule->VehiclesKeepDistance || !RuleGate::Vehicles_Keep_Distance() || RTTI != RTTI_UNIT || head == COORD_NONE
+		|| TClass->IsTrain || IsTethered || IsCrushing || IsSinking || CurrentTube >= 0 || RoadTraffic::Is_Managed_Unit(Fetch_ID())) {
+		return(NULL);
+	}
+
+	Cell cell = head.As_Cell();
+	FootClass const * other = NULL;
+	for (int along = 0; other == NULL; along++) {
+		if (!Map.In_Local_Radar(cell)) {
+			return(NULL);
+		}
+		for (bool deck : { IsOnBridge != 0, IsOnBridge == 0 }) {
+			FootClass const * const unit = Map[cell].Cell_Unit(deck);
+			if (unit != NULL && unit != this && abs(unit->PositionCoord.Z - PositionCoord.Z) < 2 * LEVEL_LEPTON_H) {
+				other = unit;
+				break;
+			}
+		}
+		if (other == NULL) {
+			if (along == 2 || !BackOut::Is_Step(route[along])) {
+				return(NULL);
+			}
+			cell = Adjacent_Cell(cell, route[along]);
+		}
+	}
+	if (!other->IsActive || other->IsInLimbo || other->IsSinking || !House->Is_Ally(other)) {
+		return(NULL);
+	}
+	if (!other->Locomotion->Is_Moving_Now()) {
+		return((other->NavCom != NULL) ? other : NULL);
+	}
+
+	Coord const at = other->PositionCoord;
+	Coord const to = other->Locomotion->Head_To_Coord();
+	double const x = at.X - PositionCoord.X;
+	double const y = at.Y - PositionCoord.Y;
+	double const dx = to.X - at.X;
+	double const dy = to.Y - at.Y;
+	double const size = std::sqrt((x * x + y * y) * (dx * dx + dy * dy));
+	if (size >= 1.0) {
+		double const away = (x * dx + y * dy) / size;
+		if (away < 0.0) {
+			return(NULL);
+		}
+		ILocomotion const * const drive = other->Locomotion.GetInterfacePtr();
+		int its = 0;
+		if (MechLocomotionClass const * const mech = dynamic_cast<MechLocomotionClass const *>(drive)) {
+			its = mech->Step_Speed();
+		} else if (HoverLocomotionClass const * const hover = dynamic_cast<HoverLocomotionClass const *>(drive)) {
+			its = std::max(0, hover->Step_Speed() - 1);	// Its steps are rounded down to whole leptons.
+		} else {
+			its = const_cast<FootClass *>(other)->Current_Speed();
+		}
+		ahead = static_cast<int>(its * away);
+	}
+	return(other);
+}
+
+
+// route is what follows on the step to head.
+int FootClass::Speed_Behind(Coord const & head, FacingType const * route, int before, int speed) const
+{
+	int ahead = 0;
+	FootClass const * const other = (speed > 1) ? Friend_Ahead(head, route, ahead) : NULL;
+	if (other == NULL) {
+		return(speed);
+	}
+	double const x = other->PositionCoord.X - PositionCoord.X;
+	double const y = other->PositionCoord.Y - PositionCoord.Y;
+	Cell const from = PositionCoord.As_Cell();
+	Cell const to = head.As_Cell();
+	bool const slant = (from != to) ? (from.X != to.X && from.Y != to.Y) : (PrimaryFacing.Current().As_Dir8() & 1) != 0;
+	return(KeepDistance::Brake(before, speed, KeepDistance::Allowed(static_cast<int>(std::sqrt(x * x + y * y)), slant ? 362 : CELL_LEPTON, ahead)));
+}
+
+
+// Before its next step: a faster vehicle that has room beside it asks the pathfinder for a way round the one it drives behind.
+void FootClass::Look_For_A_Way_Past(Coord const & goal)
+{
+	// Once it waits for a cell to come free, the ways out of a blockage need the same delay. A failed search without tries left ends the order.
+	if (PathDelay != 0 || TryTryAgain <= 0 || IsToPathAroundBlockage || goal == COORD_NONE || IsReverseDriving || Is_Reversing() || !BackOut::Is_Step(Path[0]) || !BackOut::Is_Step(Path[1])) {
+		return;
+	}
+	Cell const here = Get_Cell();
+	int ahead = 0;
+	FootClass const * const other = Friend_Ahead(Adjacent_Cell(here, Path[0]).As_Coord(), Path + 1, ahead);
+	if (other == NULL || !other->Locomotion->Is_Moving_Now() || !KeepDistance::Is_Faster(Get_Max_Speed(), other->Get_Max_Speed())) {
+		return;
+	}
+	bool room = false;
+	for (int side : { 1, FACING_COUNT - 1 }) {
+		FacingType const step = static_cast<FacingType>((Path[0] + side) % FACING_COUNT);
+		Cell const beside = Adjacent_Cell(here, step);
+		room = room || (Map.In_Local_Radar(beside) && Can_Enter_Cell(&Map[beside], step, Get_Cell_Height(), Get_Cell_Ptr()) == MOVE_OK);
+	}
+	if (!room) {
+		return;
+	}
+	FacingType route[ARRAY_SIZE(Path)];
+	std::copy(std::begin(Path), std::end(Path), route);
+	bool const found = Basic_Path(goal.As_Cell(), 0, AStarClass::AVOIDANCE_SOFT);
+	if (!found && IsActive && NavCom != NULL && Path[0] == FACING_NONE) {
+		std::copy(route, route + ARRAY_SIZE(Path), Path);
+	}
+	PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
+}
+
+
+bool FootClass::Backs_To_Its_Goal(void) const
+{
+	if (!IsReverseDriving || !Can_Back_Out()) {
+		return(false);
+	}
+	int const length = BackOut::Length(Path, ARRAY_SIZE(Path));
+	return(length == 0 || (BackOut::Swing_At(Path, length) < 0 && BackOut::Backs_On(Travel_Facing().As_Dir8(), Path, ARRAY_SIZE(Path))));
+}
+
+
 DirType FootClass::Travel_Facing(void) const
 {
 	DirType facing = PrimaryFacing.Current();
@@ -1625,7 +1790,10 @@ int FootClass::Do_MISSION_GUARD(void)
 	// An aggressive unit always keeps a post: it hunts what it sees and walks back to it afterwards.
 	bool const aggressive = RTTI != RTTI_AIRCRAFT && !In_Air() && Stance::Hunts_In_Sight(Stance);
 	bool const healer_guard = RTTI != RTTI_AIRCRAFT && !In_Air() && !Stance::Stays_Put(Stance) && Heal_Kind() != HealerTriage::KIND_NONE;
-	if (RTTI != RTTI_AIRCRAFT && !In_Air() && (Rule->GuardLeash || GameModes::Is_Hill_Active() || aggressive || healer_guard)) {
+	bool const roams = TClass->HabitatTerms.IsLocked || (RTTI == RTTI_UNIT && static_cast<UnitClass const *>(this)->Class->IsJellyfish)
+		|| (RTTI == RTTI_INFANTRY && static_cast<InfantryClass const *>(this)->Class->IsDoggie && Team == NULL
+			&& House != NULL && House == House_From_HousesType(HouseTypeClass::From_Name("Neutral")));
+	if (!roams && RTTI != RTTI_AIRCRAFT && !In_Air() && (Rule->GuardLeash || GameModes::Is_Hill_Active() || aggressive || healer_guard)) {
 		Cell here = PositionCoord.As_Cell();
 		if (Status == 0 || GuardOrigin == Cell(0, 0)) {
 			GuardOrigin = here;
@@ -1697,12 +1865,32 @@ int FootClass::Do_MISSION_GUARD(void)
 		if (!Target_Something_Nearby(PositionCoord, (aggressive && !returning) ? THREAT_AREA : THREAT_RANGE)) {
 			Random_Animate();
 		} else if ((aggressive || healer_guard) && !returning && TarCom != NULL) {
-			if (!In_Range(TarCom, What_Weapon_Should_I_Use(TarCom))) {
+			int const guard_w = What_Weapon_Should_I_Use(TarCom);
+			WeaponTypeClass const * const guard_wp = Get_Class_Weapon_Data(guard_w)->Weapon;
+			bool const crane_repair = (RTTI == RTTI_UNIT && guard_wp != NULL)
+				&& HealerSupport::Is_Crane_Repairer(true, static_cast<UnitClass const *>(this)->Class->IsTurretEquipped, Combat_Damage(guard_w) < 0, guard_wp->UseSparkParticles);
+			if (!In_Range(TarCom, guard_w)) {
 				Approach_Target();
 				return(Current_Mission_Control().Normal_Delay());
 			}
-			if (healer_guard && NavCom != NULL && NavCom != &Map[GuardOrigin] && HeightAGL >= 0 && !TClass->IsSubterranean) {
-				Assign_Destination(NULL);
+			if (healer_guard && HeightAGL >= 0 && !TClass->IsSubterranean) {
+				if (NavCom == NULL && HealerSupport::Should_Close_For_Contact(crane_repair, Stance::Stays_Put(Stance) || On_Sticky_Post(), Distance(TarCom))) {
+					Approach_Target();
+				} else if (NavCom != NULL && NavCom != &Map[GuardOrigin]) {
+					bool nav_contact_ok = false;
+					if (crane_repair) {
+						Cell const navcell = NavCom->Center_Coord().As_Cell();
+						bool const water_only = Uses_Water_Surface_Only();
+						bool const nav_bridge = !water_only && Map.In_Local_Radar(navcell) && Map[navcell].IsUnderBridge;
+						int const nav_zone = Map.In_Local_Radar(navcell) ? Map.Get_Cell_Zone(navcell, TClass->MZone, nav_bridge) : -1;
+						nav_contact_ok = Map.In_Local_Radar(navcell)
+							&& ::Distance(NavCom->Center_Coord(), TarCom->Center_Coord()) <= HealerSupport::DIAGONAL_CONTACT_LEPTONS
+							&& Map[navcell].Is_Clear_To_Move(TClass->Speed, false, false, nav_zone, TClass->MZone, -1, !water_only);
+					}
+					if (HealerSupport::Should_Abort_Path_At_Range(crane_repair, Distance(TarCom), nav_contact_ok)) {
+						Assign_Destination(NULL);
+					}
+				}
 			}
 		}
 	}
@@ -2028,7 +2216,14 @@ void FootClass::Approach_Target(void)
 			}
 		}
 
-		if ((NavCom == NULL || In_Air() || chase) && (!inrange || !IsLocked || checkbuild)) {
+		WeaponTypeClass * const approach_wp = Get_Class_Weapon_Data(primary)->Weapon;
+		bool const crane_repair = (RTTI == RTTI_UNIT && !flyer && approach_wp != NULL && TarCom->RTTI != RTTI_BUILDING)
+			&& HealerSupport::Is_Crane_Repairer(true, static_cast<UnitClass const *>(this)->Class->IsTurretEquipped, Combat_Damage(primary) < 0, approach_wp->UseSparkParticles);
+		bool const crane_close_only = inrange && IsLocked && !checkbuild
+			&& NavCom == NULL && !Locomotion->Is_Moving() && RouteQueue.Count() == 0
+			&& HealerSupport::Should_Close_For_Contact(crane_repair, On_Sticky_Post() || Stance::Stays_Put(Stance), Distance(TarCom));
+
+		if ((NavCom == NULL || In_Air() || chase) && (!inrange || !IsLocked || checkbuild || crane_close_only)) {
 
 			/*
 			 * If a queued route exists, then advance to the next location on it.
@@ -2118,6 +2313,50 @@ void FootClass::Approach_Target(void)
 				&& (Map.Get_Cell_Zone(tcell, mzone, tarbridge) == here_zone || Cliff_Leap_Reaches(here, tcell, IsOnBridge, tarbridge))) {
 				trycell = tcell;
 				found = true;
+			}
+
+			// Prefer adjacent contact cells for rear-mounted crane repairers so the arm physically reaches the hull,
+			// falling back to outer range rings when adjacent cells are occupied.
+			if (!found && crane_repair && !checkbuild) {
+				bool const water_only = Uses_Water_Surface_Only();
+				int const cur_dist = Distance(TarCom);
+				int const max_ring = (crane_close_only && cur_dist <= HealerSupport::DIAGONAL_CONTACT_LEPTONS) ? 1 : 2;
+				for (int ring = 0; !found && ring < max_ring; ++ring) {
+					auto const offsets = HealerSupport::Order_Ring_Offsets(here.X, here.Y, tcell.X, tcell.Y, ring == 1);
+					for (HealerSupport::CellOffset const & off : offsets) {
+						Cell const cand(tcell.X + off.DX, tcell.Y + off.DY);
+						if (!Map.In_Local_Radar(cand)) {
+							continue;
+						}
+						Coord ccoord = cand.As_Coord();
+						ccoord.Z = Map.Get_Height_GL(ccoord);
+						bool const cand_bridge = !water_only && Map[cand].IsUnderBridge;
+						if (cand_bridge) {
+							ccoord.Z += BRIDGE_LEPTON_HEIGHT;
+						}
+						if (!TClass->In_Range(ccoord, TarCom, approach_wp)) {
+							continue;
+						}
+						int const cand_zone = Map.Get_Cell_Zone(cand, mzone, cand_bridge);
+						bool const zone_ok = (cand_zone == here_zone) || Cliff_Leap_Reaches(here, cand, !water_only && IsOnBridge, cand_bridge);
+						if (!zone_ok || !Map[cand].Is_Clear_To_Move(TClass->Speed, false, false, cand_zone, mzone, -1, !water_only)) {
+							continue;
+						}
+						int const destdist = std::max(abs(here.X - cand.X), abs(here.Y - cand.Y));
+						if (Search.Test_Cell_Walk(here, cand, this, Is_Moving_Onto_Bridge(), cand_bridge, MZONE_NONE) <= destdist + 8
+							|| Cliff_Leap_Reaches(here, cand, Is_Moving_Onto_Bridge(), cand_bridge)) {
+							trycell = cand;
+							found = true;
+							break;
+						}
+					}
+				}
+				if (crane_close_only) {
+					if (found) {
+						Assign_Destination(&Map[trycell]);
+					}
+					return;
+				}
 			}
 
 			/*
@@ -2459,6 +2698,11 @@ int FootClass::Do_MISSION_GUARD_AREA(void)
  *=============================================================================================*/
 bool FootClass::Unlimbo(Coord const & coord, Dir256 dir)
 {
+	if (BadlandsFlood::Water_Level() && RTTI != RTTI_AIRCRAFT) {
+		Cell const at = Habitat::Is_In_Pod(*this) ? Locomotion->Destination().As_Cell() : coord.As_Cell();
+		if (BadlandsFlood::Is_Closed(at) && BadlandsFlood::Blocks_Move(CELL_NONE, at, TClass->Speed, false,
+			Map[at].IsUnderBridge && Map[at].IsBridgeTraversable && (IsOnBridge || coord.Z >= Map[at].Height * LEVEL_LEPTON_H + BRIDGE_LEPTON_HEIGHT), false)) return false;
+	}
 	// Asked here, as ObjectClass::Unlimbo skips Can_Enter_Cell while ScenarioInit is set.
 	// A drop pod enters the map beside the cell it comes down on.
 	if (TClass->HabitatTerms.IsLocked && !Habitat::Allows(*TClass, Map[Habitat::Is_In_Pod(*this) ? Locomotion->Destination() : coord], IsOnBridge)) {
@@ -3093,8 +3337,23 @@ void FootClass::Per_Cell_Process(PCPType why)
 		}
 
 		if ((Mission == MISSION_RESCUE || Mission == MISSION_GUARD_AREA || Mission == MISSION_ATTACK || Mission == MISSION_HUNT) && inrange && RouteQueue.Count() == 0) {
-			Assign_Destination(NULL);
-			Path[0] = FACING_NONE;
+			WeaponTypeClass const * const pwp = Get_Class_Weapon_Data(primary)->Weapon;
+			bool const crane_repair = (RTTI == RTTI_UNIT && pwp != NULL)
+				&& HealerSupport::Is_Crane_Repairer(true, static_cast<UnitClass const *>(this)->Class->IsTurretEquipped, Combat_Damage(primary) < 0, pwp->UseSparkParticles);
+			bool nav_contact_ok = false;
+			if (crane_repair && NavCom != NULL) {
+				Cell const navcell = NavCom->Center_Coord().As_Cell();
+				bool const water_only = Uses_Water_Surface_Only();
+				bool const nav_bridge = !water_only && Map.In_Local_Radar(navcell) && Map[navcell].IsUnderBridge;
+				int const nav_zone = Map.In_Local_Radar(navcell) ? Map.Get_Cell_Zone(navcell, TClass->MZone, nav_bridge) : -1;
+				nav_contact_ok = Map.In_Local_Radar(navcell)
+					&& ::Distance(NavCom->Center_Coord(), TarCom->Center_Coord()) <= HealerSupport::DIAGONAL_CONTACT_LEPTONS
+					&& Map[navcell].Is_Clear_To_Move(TClass->Speed, false, false, nav_zone, TClass->MZone, -1, !water_only);
+			}
+			if (HealerSupport::Should_Abort_Path_At_Range(crane_repair, Distance(TarCom), nav_contact_ok)) {
+				Assign_Destination(NULL);
+				Path[0] = FACING_NONE;
+			}
 		}
 
 		cell = PositionCell;
@@ -3727,7 +3986,10 @@ int FootClass::Rescue_Mission(AbstractClass * tarcom)
 void FootClass::Death_Announcement(TechnoClass const * ) const
 {
 	MissionTrace::Log("death of %s (house %d, own %d)", TClass->IniName.c_str(), House != NULL ? (int)House->HeapID : -1, (int)IsOwnedByPlayer);
-	if (!TClass->IsInsignificant && !TClass->IsSpawned && IsOwnedByPlayer) {
+	// A borrowed craft (a support strike, a delivery that has unloaded) was never the player's to command. One shot down
+	// with troops still aboard does cost him units.
+	bool const borrowed = IsALoaner && !Cargo.Is_Something_Attached();
+	if (!TClass->IsInsignificant && !TClass->IsSpawned && !borrowed && IsOwnedByPlayer) {
 		LastRadarEventCell = Destination_Coord().As_Cell();
 		VoxType line = VOX_NONE;
 		if (RTTI == RTTI_UNIT) {
@@ -3955,6 +4217,14 @@ MoveType FootClass::Can_Enter_Cell(CellClass const * cell, FacingType, int cell_
 }
 
 
+static bool Is_Wharf_Deck(CellClass const & cell)
+{
+	auto const & wharves = HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_WHARVES];
+	int const piece = int(cell.ITType) - wharves.FirstTile;
+	return(piece > 0 && piece < wharves.Room && HalfCliff::Is_Wharf_Deck(IsometricTileTypeClass::Further_Set(cell.ITType), piece));
+}
+
+
 /// <summary>
 /// Determines if this object can step between two adjacent cells.
 /// This routine is used by the Can_Enter_Cell logic to police elevation changes. The step is
@@ -3982,6 +4252,25 @@ MoveType FootClass::Can_Reach(CellClass const * current_cell, FacingType facing,
 	if (facing != FACING_NONE) {
 		if (adjacent_cell == NULL || current_cell == NULL) {
 			return(MOVE_OK);
+		}
+
+		if (!water_only && Ground[LAND_WATER].Cost[TClass->Speed] == 0 && (facing & 1) && (Is_Wharf_Deck(*current_cell) || Is_Wharf_Deck(*adjacent_cell))) {
+			int const level = cell_height != -1
+				? cell_height
+				: (adjacent_cell->Height + (adjacent_cell->IsUnderBridge && IsOnBridge ? adjacent_cell->Bridge_Height_Levels() : 0));
+			auto const at_level = [level](CellClass const & cell) {
+				return((cell.Height == level && cell.Land_Type() != LAND_WATER)
+					|| (cell.IsUnderBridge && cell.IsBridgeTraversable && cell.Height + cell.Bridge_Height_Levels() == level));
+			};
+			if (!at_level(*adjacent_cell) || !at_level(*current_cell)) {
+				return(MOVE_NO);
+			}
+			for (FacingType const side : {Facing_Sub(facing, FACING_45), Facing_Add(facing, FACING_45)}) {
+				CellClass const & flank = adjacent_cell->Adjacent_Cell(side);
+				if (!at_level(flank) || Can_Enter_Cell(&flank, side, level, adjacent_cell) == MOVE_NO) {
+					return(MOVE_NO);
+				}
+			}
 		}
 
 		if (!water_only && TClass->IsTrain && (current_cell->Is_Overlay_Elevated_Rail() || adjacent_cell->Is_Overlay_Elevated_Rail())) {
@@ -4584,17 +4873,30 @@ void FootClass::AI(void)
 		}
 
 		if (Locomotion != NULL && !IsSinking && !IsFalling) {
+			Coord const before = PositionCoord;
 			Locomotion->Process();
 			if (!IsActive) {
 				return;
 			}
 			int const walk_rate = WalkRateLogic::Sanitize_Walk_Rate(TClass->WalkRate, 1);
-			if (Locomotion->Is_Moving_Now() && (Frame % walk_rate) == 0) {
-				/*
-				**	A reversing walker runs its cycle backwards from the frame it shows, so the legs never jump
-				**	when reversing starts or ends, and at ReverseSpeed of the beats, so the feet keep pace with
-				**	the ground. The counter is read only by drawing and sound and may go below zero.
-				*/
+			bool const walker = RTTI == RTTI_UNIT && (TClass->Locomotor == CLSID_MechLocomotion || TClass->Locomotor == CLSID_WalkLocomotion);
+			if (walker && (PositionCoord != before || PrimaryFacing.Is_Rotating())) {
+				// Actual ground travel already includes Current_Speed, traction and Mech_Speed_Permille.
+				Coord after = PositionCoord;
+				after.Z = before.Z;
+				int const distance = after.Distance_To(before);
+				int const nominal = std::max(1, int(TClass->MaxSpeed));
+				int const period = nominal * walk_rate;
+				int const travel = distance > 0 ? distance : (PrimaryFacing.Is_Rotating() ? nominal : 0);
+				if (travel <= CELL_LEPTON_W) {
+					// Distribute fractional steps across ticks without introducing unsaved simulation state.
+					int const phase = int((static_cast<unsigned long long>(Frame) * travel) % period);
+					int const steps = (travel + period - 1 - phase) / period;
+					int const previous = TotalFramesWalked;
+					TotalFramesWalked += IsReverseDriving ? -steps : steps;
+					if (steps > 0) MechPrint::Sprite_Step(*static_cast<UnitClass *>(this), previous, TotalFramesWalked);
+				}
+			} else if (!walker && Locomotion->Is_Moving_Now() && (Frame % walk_rate) == 0) {
 				if (!IsReverseDriving) {
 					TotalFramesWalked++;
 				} else if (ReverseMove::Walk_Beat_Steps(Frame / walk_rate, Rule->ReverseSpeed)) {
@@ -4971,6 +5273,13 @@ void FootClass::Serialize(SaveStreamClass & stream)
 		WildBorn = WildQuiet = WildStrikes = WildSlowUntil = WildSlowPercent = 0;
 		WildIsFleeing = WildIsDrying = false;
 	}
+	if (stream.Version() >= SaveStamps::Turns_Posts_Pads) {
+		stream.Serialize(GuardOrigin);
+		stream.Serialize(GuardChased);
+	} else if (stream.Is_Loading()) {
+		GuardOrigin = Cell(0, 0);
+		GuardChased = false;
+	}
 	if (stream.Is_Loading()) {
 		OrderGroupFrame = -1;
 	}
@@ -5194,7 +5503,20 @@ bool FootClass::Link_Knockback(InfantryPhysics::KnockbackState const & state, in
 		return(true);
 	}
 
-	Coord const resume_dest = (state.Mode == InfantryPhysics::MODE_NUDGE) ? Locomotion->Destination() : COORD_NONE;
+	Coord resume_dest = Locomotion->Destination();
+	if (resume_dest == COORD_NONE && NavCom != NULL) {
+		resume_dest = (NavCom->RTTI == RTTI_BUILDING && static_cast<BuildingClass const *>(NavCom)->Is_Multi_Dock())
+			? static_cast<BuildingClass const *>(NavCom)->Docking_Coord_For(this)
+			: NavCom->Destination_Coord();
+	}
+	if (inf->MoveFireCell != nullptr && state.Mode != InfantryPhysics::MODE_NUDGE) {
+		if (NavCom == NULL) {
+			NavCom = inf->MoveFireCell;
+		}
+		if (resume_dest == COORD_NONE) {
+			resume_dest = inf->MoveFireCell->Destination_Coord();
+		}
+	}
 	// Clear both current and reserved sub-cell occupy bits before the piggyback locomotor lifts the soldier.
 	Clear_Occupy_Bit(PositionCoord);
 	Locomotion->Mark_All_Occupation_Bits(MARK_UP);
@@ -5520,33 +5842,32 @@ void FootClass::Draw_Action_Line(void) const
 	}
 
 	if (TarCom != NULL) {
-		Draw_Action_Line_Segment(*CompositeSurface, Turret_Coord(), Predict_Target_Coord(), UIControls.Target_Line_Style(), 3, 4, 64);
+		Draw_Action_Line_Segment(*CompositeSurface, Action_Spot_Middle(this, Turret_Coord()), Action_Spot_Middle(TarCom, TarCom->As_Coord()), UIControls.Target_Line_Style(), 3, 4, 64);
 	}
 
 	if (NavCom != NULL) {
 		AbstractClass * destination = RouteQueue.Count() ? RouteQueue[RouteQueue.Count() - 1] : NavCom;
-		Coord end_coord = Action_Line_Coord(destination);
-		Draw_Action_Line_Segment(*CompositeSurface, PositionCoord, end_coord, UIControls.Movement_Line_Style(), 3, 4, 128);
+		Draw_Action_Line_Segment(*CompositeSurface, Action_Spot_Middle(this, PositionCoord), Action_Line_Spot(destination), UIControls.Movement_Line_Style(), 3, 4, 128);
 
 		if (UIControls.IsShowNavComQueueLines) {
-			Draw_Navigation_Queue_Lines(end_coord);
+			Draw_Navigation_Queue_Lines(destination);
 		}
 	}
 }
 
 
 /// <summary>
-/// Draws the queued destinations as a chain of lines that starts at the coordinate given.
+/// Draws the queued destinations as a chain of lines that starts at the destination given.
 /// </summary>
-void FootClass::Draw_Navigation_Queue_Lines(Coord const & from) const
+void FootClass::Draw_Navigation_Queue_Lines(AbstractClass const * from) const
 {
-	Coord start_coord = from;
+	ActionSpot start = Action_Line_Spot(from);
 	for (int index = 0; index < NavQueue.Count(); index++) {
 		AbstractClass * target = NavQueue[index];
 		if (target != NULL) {
-			Coord end_coord = Action_Line_Coord(target);
-			Draw_Action_Line_Segment(*CompositeSurface, start_coord, end_coord, UIControls.Navigation_Queue_Line_Style(), 3, 4, 128);
-			start_coord = end_coord;
+			ActionSpot const end = Action_Line_Spot(target);
+			Draw_Action_Line_Segment(*CompositeSurface, start, end, UIControls.Navigation_Queue_Line_Style(), 3, 4, 128);
+			start = end;
 		}
 	}
 }
@@ -5583,8 +5904,19 @@ bool FootClass::Should_Delete_Off_Map(void)
 	if (Team != NULL && !Team->Is_Leaving_Map()) {
 		return(false);
 	}
-	if (TClass->IsTrain && NavCom != NULL && Map.In_Local_Radar(NavCom->Center_Coord())) {
-		return(false);
+	if (TClass->IsTrain) {
+		if (!Map.In_Radar(PositionCell)) {
+			return(true);
+		}
+		if (NavCom != NULL) {
+			Cell const nav_cell = NavCom->Destination_Coord().As_Cell();
+			if (Map.In_Local_Radar(nav_cell)) {
+				return(false);
+			}
+			if (Map.In_Radar(nav_cell) && PositionCell != nav_cell) {
+				return(false);
+			}
+		}
 	}
 	return(true);
 }
@@ -6761,6 +7093,7 @@ bool FootClass::Is_LZ_Clear(AbstractClass * target) const
 	if (target == NULL) return(false);
 	Cell cell = target->Center_Coord().As_Cell();
 	if (!Map.In_Playable_Radar(cell)) return(false);
+	if (BadlandsFlood::Is_Closed(cell) && !(Map[cell].IsUnderBridge && Map[cell].IsBridgeTraversable)) return false;
 
 	/*
 	**	If the requested landing location is occupied, then only consider that location

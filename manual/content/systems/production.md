@@ -77,6 +77,13 @@ The first structure found carrying the primary flag is taken immediately; otherw
 The value is matched against the engine's object-kind names without regard to case, and a name it does not recognize leaves the type a non-factory. Four of the names it does recognize — `Unit`, `Infantry`, `Aircraft` and `Building` — stand for objects on the map rather than for object types. The player's factory search tests the value against the product's own kind name, which is always the `...Type` form, so a structure carrying one of the short names never produces for a player — while still raising the multiple-factory divisor for its category. A computer house's building-driven production accepts the short names, so the same structure produces the computer's current choice normally. Write `UnitType`, `InfantryType`, `AircraftType` or `BuildingType` to get a factory that works for both.
 :::
 
+### Captured First War factories
+
+In Definitive games, either side can capture these structures with an [engineer](/systems/capture/#capturing-a-non-allied-structure). Each product requires its own factory and the appropriate tech level.
+
+- The OLL War Factory (`GAOLLW`) adds the Heavy Tank (`3TNK`), Gurkha RPV scout (`TRUCK2`), [M548 Minelayer and 6x6 Supply Truck](/keys/landmine/#m548-minelayer) and [Mobile Radar Jammer](/systems/cloaking/#mobile-radar-jammer).
+- The Civilian Helipad (`CAHPAD`) builds the Apache Longbow (`HELI`), Mi-24 Hind (`HIND`) and CH-47 Chinook (`TRAN`). It has one [rearming dock](/systems/aircraft-operations/#ordering-an-aircraft-to-a-busy-dock) for the Longbow or Hind. The Hind carries four soldiers and the Chinook carries ten.
+
 ### The primary factory
 
 One structure of each kind may be flagged as the primary factory. Because the search returns it as soon as it is seen, the primary is where a player's production is charged and where the finished object comes out. Toggling it clears the flag from every structure this house owns on the map whose `Factory=` names the same kind, then sets it on the chosen one — toggling the current primary itself only clears it, leaving none — and announces the change to a player-controlled house. A structure loses the flag when it is captured, and an [`IsMobileWar=yes`](/keys/ismobilewar/) structure runs that toggle on itself as it opens.

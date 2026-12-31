@@ -312,6 +312,14 @@ Spawns:
   "ParticleSystemTypeClass::Spawns": {verdict: distinct}
   "VoxelAnimTypeClass::Spawns": {verdict: distinct}
 
+SpecialAnimZAdjust:
+  "BuildingTypeClass::AnimData[BANIM_SPECIAL_ONE].ZAdjust":
+    verdict: distinct
+    absorbs: ["BuildingTypeClass::None"]
+    note: >-
+      read first from the Image= art entry; if omitted there, falls back to
+      the building's own art entry before keeping its default
+
 Speed:
   "TechnoTypeClass::maxspeed": {verdict: distinct}
   "WeaponTypeClass::MaxSpeed": {verdict: distinct}

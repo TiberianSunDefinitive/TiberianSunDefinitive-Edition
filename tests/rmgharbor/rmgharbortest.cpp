@@ -130,6 +130,7 @@ bool Is_Piece(Put const * put, int set, int piece)
 
 int main()
 {
+	Check(ROAD_TO_QUAY >= 20, "a quay can reach across twenty clear cells");
 	// The table.
 	Item item;
 	Check(Read_Item("SEINEMX,seinem,x,moored,10", item) && item.Name == "SEINEMX" && item.Kind == "seinem" && item.Faces == Way::X && item.Places == MOORED && item.Weight == 10, "a boat of the table");
@@ -235,7 +236,7 @@ int main()
 			board.Cells[board.Index(x, y)].Is = Land::CLOSED;
 		}
 	}
-	Check(Try(board, starts, south, design.Core, harbor) == Fault::APART, "nor across a whole strait");
+	Check(Try(board, starts, south, design.Core, harbor) == Fault::WATER, "a deck needs one cell of open water before the opposite bank");
 	board = Island(false);
 	for (int x = 58; x < 70; x++) {
 		board.Cells[board.Index(x, LAST - 1)].Is = Land::CLOSED;
@@ -246,9 +247,15 @@ int main()
 	Check(Try(board, starts, south, design.Core, harbor) == Fault::EDGE, "and its deck is left by its slope alone");
 	Plan plan = design.Core;
 	plan.Mole = {{3, 3}, {3, 4}};
-	Check(Try(Island(false), starts, south, plan, harbor) == Fault::NONE && Is_Piece(Put_At(harbor, south.At(3, 3)), HalfCliff::FURTHER_BREAKWATERS, 8), "a breakwater of two ends");
-	plan.Mole = {{3, 5}};
-	Check(Try(Island(false), starts, south, plan, harbor) == Fault::PIECES, "but none in the place of the deck");
+	Check(Try(Island(false), starts, south, plan, harbor) == Fault::SHORE, "a breakwater must start at the shore");
+	plan.Mole = {{3, 2}, {3, 3}, {3, 4}};
+	Check(Try(Island(false), starts, south, plan, harbor) == Fault::NONE
+		&& Is_Piece(Put_At(harbor, south.At(3, 2)), HalfCliff::FURTHER_BREAKWATERS, 1)
+		&& Is_Piece(Put_At(harbor, south.At(3, 3)), HalfCliff::FURTHER_BREAKWATERS, 1)
+		&& Is_Piece(Put_At(harbor, south.At(3, 4)), HalfCliff::FURTHER_BREAKWATERS, 6),
+		"the root connects north to shore and south to the mole, with a north-facing tip");
+	plan.Mole.push_back({3, 5});
+	Check(Try(Island(false), starts, south, plan, harbor) == Fault::PIECES, "a breakwater cannot occupy the deck");
 
 	// The search on a map with four sides.
 	Country country;
@@ -405,6 +412,27 @@ int main()
 			&& pat >= 0 && tk_table[pat].Width == (along_x ? 1 : 4) && tk_table[pat].Height == (along_x ? 4 : 1);
 	}
 	Check(tk_orient_ok, "Tokyo maritime and gantry footprints (7x2, 5x2, 4x1, 3x5, 4x3) orient on all 4 shores");
+
+	// A quay goes where a road is near, however much better the houses speak for another place, and not where it was refused.
+	{
+		Country lone;
+		lone.Area = Island(true);
+		lone.Starts = {{80, 80}};
+		lone.Settled = {{70, 112}};
+		lone.Sum = SUM;
+		Report seen;
+		std::vector<Harbor> const by_houses = Find_Harbor(lone, table, Sort::VILLAGE, seen, Source{8502});
+		for (int x = 60; x < 100; x++) {
+			lone.Area.Cells[lone.Area.Index(x, FIRST + 5)].IsRoad = true;
+		}
+		std::vector<Harbor> const by_road = Find_Harbor(lone, table, Sort::VILLAGE, seen, Source{8502});
+		Check(!by_houses.empty() && by_houses[0].At.Y == LAST && !by_road.empty() && by_road[0].At.Y == FIRST, "a village goes where a road is near");
+		if (!by_road.empty()) {
+			lone.Refused.push_back({by_road[0].At.X, by_road[0].At.Y});
+			std::vector<Harbor> const other = Find_Harbor(lone, table, Sort::VILLAGE, seen, Source{8502});
+			Check(!other.empty() && Cells_To({other[0].At.X, other[0].At.Y}, lone.Refused) >= 6, "and not to a place that was refused");
+		}
+	}
 
 	Country tk_country;
 	tk_country.Area = Island(true);

@@ -253,16 +253,20 @@ static void Test_Lists(void)
 static void Test_Stages(void)
 {
 	int count[4][STAGES] = {};
+	int boundary = 0;
 	float const at[4] = { 1.0f, 2.0f, 4.0f, 9.0f };
 	for (int i = 0; i < 4; ++i) {
 		for (int k = 0; k < 1000; ++k) {
-			++count[i][Stage_At(at[i], Hash(uint32_t(k), uint32_t(i), 5u))];
+			uint32_t const hash = Hash(uint32_t(k), uint32_t(i), 5u);
+			if (i == 0 && (hash & 0xffffu) == 0xffffu) ++boundary;
+			++count[i][Stage_At(at[i], hash)];
 		}
 	}
-	Check(count[0][2] == 1000, "beside Tiberium all are changed");
-	Check(count[1][2] > 700 && count[1][2] < 1000 && count[1][0] == 0, "within two cells most are");
-	Check(count[2][1] > 700, "further out most are touched");
-	Check(count[3][0] == 1000, "and far from it none");
+	Check(count[0][2] == 1000 - boundary && count[0][1] == boundary, "at one cell only the outer boundary can be touched");
+	Check(Stage_At(1.0f, 0xffffu) == 1 && Stage_At(1.0f, 0xfffeu) == 2, "the exact changed boundary belongs to the touched belt");
+	Check(count[1][1] == 1000, "at two cells all plants are touched");
+	Check(Stage_At(2.8f, 0u) == 1 && Stage_At(2.8f, 0xffffu) == 0, "the touched belt varies around 2.8 cells");
+	Check(count[2][0] == 1000 && count[3][0] == 1000, "at four cells and beyond all plants are healthy");
 }
 
 

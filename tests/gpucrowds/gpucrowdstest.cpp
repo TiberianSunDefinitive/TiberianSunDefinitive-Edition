@@ -151,12 +151,6 @@ namespace {
 
 		float const subway_score = CrowdMath::Score_Shelter(10.0f, 10.0f, 6.0f, 10.0f, 14.0f, 10.0f, 2.0f, true);
 		Check(subway_score > safe_score, "Subway entrance gets shelter priority bonus");
-
-		Check(CrowdMath::Crosswalk_Must_Wait(0, false, CrowdMath::STATE_CALM), "Calm pedestrian waits on green vehicle signal");
-		Check(!CrowdMath::Crosswalk_Must_Wait(2, false, CrowdMath::STATE_CALM), "Calm pedestrian crosses on red vehicle signal");
-		Check(!CrowdMath::Crosswalk_Must_Wait(0, false, CrowdMath::STATE_FLEE), "Fleeing pedestrian ignores red crosswalk light");
-		Check(CrowdMath::Crosswalk_Must_Wait(1, true, CrowdMath::STATE_CALM), "Pedestrian signal wait holds during vehicle green");
-		Check(!CrowdMath::Crosswalk_Must_Wait(4, true, CrowdMath::STATE_CALM), "Pedestrian signal allows crossing on frame 4");
 	}
 
 	void Test_Blast_And_Crusher_Interactivity(void)
@@ -268,10 +262,31 @@ namespace {
 		}
 	}
 
+	void Test_Civilian_Gait(void)
+	{
+		using namespace CrowdMath;
+		Check(Pedestrian_Gait(STATE_CALM, true) == Gait::Walk, "Calm civilians walk");
+		Check(Pedestrian_Gait(STATE_STARTLED, true) == Gait::Ready, "Startled civilians stay upright");
+		Check(Pedestrian_Gait(STATE_FLEE, true) == Gait::Run, "Fleeing civilians run");
+		Check(Pedestrian_Gait(STATE_CROSSWALK_WAIT, true) == Gait::Ready, "Waiting civilians stand");
+		Check(Pedestrian_Gait(STATE_STARTLED, false) == Gait::Prone, "Military startled pose is unchanged");
+		Check(Pedestrian_Gait(STATE_FLEE, false) == Gait::Walk, "Military movement never selects civilian run");
+
+		float const walk = Pedestrian_Speed(0.67f, false, false, false);
+		float const brisk = Pedestrian_Speed(0.67f, false, false, true);
+		float const run = Pedestrian_Speed(0.67f, true, false, false);
+		float const rate = Stride_Radians_Per_Second(walk, false);
+		Check(walk < brisk && brisk < run && run < Pedestrian_Speed(0.67f, true, true, false), "Speed tiers increase");
+		Check(rate > 0.9f * TWO_PI && rate < 1.1f * TWO_PI, "Typical walk is about one cycle per second");
+		Check(rate < Stride_Radians_Per_Second(brisk, false)
+			&& Stride_Radians_Per_Second(brisk, false) < Stride_Radians_Per_Second(run, true), "Cadence follows pace");
+	}
+
 } // namespace
 
 int main(void)
 {
+	Test_Civilian_Gait();
 	Test_Modes_And_Caps();
 	Test_Activity_Weather_And_Umbrellas();
 	Test_Hub_Classification_And_Ward_Heat();

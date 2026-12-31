@@ -1,6 +1,7 @@
 $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2, v_texcoord3
 
 #include <bgfx_shader.sh>
+#include "viewgrid.sh"
 #include "gpumuzzle_flame.sh"
 
 /*
@@ -22,7 +23,7 @@ SAMPLER2D(s_muzzleGeom,  2);
 // gpumesh_common.sh.
 bool Is_Mesh_Mark(float mark)
 {
-	return mark > 160.5 && mark < 191.5 && fract(mark * 0.5) > 0.25;
+	return mark > 160.5 && mark < 191.5;
 }
 
 void main()
@@ -32,7 +33,8 @@ void main()
 	if (tact.x < clip.x || tact.y < clip.y || tact.x >= clip.z || tact.y >= clip.w) {
 		discard;
 	}
-	vec2 cell = (floor(tact) + 0.5) * u_muzzleParams[0].xy;
+	float grid = Grid_Density();
+	vec2 cell = (floor(tact * grid) + 0.5) / grid * u_muzzleParams[0].xy;
 	float seen = 1.0;
 	bool own = false;
 	if (u_muzzleParams[0].w > 0.5) {
@@ -51,7 +53,7 @@ void main()
 			discard;
 		}
 	}
-	vec2 flame = Muzzle_Flame(v_texcoord0.xy, v_texcoord0.z, v_texcoord0.w, v_texcoord2.y, v_texcoord2.x, v_texcoord1.w, v_texcoord2.z);
+	vec2 flame = Muzzle_Flame(v_texcoord0.xy, v_texcoord0.z, v_texcoord0.w, v_texcoord2.y, v_texcoord2.x, v_texcoord1.w, v_texcoord2.z / grid);
 	vec3 light = clamp(Muzzle_Light(flame, v_color0.rgb) * v_texcoord2.w * seen, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 	gl_FragColor = vec4(light, 0.0);
 }

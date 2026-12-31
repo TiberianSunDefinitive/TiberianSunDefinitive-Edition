@@ -87,7 +87,11 @@ enum BulletVisualKind : uint8_t {
 	BULLET_VIS_SHELL_120MM,
 	BULLET_VIS_TORPEDO_PLASMA,
 	BULLET_VIS_PULSE_BALL,
-	BULLET_VIS_CRYSTAL_SHARD
+	BULLET_VIS_CRYSTAL_SHARD,
+	BULLET_VIS_DISCUS,
+	BULLET_VIS_CANISTER,
+	BULLET_VIS_WEB,
+	BULLET_VIS_BOMB_120MM
 };
 
 inline BulletVisualKind Classify_Bullet(
@@ -98,7 +102,13 @@ inline BulletVisualKind Classify_Bullet(
 	int shader_shell_kind,
 	bool is_free_fall = false)
 {
-	if (invisible || is_free_fall || Is_Free_Fall_Bomb_Bullet(ini_name)) {
+	if (invisible) {
+		return BULLET_VIS_NONE;
+	}
+	if (Is_Free_Fall_Bomb_Bullet(ini_name) || (is_free_fall && Match_Any(ini_name, graphic_name, "120MM"))) {
+		return BULLET_VIS_BOMB_120MM;
+	}
+	if (is_free_fall) {
 		return BULLET_VIS_NONE;
 	}
 	if (is_hover_rocket) {
@@ -109,6 +119,16 @@ inline BulletVisualKind Classify_Bullet(
 	}
 	if (shader_shell_kind == 2) {
 		return BULLET_VIS_JUGG_90;
+	}
+	// The disc thrown out of a garrisoned structure names a picture, DISC, that no archive holds.
+	if (Equals_No_Case(ini_name, "Lobbed") || Match_Any(ini_name, graphic_name, "DISC") || Match_Any(ini_name, graphic_name, "DISCUS")) {
+		return BULLET_VIS_DISCUS;
+	}
+	if (Equals_No_Case(ini_name, "Lobbed2") || Match_Any(ini_name, graphic_name, "CANISTER")) {
+		return BULLET_VIS_CANISTER;
+	}
+	if (Equals_No_Case(ini_name, "WebCapsule") || Match_Any(ini_name, graphic_name, "WEB")) {
+		return BULLET_VIS_WEB;
 	}
 	if (Match_Any(ini_name, graphic_name, "PulsPr")
 		|| Match_Any(ini_name, graphic_name, "PULSBALL")
@@ -148,6 +168,22 @@ inline BulletVisualKind Classify_Bullet(
 		return BULLET_VIS_SHELL_120MM;
 	}
 	return BULLET_VIS_NONE;
+}
+
+struct ProjectileStyle {
+	float HalfLength, HalfWidth, Spin;
+	float R, G, B;
+};
+
+inline ProjectileStyle Projectile_Style(BulletVisualKind kind)
+{
+	switch (kind) {
+		case BULLET_VIS_DISCUS: return { 5.4f, 2.7f, 22.0f, 0.76f, 0.80f, 0.86f };
+		case BULLET_VIS_CANISTER: return { 4.0f, 2.3f, 7.0f, 0.72f, 0.92f, 0.22f };
+		case BULLET_VIS_WEB: return { 3.6f, 3.2f, 0.0f, 0.62f, 0.91f, 1.0f };
+		case BULLET_VIS_BOMB_120MM: return { 5.5f, 2.3f, 0.0f, 1.0f, 0.72f, 0.23f };
+		default: return {};
+	}
 }
 
 inline bool Is_Trail_Bullet(BulletVisualKind kind)
@@ -200,7 +236,10 @@ enum AnimReplaceKind : uint8_t {
 	ANIM_REP_EXPLOSION_FIREBALL,
 	ANIM_REP_EXPLOSION_SMOKE_PUFF,
 	ANIM_REP_EXPLOSION_SPARK,
-	ANIM_REP_CHEM_SPLASH
+	ANIM_REP_CHEM_SPLASH,
+	ANIM_REP_MUZZLE,
+	ANIM_REP_METAL,
+	ANIM_REP_METEOR_SHARD
 };
 
 enum SmokeStyle : uint8_t {
@@ -222,6 +261,52 @@ struct AnimClassification {
 	AnimReplaceKind Kind = ANIM_REP_NONE;
 	uint8_t SubKind = 0;		// SmokeStyle, splash tier (1..3), dust ring tier (0..2), pod/rotor flag.
 };
+
+struct MuzzleDirection {
+	float X, Y;
+};
+
+inline MuzzleDirection Muzzle_Direction(uint8_t facing)
+{
+	constexpr float d = 0.70710678f;
+	constexpr MuzzleDirection directions[] = {
+		{0, -1}, {d, -d}, {1, 0}, {d, d}, {0, 1}, {-d, d}, {-1, 0}, {-d, -d}
+	};
+	return directions[facing & 7];
+}
+
+inline AnimClassification Classify_Fragment_Or_Flash(char const * name)
+{
+	if (!name || !*name) return {};
+	if (*name == 'M' || *name == 'm') {
+		if (Equals_No_Case(name, "METDEBRI")) return { ANIM_REP_METEOR_SHARD, 0 };
+		static constexpr char const * flashes[] = {
+			"MGUN-N", "MGUN-NE", "MGUN-E", "MGUN-SE", "MGUN-S", "MGUN-SW", "MGUN-W", "MGUN-NW"
+		};
+		for (uint8_t i = 0; i < 8; ++i) {
+			if (Equals_No_Case(name, flashes[i])) return { ANIM_REP_MUZZLE, i };
+		}
+	}
+	if (*name == 'D' || *name == 'd') {
+		// The tenth pair drops the I to fit the original eight-character stem.
+		if (Equals_No_Case(name, "DBRS10LG") || Equals_No_Case(name, "DBRIS10LG")) return { ANIM_REP_METAL, 10 };
+		if (Equals_No_Case(name, "DBRS10SM") || Equals_No_Case(name, "DBRIS10SM")) return { ANIM_REP_METAL, 20 };
+		if (std::strlen(name) == 8 && name[5] >= '1' && name[5] <= '9') {
+			char prefix[] = { name[0], name[1], name[2], name[3], name[4], 0 };
+			if (Equals_No_Case(prefix, "DBRIS")) {
+				if (Equals_No_Case(name + 6, "LG")) return { ANIM_REP_METAL, uint8_t(name[5] - '0') };
+				if (Equals_No_Case(name + 6, "SM")) return { ANIM_REP_METAL, uint8_t(10 + name[5] - '0') };
+			}
+		}
+	}
+	return {};
+}
+
+inline float Fragment_Half_Length(AnimClassification cls)
+{
+	if (cls.Kind == ANIM_REP_METEOR_SHARD) return 5.0f;
+	return cls.SubKind > 10 ? 2.8f : 4.6f;
+}
 
 inline AnimClassification Classify_Anim(
 	char const * ini_name,
@@ -331,6 +416,10 @@ inline AnimClassification Classify_Anim(
 	if (Match_Any(ini_name, graphic_name, "CHEMSPLT")) {
 		return AnimClassification{ ANIM_REP_CHEM_SPLASH, 0 };
 	}
+	auto const effect = Classify_Fragment_Or_Flash(ini_name);
+	if (effect.Kind != ANIM_REP_NONE) return effect;
+	auto const graphic = Classify_Fragment_Or_Flash(graphic_name);
+	if (graphic.Kind != ANIM_REP_NONE) return graphic;
 	// Tiered weapon/warhead fireball explosions (SubKind = blast diameter tier px).
 	if (Match_Any(ini_name, graphic_name, "TWLT100") || Match_Any(ini_name, graphic_name, "TWLT100I")) {
 		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 100 };

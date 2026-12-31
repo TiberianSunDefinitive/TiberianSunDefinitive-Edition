@@ -369,7 +369,7 @@ void GpuGrass_Prepare(float const * instances, uint32_t count, bool on,
 				continue;
 			}
 			CellClass const & cc = Map[c];
-			bool const clear = cc.Overlay == OVERLAY_NONE && cc.Smudge == SMUDGE_NONE && cc.Cell_Building() == nullptr && cc.Cell_Terrain() == nullptr;
+			bool const clear = cc.Overlay == OVERLAY_NONE && cc.Smudge == SMUDGE_NONE && cc.Cell_Building() == nullptr && cc.Cell_Terrain() == nullptr && cc.Land_Type() != LAND_ROAD;
 			Set_Mask(cx, cy, clear);
 			_Blades.insert(_Blades.end(), t, t + INSTANCE_FLOATS);
 		}
@@ -417,8 +417,12 @@ void GpuGrass_Submit(GpuGrassFrame const & f)
 	float const * g = f.Ground;
 	float const * gr = f.Grass;
 	bool const calm = gr[3] > 0.5f;
+	// Base density on visible diamond area so scrolling across a grass boundary leaves existing blades in place.
+	int const cell_area = ISO_TILE_PIXEL_W * ISO_TILE_PIXEL_H / 2;
+	int const cells = std::max(1, f.TactW * f.TactH / cell_area);
+	int const blades = std::clamp(120000 / cells, 12, int(GL::BLADES_PER_CELL));
 	float const p[UNIFORM_ROWS * 4] = {
-		f.TacX, f.TacY, float(GL::BLADES_PER_CELL), calm ? 1.0f : 0.0f,
+		f.TacX, f.TacY, float(blades), calm ? 1.0f : 0.0f,
 		g[1], g[2], g[3], g[13],						// Wind x, y, storm, band phase.
 		g[16], g[14], g[19], g[26],						// Band wave number, gust speed, gust scale, band warp.
 		gr[16], gr[17], gr[18], gr[19],					// Clump size, outward, own slant, wind push.
@@ -436,12 +440,12 @@ void GpuGrass_Submit(GpuGrassFrame const & f)
 	bgfx::TextureHandle const lut = { f.PaletteLut };
 	bgfx::TextureHandle const ground = { (f.GroundField != UINT16_MAX) ? f.GroundField : f.TileAtlas };
 	// dst' = dst x (src.rgb + src.a): the blade scales the picture under it by 0 .. 2 on an 8-bit target.
-	bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LEQUAL
+	bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_DEPTH_TEST_LEQUAL
 		| BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_SRC_ALPHA));
 	bgfx::setUniform(_Params, p, UNIFORM_ROWS);
 	GpuField_Bind();
 	bgfx::setVertexBuffer(0, _Vb);
-	bgfx::setIndexBuffer(_Ib);
+	bgfx::setIndexBuffer(_Ib, 0, uint32_t(blades * 6));
 	bgfx::setInstanceDataBuffer(&idb);
 	bgfx::setTexture(0, _AtlasSampler, atlas, point);
 	bgfx::setTexture(1, _LutSampler, lut, point);

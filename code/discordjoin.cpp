@@ -238,155 +238,10 @@ void TokenTable::Close(TokenType const & token)
 
 
 //---------------------------------------------------------------------------------------
-// Join machine
-//---------------------------------------------------------------------------------------
-
-namespace {
-uint64_t const EVENT_SPACING_MS = 2000;
-uint64_t const OFFER_LIFE_MS = 120000;
-uint64_t const OPENING_LIFE_MS = 90000;
-uint64_t const SEARCH_LIFE_MS = 45000;	// A host repeats its advert every 30 seconds.
-uint64_t const ASK_LIFE_MS = 120000;
-}
-
-
-void JoinMachine::Set_Local(uint32_t build, uint32_t rules)
-{
-	LocalBuild = build;
-	LocalRules = rules;
-}
-
-
-void JoinMachine::Fail(std::string const & text)
-{
-	Current = JoinStage::Failed;
-	Text = text;
-}
-
-
-bool JoinMachine::On_Join_Event(std::string_view secret, uint64_t now)
-{
-	if (HadEvent && now - LastEvent < EVENT_SPACING_MS) {
-		DroppedCount++;
-		return(false);
-	}
-	HadEvent = true;
-	LastEvent = now;
-	if (Current == JoinStage::Opening || Current == JoinStage::Searching || Current == JoinStage::Ask || Current == JoinStage::Joining) {
-		DroppedCount++;
-		return(false);
-	}
-	SecretType parsed;
-	if (!Parse_Secret(secret, parsed)) {
-		DroppedCount++;
-		return(false);
-	}
-	Secret = parsed;
-	Since = now;
-	if (parsed.Build != LocalBuild) {
-		Current = JoinStage::Refused;
-		Text = "This invitation is for a different version of the game. Update to the same version as your friend, then try again.";
-	} else if (parsed.Rules != LocalRules) {
-		Current = JoinStage::Refused;
-		Text = "This invitation is for a game with different rules files than yours. Both players need the same files.";
-	} else {
-		Current = JoinStage::Offer;
-		Text = parsed.Kind == KIND_LAN ? "A friend invited you to a game on your local network." : "A friend invited you to a game on CnCNet.";
-	}
-	return(true);
-}
-
-
-void JoinMachine::Accept_Offer(uint64_t now)
-{
-	if (Current != JoinStage::Offer) return;
-	Current = JoinStage::Opening;
-	Since = now;
-}
-
-
-void JoinMachine::Lobby_Ready(char kind, bool online, bool in_room, uint64_t now)
-{
-	if (Current != JoinStage::Opening) return;
-	if (kind != Secret.Kind) {
-		Fail(Secret.Kind == KIND_LAN ? "That invitation is for a local network game. Open the local network lobby." : "That invitation is for a CnCNet game. Open the CnCNet lobby.");
-		return;
-	}
-	if (in_room) {
-		Fail("You are already in a room. Leave it first, then use the invitation again.");
-		return;
-	}
-	if (online) {
-		Current = JoinStage::Searching;
-		Since = now;
-	}
-}
-
-
-void JoinMachine::Room_Found(bool joinable, std::string const & why, uint64_t now)
-{
-	if (Current != JoinStage::Searching) return;
-	if (joinable) {
-		Current = JoinStage::Ask;
-		Since = now;
-	} else {
-		Fail("The room cannot be joined: " + why);
-	}
-}
-
-
-void JoinMachine::Confirm(void)
-{
-	if (Current == JoinStage::Ask) Current = JoinStage::Joining;
-}
-
-
-void JoinMachine::Joined(void)
-{
-	if (Current == JoinStage::Joining) {
-		Current = JoinStage::None;
-		Text.clear();
-		Secret = SecretType();
-	}
-}
-
-
-void JoinMachine::Cancel(void)
-{
-	Current = JoinStage::None;
-	Text.clear();
-	Secret = SecretType();
-}
-
-
-void JoinMachine::Tick(uint64_t now)
-{
-	uint64_t age = now - Since;
-	switch (Current) {
-		case JoinStage::Offer:
-		case JoinStage::Refused:
-			if (age > OFFER_LIFE_MS) Cancel();
-			break;
-		case JoinStage::Opening:
-			if (age > OPENING_LIFE_MS) Fail("The lobby did not open in time.");
-			break;
-		case JoinStage::Searching:
-			if (age > SEARCH_LIFE_MS) Fail("The room was not found. It may have closed, started, or moved.");
-			break;
-		case JoinStage::Ask:
-			if (age > ASK_LIFE_MS) Cancel();
-			break;
-		default:
-			break;
-	}
-}
-
-
-//---------------------------------------------------------------------------------------
 // Join requests
 //---------------------------------------------------------------------------------------
 
-bool RequestBook::Add(std::string_view user_id, std::string_view name, uint64_t now)
+bool RequestBook::Add(std::string_view user_id, std::string_view name, uint64_t now, std::string_view invite_key)
 {
 	Expire(now);
 	if (!All_Digits(user_id, 20)) { DroppedCount++; return(false); }
@@ -410,6 +265,7 @@ bool RequestBook::Add(std::string_view user_id, std::string_view name, uint64_t 
 	}
 	RequestType request;
 	request.UserId = id;
+	request.InviteKey = invite_key;
 	request.Name = Clean_Text(name, 32);
 	if (request.Name.empty()) request.Name = "A friend";
 	request.At = now;
@@ -707,33 +563,6 @@ EventType Parse_Event(std::string_view payload)
 		}
 	}
 	return(event);
-}
-
-
-std::string Party_Json(PartyType const & party)
-{
-	if (!party.Active || party.Id.size() < 2 || party.Id.size() > 128) return(std::string());
-	for (char c : party.Id) {
-		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-')) return(std::string());
-	}
-	if (party.Size < 1 || party.Max < party.Size || party.Max > 16) return(std::string());
-	SecretType check;
-	if (!party.Secret.empty() && !Parse_Secret(party.Secret, check)) return(std::string());
-	std::string out = ",\"party\":{\"id\":\"" + party.Id + "\",\"size\":[" + std::to_string(party.Size) + "," + std::to_string(party.Max) + "]}";
-	if (!party.Secret.empty() && party.Size < party.Max) out += ",\"secrets\":{\"join\":\"" + party.Secret + "\"}";
-	return(out);
-}
-
-
-std::string Activity_Json(bool show, std::string_view details, std::string_view state, long long started, PartyType const & party)
-{
-	if (!show) return("null");
-	std::string out = "{\"details\":\"" + Json_Escape(details) + "\"";
-	if (!state.empty()) out += ",\"state\":\"" + Json_Escape(state) + "\"";
-	if (started > 0) out += ",\"timestamps\":{\"start\":" + std::to_string(started) + "}";
-	out += Party_Json(party);
-	out += "}";
-	return(out);
 }
 
 

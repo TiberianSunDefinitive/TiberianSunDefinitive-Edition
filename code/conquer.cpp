@@ -67,7 +67,9 @@
 #include "conquer.h"
 #include "accessoptions.h"
 #include "announceduckgame.h"
+#include "audioengine.h"
 
+#include "_command.h"
 #include "_keyboar.h"
 #include "_map.h"
 #include "_palette.h"
@@ -82,6 +84,8 @@
 #include "autosave.h"
 #include "beacon.h"
 #include "bgfxbackend.h"
+#include "cliprecorder.h"
+#include "command.h"
 #include "cctooltip.h"
 #include "chat.h"
 #include "chatspeech.h"
@@ -99,6 +103,13 @@
 #include "gamedirs.h"
 #include "gamedlg.h"
 #include "globals.h"
+#include "gpumesh.h"
+#include "liveplay.h"
+#include "mapobjects.h"
+#include "mapsession.h"
+#include "mapsettings.h"
+#include "shelllogic.h"
+#include "shellmapsize.h"
 #include "houstype.h"
 #include "hud.h"
 #include "paveplan.h"
@@ -106,6 +117,7 @@
 #include "init.h"
 #include "ipxmgr.h"
 #include "keyboard.h"
+#include "keyhold.h"
 #include "language/language.h"
 #include "loaddlg.h"
 #include "logic.h"
@@ -113,6 +125,7 @@
 #include "mainopt.h"
 #include "msgbox.h"
 #include "movie.h"
+#include "movies.h"
 #include "movieskip.h"
 #include "mplayer.h"
 #include "msgloop.h"
@@ -121,6 +134,8 @@
 #include "netglobal.h"
 #include "netshare.h"
 #include "observerzoom.h"
+#include "options.h"
+#include "previewfilm.h"
 #include "progress.h"
 #include "queue.h"
 #include "rules.h"
@@ -128,8 +143,12 @@
 #include "scenario.h"
 #include "session.h"
 #include "shellload.h"
+#include "gpushell.h"
+#include "modemaps.h"
 #include "shellholo.h"
 #include "shellmenu.h"
+#include "shellscreen.h"
+#include "screencaplogic.h"
 #include "sidebar.h"
 #include "sounddlg.h"
 #include "spawner.h"
@@ -138,6 +157,7 @@
 #include "tactical.h"
 #include "techtype.h"
 #include "theme.h"
+#include "unitind.h"
 #include "video.h"
 #include "voc.h"
 #include "vox.h"
@@ -152,12 +172,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <direct.h>
 #include <dos.h>
 #include <fcntl.h>
+#include <windowsx.h>
 #include <filesystem>
 #include <io.h>
 #include <share.h>
+#include <shellapi.h>
 #include <span>
 
 
@@ -216,7 +239,7 @@ void Ingame_Menu_Dialog(void)
 {
 	if (SpecialDialog != SDLG_NONE) {
 		if (Session.Type != GAME_NORMAL) {
-			if (PlayerPtr->IsToLose || PlayerPtr->IsToWin || PlayerPtr->IsToDie) {
+			if (!LivePlay::Editing() && (PlayerPtr->IsToLose || PlayerPtr->IsToWin || PlayerPtr->IsToDie)) {
 				SpecialDialog = SDLG_NONE;
 				return;
 			}
@@ -319,6 +342,37 @@ void Ingame_Menu_Dialog(void)
 					SpecialDialog = SDLG_NONE;
 					break;
 
+				case SDLG_SCRIPTING:
+					Shell_Scripting_Page();
+					SpecialDialog = SDLG_NONE;
+					LivePlay::Scripting_Closed();
+					break;
+
+				case SDLG_MAP_SAVE:
+					LivePlay::Save_As_Dialog();
+					SpecialDialog = SDLG_NONE;
+					break;
+
+				case SDLG_MAP_SIZE:
+					Shell_Map_Size_Page();
+					SpecialDialog = SDLG_NONE;
+					Keyboard->Clear();
+					Shell_Clear_Chars();
+					break;
+
+				case SDLG_MAP_SETTINGS:
+					MapSettings::Shell_Map_Settings_Page();
+					SpecialDialog = SDLG_NONE;
+					LivePlay::Scripting_Closed();
+					break;
+
+				case SDLG_OBJ_PROPS:
+					MapObjects::Shell_Object_Properties_Page();
+					SpecialDialog = SDLG_NONE;
+					Keyboard->Clear();
+					Shell_Clear_Chars();
+					break;
+
 				case SDLG_ABORT:
 					switch (Abort_Dialog()) {
 
@@ -333,13 +387,21 @@ void Ingame_Menu_Dialog(void)
 
 						// abort
 						case 3:
-							if (Session.Type == GAME_NORMAL) {
+							if (LivePlay::Active()) {
+								PlayerAborts = true;
+							} else if (Session.Type == GAME_NORMAL) {
 								PlayerRestarts = true;
 							} else if (PlayerPtr != NULL && (PlayerPtr->IsDefeated || PlayerPtr->IsObserver)) {
 								Queue_Exit();
 							} else {
 								OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::DESTRUCT));
 								_special_dialog_flag = false;
+							}
+							break;
+
+						case IDYES:
+							if (LivePlay::Active() && LivePlay::Save_From_Dialog()) {
+								Queue_Exit();
 							}
 							break;
 
@@ -383,9 +445,10 @@ static void Discord_Show_Match(void)
 	} else if (Session.IsWDT || Session.Type == GAME_WDT) {
 		details = "World Domination Tour";
 	} else if (Session.Type == GAME_NORMAL) {
-		details = "Campaign";
+		details = LivePlay::Active() ? "Map Editor" : "Campaign";
 	} else {
-		details = Session.Type == GAME_SKIRMISH ? "Skirmish" : (Session.Type == GAME_INTERNET ? "Online match" : "Network match");
+		details = LivePlay::Active() ? "Map Editor"
+			: Session.Type == GAME_SKIRMISH ? "Skirmish" : (Session.Type == GAME_INTERNET ? "Online match" : "Network match");
 		char const * mode = GameModes::Active().Name;
 		if (mode != nullptr && mode[0] != '\0') {
 			details += std::string(": ") + mode;
@@ -453,6 +516,7 @@ void Main_Game(int argc, char * argv[])
 	**		until they indicate that the user wants to exit the scenario.
 	*/
 	while (Select_Game(fade)) {
+		ModeMaps::Stop_Worker();
 		fade = false;
 		ScenarioInit = 0;		// Kludge.
 		fade = true;
@@ -491,6 +555,7 @@ void Main_Game(int argc, char * argv[])
 		SpecialDialog = SDLG_NONE;
 		_special_dialog_flag = true;
 
+		LivePlay::Begin();
 		Discord_Show_Match();
 
 #ifdef _DEBUG
@@ -544,7 +609,17 @@ void Main_Game(int argc, char * argv[])
 			Hud_Transmission_Run();
 		}
 #endif
+		LivePlay::End();
+		if (Holo_Shot_Live_Play()) {
+			bool const over = LivePlay::Shot_Complete();
+			DebugString("LivePlay test: returned from the battle, %d checks failed\n", LivePlay::Shot_Failures());
+			if (over) ExitProcess(LivePlay::Shot_Failures() ? 5 : 0);
+		}
 		Stop_Ingame_Movie();
+		GpuShell_Clear_Hud_Super();
+		GpuShell_Clear_Hud_Cameos();
+		GpuShell_Clear_Ingame_Modal();
+		UnitInd_Begin_Zoomed(false);
 
 		if (ToolTips != NULL) {
 			ToolTips->Activate(false);
@@ -559,6 +634,7 @@ void Main_Game(int argc, char * argv[])
 		TacticalActive = false;
 		Clear_Destruction_Shake();
 		Ambience::End_Match();
+		GpuMesh_Log_Pictures("at the end of the match");
 
 		DebugString("Game loop finished. Average FPS = %d\n", SecondsPassed ? TotalFrames / SecondsPassed : 0);
 
@@ -634,7 +710,11 @@ void Call_Back(void)
 	/*
 	**	Music and speech maintenance
 	*/
-	if (Audio_Available() && (GameInFocus == true || Audio_Kept_Unfocused())) {
+	bool const audio_active = (GameInFocus == true || Audio_Kept_Unfocused());
+	if (audio_active) {
+		AudioEngine::Update();
+	}
+	if (Audio_Available() && audio_active) {
 		Audio_Service_Streams();
 		Shell_Load_Screen_Animate();
 		Theme.AI();
@@ -1526,10 +1606,107 @@ void Clear_Destruction_Shake(void)
 }
 
 
+namespace {
+
+struct PendingCleanScreenshot
+{
+	std::string FullPath;
+	std::string ShortName;
+	bool HasAreaCrop = false;
+	int AreaX = 0;
+	int AreaY = 0;
+	int AreaW = 0;
+	int AreaH = 0;
+	int FrameW = 0;
+	int FrameH = 0;
+};
+
+std::deque<PendingCleanScreenshot> _PendingCleanShots;
+ScreenCapLogic::AreaSelectState _AreaSelect;
+bool _AreaConsumeEscUp = false;
+bool _AreaConsumeRButtonUp = false;
+
+bool In_Live_Tactical_View(void)
+{
+	return(ScenarioActive && !Shell_Screen_Is_Open() && !Movie_Is_Playing() && _dialog_count == 0 && SpecialDialog == SDLG_NONE);
+}
+
+bool Capture_Shot_Harness_Active(void)
+{
+	return(Shell_Shot_Folder() != nullptr || Holo_Shot_Folder() != nullptr || PreviewFilm::Running);
+}
+
+bool Pick_Next_Screenshot_File(std::string & full_path, std::string & short_name)
+{
+	ScreenCapLogic::Timestamp const ts = Image_Current_Local_Timestamp();
+	short_name = ScreenCapLogic::Pick_Timestamp_Name(ts, [&](std::string const & candidate) {
+		std::string const rel_path = std::string("Screenshots\\") + candidate;
+		full_path = User_File_Write_Name(rel_path.c_str());
+		return(ScreenCapture_Path_Taken(full_path.c_str()));
+	});
+	return(!short_name.empty() && ScreenCapture_Ensure_Directory(full_path.c_str()));
+}
+
+bool Capture_Clipboard_Enabled(void)
+{
+	return(ScreenCapLogic::Clipboard_Allowed(
+		CaptureOptions.CopyToClipboard,
+		Spawner_Background(),
+		Spawner_Benchmark_Frames() > 0,
+		Spawner_Frame_Checksum(),
+		Capture_Shot_Harness_Active()));
+}
+
+void Capture_Frame_Size(int & frame_w, int & frame_h)
+{
+	VideoScaleInfo const & scale = Video_Get_Scale_Info();
+	frame_w = scale.GameWidth > 0 ? scale.GameWidth : (HiddenSurface != NULL ? HiddenSurface->Get_Width() : 0);
+	frame_h = scale.GameHeight > 0 ? scale.GameHeight : (HiddenSurface != NULL ? HiddenSurface->Get_Height() : 0);
+}
+
+void Sync_Area_Overlay(void)
+{
+	Backend_Set_Area_Select_Overlay(
+		_AreaSelect.Active(),
+		_AreaSelect.Dragging(),
+		_AreaSelect.StartX,
+		_AreaSelect.StartY,
+		_AreaSelect.CurX,
+		_AreaSelect.CurY,
+		_AreaSelect.FrameW,
+		_AreaSelect.FrameH);
+	Video_Mark_Dirty();
+}
+
+bool Request_Area_Png(char const * full_path, char const * short_name, int x, int y, int width, int height, int frame_w, int frame_h)
+{
+	Video_Mark_Dirty();
+	return(Backend_Request_Screenshot_Report(
+		full_path,
+		short_name,
+		x,
+		y,
+		width,
+		height,
+		frame_w,
+		frame_h,
+		Capture_Clipboard_Enabled(),
+		false,
+		true));
+}
+
+}	// namespace
+
+
 bool ScreenCapture_Path_Taken(char const * full_path)
 {
 	if (full_path == NULL || full_path[0] == '\0') {
 		return(true);
+	}
+	for (PendingCleanScreenshot const & entry : _PendingCleanShots) {
+		if (_stricmp(entry.FullPath.c_str(), full_path) == 0) {
+			return(true);
+		}
 	}
 	if (GetFileAttributesA(full_path) != INVALID_FILE_ATTRIBUTES) {
 		return(true);
@@ -1555,16 +1732,371 @@ bool ScreenCapture_Ensure_Directory(char const * full_path)
 
 bool ScreenCapture_Request_Png(char const * full_path, char const * short_name)
 {
+	VideoScaleInfo const & scale = Video_Get_Scale_Info();
+	bool const copy_clipboard = Capture_Clipboard_Enabled();
 	Video_Mark_Dirty();
-	return(Backend_Request_Screenshot_Report(full_path, short_name));
+	return(Backend_Request_Screenshot_Report(
+		full_path,
+		short_name,
+		scale.DestX,
+		scale.DestY,
+		scale.DestWidth,
+		scale.DestHeight,
+		scale.DrawableWidth,
+		scale.DrawableHeight,
+		copy_clipboard,
+		true,
+		false));
+}
+
+
+void ScreenCapture_Trigger(void)
+{
+	std::string full_path;
+	std::string short_name;
+	if (!Pick_Next_Screenshot_File(full_path, short_name)) {
+		ScreenCapture_Show_Message(false, NULL);
+		return;
+	}
+
+	// If an earlier screenshot toast is still visible on the tactical screen, wait until
+	// GScreenClass::Render() redraws without it so the toast is never burned into the next PNG.
+	if (In_Live_Tactical_View() && Session.Messages.Get_Label(SCREENSHOT_MESSAGE_ID) != NULL) {
+		if (_PendingCleanShots.size() >= ScreenCapLogic::MAX_DEFERRED_SHOTS) {
+			ScreenCapture_Show_Message(false, NULL);
+			return;
+		}
+		_PendingCleanShots.push_back({std::move(full_path), short_name});
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		return;
+	}
+
+	if (!ScreenCapture_Request_Png(full_path.c_str(), short_name.c_str())) {
+		ScreenCapture_Show_Message(false, NULL);
+		return;
+	}
+	if (In_Live_Tactical_View()) {
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	}
+}
+
+
+void ScreenCapture_Trigger_Clean(void)
+{
+	if (!In_Live_Tactical_View()) {
+		return;
+	}
+	Rect const & area = Tactical_Screen_Rect();
+	if (!area.Is_Valid()) {
+		ScreenCapture_Show_Message(false, NULL);
+		return;
+	}
+	int frame_w = 0;
+	int frame_h = 0;
+	Capture_Frame_Size(frame_w, frame_h);
+	if (frame_w < 2 || frame_h < 2) {
+		ScreenCapture_Show_Message(false, NULL);
+		return;
+	}
+
+	std::string full_path;
+	std::string short_name;
+	if (!Pick_Next_Screenshot_File(full_path, short_name)) {
+		ScreenCapture_Show_Message(false, NULL);
+		return;
+	}
+
+	Video_Mark_Dirty();
+	if (!Backend_Request_Clean_Screenshot_Report(
+		full_path.c_str(),
+		short_name.c_str(),
+		area.X,
+		area.Y,
+		area.Width,
+		area.Height,
+		frame_w,
+		frame_h,
+		Capture_Clipboard_Enabled())) {
+		ScreenCapture_Show_Message(false, NULL);
+		return;
+	}
+	Map.Flag_To_Redraw(GS_REDRAW_ALL);
+}
+
+
+void ScreenCapture_Cancel_Area_Select(void)
+{
+	if (!_AreaSelect.Active()) {
+		return;
+	}
+	_AreaSelect.Cancel();
+	if (MainWindow != NULL && GetCapture() == MainWindow && !Spawner_Background()) {
+		ReleaseCapture();
+	}
+	Sync_Area_Overlay();
+	if (In_Live_Tactical_View()) {
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	}
+}
+
+
+bool ScreenCapture_Is_Area_Selecting(void)
+{
+	return(_AreaSelect.Active());
+}
+
+
+void ScreenCapture_Start_Area_Select(void)
+{
+	if (_AreaSelect.Active()) {
+		ScreenCapture_Cancel_Area_Select();
+		return;
+	}
+	int frame_w = 0;
+	int frame_h = 0;
+	Capture_Frame_Size(frame_w, frame_h);
+	if (frame_w < 2 || frame_h < 2) {
+		return;
+	}
+	// Cancel any in-progress game bandbox without altering current unit selection.
+	if (GameActive && MouseCursor != NULL) {
+		Map.Abort_Drag_Select();
+	}
+	int const cur_x = (Keyboard != NULL) ? Get_Mouse_X() : frame_w / 2;
+	int const cur_y = (Keyboard != NULL) ? Get_Mouse_Y() : frame_h / 2;
+	_AreaConsumeEscUp = false;
+	_AreaConsumeRButtonUp = false;
+	_AreaSelect.Start(cur_x, cur_y, frame_w, frame_h);
+	Sync_Area_Overlay();
+}
+
+
+bool ScreenCapture_Trigger_Area_Rect(int x, int y, int width, int height)
+{
+	int frame_w = 0;
+	int frame_h = 0;
+	Capture_Frame_Size(frame_w, frame_h);
+	ScreenCapLogic::CropRect const area = ScreenCapLogic::Normalize_Area_Rect(x, y, x + width, y + height, frame_w, frame_h);
+	if (area.Width <= 0 || area.Height <= 0) {
+		return(false);
+	}
+
+	std::string full_path;
+	std::string short_name;
+	if (!Pick_Next_Screenshot_File(full_path, short_name)) {
+		ScreenCapture_Show_Message(false, NULL);
+		return(false);
+	}
+
+	if (In_Live_Tactical_View() && Session.Messages.Get_Label(SCREENSHOT_MESSAGE_ID) != NULL) {
+		if (_PendingCleanShots.size() >= ScreenCapLogic::MAX_DEFERRED_SHOTS) {
+			ScreenCapture_Show_Message(false, NULL);
+			return(false);
+		}
+		PendingCleanScreenshot req;
+		req.FullPath = std::move(full_path);
+		req.ShortName = std::move(short_name);
+		req.HasAreaCrop = true;
+		req.AreaX = area.X;
+		req.AreaY = area.Y;
+		req.AreaW = area.Width;
+		req.AreaH = area.Height;
+		req.FrameW = frame_w;
+		req.FrameH = frame_h;
+		_PendingCleanShots.push_back(std::move(req));
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		return(true);
+	}
+
+	if (!Request_Area_Png(full_path.c_str(), short_name.c_str(), area.X, area.Y, area.Width, area.Height, frame_w, frame_h)) {
+		ScreenCapture_Show_Message(false, NULL);
+		return(false);
+	}
+	if (In_Live_Tactical_View()) {
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	}
+	return(true);
+}
+
+
+bool ScreenCapture_Handle_Window_Message(void * hwnd_raw, unsigned int message, uintptr_t wparam, intptr_t lparam)
+{
+	if (!_AreaSelect.Active()) {
+		if (_AreaConsumeEscUp && (message == WM_KEYUP || message == WM_SYSKEYUP) && wparam == VK_ESCAPE) {
+			_AreaConsumeEscUp = false;
+			return(true);
+		}
+		if (_AreaConsumeRButtonUp && message == WM_RBUTTONUP) {
+			_AreaConsumeRButtonUp = false;
+			return(true);
+		}
+		return(false);
+	}
+
+	HWND const hwnd = static_cast<HWND>(hwnd_raw);
+	switch (message) {
+		case WM_LBUTTONDOWN: {
+			int const x = GET_X_LPARAM(lparam);
+			int const y = GET_Y_LPARAM(lparam);
+			_AreaSelect.Mouse_Down(x, y);
+			if (hwnd != NULL && !Spawner_Background()) {
+				SetCapture(hwnd);
+			}
+			Sync_Area_Overlay();
+			return(true);
+		}
+
+		case WM_MOUSEMOVE: {
+			int const x = GET_X_LPARAM(lparam);
+			int const y = GET_Y_LPARAM(lparam);
+			_AreaSelect.Mouse_Move(x, y);
+			Sync_Area_Overlay();
+			return(true);
+		}
+
+		case WM_LBUTTONUP: {
+			int const x = GET_X_LPARAM(lparam);
+			int const y = GET_Y_LPARAM(lparam);
+			if (hwnd != NULL && GetCapture() == hwnd && !Spawner_Background()) {
+				ReleaseCapture();
+			}
+			ScreenCapLogic::CropRect area = {};
+			bool const valid = _AreaSelect.Mouse_Up(x, y, area);
+			Sync_Area_Overlay();
+			if (valid) {
+				ScreenCapture_Trigger_Area_Rect(area.X, area.Y, area.Width, area.Height);
+			} else if (In_Live_Tactical_View()) {
+				Map.Flag_To_Redraw(GS_REDRAW_ALL);
+			}
+			return(true);
+		}
+
+		case WM_RBUTTONDOWN:
+			_AreaConsumeRButtonUp = true;
+			ScreenCapture_Cancel_Area_Select();
+			return(true);
+
+		case WM_RBUTTONUP:
+			_AreaConsumeRButtonUp = false;
+			ScreenCapture_Cancel_Area_Select();
+			return(true);
+
+		case WM_LBUTTONDBLCLK:
+		case WM_RBUTTONDBLCLK:
+		case WM_MBUTTONDOWN:
+		case WM_MBUTTONUP:
+		case WM_MBUTTONDBLCLK:
+		case WM_XBUTTONDOWN:
+		case WM_XBUTTONUP:
+		case WM_MOUSEWHEEL:
+		case WM_MOUSEHWHEEL:
+			return(true);
+
+		case WM_KEYDOWN:
+		case WM_SYSKEYDOWN:
+			if (wparam == VK_ESCAPE) {
+				_AreaConsumeEscUp = true;
+				ScreenCapture_Cancel_Area_Select();
+				return(true);
+			}
+			return(false);
+
+		case WM_KEYHOLD_KEY:
+			if ((wparam & 0xFFu) == VK_ESCAPE) {
+				if ((wparam & WWKEY_RLS_BIT) == 0) {
+					ScreenCapture_Cancel_Area_Select();
+				}
+				return(true);
+			}
+			return(false);
+
+		case WM_CAPTURECHANGED:
+			if (_AreaSelect.Dragging()) {
+				ScreenCapture_Cancel_Area_Select();
+			}
+			return(false);
+
+		default:
+			return(false);
+	}
+}
+
+
+bool ScreenCapture_Try_Hotkey(int key)
+{
+	if ((key & WWKEY_RLS_BIT) != 0) {
+		return(false);
+	}
+	int const lookup = key & (0xFF | WWKEY_SHIFT_BIT | WWKEY_CTRL_BIT | WWKEY_ALT_BIT);
+	if (lookup == KN_NONE || !HotkeyCommands.Is_Present(lookup)) {
+		return(false);
+	}
+	CommandClass const * cmd = HotkeyCommands[lookup];
+	if (cmd == NULL || cmd->Get_Unique_Name() == NULL) {
+		return(false);
+	}
+	char const * const name = cmd->Get_Unique_Name();
+	if (strcmp(name, "ScreenCapture") != 0
+		&& strcmp(name, "ScreenCaptureClean") != 0
+		&& strcmp(name, "ScreenCaptureArea") != 0
+		&& strcmp(name, "ClipRecordToggle") != 0
+		&& strcmp(name, "ClipSaveBuffer") != 0) {
+		return(false);
+	}
+	KeyHold_Note_Command((unsigned)lookup, cmd);
+	cmd->Execute();
+	return(true);
+}
+
+
+unsigned short ScreenCapture_Bound_Key(void)
+{
+	for (int index = 0; index < HotkeyCommands.Count(); ++index) {
+		CommandClass const * cmd = HotkeyCommands.Fetch_By_Position(index);
+		if (cmd != NULL && cmd->Get_Unique_Name() != NULL && strcmp(cmd->Get_Unique_Name(), "ScreenCapture") == 0) {
+			return(static_cast<unsigned short>(HotkeyCommands.Fetch_ID_By_Position(index)));
+		}
+	}
+	return(0);
+}
+
+
+bool ScreenCapture_Suppress_Toast(void)
+{
+	return(!_PendingCleanShots.empty() || Backend_Has_Uncaptured_Player_Screenshot());
+}
+
+
+bool ScreenCapture_Wants_Render(void)
+{
+	return(!_PendingCleanShots.empty() || _AreaSelect.Active());
+}
+
+
+void ScreenCapture_Flush_Clean_Requests(void)
+{
+	while (!_PendingCleanShots.empty()) {
+		PendingCleanScreenshot req = std::move(_PendingCleanShots.front());
+		_PendingCleanShots.pop_front();
+		bool const ok = req.HasAreaCrop
+			? Request_Area_Png(req.FullPath.c_str(), req.ShortName.c_str(), req.AreaX, req.AreaY, req.AreaW, req.AreaH, req.FrameW, req.FrameH)
+			: ScreenCapture_Request_Png(req.FullPath.c_str(), req.ShortName.c_str());
+		if (!ok) {
+			ScreenCapture_Show_Message(false, NULL);
+		}
+	}
 }
 
 
 void ScreenCapture_Show_Message(bool ok, char const * short_name)
 {
 	std::string const msg = Image_Format_Screenshot_Message(ok, Fetch_String(TXT_SCREENSHOT_SAVED), Fetch_String(TXT_SCREENSHOT_FAILED), short_name);
+	DebugString("Screenshot: %s\n", msg.c_str());
+	if (!ScenarioActive || Rule == NULL || Shell_Screen_Is_Open() || Movie_Is_Playing()) {
+		return;
+	}
 	int const scheme = (PlayerPtr != NULL) ? PlayerPtr->Scheme : 0;
-	Session.Messages.Add_Message(NULL, 0, msg.c_str(), scheme,
+	Session.Messages.Add_Message(NULL, SCREENSHOT_MESSAGE_ID, msg.c_str(), scheme,
 		TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), TICKS_PER_SECOND * 4);
 	Map.Flag_To_Redraw();
 }
@@ -1572,11 +2104,50 @@ void ScreenCapture_Show_Message(bool ok, char const * short_name)
 
 void ScreenCapture_Service(void)
 {
+	if (!_PendingCleanShots.empty() && !In_Live_Tactical_View()) {
+		ScreenCapture_Flush_Clean_Requests();
+	}
 	bool ok = false;
 	std::string display_name;
 	while (Backend_Take_Screenshot_Status(ok, display_name)) {
 		ScreenCapture_Show_Message(ok, display_name.c_str());
 	}
+	static bool was_suppressing = false;
+	bool const now_suppressing = ScreenCapture_Suppress_Toast();
+	if (was_suppressing && !now_suppressing && ScenarioActive && Session.Messages.Get_Label(SCREENSHOT_MESSAGE_ID) != NULL) {
+		Map.Flag_To_Redraw();
+	}
+	was_suppressing = now_suppressing;
+	ClipCapture_Service();
+}
+
+
+std::string ScreenCapture_Folder_Path(void)
+{
+	std::string const raw = User_File_Write_Name("Screenshots");
+	std::error_code ec;
+	std::filesystem::path const abs = std::filesystem::absolute(std::filesystem::path(raw), ec);
+	return(ec ? raw : abs.string());
+}
+
+
+bool ScreenCapture_Open_Folder(void)
+{
+	if (!ScreenCapLogic::Folder_Open_Allowed(
+		Spawner_Background(),
+		Spawner_Benchmark_Frames() > 0,
+		Spawner_Frame_Checksum(),
+		Capture_Shot_Harness_Active())) {
+		return(false);
+	}
+	std::string const folder = ScreenCapture_Folder_Path();
+	std::error_code ec;
+	std::filesystem::create_directories(std::filesystem::path(folder), ec);
+	if (ec || !std::filesystem::is_directory(std::filesystem::path(folder), ec)) {
+		return(false);
+	}
+	std::string const args = "\"" + folder + "\"";
+	return(reinterpret_cast<INT_PTR>(ShellExecuteA(nullptr, "open", "explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL)) > 32);
 }
 
 

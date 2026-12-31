@@ -1,5 +1,19 @@
 # Removed settings live here only after source history establishes their removal.
 # They remain searchable and directly addressable, but active indexes omit them.
+- type: key
+  id: BlendGround
+  route: /keys/blendground/
+  search_aliases:
+    - BlendGround
+    - Blend ground tiles
+  summary: "Switched the blending of ground types into each other. Removed; it is always on. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: VoxelSupersample
+  route: /keys/voxelsupersample/
+  search_aliases:
+    - VoxelSupersample
+    - Smooth vehicles
+  summary: "Was meant to smooth voxel vehicles and aircraft. Removed; it had no effect. Old [Video] entries in sun.ini are ignored."
 - type: command
   id: fixed:options-menu
   route: /commands/fixed-options-menu/
@@ -38,10 +52,7 @@
   route: /commands/fixed-visual-mode/
   search_aliases:
     - Visual mode
-  summary: Hardcoded F11 shortcut that switched between Modern HD and Classic visual modes. Replaced by the rebindable VisualMode command (default F11).
-  replacement:
-    type: command
-    id: VisualMode
+  summary: Hardcoded F11 shortcut that switched between Modern HD and Classic visual modes. Replaced by the rebindable VisualMode command, which was later removed with the Classic 1999 visual mode.
 - type: command
   id: fixed:cancel-modem-operation
   route: /commands/fixed-cancel-modem-operation/
@@ -496,3 +507,17 @@
     - SinkingLaserTurrets
     - Sinking laser turrets
   summary: "Switched the lowering of idle Nod laser turrets. Removed; it is always on. Old [Video] entries in sun.ini are ignored."
+- type: command
+  id: VisualMode
+  route: /commands/visualmode/
+  search_aliases:
+    - Visual mode
+    - VisualMode
+  summary: "Toggled between the Modern HD and Classic 1999 visual modes (default F11). Removed with the Classic 1999 visual mode; Modern HD is always active."
+- type: key
+  id: WaterDepth
+  route: /keys/waterdepth/
+  search_aliases:
+    - WaterDepth
+    - Water depth
+  summary: "Showed the ground under shallow water and a waterline on vehicles in it. Removed: neither shows on today's ground and vehicles. Old [Video] entries in sun.ini are ignored."

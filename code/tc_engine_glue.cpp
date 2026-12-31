@@ -24,6 +24,7 @@
 #include "hud.h"
 #include "lightcon.h"
 #include "mixfile.h"
+#include "modemaps.h"
 #include "scenario.h"
 #include "shapeset.h"
 #include "surface.h"
@@ -31,10 +32,14 @@
 #include "zbuffer.h"
 
 #include <windows.h>
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -70,15 +75,24 @@ bool Read_Loose(std::string const & path, std::vector<uint8_t>& out) {
     if (end <= 0 || end > SIDECAR_BYTES_MAX) return false;
     out.resize(static_cast<size_t>(end));
     f.seekg(0, std::ios::beg);
-    if (f.read(reinterpret_cast<char*>(out.data()), end)) return true;
+    if (f.read(reinterpret_cast<char*>(out.data()), end)) {
+        char absolute[MAX_PATH];
+        DWORD const length = GetFullPathNameA(path.c_str(), MAX_PATH, absolute, nullptr);
+        if (length > 0 && length < MAX_PATH) tc32::TcRegistry::Instance().SetSourcePath(absolute);
+        return true;
+    }
     out.clear();
     return false;
 }
 
 // Sidecar lookup: "E1.SHP" -> "E1.TC32", loose beside Game.exe first, then the working directory and Data\.
 // Only a bare file name counts.
+std::unordered_map<std::string, std::string> const & Hd_Files();
+
 bool ReadSidecar(const char* name, std::vector<uint8_t>& out) {
     if (std::strpbrk(name, "\\/:") != nullptr) return false;
+    // Looked for on the disk each time, not in the list Hd_Files made: a file made since (a test, another -DATADIR) is found
+    // too. TcRegistry asks once per name (Settle, ReadFirst), so a missing one costs these opens only once.
     if (!Exe_Dir().empty() && Read_Loose(Exe_Dir() + name, out)) return true;
     if (Read_Loose(name, out) || Read_Loose(std::string("Data\\") + name, out)) return true;
     std::string const data_dir = Data_Directory_Name();
@@ -97,51 +111,78 @@ bool ReadSidecar(const char* name, std::vector<uint8_t>& out) {
 }
 
 // The files that stand in for plain art while HD art is shown, by the names TcRegistry::HdNames gives them. The folders are
-// listed once, so that a shape without such a file costs no look at the disk.
-std::unordered_map<std::string, std::string> const & Hd_Files() {
-    static std::unordered_map<std::string, std::string> const files = [] {
-        std::vector<std::pair<std::string, std::string>> folders = { { "HD\\Sprites\\", "SPRITES\\" } };
-        for (TheaterDataType const & theater : Theaters) {
-            std::string const items = std::string("Terrain\\") + theater.Suffix + "\\Items\\";
-            folders.push_back({ "HD\\" + items, items });
-        }
-        folders.push_back({ "", "" });
-        folders.push_back({ "Data\\", "" });
+// listed once for each data folder (Set_Data_Directory), so that a shape without such a file costs no look at the disk.
+std::unordered_map<std::string, std::string> Scan_Hd_Files(std::string const & data_dir) {
+    std::vector<std::pair<std::string, std::string>> folders = { { "HD\\Sprites\\", "SPRITES\\" } };
+    for (TheaterDataType const & theater : Theaters) {
+        std::string const items = std::string("Terrain\\") + theater.Suffix + "\\Items\\";
+        folders.push_back({ "HD\\" + items, items });
+    }
+    folders.push_back({ "", "" });
+    folders.push_back({ "Data\\", "" });
 
-        std::unordered_map<std::string, std::string> found;
-        std::vector<std::string> roots = { Exe_Dir(), std::string() };
-        std::string const data_dir = Data_Directory_Name();
-        if (!data_dir.empty()) {
-            roots.push_back((data_dir.back() == '\\' || data_dir.back() == '/') ? data_dir : data_dir + "\\");
+    std::unordered_map<std::string, std::string> found;
+    std::vector<std::string> roots = { Exe_Dir(), std::string() };
+    if (!data_dir.empty()) {
+        roots.push_back((data_dir.back() == '\\' || data_dir.back() == '/') ? data_dir : data_dir + "\\");
+    }
+    for (std::string const & root : roots) {
+        for (auto const & folder : folders) {
+            WIN32_FIND_DATAA entry;
+            HANDLE const search = FindFirstFileA((root + folder.first + "*.TC32").c_str(), &entry);
+            if (search == INVALID_HANDLE_VALUE) continue;
+            do {
+                if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+                std::string name = folder.second + entry.cFileName;
+                for (char & c : name) c = (char)toupper((unsigned char)c);
+                found.emplace(name, root + folder.first + entry.cFileName);
+            } while (FindNextFileA(search, &entry));
+            FindClose(search);
         }
-        for (std::string const & root : roots) {
-            for (auto const & folder : folders) {
-                WIN32_FIND_DATAA entry;
-                HANDLE const search = FindFirstFileA((root + folder.first + "*.TC32").c_str(), &entry);
-                if (search == INVALID_HANDLE_VALUE) continue;
-                do {
-                    if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
-                    std::string name = folder.second + entry.cFileName;
-                    for (char & c : name) c = (char)toupper((unsigned char)c);
-                    found.emplace(name, root + folder.first + entry.cFileName);
-                } while (FindNextFileA(search, &entry));
-                FindClose(search);
-            }
-        }
-        if (!found.empty()) DebugString("HD art: %d sprite files\n", (int)found.size());
-        return found;
-    }();
-    return files;
+    }
+    if (!found.empty()) DebugString("HD art: %d sprite files\n", (int)found.size());
+    return found;
+}
+
+std::unordered_map<std::string, std::string> const & Hd_Files() {
+    // One list for each data folder pointed at so far, never given back: a reference handed out stays good after the data
+    // folder changes (tests that call Set_Data_Directory). Made and looked up under a lock of its own, which takes no other.
+    struct Listing {
+        std::string data_dir;
+        std::unordered_map<std::string, std::string> files;
+    };
+    static std::mutex & lock = *new std::mutex;
+    static std::deque<Listing> & listings = *new std::deque<Listing>;
+    std::string data_dir = Data_Directory_Name();
+    std::lock_guard<std::mutex> guard(lock);
+    if (listings.empty() || listings.back().data_dir != data_dir) {
+        auto known = std::find_if(listings.begin(), listings.end(), [&](Listing const & listing) { return listing.data_dir == data_dir; });
+        if (known != listings.end()) return known->files;
+        std::unordered_map<std::string, std::string> files = Scan_Hd_Files(data_dir);
+        listings.push_back({ std::move(data_dir), std::move(files) });
+    }
+    return listings.back().files;
 }
 
 bool ReadHdSidecar(const char* name, std::vector<uint8_t>& out) {
-    auto const it = Hd_Files().find(name);
-    return it != Hd_Files().end() && Read_Loose(it->second, out);
+    auto const & files = Hd_Files();
+    auto const it = files.find(name);
+    return it != files.end() && Read_Loose(it->second, out);
+}
+
+// For the background reader (TcRegistry::FindForDraw): the absolute path of a loose HD file, from the list alone. Made on the
+// drawing thread, so the reader needs neither the working directory nor the engine's file classes.
+bool LocateHdSidecar(const char* name, std::string& path) {
+    auto const & files = Hd_Files();
+    auto const it = files.find(name);
+    if (it == files.end()) return false;
+    char absolute[MAX_PATH];
+    DWORD const length = GetFullPathNameA(it->second.c_str(), MAX_PATH, absolute, nullptr);
+    path = (length > 0 && length < MAX_PATH) ? std::string(absolute) : it->second;
+    return true;
 }
 
 void LogLine(const char* line) { DebugString("[TC32] %s\n", line); }
-
-int g_form = 0;             // Tc32FormScope: which form of the pictures is drawn now.
 
 // One cached alpha-lighting table per level count, held for the session (never Deinit: avoids rebuilding per draw).
 AlphaLightingRemapClass* TcAlphaTable(int levels) {
@@ -155,14 +196,12 @@ AlphaLightingRemapClass* TcAlphaTable(int levels) {
 
 int Map_Theater() { return (Scen != nullptr) ? (int)Scen->Theater : (int)THEATER_NONE; }
 
-bool Hd_Shown() { return Options.HdArtwork && Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD; }
+bool Hd_Shown() { return true; }
 
-// Notes the picture at an address. Its sidecars are read now or, with the HD artwork off, when it is first drawn with it on.
+// The first lookup selects the HD art for the theatre being drawn.
 void Note_Shape(char const * filename, void const * shp_memory, bool read_now, bool mixed) {
-    static bool reader_set = false;
-    tc32::TcRegistry& reg = tc32::TcRegistry::Instance();
-    if (!reader_set) {
-        reader_set = true;
+    static tc32::TcRegistry& reg = []() -> tc32::TcRegistry& {
+        auto& registry = tc32::TcRegistry::Instance();
         std::vector<std::vector<std::string>> chains;
         for (int t = THEATER_FIRST; t < THEATER_COUNT; t++) {
             chains.emplace_back();
@@ -170,73 +209,140 @@ void Note_Shape(char const * filename, void const * shp_memory, bool read_now, b
                 chains.back().push_back(Theaters[at].Suffix);
             }
         }
-        reg.SetTheaters(std::move(chains));
-        reg.SetReader(ReadSidecar, Hd_Files().empty() ? nullptr : ReadHdSidecar);
-        reg.SetLog(LogLine);
-    }
-    reg.OnShpRetrieved(filename, shp_memory, { .theater = Map_Theater(), .hd = Hd_Shown(), .read_now = read_now && Options.HdArtwork, .mixed = mixed });
+        registry.SetTheaters(std::move(chains));
+        registry.SetReader(ReadSidecar, Hd_Files().empty() ? nullptr : ReadHdSidecar);
+        registry.SetLocator(Hd_Files().empty() ? nullptr : LocateHdSidecar);
+        if (!Hd_Files().empty()) {
+            // The registry is never destroyed: its background reader is stopped before the statics go.
+            std::atexit([] {
+                tc32::TcRegistry::Instance().StopReading();
+                tc32::TcSprite::StopBuilding();
+            });
+        }
+        registry.SetLog(LogLine);
+        return registry;
+    }();
+    reg.OnShpRetrieved(filename, shp_memory, { .theater = Map_Theater(), .hd = true, .read_now = read_now, .mixed = mixed });
 }
 
 }  // namespace
 
 bool Tc32_Is_Shown(void) {
-    return Options.HdArtwork && Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999;
+    return true;
 }
 
 tc32::TcSprite const * Tc32_Sprite(ShapeSet const * shapefile) {
     if (!Tc32_Is_Shown()) return nullptr;
-    return tc32::TcRegistry::Instance().Find(shapefile, Hd_Shown(), Map_Theater(), g_form);
+    if (auto const* sprite = tc32::TcRemapScope::For(shapefile)) return sprite;
+    return tc32::TcRegistry::Instance().Find(shapefile, Hd_Shown(), Map_Theater(), tc32::TcRegistry::DrawForm());
+}
+
+tc32::TcSprite const * Tc32_Draw_Sprite(ShapeSet const * shapefile, int shapenum) {
+    if (!Tc32_Is_Shown()) return nullptr;
+    if (auto const* sprite = tc32::TcRemapScope::For(shapefile)) return sprite;
+    return tc32::TcRegistry::Instance().FindForDraw(shapefile, Hd_Shown(), Map_Theater(), tc32::TcRegistry::DrawForm(), shapenum);
+}
+
+bool Tc32_Is_Pending(void const * shp_memory) {
+    if (shp_memory == nullptr) return false;
+    tc32::TcRegistry & registry = tc32::TcRegistry::Instance();
+    // A read finished since is taken in first, so a pending state ends without the start of a GPU frame.
+    registry.PollAsyncIfDone();
+    return registry.IsPending(shp_memory);
+}
+
+bool Tc32_Is_Reading(void) {
+    tc32::TcRegistry & registry = tc32::TcRegistry::Instance();
+    registry.PollAsyncIfDone();
+    return registry.IsReading();
 }
 
 int Tc32_Forms(ShapeSet const * shapefile) {
     return tc32::TcRegistry::Instance().Forms(shapefile, Hd_Shown(), Map_Theater());
 }
 
-Tc32FormScope::Tc32FormScope(int form) : Before(g_form) {
-    g_form = form;
-}
+Tc32FormScope::Tc32FormScope(int form) : Before(tc32::TcRegistry::SetDrawForm(form)) {}
 
 Tc32FormScope::~Tc32FormScope(void) {
-    g_form = Before;
+    tc32::TcRegistry::SetDrawForm(Before);
 }
 
 bool Tc32_Is_Theater_Art(tc32::TcSprite const & sprite) {
-    // <name>.<suffix>.TC32 is a picture made for one theatre (TcRegistry::HdNames).
+    // <name>.<suffix>.TC32 or [HD\]TERRAIN\<suffix>\ITEMS\<name>.TC32 is a picture made for a theatre (TcRegistry::HdNames).
     static std::vector<std::string> const tails = [] {
         std::vector<std::string> list;
         for (int index = THEATER_FIRST; index < THEATER_COUNT; index++) {
-            list.push_back(std::string(".") + Theaters[index].Suffix + ".TC32");
+            std::string s = std::string(".") + Theaters[index].Suffix + ".TC32";
+            for (char & c : s) c = char(std::toupper(static_cast<unsigned char>(c)));
+            list.push_back(std::move(s));
+        }
+        return list;
+    }();
+    static std::vector<std::string> const terrain_prefixes = [] {
+        std::vector<std::string> list;
+        for (int index = THEATER_FIRST; index < THEATER_COUNT; index++) {
+            std::string s = std::string("TERRAIN\\") + Theaters[index].Suffix + "\\";
+            for (char & c : s) c = char(std::toupper(static_cast<unsigned char>(c)));
+            list.push_back(std::move(s));
         }
         return list;
     }();
     int const theater = Map_Theater();
     if (theater < THEATER_FIRST || theater >= THEATER_COUNT) return false;
+    std::string upper = sprite.name;
+    for (char & c : upper) {
+        if (c == '/') c = '\\';
+        else c = char(std::toupper(static_cast<unsigned char>(c)));
+    }
     std::string const & tail = tails[size_t(theater - THEATER_FIRST)];
-    std::string const & name = sprite.name;
-    return name.size() > tail.size() && name.compare(name.size() - tail.size(), tail.size(), tail) == 0;
+    if (upper.size() > tail.size() && upper.compare(upper.size() - tail.size(), tail.size(), tail) == 0) {
+        return true;
+    }
+    size_t const start = (upper.rfind("HD\\", 0) == 0) ? 3u : 0u;
+    for (std::string const & prefix : terrain_prefixes) {
+        if (upper.size() > start + prefix.size() && upper.compare(start, prefix.size(), prefix) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool Tc32_Release_Unused(void) {
+    tc32::TcSprite::BeginFrame();
     tc32::TcRegistry & registry = tc32::TcRegistry::Instance();
-    bool const hd = registry.ReleaseHd(Map_Theater(), Options.HdArtwork);
-    bool const plain = !Options.HdArtwork && registry.Release();
+    bool const hd = registry.ReleaseHd(Map_Theater(), true);
     bool const dropped = registry.ReleaseDropped();
-    return hd || plain || dropped;
+    // HD art read in the background since the last frame, for this frame's draws (it only adds art: nothing to forget).
+    registry.PollAsync();
+    return hd || dropped;
 }
 
 tc32::TcLight const * Tc32_Resolve_Lighting(ConvertClass const * convert) {
     if (convert == nullptr) return nullptr;
-    if (LightConvertClass const * lc = dynamic_cast<LightConvertClass const *>(convert)) {
+    if (LightConvertClass const * lc = convert->As_Light_Convert()) {
         return &lc->TcLighting;
     }
-    if (convert == TiberiumDrawer) {
-        static tc32::TcLight s_neutral;
-        static bool s_built = false;
-        if (!s_built) {
-            s_neutral.BuildFromTint(NUM_INTENSITY_LEVELS, tc32::kNormalLight, tc32::kNormalLight, tc32::kNormalLight);
-            s_built = true;
+    auto const build_neutral = [](int levels) {
+        tc32::TcLight light;
+        light.BuildFromTint(levels, tc32::kNormalLight, tc32::kNormalLight, tc32::kNormalLight);
+        // Neutral grayscale ramp so an accent texel (if any) preserves luminance instead of going black.
+        uint8_t gray16[16][3];
+        for (int k = 0; k < 16; ++k) {
+            uint8_t const v = static_cast<uint8_t>(255 - 17 * k);
+            gray16[k][0] = v;
+            gray16[k][1] = v;
+            gray16[k][2] = v;
         }
+        light.SetRampFromIndices16(gray16);
+        return light;
+    };
+    if (convert == TiberiumDrawer || convert == AnimDrawer || convert == NormalDrawer || convert == TerrainDrawer) {
+        static tc32::TcLight const s_neutral = build_neutral(NUM_INTENSITY_LEVELS);
         return &s_neutral;
+    }
+    if (convert == MouseDrawer) {
+        static tc32::TcLight const s_unlit = build_neutral(1);
+        return &s_unlit;
     }
     return nullptr;
 }
@@ -245,8 +351,8 @@ void Tc32_On_Shp_Retrieved(char const * filename, void const * shp_memory) {
     if (filename == NULL || shp_memory == NULL) return;
     Hud_Note_Shape_Name(filename, shp_memory);
     // Baked material maps (gpumaterial.h): same hook, any extension (terrain objects are .TEM / .SNO).
-    GpuMaterial_On_Shp_Retrieved(filename, shp_memory);
-    Note_Shape(filename, shp_memory, true, false);
+    if (!ModeMaps::Is_Worker()) GpuMaterial_On_Shp_Retrieved(filename, shp_memory);
+    Note_Shape(filename, shp_memory, false, false);
 }
 
 void Tc32_On_Shp_Loaded(char const * filename, void const * shp_memory) {
@@ -257,6 +363,29 @@ void Tc32_On_Shp_Loaded(char const * filename, void const * shp_memory) {
 void Tc32_On_Shp_Demand_Loaded(char const * filename, void const * shp_memory) {
     if (filename == NULL || shp_memory == NULL) return;
     Note_Shape(filename, shp_memory, false, false);
+}
+
+void Tc32_Read_Ahead(char const * filename) {
+    std::string name(filename);
+    for (char & c : name) c = (char)toupper((unsigned char)c);
+    tc32::TcRegistry & registry = tc32::TcRegistry::Instance();
+    if ((Hd_Shown() && registry.ReadAheadHd(name, Map_Theater())) || registry.KnowsPlain(name)) return;
+    std::string const file = name.substr(0, name.rfind('.')) + ".TC32";
+    // The places of ReadSidecar, in its order. One that is only in a MIX file is read when it is wanted, as before.
+    std::vector<std::string> places = { Exe_Dir() + file, file, "Data\\" + file };
+    std::string const data_dir = Data_Directory_Name();
+    if (!data_dir.empty()) {
+        std::string const base = (data_dir.back() == '\\' || data_dir.back() == '/') ? data_dir : data_dir + "\\";
+        places.push_back(base + file);
+        places.push_back(base + "Data\\" + file);
+    }
+    for (std::string const & path : places) {
+        char absolute[MAX_PATH];
+        DWORD const length = GetFullPathNameA(path.c_str(), MAX_PATH, absolute, nullptr);
+        if (length == 0 || length >= MAX_PATH || GetFileAttributesA(absolute) == INVALID_FILE_ATTRIBUTES) continue;
+        registry.ReadAhead(name, absolute);
+        return;
+    }
 }
 
 bool Tc32_Has_Twin(void const * shp_memory) {
@@ -289,8 +418,8 @@ void const * Tc32_Own_Copy(char const * type_name, char const * filename, void c
         char const * const bytes = static_cast<char const *>(shp_memory);
         copy.assign(bytes, bytes + size);
     }
-    GpuMaterial_On_Shp_Retrieved(filename, copy.data());
-    Note_Shape(own.c_str(), copy.data(), true, false);
+    if (!ModeMaps::Is_Worker()) GpuMaterial_On_Shp_Retrieved(filename, copy.data());
+    Note_Shape(own.c_str(), copy.data(), false, false);
     return copy.data();
 }
 
@@ -308,11 +437,18 @@ void Tc32_Keep_First_Look(ShapeSet const * shapefile) { tc32::TcRegistry::Instan
 
 bool Tc32_Would_Draw_Shape(Surface const & surface, ConvertClass & convert, ShapeSet const * shapefile, int shapenum,
                            ShapeFlags_Type flags, ShapeSet const * /*z_shapefile*/) {
+    Tc32Resolved resolved;
+    return Tc32_Resolve_Shape(surface, convert, shapefile, shapenum, flags, resolved);
+}
+
+bool Tc32_Resolve_Shape(Surface const & surface, ConvertClass & convert, ShapeSet const * shapefile, int shapenum,
+                        ShapeFlags_Type flags, Tc32Resolved & out) {
+    out = Tc32Resolved();
     if (!Tc32_Is_Shown() || (flags & SHAPE_NO_TC32) != 0) return false;
     tc32::TcRegistry& reg = tc32::TcRegistry::Instance();
     if (!reg.Any()) return false;
 
-    const tc32::TcSprite* sp = Tc32_Sprite(shapefile);
+    const tc32::TcSprite* sp = Tc32_Draw_Sprite(shapefile, shapenum);
     if (sp == nullptr) return false;
     const tc32::TcFrameRT* tf = sp->GetFrame(shapenum);
     if (tf == nullptr || !tf->present) return false;
@@ -344,8 +480,11 @@ bool Tc32_Would_Draw_Shape(Surface const & surface, ConvertClass & convert, Shap
     tc32::TcMode mode;
     tc32::TcZ z;
     bool lit;
-    if (!tc32::TcPlanDraw(df, mode, z, lit)) return false;
+    if (!tc32::TcPlanDraw(df, mode, z, lit, shapefile)) return false;
     if (tf->shadow != df.darken) return false;
+    out.Sprite = sp;
+    out.Frame = tf;
+    out.Light = tc_light;
     return true;
 }
 
@@ -362,7 +501,7 @@ bool Tc32_Try_Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet con
     tc32::TcRegistry& reg = tc32::TcRegistry::Instance();
     if (!reg.Any() || z_shapefile != NULL) return false;
 
-    const tc32::TcSprite* sp = Tc32_Sprite(shapefile);
+    const tc32::TcSprite* sp = Tc32_Draw_Sprite(shapefile, shapenum);
     if (sp == nullptr) return false;
     const tc32::TcFrameRT* tf = sp->GetFrame(shapenum);
     if (tf == nullptr || !tf->present) return false;  // per-frame legacy fallback
@@ -393,11 +532,11 @@ bool Tc32_Try_Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet con
     tc32::TcMode mode;
     tc32::TcZ z;
     bool lit;
-    if (!tc32::TcPlanDraw(df, mode, z, lit)) return false;
+    if (!tc32::TcPlanDraw(df, mode, z, lit, shapefile)) return false;
     if (tf->shadow != df.darken) return false;  // body drawn as darken (or shadow drawn normally): keep legacy art
     if (tf->w == 0 || tf->h == 0) return true;  // empty frame draws nothing, like the legacy one
 
-    AlphaLightingRemapClass* alr = lit ? TcAlphaTable(tc_light->Levels()) : nullptr;
+    AlphaLightingRemapClass* alr = (lit && tc_light->Levels() > 1) ? TcAlphaTable(tc_light->Levels()) : nullptr;
     // Dither is on by default (RGB565 destination); phase is the screen position of each pixel.
     tc32::TcBlitter<AlphaLightingRemapClass> blitter(tc_light, alr, mode, z, true, true);
     // Announced lock: Bit_Blit below marks the clipped destination rectangle it writes, so the

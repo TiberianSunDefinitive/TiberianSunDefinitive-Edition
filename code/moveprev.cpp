@@ -451,12 +451,6 @@ void MovePreview::Detach(AbstractClass const * target)
 }
 
 
-MovePreview::Plan const * MovePreview::Active_Plan(void)
-{
-	return (_State == PREVIEW_SHOWN && _HasPlan) ? &_Plan : nullptr;
-}
-
-
 void MovePreview::Draw_Ghosts(void)
 {
 	if (_State != PREVIEW_SHOWN || !_HasPlan || !GpuSprite_Skip_Cpu || TacticalMap == NULL) {
@@ -488,10 +482,12 @@ void MovePreview::Draw_Ghosts(void)
 		}
 		Coord const drawn = unit->Render_Coord();
 		RenderInterp::DrawOffset = TacticalMap->Coord_To_Pixel_Absolute(ground) - TacticalMap->Coord_To_Pixel_Absolute(drawn);
+		RenderInterp::DrawZAdjust = -(TacticalMap->Z_Lepton_To_Pixel(ground.Z) - TacticalMap->Z_Lepton_To_Pixel(drawn.Z));
 		Rect clip = TacticalRect;
 		unit->Render(clip, true, false);
 	}
 	RenderInterp::DrawOffset = Point2D(0, 0);
+	RenderInterp::DrawZAdjust = 0;
 	GpuSprite_Set_Ghost(0.0f, 0.0f, 0.0f, 0.0f);
 	// A ghost is not the unit: clicking where it is drawn selects nothing.
 	Tactical::SelectableObjects.resize(selectables);

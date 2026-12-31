@@ -30,6 +30,7 @@
 #include "overtype.h"
 #include "quarantine.h"
 #include "random.h"
+#include "rmgfarm.h"
 #include "rmgplace.h"
 #include "rmgroads.h"
 #include "session.h"
@@ -86,6 +87,8 @@ std::vector<uint8_t> _CityParkMask;
 std::vector<uint8_t> _CitySiloPadMask;
 std::vector<uint8_t> _CityPlazaMask;
 std::vector<uint8_t> _CityReservedMask;
+std::vector<uint8_t> _CitySetback;
+std::vector<Cell> _DeferredSidewalks;
 
 } // namespace
 
@@ -97,6 +100,8 @@ void RMG_Clear_Tokyo_City_State(void)
 	_CitySiloPadMask.clear();
 	_CityPlazaMask.clear();
 	_CityReservedMask.clear();
+	_CitySetback.clear();
+	_DeferredSidewalks.clear();
 }
 
 
@@ -129,6 +134,58 @@ bool RMG_Is_Tokyo_Reserved_Cell(int x, int y)
 	if (_CityStride <= 0 || x < 0 || y < 0 || x >= _CityStride || y >= _CityStride) return(false);
 	size_t const k = size_t(y) * size_t(_CityStride) + size_t(x);
 	return(k < _CityReservedMask.size() && _CityReservedMask[k] != 0);
+}
+
+
+void RMG_Prepare_PNW_Setback(void)
+{
+	_CityStride = int(MapCellStride);
+	_CitySetback = RMGCity::Cliff_Setback(_CityStride, _CityStride,
+		[](int x, int y) { return x >= 0 && y >= 0 && x < _CityStride && y < _CityStride && Map.In_Radar(Cell(x, y)); },
+		[](int x, int y) { return Map[Cell(x, y)].Is_Tile_Cliff(); },
+		[](int x, int y) { return Map[Cell(x, y)].Ramp != 0; },
+		[](int x, int y) { return int(Map[Cell(x, y)].Height); });
+}
+
+
+bool RMG_Is_Urban_Setback(int x, int y)
+{
+	if (_CityStride <= 0 || x < 0 || y < 0 || x >= _CityStride || y >= _CityStride) return false;
+	size_t const k = size_t(y) * size_t(_CityStride) + size_t(x);
+	return k < _CitySetback.size() && _CitySetback[k] != 0;
+}
+
+
+void RMG_Finish_Tokyo_Sidewalks(void)
+{
+	if (_DeferredSidewalks.empty() || IsometricTileTypeClass::PaveTile == ISOTILE_INVALID) return;
+	std::vector<Cell> fill;
+	for (Cell const & c : _DeferredSidewalks) {
+		CellClass const & cell = Map[c];
+		if (!cell.Is_Tile_Clear() || cell.Ramp || cell.Is_Tile_Cliff() || cell.Is_Bridge_Here() || cell.WasUnderBridge
+			|| cell.Overlay != OVERLAY_NONE || cell.Cell_Occupier() || !MapRegionClass::CellData::Is_Not_Inviolate(c)) continue;
+		for (Cell const step : {Cell(1, 0), Cell(-1, 0), Cell(0, 1), Cell(0, -1)}) {
+			if (!Map.In_Radar(c + step)) continue;
+			CellClass const & next = Map[c + step];
+			if (next.Height == cell.Height && (next.Is_Tile_Pavement() || next.Cell_Building()
+				|| RMGPlace::Is_In_Tiles(next, IsometricTileTypeClass::ClearToPaveLat, RMGPlace::LAT_TILES))) {
+				fill.push_back(c);
+				break;
+			}
+		}
+	}
+	for (Cell const & c : fill) RMGPlace::Set_Tile(c, IsometricTileTypeClass::PaveTile, 0);
+	for (Cell const & c : fill) {
+		for (Cell const step : {Cell(0, 0), Cell(1, 0), Cell(-1, 0), Cell(0, 1), Cell(0, -1)}) {
+			if (!Map.In_Radar(c + step)) continue;
+			CellClass & cell = Map[c + step];
+			if (cell.Is_Tile_Pavement() || RMGPlace::Is_In_Tiles(cell, IsometricTileTypeClass::ClearToPaveLat, RMGPlace::LAT_TILES)) {
+				cell.Fixup_LAT();
+				cell.Recalc_Attributes();
+			}
+		}
+	}
+	_DeferredSidewalks.clear();
 }
 
 
@@ -171,9 +228,14 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 	in.ValidMask.assign(N, 0);
 	in.WaterMask.assign(N, 0);
 	in.HillMask.assign(N, 0);
+	std::vector<int> levels(N);
+	std::vector<uint8_t> ramps(N);
+	in.GroundHeight = levels.data();
+	in.RampMask = ramps.data();
 	in.BlockedMask.assign(N, 0);
 	in.TiberiumMask.assign(N, 0);
 	in.RailMask.assign(N, 0);
+	in.ReserveFarm = RMG_Wants_Farms();
 	in.ReserveAirport = Rulesets::Is_Definitive()
 		&& RandomMapGen.SeedData.Is_Mended()
 		&& !Session.IsWDT
@@ -194,10 +256,13 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 			max_x = std::max(max_x, x);
 			max_y = std::max(max_y, y);
 			CellClass const & cell = Map[c];
+			levels[k] = cell.Height;
+			ramps[k] = cell.Ramp != 0;
 			LandType const land = cell.Land_Type();
 			if (land == LAND_WATER || land == LAND_ICE || land == LAND_BEACH) {
 				in.WaterMask[k] = 1;
-			} else if (cell.Is_Tile_Cliff() || cell.Ramp != 0 || cell.Is_Bridge_Here() || cell.WasUnderBridge) {
+			}
+			if (cell.Is_Tile_Cliff() && !ramps[k]) {
 				in.HillMask[k] = 1;
 			}
 			TiberiumType const tib = cell.Tiberium_Type_Here();
@@ -205,7 +270,7 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 				in.TiberiumMask[k] = (tib == TIBERIUM_VINIFERA || tib == TIBERIUM_CRUENTUS) ? 2 : 1;
 				in.BlockedMask[k] = 1;
 			} else if (land == LAND_TIBERIUM || land == LAND_BEACH || cell.Cell_Occupier() != NULL
-				|| RMG_Is_On_Farm(c) || RMG_Is_On_Airport(c)) {
+				|| cell.Is_Bridge_Here() || cell.WasUnderBridge || RMG_Is_On_Farm(c) || RMG_Is_On_Airport(c)) {
 				in.BlockedMask[k] = 1;
 			}
 			if (RMG_Is_Planned_Rail(c)) {
@@ -237,11 +302,15 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 
 	_CityStride = W;
 	_CityParkMask = plan.ParkMask;
+	_CitySetback = plan.SetbackMask;
 	_CitySiloPadMask = plan.SiloApronMask;
 	_CityPlazaMask = plan.PlazaMask;
 	_CityReservedMask.assign(N, 0);
 	for (size_t k = 0; k < N; ++k) {
-		if (plan.RailReserveMask[k] || plan.AirportMask[k] || plan.HarborReserveMask[k]) {
+		if (plan.PadTile[k] >= Quarantine::PAD_SHOULDER_0 && plan.PadTile[k] < Quarantine::PAD_SHOULDER_0 + Quarantine::PAD_SHOULDER_CNT) {
+			_CitySiloPadMask[k] = 1;
+		}
+		if (plan.RailReserveMask[k] || plan.AirportMask[k] || plan.FarmMask[k] || plan.HarborReserveMask[k]) {
 			_CityReservedMask[k] = 1;
 		}
 	}
@@ -263,6 +332,15 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 			if (!in.ValidMask[k] || in.TiberiumMask[k] != 0) continue;
 			Cell const c(x, y);
 			if (!Map.In_Radar(c)) continue;
+			if (plan.SetbackMask[k]) {
+				if (!in.BlockedMask[k] && !in.WaterMask[k] && !in.HillMask[k] && !ramps[k]
+					&& !_CityReservedMask[k] && !plan.ParkMask[k] && !plan.ContainmentMask[k]
+					&& !plan.QuarantineZone[k] && !plan.RiverbankMask[k]) _DeferredSidewalks.push_back(c);
+				continue;
+			}
+			if (levels[k] > RandomMapGen.CellHeight && (plan.PaveMask[k] || plan.AvenueMask[k] || plan.PadTile[k] != Quarantine::PAD_NONE)) {
+				MapRegionClass::Get_Cell_Data(c).HillFlat = true;
+			}
 			RMGCity::RoadTileStamp const rt = plan.RoadTiles[k];
 			if (plan.PadTile[k] != Quarantine::PAD_NONE && int(plan.PadTile[k]) < pad_count) {
 				RMGPlace::Set_Tile(c, IsometricTileType(pad_first + int(plan.PadTile[k])), 0);
@@ -271,7 +349,12 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 			} else if (rt.Kind == 1 && has_nrd1) {
 				RMGPlace::Set_Tile(c, nrd1_first + rt.Piece, 0);
 			} else if (plan.AvenueMask[k] && has_nrd1) {
-				RMGPlace::Set_Tile(c, nrd1_first, 0);
+				auto avenue = [&](int ax, int ay) {
+					return ax >= 0 && ax < W && ay >= 0 && ay < H && plan.AvenueMask[size_t(ay) * W + ax];
+				};
+				int const ns = avenue(x, y - 1) + avenue(x, y + 1);
+				int const ew = avenue(x - 1, y) + avenue(x + 1, y);
+				RMGPlace::Set_Tile(c, nrd1_first + (ns > ew ? 1 : 0), 0);
 			} else if (plan.AvenueMask[k] && road_tile != ISOTILE_INVALID) {
 				RMGPlace::Set_Tile(c, road_tile, 0);
 			} else if (plan.PaveMask[k] && pave_tile != ISOTILE_INVALID) {
@@ -287,20 +370,43 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 	OverlayType const ov_wall = OverlayTypeClass::From_Name("GAWALL");
 	if (neutral != NULL && ov_wall != OVERLAY_NONE && OverlayTypes[ov_wall] != NULL) {
 		std::vector<Cell> wall_cells;
+		RMGPlace::Piece const wall = RMGPlace::Single_Rock();
+		auto can_wall = [&](Cell const & c) {
+			if (c.X < 0 || c.Y < 0 || c.X >= W || c.Y >= H) return false;
+			if (!Map.In_Local_Radar(c) || !MapRegionClass::CellData::Is_Not_Inviolate(c)) return false;
+			size_t const k = size_t(c.Y) * W + c.X;
+			if (!in.ValidMask[k] || !plan.WallMask[k] || plan.SetbackMask[k]) return false;
+			for (int dy = -1; dy <= 1; ++dy) {
+				for (int dx = -1; dx <= 1; ++dx) {
+					if (c.X + dx < 0 || c.Y + dy < 0 || c.X + dx >= W || c.Y + dy >= H) continue;
+					size_t const next = size_t(c.Y + dy) * W + c.X + dx;
+					if (plan.AvenueMask[next] || plan.GateMask[next]) return false;
+				}
+			}
+			CellClass const & cell = Map[c];
+			return cell.Overlay == OVERLAY_NONE && cell.Cell_Occupier() == NULL && cell.Ramp == 0
+				&& cell.Land_Type() != LAND_WATER && RMGPlace::Is_Way_Left(c, wall, true);
+		};
 		for (int y = in.LocalY; y < in.LocalY + in.LocalH; ++y) {
 			for (int x = in.LocalX; x < in.LocalX + in.LocalW; ++x) {
-				size_t const k = size_t(y) * size_t(W) + size_t(x);
-				if (!in.ValidMask[k] || !plan.WallMask[k]) continue;
-				Cell const c(x, y);
-				if (!Map.In_Local_Radar(c) || !MapRegionClass::CellData::Is_Not_Inviolate(c)) continue;
-				CellClass & cell = Map[c];
-				if (cell.Overlay != OVERLAY_NONE || cell.Cell_Occupier() != NULL || cell.Ramp != 0 || cell.Land_Type() == LAND_WATER) continue;
-				cell.Overlay = ov_wall;
-				cell.OverlayData = 0;
-				cell.Owner = neutral->HeapID;
-				MapRegionClass::CellData::Set_Inviolate(c);
-				wall_cells.push_back(c);
-				++walls_placed;
+				if (!plan.WallMask[size_t(y) * W + x] || !RMGPlace::Is_Own_Half(Cell(x, y))) continue;
+				RMGPlace::Places orbit;
+				for (int copy = 0; copy < RMGSymmetry::Copy_Count(in.Symmetry); ++copy) {
+					auto const p = RMGSymmetry::Transform_Cell({x, y}, in.CenterSum, in.Symmetry, copy);
+					Cell const c(p.X, p.Y);
+					if (std::find(orbit.At, orbit.At + orbit.Count, c) == orbit.At + orbit.Count) orbit.At[orbit.Count++] = c;
+				}
+				if (!std::all_of(orbit.At, orbit.At + orbit.Count, can_wall)) continue;
+				for (int i = 0; i < orbit.Count; ++i) {
+					Cell const c = orbit.At[i];
+					CellClass & cell = Map[c];
+					cell.Overlay = ov_wall;
+					cell.OverlayData = 0;
+					cell.Owner = neutral->HeapID;
+					MapRegionClass::CellData::Set_Inviolate(c);
+					wall_cells.push_back(c);
+					++walls_placed;
+				}
 			}
 		}
 		for (Cell const & wc : wall_cells) {
@@ -311,21 +417,33 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 
 	int placed = 0;
 	if (neutral != NULL) {
-		for (RMGCity::Placement const & p : plan.Placements) {
-			if (p.EntryIndex < 0 || p.EntryIndex >= int(result.Palette.size())) continue;
+		auto prepare = [&](RMGCity::Placement const & p, std::vector<RMGHouse> & group) {
+			if (p.EntryIndex < 0 || p.EntryIndex >= int(result.Palette.size())) return false;
 			RMGCity::Entry const & e = result.Palette[size_t(p.EntryIndex)];
-			StructType const stype = BuildingTypeClass::From_Name(e.Name.c_str());
-			if (stype == STRUCT_NONE || stype >= BuildingTypes.Count() || BuildingTypes[stype] == NULL) continue;
-			BuildingClass * b = new BuildingClass(BuildingTypes[stype], neutral);
-			if (b != NULL) {
-				Cell const anchor(p.X, p.Y);
-				if (b->Unlimbo(Coord(anchor, 0))) {
-					b->Strength = b->Class->MaxStrength;
-					b->Mark(MARK_CHANGE);
-					++placed;
-				} else {
-					delete b;
-				}
+			StructType const type = BuildingTypeClass::From_Name(e.Name.c_str());
+			if (type == STRUCT_NONE || type >= BuildingTypes.Count() || !BuildingTypes[type]) return false;
+			Cell const anchor(p.X, p.Y);
+			for (Cell const * part = BuildingTypes[type]->Occupy_List(true); *part != REFRESH_EOL; ++part) {
+				Cell const c = anchor + *part;
+				if (!Map.In_Local_Radar(c)) return false;
+				size_t const k = size_t(c.Y) * W + c.X;
+				if (plan.SetbackMask[k] || plan.AvenueMask[k] || plan.GateMask[k] || plan.RoadTiles[k].Kind != 0
+					|| plan.PlazaMask[k] || plan.PadTile[k] != Quarantine::PAD_NONE || in.TiberiumMask[k]) return false;
+			}
+			group.push_back({type, anchor});
+			return true;
+		};
+		std::vector<RMGHouse> group;
+		for (size_t start = 0; start < plan.Placements.size();) {
+			group.clear();
+			size_t const first = start;
+			bool fits = true;
+			do {
+				if (!prepare(plan.Placements[start], group)) fits = false;
+				++start;
+			} while (start < plan.Placements.size() && plan.Placements[start].Group == plan.Placements[first].Group);
+			if (fits && RMG_Is_Way_Left_By(group) && RMG_Raise_Houses(group)) {
+				placed += int(group.size());
 			}
 		}
 	}

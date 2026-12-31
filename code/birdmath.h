@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include "atmosphere.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -51,8 +53,7 @@ namespace BirdMath {
 	};
 
 	struct EnvironmentState {
-		int Env = 2;				// Matches Atmosphere::Env (2 = Temperate).
-		bool IsSnowTheater = false;
+		int Env = Atmosphere::ENV_TEMPERATE;
 		bool IsMutated = false;
 		float Hour = 12.0f;
 		float Moon = 0.0f;			// 0 day .. 1 night.
@@ -176,9 +177,22 @@ namespace BirdMath {
 		return std::clamp(raw * calm, -1.0f, 1.0f);
 	}
 
+	inline float Cruise_Speed(Species species, float sample)
+	{
+		float const t = std::clamp(sample, 0.0f, 1.0f);
+		switch (species) {
+			case SPECIES_EAGLE: return 0.90f + 0.35f * t;
+			case SPECIES_GULL: return 1.00f + 0.40f * t;
+			case SPECIES_RAVEN: return 1.10f + 0.45f * t;
+			case SPECIES_GOOSE: return 1.35f + 0.45f * t;
+			default: return 1.20f + 0.50f * t;
+		}
+	}
+
+
 	inline float Ecology_Multiplier(EnvironmentState const & env)
 	{
-		if (env.ModeOverride == MODE_NONE) {
+		if (env.Env != Atmosphere::ENV_PACIFICNW || env.ModeOverride == MODE_NONE) {
 			return 0.0f;
 		}
 		if (env.IonActive || env.IonLevel > 0.35f) {
@@ -188,19 +202,7 @@ namespace BirdMath {
 			return 0.0f;
 		}
 
-		float base = 1.0f;
-		if (env.IsMutated || env.Env == 4) {
-			base = 0.12f;
-		} else if (env.Env == 3) {
-			base = 0.20f;
-		} else if (env.Env == 0) {
-			base = 0.35f;
-		} else if (env.Env == 1) {
-			base = env.IsSnowTheater ? 0.65f : 0.95f;
-		} else {
-			base = 1.0f;
-		}
-
+		float const base = env.IsMutated ? 0.12f : 1.0f;
 		float dawn = 1.0f;
 		if (env.Hour >= 5.5f && env.Hour <= 8.5f) {
 			float const dist = std::fabs(env.Hour - 7.0f) / 1.5f;
@@ -369,6 +371,19 @@ namespace BirdMath {
 			steer_x /= mag;
 			steer_y /= mag;
 		}
+	}
+
+	/// How many pixels a plant's picture rises above the point it is drawn at. The picture is centred there, moved down by its fudge.
+	constexpr int Plant_Rise(int picture_height, int top_row, int draw_fudge)
+	{
+		return std::max(0, picture_height / 2 - top_row - draw_fudge);
+	}
+
+	/// Is this place (leptons from the trunk) under a crown so many pixels wide? A cell's diagonal is 362 leptons and 48 pixels.
+	constexpr bool Is_Under_Crown(int dx, int dy, int width_px)
+	{
+		int64_t const reach = static_cast<int64_t>(width_px) * 362 / 96;
+		return static_cast<int64_t>(dx) * dx + static_cast<int64_t>(dy) * dy <= reach * reach;
 	}
 
 	inline float Altitude_Alpha(Species sp, float age_frac, float altitude_leptons, float shroud_clear, float zoom)

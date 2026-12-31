@@ -154,7 +154,7 @@ bool Is_Free_On_All_Sides(Cell const & cell)
 	}
 	return(std::all_of(places.At, places.At + places.Count, [&](Cell const & place) {
 		return(My_In_Radar(place) && Is_Bare_Ground(place) && MapRegionClass::CellData::Is_Not_Inviolate(place)
-			&& !RMG_Is_Planned_Rail(place) && Map[place].Height == Map[cell].Height && !Is_Beside_Cliff(place));
+			&& !RMG_Is_By_Planned_Rail(place) && Map[place].Height == Map[cell].Height && !Is_Beside_Cliff(place));
 	}));
 }
 
@@ -647,11 +647,8 @@ void RMG_Read_Town(CCINIClass const & ini, char const * theater)
 }
 
 
-/*
- * Forgets the last map's towns and looks which buildings this one can have: those the rules know, and on a symmetric map
- * those with a twin for every side. The towns draw from a random stream of their own.
- */
-void RMG_Prepare_Towns(unsigned terrain_seed)
+// Nothing of the last map's towns may show in a map that has none: two machines of a game need not have made the same one before.
+void RMG_Forget_Towns(void)
 {
 	LastSettlement = -1;
 	Middles.clear();
@@ -661,6 +658,16 @@ void RMG_Prepare_Towns(unsigned terrain_seed)
 	ByWater.clear();
 	Sawmills.clear();
 	Tallied = Tally();
+}
+
+
+/*
+ * Forgets the last map's towns and looks which buildings this one can have: those the rules know, and on a symmetric map
+ * those with a twin for every side. The towns draw from a random stream of their own.
+ */
+void RMG_Prepare_Towns(unsigned terrain_seed)
+{
+	RMG_Forget_Towns();
 	Stream = Random2Class(terrain_seed ^ 0x544F574Eu);
 	for (Building & building : Listed) {
 		StructType const type = (building.Places & YARD) != 0 ? STRUCT_NONE : BuildingTypeClass::From_Name(building.Name.c_str());

@@ -23,7 +23,7 @@
  * and drawn by every present until then, at the same points as gpupost.h's effect lists:
  *   GROUND: into the world target before the sprites (stains, scorch).
  *   WORLD:  into the world target after the sprites (smoke, sparks, gas, blood); graded with
- *           the world, tested by the hardware against the world depth.
+ *           the world, sampling world depth when available.
  *   LIGHT:  onto the scene after the weather, under the shroud and the interface (beams,
  *           flashes, tracers, heat glows): never graded, tested in the shader against the
  *           world depth.
@@ -86,10 +86,12 @@ enum {
 	GPU_CFX_GAS_RAG = 37,
 	GPU_CFX_LAMP_DUST = 38,
 	GPU_CFX_BIRD = 39,
-	GPU_CFX_EMP_DOME = 40,
+	GPU_CFX_EMP_PULSE = 40,
 	GPU_CFX_NUKE = 41,
 	GPU_CFX_LIQTIB = 42,
-	GPU_CFX_CROWD = 43
+	GPU_CFX_CROWD = 43,
+	GPU_CFX_BURROW_RIDGE = 44,
+	GPU_CFX_TRACK = 45
 };
 
 // A depth offset below this draws without a depth test.
@@ -187,7 +189,7 @@ int GpuCfx_Take_Dropped(void);
 bool GpuCfx_Terrain_Copy_Bounds(float & x0, float & y0, float & x1, float & y1);
 
 // Only called by bgfx renderer translation units (gpupost.cpp): draws one list into view_id,
-// vertices moved by (dx, dy). GROUND / WORLD: into the world target (hardware depth test),
+// vertices moved by (dx, dy). GROUND / WORLD: into the world target (hardware depth test unless WORLD has depth_tex_idx),
 // optionally binding the pre-sprite terrain colour copy (ground_tex_idx; ground_w x ground_h world pixels of ground_ss texels each way).
 // LIGHT: onto the scene, pieces as scissors, tested in the shader against depth_tex_idx with the
 // world target at (dx, dy) in frame pixels and of size (w, h).

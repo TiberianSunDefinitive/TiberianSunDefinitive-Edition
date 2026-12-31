@@ -10,18 +10,22 @@
 #include "always.h"
 
 #include "suspension.h"
+#include "suspension3d.h"
 
 #include "_map.h"
 #include "_surface.h"
 #include "_tactica.h"
 #include "_theater.h"
 #include "airclear.h"
+#include "building3d.h"
 #include "ccfile.h"
 #include "data.h"
 #include "draw.h"
 #include "globals.h"
 #include "gpulight.h"
+#include "gpumesh.h"
 #include "gpusprite.h"
+#include "gputerrain.h"
 #include "halfcliff.h"
 #include "inline.h"
 #include "ion.h"
@@ -33,6 +37,7 @@
 #include "shapeset.h"
 #include "spritefx.h"
 #include "tactical.h"
+#include "tc32/tc_read_policy.hpp"
 #include "tc_engine_glue.h"
 
 #include <algorithm>
@@ -45,42 +50,8 @@ namespace {
 
 	using namespace SuspensionMath;
 
-	struct AnchorRecord {
-		Cell At;
-		int CrossingIndex = -1;
-		int PostIndex = -1;
-		bool IsEastWest = true;
-		bool IsBank = false;
-		bool IsWet = false;
-		bool IsFirst = false;
-		bool IsLast = false;
-		PostKind Kind = PostKind::PLAIN;
-		int Height = 0;
-		EndKind End = EndKind::NONE;
-		Cell OwnerDeck;			// Adjacent deck cell that drives drawing this anchor's parts.
-		int BankHeight = 0;		// Ground height at deck level (valley level).
-	};
-
-	struct DeckRecord {
-		Cell At;
-		int CrossingIndex = -1;
-		int SpanIndex = -1;
-		int CellIndex = 0;		// k within its span (0..Cells-1).
-		int GlobalU = 0;		// u coordinate along the whole crossing (0..TotalCells-1).
-		bool IsEastWest = true;
-		SpanKind Kind = SpanKind::PLAIN;
-		int SpanLength = 0;
-		int ValleyHeight = 0;
-		int LeftHeight = 0;
-		int RightHeight = 0;
-		int LeftSlope = 0;
-		int RightSlope = 0;
-		bool HasHanger = false;
-		Cell SpanFrom;
-		Cell SpanTo;
-		int DrawAnchorIdx[2] = { -1, -1 };	// Anchors owned and drawn by this deck cell.
-		int DrawAnchorCount = 0;
-	};
+	using Suspension3D::AnchorRecord;
+	using Suspension3D::DeckRecord;
 
 	struct AirEntry {
 		Cell At;
@@ -168,7 +139,7 @@ namespace {
 		_makepath(fullname, NULL, NULL, base_name, Theater_Art_Suffix(base_name, Scen->Theater));
 		CCFileClass file(fullname);
 		ShapeSet const * shapes = file.Is_Available() ? (ShapeSet const *)Load_Alloc_Data(file) : NULL;
-		Tc32_On_Shp_Loaded(fullname, shapes);
+		Tc32_On_Shp_Demand_Loaded(fullname, shapes);
 		if (shapes != NULL && shapes->Get_Count() < min_frames) {
 			shapes = NULL;
 		}
@@ -277,15 +248,12 @@ namespace {
 			Cell const at = (i < span_count) ? chain[i].From : chain.back().To;
 			AnchorRecord & ar = cd.Anchors[i];
 			ar.At = at;
-			ar.CrossingIndex = ci;
-			ar.PostIndex = i;
 			ar.IsEastWest = cd.IsEastWest;
 			ar.IsFirst = (i == 0);
 			ar.IsLast = (i == post_count - 1);
 			ar.IsBank = ar.IsFirst || ar.IsLast;
 			ar.IsWet = Map.In_Radar(at) && Is_Water_Pier_Tile(Map[at]);
 			ar.Kind = plan.Posts[i].Kind;
-			ar.Height = plan.Posts[i].Height;
 			ar.End = ar.IsFirst ? plan.Ends[0] : (ar.IsLast ? plan.Ends[1] : EndKind::NONE);
 			ar.OwnerDeck = (i < span_count) ? chain[i].Deck_Cell(0) : chain.back().Deck_Cell(chain.back().Length - 1);
 			ar.BankHeight = Map.In_Radar(ar.OwnerDeck) ? int(Map[ar.OwnerDeck].Height) : cd.ValleyHeight;
@@ -330,15 +298,12 @@ namespace {
 				DeckRecord dr;
 				dr.At = dc;
 				dr.CrossingIndex = ci;
-				dr.SpanIndex = s;
 				dr.CellIndex = k;
 				dr.GlobalU = u_cur + k;
 				dr.IsEastWest = cd.IsEastWest;
 				dr.Kind = sp.Kind;
 				dr.SpanLength = nh.Length;
 				dr.ValleyHeight = Map.In_Radar(dc) ? int(Map[dc].Height) : cd.ValleyHeight;
-				dr.SpanFrom = nh.From;
-				dr.SpanTo = nh.To;
 				if (sp.Kind != SpanKind::PLAIN && static_cast<int>(sp.Heights.size()) >= nh.Length + 2) {
 					dr.LeftHeight = sp.Heights[k];
 					dr.RightHeight = sp.Heights[k + 1];
@@ -393,6 +358,7 @@ namespace {
 			cd.AirCells.push_back(AirEntry{ at, rows, cd.IsEastWest, int(Map[at].Height), is_tower });
 		}
 
+		Suspension3D::Register(cd.Anchors, cd.TotalU);
 		_Crossings.push_back(std::move(cd));
 	}
 
@@ -474,6 +440,7 @@ namespace {
 
 void Suspension::Clear(void)
 {
+	Suspension3D::Clear();
 	_Crossings.clear();
 	_Decks.clear();
 	_TowerRise.clear();
@@ -556,8 +523,9 @@ void Suspension::Read_Map(void)
 		Register_Crossing(chain);
 	}
 
-	if (!_Crossings.empty()) {
-		// Preload HD art now so the first visible frame does not stall.
+	if (!_Crossings.empty() && !tc32::BridgeWreckHas3D(GpuTerrain_World_View_Active() && GpuMesh_Available(),
+		Building3D::Enabled(), Debug_Map, Building3D::Bridge_Ending("SUSPBR01"), true)) {
+		// Preload HD art now when 3D suspension models do not stand in, so the first visible frame does not stall.
 		Tc32_Sprite(Deck_Shapes());
 		Tc32_Sprite(Wreck_Shapes());
 		Tc32_Sprite(Tower_Shapes());
@@ -605,17 +573,13 @@ Rect Suspension::Render_Rect(Point2D const & middle)
 }
 
 
-void Suspension::Draw_Deck_Extras(CellClass & cell, Point2D const & /*xpoint*/, Rect const & cliprect, bool fallen_pass)
+void Suspension::Draw_Deck_Extras(CellClass & cell, Point2D const & xpoint, Rect const & cliprect, bool fallen_pass)
 {
 	if (_Decks.empty()) {
 		return;
 	}
 	auto const it = _Decks.find(Key(cell.CellID));
 	if (it == _Decks.end()) {
-		return;
-	}
-	ShapeSet const * const tw = Tower_Shapes();
-	if (tw == NULL) {
 		return;
 	}
 	DeckRecord const & dr = it->second;
@@ -628,6 +592,14 @@ void Suspension::Draw_Deck_Extras(CellClass & cell, Point2D const & /*xpoint*/, 
 		return;
 	}
 
+	if (Suspension3D::Ready()) {
+		Suspension3D::Draw(cell, xpoint, cliprect, *drawer, alt_brightness, dr, cd.Anchors, cd.FirstDeck, cd.TotalU);
+		return;
+	}
+	ShapeSet const * const tw = Tower_Shapes();
+	if (tw == NULL) {
+		return;
+	}
 	TheaterArtScope const theater_art(true);
 
 	bool const ew = dr.IsEastWest;
@@ -725,6 +697,26 @@ void Suspension::Draw_Deck_Extras(CellClass & cell, Point2D const & /*xpoint*/, 
 void Suspension::Draw_Late(Rect const & cliprect)
 {
 	if (_DeckOrder.empty() || !cliprect.Is_Valid() || TacticalMap == NULL) {
+		return;
+	}
+	if (Suspension3D::Ready()) {
+		// What the walk over the overlays has not reached: something else lies on the ground under a fallen span, or its cell is out of view.
+		for (int const key : _DeckOrder) {
+			DeckRecord const & dr = _Decks[key];
+			if (!Map.In_Radar(dr.At) || !Intersect(cliprect, Render_Rect(Cell_Ground_Point(dr.At, dr.ValleyHeight, cliprect) + cliprect.Top_Left())).Is_Valid()) {
+				continue;
+			}
+			LightConvertClass * drawer = NULL;
+			int alt_brightness = 0;
+			Setup_Cell_Drawer(Map[dr.At], drawer, alt_brightness);
+			if (drawer != NULL) {
+				CrossingData const & cd = _Crossings[static_cast<size_t>(dr.CrossingIndex)];
+				Point2D xpoint;
+				TacticalMap->Coord_To_Pixel(Coord_Whole(dr.At), xpoint);
+				xpoint.X -= ISO_TILE_PIXEL_W / 2;
+				Suspension3D::Draw(Map[dr.At], xpoint, cliprect, *drawer, alt_brightness, dr, cd.Anchors, cd.FirstDeck, cd.TotalU);
+			}
+		}
 		return;
 	}
 	ShapeSet const * const tw = Tower_Shapes();

@@ -32,6 +32,7 @@ TheaterDataType const Theaters[THEATER_COUNT] = {
 	{"SNOW","SNOW","ISOSNOW","SNO"},
 	{"PACIFICNW","PACIFNW","ISOPNW","PNW"},
 	{"TOKYO","TOKYO","ISOTKY","TKY"},
+	{"BADLANDS","BADLANDS","ISOBAD","BAD"},
 };
 
 

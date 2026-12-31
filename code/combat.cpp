@@ -792,18 +792,17 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 					// Render-only (shaderfx.h group C): what the player sees of the object is captured
 					// before the damage, the reaction recorded with the damage actually dealt.
 					ShaderFX::HitInfo const fx_hit = ShaderFX::Hit_Prepare(*object, coord);
-					bool const want_kb = Rule->IsInfantryPhysics && object->RTTI == RTTI_INFANTRY;
+					bool const is_soldier = object->RTTI == RTTI_INFANTRY;
+					bool const want_kb = Rule->IsInfantryPhysics && is_soldier;
 					InfantryPhysics::InfantryResist kb_resist{};
-					InfantryPhysicsFX::CorpseSnap kb_snap;
 					Coord kb_pos{};
 					int kb_id = -1;
-					if (want_kb) {
+					if (is_soldier) {
 						InfantryClass const * inf_pre = static_cast<InfantryClass const *>(object);
 						kb_id = inf_pre->Fetch_ID();
 						kb_pos = inf_pre->PositionCoord;
 						kb_resist = InfantryPhysics::Infantry_Mass_And_Resist(
 							inf_pre->Class->MaxStrength, inf_pre->Class->IsCyborg, inf_pre->Class->IsDoggie);
-						kb_snap = InfantryPhysicsFX::Prepare_Corpse(*inf_pre);
 					}
 					ResultType const fx_result = object->Take_Damage(damage, distance, warhead, source);
 					// A split warhead's damage comes back unsplit when the object turned the hit away.
@@ -815,7 +814,10 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 						DamageFX::Object_Hit(fx_hit, (fx_result == RESULT_DESTROYED) ? nullptr : object, shown, warhead, fx_result == RESULT_DESTROYED);
 						HitSparks::Struck(fx_hit, shown, warhead, source);
 					}
-					if (want_kb) {
+					// Whatever the rule says, a soldier the player saw die is thrown on the screen (infantryphysicsfx.h). That
+					// depends on this computer's options, so it changes nothing the simulation reads.
+					bool const want_body = is_soldier && fx_result == RESULT_DESTROYED && fx_hit.Valid && InfantryPhysicsFX::Enabled();
+					if (want_kb || want_body) {
 						InfantryPhysics::BlastInput bin;
 						bin.KnockbackOverride = warhead->Knockback;
 						bin.IsRocker = warhead->IsRocker;
@@ -834,12 +836,17 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 						bin.Dy = kb_pos.Y - damage_coord.Y;
 						bin.KnockbackPermille = kb_resist.KnockbackPermille;
 						bin.TieSeed = kb_id ^ static_cast<int>(Frame);
+						// On the screen every explosion throws the men it kills, a weak one as far as a grenade can; a mod's Knockback= still decides.
+						if (want_body && !is_bite && warhead->Knockback < 0 && (warhead->InfantryDeath == 2 || warhead->InfantryDeath == 3)
+							&& !warhead->IsEMEffect && !warhead->IsWebby && !warhead->IsOrganic) {
+							bin.KnockbackOverride = 100;
+							bin.RawStrength = std::max(strength, 90);
+						}
 						InfantryPhysics::KnockbackState kb{};
 						if (InfantryPhysics::Evaluate_Blast_Impulse(bin, kb)) {
-							if (fx_result == RESULT_DESTROYED) {
-								bool const stock_corpse = !kb_snap.IsDoggie && !kb_snap.IsCyborg && (warhead->InfantryDeath == 1 || warhead->InfantryDeath == 2);
-								InfantryPhysicsFX::Spawn_Corpse(kb_snap, kb.VxQ8, kb.VyQ8, kb.VzQ8, false, !stock_corpse);
-							} else if (object->IsActive && !object->IsInLimbo && object->IsDown && object->Strength > 0) {
+							if (want_body) {
+								InfantryPhysicsFX::Throw_Killed(*static_cast<InfantryClass const *>(object), warhead->InfantryDeath, kb);
+							} else if (want_kb && fx_result != RESULT_DESTROYED && object->IsActive && !object->IsInLimbo && object->IsDown && object->Strength > 0) {
 								int const src_house = (source != NULL && source->House != NULL) ? static_cast<int>(source->House->HeapID) : -1;
 								int const src_id = source != NULL ? source->Fetch_ID() : -1;
 								static_cast<InfantryClass *>(object)->Link_Knockback(kb, src_house, src_id);

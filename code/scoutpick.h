@@ -79,8 +79,8 @@ namespace ScoutPick
 		{
 			Width = std::max(width, 0);
 			Height = std::max(height, 0);
-			Type.assign(Width * Height, PATCH_OFF);
-			SeenFrame.assign(Width * Height, INT_MIN);
+			Type.assign(static_cast<size_t>(Width) * static_cast<size_t>(Height), PATCH_OFF);
+			SeenFrame.assign(static_cast<size_t>(Width) * static_cast<size_t>(Height), INT_MIN);
 		}
 
 		int Count(void) const {return(Width * Height);}

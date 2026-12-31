@@ -24,21 +24,33 @@ DSAudio::DSAudio(void) : AudioInitialized(false), SoundTimerHandle(0), TimerReso
 DSAudio::~DSAudio(void) {}
 bool DSAudio::Lock_Mutex(void) { return(true); }
 void DSAudio::Unlock_Mutex(void) {}
-bool Audio_Available(void) { return(false); }
+static bool _TestAudio = false;
+bool Audio_Available(void) { return(_TestAudio); }
 int Convert_HMI_To_Direct_Sound_Volume(int) { return(0); }
 
 namespace AudioEngine {
-	bool Is_Available(void) { return false; }
-	PcmStream * Create_Stream(Bus, PcmFormat, int, int, int) { return nullptr; }
+	static int StreamRate = 0;
+	static int StreamChannels = 0;
+	static int StreamWritten = 0;
+	static int StreamDummy = 0;
+	bool Is_Available(void) { return _TestAudio; }
+	PcmStream * Create_Stream(Bus, PcmFormat, int channels, int rate, int)
+	{
+		if (!_TestAudio) return nullptr;
+		StreamRate = rate;
+		StreamChannels = channels;
+		StreamWritten = 0;
+		return reinterpret_cast<PcmStream *>(&StreamDummy);
+	}
 	void Destroy_Stream(PcmStream *) {}
-	int Stream_Write(PcmStream *, void const *, int) { return 0; }
-	int Stream_Available_Write_Bytes(PcmStream const *) { return 0; }
+	int Stream_Write(PcmStream *, void const *, int bytes) { StreamWritten += bytes; return bytes; }
+	int Stream_Available_Write_Bytes(PcmStream const *) { return _TestAudio ? 1 << 24 : 0; }
 	int Stream_Buffered_Bytes(PcmStream const *) { return 0; }
 	uint64_t Stream_Played_Bytes(PcmStream const *) { return 0; }
 	void Stream_Mark_Eof(PcmStream *) {}
 	bool Stream_Is_Finished(PcmStream const *) { return true; }
 	void Stream_Set_Volume(PcmStream *, float) {}
-	bool Stream_Start(PcmStream *) { return false; }
+	bool Stream_Start(PcmStream *) { return _TestAudio; }
 	void Stream_Stop(PcmStream *) {}
 	void Stream_Reset(PcmStream *) {}
 }
@@ -101,6 +113,23 @@ int main(void)
 		CHECK(player.Frame_Rate() == 24);
 		CHECK(player.Total_Frames() >= clip.MinFrames);
 
+		// The shell uses the same clock and decoder with an unconverted GPU frame.
+		Mp4MoviePlayer shell;
+		CHECK(shell.Open_Nv12(path, 255, false));
+		Mp4MoviePlayer::Nv12Frame picture;
+		bool ended = false;
+		CHECK(shell.Walk_Nv12(picture, ended));
+		CHECK(!ended && picture.Width == 1280 && picture.Height == 720);
+		CHECK(picture.Planes.size() == 1280 * 720 * 3 / 2);
+		CHECK(picture.Seconds == 0.0);
+		shell.Pause();
+		CHECK(!shell.Walk_Nv12(picture, ended));
+		shell.Resume();
+		CHECK(shell.Reset());
+		CHECK(shell.Walk_Nv12(picture, ended));
+		CHECK(shell.Current_Frame() == 1 && picture.Seconds == 0.0);
+		shell.Close();
+
 		// Decode frame into full 1280x720 RGB565 surface buffer.
 		BufCtx full;
 		full.Width = 1280;
@@ -146,6 +175,38 @@ int main(void)
 
 		player.Close();
 	}
+
+	// The sound plays at the rate the file holds. The decoder first answers 44100 Hz for the Westwood
+	// logo's 22050 Hz track and corrects itself with the first samples.
+	struct ExpectedSound { char const * Name; int Rate; };
+	ExpectedSound const sounds[] = {
+		{"WWLOGO.VQA", 22050},
+		{"GDI01_SB.VQA", 48000},
+		{"Startup-GDI", 48000},
+	};
+	_TestAudio = true;
+	for (ExpectedSound const & sound : sounds) {
+		std::wstring const path = Mp4Movie_Find_Path(sound.Name);
+		if (path.empty()) {
+			std::printf("SKIP sound of %s (not installed)\n", sound.Name);
+			continue;
+		}
+		Mp4MoviePlayer player;
+		CHECK(player.Open(path, 255, true));
+		BufCtx full;
+		full.Pixels.assign((size_t)player.Width() * (size_t)player.Height(), 0);
+		player.Set_Draw_Target(player.Width(), player.Height(), 0, 0, COLORMODE_565);
+		bool finished = false;
+		CHECK(player.Walk(Lock_Buf, Unlock_Buf, Draw_Buf, &full, finished));
+		std::printf("%s: sound at %d Hz, %d channels, %d bytes handed over\n", sound.Name,
+			AudioEngine::StreamRate, AudioEngine::StreamChannels, AudioEngine::StreamWritten);
+		CHECK(AudioEngine::StreamRate == sound.Rate);
+		CHECK(AudioEngine::StreamChannels == 2);
+		CHECK(AudioEngine::StreamWritten >= sound.Rate * 4 / 2);
+		CHECK(player.Reset());
+		CHECK(AudioEngine::StreamRate == sound.Rate);
+	}
+	_TestAudio = false;
 
 	std::printf("Mp4MovieTest finished with %d failure(s)\n", _Failures);
 	return(_Failures == 0 ? 0 : 1);

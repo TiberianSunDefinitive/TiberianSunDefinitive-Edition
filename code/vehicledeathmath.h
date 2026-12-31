@@ -30,7 +30,7 @@ namespace VehicleDeathMath
 enum class UnitArchetype : uint8_t {
 	LightWheeled = 0,	// BGGY, BIKE, PICK, CAR, TDJEEP, fast wheeled hulls.
 	HeavyArmor = 1,		// 4TNK, TD*TNK, TTNK, HARV, MCV, NMCV, SONIC, STNK, ART2, TDARTY, TDMLRS, TDM113, TDFTNK, WEED, REPAIR, FV, APC.
-	Hovercraft = 2,		// HVR, LPST, NLPST, hover chassis.
+	Hovercraft = 2,		// HVR, TKTAXI, TKSHTL, hover chassis. The Mobile Sensor Arrays (LPST, NLPST) drive on tracks.
 	Subterranean = 3,	// SUBTANK (Devil's Tongue; SAPC bypasses drill-stall hull via Should_Bypass_Husk).
 	VoxelMech = 4,		// HMEC (multi-layer VXL Mammoth Mk. II).
 	SpriteWalker = 5	// MMCH, SMECH, JUGG, REAPER, DEFENDER.
@@ -250,6 +250,7 @@ struct AircraftBreakupPose {
 	float PitchRad = 0.0f;
 	float SparkIntensity = 0.0f;
 	float DustIntensity = 0.0f;
+	float Settling = 0.0f;		// 1 at the impact, 0 once it lies still.
 };
 
 struct ReactiveSinkPose {
@@ -354,7 +355,7 @@ inline UnitArchetype Classify_Archetype(UnitProfile const & p)
 	if (p.IsMech || Equals_Any_ICase(p.IniName, {"MMCH", "SMECH", "JUGG", "REAPER", "DEFENDER"})) {
 		return UnitArchetype::SpriteWalker;
 	}
-	if (p.IsHover || Equals_Any_ICase(p.IniName, {"HVR", "LPST", "NLPST", "TKTAXI", "TKSHTL"})) {
+	if (p.IsHover || Equals_Any_ICase(p.IniName, {"HVR", "TKTAXI", "TKSHTL"})) {
 		return UnitArchetype::Hovercraft;
 	}
 	if (p.IsSubterranean || Equals_Any_ICase(p.IniName, {"SUBTANK", "SAPC"})) {
@@ -711,15 +712,18 @@ inline HeavyCookoffState Evaluate_Heavy_Cookoff(float t, uint32_t seed, bool has
 }
 
 
-/// Proposal 1: Hovercraft cushion failure drop, nose-in yawing skid, and roostertail intensity.
-inline HoverFailurePose Evaluate_Hover_Failure(float t, uint32_t seed, bool moving, float speed_norm)
+/// Proposal 1: Hovercraft cushion failure drop, nose-in yawing skid, and roostertail intensity. It falls the whole height it floated
+/// at (leptons), digs its nose in and drops back onto its floor: at rest it leans by a few degrees.
+inline HoverFailurePose Evaluate_Hover_Failure(float t, uint32_t seed, bool moving, float speed_norm, float height)
 {
+	constexpr float DROP_S = 0.28f;
+	constexpr float SETTLE_S = 0.46f;
 	HoverFailurePose pose;
 	float const tc = std::max(0.0f, t);
 	float const spin_dir = (Hash01(seed, 51u) < 0.5f) ? -1.0f : 1.0f;
 
-	float const drop_u = std::clamp(tc / 0.28f, 0.0f, 1.0f);
-	pose.DropZ = -22.0f * (drop_u * drop_u);
+	float const drop_u = std::clamp(tc / DROP_S, 0.0f, 1.0f);
+	pose.DropZ = -std::max(height, 0.0f) * (drop_u * drop_u);
 
 	float const skid_dur = moving ? (0.78f + 0.28f * std::clamp(speed_norm, 0.2f, 1.4f)) : 0.55f;
 	float const su = std::clamp(tc / skid_dur, 0.0f, 1.0f);
@@ -728,9 +732,12 @@ inline HoverFailurePose Evaluate_Hover_Failure(float t, uint32_t seed, bool movi
 	float const skid_dist = moving ? ((95.0f + 85.0f * Hash01(seed, 52u)) * std::clamp(speed_norm, 0.25f, 1.4f)) : 28.0f;
 	pose.SkidX = skid_dist * ease;
 	pose.SkidY = spin_dir * (18.0f + 16.0f * Hash01(seed, 53u)) * ease;
-	pose.PitchNoseDownRad = 0.28f + 0.14f * Hash01(seed, 54u);
-	pose.PitchNoseDownRad *= std::clamp(tc / 0.34f, 0.0f, 1.0f);
-	pose.RollRad = spin_dir * (0.24f + 0.18f * Hash01(seed, 55u)) * ease;
+	float const tilt = Smoothstep01(drop_u);
+	float const settled = Smoothstep01((tc - DROP_S) / SETTLE_S);
+	float const nose = 0.28f + 0.14f * Hash01(seed, 54u);
+	float const side = 0.24f + 0.18f * Hash01(seed, 55u);
+	pose.PitchNoseDownRad = tilt * (nose + (0.12f * nose - nose) * settled);
+	pose.RollRad = spin_dir * tilt * (side + (0.12f * side - side) * settled);
 	pose.YawSpinRad = spin_dir * (moving ? (1.8f + 1.4f * Hash01(seed, 56u)) : 0.75f) * ease;
 	pose.RoostertailIntensity = (tc < skid_dur + 0.25f) ? std::clamp(1.0f - tc / (skid_dur + 0.25f), 0.0f, 1.0f) : 0.0f;
 	return pose;
@@ -896,16 +903,16 @@ inline WalkerWaistTopplePose Evaluate_Walker_Waist_Topple(float t, uint32_t seed
 
 
 /// Proposal 5: Crashing airborne aircraft spiral/roll modulation in render space.
-inline AircraftSpiralPose Evaluate_Aircraft_Spiral(float t, uint32_t seed, bool is_rotorcraft)
+inline AircraftSpiralPose Evaluate_Aircraft_Spiral(float t, uint32_t seed, bool is_rotorcraft, float speed = 1.0f, int bank = 1)
 {
 	AircraftSpiralPose pose;
 	float const tc = std::max(0.0f, t);
-	float const dir = (Hash01(seed, 91u) < 0.5f) ? -1.0f : 1.0f;
+	float const dir = bank < 0 ? -1.0f : 1.0f;
+	float const air = std::clamp(speed, 0.0f, 1.0f);
+	float const roll_rate = 1.4f + (is_rotorcraft ? 0.35f : 0.8f) * air;
+	float const yaw_rate = (is_rotorcraft ? 2.4f : 1.2f) * (0.35f + 0.65f * air);
 
-	float const roll_rate = is_rotorcraft ? 3.2f : (4.8f + 1.8f * Hash01(seed, 92u));
-	float const yaw_rate = is_rotorcraft ? (6.4f + 2.5f * Hash01(seed, 93u)) : (2.2f + 1.2f * Hash01(seed, 93u));
-
-	pose.RollRad = dir * roll_rate * tc + 0.35f * std::sin(7.0f * tc);
+	pose.RollRad = dir * roll_rate * tc;
 	pose.YawSpinRad = dir * yaw_rate * tc;
 	pose.PitchNoseDownRad = std::clamp(0.18f + 0.42f * tc, 0.0f, 0.85f);
 	pose.ShakeLeptons = 10.0f * std::sin(38.0f * tc + Hash01(seed, 94u) * 6.283f);
@@ -933,7 +940,18 @@ inline AircraftBreakupPose Evaluate_Aircraft_Skid_Breakup(float t, uint32_t seed
 	pose.PitchRad = 0.18f * (1.0f - ease) - 0.12f * ease;
 	pose.SparkIntensity = (tc < skid_dur) ? (1.0f - u) : 0.0f;
 	pose.DustIntensity = (tc < skid_dur + 0.45f) ? std::clamp(1.0f - tc / (skid_dur + 0.45f), 0.0f, 1.0f) : 0.0f;
+	pose.Settling = 1.0f - ease;
 	return pose;
+}
+
+
+/// How far an aircraft that struck the ground while rolling is from lying upright: it rolls on the way it did, unless it is nearly upright already.
+inline float Roll_Left_To_Upright(float roll)
+{
+	float const full = 6.2831853f;
+	float const turned = std::fmod(std::abs(roll), full);
+	float const left = (turned < 0.3f * full) ? turned : turned - full;
+	return roll < 0.0f ? -left : left;
 }
 
 

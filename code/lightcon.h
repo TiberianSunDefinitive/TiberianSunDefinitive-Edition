@@ -30,6 +30,8 @@ class LightConvertClass : public ConvertClass
 
 		virtual void Apply_Tint(int red_tint, int green_tint, int blue_tint, bool ion_light);
 
+		virtual LightConvertClass const * As_Light_Convert(void) const override {return(this);}
+
 		void Add_Reference(void) {ReferenceCount++;}
 		void Remove_Reference(void) {ReferenceCount--;}
 
@@ -53,6 +55,13 @@ class LightConvertClass : public ConvertClass
 		 * made when it is first asked for, takes every change of the tint and goes with this one.
 		 */
 		LightConvertClass * Twin;
+
+		/*
+		 * Whether the constructor is still building the first tables. Nobody can have cached a
+		 * drawer that is only being made (it has a new Generation too), so its first Apply_Tint
+		 * leaves the GPU colour tables of the other drawers alone.
+		 */
+		bool Constructing;
 	public:
 		/// TC32 true-colour lighting scales, rebuilt in Apply_Tint from the same steps as the 8-bit tables.
 		tc32::TcLight TcLighting;

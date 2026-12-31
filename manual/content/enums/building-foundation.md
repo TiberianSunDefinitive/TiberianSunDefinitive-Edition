@@ -37,6 +37,7 @@ values:
   - { constant: BSIZE_62, value: 25, input: "6x2", meaning: "Six cells wide by two cells tall." }
   - { constant: BSIZE_72, value: 26, input: "7x2", meaning: "Seven cells wide by two cells tall." }
   - { constant: BSIZE_27, value: 27, input: "2x7", meaning: "Two cells wide by seven cells tall." }
+  - { constant: BSIZE_105, value: 28, input: "10x5", meaning: "Ten cells wide by five cells tall." }
 ---
 
 A name is looked up rather than read as a pair of dimensions, so nothing works a block of cells out from the digits and a size not on this list resolves to `1x1`: `Foundation=7x7` gives a single-cell object rather than a footprint of another shape. The block a name stands for is also not the same for every object: a TerrainType stands on its own cell under `0x0`, where a structure stands on none.

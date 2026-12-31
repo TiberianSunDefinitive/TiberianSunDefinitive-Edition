@@ -29,6 +29,7 @@
 #include "infantry.h"
 #include "inline.h"
 #include "ion.h"
+#include "keepdistance.h"
 #include "moverecovery.h"
 #include "overtype.h"
 #include "harvesterexit.h"
@@ -210,6 +211,12 @@ Matrix3D STDMETHODCALLTYPE HoverLocomotionClass::Draw_Matrix(int *key)
 }
 
 
+int HoverLocomotionClass::Step_Speed(void) const
+{
+	return(static_cast<int>(LinkedTo->Current_Speed() * Acceleration));
+}
+
+
 /// <summary>
 /// Handles the per frame processing for a hovering object.
 /// This is the main driver routine for the locomotor. It steers and accelerates the
@@ -223,6 +230,7 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 		HeadToCoord = COORD_NONE;
 	}
 	if (Is_Moving() && Is_Moving1()) {
+		int const speed_before = Step_Speed();
 		Motion_AI();
 		if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->Locomotion.GetInterfacePtr() != this) {
 			return(false);
@@ -230,7 +238,12 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 		if (HeadToCoord != COORD_NONE) {
 
 		int height = LinkedTo->Height;
-		int speed = LinkedTo->Current_Speed() * Acceleration;
+		int speed = Step_Speed();
+		int const behind = WasPushed ? speed : std::max(KeepDistance::LEAST_STEP, LinkedTo->Speed_Behind(HeadToCoord, LinkedTo->Path, speed_before, speed));
+		if (behind < speed) {
+			Acceleration = (behind + 0.5) / LinkedTo->Current_Speed();
+			speed = Step_Speed();
+		}
 		bool const use_hover_dyn = (Rule != NULL && Rule->IsVehicleDynamics && !LinkedTo->IsTethered && !WasPushed);
 		Coord base_pos = LinkedTo->PositionCoord;
 		if (use_hover_dyn && HasHoverDyn) {
@@ -241,7 +254,7 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 
 		if (speed == 0 && !LinkedTo->Is_Immobilized() && BASECLASS::Is_Powered() && (Rule->HoverMoveWhileTurning ? abs((int)(short)(direction.As_Int() - Facing.Current().As_Int())) <= 0x6000 : Facing.Current().Is_Complete_Turn(direction, 0))) {
 			Start();
-			speed = LinkedTo->Current_Speed() * Acceleration;
+			speed = Step_Speed();
 		}
 
 		if (speed >= Point2D(base_pos).Distance_To(HeadToCoord)) {
@@ -1159,6 +1172,10 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 	Cell			destcell;			// Cell of destination.
 	Coord			dest;				// Destination coordinate.
 
+	LinkedTo->Look_For_A_Way_Past(DestinationCoord);
+	if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->Locomotion.GetInterfacePtr() != this) {
+		return;
+	}
 	Reduce_Path_Length();
 
 	facing = LinkedTo->Path[0];

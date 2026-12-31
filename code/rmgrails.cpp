@@ -76,6 +76,8 @@ using namespace RMGRails;
 constexpr unsigned char MASK_STRAIGHT_EW = 1u << 0;
 constexpr unsigned char MASK_STRAIGHT_NS = 1u << 1;
 constexpr unsigned char MASK_RESERVED    = 1u << 2;
+constexpr unsigned char MASK_BESIDE      = 1u << 3;		// Its right of way, which roads may cross and nothing may be built on.
+constexpr int RIGHT_OF_WAY = 2;
 
 // Straight single-cell plain cliff pieces by the side they fall toward (matching rmgtunnels.cpp).
 constexpr int CLIFF_SINGLES[RMGRoads::SIDES] = { 25, 17, 7, 37 };
@@ -84,6 +86,7 @@ constexpr int CLIFF_SINGLES[RMGRoads::SIDES] = { 25, 17, 7, 37 };
 PlanResult PlannedPlan;
 std::vector<unsigned char> PlannedMask;
 bool PlannedActive = false;
+std::vector<Cell> HeldGround;		// Kept off by RMG_Hold_Rail_Ground.
 
 Random2Class Stream;
 
@@ -101,13 +104,19 @@ void Shuffle_Vec(std::vector<T> & vec)
 	}
 }
 
+bool Is_Rail_Tunnel_Set_Loaded(int further);
+
+
 bool Is_Rail_Eligible(void)
 {
 	if (!Rulesets::Is_Definitive() || !RandomMapGen.SeedData.Is_Mended() || Session.IsWDT) {
 		return(false);
 	}
-	if (Scen == NULL || (Scen->Theater != THEATER_PACIFICNW && Scen->Theater != THEATER_SNOW && Scen->Theater != THEATER_TOKYO)) {
+	if (Scen == NULL || (Scen->Theater != THEATER_PACIFICNW && Scen->Theater != THEATER_SNOW && Scen->Theater != THEATER_TOKYO && Scen->Theater != THEATER_BADLANDS)) {
 		return(false);
+	}
+	if (Scen->Theater == THEATER_BADLANDS && !Is_Rail_Tunnel_Set_Loaded(HalfCliff::FURTHER_STONE_RAIL_TUNNELS)) {
+		return false;
 	}
 	int const w_step = RMGSize::Clamp_Step(RandomMapGen.SeedData.Width, MAPSIZE_OFFERED);
 	int const h_step = RMGSize::Clamp_Step(RandomMapGen.SeedData.Height, MAPSIZE_OFFERED);
@@ -157,29 +166,52 @@ bool Is_Farm_Or_Harbor(Cell const & cell)
 		|| HalfCliff::Is_Farm_Ground(fset) || HalfCliff::Is_Airport_Ground(fset));
 }
 
+// The lakes and rivers of the winter maps are ice tiles, which Is_Tile_With_Water does not count. To a railway they are water.
+bool Is_Wet(CellClass const & cell)
+{
+	return(cell.Is_Tile_With_Water() || cell.Land_Type() == LAND_WATER || cell.Land_Type() == LAND_ICE
+		|| Is_In_Tiles(cell, IsometricTileTypeClass::Ice1Set, ICE1_COUNT)
+		|| Is_In_Tiles(cell, IsometricTileTypeClass::Ice2Set, ICE2_COUNT)
+		|| Is_In_Tiles(cell, IsometricTileTypeClass::Ice3Set, ICE3_COUNT)
+		|| Is_In_Tiles(cell, IsometricTileTypeClass::IceShoreSet, ICE_SHORE_COUNT));
+}
+
+bool Rail_Tiles_Present(int first, int count)
+{
+	if (first < 0 || first + count > IsometricTileTypes.Count()) return false;
+	for (int i = first; i < first + count; ++i) {
+		if (!IsometricTileTypes[i] || !IsometricTileTypes[i]->Load_Tile_Image()) return false;
+	}
+	return true;
+}
+
+
 bool Has_Monorail_Slopes(void)
 {
 	return(IsometricTileTypeClass::MonorailSlopes != ISOTILE_INVALID
-		&& (int)IsometricTileTypeClass::MonorailSlopes + 4 <= IsometricTileTypes.Count());
+		&& (int)IsometricTileTypeClass::MonorailSlopes + 4 <= IsometricTileTypes.Count()
+		&& (Scen->Theater != THEATER_BADLANDS || Rail_Tiles_Present(IsometricTileTypeClass::MonorailSlopes, 4)));
 }
 
 bool Has_Narrow_Rail_Truss(void)
 {
 	return(IsometricTileTypeClass::NarrowBridgeSet != ISOTILE_INVALID
 		&& (int)IsometricTileTypeClass::NarrowBridgeSet + NarrowHigh::SET_COUNT <= IsometricTileTypes.Count()
-		&& OverlayTypes.Count() > OVERLAY_HIGHBRIDGE_TRUSS_NS);
+		&& OverlayTypes.Count() > OVERLAY_HIGHBRIDGE_TRUSS_NS
+		&& (Scen->Theater != THEATER_BADLANDS || Rail_Tiles_Present(IsometricTileTypeClass::NarrowBridgeSet
+			+ NarrowHigh::SET_COUNT - NarrowHigh::RAIL_TILES, NarrowHigh::RAIL_TILES)));
 }
 
 bool Has_Train_Bridge_Set(void)
 {
-	return(IsometricTileTypeClass::TrainBridgeSet != ISOTILE_INVALID
+	return(Scen->Theater != THEATER_BADLANDS && IsometricTileTypeClass::TrainBridgeSet != ISOTILE_INVALID
 		&& (int)IsometricTileTypeClass::TrainBridgeSet + TRAIN_BRIDGE_COUNT <= IsometricTileTypes.Count()
 		&& OverlayTypes.Count() > OVERLAY_RAIL_BRIDGE2);
 }
 
 bool Is_Rail_Tunnel_Set_Loaded(int further)
 {
-	if (Scen == NULL || (Scen->Theater != THEATER_PACIFICNW && Scen->Theater != THEATER_TOKYO)) {
+	if (Scen == NULL || (Scen->Theater != THEATER_PACIFICNW && Scen->Theater != THEATER_TOKYO && Scen->Theater != THEATER_BADLANDS)) {
 		return(false);
 	}
 	if (IsometricTileTypeClass::FurtherSetCounts[further] < TunnelSet::FLOORS) {
@@ -311,7 +343,7 @@ bool Is_Straight_Crossing_Road(Cell const & cell, bool & out_ew, bool & out_ns)
 	if (c.Ramp != RAMP_NONE || c.Overlay != OVERLAY_NONE || c.IsUnderBridge || c.IsBridgeDeck || c.WasUnderBridge) {
 		return(false);
 	}
-	if (c.Land_Type() != LAND_ROAD || RMG_Is_In_Town(cell) || Is_Farm_Or_Harbor(cell)) {
+	if (c.Land_Type() != LAND_ROAD || (RMG_Is_In_Town(cell) && !RMG_Is_Planned_Rail(cell)) || Is_Farm_Or_Harbor(cell)) {
 		return(false);
 	}
 	if (c.Is_Tile_Pavement() || c.Is_Tile_Misc_Pavement() || c.Is_Tile_Paved_Road_End() || c.Is_Tile_Paved_Road_Slope()) {
@@ -359,7 +391,7 @@ bool Is_Straight_Crossing_Road(Cell const & cell, bool & out_ew, bool & out_ns)
 	return(false);
 }
 
-bool Is_Open_For_Rail_Bridge(Cell const & c, int height, bool allow_water, std::vector<Cell> const & starts)
+bool Is_Open_For_Rail_Bridge(Cell const & c, int height, bool allow_water, std::vector<Cell> const & starts, bool span = false)
 {
 	if (!My_In_Radar(c) || !Map.In_Local_Radar(c)) {
 		return(false);
@@ -373,10 +405,11 @@ bool Is_Open_For_Rail_Bridge(Cell const & c, int height, bool allow_water, std::
 		|| cell.IsBridgeDeck || cell.WasUnderBridge || RMG_Is_In_Town(c) || Is_Farm_Or_Harbor(c)) {
 		return(false);
 	}
+	if (span && Scen->Theater == THEATER_BADLANDS && cell.Is_Tile_Dry_River()) return cell.Land_Type() != LAND_ROCK;
 	if (!allow_water && (cell.Is_Tile_With_Water() || !cell.Is_Tile_Clear())) {
 		return(false);
 	}
-	if (allow_water && !cell.Is_Tile_With_Water() && !cell.Is_Tile_Clear()) {
+	if (allow_water && !Is_Wet(cell) && !cell.Is_Tile_Clear()) {
 		return(false);
 	}
 	return(true);
@@ -474,7 +507,7 @@ void Find_Truss_Bridge_Jumps(Grid & grid, std::vector<Cell> const & starts)
 				for (int row = 0; row < 3 && ok; row++) {
 					for (int along = -1; along <= last + 1 && ok; along++) {
 						bool const solid = (along <= 0 || along >= last);
-						ok = Is_Open_For_Rail_Bridge(spot(along, row), solid ? bank : bank - 4, false, starts);
+						ok = Is_Open_For_Rail_Bridge(spot(along, row), solid ? bank : bank - 4, false, starts, !solid);
 					}
 				}
 				for (int step = 2; step <= 3 && ok; step++) {
@@ -556,13 +589,13 @@ void Find_Water_Bridge_Jumps(Grid & grid, std::vector<Cell> const & starts)
 				bool const is_ew = (axis == 0);
 				auto spot = [&](int along, int off) { return(is_ew ? origin + Cell(along, off) : origin + Cell(off, along)); };
 				Cell const first_w = spot(1, 0);
-				if (!My_In_Radar(first_w) || Map[first_w].Height != bank - 4 || !Map[first_w].Is_Tile_With_Water()) {
+				if (!My_In_Radar(first_w) || Map[first_w].Height != bank - 4 || !Is_Wet(Map[first_w])) {
 					continue;
 				}
 				int gap = 1;
 				int water_cells = 1;
 				while (gap <= WATER_BRIDGE_MAX && My_In_Radar(spot(gap + 1, 0)) && Map[spot(gap + 1, 0)].Height == bank - 4) {
-					if (Map[spot(gap + 1, 0)].Is_Tile_With_Water()) {
+					if (Is_Wet(Map[spot(gap + 1, 0)])) {
 						water_cells++;
 					}
 					gap++;
@@ -793,7 +826,18 @@ void Build_Planning_Grid(Grid & grid, std::vector<Point> & out_starts, std::vect
 			if (cell.Tiberium_Type_Here() != TIBERIUM_NONE || cell.Overlay == OVERLAY_VEINHOLE || cell.Overlay == OVERLAY_VEINHOLE_DUMMY) {
 				block_box(at, 2);
 			}
-			if (RMG_Is_In_Town(at) || Is_Farm_Or_Harbor(at) || cell.Is_Tile_High_Bridge() || cell.IsUnderBridge || cell.IsBridgeDeck
+			// A town that came after the railway was planned leaves it its right of way.
+			if (RMG_Is_In_Town(at)) {
+				for (int dy = -1; dy <= 1; dy++) {
+					for (int dx = -1; dx <= 1; dx++) {
+						Cell const beside(x + dx, y + dy);
+						if (grid.In_Bounds(beside.X, beside.Y) && !RMG_Is_Planned_Rail(beside)) {
+							block_box(beside, 0);
+						}
+					}
+				}
+			}
+			if (Is_Farm_Or_Harbor(at) || cell.Is_Tile_High_Bridge() || cell.IsUnderBridge || cell.IsBridgeDeck
 				|| Overlay_Is_Any_Low_Bridge(cell.Overlay) || IsometricTileTypeClass::Tunnel_At(cell.ITType).Is_Tunnel()) {
 				block_box(at, 1);
 			}
@@ -816,7 +860,8 @@ void Build_Planning_Grid(Grid & grid, std::vector<Point> & out_starts, std::vect
 				info.Flags |= FLAG_PLAYABLE;
 			}
 
-			if (cell.Is_Tile_With_Water() || cell.Land_Type() == LAND_WATER) {
+			if (Is_Wet(cell)
+				|| (Scen->Theater == THEATER_BADLANDS && cell.Is_Tile_Dry_River())) {
 				info.Flags |= FLAG_WATER | FLAG_BLOCKED;
 				continue;
 			}
@@ -968,12 +1013,17 @@ bool Try_Plan_Asymmetric(Grid const & grid, std::vector<Point> const & starts, s
 		bool OppositeSides;
 	};
 	std::vector<PairCand> pairs;
+	std::vector<int> const parts = Parts_Of(grid);
+	auto part_at = [&](Point const & p) { return(grid.In_Bounds(p.X, p.Y) ? parts[(std::size_t)grid.Index(p.X, p.Y)] : -1); };
 	for (std::size_t i = 0; i < spaced.size(); i++) {
 		for (std::size_t j = i + 1; j < spaced.size(); j++) {
 			if (spaced[i].Side == spaced[j].Side) {
 				continue;
 			}
 			if (Chebyshev(spaced[i].Outer, spaced[j].Outer) < min_span) {
+				continue;
+			}
+			if (part_at(spaced[i].Outer) < 0 || part_at(spaced[i].Outer) != part_at(spaced[j].Outer)) {
 				continue;
 			}
 			bool const opp = ((spaced[i].Side ^ 2) == spaced[j].Side);
@@ -1116,6 +1166,8 @@ bool Try_Plan_Rot180(Grid const & grid, std::vector<Point> const & starts, std::
 		}
 	}
 
+	if (Scen->Theater == THEATER_BADLANDS) return false;
+
 	// 3. Fallback: symmetric pair of edge-to-edge lines (one per half-plane, >= 2-cell gap from seam).
 	{
 		std::vector<EdgePortal> lower;
@@ -1224,6 +1276,8 @@ bool Try_Plan_FourWay(Grid const & grid, std::vector<Point> const & starts, std:
 			}
 		}
 	}
+
+	if (Scen->Theater == THEATER_BADLANDS) return false;
 
 	// 2. Fallback: 4-way symmetric set of edge-to-edge lines (one per quadrant, >= 2-cell gap from seams).
 	{
@@ -1359,6 +1413,17 @@ void Populate_Planned_Mask(PlanResult const & plan)
 				mark_box(jump.FarOrigin, 3, MASK_RESERVED);
 			}
 		}
+	}
+
+	std::vector<Cell> planned;
+	Map.Reset_Iterator();
+	for (CellClass const * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
+		if (My_In_Radar(cptr->CellID) && PlannedMask[(std::size_t)Index(cptr->CellID)] != 0) {
+			planned.push_back(cptr->CellID);
+		}
+	}
+	for (Cell const & cell : planned) {
+		mark_box(Point{ cell.X, cell.Y }, RIGHT_OF_WAY, MASK_BESIDE);
 	}
 }
 
@@ -1609,7 +1674,7 @@ bool Revalidate_Plan_Jumps(PlanResult const & plan, std::vector<Cell> const & st
 				for (int row = 0; row < 3; row++) {
 					for (int along = -1; along <= last + 1; along++) {
 						bool const solid = (along <= 0 || along >= last);
-						if (!Is_Open_For_Rail_Bridge(spot(along, row), solid ? jump.BankHeight : jump.BankHeight - 4, false, starts)) {
+						if (!Is_Open_For_Rail_Bridge(spot(along, row), solid ? jump.BankHeight : jump.BankHeight - 4, false, starts, !solid)) {
 							return(false);
 						}
 					}
@@ -1647,7 +1712,7 @@ bool Revalidate_Plan_Jumps(PlanResult const & plan, std::vector<Cell> const & st
 
 int Pick_Tunnel_Set(void)
 {
-	bool const has_lit = Is_Rail_Tunnel_Set_Loaded(HalfCliff::FURTHER_LIT_RAIL_TUNNELS);
+	bool const has_lit = Scen->Theater != THEATER_BADLANDS && Is_Rail_Tunnel_Set_Loaded(HalfCliff::FURTHER_LIT_RAIL_TUNNELS);
 	bool const has_stone = Is_Rail_Tunnel_Set_Loaded(HalfCliff::FURTHER_STONE_RAIL_TUNNELS);
 	if (has_lit && has_stone) {
 		return(Roll(0, 99) < 70 ? HalfCliff::FURTHER_LIT_RAIL_TUNNELS : HalfCliff::FURTHER_STONE_RAIL_TUNNELS);
@@ -1665,6 +1730,7 @@ void RMG_Clear_Planned_Rails(void)
 	PlannedPlan.Clear();
 	PlannedMask.clear();
 	PlannedActive = false;
+	HeldGround.clear();
 }
 
 
@@ -1674,7 +1740,49 @@ bool RMG_Is_Planned_Rail(Cell const & cell)
 		return(false);
 	}
 	int const idx = Index(cell);
+	return(idx >= 0 && (std::size_t)idx < PlannedMask.size() && (PlannedMask[(std::size_t)idx] & ~MASK_BESIDE) != 0);
+}
+
+
+// On a planned railway or on its right of way, where nothing may stand.
+bool RMG_Is_By_Planned_Rail(Cell const & cell)
+{
+	if (!PlannedActive || PlannedMask.empty() || !My_In_Radar(cell)) {
+		return(false);
+	}
+	int const idx = Index(cell);
 	return(idx >= 0 && (std::size_t)idx < PlannedMask.size() && PlannedMask[(std::size_t)idx] != 0);
+}
+
+
+/*
+ * Keeps towns, tech structures, half cliffs and bridges off a railway planned before them, by the mark all of them respect,
+ * and gives the ground free again before the roads are laid, which cross it.
+ */
+void RMG_Hold_Rail_Ground(bool is_held)
+{
+	for (Cell const & cell : HeldGround) {
+		bool is_by_house = Map[cell].Cell_Building() != NULL;
+		for (int dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
+			Cell const next = Adjacent_Cell(cell, FacingType(dir));
+			is_by_house = is_by_house || (My_In_Radar(next) && Map[next].Cell_Building() != NULL);
+		}
+		if (!is_by_house) {
+			MapRegionClass::CellData::Clear_Inviolate(cell);		// The ring round a house stays closed.
+		}
+	}
+	HeldGround.clear();
+	if (!is_held || !PlannedActive) {
+		return;
+	}
+	Map.Reset_Iterator();
+	for (CellClass const * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
+		Cell const cell = cptr->CellID;
+		if (RMG_Is_By_Planned_Rail(cell) && !MapRegionClass::Get_Cell_Data(cell).Inviolate) {
+			MapRegionClass::CellData::Set_Inviolate(cell);
+			HeldGround.push_back(cell);
+		}
+	}
 }
 
 
@@ -1687,7 +1795,7 @@ bool RMG_Can_Road_Cross_Rail(Cell const & cell, int side)
 	if (idx < 0 || (std::size_t)idx >= PlannedMask.size()) {
 		return(true);
 	}
-	unsigned char const bits = PlannedMask[(std::size_t)idx];
+	unsigned char const bits = PlannedMask[(std::size_t)idx] & ~MASK_BESIDE;
 	if (bits == 0) {
 		return(true);
 	}
@@ -1713,7 +1821,7 @@ void RMG_Plan_Rail_Corridor(unsigned terrain_seed)
 	}
 
 	Stream = Random2Class(terrain_seed ^ SEED_SALT);
-	if (!Should_Generate(Roll(0, 99))) {
+	if (Scen->Theater != THEATER_BADLANDS && !Should_Generate(Roll(0, 99))) {
 		return;
 	}
 
@@ -1746,7 +1854,7 @@ void RMG_Lay_Rails(unsigned terrain_seed)
 
 	// Deterministic gate check if Phase A skipped on probability roll.
 	Stream = Random2Class(terrain_seed ^ SEED_SALT);
-	if (!Should_Generate(Roll(0, 99))) {
+	if (Scen->Theater != THEATER_BADLANDS && !Should_Generate(Roll(0, 99))) {
 		RMG_Clear_Planned_Rails();
 		return;
 	}
@@ -1764,6 +1872,12 @@ void RMG_Lay_Rails(unsigned terrain_seed)
 	if (PlannedActive && Validate_Plan(PlannedPlan, live_grid, starts, max_truss) && Revalidate_Plan_Jumps(PlannedPlan, start_cells)) {
 		final_plan = PlannedPlan;
 	} else {
+		Point closed;
+		if (PlannedActive && Find_Closed(PlannedPlan, live_grid, closed) && My_In_Radar(Cell(closed.X, closed.Y))) {
+			CellClass const & cell = Map[Cell(closed.X, closed.Y)];
+			DebugString("[RAILS] Phase B: the planned corridor is closed at %d,%d: tile %d, overlay %d, land %d, slope %d\n", closed.X, closed.Y,
+				(int)cell.ITType, (int)cell.Overlay, (int)cell.Land_Type(), (int)cell.Ramp);
+		}
 		// Re-plan cleanly once against the post-road/post-tunnel terrain; abort with zero partial track if blocked.
 		Stream = Random2Class(terrain_seed ^ (SEED_SALT ^ 0x1F2E3D4Cu));
 		PlanResult replanned;

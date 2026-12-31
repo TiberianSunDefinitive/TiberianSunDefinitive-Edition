@@ -8,4 +8,4 @@ when_omitted:
   value: "no"
 ---
 
-No drawing path consults the flag. Nothing draws rotor blades over an aircraft at any setting, so no rotor artwork of any kind is selected; [`Rotors`](/keys/rotors/) covers the same dead path.
+The flag does not select custom rotor artwork. See [`Rotors`](/keys/rotors/) for how aircraft draw their blades.

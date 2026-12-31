@@ -7,4 +7,4 @@ when_omitted:
   value: "1"
 ---
 
-Read from `[CnCNet]` in `sun.ini`, the copy of `[Discord] Status` that the CnCNet client and earlier builds use; 0 turns the Discord status off whatever `[Discord] Status` says. The game writes the same value to both sections. The test harness sets it to 0 in a test copy's `sun.ini`.
+`[CnCNet] DiscordStatus` in `SUN.INI` is the copy of `[Discord] Status` used by CnCNet and earlier builds. A value of `0` disables Discord status updates and Discord invitations even when `[Discord] Status=yes`. The **Discord status** switch under **Options > Online** writes the same value to both sections. The test harness sets it to `0` in a test copy of `SUN.INI`.

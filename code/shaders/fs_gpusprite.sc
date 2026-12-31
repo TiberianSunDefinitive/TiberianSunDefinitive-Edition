@@ -2,6 +2,7 @@ $input v_texcoord0, v_texcoord1
 
 #include <bgfx_shader.sh>
 #include "day_lift.sh"
+#include "crystal_night.sh"
 
 // One paletted image (SHP frame, voxel block, cached voxel), drawn the way the CPU blitter
 // chosen for it draws (gpusprite.cpp, Decode_Blitter), or one TC32 true-colour frame drawn
@@ -22,6 +23,7 @@ $input v_texcoord0, v_texcoord1
 //   13 of a TC32 picture: its baked maps on the material page (Map_Uv): their place x + 4096 y, their size w + 4096 h (0 none), where the
 //   picture's crop begins in them; for its painted shadow: px it is drawn longer (Shadow_Tc_Long), 1 + the caster's height above the ground
 //   where its rim is made soft (Shadow_Soft_Cover), below 0 the share of that rim's width for one whose art has a narrow one
+//   15 of an opaque non-shadow TC32 picture: 1x GpuDepth R8 atlas rect (AtlasX, AtlasY, W + 4096 H [0 none], (dx + 2048) + 4096 (dy + 2048))
 // Colour mode (u_spriteParams.w): 0 parity, the CPU's 565 colours, integer bands and floored
 // blends, which the compare measures; 1 true colour, 8 bits per channel tables, the band as a
 // float interpolated between level rows, exact blends, TC32 frames from their RGBA art.
@@ -125,7 +127,7 @@ uniform vec4 u_spriteHidden[3];
  *     the dish's current frame under the blend, alpha only
  *  13 flora       (position along the wind in cells, phase rad + 8 x crystal mask 1..3 + 128 x way, sway x 200 + 256 x glow x 255); Tiberium
  *     plants: the foliage shear at their own strength, crystal pixels at full light with a slow pulse (Fx_Flora_Colour)
- * u_spriteFx[15]:
+ * u_spriteFx[14]:
  *   [0] clock (game frames), wind x, wind y (screen axes, unit), storm 0..1
  *   [1] wetness, rain, night, floater: tendril sway px
  *   [2] foliage: shift px at the reference height, reference height, bend exponent, max shift
@@ -139,14 +141,15 @@ uniform vec4 u_spriteHidden[3];
  *  [10] vein: agitation depth multiplier, agitation steps, floater: glow depth, floater: bladder opacity lost
  *  [11] veinhole: breath amount, floater: discharge flash, excitement speed, excitement amount (the breath phase arrives integrated)
  *  [12] vein flow: crest speed (rad/s), crest gain, share of the noise throb kept under a full crest, crest glow
- *  [13] on true-colour pictures: the share of a waterfall's foam and of its streaks; field crystals at night: what the soil and the dark facets keep
- *  [14] field crystals: the art's brightness up to which a facet is dark and from which on it is light, white tips, their brightness
+ *  [13] on true-colour pictures: the share of a waterfall's foam and of its streaks; field crystals at night: what the soil keeps, how far pale rims take the Tiberium's colour
  */
-uniform vec4 u_spriteFx[15];
+uniform vec4 u_spriteFx[14];
 
+// "precise": see water_common.sh Wc_Hash. Without it the noise can jump along the edge of a square of its grid.
 float Fx_Hash(vec2 p)
 {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+	precise float h = fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+	return h;
 }
 
 // Smooth value noise, 0..1, one lattice step per unit of p.
@@ -155,10 +158,13 @@ float Fx_Value_Noise(vec2 p)
 	vec2 i = floor(p);
 	vec2 f = p - i;
 	f = f * f * (3.0 - 2.0 * f);
+	precise vec2 ib = i + vec2(1.0, 0.0);
+	precise vec2 ic = i + vec2(0.0, 1.0);
+	precise vec2 id = i + vec2(1.0, 1.0);
 	float a = Fx_Hash(i);
-	float b = Fx_Hash(i + vec2(1.0, 0.0));
-	float c = Fx_Hash(i + vec2(0.0, 1.0));
-	float d = Fx_Hash(i + vec2(1.0, 1.0));
+	float b = Fx_Hash(ib);
+	float c = Fx_Hash(ic);
+	float d = Fx_Hash(id);
 	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
@@ -167,7 +173,7 @@ float Fx_Value_Noise(vec2 p)
 // crown reach + 65536 trunk half; z 0 = unknown) is known. Mirrors Flora_Sway_Profile (the numbers are FloraSwayLook):
 // the foot and the lower 40 percent of the trunk stay rigid, the trunk head takes 10 percent, the crown grows from there to
 // the full strength at its top, and across the crown the outer branches move 1.3 x and the middle 0.7 x.
-float Fx_Flora_Bend(vec2 st, vec2 local, vec2 isz)
+float Fx_Flora_Bend(vec2 st, vec2 local, vec2 isz, out vec3 branch)
 {
 	float top = floor(st.x / 65536.0);
 	float rest = st.x - top * 65536.0;
@@ -180,6 +186,7 @@ float Fx_Flora_Bend(vec2 st, vec2 local, vec2 isz)
 	float rel = isz.y - (local.y + 0.5) - 0.5 - base;
 	float trunk = max(crown - base, 0.0);
 	float total = max(top - base, 1.0);
+	branch = vec3(0.0, 0.0, 0.0);
 	float amp = pow(abs(max(top - u_spriteFx[7].y, 0.0) / u_spriteFx[2].y), u_spriteFx[2].z);
 	if (rel <= 0.0) {
 		return 0.0;
@@ -194,13 +201,19 @@ float Fx_Flora_Bend(vec2 st, vec2 local, vec2 isz)
 		float grow = (ct * ct * (3.0 - 2.0 * ct)) * 0.5 + ct * 0.5;
 		prof = 0.10 + 0.90 * pow(max(grow, 0.0001), 1.35);
 	}
-	float outer = clamp(abs(local.x - axis) / max(reach, 1.0), 0.0, 1.0);
+	float side = clamp((local.x - axis) / max(reach, 1.0), -1.0, 1.0);
+	float outer = abs(side);
+	// Bare stems carry bit 23, making wh at least 128. Even the widest crown (255) then fails the overhang test.
+	if (total >= 28.0 && trunk >= 9.0 && reach >= max(10.0, 2.5 * wh)) {
+		float tips = smoothstep(0.10, 0.90, outer) + 0.55 * ct;
+		branch = vec3(side, ct, min(amp, 1.75) * smoothstep(0.0, 0.35, ct) * min(tips, 1.0));
+	}
 	float across = mix(1.0, mix(0.70, 1.30, outer), smoothstep(0.0, 0.3, ct));
 	return amp * prof * across;
 }
 
-// Foliage & flora horizontal shear about the foot at `local`, returning pixel shift to subtract.
-float Fx_Foliage_Shift(vec2 local, vec2 isz, float x, float phase, float strength, vec2 st, float t)
+// XY is the movement in screen pixels. Z requests subtexel sampling on moving HD branches.
+vec3 Fx_Foliage_Shift(vec2 local, vec2 isz, float x, float phase, float strength, vec2 st, float t, bool hd_tree)
 {
 	float wl = u_spriteFx[3].x;
 	float g1 = 0.5 + 0.5 * sin(6.2831853 * (x - t * u_spriteFx[3].y) / wl);
@@ -212,10 +225,26 @@ float Fx_Foliage_Shift(vec2 local, vec2 isz, float x, float phase, float strengt
 	float flutter = sin(phase + u_spriteFx[7].w) * u_spriteFx[3].w * (0.4 + 0.6 * g);
 	float h = isz.y - (local.y + 0.5);
 	float bend = pow(abs(max(h - u_spriteFx[7].y, 0.0) / u_spriteFx[2].y), u_spriteFx[2].z);
+	vec3 branch = vec3(0.0, 0.0, 0.0);
 	if (st.x > 0.5) {
-		bend = Fx_Flora_Bend(st, local, isz);
+		bend = Fx_Flora_Bend(st, local, isz, branch);
 	}
-	return clamp((lean + flutter) * gain * u_spriteFx[2].x * strength * bend, -u_spriteFx[2].w, u_spriteFx[2].w);
+	vec2 shift = vec2((lean + flutter) * gain * u_spriteFx[2].x * strength * bend, 0.0);
+	bool flex = hd_tree && branch.z > 0.0;
+	if (flex) {
+		// Wind crosses the crown before the flexible ends catch up. Integer harmonics keep the wrapped clock continuous.
+		float side = branch.x;
+		float rise = branch.y;
+		float along = side * u_spriteFx[0].y - rise * u_spriteFx[0].z;
+		float clock = u_spriteFx[7].w;
+		float lag = 1.35 * along + 0.85 * abs(side) + 0.65 * rise;
+		float rock = sin(2.0 * clock + phase - lag);
+		float leaves = sin(4.0 * clock + phase * 2.0 - 6.0 * along + 3.0 * side + 7.0 * rise);
+		float pull = strength * branch.z * (0.42 + 0.58 * g) * (1.0 + 0.45 * u_spriteFx[0].w);
+		shift.x += pull * (0.32 * rock + 0.10 * leaves);
+		shift.y = pull * (0.26 * u_spriteFx[0].z + 0.22 * side * (rock + lean) + 0.09 * leaves);
+	}
+	return vec3(clamp(shift, vec2(-u_spriteFx[2].w, -u_spriteFx[2].w), u_spriteFx[2].ww), flex ? 1.0 : 0.0);
 }
 
 vec2 Snap_Sub(vec2 p_center, float sub_scale)
@@ -258,10 +287,38 @@ vec2 Fx_Plant_Alive(vec2 p, vec2 isz, vec2 st, float way, float amount, float tu
 	return from;
 }
 
+vec2 Fx_Foliage_Source(vec2 p, vec3 shift, float scale, out vec2 offset)
+{
+	offset = vec2(0.0, 0.0);
+	if (shift.z < 0.5) {
+		return Snap_Sub(p - shift.xy, scale);
+	}
+	vec2 sample_at = floor(p * scale) - shift.xy * scale;
+	vec2 nearest = floor(sample_at + 0.5);
+	offset = sample_at - nearest;
+	return nearest / scale;
+}
+
+// Filter only moving branches. Weight the colour by coverage so clear texels between leaves cannot bleed into them.
+vec4 Fx_Leaf_Colour(vec4 here, vec2 uv, vec2 at, vec2 size, vec2 offset)
+{
+	vec2 next_at = clamp(at + sign(offset), vec2(0.0, 0.0), size - 1.0);
+	vec2 next_uv = uv + (next_at - at) * u_spriteTc.x;
+	vec4 x = texture2DLod(s_tcAtlas, vec2(next_uv.x, uv.y), 0.0);
+	vec4 y = texture2DLod(s_tcAtlas, vec2(uv.x, next_uv.y), 0.0);
+	vec4 xy = texture2DLod(s_tcAtlas, next_uv, 0.0);
+	vec2 f = abs(offset);
+	vec4 weights = vec4(here.a, x.a, y.a, xy.a) * vec4(1.0 - f.x, f.x, 1.0 - f.x, f.x) * vec4(1.0 - f.y, 1.0 - f.y, f.y, f.y);
+	float alpha = weights.x + weights.y + weights.z + weights.w;
+	vec3 rgb = here.rgb * weights.x + x.rgb * weights.y + y.rgb * weights.z + xy.rgb * weights.w;
+	return vec4(rgb / max(alpha, 0.0001), alpha);
+}
+
 // Tiberium flora: the foliage shear about the foot at the plant's own strength (p8.z's low byte / 200; none while the
 // art animates). The phase carries the crystal mask in steps of 8, which only offsets the flutter.
-vec2 Fx_Flora_Source(vec2 local_in, vec2 isz, vec4 p8, vec2 st, float t, float sub_scale)
+vec2 Fx_Flora_Source(vec2 local_in, vec2 isz, vec4 p8, vec2 st, float t, float sub_scale, out vec2 offset)
 {
+	offset = vec2(0.0, 0.0);
 	vec2 p = local_in + 0.5;
 	// Breath (pod plants and spore-pod stalks, p8.z / 65536 = amplitude x 4000): the picture swells and settles about its planted
 	// foot, taller by the amplitude at the top and a little narrower, so the foot never moves. The phase is the plant's own.
@@ -292,8 +349,9 @@ vec2 Fx_Flora_Source(vec2 local_in, vec2 isz, vec4 p8, vec2 st, float t, float s
 	if (strength <= 0.0) {
 		return snapped;
 	}
-	float shift = Fx_Foliage_Shift(p - 0.5, isz, p8.x, p8.y, strength, st, t);
-	return vec2(floor((p.x - shift) * sub_scale) / sub_scale, snapped.y);
+	bool tree = sub_scale > 1.5 && p8.y >= 8.0 && p8.y < 16.0;
+	vec3 shift = Fx_Foliage_Shift(p - 0.5, isz, p8.x, p8.y, strength, st, t, tree);
+	return Fx_Foliage_Source(p, shift, sub_scale, offset);
 }
 
 // Map crates (kind 14): mode in p8.x (0 idle gleam, 1 appear materialize, 2 warn pulse, 3 disappear dissolve ghost, 4 capture burst).
@@ -398,15 +456,17 @@ vec2 Fx_Sign_Source(vec2 local, vec2 isz, vec4 p8, float t, float sub_scale)
 		float rem = p8.y - 4.0 * reduce;
 		float is_emp = step(1.5, rem);
 		float strength = clamp(rem - 2.0 * is_emp, 0.0, 1.0);
-		float rate = (reduce > 0.5) ? 6.0 : 16.0;
-		float band_row = floor(local.y * 0.25);
-		float h = Fx_Hash(vec2(band_row, floor(t * rate) + p8.z * 73.1));
-		float thresh = 0.88 - 0.16 * strength - 0.14 * is_emp;
-		if (h > thresh) {
-			float dir = (Fx_Hash(vec2(band_row + 7.0, floor(t * rate) + p8.z * 31.7)) > 0.5) ? 1.0 : -1.0;
-			float mag = (1.0 + 2.0 * is_emp) * strength * (reduce > 0.5 ? 0.5 : 1.0);
-			float sx = clamp(local.x + 0.5 + dir * mag, 0.5, max(isz.x - 0.5, 0.5));
-			src = vec2(floor(sx * sub_scale) / sub_scale, src.y);
+		if (strength > 0.01) {
+			float rate = (reduce > 0.5) ? 6.0 : 18.0;
+			float band_row = floor(local.y * 0.25);
+			float h = Fx_Hash(vec2(band_row, floor(t * rate) + p8.z * 73.1));
+			float thresh = 0.88 - 0.16 * strength - 0.14 * is_emp;
+			if (h > thresh) {
+				float dir = (Fx_Hash(vec2(band_row + 7.0, floor(t * rate) + p8.z * 31.7)) > 0.5) ? 1.0 : -1.0;
+				float mag = (1.0 + 2.0 * is_emp) * strength * (reduce > 0.5 ? 0.5 : 1.0);
+				float sx = clamp(local.x + 0.5 + dir * mag, 0.5, max(isz.x - 0.5, 0.5));
+				src = vec2(floor(sx * sub_scale) / sub_scale, src.y);
+			}
 		}
 	}
 	return src;
@@ -420,82 +480,122 @@ vec3 Fx_Sign_Colour(vec3 color, vec2 local, vec2 isz, vec4 p8, float t)
 	float is_emp = step(1.5, rem);
 	float strength = clamp(rem - 2.0 * is_emp, 0.0, 1.0);
 	float seed = p8.z;
+	float night = u_spriteFx[1].z;
+	float idle_w = smoothstep(0.05, 0.45, night) * (1.0 - clamp(strength * 1.5, 0.0, 1.0));
 	float lum = dot(color, vec3(0.299, 0.587, 0.114));
+	float ac_rad = mix(314.15927, 376.99112, fract(seed * 13.7));
+	float hum_amp = (reduce > 0.5 ? 0.010 : 0.025) * idle_w * smoothstep(0.04, 0.18, lum);
 	vec3 res = color;
 
 	if (mode < 0.5) {
-		// Mode 0: Broadcast / propaganda / weather screen CRT static snow + rolling sync bars + EMP dropout
-		float fps = (reduce > 0.5) ? 8.0 : 22.0;
-		float t_step = floor(t * fps);
-		vec2 cell_px = floor(local * vec2(0.5, 1.0));
-		float snow = Fx_Hash(cell_px + vec2(t_step * 17.3, seed * 91.7));
-		float snow2 = Fx_Hash(cell_px * 0.5 + vec2(t_step * 9.1, seed * 43.3));
-		float roll = smoothstep(0.58, 0.98, sin(local.y * 0.16 - t * 9.0 + seed * 23.0));
-		float row_h = Fx_Hash(vec2(floor(local.y * 0.35), floor(t * (reduce > 0.5 ? 6.0 : 15.0)) + seed * 37.0));
-		float tear_bar = step(0.84 - 0.18 * strength - 0.16 * is_emp, row_h);
-		float dark_bar = is_emp * step(0.82, Fx_Hash(vec2(floor(local.y * 0.22), floor(t * 10.0) + seed * 61.0)));
-
-		float scan = 0.86 + 0.14 * step(0.5, fract(local.y * 0.5));
-		vec3 snow_tint = mix(vec3(0.76, 0.96, 1.0), vec3(0.88, 0.95, 1.0), is_emp);
-		vec3 static_col = snow_tint * (0.28 + 0.72 * mix(snow, snow2, 0.35));
-
-		float snow_mix = clamp(strength * (0.26 + 0.30 * roll + 0.34 * tear_bar + 0.24 * is_emp), 0.0, 0.88);
-		if (reduce > 0.5) {
-			snow_mix *= 0.65;
-		}
-		vec3 out_c = mix(color * scan, static_col, snow_mix);
-		if (dark_bar > 0.5) {
-			out_c = mix(out_c * 0.18, vec3(0.68, 0.92, 1.0) * snow, 0.45);
-		}
-		float flash_line = step(0.95 - 0.05 * is_emp, row_h) * strength;
-		out_c += vec3(0.55, 0.88, 1.0) * (flash_line * (reduce > 0.5 ? 0.22 : 0.48));
-		res = clamp(out_c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
-	} else {
-		// Mode 1: Neon signage ballast flicker (per-building & per-sign-zone independent sputtering + arc restrikes)
-		float zone = floor(local.y / 26.0) + floor(local.x / 34.0) * 7.0;
-		float f_fast = (reduce > 0.5) ? 5.0 : 18.0;
-		float h_fast = Fx_Hash(vec2(floor(t * f_fast) + seed * 137.0, zone * 3.17 + seed * 53.0));
-		float h_slow = Fx_Hash(vec2(floor(t * 6.0) + seed * 71.0, zone * 1.91 + seed * 19.0));
-		float buzz = 0.84 + 0.16 * sin(t * 42.0 + seed * 29.0 + zone * 2.1);
-
-		float gain = 1.0;
-		vec3 arc_add = vec3(0.0, 0.0, 0.0);
-		if (is_emp > 0.5) {
-			if (h_slow < 0.48 * strength) {
-				gain = (h_fast > 0.78) ? 0.85 : 0.10;
-			} else if (h_fast < 0.38 * strength) {
-				gain = 0.14;
-			} else {
-				gain = mix(1.0, 0.58 * buzz, strength);
-			}
-			if (h_fast > 0.91 && reduce < 0.5) {
-				gain = 1.38;
-				arc_add = vec3(0.24, 0.42, 0.62) * (0.45 + 0.55 * lum);
-			}
+		// Mode 0: Broadcast / propaganda / weather screen calm-night refresh micro-life + CRT static snow + EMP dropout
+		float idle_hum = 1.0 + hum_amp * sin(t * ac_rad + seed * 31.4 + local.y * 0.12);
+		float idle_scan = mix(1.0, 0.96 + 0.04 * step(0.5, fract(local.y * 0.5)), 0.45 * idle_w);
+		vec3 base_c = color * (idle_hum * idle_scan);
+		if (strength <= 0.005) {
+			res = clamp(base_c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 		} else {
-			if (h_fast < 0.26 * strength) {
-				gain = mix(1.0, 0.16, strength);
-			} else if (h_slow < 0.24 * strength) {
-				gain = mix(1.0, 0.42 * buzz, strength);
+			float fps = (reduce > 0.5) ? 8.0 : 22.0;
+			float t_step = floor(t * fps);
+			vec2 cell_px = floor(local * vec2(0.5, 1.0));
+			float snow = Fx_Hash(cell_px + vec2(t_step * 17.3, seed * 91.7));
+			float snow2 = Fx_Hash(cell_px * 0.5 + vec2(t_step * 9.1, seed * 43.3));
+			float roll = smoothstep(0.58, 0.98, sin(local.y * 0.16 - t * 9.0 + seed * 23.0));
+			float row_h = Fx_Hash(vec2(floor(local.y * 0.35), floor(t * (reduce > 0.5 ? 6.0 : 15.0)) + seed * 37.0));
+			float tear_bar = step(0.84 - 0.18 * strength - 0.16 * is_emp, row_h);
+			float dark_bar = is_emp * step(0.82, Fx_Hash(vec2(floor(local.y * 0.22), floor(t * 10.0) + seed * 61.0)));
+
+			float scan = mix(1.0, 0.86 + 0.14 * step(0.5, fract(local.y * 0.5)), clamp(strength * 2.0, 0.0, 1.0));
+			vec3 snow_tint = mix(vec3(0.76, 0.96, 1.0), vec3(0.88, 0.95, 1.0), is_emp);
+			vec3 static_col = snow_tint * (0.28 + 0.72 * mix(snow, snow2, 0.35));
+
+			float snow_mix = clamp(strength * (0.26 + 0.30 * roll + 0.34 * tear_bar + 0.24 * is_emp), 0.0, 0.88);
+			if (reduce > 0.5) {
+				snow_mix *= 0.65;
+			}
+			vec3 out_c = mix(base_c * scan, static_col, snow_mix);
+			if (dark_bar > 0.5) {
+				out_c = mix(out_c * 0.18, vec3(0.68, 0.92, 1.0) * snow, 0.45);
+			}
+			float flash_line = step(0.95 - 0.05 * is_emp, row_h) * strength;
+			out_c += vec3(0.55, 0.88, 1.0) * (flash_line * (reduce > 0.5 ? 0.22 : 0.48));
+			res = clamp(out_c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+		}
+	} else {
+		// Mode 1: Neon signage calm-night IdleLive (50/60 Hz AC ballast hum +/-2.5% + rare single-tube micro-wink
+		// every ~9-14s when !ReduceFlashes) + crisp 16/42 Hz asymmetric gas-discharge storm/EMP sputter.
+		float zone = floor(local.y / 26.0) + floor(local.x / 34.0) * 7.0;
+		float idle_gain = 1.0 + hum_amp * sin(t * ac_rad + seed * 29.3 + zone * 1.7);
+		if (reduce < 0.5 && idle_w > 0.01 && lum > 0.06) {
+			vec2 tube_cell = floor(local / vec2(18.0, 14.0));
+			float tube_slot = mod(tube_cell.y + tube_cell.x * 7.0, 12.0);
+			float wink_period = mix(9.0, 14.0, fract(seed * 7.13));
+			float wink_clock = t / wink_period + seed * 5.37;
+			float wink_cyc = floor(wink_clock);
+			float wink_dt = fract(wink_clock) * wink_period;
+			float picked = floor(Fx_Hash(vec2(wink_cyc, seed * 97.3)) * 12.0);
+			float fires = step(0.32, Fx_Hash(vec2(wink_cyc + 19.0, seed * 41.1)));
+			if (fires > 0.5 && abs(tube_slot - picked) < 0.5 && wink_dt < 0.115) {
+				float wink_dip = (wink_dt < 0.038) ? 0.42 : ((wink_dt < 0.064) ? 1.06 : ((wink_dt < 0.092) ? 0.58 : 1.02));
+				idle_gain *= mix(1.0, wink_dip, idle_w);
+			}
+		}
+		if (strength <= 0.005) {
+			res = clamp(color * idle_gain, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+		} else {
+			float f_fast = (reduce > 0.5) ? 7.0 : 42.0;
+			float f_mid = (reduce > 0.5) ? 4.0 : 16.0;
+			float t_fast = t * f_fast;
+			float t_mid = t * f_mid;
+			float h_fast = Fx_Hash(vec2(floor(t_fast) + seed * 137.0, zone * 3.17 + seed * 53.0));
+			float h_slow = Fx_Hash(vec2(floor(t_mid) + seed * 71.0, zone * 1.91 + seed * 19.0));
+			float sub_fast = fract(t_fast + seed * 3.1 + zone * 0.23);
+			float sub_mid = fract(t_mid + seed * 1.7 + zone * 0.41);
+			float buzz = (reduce > 0.5)
+				? (0.88 + 0.12 * sin(t * 28.0 + seed * 29.0 + zone * 2.1))
+				: (0.78 + 0.22 * step(0.22, sub_fast) * (0.84 + 0.16 * step(0.18, sub_mid)));
+			float strike_edge = 1.0 - 0.45 * sub_fast;
+
+			float gain = 1.0;
+			vec3 arc_add = vec3(0.0, 0.0, 0.0);
+			if (is_emp > 0.5) {
+				if (h_slow < 0.48 * strength) {
+					gain = (h_fast > 0.78) ? (0.85 * strike_edge + 0.10) : 0.08;
+				} else if (h_fast < 0.38 * strength) {
+					gain = 0.12;
+				} else {
+					gain = mix(1.0, 0.58 * buzz, strength);
+				}
+				if (h_fast > 0.91 && reduce < 0.5) {
+					gain = 1.05 + 0.38 * strike_edge;
+					arc_add = vec3(0.24, 0.42, 0.62) * strike_edge * (0.45 + 0.55 * lum);
+				}
 			} else {
-				gain = mix(1.0, (0.76 + 0.30 * h_fast) * buzz, strength);
+				if (h_fast < 0.26 * strength) {
+					gain = mix(1.0, 0.14, strength);
+				} else if (h_slow < 0.24 * strength) {
+					gain = mix(1.0, 0.40 * buzz, strength);
+				} else {
+					gain = mix(1.0, (0.76 + 0.30 * h_fast) * buzz, strength);
+				}
+				if (h_fast > 0.93 && reduce < 0.5) {
+					gain = 1.02 + 0.32 * strike_edge;
+					arc_add = vec3(0.18, 0.30, 0.42) * strength * strike_edge * (0.40 + 0.60 * lum);
+				}
 			}
-			if (h_fast > 0.93 && reduce < 0.5) {
-				gain = 1.30;
-				arc_add = vec3(0.18, 0.30, 0.42) * strength * (0.40 + 0.60 * lum);
+			if (reduce > 0.5) {
+				gain = mix(0.65, gain, 0.55);
 			}
+			res = clamp(color * (gain * idle_gain) + arc_add, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 		}
-		if (reduce > 0.5) {
-			gain = mix(0.65, gain, 0.55);
-		}
-		res = clamp(color * gain + arc_add, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 	}
 	return res;
 }
 
 // Where the image is read for the pixel at local (a shear, a swell or a creep move the image, never the quad's depth).
-vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, float sub_scale, out float alpha_mul)
+vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, float sub_scale, out float alpha_mul, out vec2 offset)
 {
+	offset = vec2(0.0, 0.0);
 	alpha_mul = 1.0;
 	vec2 src = Snap_Sub(local + 0.5, sub_scale);
 	float t = u_spriteFx[0].x / 15.0;
@@ -508,7 +608,7 @@ vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, floa
 	} else if (kind > 13.5) {
 		src = Fx_Crate_Source(local, isz, p8, t, sub_scale, alpha_mul);
 	} else if (kind > 12.5) {
-		src = Fx_Flora_Source(local, isz, p8, st, t, sub_scale);
+		src = Fx_Flora_Source(local, isz, p8, st, t, sub_scale, offset);
 	} else if (kind > 11.5) {
 		// Frame fade: the current frame of a turning radar dish, whole where the next frame covers the pixel (the
 		// lay-over pass blends there), 1 - share where it does not; together an exact cross-fade of hard-edged art.
@@ -530,10 +630,8 @@ vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, floa
 		alpha_mul = p8.y;
 	} else if (kind > 5.5) {
 	} else if (kind < 1.5) {
-		// Foliage: shear about the foot. Gusts travel along the wind (the sum of two crest trains), each tree
-		// sways round the lean with its own phase; the lowest rows (the foot) never move.
-		float shift = Fx_Foliage_Shift(local, isz, p8.x, p8.y, p8.z, st, t);
-		src.x = floor((local.x + 0.5 - shift) * sub_scale) / sub_scale;
+		vec3 shift = Fx_Foliage_Shift(local, isz, p8.x, p8.y, p8.z, st, t, sub_scale > 1.5);
+		src = Fx_Foliage_Source(local + 0.5, shift, sub_scale, offset);
 	} else if (kind > 4.5) {
 		// Floater: the tendrils (below 40 percent of the height) sway, growing toward their tips; the whole body bobs.
 		float yf = (local.y + 0.5) / max(isz.y, 1.0);
@@ -583,12 +681,18 @@ vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, floa
 			alpha_mul = clamp((alpha_mul * 1.5 - along) / 0.5, 0.0, 1.0);
 		}
 		vec2 c = isz * 0.5;
-		// Slow writhing: tendrils drift smoothly using continuous map-space coordinates so flat and sloped tile edges stay seamless.
+		/*
+		 * The strands work slowly to and fro, twice as far where a unit is being hurt and not at all once withered. The waves are about a cell long
+		 * and run on over the map, so a strand bends and keeps its thickness, and they fall to nothing at the cell's border (st: the crop's corner
+		 * from the middle of its frame, whose lower half holds the cell), so strands meet those of the next cell and no seam opens there.
+		 */
 		float p2_rem = p8.z - floor(p8.z / 2048.0) * 2048.0;
-		float wr = (1.0 - floor(p2_rem / 8.0) / 255.0) * (1.0 + step(0.5, p2_rem - floor(p2_rem / 8.0) * 8.0));
+		float wq = floor(p2_rem / 8.0);
+		vec2 rim = abs(local + 0.5 + st - vec2(0.0, 12.0)) / vec2(24.0, 12.0);
+		float reach = smoothstep(0.0, 0.45, 1.0 - rim.x - rim.y) * (1.0 - wq / 255.0) * (1.0 + step(0.5, p2_rem - wq * 8.0));
 		vec2 mcell = vec2(mp.x / 48.0 + mp.y / 24.0, mp.y / 24.0 - mp.x / 48.0);
 		float ph = Fx_Value_Noise(mcell * 0.25) * 6.2831853;
-		vec2 off = vec2(sin(mp.y * 0.45 + t * 1.9 + ph), cos(mp.x * 0.40 + t * 1.6 + ph * 0.7)) * 0.80 * wr;
+		vec2 off = vec2(1.3 * sin(mp.y * 0.17 + t * 1.9 + ph), 0.9 * cos(mp.x * 0.15 + t * 1.6 + ph * 0.7)) * reach;
 		src = Snap_Sub(c + (local + 0.5 - c) / s + off + 0.001, sub_scale);
 	} else {
 		// Waterfall: the spray is two frames cross-faded; each carries its share in p8.y.
@@ -911,18 +1015,16 @@ float Fx_Crystal_Share(vec3 art, float glow)
 	return max(smoothstep(0.02, 0.10, glow), glass);
 }
 
-// The same crystals on true-colour art (spritefx.h GpuCrystalLook). By day they stay as painted. At night they are never brighter than that: the
-// soil round them goes down, their facets nearly keep the light of day, and their pale rims take the colour hue of the Tiberium. art: the colour
-// before the light, crystal: how much of the pixel is crystal.
+// The same crystals on true-colour art (spritefx.h GpuCrystalLook). By day they stay as painted. At night they shine (crystal_night.sh), their pale
+// rims in the colour hue of the Tiberium, and the soil round them goes down. art: the colour before the light, crystal: how much of the pixel is crystal.
 vec3 Fx_Painted_Crystal(vec3 color, vec3 art, float crystal, vec4 p8, vec3 hue)
 {
 	float night = u_spriteFx[1].z * (floor(p8.z / 256.0) - 256.0 * floor(p8.z / 65536.0)) / 255.0;
 	float l = dot(art, vec3(0.299, 0.587, 0.114));
-	float keep = mix(u_spriteFx[13].z, mix(u_spriteFx[13].w, u_spriteFx[14].w, smoothstep(u_spriteFx[14].x, u_spriteFx[14].y, l)), crystal);
 	hue /= max(dot(hue, vec3(0.299, 0.587, 0.114)), 0.05);
 	float grey = 1.0 - (max(art.r, max(art.g, art.b)) - min(art.r, min(art.g, art.b))) / max(max(art.r, max(art.g, art.b)), 0.02);
-	vec3 c = mix(art, min(hue * l, vec3(1.0, 1.0, 1.0)), u_spriteFx[14].z * smoothstep(0.35, 0.75, grey) * smoothstep(0.40, 0.65, l) * crystal);
-	return mix(color, min(mix(color, c, crystal), art + 0.02) * keep, night);
+	vec3 c = mix(art, min(hue * l, vec3(1.0, 1.0, 1.0)), u_spriteFx[13].w * smoothstep(0.35, 0.75, grey) * smoothstep(0.40, 0.65, l) * crystal);
+	return mix(color, mix(min(color, art + 0.02) * u_spriteFx[13].z, Crystal_Shine(c), crystal), night);
 }
 
 // Horde Defence: the unit's colours pulled toward Tiberium green, its light and dark kept; 3-pixel
@@ -975,7 +1077,8 @@ float Vein_Crack(vec2 p)
 	for (int y = -1; y <= 1; y++) {
 		for (int x = -1; x <= 1; x++) {
 			vec2 o = vec2(float(x), float(y));
-			vec2 h = vec2(Fx_Hash(i + o), Fx_Hash(i + o + vec2(17.3, 5.1)));
+			precise vec2 c = i + o;
+			vec2 h = vec2(Fx_Hash(c), Fx_Hash(c + vec2(17.3, 5.1)));
 			vec2 r = o + 0.1 + 0.8 * h - f;
 			float d = dot(r, r);
 			if (d < d1) {
@@ -1112,10 +1215,10 @@ vec3 Fx_Colour(float kind, vec3 color, vec2 local, vec2 isz, vec4 p8, vec2 mp, f
 		color += vec3(1.0, 0.62, 0.22) * (crest * u_spriteFx[12].w * (0.3 + lum) * night_k * (1.0 - wither));
 		color += vec3(0.30, 0.12, 0.04) * (dark * (0.012 + 0.016 * wave) * night_k * (1.0 - wither));
 		color += vec3(1.0, 0.62, 0.22) * (agit * 0.05 * (0.3 + lum) * (0.6 + 0.4 * sin(t * 7.0 + ph)));
-		float sh = 0.5 + 0.5 * sin(dot(mp, vec2(0.21, 0.37)) + t * u_spriteFx[8].w + base * 0.5);
-		float sh2 = 0.5 + 0.5 * sin(dot(mp, vec2(0.13, -0.11)) - t * 0.35 + base);
-		sh = pow(sh, 6.0) * 0.6 + pow(sh2, 6.0) * 0.4;
-		color += vec3(0.75, 0.88, 1.0) * (sh * u_spriteFx[8].z * night_k * lum * (1.0 - wither));
+		// Subtle organic copper-flesh specular pulse synchronized to the vein's living throb (replaces artificial cold cyan sweep).
+		float flesh_pulse = clamp(0.35 * wave * wave + 0.65 * crest, 0.0, 1.0);
+		float sheen_spec = pow(smoothstep(0.18, 0.78, lum), 1.6) * flesh_pulse;
+		color += vec3(0.88, 0.52, 0.34) * (sheen_spec * u_spriteFx[8].z * 0.55 * night_k * (1.0 - wither));
 		float k = wither * u_spriteFx[9].y;
 		color *= max(vec3(1.0, 1.0, 1.0) - k * vec3(0.8, 1.0, 1.15), vec3(0.0, 0.0, 0.0));
 		return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
@@ -1236,7 +1339,7 @@ float Hidden_Cover(vec2 l, vec2 isz, vec2 place, float is_tc, float is_vtc)
 		return 0.0;
 	}
 	if (is_tc > 0.5) {
-		vec2 tsub = (is_tc > 1.5) ? floor((l + 0.5) * is_tc) : l;
+		vec2 tsub = (is_tc > 1.5) ? floor(l * is_tc) : l;
 		return step(0.5 / 255.0, texture2DLod(s_tcAtlas, (place + tsub + 0.5) * u_spriteTc.x, 0.0).a);
 	}
 	if (is_vtc > 0.5) {
@@ -1443,8 +1546,79 @@ float Sun_Ratio(vec4 mt)
  * GPU voxels, per-pixel depth (gpuvoxel.h GpuVoxel_Depth_Page, docs/gpu_voxels.md section 10): per
  * image pixel the lift of the voxel drawn there (how much nearer than its screen row's ground row
  * it stands), 16-bit fixed point (x 64 + 32768) in r (high) and g (low).
+ *
+ * Shared slot 11 (BGFX_CONFIG_MAX_TEXTURE_SAMPLERS = 16; slots 0..15 are all occupied with
+ * tunnelroof.sh holding 13..15): VoxDepth, _AirView, and hidden-object overlay batches bind the
+ * GPU voxel depth page; all other batches bind the 8192x8192 R8 GpuDepth atlas (or 1x1 zero dummy
+ * fallback), read only by opaque non-voxel TC32 sprites for surface relief micro-normals.
  */
 SAMPLER2D(s_voxDepth, 11);
+#define s_spriteDepth s_voxDepth
+
+// Point-sample 1x GpuDepth R8 atlas inside [0, dsz); returns 0 when outside crop or uncovered.
+float Sprite_Depth_R(vec2 atlas_xy, vec2 dsz, vec2 q)
+{
+	if (q.x < 0.0 || q.y < 0.0 || q.x >= dsz.x || q.y >= dsz.y) {
+		return 0.0;
+	}
+	return floor(texture2DLod(s_spriteDepth, (atlas_xy + q + 0.5) * (1.0 / 8192.0), 0.0).r * 255.0 + 0.5);
+}
+
+// Reconstruct a subtle, clamped view-space relief micro-normal (+x right, +y up, +z viewer)
+// from 1x DEPM R8 row offsets (R = 128 + z_offset_rows, 0 = uncovered; DEPTH_PACK_SPEC.md).
+// Rejects out-of-crop/uncovered neighbors and >3-row depth jumps so silhouette edges never spike.
+bool Sprite_Depth_Normal(float first, vec2 sloc, out vec3 out_nrm)
+{
+	out_nrm = vec3(0.0, 0.0, 1.0);
+	vec4 p15 = Sprite_Data(first, 15.0);
+	if (p15.z < 0.5) {
+		return false;
+	}
+	float dh = floor((p15.z + 0.5) / 4096.0);
+	vec2 dsz = vec2(p15.z - dh * 4096.0, dh);
+	float doy = floor((p15.w + 0.5) / 4096.0);
+	vec2 doff = vec2(p15.w - doy * 4096.0, doy) - 2048.0;
+	vec2 dq = floor(sloc) + doff;
+	float rC = Sprite_Depth_R(p15.xy, dsz, dq);
+	if (rC < 0.5) {
+		return false;
+	}
+	float rL = Sprite_Depth_R(p15.xy, dsz, dq + vec2(-1.0,  0.0));
+	float rR = Sprite_Depth_R(p15.xy, dsz, dq + vec2( 1.0,  0.0));
+	float rU = Sprite_Depth_R(p15.xy, dsz, dq + vec2( 0.0, -1.0));
+	float rD = Sprite_Depth_R(p15.xy, dsz, dq + vec2( 0.0,  1.0));
+
+	bool okL = rL > 0.5 && abs(rL - rC) <= 3.5;
+	bool okR = rR > 0.5 && abs(rR - rC) <= 3.5;
+	bool okU = rU > 0.5 && abs(rU - rC) <= 3.5;
+	bool okD = rD > 0.5 && abs(rD - rC) <= 3.5;
+
+	float dzdx = 0.0;
+	if (okL && okR) {
+		dzdx = (rR - rL) * 0.5;
+	} else if (okR) {
+		dzdx = rR - rC;
+	} else if (okL) {
+		dzdx = rC - rL;
+	}
+
+	float dzdy = -0.25;
+	if (okU && okD) {
+		dzdy = (rD - rU) * 0.5;
+	} else if (okD) {
+		dzdy = rD - rC;
+	} else if (okU) {
+		dzdy = rC - rU;
+	}
+
+	// Exact 30-deg ortho conversion: n_x = (4/sqrt(3)) * dz/dx, n_y = -(4/sqrt(3)) * (dz/dy + 0.25), n_z = 1.
+	// Soften xy tilt (0.45x) and clamp so 8-bit 1x row quantization yields smooth micro-relief without stepping.
+	dzdx = clamp(dzdx, -1.5, 1.5);
+	dzdy = clamp(dzdy, -1.5, 1.5);
+	vec2 tilt = clamp(vec2(2.309401 * dzdx, -2.309401 * (dzdy + 0.25)) * 0.45, vec2(-0.70, -0.70), vec2(0.70, 0.70));
+	out_nrm = normalize(vec3(tilt, 1.0));
+	return true;
+}
 
 /*
  * Smooth vehicles (gpuvoxel.h GpuVoxel_Job_Hi, docs/gpu_voxels.md section 11): a GPU voxel record with
@@ -1511,6 +1685,7 @@ float Vein_Ramp_Field(float first)
 
 // How many levels the slope raises the ground seen at this image pixel of a vein on a sloped cell (ramps without SlopeZShapes).
 // rf is the record's ramp field (Vein_Ramp_Field), read once by the caller.
+// Exact closed-form quadratic matching fs_gputerrain.sc Lat_Ramp_Place + Lat_Ramp_Height.
 float Vein_Ramp_H(float rf, float first, vec2 local)
 {
 	float ramp = rf - 32.0 * step(31.5, rf);
@@ -1520,19 +1695,20 @@ float Vein_Ramp_H(float rf, float first, vec2 local)
 	vec4 lc = Vein_Ramp_Corners(ramp);
 	vec4 p6 = Sprite_Data(first, 6.0);
 	float dx = local.x + 0.5 + p6.x;
-	float dy = local.y + 0.5 + p6.y - 13.0;
-	float s = clamp(dx / 24.0, -1.0, 1.0);
-	float abss = abs(s);
-	float t_base = (dy + 12.0) / 12.0;
-	float h = max(max(lc.x, lc.y), max(lc.z, lc.w));
-	for (int k = 0; k < 5; ++k) {
-		float uv_sum = clamp(t_base + h, abss, 2.0 - abss);
-		float u = clamp(0.5 * (uv_sum + s), 0.0, 1.0);
-		float v = clamp(0.5 * (uv_sum - s), 0.0, 1.0);
-		float hn = mix(mix(lc.x, lc.y, u), mix(lc.w, lc.z, u), v);
-		h = 0.5 * (h + hn);
-	}
-	return h;
+	float tpy = local.y + 0.5 + p6.y - 1.0;
+	float d = clamp(dx / 24.0, -1.0, 1.0);
+	float ad = abs(d);
+	float bx = lc.y - lc.x;
+	float by = lc.w - lc.x;
+	float k = lc.x - lc.y + lc.z - lc.w;
+	float a = -3.0 * k;
+	float b = 12.0 - 6.0 * (bx + by);
+	float c = -(12.0 * lc.x + 6.0 * (bx - by) * d - 3.0 * k * d * d + tpy);
+	float denom = b + sqrt(max(b * b - 4.0 * a * c, 0.0));
+	float s = (denom > 1.0e-5) ? (-2.0 * c / denom) : ((c < 0.0) ? (2.0 - ad) : ad);
+	float sm = clamp(s, ad, 2.0 - ad);
+	vec2 uv = clamp(0.5 * vec2(sm + d, sm - d), vec2(0.0, 0.0), vec2(1.0, 1.0));
+	return mix(mix(lc.x, lc.y, uv.x), mix(lc.w, lc.z, uv.x), uv.y);
 }
 
 // Per-pixel terrain-conforming slope depth bias for sloped ground veins (ramps without SlopeZShapes).
@@ -1680,11 +1856,13 @@ vec3 Fx_Goo_Colour(vec3 color, vec2 local, vec2 isz, vec4 p8, vec2 tex_uv, float
 	return clamp(c3, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 }
 
+// "precise": see water_common.sh Wc_Hash. Without it the noise can jump along the edge of a square of its grid.
 float Dmg_Hash(vec2 p)
 {
-	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	precise vec3 p3 = fract(vec3(p.xyx) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.x + p3.y) * p3.z);
+	precise float h = fract((p3.x + p3.y) * p3.z);
+	return h;
 }
 
 float Dmg_Noise(vec2 p)
@@ -1692,7 +1870,10 @@ float Dmg_Noise(vec2 p)
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	vec2 u = f * f * (3.0 - 2.0 * f);
-	return mix(mix(Dmg_Hash(i), Dmg_Hash(i + vec2(1.0, 0.0)), u.x), mix(Dmg_Hash(i + vec2(0.0, 1.0)), Dmg_Hash(i + vec2(1.0, 1.0)), u.x), u.y);
+	precise vec2 ib = i + vec2(1.0, 0.0);
+	precise vec2 ic = i + vec2(0.0, 1.0);
+	precise vec2 id = i + vec2(1.0, 1.0);
+	return mix(mix(Dmg_Hash(i), Dmg_Hash(ib), u.x), mix(Dmg_Hash(ic), Dmg_Hash(id), u.x), u.y);
 }
 
 /*
@@ -1883,10 +2064,10 @@ float Burn_Tree_Cover(vec2 sp, vec2 place, vec2 isz, float is_tc, float is_vtc, 
 		if (way > 0.5) {
 			sp = Fx_Plant_Alive(sp + 0.5, isz, st, way, p8.z, (p8.y - 128.0 * way) / 6.2831853, t) - 0.5;
 		} else {
-			sp.x -= Fx_Foliage_Shift(sp, isz, p8.x, p8.y, p8.z, st, t);
+			sp -= Fx_Foliage_Shift(sp, isz, p8.x, p8.y, p8.z, st, t, is_tc > 1.5).xy;
 		}
 	}
-	return Hidden_Cover(floor(sp), isz, place, is_tc, is_vtc);
+	return Hidden_Cover(is_tc > 1.5 ? sp : floor(sp), isz, place, is_tc, is_vtc);
 }
 
 vec4 Burn_Tree_Flames(vec2 sp_local, vec2 fdpx, vec2 place, vec2 isz, float is_tc, float is_vtc, float fxk, vec4 p8, vec2 st, vec4 p9, vec4 p10, float t)
@@ -1912,12 +2093,14 @@ vec4 Burn_Tree_Flames(vec2 sp_local, vec2 fdpx, vec2 place, vec2 isz, float is_t
 		float h_u = mix(u, u * u, 0.45);
 		float wob = (Dmg_Noise(p_flow * 0.11 + vec2(0.0, t * 2.2 + h_u * 1.5)) - 0.5) * (5.5 * h_u + 1.0);
 		vec2 off = vec2(-wind_x * 9.5 * pow(abs(h_u), 1.25) + neck_x * h_u + wob, h_u * rise_h);
-		float c = Burn_Tree_Cover(sp_local + off, place, isz, is_tc, is_vtc, fxk, p8, st, t);
-		if (c > 0.5) {
+		// Two places a leaf apart, so that no flame is the picture of a single leaf.
+		float c = 0.5 * (Burn_Tree_Cover(sp_local + off - vec2(1.4, 0.0), place, isz, is_tc, is_vtc, fxk, p8, st, t)
+			+ Burn_Tree_Cover(sp_local + off + vec2(1.4, 1.0), place, isz, is_tc, is_vtc, fxk, p8, st, t));
+		if (c > 0.25) {
 			float sb, sa, sreach;
 			Burn_Tree_Front(q_here + off, seed, p10, sb, sa, sreach);
 			float fband = smoothstep(-2.0, 2.2, sb) * (0.45 + 0.55 * exp(-max(sb - 2.5, 0.0) / max(8.0, 0.40 * sreach)));
-			float sf = fband * sa * (1.0 - 0.78 * h_u);
+			float sf = c * fband * sa * (1.0 - 0.78 * h_u);
 			sum_f += sf;
 			peak_f = max(peak_f, sf);
 		}
@@ -1934,9 +2117,10 @@ vec4 Burn_Tree_Flames(vec2 sp_local, vec2 fdpx, vec2 place, vec2 isz, float is_t
 	vec2 fp = p_flow + uv_warp + vec2(-wind_x * (max(-sp_local.y, 0.0) * 0.30), t * 30.0);
 	vec2 fr = vec2(fp.x * 0.91 - fp.y * 0.41, fp.x * 0.41 + fp.y * 0.91);
 	float n1 = Dmg_Noise(vec2(fp.x * 0.19, fp.y * 0.085));
-	float n2 = 1.0 - abs(2.0 * Dmg_Noise(vec2(fr.x * 0.33, fr.y * 0.13) + vec2(17.3, t * 1.9)) - 1.0);
+	// Plain noise: folded into ridges it drew a net of thin lines over the crown.
+	float n2 = Dmg_Noise(vec2(fr.x * 0.24, fr.y * 0.09) + vec2(17.3, t * 1.9));
 	float n3 = Dmg_Noise(vec2(fp.x * 0.52, fp.y * 0.22) + vec2(5.2, t * 4.4));
-	float lick = clamp(0.46 * n1 + 0.38 * n2 + 0.16 * n3, 0.0, 1.0);
+	float lick = clamp((0.50 * n1 + 0.38 * n2 + 0.12 * n3 - 0.5) * 1.35 + 0.54, 0.0, 1.0);
 
 	float shape = fuel * (0.28 + 1.24 * lick) + 0.14 * (lick - 0.42) * smoothstep(0.06, 0.26, fuel);
 	float flame = smoothstep(0.32, 0.74, shape);
@@ -1989,16 +2173,18 @@ vec3 Burn_Tree(vec3 color, vec2 q, float seed, vec4 p9, vec4 p10, float t)
 	float front_ring = smoothstep(-1.8, 0.8, behind) * (1.0 - smoothstep(1.0, max(6.0, 0.26 * reach), behind));
 	float fissure = smoothstep(0.58, 0.92, crack) * front_ring * fire_lv * alive * (0.70 + 0.30 * flick);
 	vec3 front_col = mix(vec3(0.95, 0.20, 0.02), vec3(1.0, 0.60, 0.12), smoothstep(0.74, 0.97, crack) * flick);
-	color += front_col * (fissure * 0.90);
+	color += front_col * (fissure * 0.30);	// Glowing seams in the bark, not a net over the leaves.
 
 	float glow = burnt * max(max(p9.x - 1.0, 0.0), max((1.0 - alive) * step(0.001, p10.y), 0.75 * level));
 	float vein_breath = 0.55 + 0.45 * sin(t * 1.4 + Dmg_Noise(g / 5.0) * 6.2832);
 	float ember_vein = smoothstep(0.82, 0.96, crack) * vein_breath * 0.42;
-	vec2 ec = floor(g / 2.0);
-	float h = Dmg_Hash(ec);
-	float breath = 0.5 + 0.5 * sin(t * (0.9 + 0.8 * Dmg_Hash(ec + vec2(5.0, 1.0))) + Dmg_Hash(ec + vec2(3.0, 9.0)) * 6.2832);
-	float ember = step(0.89, h) * breath;
-	vec3 ec_col = mix(vec3(0.90, 0.16, 0.02), vec3(1.0, 0.54, 0.10), smoothstep(0.95, 1.0, h) * breath);
+	vec2 drift = vec2(g.x * 0.56, g.y * 0.23 + t * 2.4);
+	drift.x += (Dmg_Noise(drift * 0.54 + vec2(2.4, t * 0.65)) - 0.5) * 1.8;
+	float h = Dmg_Noise(drift) * 0.72 + Dmg_Noise(drift * 2.17 + vec2(8.1, t)) * 0.28;
+	float tongue = smoothstep(0.46, 0.83, h) * front_ring * fire_lv * alive;
+	float ember = smoothstep(0.64, 0.89, h) * (0.6 + 0.4 * flick);
+	vec3 ec_col = mix(vec3(0.90, 0.16, 0.02), vec3(1.0, 0.72, 0.18), smoothstep(0.62, 0.91, h));
+	color += ec_col * tongue;
 	color += ec_col * ((ember * 0.78 + ember_vein) * glow);
 	return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 }
@@ -2074,9 +2260,9 @@ vec3 Damage_Colour(vec3 color, float house, vec2 view_px, vec4 p9, vec4 p10, vec
 vec3 Sprite_Soft_Clip(vec3 c)
 {
 	float peak = max(c.r, max(c.g, c.b));
-	if (peak <= 0.82) return c;
-	float over = (peak - 0.82) / 0.16;
-	float mapped = 0.82 + 0.16 * (1.0 - exp(-over));
+	if (peak <= 0.93) return c;
+	float over = (peak - 0.93) / 0.07;
+	float mapped = 0.93 + 0.07 * (1.0 - exp(-over));
 	return c * (mapped / peak);
 }
 
@@ -2096,7 +2282,8 @@ vec4 Growth_Light_Over(float first, vec2 local, vec2 light_uv, out float depth)
 		vec4 fx8 = Sprite_Data(first, 8.0);
 		float fih = floor(floor(fx8.w + 0.5) / 4096.0);
 		float keep;
-		at = Fx_Source(fxk, local - 0.5, vec2(floor(fx8.w + 0.5) - fih * 4096.0, fih), fx8, p6.zw, vec2(0.0, 0.0), 64.0, keep);
+		vec2 offset;
+		at = Fx_Source(fxk, local - 0.5, vec2(floor(fx8.w + 0.5) - fih * 4096.0, fih), fx8, p6.zw, vec2(0.0, 0.0), 64.0, keep, offset);
 	}
 	float foot = floor(p6.x / 8.0);
 	float held = p6.x - foot * 8.0;
@@ -2139,7 +2326,7 @@ vec4 Growth_Light_Over(float first, vec2 local, vec2 light_uv, out float depth)
 void main()
 {
 	gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);	// The full-detail mask (fs_zoomdetail.sc); goes nowhere unless the frame has one.
-	if (v_texcoord0.w < -1.5) {
+	if (v_texcoord0.w < -1.5 && v_texcoord0.w > -2.5) {
 		if (u_spriteMat.x > 0.5 || u_spriteParams.w < 0.5) {
 			discard;
 		}
@@ -2148,8 +2335,8 @@ void main()
 		gl_FragDepth = light_z;
 		return;
 	}
-	// Burning tree exterior and crown flames (v_texcoord0.w < -0.5; gpusprite.cpp Emit_Burn_Flame).
-	if (v_texcoord0.w < -0.5) {
+	// Burning tree exterior and crown flames (gpusprite.cpp Emit_Burn_Flame).
+	if (v_texcoord0.w < -0.5 && v_texcoord0.w > -1.5) {
 		if (u_spriteMat.x > 0.5 || u_spriteParams.w < 0.5) {
 			discard;
 		}
@@ -2254,7 +2441,30 @@ void main()
 		float hsz = floor(p8h.w + 0.5);
 		float hih = floor(hsz / 4096.0);
 		vec2 isz = vec2(hsz - hih * 4096.0, hih);
-		vec2 hl = floor(v_texcoord0.xy);
+		vec2 hl = is_tc > 1.5 ? v_texcoord0.xy : floor(v_texcoord0.xy);
+		if (hidden_kind > 2.5) {
+			// A selected unit's flat shape for the line round it (gpusprite.h GpuSprite_Set_Select_Outline): 4:4:4 colour and its place in the order.
+			float place = floor((hidden_code - 1.0 - 12582912.0) / 4096.0);
+			float c444 = hidden_code - 1.0 - 12582912.0 - place * 4096.0;
+			float solid = 0.0;
+			if (is_tc > 0.5) {
+				vec2 fine = floor(v_texcoord0.xy * is_tc);
+				if (hl.x >= 0.0 && hl.y >= 0.0 && hl.x < isz.x && hl.y < isz.y) {
+					solid = step(0.5, texture2DLod(s_tcAtlas, (p0.xy + fine + 0.5) * u_spriteTc.x, 0.0).a);
+				}
+			} else {
+				solid = Hidden_Cover(hl, isz, p0.xy, is_tc, is_vtc);
+			}
+			if (solid < 0.5) {
+				discard;
+			}
+			float cr = floor(c444 / 256.0);
+			float cg = floor((c444 - cr * 256.0) / 16.0);
+			float cb = c444 - cr * 256.0 - cg * 16.0;
+			gl_FragDepth = 1.0 - place / 256.0;
+			gl_FragData[0] = vec4(vec3(cr, cg, cb) / 15.0, place / 255.0);
+			return;
+		}
 		if (hidden_kind > 1.5) {
 			if (Hidden_Cover(hl, isz, p0.xy, is_tc, is_vtc) < 0.5) {
 				discard;
@@ -2297,7 +2507,7 @@ void main()
 			else if (cUR > 0.5) nhl = hl + vec2( 1.0,-1.0);
 			else if (cDL > 0.5) nhl = hl + vec2(-1.0, 1.0);
 			else nhl = hl + vec2( 1.0, 1.0);
-			float hz_halo = Hidden_Depth(first, nhl, p2, p3, p4);
+			float hz_halo = Hidden_Depth(first, floor(nhl), p2, p3, p4);
 			float buf_halo = texture2DLod(s_worldDepth, v_texcoord1.xy, 0.0).r * 65535.0;
 			float cov_halo = smoothstep(u_spriteHidden[1].x, u_spriteHidden[1].x + u_spriteHidden[1].y, hz_halo + 0.25 - buf_halo);
 			float ha_halo = min(hidden_fade * cov_halo * u_spriteHidden[0].z, 1.0);
@@ -2308,7 +2518,7 @@ void main()
 			gl_FragData[0] = vec4(0.0, 0.0, 0.0, ha_halo);
 			return;
 		}
-		float hz = Hidden_Depth(first, hl, p2, p3, p4);
+		float hz = Hidden_Depth(first, floor(hl), p2, p3, p4);
 		float buffer_z = texture2DLod(s_worldDepth, v_texcoord1.xy, 0.0).r * 65535.0;
 		float covered = smoothstep(u_spriteHidden[1].x, u_spriteHidden[1].x + u_spriteHidden[1].y, hz + 0.25 - buffer_z);
 		if (covered <= 0.0) {
@@ -2340,7 +2550,7 @@ void main()
 		if (!have_nrm) {
 			float lum = 0.65;
 			if (is_tc > 0.5) {
-				vec2 htc = (is_tc > 1.5) ? floor((hl + 0.5) * is_tc) : hl;
+				vec2 htc = (is_tc > 1.5) ? floor(hl * is_tc) : hl;
 				vec3 tc_c = texture2DLod(s_tcAtlas, (p0.xy + htc + 0.5) * u_spriteTc.x, 0.0).rgb;
 				lum = dot(tc_c, vec3(0.299, 0.587, 0.114));
 			} else {
@@ -2385,6 +2595,7 @@ void main()
 	vec4 fx8 = vec4(0.0, 0.0, 0.0, 0.0);
 	vec2 fx_isz = vec2(0.0, 0.0);
 	float fx_alpha = 1.0;
+	vec2 leaf_offset = vec2(0.0, 0.0);
 	// Material view only accepts opaque sprites (p1.y <= 0.5); discard shadows/blended quads before any shadow sampling.
 	if (u_spriteMat.x > 0.5 && p1.y > 0.5) {
 		discard;
@@ -2439,7 +2650,13 @@ void main()
 						: (local.y + floor(12.0 * Vein_Ramp_H(vrf, first, local) + 0.5));
 				}
 			}
-			sloc = Fx_Source(fxk, vloc, fx_isz, fx8, (fxk < 1.5 || (fxk > 12.5 && fxk < 13.5)) ? Sprite_Data(first, 6.0).zw : vec2(0.0, 0.0), fx_mp, tc_sub_scale, fx_alpha);
+			vec2 fx_st = vec2(0.0, 0.0);
+			if (fxk < 1.5 || (fxk > 12.5 && fxk < 13.5)) {
+				fx_st = Sprite_Data(first, 6.0).zw;
+			} else if (fxk > 2.5 && fxk < 3.5) {
+				fx_st = Sprite_Data(first, 6.0).xy;
+			}
+			sloc = Fx_Source(fxk, vloc, fx_isz, fx8, fx_st, fx_mp, tc_sub_scale, fx_alpha, leaf_offset);
 			// A faded-out pixel of the dish's old frame or a dissolved/unrevealed crate pixel leaves no depth behind it.
 			if (((fxk > 11.5 && fxk < 12.5) || (fxk > 13.5 && fxk < 14.5)) && fx_alpha <= 0.004) {
 				discard;
@@ -2488,6 +2705,9 @@ void main()
 		vec2 tc_uv = (p0.xy + tc_sub + 0.5) * u_spriteTc.x;
 		tc_rgba = texture2DLod(s_tcAtlas, tc_uv, 0.0);
 		tc_aux = texture2DLod(s_tcAux, tc_uv, 0.0).rg;
+		if (abs(leaf_offset.x) + abs(leaf_offset.y) > 0.0001) {
+			tc_rgba = Fx_Leaf_Colour(tc_rgba, tc_uv, tc_sub, fx_isz * is_tc, leaf_offset);
+		}
 		if (p1.z < -0.0001) {
 			// It turns into the next frame (GpuSprite_Set_Frame_Mix): what both cover stays whole, the colours count by their cover.
 			vec2 mix_uv = (Sprite_Data(first, 5.0).xy + tc_sub + 0.5) * u_spriteTc.x;
@@ -2497,6 +2717,10 @@ void main()
 			float mix_part = (mix_a > 0.0) ? clamp(-p1.z * mix_rgba.a / mix_a, 0.0, 1.0) : 0.0;
 			tc_rgba = vec4(mix(tc_rgba.rgb, mix_rgba.rgb, mix_part), mix_a);
 			tc_aux = mix(tc_aux, mix_aux, mix_part);
+		}
+		// Split after the cross-fade so each texel appears once, in the solid (-3) or translucent (-4) pass.
+		if (v_texcoord0.w < -2.5 && ((v_texcoord0.w < -3.5) != (tc_rgba.a <= 0.975))) {
+			discard;
 		}
 		if (tc_rgba.a < 0.5 / 255.0) {
 			fx_clear = true;
@@ -3033,8 +3257,9 @@ void main()
 					vec2 arc_r = local - arc_c;
 					float along = dot(arc_r, arc_d);
 					float knot = floor(along / 3.0);
-					float z0 = fract(sin((knot + jit * 7.0 + fa * 53.0) * 91.3458) * 47453.5453) - 0.5;
-					float z1 = fract(sin((knot + 1.0 + jit * 7.0 + fa * 53.0) * 91.3458) * 47453.5453) - 0.5;
+					precise float knot1 = knot + 1.0;
+					precise float z0 = fract(sin((knot + jit * 7.0 + fa * 53.0) * 91.3458) * 47453.5453) - 0.5;
+					precise float z1 = fract(sin((knot1 + jit * 7.0 + fa * 53.0) * 91.3458) * 47453.5453) - 0.5;
 					float zig = mix(z0, z1, along / 3.0 - knot) * bend * (1.0 - smoothstep(0.5 * reach, reach, abs(along)));
 					float across = abs(dot(arc_r, vec2(-arc_d.y, arc_d.x)) - zig);
 					float ends = 1.0 - smoothstep(0.7 * reach, reach, abs(along));
@@ -3044,10 +3269,11 @@ void main()
 				// The edge: the pixel where the image ends, lit in a few scattered three pixel pieces.
 				float edge = 0.0;
 				if (isz_code > 0.5) {
-					float cov1 = Hidden_Cover(local + vec2(1.0, 0.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(local - vec2(1.0, 0.0), isz, p0.xy, is_tc, is_vtc)
-						+ Hidden_Cover(local + vec2(0.0, 1.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(local - vec2(0.0, 1.0), isz, p0.xy, is_tc, is_vtc);
-					float cov2 = Hidden_Cover(local + vec2(2.0, 0.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(local - vec2(2.0, 0.0), isz, p0.xy, is_tc, is_vtc)
-						+ Hidden_Cover(local + vec2(0.0, 2.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(local - vec2(0.0, 2.0), isz, p0.xy, is_tc, is_vtc);
+					vec2 edge_at = is_tc > 1.5 ? local + 0.5 : local;
+					float cov1 = Hidden_Cover(edge_at + vec2(1.0, 0.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(edge_at - vec2(1.0, 0.0), isz, p0.xy, is_tc, is_vtc)
+						+ Hidden_Cover(edge_at + vec2(0.0, 1.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(edge_at - vec2(0.0, 1.0), isz, p0.xy, is_tc, is_vtc);
+					float cov2 = Hidden_Cover(edge_at + vec2(2.0, 0.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(edge_at - vec2(2.0, 0.0), isz, p0.xy, is_tc, is_vtc)
+						+ Hidden_Cover(edge_at + vec2(0.0, 2.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(edge_at - vec2(0.0, 2.0), isz, p0.xy, is_tc, is_vtc);
 					float rim = max(step(0.5, 4.0 - cov1), 0.3 * step(0.5, 4.0 - cov2));
 					float piece = fract(sin(dot(floor(local / 3.0) + vec2(jit, jit * 0.37), vec2(12.9898, 78.233))) * 43758.5453);
 					edge = rim * step(0.93, piece);
@@ -3229,16 +3455,33 @@ void main()
 	}
 
 	// Sun shading (u_spriteSun), after the glow (which measures the cell's darkness on the unshaded colour) and before
-	// the per-object light: opaque 8-bit and TC32 images with a baked texel. The fiend's
-	// effect (kind 6) only recolours, so the texel at sloc is still its own.
-	if (true_colour > 0.5 && u_spriteSun[0].w > 0.0 && u_spriteUnit[2].y > 0.5 && is_vtc < 0.5 && p1.y < 0.5 && (fxk < 1.5 || (fxk > 5.5 && fxk < 7.5) || (fxk > 8.5 && fxk < 12.5) || fxk > 12.5)) {
+	// the per-object light: opaque 8-bit and TC32 images with a baked texel or 1x GpuDepth relief micro-normal.
+	// The fiend's effect (kind 6) only recolours, so the texel at sloc is still its own.
+	bool sun_fx_ok = fxk < 1.5 || (fxk > 5.5 && fxk < 7.5) || (fxk > 8.5 && fxk < 12.5) || fxk > 12.5;
+	vec3 dnrm = vec3(0.0, 0.0, 1.0);
+	bool has_dnrm = false;
+	if (true_colour > 0.5 && is_tc > 0.5 && is_vtc < 0.5 && p1.y < 0.5 && sun_fx_ok
+		&& (u_spriteSun[0].w > 0.0 || Sprite_Data(first, 7.0).a > 0.5)) {
+		has_dnrm = Sprite_Depth_Normal(first, sloc, dnrm);
+	}
+	bool depth_sun_done = false;
+	if (true_colour > 0.5 && u_spriteUnit[2].y > 0.5 && is_vtc < 0.5 && p1.y < 0.5 && sun_fx_ok) {
 		vec2 suv = Map_Uv(first, p0.xy, sloc, is_tc);
 		if (suv.x > 0.0 || tc_zshape) {
 			vec4 smt = tc_zshape ? vec4(0.0, 0.0, 0.0, 0.0) : texture2DLod(s_spriteMat, suv, 0.0);
 			float sid = floor(floor(smt.a * 255.0 + 0.5) / 32.0);
 			bool is_struct = sid > 1.5 && sid < 2.5;
-			if (fxk < 10.5 || fxk > 12.5 || is_struct) {
-				float sr = Sun_Ratio(smt);
+			bool is_infantry = sid > 2.5 && sid < 3.5;
+			if (u_spriteSun[0].w > 0.0 && (fxk < 10.5 || fxk > 12.5 || is_struct)) {
+				vec4 smt_sun = smt;
+				if (has_dnrm && sid > 1.5 && sid < 6.5) {
+					// Convex blend (82% baked normal map, 18% depth micro-normal) so baked maps never double-bump.
+					vec2 bxy = (floor(smt.rg * 255.0 + 0.5) - 128.0) / 127.0;
+					vec2 mxy = clamp(mix(bxy, dnrm.xy, 0.18), vec2(-1.0, -1.0), vec2(1.0, 1.0));
+					smt_sun.rg = (mxy * 127.0 + 128.0) / 255.0;
+					depth_sun_done = true;
+				}
+				float sr = Sun_Ratio(smt_sun);
 				color = min(color * (vec3(1.0, 1.0, 1.0) + (sr - 1.0) * sun_share * u_spriteSun[2].rgb), vec3(1.0, 1.0, 1.0));
 				if (u_spriteWx[9].w > 0.01 && sun_share > 0.5) {
 					color = Sprite_Soft_Clip(color);
@@ -3251,6 +3494,38 @@ void main()
 					color = min(color + u_spriteSun[2].rgb * (u_spriteSun[8].z * rim * sun_share), vec3(1.0, 1.0, 1.0));
 				}
 			}
+			// Infantry silhouette separation (MAT_INFANTRY = 3): upper-hemisphere grazing sky/sun rim lift
+			// strictly scaled by local cell illumination (zero artificial glow in shroud, cloak, or dark night)
+			// plus +14% faction-color chroma/clarity preservation on tc_aux.r pixels.
+			if (is_infantry) {
+				vec4 inf_mt = (is_tc > 1.5) ? Map_Smooth(smt, first, sloc, is_tc) : smt;
+				vec2 ixy = inf_mt.rg * (255.0 / 127.0) - 128.0 / 127.0;
+				float inz = sqrt(clamp(1.0 - dot(ixy, ixy), 0.0, 1.0));
+				float inf_fres = pow(clamp(1.0 - inz, 0.0, 1.0), 1.8);
+				float inf_upper = smoothstep(-0.20, 0.55, ixy.y);
+				float inf_lit = wx_cell_lit * smoothstep(0.14, 0.45, wx_cell_lit);
+				vec3 sun_rgb = (u_spriteSun[0].w > 0.0) ? u_spriteSun[2].rgb : vec3(1.0, 1.0, 1.0);
+				float sun_side = (u_spriteSun[0].w > 0.0) ? smoothstep(-0.35, 0.75, dot(vec3(ixy, inz), u_spriteSun[0].xyz)) : 0.5;
+				vec3 rim_rgb = mix(vec3(0.84, 0.91, 1.0) * 0.80, sun_rgb * 1.10, sun_side);
+				float inf_rim = inf_fres * inf_upper * inf_lit * sun_share * (0.075 + 0.045 * clamp(u_spriteSun[0].w, 0.0, 1.0));
+				color = min(color + rim_rgb * inf_rim, vec3(1.0, 1.0, 1.0));
+				if (is_tc > 0.5 && tc_aux.r > 0.01) {
+					float inf_l = dot(color, vec3(0.299, 0.587, 0.114));
+					float h_w = tc_aux.r * smoothstep(0.08, 0.30, wx_cell_lit);
+					vec3 vivid = mix(vec3(inf_l, inf_l, inf_l), color, 1.0 + 0.14 * h_w);
+					vivid *= 1.0 + 0.06 * h_w * (1.0 - smoothstep(0.55, 0.92, inf_l));
+					color = clamp(vivid, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+				}
+			}
+		}
+	}
+	if (has_dnrm && !depth_sun_done && u_spriteSun[0].w > 0.0 && (fxk < 10.5 || fxk > 12.5)) {
+		float dd = Sun_Wrap(dot(dnrm, u_spriteSun[0].xyz)) - Sun_Wrap(u_spriteSun[0].z) - u_spriteSun[3].y;
+		float dk = tc_zshape ? 0.22 : 0.38;
+		float dr = clamp(1.0 + u_spriteSun[0].w * dk * dd, tc_zshape ? 0.94 : 0.90, tc_zshape ? 1.06 : 1.10);
+		color = min(color * (vec3(1.0, 1.0, 1.0) + (dr - 1.0) * sun_share * u_spriteSun[2].rgb), vec3(1.0, 1.0, 1.0));
+		if (u_spriteWx[9].w > 0.01 && sun_share > 0.5) {
+			color = Sprite_Soft_Clip(color);
 		}
 	}
 
@@ -3279,26 +3554,43 @@ void main()
 			gain *= mix(1.0, k, clamp(dshare * u_spriteDir.w, 0.0, 1.0));
 		}
 		/*
-		 * Infantry and SHP units with baked maps (u_spriteUnit): the same direction, with the pixel's baked
-		 * normal as the light pass uses it on structures (normal in this view's screen frame): a soft-wrapped
-		 * N.L against the flat response, then the AO. A flat texel with full AO changes nothing, and so does
-		 * a gain of zero or light from no main direction.
+		 * Infantry and SHP units with baked maps (u_spriteUnit) or 1x GpuDepth micro-normals:
+		 * the same direction, with the pixel's baked normal (gently blended with depth relief when
+		 * both exist, or depth relief alone when unmapped): a soft-wrapped N.L against the flat
+		 * response, then the AO. A flat texel with full AO changes nothing, and so does a gain of
+		 * zero or light from no main direction.
 		 */
-		else if (u_spriteUnit[2].y > 0.5 && is_vtc < 0.5 && p7.a > 0.5 && dshare > 0.0) {
-			vec2 muv = Map_Uv(first, p0.xy, sloc, is_tc);
-			vec4 mu = (muv.x > 0.0) ? texture2DLod(s_spriteMat, muv, 0.0) : vec4(0.0, 0.0, 0.0, 0.0);
+		else if ((u_spriteUnit[2].y > 0.5 || has_dnrm) && is_vtc < 0.5 && p7.a > 0.5 && dshare > 0.0 && dshare < 1.5) {
+			vec4 mu = vec4(0.0, 0.0, 0.0, 0.0);
+			if (u_spriteUnit[2].y > 0.5) {
+				vec2 muv = Map_Uv(first, p0.xy, sloc, is_tc);
+				if (muv.x > 0.0) {
+					mu = texture2DLod(s_spriteMat, muv, 0.0);
+				}
+			}
 			float uid = floor(floor(mu.a * 255.0 + 0.5) / 32.0);
-			if ((uid > 2.5 && uid < 3.5) || (uid > 5.5 && uid < 6.5)) {
-				vec4 us = (uid < 4.5) ? u_spriteUnit[0] : u_spriteUnit[1];
-				vec2 unxy = (floor(mu.rg * 255.0 + 0.5) - 128.0) / 127.0;
-				vec3 un = vec3(unxy, sqrt(max(1.0 - dot(unxy, unxy), 0.0)));
+			bool has_unit_mat = (uid > 2.5 && uid < 3.5) || (uid > 5.5 && uid < 6.5);
+			if (has_unit_mat || has_dnrm) {
 				vec4 p6u = Sprite_Data(first, 6.0);
 				float ulz = sqrt(max(1.0 - dot(p6u.zw, p6u.zw), 0.0)) * (p4.w < 0.0 ? -1.0 : 1.0);
 				vec3 ul = vec3(p6u.zw, ulz);
-				float uw = u_spriteUnit[2].x;
-				float uf = clamp(1.0 + us.x * dshare * (clamp((dot(un, ul) + uw) / (1.0 + uw), 0.0, 1.0) - clamp((ul.z + uw) / (1.0 + uw), 0.0, 1.0)), us.z, us.w);
-				float uao = floor(floor(mu.b * 255.0 + 0.5) / 16.0) / 15.0;
-				gain *= uf * (1.0 - us.y * dshare * (1.0 - uao));
+				if (has_unit_mat) {
+					vec4 us = (uid < 4.5) ? u_spriteUnit[0] : u_spriteUnit[1];
+					vec2 unxy = (floor(mu.rg * 255.0 + 0.5) - 128.0) / 127.0;
+					vec3 un = vec3(unxy, sqrt(max(1.0 - dot(unxy, unxy), 0.0)));
+					if (has_dnrm) {
+						un = normalize(mix(un, dnrm, 0.20));
+					}
+					float uw = u_spriteUnit[2].x;
+					float uf = clamp(1.0 + us.x * dshare * (clamp((dot(un, ul) + uw) / (1.0 + uw), 0.0, 1.0) - clamp((ul.z + uw) / (1.0 + uw), 0.0, 1.0)), us.z, us.w);
+					float uao = floor(floor(mu.b * 255.0 + 0.5) / 16.0) / 15.0;
+					gain *= uf * (1.0 - us.y * dshare * (1.0 - uao));
+				} else {
+					vec4 us = (u_spriteUnit[2].y > 0.5) ? u_spriteUnit[0] : vec4(0.30, 0.0, 0.72, 1.32);
+					float uw = (u_spriteUnit[2].y > 0.5) ? u_spriteUnit[2].x : 0.5;
+					float uf = clamp(1.0 + us.x * dshare * (clamp((dot(dnrm, ul) + uw) / (1.0 + uw), 0.0, 1.0) - clamp((ul.z + uw) / (1.0 + uw), 0.0, 1.0)), us.z, us.w);
+					gain *= uf;
+				}
 			}
 		}
 		color = min(color * (vec3(1.0, 1.0, 1.0) + gain), vec3(1.0, 1.0, 1.0));

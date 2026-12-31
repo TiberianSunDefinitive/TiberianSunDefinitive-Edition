@@ -33,6 +33,7 @@
 #pragma once
 
 
+#include "backout.h"
 #include "face.h"
 #include "ftimer.h"
 #include "ipiggy.h"
@@ -41,6 +42,8 @@
 #include "timer.h"
 
 #include "mark.hh"
+
+class BuildingClass;
 
 /****************************************************************************
 **	Movable objects are handled by this class definition. Moveable objects
@@ -105,6 +108,7 @@ class DriveLocomotionClass : public LocomotionClass, public IPiggyback
 		void Mark_Track(Coord const & headto, MarkType type);
 
 		Matrix3D Get_Slope_Matrix(void) const;
+		Matrix3D Draw_On(Matrix3D const & slope, int * key);		// Draw_Matrix with the unit on this slope.
 		double Get_Slope_Ratio(void) const;
 		void Set_Slope(int ramp);
 		BOOL Is_Angled(void) const;
@@ -146,6 +150,32 @@ class DriveLocomotionClass : public LocomotionClass, public IPiggyback
 		virtual bool Should_Snap_Turn_Before_Move(DirType body) const;
 		virtual bool Can_Jump_To_Track(int cur_track, int cur_ctrl, int new_track, int new_ctrl, FacingType nextface) const;
 		virtual void Apply_Track_Step_Facing(Dir256 raw_world_dir, int tracknum, int track_index);
+
+		/*
+		 * How it sets off on a route that begins behind it (backout.h). Choose_Course may put a swing into the route or take one out, and
+		 * Can_Come_Round may begin a turn of its own there.
+		 */
+		bool May_Back_Out(void) const;
+		BackOut::Course Choose_Course(void);
+		BackOut::Ground Ground_Beside_Route(int along, FacingType side) const;
+		BackOut::Ground Ground_Beside(Cell cell, int height, FacingType side) const;
+		bool May_Arrive_Backwards(Cell from) const;
+		BuildingClass const * Dock_To_Back_Into(void) const;
+		bool Docks_Backwards(Cell from, int heading16, FacingType const * path, int capacity) const;
+		void Brake_For_Gear_Change(void);
+		void Keep_Distance(double before);
+		virtual bool Can_Back_And_Fill(void) const { return(true); }		// Whether it may back up on its own.
+		virtual bool Can_Come_Round(void);
+		bool Has_Room_On(bool right) const;
+		bool Has_Room_To_Turn(void) const;
+		bool Has_Room_At(Cell cell, int height, int heading16, FacingType step) const;
+		bool Is_Room_Beside(Cell cell, int height, FacingType side) const;
+
+		// Whether it backs to its goal clearly sooner than it comes round, from that cell with that heading (backtime.h).
+		bool Is_Sooner_Back(Cell from, int heading16) const;
+		virtual bool Comes_Round_On_U_Turn(void) const { return(false); }
+		void Surface_And_Mass_Q8(int & mu_q8, int & weight_q8) const;
+		void Turn_Round_To(DirType body);
 
 		int Effective_Track_Control_Index(void) const;
 		static bool Is_Normal_Movement_Track(int track_number);

@@ -25,8 +25,9 @@ struct IStream;
  * AIVision; a later part of the computer adds its own record with Register.
  *
  * Records hold full frame numbers and refer to objects by AbstractClass::ID, never by pointer. Only a "new" house
- * (aiseat.h) gets its memory back on a load; a classic house starts the load with none, as 26.12.13 did. Nothing is
- * restored in a campaign mission or from a save older than the stamp.
+ * (aiseat.h) gets its memory back on a load; a classic house starts the load with none, as 26.12.13 did. In a campaign
+ * mission every computer gets back what it has seen, the four built-in records. Nothing is restored from a save older
+ * than the stamp.
  *
  * Every record is emptied by Reset, which Clear_Scenario calls before each match and each load (a load of any save,
  * older and campaign saves included): Reset calls the record's Clear for every house with a slot. A record whose
@@ -55,6 +56,9 @@ namespace AIMemory
 		// A record of human houses (explored.h): a load reads it for them, and it stays out of the frame check while
 		// empty, so that a match without one (a campaign mission) checks as it did before.
 		bool Humans = false;
+
+		// What a computer has seen: a load brings it back in a campaign mission as well.
+		bool Campaign = false;
 	};
 
 	/// Adds a record kind. Call from a static initialiser or at start-up, before any match. Records are written,
@@ -66,8 +70,8 @@ namespace AIMemory
 	bool Save(IStream * stream);
 
 	/// Reads the block back after the objects of a load are in place (after Swizzler.Resolve). The caller skips
-	/// it in a campaign mission and for an older save. Every record of every house is cleared first; only the
-	/// records of new houses are then read.
+	/// it for an older save. Every record of every house is cleared first; AISeat::Restores_Record says which are
+	/// then read.
 	bool Load(IStream * stream);
 
 	/// Empties every registered record of every house with a slot. Clear_Scenario calls it while the houses of the

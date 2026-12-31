@@ -35,6 +35,8 @@
 
 #include "shroudfx.h"
 #include "always.h"
+#include "clickdbl.h"
+#include "clickslip.h"
 #include "placementgate.h"
 
 #include "scroll.h"
@@ -57,6 +59,7 @@
 #include "edgescenery.h"
 #include "gametime.h"
 #include "globals.h"
+#include "liveplay.h"
 #include "goptions.h"
 #include "house.h"
 #include "hud.h"
@@ -110,15 +113,32 @@ static double _EdgeScrollRemainder = 0.0;
 // Where the right button went down, composite pixels. The scroll drag is measured from it on the screen: the
 // press point in view pixels (RightPressPoint) moves under the hand whenever the camera zoom changes.
 static Point2D _RightPressScreen(0, 0);
+static Point2D _LeftPressScreen(0, 0);
+static int _LeftMaxSlipSq = 0;
 static double _CoastRemainderX = 0.0;
 static double _CoastRemainderY = 0.0;
 static KeyScroll::HoldState _KeyScrollState;
+static ClickDbl::State _ClickDbl;
+
+
+// How far a pointer is from where the left button went down, squared, in the window's own pixels: the hand's slip is as
+// long at every size the picture is stretched to.
+static int Left_Slip_Sq(int x, int y)
+{
+	POINT from = { _LeftPressScreen.X, _LeftPressScreen.Y };
+	POINT to = { x, y };
+	Game_Point_To_Window(from);
+	Game_Point_To_Window(to);
+	return(ClickSlip::Dist_Sq(from.x, from.y, to.x, to.y));
+}
+
+
 
 static void Scroll_Held_Keys(ScrollClass & scroll, unsigned now_ms, double scroll_fraction, bool is_mouse_down)
 {
 	if (!GameInFocus || !TacticalActive || Debug_Map || SpecialDialog != SDLG_NONE
-		|| IgnoreInput || is_mouse_down || Session.Messages.Is_Edit()
-		|| (Scen != NULL && Scen->IsInputLocked)) {
+		|| IgnoreInput || is_mouse_down || Session.Messages.Is_Edit() || LivePlay::Search_Focused()
+		|| (Scen != NULL && Scen->IsInputLocked && !LivePlay::Editing())) {
 		_KeyScrollState.Reset();
 		return;
 	}
@@ -685,7 +705,14 @@ void ScrollClass::Scroll_AI(void)
 		_KeyScrollState.Reset();
 		return;
 	}
-	if (!IgnoreInput && Hud_Panel_At(MouseCursor->Get_Mouse_Point())) {
+	// The pointer often rests on the map editor's bar, so there the scroll keys and a drag begun on the map go on.
+	bool const over_live_play = (!IgnoreInput || LivePlay::Active()) && LivePlay::Over_Panel(MouseCursor->Get_Mouse_Point());
+	if (over_live_play && !IsMouseDown) {
+		HoverObject = NULL;
+		Scroll_Held_Keys(*this, now, _ScrollFraction, IsMouseDown);
+		return;
+	}
+	if (!IgnoreInput && !over_live_play && Hud_Panel_At(MouseCursor->Get_Mouse_Point())) {
 		_KeyScrollState.Reset();
 		HoverObject = NULL;
 		return;
@@ -704,6 +731,7 @@ void ScrollClass::Scroll_AI(void)
 			// Once a move preview shows (moveprev.h), the pointer moves the preview: no band box, no scroll.
 			if (!MovePreview::Showing()) {
 				if (Keyboard->Down(KN_LMOUSE)) {
+					_LeftMaxSlipSq = std::max(_LeftMaxSlipSq, Left_Slip_Sq(mouse.X, mouse.Y));
 					Map.Mouse_Left_Held(drag_point);
 
 					// A wall drag scrolls the map at the screen edge, as the pointer does with no button down (buildplan.h).
@@ -733,7 +761,11 @@ void ScrollClass::Scroll_AI(void)
 			ObjectClass *	object /*= 0*/;				// what object is in the cell
 			bool			fog;						/// is the cell in fog or not
 			bool			shadow;						// is the cell in shadow or not
-			if (Resolve_Point(view_point, cell, coord, object, fog, shadow)) {
+			if (LivePlay::Using_Tool()) {
+				// The tool draws its own mark on the ground; the pointer promises no order.
+				HoverObject = Resolve_Point(view_point, cell, coord, object, fog, shadow) ? object : NULL;
+				Set_Default_Mouse(MOUSE_NORMAL, false);
+			} else if (Resolve_Point(view_point, cell, coord, object, fog, shadow)) {
 				HoverObject = object;
 				Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
 			} else {
@@ -784,6 +816,8 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 	// Capture loss or modal cancellation must always drop an in-flight drag, even if a dialog
 	// opened or TacticalActive/IgnoreInput flipped before the message arrived.
 	if (message == WM_CANCELMODE || (message == WM_CAPTURECHANGED && ((HWND)lParam) != MainWindow)) {
+		_ClickDbl.Capture_Lost(message == WM_CANCELMODE, message == WM_CAPTURECHANGED && ((HWND)lParam) != NULL, IsMouseDown);
+		_LeftMaxSlipSq = 0;
 		if (IsMouseDown || IsDragOperation || IsCoastScrollAllowed || IsRubberBand || IsTentative || DraggedWaypoint != NULL) {
 			Abort_Drag_Select();
 		}
@@ -791,6 +825,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 	}
 
 	if (!TacticalActive) {
+		_ClickDbl.Clear();
 		return;
 	}
 
@@ -811,27 +846,68 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 	}
 
 	if (SpecialDialog != SDLG_NONE) {
+		_ClickDbl.Clear();
 		return;
 	}
 
 	if (IgnoreInput && message != WM_CAPTURECHANGED) {
+		_ClickDbl.Clear();
 		return;
 	}
 
-	if (Overlay_Is_Active() && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN)) {
+	UINT msg = message;
+	if (msg == WM_LBUTTONDBLCLK) {
+		if (_ClickDbl.Resolve_Double_Click(true, Map.Click_Mode_Active()) != ClickDbl::Action::Translate_Left_Down) {
+			return;
+		}
+		msg = WM_LBUTTONDOWN;
+	} else if (msg == WM_RBUTTONDBLCLK) {
+		if (_ClickDbl.Resolve_Double_Click(false, Map.Click_Mode_Active()) != ClickDbl::Action::Translate_Right_Down) {
+			return;
+		}
+		msg = WM_RBUTTONDOWN;
+	}
+
+	if (Overlay_Is_Active() && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)) {
+		if (msg == WM_LBUTTONDOWN) _ClickDbl.Record_Left_Press(false);
+		else _ClickDbl.Record_Right_Press(false);
 		return;
+	}
+
+	// With a tool of the map editor in hand the left button is the tool's (liveplay.h). The right one still drags the view,
+	// and a click with it that was no drag puts the tool away instead of giving an order.
+	if (LivePlay::Using_Tool()) {
+		if (msg == WM_LBUTTONDOWN) {
+			_ClickDbl.Record_Left_Press(false);
+			if (IsMouseDown) Abort_Drag_Select();	// The right button is held, and neither release may give an order.
+			return;
+		}
+		if (msg == WM_RBUTTONUP && IsMouseDown && !IsDragOperation) {
+			Abort_Drag_Select();
+			IsMouseDown = false;
+			ReleaseCapture();
+			MovePreview::Release();
+			LivePlay::Drop_Tool();
+			return;
+		}
 	}
 
 	// A press that belongs to an open HUD wheel is the wheel's; it reaches the wheel through the input queue.
-	if ((message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN)
-		&& Hud_Wheel_Takes_Press(Point2D(MAKEPOINTS(lParam).x, MAKEPOINTS(lParam).y), message == WM_LBUTTONDOWN)) {
+	if ((msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)
+		&& Hud_Wheel_Takes_Press(Point2D(MAKEPOINTS(lParam).x, MAKEPOINTS(lParam).y), msg == WM_LBUTTONDOWN)) {
+		if (msg == WM_LBUTTONDOWN) _ClickDbl.Record_Left_Press(false);
+		else _ClickDbl.Record_Right_Press(false);
 		return;
 	}
 
 	// A press or release over any clickable HUD panel (PASSENGERS popup, support powers, etc.) belongs to the HUD, never the map.
-	if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONUP || message == WM_RBUTTONDOWN || message == WM_RBUTTONUP)
-		&& Hud_Panel_At(Point2D(MAKEPOINTS(lParam).x, MAKEPOINTS(lParam).y))) {
-		if (IsMouseDown && (message == WM_LBUTTONUP || message == WM_RBUTTONUP)) {
+	// Only a selection box begun on the map may end over the map editor's bar.
+	if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP)
+		&& Hud_Panel_At(Point2D(MAKEPOINTS(lParam).x, MAKEPOINTS(lParam).y))
+		&& !(msg == WM_LBUTTONUP && IsMouseDown && IsRubberBand && LivePlay::Over_Panel(Point2D(MAKEPOINTS(lParam).x, MAKEPOINTS(lParam).y)))) {
+		if (msg == WM_LBUTTONDOWN) _ClickDbl.Record_Left_Press(false);
+		else if (msg == WM_RBUTTONDOWN) _ClickDbl.Record_Right_Press(false);
+		if (IsMouseDown && (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP)) {
 			Abort_Drag_Select();
 			IsMouseDown = false;
 			ReleaseCapture();
@@ -841,8 +917,9 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 	}
 
 	// While a super weapon is aimed, a press on a power card is the card's alone: the weapon is never fired at the ground under it.
-	if (message == WM_LBUTTONDOWN && Map.IsTargettingMode != SUPER_NONE
+	if (msg == WM_LBUTTONDOWN && Map.IsTargettingMode != SUPER_NONE
 		&& Hud_Super_Card_At(Point2D(MAKEPOINTS(lParam).x, MAKEPOINTS(lParam).y))) {
+		_ClickDbl.Record_Left_Press(false);
 		return;
 	}
 
@@ -853,23 +930,30 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 	bool			shadow;						// is the cell in shadow or not
 	Point2D			point;						/// click position relative to the tactical view
 
-	switch (message) {
+	switch (msg) {
 
 		case WM_LBUTTONDOWN:
 			if (IsMouseDown == false) {
+				_ClickDbl.Record_Left_Press(false);
 
 				POINTS pts = MAKEPOINTS(lParam);
 				point = Observer_Zoom_Screen_To_View(Point2D(pts.x, pts.y)) - TacticalRect.Top_Left();
 
 				if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
+					_ClickDbl.Record_Left_Press(!Map.Click_Mode_Active());
+					_LeftPressScreen = Point2D(pts.x, pts.y);
+					_LeftMaxSlipSq = 0;
 					Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
 					Map.Mouse_Left_Press(point);
 					SetCapture(MainWindow);
 					IsMouseDown = true;
 					MovePreview::Press(point, cell, object, true);
 				}
-			} else if (MovePreview::Other_Button()) {
-				Abort_Drag_Select();	// The other button drops a held group move: neither release gives an order.
+			} else {
+				_ClickDbl.Clear();
+				if (MovePreview::Other_Button()) {
+					Abort_Drag_Select();	// The other button drops a held group move: neither release gives an order.
+				}
 			}
 			break;
 
@@ -890,8 +974,11 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 					break;
 				}
 
+				_LeftMaxSlipSq = std::max(_LeftMaxSlipSq, Left_Slip_Sq(pts.x, pts.y));
+				Map.Set_Left_Click_Slip_Sq(_LeftMaxSlipSq);
 				Resolve_Point(point, cell, coord, object, fog, shadow);
 				Map.Mouse_Left_Release(coord, cell, object, What_Action(cell, object, false));
+				_LeftMaxSlipSq = 0;
 				IsMouseDown = false;
 				ReleaseCapture();
 				MovePreview::Release();
@@ -900,19 +987,28 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 
 		case WM_RBUTTONDOWN:
 			if (IsMouseDown == false) {
+				_ClickDbl.Record_Right_Press(false);
 
 				POINTS pts = MAKEPOINTS(lParam);
 				point = Observer_Zoom_Screen_To_View(Point2D(pts.x, pts.y)) - TacticalRect.Top_Left();
 
-				if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
+				// A tool of the map editor is put away on the land beyond the map's edge, too.
+				if (Resolve_Point(point, cell, coord, object, fog, shadow)
+					|| (LivePlay::Using_Tool() && Tactical_Screen_Rect().Is_Point_Within(Point2D(pts.x, pts.y)))) {
+					_ClickDbl.Record_Right_Press(!Map.Click_Mode_Active() && !LivePlay::Using_Tool());
 					Map.Mouse_Right_Press(point);
 					_RightPressScreen = Point2D(pts.x, pts.y);
 					SetCapture(MainWindow);
 					IsMouseDown = true;
-					MovePreview::Press(point, cell, object, false);
+					if (!LivePlay::Using_Tool()) {
+						MovePreview::Press(point, cell, object, false);
+					}
 				}
-			} else if (MovePreview::Other_Button()) {
-				Abort_Drag_Select();	// The other button drops a held group move: neither release gives an order.
+			} else {
+				_ClickDbl.Clear();
+				if (MovePreview::Other_Button()) {
+					Abort_Drag_Select();	// The other button drops a held group move: neither release gives an order.
+				}
 			}
 			break;
 
@@ -1151,6 +1247,8 @@ void ScrollClass::Abort_Drag_Select(void)
 {
 	BASECLASS::Abort_Drag_Select();
 	MovePreview::Release();
+	_LeftMaxSlipSq = 0;
+	if (IsMouseDown) _ClickDbl.Clear();
 	IsMouseDown = false;
 	IsDragOperation = false;
 	IsCoastScrollAllowed = false;

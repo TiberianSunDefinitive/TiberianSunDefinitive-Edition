@@ -353,6 +353,14 @@ void RMG_Lay_Logging(unsigned terrain_seed)
 		}
 	}
 
+	int woods = 0;
+	int firm = 0;
+	for (uint8_t const flags : board.Flags) {
+		woods += (flags & CELL_WOOD) != 0u ? 1 : 0;
+		firm += (flags & CELL_VALID) != 0u && (flags & CELL_FIRM) != 0u ? 1 : 0;
+	}
+	DebugString("[LOGGING] %d groups wanted, %d looks, %d cells of wood, %d closed; %d even places in the woods, %d too near to a start, %d to Tiberium\n",
+		report.WantedGroups, report.Looks, woods, firm, report.FlatPlaces, report.NearStarts, report.NearTiberium);
 	DebugString("[LOGGING] applied=%d/%d groups=%d (mill=%d road=%d edge=%d older=%d) closed=%d low=%d seed=%d edge_trees=%d proof_rejected=%d\n",
 		applied, report.PatchesLaid, report.GroupsLaid, report.SawmillPatches, report.RoadPatches, report.EdgePatches,
 		report.OlderPatches, report.ClosedObjects, report.LowObjects, report.SeedlingObjects, report.EdgeTrees, report.RejectedByProof);

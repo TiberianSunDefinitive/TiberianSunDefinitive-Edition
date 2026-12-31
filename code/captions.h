@@ -103,6 +103,11 @@ int Caption_Movie_Ms(VQAClass const & vqa);
 // Draws the cue of a full-screen movie in the lower part of the picture's area.
 void Caption_Movie_Draw(Surface & surface, Rect const & area, VQAClass const & vqa);
 
+// Builds a premultiplied RGBA8 overlay for the current cue of a full-screen GPU movie.
+// Returns true while a caption is active; out_changed is true only when pixels or placement changed.
+bool Caption_Movie_Overlay(Rect const & area, VQAClass const & vqa, int screen_height, Rect & out_rect, std::vector<uint8_t> & out_rgba, bool & out_changed);
+void Caption_Movie_Reset_Overlay(void);
+
 // The movie in the radar pane of the classic interface: the cue is kept here and drawn as a
 // strip over the battlefield by Caption_Classic_Draw.
 void Caption_Radar_Update(VQAClass const & vqa);

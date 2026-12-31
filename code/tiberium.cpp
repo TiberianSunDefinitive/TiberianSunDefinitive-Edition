@@ -35,6 +35,7 @@
 #include "rules.h"
 #include "savestamps.h"
 #include "savestream.h"
+#include "stimer.h"
 #include "tiberiumheal.h"
 #include "tiboverlay.h"
 #include "tibqueue.h"
@@ -56,6 +57,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
 #define MAX_SPREAD_DELAY	50
@@ -430,6 +432,28 @@ void TiberiumClass::Detach(AbstractClass const * target, bool all)
 }
 
 
+static constexpr int SMALL_FIELD_DELAY = 30 * TICKS_PER_SECOND;
+
+
+// Fast growth shortens only the spread of Vinifera; every other type keeps the pace its map was made for.
+static int Spread_Pace(TiberiumClass const & type)
+{
+	bool const is_fast = !Original_Tiberium_Passes() && type.HeapID == TIBERIUM_VINIFERA && Scen->Special.IsTGrowth;
+	return(is_fast ? int((int64_t(type.SpreadDelay) * 3) / 10) : type.SpreadDelay);
+}
+
+
+// Would Vinifera seed less than one cell in SMALL_FIELD_DELAY at its own pace? A campaign map keeps that pace until little is left.
+static bool Small_Vinifera_Field(TiberiumClass const & type)
+{
+	if (type.HeapID != TIBERIUM_VINIFERA || type.SpreadQueue == NULL) {
+		return(false);
+	}
+	int const count = type.SpreadQueue->Count();
+	return(count <= 20 || (Session.Type != GAME_NORMAL && count * type.SpreadPercentage * SMALL_FIELD_DELAY < Spread_Pace(type)));
+}
+
+
 /// <summary>
 /// Handles the spreading logic for every tiberium type.
 /// This routine is called from the main game logic and gives each tiberium type a spread
@@ -439,12 +463,13 @@ void TiberiumClass::Detach(AbstractClass const * target, bool all)
 void TiberiumClass::Tiberium_Spread(void)
 {
 	if (Scen->IsTibGrowth) {
+		bool const purist_passes = Original_Tiberium_Passes();
 		for (int i = 0; i < Tiberiums.Count(); i++) {
+			if (!purist_passes && Tiberiums[i]->SpreadTimer > SMALL_FIELD_DELAY && Small_Vinifera_Field(*Tiberiums[i])) {
+				Tiberiums[i]->SpreadTimer = SMALL_FIELD_DELAY;
+			}
 			if (!Tiberiums[i]->SpreadTimer) {
 				Tiberiums[i]->Spread_AI();
-				if (Original_Tiberium_Passes()) {
-					Tiberiums[i]->SpreadTimer = Tiberiums[i]->SpreadDelay;
-				}
 			}
 		}
 	}
@@ -512,13 +537,19 @@ bool TiberiumClass::Is_Organic_Growth_Active(void)
 /// </summary>
 void TiberiumClass::Spread_AI(void)
 {
+	int const queue_count = SpreadQueue != NULL ? SpreadQueue->Count() : 0;
+	bool const purist_passes = Original_Tiberium_Passes();
+	bool const small_field = !purist_passes && Small_Vinifera_Field(*this);
+	int const base_delay = Spread_Pace(*this);
+	int const spread_delay = std::max(1, small_field ? std::min(base_delay, SMALL_FIELD_DELAY) : base_delay);
+	if (purist_passes || Modern_Tiberium_Queues()) {
+		SpreadTimer = purist_passes ? SpreadDelay : spread_delay;
+	}
+
 	if (Modern_Tiberium_Queues()) {
-		if (!Original_Tiberium_Passes()) {
-			SpreadTimer = std::max(1, SpreadDelay);
-		}
 		if (SpreadQueue && SpreadNodes && SpreadState && SpreadQueue->Count() && SpreadPercentage > 0.00001) {
 			int const map_cells = Map_Cell_Count();
-			int count = TibWorkLimit::Compute_Pass_Cap(SpreadQueue->Count(), SpreadPercentage, SpreadMax);
+			int count = small_field ? 1 : TibWorkLimit::Compute_Pass_Cap(SpreadQueue->Count(), SpreadPercentage, SpreadMax);
 			count = (abs(Scen->RandomNumber()) % count) + 1;
 
 			int index = 0;
@@ -622,14 +653,15 @@ void TiberiumClass::Spread_AI(void)
 
 		int const ion_tib_pct = (Rule != NULL && Rulesets::Is_Definitive() && IonStormClass::Is_Ion_Storm_Active())
 			? std::clamp(Rule->IonStormTiberiumGrowthPercent, 100, 300) : 100;
+		int const effective_delay = std::max(1, int((int64_t(spread_delay) * 100) / ion_tib_pct));
 		if (!Is_Organic_Growth_Active()) {
-			SpreadTimer = std::max(1, (SpreadDelay * 100) / ion_tib_pct);
+			SpreadTimer = effective_delay;
 
 			if (SpreadCount >= Map_Cell_Count() - 20) {
 				Recalc_Spread();
 			}
 
-			int count = std::max(1, (int)(SpreadQueue->Count() * SpreadPercentage));
+			int count = small_field ? 1 : std::max(1, (int)(SpreadQueue->Count() * SpreadPercentage));
 			if (SpreadMax != TibWorkLimit::DEFAULT_SPREAD_MAX) {
 				count = std::min(count, SpreadMax);
 			}
@@ -665,8 +697,6 @@ void TiberiumClass::Spread_AI(void)
 			return;
 		}
 
-		int queue_count = SpreadQueue->Count();
-		int effective_delay = std::max(1, (SpreadDelay * 100) / ion_tib_pct);
 		int spread_ppm = std::max(1, (int)(SpreadPercentage * 10000.0 + 0.5));
 
 		/*
@@ -692,7 +722,7 @@ void TiberiumClass::Spread_AI(void)
 			next_delay = 1;
 		}
 
-		SpreadTimer = next_delay;
+		SpreadTimer = small_field ? std::min(next_delay, SMALL_FIELD_DELAY) : next_delay;
 
 		/*
 		 * SpreadQueue does not recycle its node pool entries.

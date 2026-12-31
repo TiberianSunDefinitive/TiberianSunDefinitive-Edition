@@ -12,6 +12,7 @@
  ******************************************************************************/
 
 #include "always.h"
+#include "badlandsfloodruntime.h"
 
 #include "walk.h"
 
@@ -133,20 +134,7 @@ boolean STDMETHODCALLTYPE WalkLocomotionClass::Process(void)
 
 	if (!Is_Still_Owned()) return(false);
 
-	/*
-	**	Modern HD footprints for non-infantry walkers (infantry is handled in InfantryClass::AI).
-	*/
-	if (Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD &&
-	    LinkedTo != NULL && LinkedTo->RTTI == RTTI_UNIT &&
-	    LinkedTo->CurrentTube < 0 && LinkedTo->HeightAGL <= 0 && !LinkedTo->IsOnBridge &&
-	    (Is_Moving_Now() || (Is_Moving() && LinkedTo->Speed > 0))) {
-		int step_tick = Frame + LinkedTo->Fetch_ID() * 3;
-		if ((step_tick % 14) == 0 && GroundMarkSystem::Can_Leave_Marks(LinkedTo)) {
-			bool left_foot = ((step_tick / 14) & 1) == 0;
-			GroundMarkSystem::Add_Footprint(LinkedTo->PositionCoord, LinkedTo->PrimaryFacing.Current().As_Dir256(),
-			                                left_foot, 800, GroundMarkSystem::Walker_Footprint_Size(LinkedTo));
-		}
-	}
+	// FootClass records the stance after applying this tick's displacement.
 
 	return(Is_Moving());
 }
@@ -244,7 +232,7 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 				return;
 			}
 			if (LinkedTo->Path[0] == FACING_NONE) {
-				if (LinkedTo->PathDelay != 0) {
+				if (BadlandsFlood::Is_Stranded(*LinkedTo) || LinkedTo->PathDelay != 0) {
 					LinkedTo->Stop_Movement_Animation();
 					return;
 				}
@@ -393,7 +381,7 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 				return;
 			}
 
-			MoveType move = LinkedTo->Can_Enter_Cell(&Map[cell], dir, LinkedTo->Get_Cell_Height(), NULL, true);
+			MoveType move = LinkedTo->Can_Enter_Cell(&Map[cell], dir, LinkedTo->Get_Cell_Height(), &Map[LinkedTo->PositionCell], true);
 			if (move != MOVE_OK) {
 				IsReallyMoving = false;
 				LinkedTo->Stop_Movement_Animation();

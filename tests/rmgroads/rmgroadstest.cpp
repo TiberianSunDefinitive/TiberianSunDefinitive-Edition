@@ -43,8 +43,9 @@ struct Source
 
 unsigned Sides(char const * letters)
 {
+	static char const COMPASS[] = "NESW";
 	unsigned open = 0;
-	for (; *letters != '\0'; letters++) open |= Bit((int)(std::strchr("NESW", *letters) - "NESW"));
+	for (; *letters != '\0'; letters++) open |= Bit((int)(std::strchr(COMPASS, *letters) - COMPASS));
 	return open;
 }
 
@@ -183,8 +184,47 @@ void Check_Slopes()
 	Check(!Find_Way(field, Kind::NARROW, {End(2, 5, EAST)}, {End(20, 5, WEST)}, 90, plan), "or climbs a step");
 }
 
+void Check_Approaches()
+{
+	for (int wide : {1, 2}) {
+		bool good = true;
+		for (int side = 0; side < SIDES; side++) {
+			bool const ew = Is_Along_X(side);
+			Size const size{ew ? 4 : wide, ew ? wide : 4};
+			Field field = Meadow(30, 30);
+			for (int i = 0; i < 4 * wide; i++) field.At(12 + i % size.Width, 12 + i / size.Width).Cost = 0;
+			Gate const joint = Bridge_Joint(12, 12, size, wide, Bit(Opposite(side)), side, 0);
+			Gate const end = End(12 + 10 * Step(side).X, 12 + 10 * Step(side).Y, Opposite(side));
+			for (bool first : {false, true}) {
+				Plan plan;
+				if (!Find_Way(field, wide == 1 ? Kind::NARROW : Kind::WIDE, {first ? joint : end}, {first ? end : joint}, 30, plan)) {
+					good = false;
+					continue;
+				}
+				Join_Approach(plan.Pieces, joint, wide, first);
+				for (int i = 0; i < 4; i++) {
+					Piece const part{12 + (ew ? i : 0), 12 + (ew ? 0 : i), ew ? 0 : 1};
+					good &= std::count(plan.Pieces.begin(), plan.Pieces.end(), part) == 1;
+				}
+			}
+		}
+		Check(good, wide == 1 ? "one lane joins all four bridge ends from either direction" : "two lanes join all four bridge ends from either direction");
+	}
+}
+
+
 void Check_Gates()
 {
+	{
+		Field pass = Meadow(25, 13);
+		for (int y = 0; y < 13; y++) pass.At(10, y).Cost = 0;
+		Plan route;
+		Gate const a = End(2, 6, EAST);
+		Gate const b = End(20, 6, WEST);
+		Check(!Find_Way(pass, Kind::NARROW, {a}, {b}, 40, route) && route.Refusal != nullptr, "a severed route gives a reason");
+		pass.At(10, 6).Cost = 6;
+		Check(Find_Way(pass, Kind::NARROW, {a}, {b}, 40, route) && !route.Refusal, "a single clear lane in the building setback admits a road");
+	}
 	// A road of its own from west to east along y = 5, closed ground to others.
 	Plan plan;
 	Field field = Meadow(24, 16);
@@ -323,9 +363,16 @@ void Check_Hills()
 
 int main()
 {
+	Field track(0, 0, 8, 8);
+	for (Ground & ground : track.Cells) ground.Cost = 1;
+	track.At(3, 4).Crossing = NORTH;
+	Check(Cut_Cost(track, 1, {3, 4, SOUTH}) > 0 && Cut_Cost(track, 1, {3, 4, EAST}) == 0
+		&& Cut_Cost(track, 2, {3, 3, WEST}) == 0 && Block_Cost(track, 2, 2, 3) == 0,
+		"neither lane may turn or follow the rails at a crossing");
 	Check_Pieces();
 	Check_Ways();
 	Check_Slopes();
+	Check_Approaches();
 	Check_Gates();
 	Check_Hills();
 	std::printf("%d failures\n", Failures);

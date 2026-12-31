@@ -109,6 +109,7 @@ class TerrainClass : public ObjectClass, public StageClass
 
 		// Which form of its true-colour picture it shows, 0 for the first.
 		int Shown_Form(void) const;
+		static void Clear_Trodden(void);
 		virtual void Editor_Draw_It(Point2D const & point, Rect const & cliprect) const override;
 		virtual bool Mark(MarkType mark=MARK_CHANGE) override;
 		virtual Rect Get_Render_Rect(void) override;
@@ -174,6 +175,22 @@ class TerrainClass : public ObjectClass, public StageClass
 
 		LightSourceClass * LightSource;
 
+		/*
+		 * Transient presentation-only cache for Get_Render_Rect() / Render() (not saved or hashed).
+		 * Stores the render rect and base pixel in absolute tactical space; invalidated automatically
+		 * whenever the type, shape pointer, coordinate, cell tile/subtile, or theater load changes.
+		 */
+		mutable bool CachedRectValid;
+		mutable int CachedRectLoadCount;
+		mutable TerrainTypeClass const * CachedRectClass;
+		mutable void const * CachedRectShape;
+		mutable Coord CachedRectCoord;
+		mutable int CachedRectTile;
+		mutable unsigned char CachedRectSubTile;
+		mutable Point2D CachedAbsPoint;
+		mutable Rect CachedAbsRect;
+
+		bool Ensure_Cached_Render_Rect(void) const;
 		void Count_Next_To(int by);
 		void Destroy_Light_Source(void);
 		void Renew_Light_Source(void);

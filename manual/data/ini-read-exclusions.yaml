@@ -15,6 +15,34 @@ reader_exclusions:
     reason: The overlay pack fields are compressed scenario payloads, not authored scalar settings.
 
 site_exclusions:
+  - path: code/shellsetup.cpp
+    function: Add_Custom_Maps
+    keys: [Name]
+    classification: duplicate
+    canonical_key: Name
+    reason: The map list displays the existing scenario name from the Basic section.
+
+  - path: code/shellsetup.cpp
+    function: Add_Custom_Maps
+    keys: [MultiplayerOnly]
+    classification: duplicate
+    canonical_key: MultiplayerOnly
+    reason: The Custom tab checks the existing scenario flag to identify loose multiplayer maps.
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Lifeforms_Value
+    keys: [Visceroids]
+    classification: duplicate
+    canonical_key: Visceroids
+    reason: The Lifeforms checkbox previews the selected map SpecialFlags value before loading the scenario.
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Lifeforms_Value
+    keys: [TiberiumDeathToVisceroid]
+    classification: duplicate
+    canonical_key: TiberiumDeathToVisceroid
+    reason: The Lifeforms checkbox previews the selected map Basic value before loading the scenario.
+
   - path: code/rmgmountain.cpp
     function: RMG_Read_Mountains
     keys: [MountainSet]
@@ -260,7 +288,7 @@ site_exclusions:
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
 
-    keys: [ScrollPath, ScrollSpeed]
+    keys: [ScrollPath, ScrollSpeed, ScrollFrom, HoldDetail]
     classification: excluded
     reason: Benchmark harness switches that move the camera along a fixed path; they are not authored settings.
 
@@ -320,9 +348,9 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [UpgradeDropLook, UpgradeDropTrace, VisualModeToggle]
+    keys: [UpgradeDropLook, UpgradeDropTrace]
     classification: excluded
-    reason: Benchmark harness switches that pick the upgrade drop's look, log each drop pose and switch the visual mode at a chosen frame, for captures; they are not authored settings.
+    reason: Benchmark harness switches that pick the upgrade drop's look and log each drop pose, for captures; they are not authored settings.
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
@@ -560,9 +588,9 @@ site_exclusions:
 
   - path: code/renderprep.cpp
     function: Configure
-    keys: [LightJobs, RenderJobThreads, RenderJobs, RenderWalkShare, ScanJobs, TerrainJobs]
+    keys: [CacheCores, LightJobs, RenderJobThreads, RenderJobs, RenderWalkShare, ScanJobs, TerrainJobs]
     classification: excluded
-    reason: Hidden diagnostic switches in the Debug section that keep the picture preparation on the game thread, step by step, for comparison and measuring; they are not authored settings.
+    reason: Hidden diagnostic switches in the Debug section that keep the picture preparation on the game thread, step by step, or turn off the preference for the processor cores with the large cache, for comparison and measuring; they are not authored settings.
 
   - path: code/achievements.cpp
     function: Load_Catalog
@@ -668,7 +696,7 @@ site_exclusions:
 
   - path: code/shellsetup.cpp
     function: SkirmishScreenClass::Load_Setup
-    keys: [Color, Credits, Firestorm, HordeSetup, Map, Mode, Observe, ShrinkingZone, Side, Speed, Start, Status, Style, Team, Tech, TimeLimit, Units]
+    keys: [Color, Credits, Firestorm, Held, HordeSetup, Map, Mode, Observe, ShrinkingZone, Side, Speed, Start, Status, Style, Team, Tech, TimeLimit, Units]
     classification: excluded
     reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
 
@@ -692,7 +720,7 @@ site_exclusions:
 
   - path: code/shellcncnet.cpp
     function: Shell_LAN_Room_Run
-    keys: [LanRoom, LanRoomMap, LanRoomPassword, LanRoomPorts, LanRoomSeats, Name]
+    keys: [LanRoom, LanRoomEpic, LanRoomGroup, LanRoomInvite, LanRoomLobby, LanRoomMap, LanRoomMode, LanRoomPassword, LanRoomPorts, LanRoomSeats, Name]
     classification: excluded
     reason: Test harness switches of an unattended background run through the local network lobby; they are not authored settings.
 
@@ -845,7 +873,7 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [AnimDemo, AnimGroundShare, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, ContrailOff, CursorDump, DepotTest, DrawEvery, DriveCount, DriveCross, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonOwner, GarrisonShow, HdToggle, HdrToggle, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, TwinLog, VeinCensus, VeinDump, VeinholeKill, VeinholeWake, WallSlope, WeatherTrace, Zoom]
+    keys: [AnimDemo, AnimGroundShare, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, ContrailOff, CursorDump, DepotTest, DrawEvery, DriveCount, DriveCross, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonOwner, GarrisonShow, HdrToggle, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, TwinLog, VeinCensus, VeinDump, VeinholeKill, VeinholeWake, WallSlope, WeatherTrace, Zoom]
     classification: excluded
     reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
 
@@ -866,6 +894,43 @@ site_exclusions:
     keys: [Adjacent, Capital, FrontSize, LockMap, Name, Profile, Start, Summary]
     classification: excluded
     reason: The section is named by the file's own list or id, which the catalog's closed section-selector vocabulary cannot express, so these entries are not catalogued.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Menu_Theme
+    keys: [ShellTheme]
+    classification: duplicate
+    canonical_key: ShellTheme
+    reason: The picker previews the profile copy of the same theme that OptionsClass::Load_Settings reads when switching profiles.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Auto_Backup
+    keys: [AutoBackup]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Cloud_Account
+    keys: [EpicAccount]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Set_Cloud_Account
+    keys: [EpicAccount]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/commandergame.cpp
+    function: Save_Title
+    keys: [Description]
+    classification: excluded
+    reason: The game writes this description itself when it saves a random map, so it is not an authored setting.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Last_Backup
+    keys: [LastBackup, LastBackupSaves, LastBackupKB, LastBackupLeftOut]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
 
   - path: code/profile.cpp
     function: ProfileClass::Init
@@ -934,38 +999,14 @@ site_exclusions:
     reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
 
   - path: code/worlddom.cpp
-    function: WDT_Ready_Battle_Front
-    keys: [CycleID, Side]
+    function: WDT_Read_Tour_Setup
+    keys: [CycleID, Difficulty, Side]
     classification: excluded
     reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
 
   - path: code/worlddom.cpp
     function: WDT_Tour_Read_For
-    keys: [Challenges, CycleID, Difficulty, Side, SideConfirmed]
-    classification: excluded
-    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
-
-  - path: code/worlddom.cpp
-    function: WDT_Tour_Set_Side
-    keys: [CycleID]
-    classification: excluded
-    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
-
-  - path: code/worlddom.cpp
-    function: WDT_Tour_Set_Difficulty
-    keys: [CycleID]
-    classification: excluded
-    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
-
-  - path: code/worlddom.cpp
-    function: WDT_Tour_Restart
-    keys: [CycleID, Difficulty]
-    classification: excluded
-    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
-
-  - path: code/worlddom.cpp
-    function: WDT_Tour_Deploy
-    keys: [CycleID, Difficulty, Side]
+    keys: [Challenges]
     classification: excluded
     reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
 
@@ -976,40 +1017,13 @@ site_exclusions:
     reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
 
   - path: code/worlddom.cpp
-    function: WDT_Setup_Game
-    keys: [CycleID]
-    classification: excluded
-    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
-
-  - path: code/worlddom.cpp
     function: WDT_Read_Progress
     keys: [Continent]
     classification: excluded
     reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
 
   - path: code/init.cpp
-    function: Init_Game
-    keys: [PlayIntro]
-    classification: duplicate
-    canonical_key: PlayIntro
-    reason: The same setting is read again here; the catalog already holds its main read.
-
-  - path: code/init.cpp
     function: Play_Intro
-    keys: [PlayIntro]
-    classification: duplicate
-    canonical_key: PlayIntro
-    reason: The same setting is read again here; the catalog already holds its main read.
-
-  - path: code/movie.cpp
-    function: Play_Movie
-    keys: [PlayIntro]
-    classification: duplicate
-    canonical_key: PlayIntro
-    reason: The same setting is read again here; the catalog already holds its main read.
-
-  - path: code/movie.cpp
-    function: _Play_Movie
     keys: [PlayIntro]
     classification: duplicate
     canonical_key: PlayIntro
@@ -1586,9 +1600,9 @@ site_exclusions:
 
   - path: code/benchplay.cpp
     function: Benchplay_Configure
-    keys: [AirHarvTest, BiteLog, FlightTest, HtolTest, InfantryPhysics, InfantryPhysicsTest, MapCost, PlayLog, VehicleTest]
+    keys: [AirHarvTest, BiteLog, CardMB, FlightTest, HtolTest, InfantryPhysics, InfantryPhysicsTest, MapCost, PlayLog, VehicleTest]
     classification: excluded
-    reason: Hidden benchmark harness switches for aerial harvester, HTOL, flight dynamics, infantry physics, ground vehicle dynamics verification and gameplay logging during unattended runs; they are not supported settings.
+    reason: Hidden benchmark harness switches for aerial harvester, HTOL, flight dynamics, infantry physics, ground vehicle dynamics verification, a simulated graphics card size and gameplay logging during unattended runs; they are not supported settings.
 
   - path: code/benchplay.cpp
     function: Benchplay_Configure
@@ -2130,6 +2144,20 @@ site_exclusions:
     canonical_key: SelfHealUnitFrames
     reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
 
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [VehiclesBackOut]
+    classification: duplicate
+    canonical_key: VehiclesBackOut
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [VehiclesKeepDistance]
+    classification: duplicate
+    canonical_key: VehiclesKeepDistance
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
   - path: code/shellholo.cpp
     function: Holo_Shot
     keys: [HudTrialTag]
@@ -2168,7 +2196,6 @@ site_exclusions:
     keys: [CombinedArms]
     classification: excluded
     reason: Benchmark harness switch for combined-arms test captures; it is not an authored setting.
-
 
   - path: code/builtype.cpp
     function: BuildingTypeClass::Reread_Mission_Capture
@@ -2241,3 +2268,518 @@ site_exclusions:
     classification: duplicate
     canonical_key: DropPodElite
     reason: Save-game load re-reads DropPodElite extracted from SuperWeaponTypeClass::Read_INI.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SuperWeapon3]
+    classification: duplicate
+    canonical_key: SuperWeapon3
+    reason: Save-game load re-reads SuperWeapon3 from rules because it is not serialized in saves; the catalog holds its main read from BuildingTypeClass::Read_INI.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [InfantryPhysics]
+    classification: duplicate
+    canonical_key: InfantryPhysics
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/spawner.cpp
+    function: Spawner_Prepare
+    keys: [Lifeforms, TiberiumWildlife, Visceroids]
+    classification: excluded
+    reason: Per-launch SPAWN.INI [Settings] match overrides written by the lobby/launcher, not authored game-data keys.
+
+  - path: code/mapgen.cpp
+    function: MapSeedClass::Load_File
+    keys: [Retry, RetryClean, RetryContext]
+    classification: excluded
+    reason: Internal terrain-retry cache handoff written by MapSeedClass::Save_File only into the shared random map file and verified by a settings digest; not authored .SED map seed settings.
+
+  - path: code/animtype.cpp
+    function: AnimTypeClass::Read_Local_Presentation
+    keys: [WeatherForecast]
+    classification: duplicate
+    canonical_key: WeatherForecast
+    reason: "Save-game restoration re-reads the same setting extracted from AnimTypeClass::Read_INI."
+
+  - path: code/animtype.cpp
+    function: AnimTypeClass::Read_Local_Presentation
+    keys: [ScreenNoise]
+    classification: duplicate
+    canonical_key: ScreenNoise
+    reason: "Save-game restoration re-reads the same setting extracted from AnimTypeClass::Read_INI."
+
+  - path: code/animtype.cpp
+    function: AnimTypeClass::Read_Local_Presentation
+    keys: [NeonFlicker]
+    classification: duplicate
+    canonical_key: NeonFlicker
+    reason: "Save-game restoration re-reads the same setting extracted from AnimTypeClass::Read_INI."
+
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [UnitBuildSpeedMultiplier]
+    classification: duplicate
+    canonical_key: UnitBuildSpeedMultiplier
+    reason: "Save-game restoration re-reads the same setting extracted from BuildingTypeClass::Read_INI."
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [Foundation]
+    classification: duplicate
+    canonical_key: Foundation
+    reason: "Loading a save compares the airstrip foundation in the art file with the saved one before it takes the apron offsets; the catalog holds its main read."
+
+  - path: code/liveplay.cpp
+    function: Load_List_View_Setting
+    keys: [SidebarList]
+    classification: excluded
+    reason: "The map editor writes this record itself to keep the last choice of its list view, so it is not an authored setting."
+
+  - path: code/liveplayshot.cpp
+    function: '<file-scope>'
+    keys: [SidebarList]
+    classification: excluded
+    reason: "The map editor's own test reads back the list view choice the editor saved; it is not an authored setting."
+
+  - path: code/liveplayshot.cpp
+    function: Shot_Begin
+    keys: [HoloShotSet, LivePlayGround, LivePlayLogic, LivePlayLong, LivePlayObjects, LivePlaySeed]
+    classification: excluded
+    reason: "Benchmark harness switches that choose the parts and the seed of the map editor's test run; they are not authored settings."
+
+  - path: code/maplists.cpp
+    function: Read_Team_Refs
+    keys: [Script]
+    classification: duplicate
+    canonical_key: Script
+    reason: "The map editor lists the scripts and task forces that teams name; TeamTypeClass::Read_INI is the main read."
+
+  - path: code/maplists.cpp
+    function: Read_Team_Refs
+    keys: [TaskForce]
+    classification: duplicate
+    canonical_key: TaskForce
+    reason: "The map editor lists the scripts and task forces that teams name; TeamTypeClass::Read_INI is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [DestroyableBridges]
+    classification: duplicate
+    canonical_key: DestroyableBridges
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [EndOfGame]
+    classification: duplicate
+    canonical_key: EndOfGame
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [FillSilos]
+    classification: duplicate
+    canonical_key: FillSilos
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [FixedAlliance]
+    classification: duplicate
+    canonical_key: FixedAlliance
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [FogOfWar]
+    classification: duplicate
+    canonical_key: FogOfWar
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [FreeRadar]
+    classification: duplicate
+    canonical_key: FreeRadar
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [HarvesterImmune]
+    classification: duplicate
+    canonical_key: HarvesterImmune
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [IceDestructionEnabled]
+    classification: duplicate
+    canonical_key: IceDestructionEnabled
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [IceGrowthEnabled]
+    classification: duplicate
+    canonical_key: IceGrowthEnabled
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [IgnoreGlobalAITriggers]
+    classification: duplicate
+    canonical_key: IgnoreGlobalAITriggers
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [Inert]
+    classification: duplicate
+    canonical_key: Inert
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [InitialVeteran]
+    classification: duplicate
+    canonical_key: InitialVeteran
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [IonStorms]
+    classification: duplicate
+    canonical_key: IonStorms
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [MCVDeploy]
+    classification: duplicate
+    canonical_key: MCVDeploy
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [Meteorites]
+    classification: duplicate
+    canonical_key: Meteorites
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [MultiplayerOnly]
+    classification: duplicate
+    canonical_key: MultiplayerOnly
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [OneTimeOnly]
+    classification: duplicate
+    canonical_key: OneTimeOnly
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [Shroud]
+    classification: duplicate
+    canonical_key: Shroud
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [SkipMapSelect]
+    classification: duplicate
+    canonical_key: SkipMapSelect
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [SkipScore]
+    classification: duplicate
+    canonical_key: SkipScore
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [TiberiumDeathToVisceroid]
+    classification: duplicate
+    canonical_key: TiberiumDeathToVisceroid
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [TiberiumExplosive]
+    classification: duplicate
+    canonical_key: TiberiumExplosive
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [TiberiumGrows]
+    classification: duplicate
+    canonical_key: TiberiumGrows
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [TiberiumGrowthEnabled]
+    classification: duplicate
+    canonical_key: TiberiumGrowthEnabled
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [TiberiumSpreads]
+    classification: duplicate
+    canonical_key: TiberiumSpreads
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [TimerInherit]
+    classification: duplicate
+    canonical_key: TimerInherit
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [TrainCrate]
+    classification: duplicate
+    canonical_key: TrainCrate
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [TruckCrate]
+    classification: duplicate
+    canonical_key: TruckCrate
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [UseMPAIBaseNodes]
+    classification: duplicate
+    canonical_key: UseMPAIBaseNodes
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [VeinGrowthEnabled]
+    classification: duplicate
+    canonical_key: VeinGrowthEnabled
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [Visceroids]
+    classification: duplicate
+    canonical_key: Visceroids
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [Ambient]
+    classification: duplicate
+    canonical_key: Ambient
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [Blue]
+    classification: duplicate
+    canonical_key: Blue
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [CarryOverMoney]
+    classification: duplicate
+    canonical_key: CarryOverMoney
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [Green]
+    classification: duplicate
+    canonical_key: Green
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [Ground]
+    classification: duplicate
+    canonical_key: Ground
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [Level]
+    classification: duplicate
+    canonical_key: Level
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [Red]
+    classification: duplicate
+    canonical_key: Red
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [AltHomeCell]
+    classification: duplicate
+    canonical_key: AltHomeCell
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [CarryOverCap]
+    classification: duplicate
+    canonical_key: CarryOverCap
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [HomeCell]
+    classification: duplicate
+    canonical_key: HomeCell
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [InitTime]
+    classification: duplicate
+    canonical_key: InitTime
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [Percent]
+    classification: duplicate
+    canonical_key: Percent
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [RequiredAddOn]
+    classification: duplicate
+    canonical_key: RequiredAddOn
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/mapsettings.cpp
+    function: Read
+    keys: [StartingDropships]
+    classification: duplicate
+    canonical_key: StartingDropships
+    reason: "The map editor's settings page shows the value of the map being edited; the scenario loader is the main read."
+
+  - path: code/menuprobe.cpp
+    function: Menuprobe_Configure
+    keys: [ClipBuffer, ClipRecord, ClipSaveBuffer, ScreenCaptureAreaFrame, ScreenCaptureAreaRect]
+    classification: excluded
+    reason: "Benchmark harness switches that take screenshots and record clips at chosen frames; they are not authored settings."
+
+  - path: code/scenario.cpp
+    function: Parse_Scenario_Text
+    keys: [RequiredAddOn]
+    classification: duplicate
+    canonical_key: RequiredAddOn
+    reason: "The map editor checks a map's text before it plays it; the scenario loader is the main read."
+
+  - path: code/scenario.cpp
+    function: Parse_Scenario_Text
+    keys: [LocalSize]
+    classification: duplicate
+    canonical_key: LocalSize
+    reason: "The map editor checks a map's text before it plays it; the scenario loader is the main read."
+
+  - path: code/scenario.cpp
+    function: Parse_Scenario_Text
+    keys: [Size]
+    classification: duplicate
+    canonical_key: Size
+    reason: "The map editor checks a map's text before it plays it; the scenario loader is the main read."
+
+  - path: code/scenario.cpp
+    function: Parse_Scenario_Text
+    keys: [Player]
+    classification: duplicate
+    canonical_key: Player
+    reason: "The map editor checks a map's text before it plays it; the scenario loader is the main read."
+
+  - path: code/scenario.cpp
+    function: Parse_Scenario_Text
+    keys: [Theater]
+    classification: duplicate
+    canonical_key: Theater
+    reason: "The map editor checks a map's text before it plays it; the scenario loader is the main read."
+
+  - path: code/shellsetup.cpp
+    function: Holo_Shot_Is_Mission
+    keys: [HoloShotSet]
+    classification: excluded
+    reason: "A benchmark harness switch that names the page to photograph; it is not an authored setting."
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Holo_Match_Shoot
+    keys: [LivePlayObjects, LivePlayMission]
+    classification: excluded
+    reason: "Benchmark harness switches that choose the map a test of the match page opens; they are not authored settings."
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Load_Mission_Briefing
+    keys: [Briefing]
+    classification: duplicate
+    canonical_key: Briefing
+    reason: "The mission page shows the mission's existing briefing before the scenario is loaded."
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Load_Missions
+    keys: [RequiredAddOn]
+    classification: duplicate
+    canonical_key: RequiredAddOn
+    reason: "The mission list shows the mission's existing name and required expansion from the Basic section."
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Load_Missions
+    keys: [Name]
+    classification: duplicate
+    canonical_key: Name
+    reason: "The mission list shows the mission's existing name and required expansion from the Basic section."
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Load_Setup
+    keys: [Mission, MissionDifficulty, Name, Tab]
+    classification: excluded
+    reason: "The game writes this record itself to keep a player's last choices, so it is not an authored setting."
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Open_New_Map
+    keys: [Name]
+    classification: duplicate
+    canonical_key: Name
+    reason: "The map list shows the new map's existing name from the Basic section."
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Start_Game
+    keys: [RequiredAddOn]
+    classification: duplicate
+    canonical_key: RequiredAddOn
+    reason: "START checks the chosen map's required expansion from the Basic section before the scenario is loaded."
+
+  - path: code/veins3d.cpp
+    function: Preload
+    keys: [Building3D]
+    classification: duplicate
+    canonical_key: Building3D
+    reason: "The vein models follow the saved choice of 3D structures; the catalog holds its main read."
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [PauseScreenCapture, IndDemo, ShotIndStyles, WriteMap, ZoomPlay]
+    classification: excluded
+    reason: "Benchmark harness switches that take the picture of the open menu with the capture key, stage unit indicators in their looks, write out the generated map and play a turn of the mouse wheel; they are not authored settings."

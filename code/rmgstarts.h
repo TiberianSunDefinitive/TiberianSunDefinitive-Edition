@@ -130,6 +130,14 @@ namespace RMGStarts
 		return(largest >= BARE_PIXELS || pixels > RMGSize::Scaled(BARE_PIXELS, cells) ? pixels : 0);
 	}
 
+	// So many straight cuts through its shores are too many for a map; one or two hardly show.
+	constexpr int SHORE_CUTS = 3;
+
+	constexpr int Too_Cut(int cuts)
+	{
+		return(cuts >= SHORE_CUTS ? cuts : 0);
+	}
+
 	// Holes show only on a finished map, so the largest maps are laid out again for them less often.
 	constexpr int Bare_Retries(int cells)
 	{
@@ -148,7 +156,7 @@ namespace RMGStarts
 	/*
 	 * What one terrain came to, and the one rule for laying a map out again. A terrain without a fault is taken at once.
 	 * When there is none, the best one is built after all: every start joined to the main land comes before all else, then
-	 * the least land lost, then the least bare ground, then the earlier terrain. A terrain refused for its land before its
+	 * the least land lost, then the least bare ground, then the fewest cuts in the shores, then the earlier terrain. A terrain refused for its land before its
 	 * starts were placed counts as one whose starts are joined; when its build shows otherwise, the best is looked for
 	 * again (Is_Kept). All builds are on the same seeds everywhere.
 	 */
@@ -158,6 +166,7 @@ namespace RMGStarts
 		int StartsOff = 0;			// Starts that cannot reach the main land.
 		int LandLost = 0;			// Ground that cannot be driven to, where it is too much (Land_Lost).
 		int BarePixels = 0;			// Bare ground, where it is too much (Too_Bare).
+		int ShoreCuts = 0;			// Straight cuts through shores, where they are too many (Too_Cut).
 	};
 
 	constexpr bool Are_Starts_Joined(Verdict const & verdict)
@@ -170,7 +179,8 @@ namespace RMGStarts
 		if (verdict.HasStarts != than.HasStarts) return(verdict.HasStarts);
 		if (verdict.StartsOff != than.StartsOff) return(verdict.StartsOff < than.StartsOff);
 		if (verdict.LandLost != than.LandLost) return(verdict.LandLost < than.LandLost);
-		return(verdict.BarePixels < than.BarePixels);
+		if (verdict.BarePixels != than.BarePixels) return(verdict.BarePixels < than.BarePixels);
+		return(verdict.ShoreCuts < than.ShoreCuts);
 	}
 
 	// Is no other terrain tried after this one? With all starts joined fewer are.
@@ -182,7 +192,7 @@ namespace RMGStarts
 
 	constexpr bool Is_Taken(Verdict const & verdict, Verdict const & best, int retry, int cells)
 	{
-		if (Are_Starts_Joined(verdict) && verdict.LandLost == 0 && verdict.BarePixels == 0) return(true);
+		if (Are_Starts_Joined(verdict) && verdict.LandLost == 0 && verdict.BarePixels == 0 && verdict.ShoreCuts == 0) return(true);
 		return(Is_Last(verdict, retry, cells) && Is_Better(verdict, best));
 	}
 

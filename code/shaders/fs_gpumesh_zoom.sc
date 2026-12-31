@@ -22,6 +22,9 @@ SAMPLER2D(s_meshGeom,       4);
 SAMPLER2D(s_meshDetail,     5);	// Only with u_meshParams[11].x.
 SAMPLER2D(s_meshDrawn,      6);	// The 1x battlefield as its objects were drawn, before the lamps, the weather and the effects of light. Only with u_meshParams[10].x.
 SAMPLER2D(s_meshNight,      7);	// Building night window emission map. Only with u_meshParams[23].x.
+SAMPLER2D(s_meshTile,       9);	// Mode 4, with u_meshParams[20].x: the models' own pictures.
+
+#include "gpumesh_sign.sh"
 
 vec4 Scene_At(vec2 tact_px)
 {
@@ -30,7 +33,8 @@ vec4 Scene_At(vec2 tact_px)
 
 float Mark_At(vec2 tact_px)
 {
-	return floor(texture2DLod(s_meshGeom, (floor(tact_px) + 0.5) * u_meshParams[5].xy, 0.0).a * 255.0 + 0.5);
+	vec4 g = floor(texture2DLod(s_meshGeom, (floor(tact_px) + 0.5) * u_meshParams[5].xy, 0.0) * 255.0 + 0.5);
+	return (abs(g.a - 31.0) < 0.5 && abs(g.g - 129.0) < 0.5) ? (MESH_MATERIAL + 2.0 * (g.r - 128.0)) : g.a;	// A Tiberium field's (fs_tibmodels.sc).
 }
 
 bool Drawn_At(vec2 tact_px)
@@ -170,8 +174,8 @@ float Card_Veil(vec2 q)
 
 /*
  * What the screen's pixel at q shows of the picture less what its 1x pixel does, with the ground made good where the two differ in
- * cover. Before the ground or a thing in front the depth is taken between the 1x pixels, so the line the ground cuts a digging machine
- * along has no steps. The denser that is which was drawn over the machine later, the more the 1x picture stays.
+ * cover. Before the ground or a thing in front the depth is taken between the 1x pixels, so the line it cuts the machine along has no
+ * steps. The denser that is which was drawn over the machine later, the more the 1x picture stays.
  */
 vec3 Card_Detail(vec2 q)
 {
@@ -244,12 +248,99 @@ vec4 Sample_Part(vec4 v)
 	return floor((floor(v * 255.0 + 0.5) + u_meshParams[8].z) / n + 0.001) / 255.0;
 }
 
+// Clamped silhouette alpha of a sensed underground enemy's 3D tile (mode 14).
+float Sensor_Alpha(vec2 p)
+{
+	vec2 uv = p * u_meshParams[20].x + u_meshParams[20].yz;
+	vec4 b = u_meshParams[22];
+	if (uv.x < b.x || uv.y < b.y || uv.x > b.z || uv.y > b.w) {
+		return 0.0;
+	}
+	return texture2DLod(s_meshAlbedo, uv, 0.0).a;
+}
+
 void main()
 {
 	gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
 	float pass_mode = u_meshParams[1].z;
+	// The leaf cutout must agree across colour and depth, including the zoom redraw.
+	if (pass_mode < 5.5 && u_meshParams[12].z > 0.0 && Plant_Cut(texture2DBias(s_meshAlbedo, v_texcoord0, u_meshParams[9].w).a, v_texcoord3.w, v_texcoord1.xy - u_meshParams[0].xy)) {
+		discard;
+	}
+	if (pass_mode < 5.5 && Mesh_Lod_Dither_Clip(gl_FragCoord.xy, u_meshParams[16].w)) {
+		discard;
+	}
 
-	if (pass_mode > 9.5) {
+	if (pass_mode > 13.5 && pass_mode < 14.5) {
+		// Mode 14: sensed underground enemy silhouette outline with thin dark outer contrast edge.
+		vec2 p = v_texcoord1.xy;
+		if (Mesh_Clipped(p)) {
+			discard;
+		}
+		// Stay hidden behind buildings (2D structure/building anims and closer 3D buildings/vehicles) while remaining visible on pavement, roads, and bridges.
+		if (u_meshParams[10].x > 0.5) {
+			float mark = Mark_At(p);
+			float mat_id = floor(mark / 32.0);
+			if (abs(mat_id - 2.0) < 0.5 || abs(mat_id - 6.0) < 0.5) {
+				discard;
+			}
+			if (u_meshParams[10].y > 0.5 && Is_Mesh_Mark(mark)) {
+				float world_z = texture2DLod(s_meshWorldDepth, (floor(p) + 0.5) * u_meshParams[5].xy, 0.0).r * 65535.0;
+				if (world_z + 4.0 < u_meshParams[1].y) {
+					discard;
+				}
+			}
+		}
+		float fade = u_meshParams[19].w;
+		float pulse = u_meshParams[21].x;
+		float dim = u_meshParams[21].y;
+		float zoom = max(u_meshParams[0].z, 1.0);
+		float zt = clamp((zoom - 1.0) * 0.5, 0.0, 1.0);
+		float rim_r = mix(1.65, 2.50, zt) / zoom;
+		float dark_r = mix(1.40, 1.95, zt) / zoom;
+		float c0 = Sensor_Alpha(p);
+
+		// 8-direction erosion for the continuous inner outline and dilation for the thin dark outer edge.
+		float d_diag = 0.70710678;
+		float min_in = 1.0;
+		float max_out = 0.0;
+		vec2 dirs[8];
+		dirs[0] = vec2( 1.0,  0.0);
+		dirs[1] = vec2(-1.0,  0.0);
+		dirs[2] = vec2( 0.0,  1.0);
+		dirs[3] = vec2( 0.0, -1.0);
+		dirs[4] = vec2( d_diag,  d_diag);
+		dirs[5] = vec2(-d_diag,  d_diag);
+		dirs[6] = vec2( d_diag, -d_diag);
+		dirs[7] = vec2(-d_diag, -d_diag);
+		for (int k = 0; k < 8; ++k) {
+			vec2 in_tap = p + dirs[k] * rim_r;
+			if (!Mesh_Clipped(in_tap)) {
+				min_in = min(min_in, Sensor_Alpha(in_tap));
+			}
+			max_out = max(max_out, Sensor_Alpha(p + dirs[k] * dark_r));
+		}
+		for (int j = 0; j < 4; ++j) {
+			max_out = max(max_out, Sensor_Alpha(p + dirs[j] * (dark_r * 0.55)));
+		}
+
+		float rim = c0 * (1.0 - min_in);
+		float rim_k = smoothstep(0.06, 0.80, rim);
+		float fill_k = c0 * (1.0 - rim_k) * 0.11;
+		float dark_k = smoothstep(0.04, 0.70, max_out) * (1.0 - smoothstep(0.18, 0.78, c0));
+
+		float pulse01 = clamp((pulse - 0.62) / 0.38, 0.0, 1.0);
+		vec3 hcol = clamp(u_meshParams[19].rgb * (0.90 + 0.16 * pulse01), vec3_splat(0.0), vec3_splat(1.0));
+		float col_a = clamp(fade * pulse * (rim_k * 0.96 + fill_k), 0.0, 1.0);
+		float dark_a = clamp(fade * (0.85 + 0.13 * pulse01) * dark_k, 0.0, 1.0);
+
+		vec3 out_rgb = (hcol * col_a + vec3(0.02, 0.02, 0.03) * dark_a * (1.0 - col_a)) * dim;
+		float out_a = col_a + dark_a * (1.0 - col_a);
+		if (out_a < 0.5 / 255.0) {
+			discard;
+		}
+		gl_FragData[0] = vec4(out_rgb, out_a);
+	} else if (pass_mode > 9.5) {
 		vec2 p = v_texcoord1.xy;
 		if (Mesh_Clipped(p) || Scene_At(p).a > 0.5 / 255.0) {
 			discard;
@@ -278,28 +369,31 @@ void main()
 		if (!drawn || Scene_At(p).a > 0.5 / 255.0) {
 			discard;
 		}
-		vec4 sum = vec4(0.0, 0.0, 0.0, 0.0);
-		for (int k = 0; k < 49; ++k) {
-			float oy = floor(float(k) / 7.0 + 0.001);
-			vec2 q = floor(p) + vec2(float(k) - oy * 7.0 - 3.0, oy - 3.0) + 0.5;
-			vec4 sc = Scene_At(q);
-			if (sc.a < 0.5 / 255.0 && !Drawn_At(q)) {
-				vec2 d = q - p;
-				sum += vec4(sc.rgb, 1.0) * exp(-1.2 * dot(d, d));
+		// Fill only the exposed fringe with its nearest uncovered texel.
+		float nearest = 5.0;
+		vec3 background = vec3_splat(0.0);
+		for (int k = 0; k < 9; ++k) {
+			float oy = floor(float(k) / 3.0 + 0.001);
+			vec2 q = floor(p) + vec2(float(k) - oy * 3.0 - 1.0, oy - 1.0) + 0.5;
+			float d2 = dot(q - p, q - p);
+			if (d2 < nearest && !Drawn_At(q)) {
+				vec4 sc = Scene_At(q);
+				if (sc.a < 0.5 / 255.0) {
+					nearest = d2;
+					background = sc.rgb;
+				}
 			}
 		}
-		if (sum.a < 1.0e-6) {
-			discard;	// Well inside the mesh, which covers it.
-		}
-		gl_FragData[0] = vec4(sum.rgb / sum.a, 0.0);
+		if (nearest >= 5.0) discard;
+		gl_FragData[0] = vec4(background, 0.0);
 	} else {
 		// The screen pixel's own middle decides about the interface and the world in front, the same for every sample.
 		vec2 tact_px = v_texcoord1.xy + u_meshParams[6].zw / u_meshParams[0].zw;
-		if (Mesh_Clipped(tact_px) || Mesh_Sunk(v_texcoord1.z) || Mesh_Buried(v_texcoord1.xy - u_meshParams[0].xy, v_texcoord1.z) || Scene_At(tact_px).a > 0.5 / 255.0) {
+		if (Mesh_Clipped(tact_px) || Mesh_Sunk(v_texcoord1.z) || Mesh_Buried(v_texcoord1.xy - u_meshParams[0].xy, v_texcoord1.z, v_texcoord0) || Scene_At(tact_px).a > 0.5 / 255.0) {
 			discard;
 		}
-		float own_key = u_meshParams[1].x - v_texcoord1.y - 1.15470054 * v_texcoord1.z - u_meshParams[1].w
-			- Mesh_Stacked(v_texcoord1.y - u_meshParams[0].y, v_texcoord1.w) - Mesh_Stacked_Clear(v_texcoord1.y - u_meshParams[0].y);
+		float own_key = u_meshParams[1].x - v_texcoord1.y - Mesh_Key_Lift(v_texcoord1.z) - u_meshParams[1].w
+			- Mesh_Stacked(v_texcoord1.y - u_meshParams[0].y, v_texcoord1.w) - Mesh_Stacked_Clear(v_texcoord1.y - u_meshParams[0].y) - v_texcoord2.w;
 		float world_z_key = texture2DLod(s_meshWorldDepth, (floor(tact_px) + 0.5) * u_meshParams[5].xy, 0.0).r * 65535.0;
 		// Where a mesh is in front, this view's own depth decides, for all of them are drawn in it. The 1x depth would cut the part
 		// behind along whole pixels of the 1x picture, and leave steps along the edge of the part in front.
@@ -312,9 +406,28 @@ void main()
 			gl_FragData[0] = Sample_Part(vec4(0.0, 0.0, 0.0, whole));
 		} else {
 			vec4 alb = texture2DBias(s_meshAlbedo, v_texcoord0, u_meshParams[9].w);
-			vec4 msk = texture2DBias(s_meshMask, v_texcoord0, u_meshParams[9].w);
-			msk.g *= (u_meshParams[16].x > 0.0) ? 0.0 : 1.0;	// A wreck's lamps are out.
-			vec3 wnorm_i = normalize(v_normal);
+			vec4 msk = Mesh_Open(texture2DBias(s_meshMask, v_texcoord0, u_meshParams[9].w));
+			Mesh_Shine(v_texcoord3.w, alb, msk);
+			vec3 vpos = vec3(v_texcoord1.x, -v_texcoord1.y, v_texcoord1.w);
+			vec3 vnorm_i = normalize(v_texcoord2.xyz);
+			float side = Mesh_Side(vpos, vnorm_i);
+			bool inside = Mesh_Inside(side);
+			if (inside) {
+				alb.rgb = MESH_INSIDE_PAINT;
+				msk = MESH_INSIDE_MASK;
+			}
+			vec3 wnorm_i = normalize(v_normal) * side;
+			vec4 lens;
+			vec4 glass;
+			vec3 shine;
+			vec3 wash;
+			Mesh_Lamps(v_texcoord1, wnorm_i, msk.r, lens, glass, shine, wash);
+			vec2 place = v_texcoord1.xy - u_meshParams[0].xy;
+			vec4 face;
+			vec4 calm;
+			float given;
+			Mesh_Signs(place, face, calm, given, wash);
+			vec3 glow = Mesh_Lamp_Paint(lens, glass, shine, alb, msk);
 			float shadow_vis = Mesh_Shadow_Vis(v_texcoord1.xy, v_texcoord1.z, wnorm_i);
 			vec3 bumped = wnorm_i;
 			float metal = 0.0;
@@ -322,50 +435,74 @@ void main()
 			if (u_meshParams[11].x > 0.5) {
 				vec4 detail = texture2DBias(s_meshDetail, v_texcoord0, u_meshParams[9].w);
 				float weight = Mesh_Detail_Weight(v_texcoord0);
-				vec3 vpos = vec3(v_texcoord1.x, -v_texcoord1.y, v_texcoord1.w);
-				bumped = Mesh_Detail_Normal(wnorm_i, normalize(v_texcoord2.xyz), vpos, v_texcoord0, detail.rg, weight);
-				metal = detail.b;
+				bumped = Mesh_Detail_Normal(wnorm_i, vnorm_i * side, vpos, v_texcoord0, detail.rg, weight);
+				metal = inside ? 0.0 : detail.b;
 				lit = Mesh_Lit_Detail(bumped, alb, msk, metal, weight, v_texcoord1.z, shadow_vis);
 			} else {
 				lit = Mesh_Lit(wnorm_i, alb, msk, v_texcoord1.z, shadow_vis);
 			}
-			vec2 place = v_texcoord1.xy - u_meshParams[0].xy;
 			// The same surface without its fine texture, over about two pixels of the 1x picture.
 			float blur = u_meshParams[9].w + log2(u_meshParams[0].z) + 1.0;
 			vec4 broad_alb = texture2DBias(s_meshAlbedo, v_texcoord0, blur);
-			vec4 broad_msk = texture2DBias(s_meshMask, v_texcoord0, blur);
-			broad_msk.g *= (u_meshParams[16].x > 0.0) ? 0.0 : 1.0;
-			vec3 fine = Mesh_Lit(wnorm_i, alb, msk, v_texcoord1.z, shadow_vis);
-			vec3 broad = Mesh_Lit(wnorm_i, broad_alb, broad_msk, v_texcoord1.z, shadow_vis);
+			vec4 broad_msk = Mesh_Open(texture2DBias(s_meshMask, v_texcoord0, blur));
+			Mesh_Shine(v_texcoord3.w, broad_alb, broad_msk);
+			if (inside) {
+				broad_alb.rgb = MESH_INSIDE_PAINT;
+				broad_msk = MESH_INSIDE_MASK;
+			}
+			vec3 bglow = Mesh_Lamp_Paint(lens, glass, shine, broad_alb, broad_msk);
+			vec3 extra = Mesh_Paint(alb, msk) * wash;
+			lit = max(min(lit + extra, vec3(1.0, 1.0, 1.0)), glow);
+			vec3 fine = max(min(Mesh_Lit(wnorm_i, alb, msk, v_texcoord1.z, shadow_vis) + extra, vec3(1.0, 1.0, 1.0)), glow);
+			vec3 broad = max(min(Mesh_Lit(wnorm_i, broad_alb, broad_msk, v_texcoord1.z, shadow_vis) + Mesh_Paint(broad_alb, broad_msk) * wash, vec3(1.0, 1.0, 1.0)), bglow);
 			float nw = 0.0;
 			float bnw = 0.0;
-			vec3 emis_keep = (u_meshParams[16].x <= 0.0) ? (alb.rgb * (msk.g * 1.15 * u_meshParams[23].z)) : vec3(0.0, 0.0, 0.0);
-			vec3 bemis_keep = (u_meshParams[16].x <= 0.0) ? (broad_alb.rgb * (broad_msk.g * 1.15 * u_meshParams[23].z)) : vec3(0.0, 0.0, 0.0);
+			vec3 emis_keep = (u_meshParams[16].x <= 0.0) ? max(Mesh_Paint(alb, msk) * (msk.g * 1.15 * u_meshParams[23].z), glow) : vec3(0.0, 0.0, 0.0);
+			vec3 bemis_keep = (u_meshParams[16].x <= 0.0) ? max(Mesh_Paint(broad_alb, broad_msk) * (broad_msk.g * 1.15 * u_meshParams[23].z), bglow) : vec3(0.0, 0.0, 0.0);
+			float unlit = 1.0 - max(lens.a, glass.a);
 			if (u_meshParams[23].x > 0.5 && u_meshParams[23].y > 0.0 && u_meshParams[16].x <= 0.0) {
-				vec3 ng = texture2DBias(s_meshNight, v_texcoord0, u_meshParams[9].w).rgb;
+				vec3 ng = texture2DBias(s_meshNight, v_texcoord0, u_meshParams[9].w).rgb * unlit;
 				nw = smoothstep(0.15, 0.60, max(ng.r, max(ng.g, ng.b))) * u_meshParams[23].y;
 				vec3 night_lit = ng * nw;
 				lit = max(lit, night_lit);
 				fine = max(fine, night_lit);
 				emis_keep = max(emis_keep, night_lit);
-				vec3 bng = texture2DBias(s_meshNight, v_texcoord0, blur).rgb;
+				vec3 bng = texture2DBias(s_meshNight, v_texcoord0, blur).rgb * unlit;
 				bnw = smoothstep(0.15, 0.60, max(bng.r, max(bng.g, bng.b))) * u_meshParams[23].y;
 				vec3 bnight_lit = bng * bnw;
 				broad = max(broad, bnight_lit);
 				bemis_keep = max(bemis_keep, bnight_lit);
 			}
-			lit = Mesh_Burnt(lit, msk.r, v_texcoord3);
-			fine = Mesh_Burnt(fine, msk.r, v_texcoord3);
-			broad = Mesh_Burnt(broad, broad_msk.r, v_texcoord3);
+			if (u_meshSign[0].x > 0.5) {
+				vec4 bface;
+				float bgiven;
+				Mesh_Signs_Broad(place, log2(max(u_meshParams[0].z, 1.0)) + 1.0, bface, bgiven);
+				vec3 keep = emis_keep;
+				float kept = nw;
+				Mesh_Sign_Lay(calm, given, fine, keep, kept);
+				Mesh_Sign_Lay(face, given, lit, emis_keep, nw);
+				Mesh_Sign_Lay(bface, bgiven, broad, bemis_keep, bnw);
+			}
+			lit = Mesh_Burnt(lit, msk.r, v_texcoord3.xyz);
+			fine = Mesh_Burnt(fine, msk.r, v_texcoord3.xyz);
+			broad = Mesh_Burnt(broad, broad_msk.r, v_texcoord3.xyz);
 			if (u_meshParams[16].x <= 0.0) {
-				lit = max(Mesh_Weather(lit, bumped, msk, metal, nw, place, v_texcoord3), emis_keep);
-				fine = max(Mesh_Weather(fine, wnorm_i, msk, metal, nw, place, v_texcoord3), emis_keep);
-				broad = max(Mesh_Weather(broad, wnorm_i, broad_msk, metal, bnw, place, v_texcoord3), bemis_keep);
+				lit = Mesh_Shown(max(Mesh_Weather(lit, bumped, msk, metal, nw, place, v_texcoord3.xyz), emis_keep), emis_keep, msk.g);
+				fine = Mesh_Shown(max(Mesh_Weather(fine, wnorm_i, msk, metal, nw, place, v_texcoord3.xyz), emis_keep), emis_keep, msk.g);
+				broad = Mesh_Shown(max(Mesh_Weather(broad, wnorm_i, broad_msk, metal, bnw, place, v_texcoord3.xyz), bemis_keep), bemis_keep, broad_msk.g);
 			}
 			lit = Mesh_Overlay(lit, place, v_texcoord1.z);
 			fine = Mesh_Overlay(fine, place, v_texcoord1.z);
 			broad = Mesh_Overlay(broad, place, v_texcoord1.z);
-			lit = Later_Light(lit, clamp(lit + broad - fine, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), tact_px);
+			vec3 wide = clamp(lit + broad - fine, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+			if (u_meshParams[20].x > 0.0) {
+				// As the world shows it at rest: the picture of the model alone holds the lines whole that are finer than a pixel.
+				vec4 picture = texture2DLod(s_meshTile, v_texcoord1.xy * u_meshParams[20].x + u_meshParams[20].yz, 0.0);
+				if (picture.a > 0.1) {
+					lit = mix(lit, picture.rgb / picture.a, u_meshParams[20].w);
+				}
+			}
+			lit = Later_Light(lit, wide, tact_px);
 			gl_FragData[0] = Sample_Part(vec4(lit * whole, 0.0));
 		}
 	}

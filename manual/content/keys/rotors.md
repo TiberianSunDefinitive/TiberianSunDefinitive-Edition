@@ -1,11 +1,12 @@
 ---
 key: Rotors
-summary: Parsed rotor flag that the engine never uses.
-no_effect: true
+summary: Marks an aircraft for rotor animation unless it takes off horizontally.
 see_also: ["CustomRotor"]
 when_omitted:
   kind: value
   value: "no"
 ---
 
-No drawing path consults the flag. Rotor blades are not drawn over an aircraft at any setting, so a helicopter shows only the frames its own artwork supplies.
+An aircraft with `Rotors=yes` uses the rotor drawing path unless it takes off horizontally. Some aircraft, including carryalls, also use that path without this flag. When a 3D model supplies rotating blades, the engine skips the separate rotor overlay.
+
+Under Definitive rules, the voxel versions of `HELI` and `HIND` use separate main and tail rotors. `TRAN` has two counter-rotating main rotors. Leave the blades out of these voxel bodies so the moving blades appear only once.

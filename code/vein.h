@@ -60,6 +60,7 @@ class VeinholeMonsterClass : public ObjectClass
 		static void Clear_Global_Data(void);
 		void Clear_Growth(void);
 		void Destroy_Monster(void);
+		void Destroy_Monster_Original(void);
 		static void Remove_Dead(void);
 		static bool Load_All(IStream * stream);
 		static bool Save_All(IStream * stream);

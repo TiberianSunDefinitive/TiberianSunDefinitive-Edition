@@ -114,6 +114,11 @@ namespace RuleGate
 	// paints a rectangle at once through PAVE_PLAN (paveplan.h); the original paves flat cells only.
 	inline bool Pavement_Levels(void) { return(Rulesets::Is_Definitive()); }
 
+	// A human player's ordinary structure placed on sloped ground levels its foundation first
+	// (buildlevelplan.h) for a percentage surcharge on its cost (Rule->BuildingLevelCostPercent);
+	// the original refuses structures on sloped cells. Rule->BuildingLevels switches it off.
+	inline bool Building_Levels(void) { return(Rulesets::Is_Definitive()); }
+
 	// Overlay walls (concrete, sandbags, fences) may stand on a straight ramp; the original refuses
 	// every structure on a sloped cell.
 	inline bool Walls_On_Slopes(void) { return(Rulesets::Is_Definitive()); }
@@ -144,6 +149,17 @@ namespace RuleGate
 	// offering it and finishes it. Computer houses keep building without prerequisites in both.
 	// Rule->PrerequisitesRevoke switches it off.
 	inline bool Prerequisites_Revoke(void) { return(Rulesets::Is_Definitive()); }
+
+	// A vehicle on tracks or wheels whose route begins behind it turns on the spot only as a last resort: a short
+	// way back it backs up, and where it is boxed in it backs out, swings its tail into a free cell beside its way
+	// and drives off forwards (backout.h). The original turns every one of them where it stands.
+	// Rule->VehiclesBackOut switches it off.
+	inline bool Vehicles_Back_Out(void) { return(Rulesets::Is_Definitive()); }
+
+	// A vehicle or mech behind a friend that goes the same way takes on its speed and stays a cell behind it (keepdistance.h);
+	// the original runs up to it at full speed and stops in every cell.
+	// Rule->VehiclesKeepDistance switches it off.
+	inline bool Vehicles_Keep_Distance(void) { return(Rulesets::Is_Definitive()); }
 
 	// The owner may switch a structure that supplies power (TogglePower=yes) offline and on again;
 	// the original refuses one that neither drains power nor is Powered=yes.
@@ -271,4 +287,43 @@ namespace RuleGate
 	// Deterministic ambient urban road vehicles and emergency responders (Police, Firefighters,
 	// Ambulances, and optional Tiberium Sweepers) synced on Definitive urban maps (roadtraffic.h).
 	inline bool Urban_Road_Traffic(void) { return(Rulesets::Is_Definitive()); }
+
+	// A Fiend of the Neutral house gets up from its Tiberium now and then and walks to another cell of
+	// the patch; the original lies down there and stays.
+	inline bool Wild_Fiend_Patrol(void) { return(Rulesets::Is_Definitive()); }
+
+	// A vehicle entering a cell leaves an allied soldier there alone who has a move order of his own to
+	// carry out; the original scatters every soldier that is standing still.
+	inline bool Ordered_Infantry_Stays(void) { return(Rulesets::Is_Definitive()); }
+
+	// A floater bobs in two waves, varies its puffs in length and strength, rests between them and curves
+	// on its way, and creeps at the full IntentionalDriftVelocity (levitate.cpp). The original draws no
+	// random numbers for any of that, and loses the part of a creep that is below one lepton a frame.
+	inline bool Floater_Free_Drift(void) { return(Rulesets::Is_Definitive()); }
+
+	// A deforming blast lowers all four corners of its cell at once, or those it can. The original drops one
+	// random corner, or nothing if that one is refused, and the other three five frames later.
+	inline bool Crater_Sinks_Whole(void) { return(Rulesets::Is_Definitive()); }
+
+	// A dying veinhole monster leaves its pit covered in solid veins that all wither, and takes loose veins
+	// up to three cells out with it. The original bares the pit's corners and clears two cells.
+	inline bool Veinhole_Death_Withers_All(void) { return(Rulesets::Is_Definitive()); }
+
+	// Tiberium placed on a bare cell at a stage that spreads is queued for spreading at once; the original
+	// only queues its growth.
+	inline bool Placed_Tiberium_Spreads(void) { return(Rulesets::Is_Definitive()); }
+
+	// An HTOL aircraft fighting an airborne target chases ahead of it, fires in range and ahead, breaks off
+	// before ramming, comes round again, holds cruise altitude outside landing, and only auto-engages air
+	// threats within weapon range (htol.h).
+	inline bool HTOL_Air_Combat(void) { return(Rulesets::Is_Definitive()); }
+
+	// An amphibious ground transport unloads out of its bow ramp: it faces the exit cell instead of turning
+	// its stern to it, and tries the cell in front first and the neighbours round to the back; the original
+	// turns its stern to the exit cell and tries behind first.
+	inline bool Amphibious_Front_Unload(void) { return(Rulesets::Is_Definitive()); }
+
+	// A gate that a player places goes up once. The original runs its build-up twice: the first run only ends the wait
+	// for the construction mission, which then starts the pictures over.
+	inline bool Gate_Builds_Once(void) { return(Rulesets::Is_Definitive()); }
 }

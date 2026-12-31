@@ -110,7 +110,7 @@ char const * Player_Color_Name(int color)
 }
 
 
-bool IsRandomMap = true;
+bool IsRandomMap = false;
 
 MapPreviewClass *MultiplayerMapPreview;
 
@@ -1712,10 +1712,31 @@ INT_PTR CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPAR
 /// </summary>
 void Commit_Session_Specials(void)
 {
+	// Network/MP launches must never inherit a process-global skirmish lifeforms override.
+	Scenario_Set_Lifeforms_Override(-1);
+	bool const is_random_map = (stricmp(Session.ScenarioFileName, RANDOM_MAP_FILE_NAME) == 0)
+		|| (Scen != NULL && Scen->IsRandom);
+	IsRandomMap = is_random_map;
+
 	Special.IsHarvesterImmune = Session.Options.HarvTruce;
 	Special.IsDestroyBridges = Session.Options.BridgeDestruction;
 	Special.IsTGrowth = true;
 	Special.IsTSpread = true;
+	if (Session.IsWDT) {
+		WDTTerritory const * const territory = WDT_Get_Territory(Session.WDTTerritory);
+		Special.IsVisceroid = (territory == NULL || territory->TiberiumCreatures);
+		if (Scen != NULL) {
+			Scen->IsTiberiumDeathToVisceroid = Special.IsVisceroid;
+		}
+	} else if (is_random_map) {
+		Special.IsVisceroid = (RandomMapGen.SeedData.TiberiumWildlife > 0);
+		if (Scen != NULL) {
+			Scen->IsTiberiumDeathToVisceroid = Special.IsVisceroid;
+		}
+	}
+	if (Scen != NULL) {
+		Scen->Special.IsVisceroid = Special.IsVisceroid;
+	}
 	Special.Apply_To_Game();
 }
 
@@ -2099,6 +2120,11 @@ int CreateRandomMap(void)
 
 	IsRandomMap = true;
 	RandomMapGen.SeedData.Save(RANDOM_MAP_FILE_NAME);
+	bool const life_on = (RandomMapGen.SeedData.TiberiumWildlife > 0);
+	Special.IsVisceroid = life_on;
+	if (Scen != NULL) {
+		Scen->Special.IsVisceroid = life_on;
+	}
 
 	delete MultiplayerMapPreview;
 	MultiplayerMapPreview = new MapPreviewClass;

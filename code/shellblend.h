@@ -69,11 +69,11 @@ inline uint32_t Over_Premultiplied(uint32_t dest, uint32_t source, unsigned stre
 }
 
 
-// Black at strength a over a premultiplied pixel (a darkening veil).
-inline uint32_t Darken(uint32_t dest, unsigned a)
+// A modal over an already dimmed world shades only the ink on its own layer.
+inline uint32_t Darken(uint32_t dest, unsigned a, bool preserve_alpha = false)
 {
 	unsigned keep = 255 - (a > 255 ? 255 : a);
-	unsigned oa = (a > 255 ? 255 : a) + Mul_255(dest >> 24, keep);
+	unsigned oa = preserve_alpha ? (dest >> 24) : (255 - keep) + Mul_255(dest >> 24, keep);
 	unsigned r = Mul_255((dest >> 16) & 0xFF, keep);
 	unsigned g = Mul_255((dest >> 8) & 0xFF, keep);
 	unsigned b = Mul_255(dest & 0xFF, keep);

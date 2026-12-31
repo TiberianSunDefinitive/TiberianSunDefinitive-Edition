@@ -9,10 +9,11 @@
 
 // The v2 mission record: each campaign's completed missions with the medal earned on each,
 // and the way to play any of them again. A mission's medal is the hardest difficulty it has
-// been won on: gold for hard, silver for normal, bronze for easy.
+// been won on: gold for hard, silver for medium, bronze for easy.
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -35,11 +36,12 @@ struct ShellCampaignTallyType
 {
 	int Total = 0;			// The campaign's missions, counting the branches of one as one.
 	int Done = 0;			// How many of those have been won, by any branch.
-	int Medals[SHELL_RANK_COUNT] = {0, 0, 0};	// Medals held, one for each mission branch won.
-	int Unranked = 0;		// Branches won before ranks were kept.
+	int Medals[SHELL_RANK_COUNT] = {0, 0, 0};	// Best medal for each completed mission, across its branches.
+	int Unranked = 0;		// Completed missions with no ranked wins.
 };
 
-char const * Shell_Rank_Name(int rank);
+// Returns the selected difficulty, or -1 on cancel.
+int Shell_Choose_Difficulty(int initial);
 char const * Shell_Rank_Difficulty(int rank);
 unsigned Shell_Rank_Color(int rank);
 
@@ -48,6 +50,18 @@ unsigned Shell_Rank_Color(int rank);
 void Shell_Draw_Medal(ShellCanvasClass & canvas, float cx, float cy, float r, int rank);
 
 ShellCampaignTallyType Shell_Campaign_Tally(int campaign);
+
+// Recover a stock mission's briefing picture even when starting from a saved game.
+bool Shell_Mission_Still(char const * scenario, std::vector<uint32_t> & pixels, int & width, int & height);
+
+struct ShellSaveMissionType
+{
+	std::string Map;
+	std::vector<std::string> Movies;
+};
+
+// Ambiguous branches expose only shared footage, without a map.
+ShellSaveMissionType Shell_Save_Mission(int campaign, unsigned step, std::string const & title, char const * scenario);
 
 // Where each mission of a campaign stands for the active profile, in the mission record's order.
 struct ShellMissionStandingType
@@ -69,13 +83,14 @@ std::vector<ShellMissionStandingType> Shell_Campaign_Standing(int campaign);
 // rules must be in force, since the mission names and the campaign map are read under them.
 int Shell_Missions_Screen(int campaign, bool nod, char const * title);
 // Test only (HoloShot, HoloShotSet=p2b; queue/w2/holopages-2520.md, part 2): the mission record on the holotable
-// (stills p2_missions_<scheme>_open and _difficulty).
+// (stills p2_missions_<scheme>_open, _selection and p2_missions_difficulty).
 void Shell_Missions_Holo_Shoot(char const * folder, char const * scheme, int campaign, bool nod, char const * title);
 
 // The mission a campaign carries on with for the active profile (the holotable menu's CONTINUE tile).
 struct ShellCampaignNextType
 {
 	bool Valid = false;		// There is a mission the campaign has reached and not won.
+	bool UnderWay = false;	// A mission of it has been played, won or lost.
 	std::string Code;
 	std::string Name;
 	int Difficulty = 1;		// As the mission record would offer it.
@@ -91,7 +106,7 @@ void Shell_Campaign_Summary(int campaign, ShellCampaignNextType & next, ShellCam
 // Sets that mission to start as the campaign itself, the way the mission record's CONTINUE CAMPAIGN
 // does. Returns 1 when it is set, 0 when the campaign has no such mission. The campaign's rules must
 // be in force.
-int Shell_Campaign_Continue(int campaign, bool nod);
+int Shell_Campaign_Continue(int campaign, bool nod, int difficulty);
 
 // Test only ([Benchmark] MissionStartProbe=yes, viewdiag.cpp): logs, for every mission of the
 // campaign, the map selection stage a start from the mission record would carry on from, and

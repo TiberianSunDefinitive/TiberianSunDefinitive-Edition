@@ -110,6 +110,7 @@ struct DecodedVideoFrame
 	int Width = 0;
 	int Height = 0;
 	std::vector<uint32_t> Pixels;
+	Mp4MoviePlayer::Nv12Frame Nv12;
 };
 
 }	// namespace
@@ -161,6 +162,10 @@ struct Mp4MoviePlayer::Impl
 	bool MfStarted = false;
 	ComPtr<IMFSourceReader> Reader;
 
+	bool UseNv12 = false;
+	LONGLONG FirstPicture100ns = 0;
+	ShellVideoFormatType Format;
+	std::vector<uint8_t> SparePlanes;
 	int SrcWidth = 0;
 	int SrcHeight = 0;
 	LONG SrcStride = 0;
@@ -238,6 +243,7 @@ struct Mp4MoviePlayer::Impl
 	{
 		Release_Audio();
 		VideoQueue.clear();
+		SparePlanes = {};
 		AudioPCM.clear();
 		AudioPCMReadPos = 0;
 		Reader.Reset();
@@ -255,13 +261,10 @@ struct Mp4MoviePlayer::Impl
 	{
 		ComPtr<IMFMediaType> type;
 		if (SUCCEEDED(Reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &type))) {
-			UINT32 w = 0;
-			UINT32 h = 0;
-			if (SUCCEEDED(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &w, &h))) {
-				SrcWidth = (int)w;
-				SrcHeight = (int)h;
-			}
-			SrcStride = (LONG)MFGetAttributeUINT32(type.Get(), MF_MT_DEFAULT_STRIDE, 0);
+			Format.Read(Reader.Get(), type.Get());
+			SrcWidth = UseNv12 ? (Format.Width & ~1) : Format.SourceWidth;
+			SrcHeight = UseNv12 ? (Format.Height & ~1) : Format.SourceHeight;
+			SrcStride = Format.Stride;
 			UINT32 num = 0;
 			UINT32 den = 0;
 			if (SUCCEEDED(MFGetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, &num, &den)) && num > 0 && den > 0) {
@@ -298,9 +301,46 @@ struct Mp4MoviePlayer::Impl
 		return(true);
 	}
 
-	bool Open_File(std::wstring const & path, int volume, bool allow_audio)
+	/// <summary>
+	/// Reads the format the decoder gives the sound in and makes the stream that plays it.
+	/// The AAC decoder answers 44100 Hz for a track of a lower rate until it has decoded some of
+	/// it, and names the true rate with the first samples. A stream made at the first answer plays
+	/// a 22050 Hz track twice as fast and an octave too high, so this runs again on that notice.
+	/// </summary>
+	/// <returns>bool; Can the sound be played?</returns>
+	bool Read_Audio_Type(void)
+	{
+		ComPtr<IMFMediaType> type;
+		if (FAILED(Reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, &type))) {
+			return(false);
+		}
+		DWORD const rate = MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0);
+		WORD const channels = (WORD)MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0);
+		WORD const bits = (WORD)MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+		if (AudioStream != nullptr && rate == AudioSampleRate && channels == AudioChannels && bits == AudioBits) {
+			return(true);
+		}
+		// What is already heard cannot change its rate; the picture then goes on without sound.
+		if (AudioStarted || bits != 16) {
+			return(false);
+		}
+		Release_Audio();
+		AudioPCM.clear();
+		AudioPCMReadPos = 0;
+		AudioBytesTotal = 0;
+		AudioSampleRate = rate;
+		AudioChannels = channels;
+		AudioBits = bits;
+		AudioBlockAlign = (WORD)(AudioChannels * (AudioBits / 8));
+		AudioAvgBytesPerSec = AudioSampleRate * AudioBlockAlign;
+		return(Init_Audio_Stream());
+	}
+
+	bool Open_File(std::wstring const & path, int volume, bool allow_audio, bool nv12)
 	{
 		Cleanup();
+		UseNv12 = nv12;
+		Format = {};
 		Volume = std::clamp(volume, 0, 255);
 		AllowAudio = allow_audio;
 
@@ -338,7 +378,7 @@ struct Mp4MoviePlayer::Impl
 			return(false);
 		}
 		vtype->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-		vtype->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+		vtype->SetGUID(MF_MT_SUBTYPE, UseNv12 ? MFVideoFormat_NV12 : MFVideoFormat_RGB32);
 		if (FAILED(Reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, vtype.Get()))) {
 			Cleanup();
 			return(false);
@@ -370,17 +410,9 @@ struct Mp4MoviePlayer::Impl
 					atype->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
 					atype->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
 					if (SUCCEEDED(Reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, atype.Get()))) {
-						ComPtr<IMFMediaType> cur_atype;
-						if (SUCCEEDED(Reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, &cur_atype))) {
-							AudioSampleRate = MFGetAttributeUINT32(cur_atype.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0);
-							AudioChannels = (WORD)MFGetAttributeUINT32(cur_atype.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0);
-							AudioBits = (WORD)MFGetAttributeUINT32(cur_atype.Get(), MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-							AudioBlockAlign = (WORD)(AudioChannels * (AudioBits / 8));
-							AudioAvgBytesPerSec = AudioSampleRate * AudioBlockAlign;
-							if (AudioBits == 16 && AudioBlockAlign > 0 && Init_Audio_Stream()) {
-								HasAudioStream = true;
-								AudioEOF = false;
-							}
+						if (Read_Audio_Type()) {
+							HasAudioStream = true;
+							AudioEOF = false;
 						}
 					}
 				}
@@ -397,7 +429,11 @@ struct Mp4MoviePlayer::Impl
 		Paused = false;
 		PausedAccumMs = 0;
 		Reset_Audio_Cursors();
-		Pump_Reader(2, HasAudioStream ? (AudioAvgBytesPerSec / 2) : 0);
+		Pump_Reader(UseNv12 ? 4 : 2, HasAudioStream ? (AudioAvgBytesPerSec / 2) : 0);
+		if (UseNv12 && VideoQueue.empty()) {
+			Cleanup();
+			return(false);
+		}
 		return(true);
 	}
 
@@ -420,6 +456,27 @@ struct Mp4MoviePlayer::Impl
 			return(false);
 		}
 
+		// Media Foundation can include two frames of H.264 lead-in, so the shell clock
+		// and dissolve start at the first picture.
+		if (UseNv12) {
+			if (CurFrameIndex == 0 && VideoQueue.empty()) FirstPicture100ns = pts_100ns;
+			pts_100ns -= FirstPicture100ns;
+		}
+		DecodedVideoFrame vf;
+		vf.PtsMs = pts_100ns / 10000LL;
+		if (UseNv12) {
+			Nv12Frame & picture = vf.Nv12;
+			picture.Planes.swap(SparePlanes);
+			if (!Format.Copy_Nv12(buf.Get(), picture.Planes)) return(false);
+			picture.Width = SrcWidth;
+			picture.Height = SrcHeight;
+			picture.Bt709 = Format.Bt709;
+			picture.FullRange = Format.FullRange;
+			picture.Seconds = (double)pts_100ns / 10000000.0;
+			VideoQueue.push_back(std::move(vf));
+			return(true);
+		}
+
 		BYTE * scan0 = nullptr;
 		LONG pitch = 0;
 		BYTE * data = nullptr;
@@ -437,8 +494,6 @@ struct Mp4MoviePlayer::Impl
 			scan0 = (pitch < 0) ? (data + (size_t)(SrcHeight - 1) * (size_t)(-pitch)) : data;
 		}
 
-		DecodedVideoFrame vf;
-		vf.PtsMs = pts_100ns / 10000LL;
 		vf.Width = SrcWidth;
 		vf.Height = SrcHeight;
 		vf.Pixels.resize((size_t)SrcWidth * (size_t)SrcHeight);
@@ -498,8 +553,9 @@ struct Mp4MoviePlayer::Impl
 				VideoEOF = true;
 				break;
 			}
-			if (sample) {
-				Decode_Video_Sample(sample.Get(), ts);
+			if (sample && !Decode_Video_Sample(sample.Get(), ts) && UseNv12) {
+				VideoEOF = true;
+				break;
 			}
 		}
 
@@ -509,6 +565,12 @@ struct Mp4MoviePlayer::Impl
 			ComPtr<IMFSample> sample;
 			HRESULT hr = Reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, nullptr, &flags, &ts, &sample);
 			if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
+				AudioEOF = true;
+				break;
+			}
+			if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) && !Read_Audio_Type()) {
+				Release_Audio();
+				HasAudioStream = false;
 				AudioEOF = true;
 				break;
 			}
@@ -675,7 +737,13 @@ Mp4MoviePlayer::~Mp4MoviePlayer(void)
 
 bool Mp4MoviePlayer::Open(std::wstring const & path, int volume, bool allow_audio)
 {
-	return(Pimpl != nullptr && Pimpl->Open_File(path, volume, allow_audio));
+	return(Pimpl != nullptr && Pimpl->Open_File(path, volume, allow_audio, false));
+}
+
+
+bool Mp4MoviePlayer::Open_Nv12(std::wstring const & path, int volume, bool allow_audio)
+{
+	return(Pimpl != nullptr && Pimpl->Open_File(path, volume, allow_audio, true));
 }
 
 
@@ -716,7 +784,7 @@ bool Mp4MoviePlayer::Seek_To_Frame(int frame)
 	pos.hVal.QuadPart = (target_frame > 0) ? (static_cast<LONGLONG>(target_frame) * 10000000LL / std::max(1, Pimpl->Fps)) : 0LL;
 	HRESULT hr = Pimpl->Reader->SetCurrentPosition(NoTimeFormat, pos);
 	PropVariantClear(&pos);
-	Pimpl->Pump_Reader(2, Pimpl->HasAudioStream ? (Pimpl->AudioAvgBytesPerSec / 2) : 0);
+	Pimpl->Pump_Reader(Pimpl->UseNv12 ? 4 : 2, Pimpl->HasAudioStream ? (Pimpl->AudioAvgBytesPerSec / 2) : 0);
 	return(SUCCEEDED(hr));
 }
 
@@ -815,8 +883,20 @@ bool Mp4MoviePlayer::Is_Paused(void) const
 
 bool Mp4MoviePlayer::Walk(LockFn lock_cb, UnlockFn unlock_cb, DrawFn draw_cb, void * user, bool & finished)
 {
+	return(Step(lock_cb, unlock_cb, draw_cb, user, nullptr, finished));
+}
+
+
+bool Mp4MoviePlayer::Walk_Nv12(Nv12Frame & frame, bool & finished)
+{
+	return(Step(nullptr, nullptr, nullptr, nullptr, &frame, finished));
+}
+
+
+bool Mp4MoviePlayer::Step(LockFn lock_cb, UnlockFn unlock_cb, DrawFn draw_cb, void * user, Nv12Frame * frame, bool & finished)
+{
 	finished = false;
-	if (Pimpl == nullptr || !Pimpl->Reader || Pimpl->Paused) {
+	if (Pimpl == nullptr || !Pimpl->Reader || Pimpl->Paused || Pimpl->UseNv12 != (frame != nullptr)) {
 		return(false);
 	}
 
@@ -854,7 +934,11 @@ bool Mp4MoviePlayer::Walk(LockFn lock_cb, UnlockFn unlock_cb, DrawFn draw_cb, vo
 	}
 
 	if (have_due) {
-		if (Pimpl->Blit_To_Surface(chosen, lock_cb, unlock_cb, user)) {
+		if (frame != nullptr) {
+			Pimpl->SparePlanes.swap(frame->Planes);
+			*frame = std::move(chosen.Nv12);
+			drew = true;
+		} else if (Pimpl->Blit_To_Surface(chosen, lock_cb, unlock_cb, user)) {
 			if (draw_cb != nullptr) {
 				draw_cb(user);
 			}

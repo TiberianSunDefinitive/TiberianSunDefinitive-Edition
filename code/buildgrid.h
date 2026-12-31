@@ -50,7 +50,7 @@ void BuildGrid_Draw(Surface & composite);
  * with such cells and no red one is outlined in amber. Returns false when it draws nothing (the
  * map editor, a surface it cannot blend into); the caller then draws the old shape. Render-only.
  */
-bool BuildGrid_Footprint_Cell(CellClass const & cell, bool valid, bool after_objects, bool movable = false);
+bool BuildGrid_Footprint_Cell(CellClass const & cell, bool valid, bool after_objects, bool movable = false, int level_dir = 0, bool affordable = true);
 
 /*
  * A marked zone of the map in the build grid's look, for things that are not placement (the

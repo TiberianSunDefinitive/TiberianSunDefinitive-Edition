@@ -74,14 +74,7 @@ void GpuVoxel_Begin_Frame(void);
 void GpuVoxel_Bake(void);
 bool GpuVoxel_Job_Place(int job, int & page_x, int & page_y);
 
-/*
- * Smooth vehicles (Options.VoxelSupersample, docs/gpu_voxels.md section 11): with the option on in the
- * Modern HD look, each job is also drawn at Hi_Page's scale (voxel splat and pinhole fill grown with it)
- * onto a page of its own, in the voxel page's encoding. The 1x image stays exactly as it was and keeps
- * coverage, depth, normals and every other reader; the sprite pass only takes each pixel's colour as the
- * mean of the drawn texels in its block. Job_Hi: where the job's source point (0, 0) lies on that page
- * (false: this job has no larger image this frame).
- */
+// A larger copy of each job for smoothing edges: none is drawn, and both report none.
 bool GpuVoxel_Job_Hi(int job, int & hi_x, int & hi_y, int & scale);
 bool GpuVoxel_Hi_Page(uint16_t * tex_idx, int * width, int * height, int * scale);
 void GpuVoxel_Submit(uint16_t view);

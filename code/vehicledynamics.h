@@ -77,6 +77,7 @@ namespace VehicleDynamics
 		int SurfaceMuQ8 = Q8;			// Surface friction coefficient scaled by Q8.
 		int TrackCapQ8 = Q8;			// Curved-track speed cap scaled by Q8.
 		int StopDistLep = -1;			// Distance to final stop coord, or -1 if not stopping.
+		int SlowdownDistance = 256;
 		bool IsCrushing = false;
 		bool IsSinking = false;
 	};
@@ -313,7 +314,7 @@ namespace VehicleDynamics
 			// Heavy/loaded units lose up to an extra 14% steady uphill climb speed.
 			int const mass_lug_q8 = std::clamp(256 - ((std::max(0, w - 2 * Q8) * 36) / (4 * Q8)), 216, 256);
 			grade_target = static_cast<int>((int64_t(flat_target) * rule_up * mass_lug_q8) / (Q8 * Q8));
-			grade_target = std::clamp(grade_target, 92, flat_target);
+			grade_target = std::clamp(grade_target, std::min(92, flat_target), flat_target);
 			grade_drag_q8 = std::clamp(4 + static_cast<int>((int64_t(w) * sev_q8) / (Q8 * 72)), 4, 26);
 		} else if (in.GradeDeltaLep < 0) {
 			int const sev_q8 = std::clamp((-in.GradeDeltaLep * Q8) / 104, 128, 512);
@@ -324,10 +325,11 @@ namespace VehicleDynamics
 		}
 
 		// Apply curved-track cap and final-cell braking envelope.
-		int target = std::min(grade_target, std::clamp(in.TrackCapQ8, 96, Q8));
+		int const cap = std::clamp(in.TrackCapQ8, 0, Q8);
+		int target = std::min(grade_target, cap);
 		bool braking_for_stop = false;
-		if (in.StopDistLep >= 0 && in.StopDistLep < 320) {
-			int const stop_span = std::clamp((256 * Q8) / std::max(mu, 104), 192, 512);
+		if (in.StopDistLep >= 0 && in.StopDistLep < in.SlowdownDistance) {
+			int const stop_span = std::max(1, static_cast<int>((int64_t(in.SlowdownDistance) * Q8) / std::max(mu, 128)));
 			int const stop_cap = std::max(56, Isqrt64((int64_t(in.StopDistLep) * 65536) / stop_span));
 			if (stop_cap < target) {
 				target = stop_cap;
@@ -340,6 +342,8 @@ namespace VehicleDynamics
 			int step_up = accel_q8 + grade_boost_q8;
 			if (in.GradeDeltaLep > 0) {
 				step_up = std::max(2, (accel_q8 * 170) / Q8);
+			} else if (in.Chassis == ChassisKind::Tracked && cur > 0 && !braking_for_stop) {
+				step_up += accel_q8 / 3;
 			}
 			cur = std::min(target, cur + step_up);
 		} else if (cur > target) {
@@ -352,7 +356,7 @@ namespace VehicleDynamics
 			cur = std::max(target, cur - std::max(2, step_dn));
 		}
 
-		return(std::clamp(cur, 32, 320));
+		return(std::clamp(cur, std::min(32, cap), 320));
 	}
 
 	// Approximate downhill heading (16-bit binary angle, 0 = North) for TS cell ramps 1..20.
@@ -533,6 +537,24 @@ namespace VehicleDynamics
 		// Forward fire (rel=0): nose kicks up (+pitch). Broadside right (+pi/2): rolls left (+roll).
 		out_pitch_vel = static_cast<float>(std::cos(rel_rad)) * impulse_rad_s;
 		out_roll_vel = static_cast<float>(std::sin(rel_rad)) * impulse_rad_s * 1.15f;
+	}
+
+	/*
+	 * A walker's springs. They run on the clock, this much faster than their own frequency says: a dip that lasts longer than a step
+	 * would swim over the feet. And they are told only that the machine sets off or stops, not the ticks it loses at every cell or the
+	 * uneven pace of its gait, which would make it nod all the way.
+	 */
+	inline constexpr float WALKER_SPRING_PACE = 3.0f;
+	inline constexpr float WALKER_SET_OFF = 0.40f;		// Nose up, radians a second: about a degree at its highest.
+	inline constexpr float WALKER_STOP = 0.46f;			// Nose down.
+
+	inline void Note_Walker(SuspensionState & state, bool & walks, bool now, bool reverse)
+	{
+		if (now != walks) {
+			float const push = now ? WALKER_SET_OFF : -WALKER_STOP;
+			state.PitchVel = std::clamp(state.PitchVel + (reverse ? -push : push), -2.4f, 2.4f);
+			walks = now;
+		}
 	}
 
 	inline void Step_Spring(float & pos, float & vel, float target, float dt, float omega_n, float zeta, float limit)

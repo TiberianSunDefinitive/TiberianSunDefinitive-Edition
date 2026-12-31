@@ -25,6 +25,7 @@
 #include "inline.h"
 #include "isotype.h"
 #include "overlay.hh"
+#include "rmgcity.h"
 #include "rmgfarm.h"
 #include "rmgplace.h"
 #include "rmgsymmetry.h"
@@ -51,6 +52,7 @@ int const TIBERIUM_REACH = 4;	// round Tiberium,
 int const CLIFF_REACH = 4;		// from the foot of a cliff,
 int const WATER_REACH = 2;		// from water,
 int const HOUSE_REACH = 5;		// from other buildings and from bridges,
+int const NEAR_HOUSES = 2;		// or so few in a town, where no farm finds room otherwise,
 int const EDGE_REACH = 3;		// and along the edge of the map.
 int const COPY_GAP = 4;			// The free cells between a farm and its copy on a symmetric map.
 int const FARM_ROOM = 45;		// Between two farms.
@@ -112,7 +114,8 @@ bool Is_Bare_Ground(Cell const & cell)
 {
 	CellClass const & ground = Map[cell];
 	return(ground.Is_Tile_Clear() && ground.Ramp == RAMP_NONE && ground.Overlay == OVERLAY_NONE && ground.Smudge == SMUDGE_NONE
-		&& ground.Cell_Occupier() == NULL && !ground.IsUnderBridge && !ground.IsBridgeDeck && MapRegionClass::CellData::Is_Not_Inviolate(cell));
+		&& ground.Cell_Occupier() == NULL && !ground.IsUnderBridge && !ground.IsBridgeDeck && MapRegionClass::CellData::Is_Not_Inviolate(cell)
+		&& !RMG_Is_By_Planned_Rail(cell) && !RMG_Is_Tokyo_Park_Cell(cell.X, cell.Y));
 }
 
 
@@ -133,7 +136,7 @@ void Close(std::vector<unsigned char> & open, Cell const & middle, int reach)
  * The cells a farm may lie on, by their index. On a symmetric map every copy of a cell has to be as good and as high, or
  * none is, so what is planned on one side fits on all.
  */
-std::vector<unsigned char> Find_Open_Ground(void)
+std::vector<unsigned char> Find_Open_Ground(int house_reach)
 {
 	std::vector<unsigned char> open((size_t)MapCellStride * MapCellStride, 0);
 	std::vector<std::pair<Cell, int>> closed;
@@ -172,7 +175,7 @@ std::vector<unsigned char> Find_Open_Ground(void)
 	for (int i = 0; i < Buildings.Count(); i++) {
 		BuildingClass const & building = *Buildings[i];
 		for (Cell const * part = building.Class->Occupy_List(true); !building.IsInLimbo && *part != REFRESH_EOL; part++) {
-			closed.push_back({building.Get_Cell() + *part, HOUSE_REACH});
+			closed.push_back({building.Get_Cell() + *part, house_reach});
 		}
 	}
 	for (std::pair<Cell, int> const & spot : closed) {
@@ -231,7 +234,17 @@ std::vector<Site> Find_Sites(std::vector<unsigned char> const & open)
 					break;
 				}
 				if (Is_Track_Road(next)) {
-					sites.push_back({cell, Opposite((Way)side), away == 1});
+					// A large town has hundreds of kerb cells but very few seven-cell tracks.
+					Farm farm;
+					farm.X = cell.X;
+					farm.Y = cell.Y;
+					farm.Out = Opposite((Way)side);
+					farm.Yard = (Way)((side + 1) % SIDES);
+					int const room = Track_Room(farm, [&](int x, int y) {
+						Cell const at(x, y);
+						return(Is_On_Grid(at) && open[Index(at)] != 0 && Map[at].Height == cptr->Height);
+					});
+					if (room >= SMALL.Track) sites.push_back({cell, farm.Out, away == 1});
 					break;
 				}
 				if (!Is_Way(next)) {
@@ -378,6 +391,13 @@ void RMG_Read_Farms(CCINIClass const & ini, char const * theater)
 }
 
 
+bool RMG_Wants_Farms(void)
+{
+	return(Rulesets::Is_Definitive() && RandomMapGen.SeedData.Is_Mended() && !Session.IsWDT
+		&& !Listed.empty() && PerMap > 0 && RandomMapGen.SeedData.Cities > 0);
+}
+
+
 // Forgets the last map's farms. They draw from a random stream of their own.
 void RMG_Prepare_Farms(unsigned terrain_seed)
 {
@@ -394,8 +414,7 @@ void RMG_Prepare_Farms(unsigned terrain_seed)
  */
 void RMG_Lay_Farms(void)
 {
-	if (!Rulesets::Is_Definitive() || !RandomMapGen.SeedData.Is_Mended() || Session.IsWDT
-		|| Listed.empty() || PerMap <= 0 || RandomMapGen.SeedData.Cities <= 0) {
+	if (!RMG_Wants_Farms()) {
 		return;
 	}
 	for (int set = 0; set < SET_BOG; set++) {
@@ -426,10 +445,12 @@ void RMG_Lay_Farms(void)
 	std::vector<Crop> const crops = Find_Crops();
 	bool const has_hedge = Find_Line(Known, Kind::HEDGE, ALONG_X, 0) >= 0 && Find_Line(Known, Kind::HEDGE, ALONG_Y, 0) >= 0;
 
-	std::vector<unsigned char> open = Find_Open_Ground();
+	int reach = HOUSE_REACH;
+	std::vector<unsigned char> open = Find_Open_Ground(reach);
 	std::vector<Site> sites = Find_Sites(open);
 	int const wanted = std::max(1, Farms_For_Map(std::max(RandomMapGen.LocalWidth, RandomMapGen.LocalHeight), PerMap) / Copies());
 	int const found = (int)sites.size();
+	int small_farms = 0;
 	IsOnFarm.assign(open.size(), 0);
 	for (int number = 0; number < wanted; number++) {
 		bool is_laid = false;
@@ -437,7 +458,9 @@ void RMG_Lay_Farms(void)
 			Farm best;
 			Site best_site = sites.front();
 			int best_score = 0;
-			for (int plan = 0; plan < PLANS; plan++) {
+			// A small farm is only drawn where no other finds room.
+			for (int plan = 0; plan < 2 * PLANS && (plan < PLANS || best_score == 0); plan++) {
+				Measures const & least = plan < PLANS ? USUAL : SMALL;
 				Site const site = sites[Roll(0, (int)sites.size() - 1)];
 				int const height = Map[site.At].Height;
 				Farm farm;
@@ -445,11 +468,11 @@ void RMG_Lay_Farms(void)
 				farm.Y = site.At.Y;
 				farm.Out = site.Out;
 				farm.Yard = (Way)(((int)site.Out + (Roll(0, 1) == 1 ? 1 : 3)) % SIDES);
-				int const fields = Roll(FEWEST_FIELDS, MOST_FIELDS);
+				int const fields = Roll(least.Fields, MOST_FIELDS);
 				bool const is_planned = Plan_Farm(farm, Known, whole, crops, fields, [&open, height](int x, int y) {
 					Cell const cell(x, y);
 					return(Is_On_Grid(cell) && open[Index(cell)] != 0 && Map[cell].Height == height);
-				}, Roll);
+				}, Roll, least);
 				int const score = is_planned ? 2 * (int)farm.Fields.size() + (int)farm.Houses.size() : 0;
 				if (score > best_score && Is_Apart(farm)) {
 					best = farm;
@@ -472,6 +495,7 @@ void RMG_Lay_Farms(void)
 			Lay_Farm(best);
 			Farms.push_back({best, height});
 			is_laid = true;
+			small_farms += best.Length < SHORTEST_TRACK || (int)best.Fields.size() < FEWEST_FIELDS ? 1 : 0;
 			DebugString("[FARM] farm at %d,%d: %d fields, %d buildings, a track of %d cells\n", best.X, best.Y, (int)best.Fields.size(), (int)best.Houses.size(), best.Length);
 			for (Box const & box : best.Boxes) {
 				for (int copy = 0; copy < Copies(); copy++) {
@@ -481,11 +505,18 @@ void RMG_Lay_Farms(void)
 			}
 			std::erase_if(sites, [&open](Site const & site) { return(open[Index(site.At)] == 0); });
 		}
+		if (!is_laid && Farms.empty() && reach != NEAR_HOUSES) {
+			reach = NEAR_HOUSES;
+			open = Find_Open_Ground(reach);
+			sites = Find_Sites(open);
+			number--;
+			continue;
+		}
 		if (!is_laid) {
 			break;
 		}
 	}
-	DebugString("[FARM] %d farms of %d wanted, %d places beside roads\n", (int)Farms.size(), wanted, found);
+	DebugString("[FARM] %d farms of %d wanted, %d of them small, %d places beside roads, %d cells from houses\n", (int)Farms.size(), wanted, small_farms, found, reach);
 }
 
 

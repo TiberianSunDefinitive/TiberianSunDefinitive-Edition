@@ -33,13 +33,27 @@
 
 #include "draw.hh"
 
+#include <cstdint>
+
 class Blitter;
+class LightConvertClass;
 class RLEBlitter;
 class PaletteClass;
 class Surface;
 template<class T> class DynamicVectorClass;
 
 #define NUM_INTENSITY_LEVELS 63
+
+/*
+**	Presentation only: the next number for ConvertClass::Generation. Drawers are made and retinted
+**	on the main thread, so a plain counter serves. Defined here (one counter for the whole program,
+**	as for any inline function) so a target that makes a ConvertClass links without lightcon.cpp.
+*/
+inline uint64_t Next_Convert_Generation(void)
+{
+	static uint64_t gen = 0;
+	return(++gen);
+}
 
 /*
 **	This class is the data that represents the marriage between a source art
@@ -107,6 +121,12 @@ class ConvertClass
 		int Intensity_Levels(void) const {return(IntensityLevels);}
 		void const * Intensity_Translator(void) const {return(IntensityTranslator);}
 		void const * Plain_Translator(void) const {return(Translator);}
+
+		/*
+		**	The light-tinted kind of this drawer, or NULL. LightConvertClass gives itself: the
+		**	per-sprite GPU and TC32 paths ask this instead of a dynamic_cast.
+		*/
+		virtual LightConvertClass const * As_Light_Convert(void) const {return(nullptr);}
 
 	protected:
 		/*
@@ -330,4 +350,12 @@ class ConvertClass
 		 * translation tables can all be rebuilt when the display changes pixel format.
 		 */
 		static DynamicVectorClass<ConvertClass *> Drawers;
+
+		/*
+		 * Presentation only: a number no other drawer ever had, taken anew whenever this drawer's
+		 * colour tables change (when it is made, and in LightConvertClass::Apply_Tint). The GPU
+		 * colour table caches compare it instead of hashing the tables again, and a drawer made at
+		 * the address of a freed one never shares its number.
+		 */
+		uint64_t Generation = Next_Convert_Generation();
 };

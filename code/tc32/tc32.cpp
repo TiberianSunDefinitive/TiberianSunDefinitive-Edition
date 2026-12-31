@@ -40,19 +40,32 @@ size_t Px(const Tc32Frame& f) { return (size_t)f.w * f.h; }
 }  // namespace
 
 // ------------------------------------------------------------------ CRC32 ---
-uint32_t Crc32(const uint8_t* data, size_t size, uint32_t seed) {
-    static uint32_t table[256];
-    static bool init = false;
-    if (!init) {
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
-        }
-        init = true;
+// table[k][b]: byte b with k further bytes of zero behind it, so eight bytes are taken in at once.
+static constexpr std::array<std::array<uint32_t, 256>, 8> CRC_TABLE = [] {
+    std::array<std::array<uint32_t, 256>, 8> table{};
+    for (uint32_t i = 0; i < 256; ++i) {
+        uint32_t c = i;
+        for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        table[0][i] = c;
     }
+    for (size_t k = 1; k < 8; ++k) {
+        for (size_t i = 0; i < 256; ++i) table[k][i] = table[0][table[k - 1][i] & 0xFF] ^ (table[k - 1][i] >> 8);
+    }
+    return table;
+}();
+
+uint32_t Crc32(const uint8_t* data, size_t size, uint32_t seed) {
+    auto const& t = CRC_TABLE;
     uint32_t c = ~seed;
-    for (size_t i = 0; i < size; ++i) c = table[(c ^ data[i]) & 0xFF] ^ (c >> 8);
+    for (; size >= 8; size -= 8, data += 8) {
+        uint32_t low, high;
+        std::memcpy(&low, data, 4);
+        std::memcpy(&high, data + 4, 4);
+        low ^= c;
+        c = t[7][low & 0xFF] ^ t[6][(low >> 8) & 0xFF] ^ t[5][(low >> 16) & 0xFF] ^ t[4][low >> 24]
+            ^ t[3][high & 0xFF] ^ t[2][(high >> 8) & 0xFF] ^ t[1][(high >> 16) & 0xFF] ^ t[0][high >> 24];
+    }
+    for (; size > 0; --size, ++data) c = t[0][(c ^ *data) & 0xFF] ^ (c >> 8);
     return ~c;
 }
 
@@ -234,7 +247,7 @@ std::vector<uint8_t> Tc32File::Serialize() const {
     return out;
 }
 
-bool Tc32File::Parse(const uint8_t* d, size_t size, std::string& err) {
+bool Tc32File::Parse(const uint8_t* d, size_t size, std::string& err, std::vector<uint32_t>* offsets) {
     if (size < kHeaderSize) return Fail(err, "TC32 too small");
     if (std::memcmp(d, "TC32", 4) != 0) return Fail(err, "TC32 bad magic");
     version = (uint16_t)Get16(d + 4);
@@ -255,6 +268,7 @@ bool Tc32File::Parse(const uint8_t* d, size_t size, std::string& err) {
     if (scale < 1 || scale > 4) return Fail(err, "TC32 bad scale");
     if ((size_t)table_off + n * kFrameRecSize > size || data_off > size) return Fail(err, "TC32 frame table out of range");
     frames.assign(n, Tc32Frame());
+    if (offsets) offsets->assign(n, 0);
     size_t total = 0;
     for (size_t i = 0; i < n; ++i) {
         const uint8_t* r = d + table_off + i * kFrameRecSize;
@@ -281,6 +295,10 @@ bool Tc32File::Parse(const uint8_t* d, size_t size, std::string& err) {
         if ((size_t)off < data_off || (size_t)off + dsz > size) return Fail(err, "TC32 frame data out of range");
         total += dsz;  // Frames sharing data would let a small file ask for any amount of memory.
         if (total > size) return Fail(err, "TC32 frames overlap");
+        if (offsets) {
+            (*offsets)[i] = off;
+            continue;
+        }
         const uint8_t* p = d + off;
         if (f.flags & FF_SHADOW) { f.alpha.assign(p, p + px); p += px; }
         else { f.rgba.assign(p, p + px * 4); p += px * 4; }

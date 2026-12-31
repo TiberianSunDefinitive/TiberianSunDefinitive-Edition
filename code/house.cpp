@@ -134,6 +134,7 @@
 #include "aichatterctl.h"
 #include "aiarmyctl.h"
 #include "prereqgroups.h"
+#include "previewfilm.h"
 #include "aiattackctl.h"
 #include "aidefend.h"
 #include "aieconomy.h"
@@ -151,6 +152,7 @@
 // --- base-2442 end ---
 #include "upgradepreq.h"
 #include "buildplan.h"
+#include "buildlevelplan.h"
 #include "paveplan.h"
 #include "startdelivery.h"
 #include "aiharvcount.h"
@@ -210,6 +212,7 @@
 #include "ion.h"
 #include "language/language.h"
 #include "lightcon.h"
+#include "liveplay.h"
 #include "logic.h"
 #include "matchresult.h"
 #include "mono.h"
@@ -997,9 +1000,11 @@ static bool Is_Real_Superweapon(int super)
 }
 
 
+SuperWeaponType Fetch_Building_Super_Weapon3(BuildingClass const * building);
+
 static bool Is_Superweapon_Building(BuildingTypeClass const * btype)
 {
-	return(Is_Real_Superweapon(btype->SuperWeapon) || Is_Real_Superweapon(btype->SuperWeapon2));
+	return(Is_Real_Superweapon(btype->SuperWeapon) || Is_Real_Superweapon(btype->SuperWeapon2) || Is_Real_Superweapon(btype->SuperWeapon3));
 }
 
 
@@ -1687,9 +1692,11 @@ void HouseClass::AI(void)
 	**	Check to see if the house wins.
 	*/
 	if (IsToWin && BorrowedTime == 0 && (Session.Type != GAME_NORMAL || Blockage <= 0)) {
-		CDTimerClass<SystemTimerClass> _timer = Session.Type == GAME_NORMAL ? TIMER_SECOND * 15 : TIMER_SECOND * 2;
-		while (Is_Speaking() && _timer) {
-			Call_Back();
+		if (!LivePlay::Active()) {
+			CDTimerClass<SystemTimerClass> _timer = Session.Type == GAME_NORMAL ? TIMER_SECOND * 15 : TIMER_SECOND * 2;
+			while (Is_Speaking() && _timer) {
+				Call_Back();
+			}
 		}
 		IsToWin = false;
 		// MPlayer_Defeated flags whichever house fell last with the local player's verdict, so
@@ -1705,9 +1712,11 @@ void HouseClass::AI(void)
 	**	Check to see if the house loses.
 	*/
 	if (/*Session.Type == GAME_NORMAL &&*/ IsToLose && BorrowedTime == 0) {
-		CDTimerClass<SystemTimerClass> _timer = Session.Type == GAME_NORMAL ? TIMER_SECOND * 15 : TIMER_SECOND * 2;
-		while (Is_Speaking() && _timer) {
-			Call_Back();
+		if (!LivePlay::Active()) {
+			CDTimerClass<SystemTimerClass> _timer = Session.Type == GAME_NORMAL ? TIMER_SECOND * 15 : TIMER_SECOND * 2;
+			while (Is_Speaking() && _timer) {
+				Call_Back();
+			}
 		}
 		IsToLose = false;
 		if (Is_Player_Control() || Session.Type != GAME_NORMAL) {
@@ -1817,20 +1826,23 @@ void HouseClass::AI(void)
 	** (Use the same timer for some extra capture-the-flag logic.)
 	*/
 	// The horde raises no teams and builds nothing; Horde Defence sends its soldiers (horde.h).
-	bool const horde = Horde::Is_Horde(this);
-	AIAttackControl::House_AI(this);	// Stage 3 of a "new" computer: idle money brings the pick forward; the first-wave deadline.
-	AIArmyControl::House_AI(this);	// Stage 4 of a "new" computer: its army gathers, marches, weighs the defences and hops in.
-	AILearnControl::House_AI(this);	// learn-2431: stage 6 of a "new" computer: what it learned moves its defenders, towers and sensor.
-	// --- profile-2440 ---
-	AIProfileControl::House_AI(this);
-	AIChatterControl::House_AI(this);
-	// --- end profile-2440 ---
-	// --- tactics-2441 ---
-	AITacticsControl::House_AI(this);
-	// --- tactics-2441 ---
-	// --- base-2442 ---
-	AIBaseControl::House_AI(this);
-	// --- base-2442 end ---
+	// So does every computer house while the preview recorder stages its scenes.
+	bool const horde = Horde::Is_Horde(this) || PreviewFilm::Running;
+	if (!PreviewFilm::Running) {
+		AIAttackControl::House_AI(this);	// Stage 3 of a "new" computer: idle money brings the pick forward; the first-wave deadline.
+		AIArmyControl::House_AI(this);	// Stage 4 of a "new" computer: its army gathers, marches, weighs the defences and hops in.
+		AILearnControl::House_AI(this);	// learn-2431: stage 6 of a "new" computer: what it learned moves its defenders, towers and sensor.
+		// --- profile-2440 ---
+		AIProfileControl::House_AI(this);
+		AIChatterControl::House_AI(this);
+		// --- end profile-2440 ---
+		// --- tactics-2441 ---
+		AITacticsControl::House_AI(this);
+		// --- tactics-2441 ---
+		// --- base-2442 ---
+		AIBaseControl::House_AI(this);
+		// --- base-2442 end ---
+	}
 	if (/*!IsAlerted &&*/ !TeamTime && !horde) {
 
 		if (!Is_Human_Player()) {
@@ -1990,7 +2002,7 @@ void HouseClass::AI(void)
 
 	// A Sole Survivor house that respawns is not out while it waits for its next unit.
 	// Once a match verdict was latched on an earlier frame, do not strip the champion during BorrowedTime.
-	if (Session.Type != GAME_NORMAL && !IsDefeated && Frame > 0 && !Class->IsMultiplayPassive && !GameModes::Keeps_Alive(this)
+	if (Session.Type != GAME_NORMAL && !IsDefeated && Frame > 0 && !Class->IsMultiplayPassive && !GameModes::Keeps_Alive(this) && !PreviewFilm::Running
 		&& (!match_already_decided || (int)Frame == _MatchDecidedFrame)) {
 		bool defeated = false;
 		if (Session.Options.ShortGame) {
@@ -3425,7 +3437,6 @@ bool HouseClass::Place_Object(RTTIType type, Cell const & cell)
 						**	the production manager tied to this slot in the sidebar. Its job
 						**	has been completed.
 						*/
-						LastRadarEventCell = builder->Center_Coord().As_Cell();
 						if (tech->RTTI == RTTI_INFANTRY) {
 							((InfantryClass *)tech)->Take_Soldier_Variant();
 						}
@@ -3462,6 +3473,13 @@ bool HouseClass::Place_Object(RTTIType type, Cell const & cell)
 
 					// Own or allied units on the foundation are ordered off and the placement waits for them (buildplan.h).
 					if (tech->RTTI == RTTI_BUILDING && BuildPlan::Units_Block_Only(this, ((BuildingClass *)tech)->Class, cell)) {
+						// Refuse before deferring if the foundation also needs levelling the house cannot pay for.
+						if (!BuildLevelPlan::Can_Afford_Place(this, ((BuildingClass *)tech)->Class, cell, true)) {
+							if (this == PlayerPtr) {
+								Speak(VOX_NO_CASH);
+							}
+							return(false);
+						}
 						BuildPlan::Defer_Place(this, event_rtti, ((BuildingClass *)tech)->Class, cell);
 						if (PlayerPtr == this && (Map.PendingObjectPtr == NULL || Map.PendingObjectPtr == tech)) {
 							Map.Set_Cursor_Shape(0);
@@ -3474,6 +3492,14 @@ bool HouseClass::Place_Object(RTTIType type, Cell const & cell)
 
 					// Pavement levels its ground first; a level fee the house cannot pay refuses the click (paveplan.h).
 					if (tech->RTTI == RTTI_BUILDING && !PavePlan::Level_Pad(this, ((BuildingClass *)tech)->Class, cell)) {
+						if (this == PlayerPtr) {
+							Speak(VOX_NO_CASH);
+						}
+						return(false);
+					}
+
+					// Ordinary structures on sloped ground level their foundation for a cost surcharge (buildlevelplan.h).
+					if (tech->RTTI == RTTI_BUILDING && !BuildLevelPlan::Level_Footprint(this, ((BuildingClass *)tech)->Class, cell)) {
 						if (this == PlayerPtr) {
 							Speak(VOX_NO_CASH);
 						}
@@ -4077,6 +4103,10 @@ void HouseClass::MPlayer_Defeated(void)
 		Session.Messages.Add_Message(NULL, 0, txt, Scheme,
 		TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
 
+		// A player who surrendered has had the banner since then.
+		if (!IsObserver && !Speech_Has_Resigned(this)) {
+			Hud_Banner(false, TXT_LOST);
+		}
 		Speak(Match_End_Voice(false));
 		Map.Flag_To_Redraw();
 		DebugString("MPlayer_Defeated() - Player %s has been defeated (OBIWAN MODE)\n", (char const *)IniName);
@@ -4178,7 +4208,7 @@ void HouseClass::MPlayer_Defeated(void)
 	bool game_over = Session.AIOnly
 		? (raw_alive == 0 || (num_alive == 1 && foe_fell))
 		: (spectate ? (raw_alive <= 1 || num_alive <= 1) : (num_alive == 1 || num_humans == 0));
-	if (!game_over && PlayerPtr == this && spectate) {
+	if (!game_over && PlayerPtr == this && spectate && !LivePlay::Active()) {
 		Session.Messages.Add_Message(NULL, 0, "Eliminated - spectating remaining combatants (press ESC to leave).", Scheme,
 			TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
 	}
@@ -4208,7 +4238,7 @@ void HouseClass::MPlayer_Defeated(void)
 			DebugString("MPlayer_Defeated() - Flag_To_Win\n");
 			Flag_To_Win(false);
 		}
-		Match_Announce_End();
+		Match_Announce_End(PlayerPtr == this);
 	}
 }
 
@@ -4397,7 +4427,7 @@ bool HouseClass::Flag_To_Win(bool silent)
 			DebugString("Frame %d, BorrowedTime == %d\n", Frame, (int)BorrowedTime);
 		}
 		if (Session.Type == GAME_NORMAL && Is_Player_Control()) {
-			Lock_Scenario_Input();
+			if (!LivePlay::Active()) Lock_Scenario_Input();
 			if (!Hud_Banner(true, TXT_SCENARIO_WON)) {TacticalMap->Set_Caption_Text(TXT_SCENARIO_WON);}
 			Speak(VOX_ACCOMPLISHED);
 			Map.Flag_To_Redraw();
@@ -4446,7 +4476,7 @@ bool HouseClass::Flag_To_Lose(bool silent)
 			DebugString("Frame %d, BorrowedTime == %d\n", Frame, (int)BorrowedTime);
 		}
 		if (Session.Type == GAME_NORMAL && Is_Player_Control()) {
-			Lock_Scenario_Input();
+			if (!LivePlay::Active()) Lock_Scenario_Input();
 			if (!Hud_Banner(false, TXT_SCENARIO_LOST)) {TacticalMap->Set_Caption_Text(TXT_SCENARIO_LOST);}
 			Speak(VOX_FAIL);
 			Map.Flag_To_Redraw();
@@ -6791,7 +6821,7 @@ void HouseClass::Collapse_Aircraft_Queues(void)
 		}
 		delete factory;
 
-		int const limit = Rule->MaximumQueuedObjects > 0 ? Rule->MaximumQueuedObjects : 30;
+		int const limit = Rule->MaximumQueuedObjects > 0 ? Rule->MaximumQueuedObjects : 100;
 		for (TechnoTypeClass const * type : orders) {
 			if (AircraftFactory != NULL && AircraftFactory->QueuedObjects.Count() < limit && !Is_Build_Limited(type)) {
 				AircraftFactory->QueuedObjects.Add(type);
@@ -9115,7 +9145,7 @@ Cell HouseClass::Where_To_Place_Upgrade(BuildingTypeClass const * upgrade, bool 
 	BuildingClass * upgradee = NULL;
 	int upgrade_level = upgradee_type->Upgrades + 10;
 	bool anyslot = upgrade->PowersUpToLevel == -1;
-	bool unique = skip_super_duplicate && (upgrade->SuperWeapon != SUPER_NONE || upgrade->SuperWeapon2 != SUPER_NONE);
+	bool unique = skip_super_duplicate && (upgrade->SuperWeapon != SUPER_NONE || upgrade->SuperWeapon2 != SUPER_NONE || upgrade->SuperWeapon3 != SUPER_NONE);
 
 	for (int i = 0; i < Buildings.Count(); i++) {
 		BuildingClass * b = Buildings[i];
@@ -9333,29 +9363,53 @@ static bool Slot_Aircraft_Matches(TechnoTypeClass const * type, bool airstrip)
 	return(false);
 }
 
-int HouseClass::Slot_Buildings_Owned(bool airstrip) const
+static bool Slot_Dock_Pool_Matches(TechnoTypeClass const * a, TechnoTypeClass const * b)
+{
+	if (a == NULL || b == NULL || a->Dock.Count() == 0 || b->Dock.Count() == 0) {
+		return(true);
+	}
+	for (int i = 0; i < a->Dock.Count(); i++) {
+		BuildingTypeClass const * dock = a->Dock[i];
+		if (dock != NULL && dock->IsAirstrip && b->Dock.Is_In_List(dock)) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+int HouseClass::Slot_Buildings_Owned(bool airstrip, TechnoTypeClass const * filter) const
 {
 	int count = 0;
 	for (int i = 0; i < BuildingTypes.Count(); i++) {
-		if (airstrip ? BuildingTypes[i]->IsAirstrip : BuildingTypes[i]->IsHelipad) {
-			count += MultiDock::Slot_Capacity_Contribution(ABQuantity.Value(i), BuildingTypes[i]->NumberOfDocks);
+		BuildingTypeClass const * btype = BuildingTypes[i];
+		if (!(airstrip ? btype->IsAirstrip : btype->IsHelipad)) {
+			continue;
 		}
+		if (airstrip && filter != NULL && filter->Dock.Count() > 0 && !filter->Dock.Is_In_List(btype)) {
+			continue;
+		}
+		count += MultiDock::Slot_Capacity_Contribution(ABQuantity.Value(i), btype->NumberOfDocks);
 	}
 	return(count);
 }
 
-int HouseClass::Slot_Aircraft_Owned(bool airstrip) const
+int HouseClass::Slot_Aircraft_Owned(bool airstrip, TechnoTypeClass const * filter) const
 {
 	int owned = 0;
 	for (int i = 0; i < AircraftTypes.Count(); i++) {
-		if (Slot_Aircraft_Matches(AircraftTypes[i], airstrip)) {
-			owned += AQuantity.Value(i);
+		AircraftTypeClass const * atype = AircraftTypes[i];
+		if (!Slot_Aircraft_Matches(atype, airstrip)) {
+			continue;
 		}
+		if (airstrip && filter != NULL && !Slot_Dock_Pool_Matches(atype, filter)) {
+			continue;
+		}
+		owned += AQuantity.Value(i);
 	}
 	return(owned);
 }
 
-int HouseClass::Slot_Aircraft_Queued(bool airstrip) const
+int HouseClass::Slot_Aircraft_Queued(bool airstrip, TechnoTypeClass const * filter) const
 {
 	int queued = 0;
 	for (int i = 0; i < Factories.Count(); i++) {
@@ -9364,9 +9418,14 @@ int HouseClass::Slot_Aircraft_Queued(bool airstrip) const
 			continue;
 		}
 		for (int q = 0; q < f->QueuedObjects.Count(); q++) {
-			if (Slot_Aircraft_Matches(f->QueuedObjects[q], airstrip)) {
-				queued++;
+			TechnoTypeClass const * qtype = f->QueuedObjects[q];
+			if (!Slot_Aircraft_Matches(qtype, airstrip)) {
+				continue;
 			}
+			if (airstrip && filter != NULL && !Slot_Dock_Pool_Matches(qtype, filter)) {
+				continue;
+			}
+			queued++;
 		}
 	}
 	return(queued);
@@ -9374,13 +9433,49 @@ int HouseClass::Slot_Aircraft_Queued(bool airstrip) const
 
 void HouseClass::Trim_Slot_Queue(bool airstrip)
 {
-	int const queued = Slot_Aircraft_Queued(airstrip);
+	if (airstrip) {
+		for (int t = 0; t < AircraftTypes.Count(); t++) {
+			AircraftTypeClass const * filter = AircraftTypes[t];
+			if (!Slot_Aircraft_Matches(filter, true)) {
+				continue;
+			}
+			int const queued = Slot_Aircraft_Queued(true, filter);
+			if (queued == 0) {
+				continue;
+			}
+			int excess = PadLimit::Excess_Queued(
+				Slot_Buildings_Owned(true, filter),
+				Slot_Aircraft_Owned(true, filter),
+				queued);
+			for (int i = Factories.Count() - 1; i >= 0 && excess > 0; i--) {
+				FactoryClass * f = Factories[i];
+				if (f == NULL || f->House != this) {
+					continue;
+				}
+				bool trimmed = false;
+				for (int q = f->QueuedObjects.Count() - 1; q >= 0 && excess > 0; q--) {
+					TechnoTypeClass const * qtype = f->QueuedObjects[q];
+					if (Slot_Aircraft_Matches(qtype, true) && Slot_Dock_Pool_Matches(qtype, filter)) {
+						f->QueuedObjects.Delete_Index(q);
+						excess--;
+						trimmed = true;
+					}
+				}
+				if (trimmed && PlayerPtr == this) {
+					Map.Column[0].Flag_To_Redraw();
+					Map.Column[1].Flag_To_Redraw();
+				}
+			}
+		}
+		return;
+	}
+	int const queued = Slot_Aircraft_Queued(false);
 	if (queued == 0) {
 		return;
 	}
 	int excess = PadLimit::Excess_Queued(
-		Slot_Buildings_Owned(airstrip),
-		Slot_Aircraft_Owned(airstrip),
+		Slot_Buildings_Owned(false),
+		Slot_Aircraft_Owned(false),
 		queued);
 	for (int i = Factories.Count() - 1; i >= 0 && excess > 0; i--) {
 		FactoryClass * f = Factories[i];
@@ -9389,7 +9484,7 @@ void HouseClass::Trim_Slot_Queue(bool airstrip)
 		}
 		bool trimmed = false;
 		for (int q = f->QueuedObjects.Count() - 1; q >= 0 && excess > 0; q--) {
-			if (Slot_Aircraft_Matches(f->QueuedObjects[q], airstrip)) {
+			if (Slot_Aircraft_Matches(f->QueuedObjects[q], false)) {
 				f->QueuedObjects.Delete_Index(q);
 				excess--;
 				trimmed = true;
@@ -9476,9 +9571,9 @@ bool HouseClass::Is_Pad_Aircraft_Full(TechnoTypeClass const * type) const
 		return(false);
 	}
 	return(PadLimit::Is_Full(
-		Slot_Buildings_Owned(airstrip),
-		Slot_Aircraft_Owned(airstrip),
-		Slot_Aircraft_Queued(airstrip)));
+		Slot_Buildings_Owned(airstrip, airstrip ? type : NULL),
+		Slot_Aircraft_Owned(airstrip, airstrip ? type : NULL),
+		Slot_Aircraft_Queued(airstrip, airstrip ? type : NULL)));
 }
 
 
@@ -10237,8 +10332,8 @@ void HouseClass::Recalc_Radar_Availability(void)
 						if (b->CurrentMission != MISSION_DECONSTRUCTION && b->MissionQueue != MISSION_DECONSTRUCTION) {
 							if (b->StunDuration == 0) {
 								radar_on = true;
+								break;
 							}
-							break;
 						}
 					}
 				}
@@ -11270,12 +11365,12 @@ void HouseClass::Update_Present_Super_Weapons(void)
 						if (!b->IsInLimbo && b->IsActive && b->House->Fetch_ID() == Fetch_ID()) {
 							for (int k = 0; k < 3; k++) {
 								BuildingTypeClass const * upgrade = b->Upgrades[k];
-								if (upgrade != NULL && (upgrade->SuperWeapon == s || upgrade->SuperWeapon2 == s)) {
+								if (upgrade != NULL && (upgrade->SuperWeapon == s || upgrade->SuperWeapon2 == s || upgrade->SuperWeapon3 == s)) {
 									present = true;
 									if (!enabled) enabled = b->IsOn && !Tacitus::Bars_Level(this, upgrade);
 								}
 							}
-							if (b->Fetch_Super_Weapon() == s || b->Fetch_Super_Weapon2() == s) {
+							if (b->Fetch_Super_Weapon() == s || b->Fetch_Super_Weapon2() == s || Fetch_Building_Super_Weapon3(b) == s) {
 								present = true;
 								if (enabled) break;
 								enabled = b->IsOn && !Tacitus::Bars_Level(this, b->Class);
@@ -11348,10 +11443,10 @@ void HouseClass::Enable_Available_Super_Weapons(void)
 				for (int j = Buildings.Count() - 1; j >= 0 && !switched_on; j--) {
 					BuildingClass * b = Buildings[j];
 					if (b->IsActive && b->House == this && !b->IsInLimbo) {
-						bool grants = (b->Fetch_Super_Weapon() == s || b->Fetch_Super_Weapon2() == s);
+						bool grants = (b->Fetch_Super_Weapon() == s || b->Fetch_Super_Weapon2() == s || Fetch_Building_Super_Weapon3(b) == s);
 						for (int k = 0; k < BUILDING_UPGRADE_MAX && !grants; k++) {
 							BuildingTypeClass const * upgrade = b->Upgrades[k];
-							grants = (upgrade != NULL && (upgrade->SuperWeapon == s || upgrade->SuperWeapon2 == s));
+							grants = (upgrade != NULL && (upgrade->SuperWeapon == s || upgrade->SuperWeapon2 == s || upgrade->SuperWeapon3 == s));
 						}
 						if (grants) {
 							present = true;

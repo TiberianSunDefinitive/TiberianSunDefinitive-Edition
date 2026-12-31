@@ -556,6 +556,38 @@ Matrix3D STDMETHODCALLTYPE TunnelLocomotionClass::Draw_Matrix(int * key)
 
 
 /// <summary>
+/// Fetches the stage of the dig cycle as the drawing of a 3D model knows it. Turning toward the
+/// destination is still standing on the ground.
+/// </summary>
+/// <returns>The stage.</returns>
+DigPose::Stage TunnelLocomotionClass::Dig_Stage(void) const
+{
+	switch (State) {
+		case STATE_DIGGING_IN:
+			return(DigPose::GOES_IN);
+
+		case STATE_DESCENDING:
+			return(DigPose::SINKS);
+
+		case STATE_TUNNELING:
+			return(DigPose::UNDER);
+
+		case STATE_ASCENDING:
+			return(DigPose::RISES);
+
+		case STATE_EMERGING:
+			return(DigPose::COMES_OUT);
+
+		case STATE_ABORTING:
+			return(DigPose::CALLED_BACK);
+
+		default:
+			return(DigPose::LEVEL);
+	}
+}
+
+
+/// <summary>
 /// Returns the vertical pixel offset that sinks or raises the sprite for the current dig phase,
 /// derived from the terrain-height delta and the rotation progress.
 /// </summary>

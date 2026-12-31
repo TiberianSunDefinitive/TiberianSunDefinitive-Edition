@@ -108,8 +108,8 @@ void Windows_Message_Handler(void)
 	/*
 	**	Process windows messages until the message queue is exhuasted.
 	*/
-	while (PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE)) {
-		if (!GetMessage( &msg, NULL, 0, 0 )) {
+	while (PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE)) {
+		if (!GetMessageW( &msg, NULL, 0, 0 )) {
 			return;
 		}
 
@@ -124,7 +124,7 @@ void Windows_Message_Handler(void)
 		*/
 		bool processed = false;
 		for (int index = 0; index < _ModelessDialogs.Count(); index++) {
-			if (IsDialogMessage(_ModelessDialogs[index], &msg)) {
+			if (IsDialogMessageW(_ModelessDialogs[index], &msg)) {
 				processed = true;
 				break;
 			}
@@ -138,7 +138,7 @@ void Windows_Message_Handler(void)
 		*/
 		for (int aindex = 0; aindex < _Accelerators.Count(); aindex++) {
 			//if (_Accelerators[aindex].Window) {
-				if (TranslateAccelerator(_Accelerators[aindex].Window, _Accelerators[aindex].Accelerator, &msg)) {
+				if (TranslateAcceleratorW(_Accelerators[aindex].Window, _Accelerators[aindex].Accelerator, &msg)) {
 					processed = true;
 					break;
 				}
@@ -160,8 +160,17 @@ void Windows_Message_Handler(void)
 		**	it in the normal fashion. The message will appear in the window message handler
 		**	for the window that it was directed to.
 		*/
-		TranslateMessage(&msg);
-		DispatchMessage(&msg);
+		MSG cmsg;
+		bool const key_down = (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN);
+		bool const had_char = key_down && PeekMessageW(&cmsg, msg.hwnd, WM_CHAR, WM_CHAR, PM_NOREMOVE) != 0;
+		bool const translated = TranslateMessage(&msg) != 0;
+		DispatchMessageW(&msg);
+		// Keep a translated WM_CHAR paired right after its WM_KEYDOWN even when posted messages sit behind it.
+		if (key_down && translated && !had_char) {
+			while (PeekMessageW(&cmsg, msg.hwnd, WM_CHAR, WM_CHAR, PM_REMOVE)) {
+				DispatchMessageW(&cmsg);
+			}
+		}
 	}
 
 	/*

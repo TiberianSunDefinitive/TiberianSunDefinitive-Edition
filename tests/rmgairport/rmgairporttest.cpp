@@ -27,6 +27,12 @@ static void Check(bool condition, char const * what)
 int main()
 {
 	using namespace RMGAirport;
+	Config strip;
+	strip.BushWeight = 0;
+	strip.ClosedWeight = 1;
+	Check(Smaller_Strip(strip, Archetype::MUNICIPAL) == Archetype::CLOSED
+		&& Smaller_Strip(strip, Archetype::CLOSED) == Archetype::CLOSED, "a disabled bush strip is never a fallback");
+	Check(Clear_Of_Start(20, 0, 15, 11, 0, 0) && !Clear_Of_Start(19, 0, 15, 11, 0, 0), "keep twenty cells to the first runway cell");
 
 	// Default config stays disabled for theaters without [Airports].
 	Config const def;

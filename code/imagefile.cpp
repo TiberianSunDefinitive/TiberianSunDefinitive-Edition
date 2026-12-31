@@ -31,14 +31,16 @@ template<typename T> void Release(T *& object)
 }
 
 
-IWICImagingFactory * Make_Factory(bool & uninit)
+static LONG volatile s_factory_tls_slot = -1;
+static LONG volatile s_com_tls_slot = -1;
+
+LONG Ensure_Tls_Slot(LONG volatile & slot_storage)
 {
-	static LONG volatile s_tls_slot = -1;
-	LONG slot = s_tls_slot;
+	LONG slot = slot_storage;
 	if (slot < 0) {
 		DWORD const created = TlsAlloc();
 		if (created != TLS_OUT_OF_INDEXES) {
-			LONG const prev = InterlockedCompareExchange(&s_tls_slot, (LONG)created, -1);
+			LONG const prev = InterlockedCompareExchange(&slot_storage, (LONG)created, -1);
 			if (prev >= 0) {
 				TlsFree(created);
 				slot = prev;
@@ -47,24 +49,37 @@ IWICImagingFactory * Make_Factory(bool & uninit)
 			}
 		}
 	}
+	return(slot);
+}
+
+
+IWICImagingFactory * Make_Factory(bool & uninit)
+{
+	LONG const factory_slot = Ensure_Tls_Slot(s_factory_tls_slot);
+	LONG const com_slot = Ensure_Tls_Slot(s_com_tls_slot);
 	uninit = false;
-	IWICImagingFactory * cached = (slot >= 0) ? (IWICImagingFactory *)TlsGetValue((DWORD)slot) : nullptr;
+	IWICImagingFactory * cached = (factory_slot >= 0) ? (IWICImagingFactory *)TlsGetValue((DWORD)factory_slot) : nullptr;
 	if (cached != nullptr) {
 		cached->AddRef();
 		return(cached);
 	}
-	HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	HRESULT const hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
 	if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
 		return(nullptr);
 	}
+	bool const com_initialized = SUCCEEDED(hr);
 	if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&cached)))) {
+		if (com_initialized) {
+			CoUninitialize();
+		}
 		return(nullptr);
 	}
-	if (slot >= 0) {
-		TlsSetValue((DWORD)slot, cached);
+	if (factory_slot >= 0 && com_slot >= 0) {
+		TlsSetValue((DWORD)factory_slot, cached);
+		TlsSetValue((DWORD)com_slot, reinterpret_cast<LPVOID>(static_cast<uintptr_t>(com_initialized ? 1u : 0u)));
 		cached->AddRef();
 	} else {
-		uninit = SUCCEEDED(hr);
+		uninit = com_initialized;
 	}
 	return(cached);
 }
@@ -218,4 +233,40 @@ bool Image_Read_Memory(uint8_t const * data, size_t size, std::vector<uint32_t> 
 	Release(factory);
 	if (uninit) CoUninitialize();
 	return(ok);
+}
+
+
+ScreenCapLogic::Timestamp Image_Current_Local_Timestamp(void)
+{
+	SYSTEMTIME st = {};
+	GetLocalTime(&st);
+	return {
+		static_cast<int>(st.wYear),
+		static_cast<int>(st.wMonth),
+		static_cast<int>(st.wDay),
+		static_cast<int>(st.wHour),
+		static_cast<int>(st.wMinute),
+		static_cast<int>(st.wSecond)
+	};
+}
+
+
+void Image_Shutdown_Thread(void)
+{
+	LONG const factory_slot = s_factory_tls_slot;
+	LONG const com_slot = s_com_tls_slot;
+	if (factory_slot >= 0) {
+		IWICImagingFactory * cached = (IWICImagingFactory *)TlsGetValue((DWORD)factory_slot);
+		if (cached != nullptr) {
+			TlsSetValue((DWORD)factory_slot, nullptr);
+			cached->Release();
+		}
+	}
+	if (com_slot >= 0) {
+		uintptr_t const com_initialized = reinterpret_cast<uintptr_t>(TlsGetValue((DWORD)com_slot));
+		if (com_initialized != 0) {
+			TlsSetValue((DWORD)com_slot, nullptr);
+			CoUninitialize();
+		}
+	}
 }

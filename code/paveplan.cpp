@@ -27,6 +27,7 @@
 #include "event.h"
 #include "factory.h"
 #include "globals.h"
+#include "gputerrain.h"
 #include "house.h"
 #include "hud.h"
 #include "isotype.h"
@@ -150,6 +151,9 @@ namespace
 			next.Recalc_Attributes();
 		}
 		cellref.Recalc_Attributes();
+		if (!ScenarioInit) {
+			GpuTerrain_Note_Ground_Change(cell.Y, cell.Y);
+		}
 	}
 
 

@@ -32,6 +32,17 @@ struct ProfileMissionType
 };
 
 /*
+ * The last finished cloud backup of a profile.
+ */
+struct ProfileBackupType
+{
+	std::string When;		// Local time, YYYY-MM-DD HH:MM:SS; empty when there has been none.
+	int Saves = 0;
+	unsigned long long Bytes = 0;
+	int LeftOut = 0;		// Files the cloud had no room for.
+};
+
+/*
  * A player profile is a folder under the user directory, Profiles\<name>\, holding what
  * belongs to one player: saved games, key bindings, gameplay options, campaign progress and
  * statistics. Video and audio settings stay in the shared SUN.INI, since they describe the
@@ -56,9 +67,20 @@ class ProfileClass
 
 		bool Select(char const * name);
 		bool Create(char const * name);
+		int Menu_Theme(char const * name, int fallback) const;
+
+		// Whether this profile backs itself up to the cloud in the menus, and its last backup.
+		bool Auto_Backup(void) const;
+		void Set_Auto_Backup(bool on) const;
+		// Whether the last sign-in was with an Epic account, which a backup needs to be restored on another PC.
+		bool Cloud_Account(void) const;
+		void Set_Cloud_Account(bool on) const;
+		ProfileBackupType Last_Backup(void) const;
+		void Note_Backup(ProfileBackupType const & backup) const;	// Stamped with the current time.
 		std::vector<std::string> List(void) const;
 
 		std::string const & Name(void) const {return(ActiveName);}
+		std::string Root(void) const;
 		std::string Directory(void) const;
 		std::string Saves_Directory(void) const;
 		std::string File_Name(char const * file) const;
@@ -86,12 +108,18 @@ class ProfileClass
 		 * record is the profile's CAMPAIGN.INI; a profile with none reads as nothing completed.
 		 */
 		bool Load_Campaign_Record(INIClass & ini) const;
+		bool Save_Campaign_Record(INIClass const & ini) const;
 		static ProfileMissionType Mission_Record(INIClass const & ini, int campaign, char const * scenario_name);
+		static bool Merge_Mission_Rank(INIClass & ini, int campaign, char const * scenario_name, int rank);
 
 		// The skirmish setup the player left behind: map, seats, rules, money. Kept whole in
 		// SKIRMISH.INI so the screen can put every choice back the way it was.
 		bool Load_Skirmish(INIClass & ini) const;
 		bool Save_Skirmish(INIClass const & ini) const;
+
+		// The same for the map editor's page, MAPEDIT.INI. Load_Live_Play is false when the profile has none yet.
+		bool Load_Live_Play(INIClass & ini) const;
+		bool Save_Live_Play(INIClass const & ini) const;
 
 		// The World Domination Tour record, WDT.INI. Load_WDT is false when the profile has none yet.
 		bool Load_WDT(INIClass & ini) const;
@@ -107,7 +135,6 @@ class ProfileClass
 		bool Reset_Commanders(void) const;
 
 	private:
-		std::string Root(void) const;
 		void Migrate_From_Legacy(void) const;
 
 		std::string ActiveName;

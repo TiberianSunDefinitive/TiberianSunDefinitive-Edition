@@ -1061,7 +1061,7 @@ namespace AIProfile {
 		return("Noted: you played a measured defensive game");
 	}
 
-	/// Plain-English habit lines for the Commander Dossier screen.
+	/// Plain-English habit lines for the commanders page, which draws the unit mix and the attack routes as gauges.
 	inline void Format_Dossier_Lines(HabitRecord const & habits, std::vector<std::string> & out)
 	{
 		out.clear();
@@ -1083,41 +1083,8 @@ namespace AIProfile {
 			out.push_back("Rarely attacks enemy bases directly.");
 		}
 
-		if (Unit_Mix_Sum(habits) > 0) {
-			std::snprintf(buf, sizeof(buf), "Seen forces: %d%% infantry, %d%% vehicles, %d%% aircraft.",
-				habits.InfantryPct, habits.VehiclePct, habits.AircraftPct);
-			out.push_back(buf);
-
-			std::string specials;
-			if (habits.ArtilleryPct >= 15) {
-				char part[48];
-				std::snprintf(part, sizeof(part), "artillery (%d%%)", habits.ArtilleryPct);
-				specials += part;
-			}
-			if (habits.StealthPct >= 15) {
-				char part[48];
-				std::snprintf(part, sizeof(part), "%sstealth (%d%%)", specials.empty() ? "" : ", ", habits.StealthPct);
-				specials += part;
-			}
-			if (habits.EngineerPct >= 8) {
-				char part[48];
-				std::snprintf(part, sizeof(part), "%sengineers (%d%%)", specials.empty() ? "" : ", ", habits.EngineerPct);
-				specials += part;
-			}
-			if (!specials.empty()) {
-				out.push_back("Specialists spotted: " + specials + ".");
-			}
-		}
-
-		if (Approach_Sum(habits) > 0) {
-			int best = 0;
-			for (int i = 1; i < APPROACH_COUNT; i++) {
-				if (habits.ApproachPct[i] > habits.ApproachPct[best]) {
-					best = i;
-				}
-			}
-			std::snprintf(buf, sizeof(buf), "Favoured approach: %s (%d%%).",
-				Approach_Phrase(best), habits.ApproachPct[best]);
+		if (habits.EngineerPct >= 8) {
+			std::snprintf(buf, sizeof(buf), "Engineers: %d%% of the forces seen.", habits.EngineerPct);
 			out.push_back(buf);
 		}
 

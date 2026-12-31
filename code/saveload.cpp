@@ -44,6 +44,8 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "badlandsfloodruntime.h"
+#include "gasvents.h"
 #include "habitatmap.h"
 #include "simcache.h"
 
@@ -51,6 +53,7 @@
 #include "savestamps.h"
 #include "sidebarside.h"
 #include <atomic>
+#include <optional>
 #include <random>
 
 #include "_logic.h"
@@ -73,10 +76,13 @@
 #include "beacon.h"
 #include "flare.h"
 #include "buildplan.h"
+#include "buildlevelplan.h"
 #include "paveplan.h"
+#include "queue.h"
 #include "wallrise.h"
 #include "collapsefx.h"
 #include "infantryphysicsfx.h"
+#include "plantfall.h"
 #include "structfx.h"
 #include "hitsparks.h"
 #include "rollerfx.h"
@@ -84,6 +90,9 @@
 #include "leapfx.h"
 #include "gpubirds.h"
 #include "gpucrowds.h"
+#include "gpumesh.h"
+#include "gpusprite.h"
+#include "gputerrain.h"
 #include "roadtraffic.h"
 #include "simcrowd.h"
 #include "shaderfx.h"
@@ -97,25 +106,37 @@
 #include "animtype.h"
 #include "blight.h"
 #include "building.h"
+#include "bridge3d.h"
+#include "building3d.h"
+#include "lowbridge3d.h"
+#include "narrowbridge3d.h"
+#include "tunnel3d.h"
 #include "builtype.h"
 #include "bullet.h"
 #include "bullettype.h"
 #include "cell.h"
 #include "cheats.h"
 #include "classlist.h"
+#include "commander.h"
 #include "data.h"
 #include "dbgprint.h"
+#include "devoptions.h"
 #include "empulse.h"
 #include "enviro.h"
 #include "factory.h"
 #include "fog.h"
 #include "gamedirs.h"
 #include "globals.h"
+#include "liveplay.h"
+#include "liveplayfield.h"
 #include "goptions.h"
 #include "houstype.h"
 #include "hud.h"
 #include "ilinkstm.h"
 #include "infantry.h"
+#include "creature3d.h"
+#include "sign3d.h"
+#include "infantry3d.h"
 #include "infatype.h"
 #include "init.h"
 #include "ion.h"
@@ -129,11 +150,15 @@
 #include "particle.h"
 #include "partsys.h"
 #include "psystype.h"
+#include "psoahead.h"
+#include "hdpictures.h"
+#include "video.h"
 #include "ptype.h"
 #include "objective.h"
 #include "renderinterp.h"
 #include "revent.h"
 #include "rules.h"
+#include "savehighlights.h"
 #include "savemgr.h"
 #include "savestream.h"
 #include "savever.h"
@@ -165,6 +190,8 @@
 #include "terrtype.h"
 #include "tevent.h"
 #include "tiberium.h"
+#include "tiberium3d.h"
+#include "treemesh.h"
 #include "trigger.h"
 #include "trigsound.h"
 #include "kamikazetracker.h"
@@ -177,6 +204,7 @@
 #include "vanim.h"
 #include "vanimtype.h"
 #include "vein.h"
+#include "vehicle3d.h"
 #include "veinslope.h"
 #include "vox.h"
 #include "warhead.h"
@@ -747,7 +775,16 @@ static unsigned int const SaveFormat_UrbanCiviliansWaveC = 0x000274;
 static unsigned int const SaveFormat_UrbanCiviliansWaveE = 0x000275;
 static unsigned int const SaveFormat_TileAllowBuilding = 0x000276;
 
-static_assert(SaveFormat_TileAllowBuilding == SaveStamps::Newest && SaveFormat_TileAllowBuilding == SaveStamps::Tile_Allow_Building, "the newest stamp constant and savestamps.h must agree");
+static unsigned int const SaveFormat_BadlandsFlood = 0x000277;
+static unsigned int const SaveFormat_BuildingLevel = 0x000278;
+static unsigned int const SaveFormat_TurnsPostsPads = 0x000279;
+static_assert(SaveFormat_TurnsPostsPads == SaveStamps::Newest && SaveFormat_TurnsPostsPads == SaveStamps::Turns_Posts_Pads);
+static_assert(SaveFormat_BuildingLevel + 1 == SaveFormat_TurnsPostsPads, "stamps are consecutive");
+static_assert(SaveFormat_BuildingLevel == SaveStamps::Building_Level, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_BadlandsFlood + 1 == SaveFormat_BuildingLevel, "stamps are consecutive");
+static_assert(SaveFormat_BadlandsFlood == SaveStamps::Badlands_Flood, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_TileAllowBuilding + 1 == SaveFormat_BadlandsFlood, "stamps are consecutive");
+static_assert(SaveFormat_TileAllowBuilding == SaveStamps::Tile_Allow_Building, "the newest stamp constant and savestamps.h must agree");
 static_assert(SaveFormat_UrbanCiviliansWaveE + 1 == SaveFormat_TileAllowBuilding, "stamps are consecutive");
 static_assert(SaveFormat_UrbanCiviliansWaveE == SaveStamps::Urban_Civilians_WaveE, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_UrbanCiviliansWaveC + 1 == SaveFormat_UrbanCiviliansWaveE, "stamps are consecutive");
@@ -881,8 +918,17 @@ static_assert(SaveFormat_Rulesets == SaveStamps::Run_First, "savestamps.h starts
  * release number is date based and has no say in it.
  */
 unsigned int ExpectedGameVersion = SaveStamps::Newest;
+static std::uint32_t LoadedFlood = 0;
 
 namespace {
+
+struct WdtStreamMeta
+{
+	uint32_t Version;
+	int32_t Territory;
+	int32_t Cycle;
+	int32_t Side;
+};
 
 RunIdentity::Id ActiveRunId{};
 std::atomic<uint64_t> RunIdCounter{1};
@@ -1602,6 +1648,10 @@ static bool Get_All(IStream *stream, bool save_net)
 		return(false);
 	}
 
+	// After a load, older builds left the way closed where a wall fell.
+	if (LoadedSaveVersion < SaveFormat_TurnsPostsPads) {
+		Map.Zone_Reset();
+	}
 	Map.Reset_All_Subzones();
 	if (FAILED(Logic.Load(stream))) {
 		return(false);
@@ -1874,9 +1924,10 @@ static bool Get_All(IStream *stream, bool save_net)
 		Warheads[index]->Read_Visceroid_Chance(*RuleINI);
 		Warheads[index]->Read_Tiberium_Heal_Only(*RuleINI);
 	}
-	// Neither are GasVent=, LivingRound=, and TrafficSignal=.
+	// Neither are GasVent=, RailPillar=, LivingRound=, and TrafficSignal=.
 	for (int index = 0; index < TerrainTypes.Count(); index++) {
 		TerrainTypes[index]->Read_Gas_Vent(*RuleINI);
+		TerrainTypes[index]->Read_Rail_Pillar(*RuleINI);
 		TerrainTypes[index]->Read_Living_Round(*RuleINI);
 		TerrainTypes[index]->Read_Traffic_Signal(*RuleINI);
 	}
@@ -1885,9 +1936,14 @@ static bool Get_All(IStream *stream, bool save_net)
 		CCINIClass modeini;
 		bool const overlay = GameModes::Rules_Overlay(modeini);
 		for (int index = 0; index < BuildingTypes.Count(); index++) {
-			BuildingTypes[index]->Read_Multi_Dock(*RuleINI);
+			BuildingTypeClass * type = BuildingTypes[index];
+			type->Read_Multi_Dock(*RuleINI);
+			// HTOL.INI supplies apron offsets. Keep older saves on their original foundation.
+			if (type->IsAirstrip && ArtINI.Get_BSizeType(type->Name(), "Foundation", type->Size) == type->Size) {
+				type->Read_Multi_Dock(ArtINI);
+			}
 			if (overlay) {
-				BuildingTypes[index]->Read_Multi_Dock(modeini);
+				type->Read_Multi_Dock(modeini);
 			}
 		}
 	}
@@ -1983,6 +2039,19 @@ static bool Get_All(IStream *stream, bool save_net)
 		}
 	}
 	{
+		// SuperWeapon3 is rules-only (never serialized in BuildingTypeClass::Serialize); refresh from rules on load.
+		CCINIClass modeini;
+		bool const overlay = GameModes::Rules_Overlay(modeini);
+		for (int index = 0; index < BuildingTypes.Count(); index++) {
+			BuildingTypeClass * btype = BuildingTypes[index];
+			btype->SuperWeapon3 = SUPER_NONE;
+			btype->SuperWeapon3 = RuleINI->Get_SuperWeaponType(btype->Name(), "SuperWeapon3", btype->SuperWeapon3);
+			if (overlay) {
+				btype->SuperWeapon3 = modeini.Get_SuperWeaponType(btype->Name(), "SuperWeapon3", btype->SuperWeapon3);
+			}
+		}
+	}
+	{
 		// The movement keys only the Definitive overlay sets, the base units' names and the pace of the civilian hospital and repair bay are not saved; the ruleset the save was played on decides them.
 		CCINIClass modeini;
 		bool const overlay = GameModes::Rules_Overlay(modeini);
@@ -2033,14 +2102,18 @@ static bool Get_All(IStream *stream, bool save_net)
 		}
 	}
 	{
-		// The unit behaviour keys follow the save's ruleset too. ApproachGiveUpFrames is saved, but a
-		// save made before the original became its default carries the old value, so it is re-read.
+		// The unit behaviour keys follow the save's ruleset too. ApproachGiveUpFrames and InfantryPhysics
+		// are saved, but a save made before the original became their default carries the old value, so
+		// they are re-read.
 		CCINIClass modeini;
 		bool const overlay = GameModes::Rules_Overlay(modeini);
 		Rule->ApproachGiveUpFrames = 0;
+		Rule->IsInfantryPhysics = false;
 		Rule->EnableTriggerKeepsTimer = true;
 		Rule->AIAntiAirSecondWeapon = true;
 		Rule->ChargeThroughLowPower = true;
+		Rule->VehiclesBackOut = true;
+		Rule->VehiclesKeepDistance = true;
 		Rule->PrerequisitesRevoke = true;
 		Rule->PowerPlantToggle = true;
 		Rule->StopGuardsInPlace = true;
@@ -2094,9 +2167,12 @@ static bool Get_All(IStream *stream, bool save_net)
 		for (int pass = 0; pass < (overlay ? 2 : 1); pass++) {
 			CCINIClass const & ini = (pass == 0) ? *RuleINI : modeini;
 			Rule->ApproachGiveUpFrames = std::max(0, ini.Get_Int("General", "ApproachGiveUpFrames", Rule->ApproachGiveUpFrames));
+			Rule->IsInfantryPhysics = ini.Get_Bool("General", "InfantryPhysics", Rule->IsInfantryPhysics);
 			Rule->EnableTriggerKeepsTimer = ini.Get_Bool("General", "EnableTriggerKeepsTimer", Rule->EnableTriggerKeepsTimer);
 			Rule->AIAntiAirSecondWeapon = ini.Get_Bool("General", "AIAntiAirSecondWeapon", Rule->AIAntiAirSecondWeapon);
 			Rule->ChargeThroughLowPower = ini.Get_Bool("General", "ChargeThroughLowPower", Rule->ChargeThroughLowPower);
+			Rule->VehiclesBackOut = ini.Get_Bool("General", "VehiclesBackOut", Rule->VehiclesBackOut);
+			Rule->VehiclesKeepDistance = ini.Get_Bool("General", "VehiclesKeepDistance", Rule->VehiclesKeepDistance);
 			Rule->PrerequisitesRevoke = ini.Get_Bool("General", "PrerequisitesRevoke", Rule->PrerequisitesRevoke);
 			Rule->PowerPlantToggle = ini.Get_Bool("General", "PowerPlantToggle", Rule->PowerPlantToggle);
 			Rule->StopGuardsInPlace = ini.Get_Bool("General", "StopGuardsInPlace", Rule->StopGuardsInPlace);
@@ -2147,6 +2223,9 @@ static bool Get_All(IStream *stream, bool save_net)
 			Rule->SensorArrayAccuracy = std::clamp(ini.Get_Int("General", "SensorArrayAccuracy", Rule->SensorArrayAccuracy), 0, 100);
 			Rule->HalfCliffSight = std::clamp(ini.Get_Int("General", "HalfCliffSight", Rule->HalfCliffSight), 0, 100);
 			Rule->TertiaryWeapons = ini.Get_Bool("General", "TertiaryWeapons", Rule->TertiaryWeapons);
+		}
+		if (Session.Type == GAME_SKIRMISH && DevOptions.Enabled && !DevOptions.InfantryPhysics) {
+			Rule->IsInfantryPhysics = false;
 		}
 		for (int index = 0; index < UnitTypes.Count(); index++) {
 			UnitTypes[index]->IsSeesOverWalls = RuleINI->Get_Bool(UnitTypes[index]->Name(), "SeesOverWalls", false);
@@ -2225,25 +2304,37 @@ static bool Get_All(IStream *stream, bool save_net)
  *   12/28/1994 BR : Created.                                              *
  *   02/27/1996 JLB : Uses simpler game control value save operation.      *
  *=========================================================================*/
-bool Save_Game(const char *file_name, char const * descr)
+static bool Write_Game(char const * file_name, char const * descr, IStorage * memory)
 {
 	WCHAR name[MAX_PATH];
 
+	if (!memory) Commander::Auto_Backup_Stop();
 	DebugString("\nSAVING GAME [%s - %s]\n", file_name, descr);
 
 	Swizzler.Assign_ID(&BlubCell, BlubCellID);
 
-	MultiByteToWideChar(0,0, Saved_Game_Name(file_name).c_str(), -1, name, sizeof(name)/sizeof(WCHAR));
+	if (!memory && MultiByteToWideChar(0,0, Saved_Game_Name(file_name).c_str(), -1, name, sizeof(name)/sizeof(WCHAR)) == 0) {
+		DebugString("\t***** The name of the save cannot be used\n");
+		return(false);
+	}
 
 	/*
-	**	Open the file
+	**	Open a temporary file beside the target so a crash or full disk never destroys the old save.
 	*/
+	std::wstring const tmp_name = memory ? std::wstring() : std::wstring(name) + L".tmp";
 	DebugString("Creating DocFile\n");
-	IStoragePtr storage;
-	if (FAILED(StgCreateDocfile(name, STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, &storage))) {
+	IStoragePtr storage(memory);
+	if (!memory && FAILED(StgCreateDocfile(tmp_name.c_str(), STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, &storage))) {
 		DebugString("\t***** FAILED!\n");
 		return(false);
 	}
+	auto const fail_save = [&](void) {
+		storage.Release();
+		if (!memory) {
+			DeleteFileW(tmp_name.c_str());
+		}
+		return(false);
+	};
 
 
 	/*
@@ -2283,21 +2374,22 @@ bool Save_Game(const char *file_name, char const * descr)
 	DebugString("Saving version information\n");
 	if (FAILED(info.Save(storage))) {
 		DebugString("\t***** FAILED!\n");
-		return(false);
+		return(fail_save());
 	}
 
 	DebugString("Creating content stream\n");
 	IStreamPtr content;
 	if (FAILED(storage->CreateStream(L"CONTENTS", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &content))) {
 		DebugString("\t***** FAILED!\n");
-		return(false);
+		return(fail_save());
 	}
 
 	DebugString("Linking content stream to compressor\n");
 	ILinkStreamPtr link;
 	if (FAILED(link.CreateInstance(CLSID_CompressStream, NULL, CLSCTX_INPROC_SERVER)) || FAILED(link->Link_Stream(content))) {
 		DebugString("\t***** FAILED!\n");
-		return(false);
+		content.Release();
+		return(fail_save());
 	}
 	IStreamPtr stream(link);
 
@@ -2312,11 +2404,20 @@ bool Save_Game(const char *file_name, char const * descr)
 	DebugString("Unlinking content stream from compressor\n");
 	if (FAILED(link->Unlink_Stream(NULL))) {
 		DebugString("\t***** FAILED!\n");
-		return(false);
+		stream.Release();
+		link.Release();
+		content.Release();
+		return(fail_save());
 	}
 
 	DebugString("Releasing content stream\n");
+	stream.Release();
+	link.Release();
 	content.Release();
+
+	if (!res) {
+		return(fail_save());
+	}
 
 	/*
 	**	The session seed the weather director hashes its schedule from, then the scenario's
@@ -2328,10 +2429,13 @@ bool Save_Game(const char *file_name, char const * descr)
 		IStreamPtr weather;
 		int seed = Seed;
 		ULONG written = 0;
-		if (FAILED(storage->CreateStream(L"WEATHERSEED", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &weather))
-			|| FAILED(weather->Write(&seed, sizeof(seed), &written)) || written != sizeof(seed)
-			|| !IonStormClass::Weather_Config_Write(weather)) {
+		bool const ok = SUCCEEDED(storage->CreateStream(L"WEATHERSEED", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &weather))
+			&& SUCCEEDED(weather->Write(&seed, sizeof(seed), &written)) && written == sizeof(seed)
+			&& IonStormClass::Weather_Config_Write(weather);
+		weather = nullptr;
+		if (!ok) {
 			DebugString("	***** FAILED to write the weather seed stream\n");
+			return(fail_save());
 		}
 	}
 
@@ -2342,23 +2446,35 @@ bool Save_Game(const char *file_name, char const * descr)
 	*/
 	{
 		IStreamPtr beacons;
-		if (FAILED(storage->CreateStream(L"BEACONS", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &beacons)) || !Beacon_Save(beacons)) {
+		bool const ok = SUCCEEDED(storage->CreateStream(L"BEACONS", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &beacons))
+			&& Beacon_Save(beacons);
+		beacons = nullptr;
+		if (!ok) {
 			DebugString("	***** FAILED to write the beacons stream\n");
+			return(fail_save());
 		}
 	}
 
 	{
 		IStreamPtr flares;
-		if (FAILED(storage->CreateStream(L"FLARES", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &flares)) || !Flare::Save(flares)) {
+		bool const ok = SUCCEEDED(storage->CreateStream(L"FLARES", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &flares))
+			&& Flare::Save(flares);
+		flares = nullptr;
+		if (!ok) {
 			DebugString("\t***** FAILED to write the flares stream\n");
+			return(fail_save());
 		}
 	}
 
 	// The computer houses' memory (aimemory.h), in a stream of its own like the beacons; read only from this stamp on.
 	{
-		IStreamPtr memory;
-		if (FAILED(storage->CreateStream(L"AIMEMORY", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &memory)) || !AIMemory::Save(memory)) {
+		IStreamPtr ai;
+		bool const ok = SUCCEEDED(storage->CreateStream(L"AIMEMORY", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &ai))
+			&& AIMemory::Save(ai);
+		ai = nullptr;
+		if (!ok) {
 			DebugString("\t***** FAILED to write the computer memory stream\n");
+			return(fail_save());
 		}
 	}
 
@@ -2367,55 +2483,68 @@ bool Save_Game(const char *file_name, char const * descr)
 		IStreamPtr cheats;
 		bool const written = SUCCEEDED(storage->CreateStream(L"CHEATS", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &cheats))
 			&& Cheats::Save(cheats);
+		cheats = nullptr;
 
 		// Without the stream the file would load as a rated match, so an unrated match keeps no such save.
-		if (!written && Cheats::Match_Unrated()) {
+		if (!written) {
 			DebugString("\t***** FAILED to write the cheats stream!\n");
-			cheats.Release();
-			storage.Release();
-			DeleteFileW(name);
-			return(false);
+			return(fail_save());
 		}
 	}
 
 	// Mark saves made during a World Domination Tour battle so load menus can separate and badge them.
 	if (Session.IsWDT) {
 		IStreamPtr wdt;
-		if (SUCCEEDED(storage->CreateStream(L"WDT", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &wdt))) {
-			struct WdtStreamMeta {
-				uint32_t Version;
-				int32_t Territory;
-				int32_t Cycle;
-				int32_t Side;
-			} meta = {1u, -1, 0, 0};
-			int territory = -1, cycle = 0, side = 0;
-			WDT_Active_Battle_Meta(territory, cycle, side);
-			meta.Territory = territory;
-			meta.Cycle = cycle;
-			meta.Side = side;
-			ULONG written_bytes = 0;
-			wdt->Write(&meta, sizeof(meta), &written_bytes);
-		} else {
+		ULONG written_bytes = 0;
+		WdtStreamMeta meta = {1u, -1, 0, 0};
+		int territory = -1, cycle = 0, side = 0;
+		WDT_Active_Battle_Meta(territory, cycle, side);
+		meta.Territory = territory;
+		meta.Cycle = cycle;
+		meta.Side = side;
+		bool const ok = SUCCEEDED(storage->CreateStream(L"WDT", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &wdt))
+			&& SUCCEEDED(wdt->Write(&meta, sizeof(meta), &written_bytes)) && written_bytes == sizeof(meta);
+		wdt = nullptr;
+		if (!ok) {
 			DebugString("\t***** FAILED to write the WDT metadata stream\n");
+			return(fail_save());
+		}
+	}
+
+	// The save browser reads these optional numbers without loading any simulation objects.
+	SaveHighlights::Record highlights;
+	if (res && !memory && SaveHighlights::Capture(highlights)) {
+		IStreamPtr stats;
+		ULONG written = 0;
+		if (FAILED(storage->CreateStream(L"HIGHLIGHTS", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &stats))
+			|| FAILED(stats->Write(&highlights, sizeof(highlights), &written)) || written != sizeof(highlights)) {
+			DebugString("\tCould not store the save preview highlights\n");
 		}
 	}
 
 	DebugString("Closing DocFile\n");
 	if (FAILED(storage->Commit(0))) {
 		DebugString("\t***** FAILED!\n");
+		return(fail_save());
+	}
+	storage.Release();
+
+	if (!memory && !MoveFileExW(tmp_name.c_str(), name, MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+		DebugString("\t***** FAILED to move temporary save into place!\n");
+		DeleteFileW(tmp_name.c_str());
 		return(false);
 	}
 
 	DebugString("SAVING GAME [%s - %s] - Complete\n\n", file_name, descr);
 
-	if (res) {
+	if (!memory) {
 		// A picture of the battlefield for the save list. It is not part of the save, so
 		// failing to write one never fails the save.
 		Save_Thumbnail_Write(file_name);
 		SaveManager.Autosave.Schedule(Frame);
 	}
 
-	return(res);
+	return(true);
 }
 
 
@@ -2491,17 +2620,18 @@ static void Retire_Excavators(void)
  *   12/28/1994 BR : Created.                                              *
  *   1/20/97  V.Grippi Added expansion CD check                            *
  *=========================================================================*/
-bool Load_Game(const char *file_name)
+static bool Read_Game(char const * file_name, IStorage * memory)
 {
 	WCHAR name[MAX_PATH];
 
+	if (!memory) Commander::Auto_Backup_Stop();
 	DebugString("\nLOADING GAME [%s]\n", file_name);
 
 	/*
 	**	Read & discard the save-game's header info
 	*/
 	SaveVersionInfo info;
-	if (!Get_Savefile_Info(file_name, &info)) {
+	if (memory ? FAILED(info.Load(memory)) : !Get_Savefile_Info(file_name, &info)) {
 		return(false);
 	}
 
@@ -2530,13 +2660,15 @@ bool Load_Game(const char *file_name)
 	/*
 	**	Open the file
 	*/
-	IStoragePtr storage;
-
-	// Structured storage goes straight to Windows, so the saved game is named in full first.
-	MultiByteToWideChar(0,0,Saved_Game_Name(file_name).c_str(), -1, name, (sizeof(name)/sizeof(WCHAR)));
-
-	if (FAILED(StgOpenStorage(name, 0, STGM_SHARE_DENY_WRITE, 0, 0, &storage))) {
-		return(false);
+	IStoragePtr storage(memory);
+	if (!memory) {
+		// Structured storage goes straight to Windows, so the saved game is named in full first.
+		if (MultiByteToWideChar(0,0,Saved_Game_Name(file_name).c_str(), -1, name, (sizeof(name)/sizeof(WCHAR))) == 0) {
+			return(false);
+		}
+		if (FAILED(StgOpenStorage(name, 0, STGM_SHARE_DENY_WRITE, 0, 0, &storage))) {
+			return(false);
+		}
 	}
 
 	IStreamPtr content;
@@ -2552,6 +2684,10 @@ bool Load_Game(const char *file_name)
 
 	// Up to here a refusal leaves the running game as it is; what follows replaces it.
 	Session.Type = (GameType)info.Get_Game_Type();
+	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+		OutList.clear();
+		DoList.clear();
+	}
 	Swizzler.Discard();
 
 	bool res = Get_All(stream, false);
@@ -2559,6 +2695,8 @@ bool Load_Game(const char *file_name)
 	link->Unlink_Stream(NULL);
 
 	if (!res) {
+		// Get_All clears the world before loading. Never resume a partially restored encounter.
+		if (memory) PlayerPtr = nullptr;
 		return(false);
 	}
 
@@ -2617,9 +2755,10 @@ bool Load_Game(const char *file_name)
 		SimCache::On_Layers_Invalidated();
 	}
 
-	// The computer houses' memory, once every object is in place. A campaign mission and an older save keep the memory
-	// empty, as Clear_Scenario left it. A computer of an older skirmish save takes the seat it would be made with now
-	// (plan stage 1: an old save loads with an empty search, which starts at the next pass); the rest stay classic.
+	// The computer houses' memory, once every object is in place. An older save keeps the memory empty, as Clear_Scenario
+	// left it, and a campaign mission gets back what its computers have seen. A computer of an older skirmish save takes
+	// the seat it would be made with now (plan stage 1: an old save loads with an empty search, which starts at the next
+	// pass); the rest stay classic.
 	if (LoadedSaveVersion < SaveFormat_AIMemory) {
 		for (int index = 0; index < Houses.Count(); index++) {
 			HouseClass * house = Houses[index];
@@ -2629,9 +2768,9 @@ bool Load_Game(const char *file_name)
 			}
 		}
 	}
-	if (LoadedSaveVersion >= SaveFormat_AIMemory && Session.Type != GAME_NORMAL) {
-		IStreamPtr memory;
-		if (FAILED(storage->OpenStream(L"AIMEMORY", 0, STGM_SHARE_EXCLUSIVE, 0, &memory)) || !AIMemory::Load(memory)) {
+	if (LoadedSaveVersion >= SaveFormat_AIMemory) {
+		IStreamPtr ai;
+		if (FAILED(storage->OpenStream(L"AIMEMORY", 0, STGM_SHARE_EXCLUSIVE, 0, &ai)) || !AIMemory::Load(ai)) {
 			DebugString("\tThe computer memory stream is missing or cut short\n");
 		}
 	}
@@ -2647,10 +2786,17 @@ bool Load_Game(const char *file_name)
 	**	Fixup any expediency data that can be inferred from the physical
 	**	data loaded.
 	*/
+	BadlandsFlood::Restore(LoadedFlood);
 	Post_Load_Game();
+	if (Session.Type == GAME_NORMAL || Session.IsWDT) {
+		Options.GameSpeed = Options_Own_Game_Speed();
+	} else {
+		Options.GameSpeed = Session.Options.GameSpeed;
+	}
 	if (LoadedSaveVersion < SaveFormat_PaveLevel) {
 		Retire_Excavators();
 	}
+	Shell_Score_Match_Loaded();
 	Achievements_Match_Loaded();
 	WDT_Challenge_Match_Loaded();
 
@@ -2668,15 +2814,149 @@ bool Load_Game(const char *file_name)
 	TacticalActive = true;
 	Sync_Recorder_Arm();
 	Sync_Report_Reset();
-	SaveManager.Autosave.Schedule(Frame);
-	if (!SaveManager.Quick_Load_In_Progress()) {
+	if (!memory) SaveManager.Autosave.Schedule(Frame);
+	if (!memory && !SaveManager.Quick_Load_In_Progress()) {
 		SaveManager.Quick_Save_Begin_Match();
 	}
 	RunIdentity::Id const next_run_id = RunIdentity::Next_Run_Id(previous_run_id, run_decision, parsed_run_id, Generate_Fresh_Run_Id());
 	ActiveRunId = next_run_id;
 	Scen->RunId = next_run_id;
+	if (GpuTerrain_World_View_Active() && GpuMesh_Available()) {
+		Building3D::Preload_Scenario();
+		Vehicle3D::Preload_Scenario();
+		Infantry3D::Preload_Scenario();
+		Creature3D::Preload_Scenario();
+		Sign3D::Preload_Scenario();
+		Tiberium3D::Preload_Scenario();
+		TreeMesh::Preload_Scenario();
+		Bridge3D::Preload_Scenario();
+		LowBridge3D::Preload_Scenario();
+		NarrowBridge3D::Preload_Scenario();
+		Tunnel3D::Preload_Scenario();
+		// Alone the map opens when its models are in, so none stands as a voxel or a sprite at first; other players are not kept waiting.
+		GpuMesh_Preload_Flush((Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) ? 10000 : 2500);
+		PsoAhead::Finish(3000);
+		HdPictures::Read_Structures();
+		GpuSprite_Match_Begins();
+		Tactical_Match_Begins();
+		Video_Match_Begins();
+	}
+
+	if (!memory) SaveManager.Restore_Thumbnail(file_name);
 	DebugString("LOADING GAME [%s] - Complete\n\n", file_name);
 	return(true);
+}
+
+
+bool Save_Game(char const * file_name, char const * descr)
+{
+	return !LivePlay::Active() && Write_Game(file_name, descr, nullptr);
+}
+
+
+bool Load_Game(char const * file_name)
+{
+	return !LivePlay::Active() && Read_Game(file_name, nullptr);
+}
+
+
+namespace {
+// One moment of a battle in the map editor (liveplay.h): an ordinary save held in memory, and beside it what such a save leaves out.
+struct KeptBattle {
+	IStoragePtr Storage;
+	std::optional<Random2Class> Random;
+	int UniqueID = 0;
+	LivePlay::FieldSnapshot Fields;
+	LivePlay::DetailSnapshot Details;
+	std::deque<EventClass> Orders;		// Given while time was held, and not carried out yet.
+};
+
+KeptBattle KeptBattles[2];
+}
+
+
+bool LivePlay::Save_Bookmark(Point point)
+{
+	if (!Active()) return false;		// A mark can be set while the battle runs, too.
+	ILockBytes * bytes = nullptr;
+	if (FAILED(CreateILockBytesOnHGlobal(nullptr, TRUE, &bytes))) return false;
+	IStoragePtr candidate;
+	HRESULT const created = StgCreateDocfileOnILockBytes(bytes,
+		STGM_CREATE | STGM_SHARE_EXCLUSIVE | STGM_READWRITE, 0, &candidate);
+	bytes->Release();
+	if (FAILED(created)) return false;
+
+	// A load works some of the map out afresh where a battle only mends it around each change, or every few ticks: the
+	// crossings of a flood, the regions the route search goes by, whose order decides between equal routes, the leaps from
+	// cliffs, and the light of the lamps, by which shots at night are aimed. So the battle at hand goes on with the same ones
+	// as the kept one.
+	BadlandsFlood::Restore(BadlandsFlood::Snapshot());
+	Map.Reset_All_Subzones();
+	Map.Cliff_Leap_Reset();
+	Map.Cliff_Leap_Link_Count();
+	IonStormClass::Weather_AI(true);
+	LightSourceClass::Relight_Map();
+
+	FieldSnapshot fields;
+	if (!fields.Capture()) return false;
+	auto const random = Scen->RandomNumber;
+	int const unique_id = Scen->UniqueID;
+	bool const saved = Write_Game("Live Play", "Encounter", candidate);
+	Scen->RandomNumber = random;
+	if (!saved) return false;
+	KeptBattle & kept = KeptBattles[int(point)];
+	kept.Fields = std::move(fields);
+	kept.Random = random;
+	kept.UniqueID = unique_id;
+	kept.Details.Capture();
+	kept.Orders = OutList;
+	kept.Storage = candidate;
+	return true;
+}
+
+
+bool LivePlay::Load_Bookmark(Point point)
+{
+	KeptBattle const & kept = KeptBattles[int(point)];
+	if (!Editing() || !kept.Storage || !kept.Random) return false;
+	// As for a saved game (LoadOptionsClass::Load_File), nothing may use the battle while it is being replaced.
+	bool const scenario_was_active = ScenarioActive;
+	bool const tactical_was_active = TacticalActive;
+	ScenarioActive = false;
+	TacticalActive = false;
+	if (!Read_Game("Live Play", kept.Storage)) {
+		if (PlayerPtr) {	// Refused before the battle in play was cleared.
+			ScenarioActive = scenario_was_active;
+			TacticalActive = tactical_was_active;
+		}
+		return false;
+	}
+	// Scenario initialization and resource queues both draw numbers while rebuilding a loaded map.
+	Scen->RandomNumber = *kept.Random;
+	// Map and object constructors allocate temporary IDs before reading back saved IDs.
+	// Keep any objects the loader actually added above the kept battle's original high water line.
+	Scen->UniqueID = kept.UniqueID;
+	for (int i = 0; i < Objects.Count(); ++i) {
+		Scen->UniqueID = std::max(Scen->UniqueID, Objects[i]->Fetch_ID());
+	}
+	if (!kept.Fields.Restore()) {
+		DebugString("LivePlay: restored map did not match the kept resource queues\n");
+		PlayerPtr = nullptr;
+		return false;
+	}
+	kept.Details.Restore();
+	Map.Cliff_Leap_Reset();
+	Map.Cliff_Leap_Link_Count();		// At once, as for the mark: a bridge can fall before anyone asks for them.
+	// Orders given since then must never reach the armies brought back; those given before it stand again.
+	OutList = kept.Orders;
+	DoList.clear();
+	return true;
+}
+
+
+void LivePlay::Discard_Bookmarks()
+{
+	for (KeptBattle & kept : KeptBattles) kept = {};
 }
 
 
@@ -2705,6 +2985,16 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 	stream.Serialize(Ground);
 
 	IonStormClass::Serialize(stream);
+	std::uint32_t flood = stream.Is_Loading() ? 0u : BadlandsFlood::Snapshot();
+	if (stream.Version() >= SaveFormat_BadlandsFlood) {
+		stream.Serialize(flood);
+	}
+	if (stream.Is_Loading()) {
+		LoadedFlood = flood;
+	}
+	if (stream.Version() >= SaveFormat_TurnsPostsPads) {
+		GasVents::Serialize(stream);
+	}
 
 	stream.Serialize(LogicTags);
 	stream.Serialize(MapTags);
@@ -2768,9 +3058,11 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 	}
 	if (stream.Is_Loading()) {
 		PavePlan::Clear();	// A pavement drag is interface state and is not saved (paveplan.h).
+		BuildLevelPlan::Clear();	// A carried building's levelling preview is interface state (buildlevelplan.h).
 		WallRise::Clear();	// Sections rising when the game was saved load standing (wallrise.h).
 		CollapseFX::Clear();	// Structures collapsing when the game was saved are not saved (collapsefx.h).
 		InfantryPhysicsFX::Clear();	// Flung/crushed infantry ragdolls are render-only.
+		PlantFall::Clear();	// So are plants drawn falling (plantfall.h).
 		StructFX::Clear();	// Upgrades settling when the game was saved load in place (structfx.h).
 		LeapFX::Clear();	// Cliff leaps drawn in progress (leapfx.h).
 		AmphibFX::Clear();	// Amphibious shoreline transitions and splashes (amphibfx.h).
@@ -2778,6 +3070,7 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 		RollerFX::Clear();	// Turning drums and their sparks are not saved (rollerfx.h).
 		ShaderFX::Crate_Clear();	// Crate appear/disappear/capture visual state is render-only.
 		ShaderFX::Contrail_Clear();	// Contrails are not saved.
+		ShaderFX::Burrow_Clear();	// Underground soil ridges, furrows, and sensor outlines are render-only.
 		GpuBirds::Clear();
 		GpuCrowds::Clear();	// Render-only urban crowds are not saved.
 		SpriteFx_Crate_Clear();
@@ -2866,7 +3159,9 @@ bool Get_Savefile_Info(char const * name, SaveVersionInfo * info)
 	WCHAR wname[MAX_PATH];
 
 	// Structured storage goes straight to Windows, so the saved game is named in full first.
-	MultiByteToWideChar(0, 0, Saved_Game_Name(name).c_str(), -1, wname, sizeof(wname) / sizeof(WCHAR));
+	if (MultiByteToWideChar(0, 0, Saved_Game_Name(name).c_str(), -1, wname, sizeof(wname) / sizeof(WCHAR)) == 0) {
+		return(false);
+	}
 
 	HRESULT result = StgOpenStorage(wname, NULL, STGM_READ|STGM_SHARE_DENY_WRITE, NULL, 0, &storage);
 	if (FAILED(result)) {
@@ -2882,12 +3177,50 @@ bool Get_Savefile_Info(char const * name, SaveVersionInfo * info)
 }
 
 
+std::vector<std::string> Save_Highlights(FileEntryClass const & entry)
+{
+	SaveHighlights::Record record;
+	if (!entry.Valid) {
+		if (!SaveHighlights::Capture(record)) return {};
+		return(SaveHighlights::Lines(record));
+	}
+
+	WCHAR name[MAX_PATH];
+	IStoragePtr storage;
+	if (!MultiByteToWideChar(CP_ACP, 0, Saved_Game_Name(entry.Filename).c_str(), -1, name, MAX_PATH)
+		|| FAILED(StgOpenStorage(name, nullptr, STGM_READ|STGM_SHARE_DENY_WRITE, nullptr, 0, &storage))) {
+		return {};
+	}
+
+	IStreamPtr stats;
+	ULONG count = 0;
+	if (SUCCEEDED(storage->OpenStream(L"HIGHLIGHTS", 0, STGM_SHARE_EXCLUSIVE, 0, &stats))
+		&& SUCCEEDED(stats->Read(&record, sizeof(record), &count)) && count == sizeof(record)) {
+		auto lines = SaveHighlights::Lines(record);
+		if (!lines.empty()) return(lines);
+	}
+
+	// Older saves wrote the save date into all three time fields, including PlayTime.
+	if (entry.IsWDT) {
+		IStreamPtr wdt;
+		WdtStreamMeta meta{};
+		if (SUCCEEDED(storage->OpenStream(L"WDT", 0, STGM_SHARE_EXCLUSIVE, 0, &wdt))
+			&& SUCCEEDED(wdt->Read(&meta, sizeof(meta), &count)) && count == sizeof(meta) && meta.Version == 1 && meta.Cycle > 0) {
+			return {"Cycle " + std::to_string(meta.Cycle)};
+		}
+	}
+	return {};
+}
+
+
 bool Savefile_Is_Unrated(char const * name)
 {
 	IStoragePtr storage;
 	WCHAR wname[MAX_PATH];
 
-	MultiByteToWideChar(0, 0, Saved_Game_Name(name).c_str(), -1, wname, sizeof(wname) / sizeof(WCHAR));
+	if (MultiByteToWideChar(0, 0, Saved_Game_Name(name).c_str(), -1, wname, sizeof(wname) / sizeof(WCHAR)) == 0) {
+		return(false);
+	}
 	if (FAILED(StgOpenStorage(wname, NULL, STGM_READ|STGM_SHARE_DENY_WRITE, NULL, 0, &storage))) {
 		return(false);
 	}
@@ -2905,7 +3238,9 @@ bool Savefile_Is_WDT(char const * name)
 	IStoragePtr storage;
 	WCHAR wname[MAX_PATH];
 
-	MultiByteToWideChar(0, 0, Saved_Game_Name(name).c_str(), -1, wname, sizeof(wname) / sizeof(WCHAR));
+	if (MultiByteToWideChar(0, 0, Saved_Game_Name(name).c_str(), -1, wname, sizeof(wname) / sizeof(WCHAR)) == 0) {
+		return(false);
+	}
 	if (FAILED(StgOpenStorage(wname, NULL, STGM_READ|STGM_SHARE_DENY_WRITE, NULL, 0, &storage))) {
 		return(false);
 	}

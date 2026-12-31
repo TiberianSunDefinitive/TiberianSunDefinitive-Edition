@@ -87,7 +87,7 @@ bool SpeechEnvelopeJobs::Waiting(void)
 }
 
 
-// Never destroyed: the keeper thread is detached and may still be in Run while the process exits.
+// Never destroyed: the keeper thread may still be in Run while the process exits.
 SpeechEnvelopeJobs & Speech_Envelope_Jobs(void)
 {
 	static SpeechEnvelopeJobs * const jobs = new SpeechEnvelopeJobs;

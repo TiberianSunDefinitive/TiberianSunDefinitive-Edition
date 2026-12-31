@@ -8,6 +8,7 @@
  ******************************************************************************/
 
 #include "always.h"
+#include "badlandsfloodruntime.h"
 
 #include "airharvloco.h"
 
@@ -29,6 +30,7 @@
 #include "ion.h"
 #include "jumpjetconfig.h"
 #include "matrix3d.h"
+#include "renderinterp.h"
 #include "rules.h"
 #include "savestream.h"
 #include "session.h"
@@ -243,7 +245,16 @@ int STDMETHODCALLTYPE AirHarvLocomotionClass::Apparent_Speed(void)
 Matrix3D STDMETHODCALLTYPE AirHarvLocomotionClass::Draw_Matrix(int * key)
 {
 	Matrix3D base = BASECLASS::Draw_Matrix(key);
-	float const pitch = AirHarv::Flight_Pitch_Rad(CurrentState, CurrentSpeed, static_cast<double>(Effective_Speed()));
+	float pitch;
+	float roll;
+	float bob;
+	if (key != NULL && RenderInterp::Flight_Pose(LinkedTo, pitch, roll, bob)) {
+		*key = -1;
+		base.Rotate_Y(pitch);
+		base.Rotate_X(roll);
+		return base;
+	}
+	pitch = AirHarv::Flight_Pitch_Rad(CurrentState, CurrentSpeed, static_cast<double>(Effective_Speed()));
 	if (pitch > 0.001f) {
 		if (key != NULL) {
 			*key = -1;
@@ -266,7 +277,7 @@ Point2D STDMETHODCALLTYPE AirHarvLocomotionClass::Shadow_Point(void)
 	if (LinkedTo == NULL) {
 		return Point2D(0, 0);
 	}
-	int const drop = std::max(0, LinkedTo->PositionCoord.Z - Surface_Z_Below());
+	int const drop = std::max(0, LinkedTo->PositionCoord.Z - Surface_Z_Below(LinkedTo->PositionCoord));
 	return Point2D(0, TacticalMap->Z_Lepton_To_Pixel(drop));
 }
 
@@ -384,6 +395,7 @@ bool AirHarvLocomotionClass::Resolve_Ground_Landing_Spot(Coord const & desired, 
 			return false;
 		}
 		CellClass const & cell = Map[c];
+		if (BadlandsFlood::Is_Closed(c) && !(cell.IsUnderBridge && cell.IsBridgeTraversable)) return false;
 		if (cell.Land_Type() == LAND_WATER || cell.Land_Type() == LAND_ROCK || cell.Land_Type() == LAND_WALL) {
 			return false;
 		}
@@ -676,7 +688,8 @@ void AirHarvLocomotionClass::Process_Ascent(void)
 		CurrentState = AirHarv::STATE_CRUISING;
 		return;
 	}
-	if (climb_above_start > Effective_Cruise_Height() / 4 && HeadToCoord != COORD_NONE) {
+	int const climb_delta = target_z - TakeoffBaseZ;
+	if (climb_above_start >= climb_delta / 4 && HeadToCoord != COORD_NONE) {
 		TargetSpeed = Effective_Speed();
 		Facing.Set_Desired(DirType().Direction(LinkedTo->PositionCoord, HeadToCoord));
 	}
@@ -707,9 +720,9 @@ void AirHarvLocomotionClass::Process_Cruise(void)
 			}
 			CurrentState = AirHarv::STATE_DESCENDING;
 		}
-	} else if (distance < CELL_LEPTON) {
+	} else if (distance < CELL_LEPTON / 2) {
 		TargetSpeed = Effective_Speed() * 0.35;
-	} else if (distance < CELL_LEPTON * 2) {
+	} else if (distance < CELL_LEPTON) {
 		TargetSpeed = Effective_Speed() * 0.6;
 	} else {
 		TargetSpeed = Effective_Speed();
@@ -769,6 +782,9 @@ void AirHarvLocomotionClass::Process_Descent(void)
 			if (LinkedTo->Transmit_Message(RADIO_IM_IN, dock) != RADIO_ROGER) {
 				LinkedTo->Assign_Mission(MISSION_UNLOAD);
 			}
+			if (Is_Still_Owned() && LinkedTo != NULL && LinkedTo->IsActive && !LinkedTo->IsInLimbo) {
+				LinkedTo->Set_Mission_Timer(1);
+			}
 		}
 		return;
 	}
@@ -776,7 +792,12 @@ void AirHarvLocomotionClass::Process_Descent(void)
 	// Ground landing on a Tiberium or clear land cell.
 	Cell const dest_cell = HeadToCoord.As_Cell();
 	CellClass * cellptr = &Map[dest_cell];
-	bool const blocked = !Map.In_Local_Radar(dest_cell)
+	bool const flooded = BadlandsFlood::Is_Closed(dest_cell) && !(cellptr->IsUnderBridge && cellptr->IsBridgeTraversable);
+	if (flooded && IsLanding) {
+		Mark_All_Occupation_Bits(MARK_UP);
+		IsLanding = false;
+	}
+	bool const blocked = flooded || !Map.In_Local_Radar(dest_cell)
 		|| cellptr->Land_Type() == LAND_WATER
 		|| cellptr->Cell_Building() != NULL
 		|| (cellptr->Cell_Unit() != NULL && cellptr->Cell_Unit() != LinkedTo);
@@ -841,6 +862,7 @@ void AirHarvLocomotionClass::Finish_Ground_Landing(void)
 	owner->NavCom = NULL;
 	owner->Per_Cell_Process(PCP_END);
 	if (owner->IsActive && !owner->IsInLimbo && !owner->IsFalling) {
+		owner->Set_Mission_Timer(1);
 		owner->Look();
 		Map.Submit(owner);
 	}
@@ -996,18 +1018,17 @@ int AirHarvLocomotionClass::Desired_Terrain_Clearance(void) const
 }
 
 
-int AirHarvLocomotionClass::Surface_Z_Below(void) const
+int AirHarvLocomotionClass::Surface_Z_Below(Coord const & at) const
 {
 	if (LinkedTo == NULL) {
 		return 0;
 	}
 	if (IsDockLanding && HeadToCoord != COORD_NONE
-		&& Point2D(LinkedTo->PositionCoord).Distance_To(Point2D(HeadToCoord)) <= CELL_LEPTON) {
+		&& Point2D(at).Distance_To(Point2D(HeadToCoord)) <= CELL_LEPTON) {
 		return TargetLandingZ;
 	}
-	int z = Map.Get_Height_GL(LinkedTo->PositionCoord);
-	if (Map.Is_Valid(LinkedTo->Get_Coord().As_Cell()) && Map[LinkedTo->Get_Coord()].IsUnderBridge
-		&& LinkedTo->PositionCoord.Z >= z + BRIDGE_LEPTON_HEIGHT) {
+	int z = Map.Get_Height_GL(at);
+	if (Map.Is_Valid(at.As_Cell()) && Map[at].IsUnderBridge && at.Z >= z + BRIDGE_LEPTON_HEIGHT) {
 		z += BRIDGE_LEPTON_HEIGHT;
 	}
 	return z;
@@ -1016,14 +1037,14 @@ int AirHarvLocomotionClass::Surface_Z_Below(void) const
 
 int AirHarvLocomotionClass::Pose_Frame(void) const
 {
-	int const above = LinkedTo != NULL ? std::max(0, LinkedTo->PositionCoord.Z - Surface_Z_Below()) : 0;
+	int const above = LinkedTo != NULL ? std::max(0, LinkedTo->PositionCoord.Z - Surface_Z_Below(LinkedTo->PositionCoord)) : 0;
 	return AirHarv::Flight_Pose_Frame(CurrentState, PreTakeoffTick, above, false, false);
 }
 
 
 float AirHarvLocomotionClass::Downwash_Strength(void) const
 {
-	int const above = LinkedTo != NULL ? std::max(0, LinkedTo->PositionCoord.Z - Surface_Z_Below()) : 0;
+	int const above = LinkedTo != NULL ? std::max(0, LinkedTo->PositionCoord.Z - Surface_Z_Below(LinkedTo->PositionCoord)) : 0;
 	return AirHarv::Downwash_Intensity(CurrentState, above);
 }
 

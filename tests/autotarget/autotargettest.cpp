@@ -149,6 +149,28 @@ int main(void)
 		Check(!Can_Retain_Auto_Target(ctx), "unit with no equipped weapons drops auto-target");
 	}
 
+	// Bare ground cell treated as TargetOnGround=true, plus dependent 3rd-slot ground/flyer checks.
+	{
+		TargetContext ctx;
+		ctx.HasTarget = true;
+		ctx.TargetInAir = false;
+		ctx.TargetOnGround = true;
+		ctx.Primary = { true, true, false, false, true };
+		Check(!Can_Retain_Auto_Target(ctx), "AA-only unit drops bare ground cell target");
+
+		ctx.Primary = { true, false, true, false, true };
+		Check(Can_Retain_Auto_Target(ctx), "ground-only unit retains bare ground cell target");
+
+		ctx.TargetInAir = true;
+		ctx.TargetOnGround = false;
+		ctx.CheckTertiary = true;
+		ctx.Tertiary = { true, true, false, false, true };
+		Check(Can_Retain_Auto_Target(ctx), "dependent AA tertiary slot retains flyer target");
+
+		ctx.CheckTertiary = false;
+		Check(!Can_Retain_Auto_Target(ctx), "independent tertiary AA slot does not retain flyer target");
+	}
+
 	std::printf("%d failure(s)\n", Failures);
 	return Failures == 0 ? 0 : 1;
 }

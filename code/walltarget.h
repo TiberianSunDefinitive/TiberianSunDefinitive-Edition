@@ -36,6 +36,11 @@ inline bool Can_Destroy_Wall(bool has_warhead, bool is_wall_destroyer, bool is_w
 	return(has_warhead && (is_wall_destroyer || (is_wood_destroyer && is_wood_armor)));
 }
 
+inline bool Target_On_Ground(bool target_on_ground, bool target_is_cell)
+{
+	return(target_on_ground || target_is_cell);
+}
+
 inline bool Can_Fire_At_Layer(
 	bool has_weapon,
 	bool has_bullet,
@@ -54,6 +59,66 @@ inline bool Can_Fire_At_Layer(
 		return(false);
 	}
 	return(true);
+}
+
+inline bool Weapon_May_Hit_Layer(
+	bool has_weapon,
+	bool is_spawner,
+	bool has_bullet,
+	bool is_anti_air,
+	bool is_anti_ground,
+	bool target_in_air,
+	bool target_on_ground,
+	bool target_is_cell)
+{
+	if (!has_weapon) {
+		return(false);
+	}
+	if (is_spawner && !has_bullet) {
+		return(true);
+	}
+	return(Can_Fire_At_Layer(
+		true,
+		has_bullet,
+		is_anti_air,
+		is_anti_ground,
+		target_in_air,
+		Target_On_Ground(target_on_ground, target_is_cell)));
+}
+
+inline bool May_Never_Hit_Slots(
+	bool is_hunter_seeker,
+	bool slot0_equipped,
+	bool slot0_hits,
+	bool slot1_equipped,
+	bool slot1_hits,
+	bool check_tertiary,
+	bool slot2_equipped,
+	bool slot2_hits)
+{
+	if (is_hunter_seeker) {
+		return(false);
+	}
+	bool armed = false;
+	if (slot0_equipped) {
+		if (slot0_hits) {
+			return(false);
+		}
+		armed = true;
+	}
+	if (slot1_equipped) {
+		if (slot1_hits) {
+			return(false);
+		}
+		armed = true;
+	}
+	if (check_tertiary && slot2_equipped) {
+		if (slot2_hits) {
+			return(false);
+		}
+		armed = true;
+	}
+	return(armed);
 }
 
 inline bool Can_Target_Wall_Cell(

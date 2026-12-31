@@ -65,6 +65,7 @@ LightConvertClass::LightConvertClass(PaletteClass const & artpalette, PaletteCla
 	ScreenPalette(screenpalette),
 	TintMask(tint_mask),
 	Twin(NULL),
+	Constructing(true),
 	ReferenceCount(0),
 	NormalRedTint(red_tint),
 	NormalGreenTint(green_tint),
@@ -102,6 +103,7 @@ LightConvertClass::LightConvertClass(PaletteClass const & artpalette, PaletteCla
 			Create_Blitters();
 		}
 	}
+	Constructing = false;
 }
 
 
@@ -263,7 +265,16 @@ void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, 
 			}
 		}
 	}
-	GpuTerrain_Invalidate_Drawers();
+
+	/*
+	 * The tables changed: a new number for the GPU caches that know this drawer. Only a drawer
+	 * that was already in use has to tell the others (ion storms, relights); one being made is
+	 * new to every cache, so making a tint converter no longer has every colour table checked.
+	 */
+	Generation = Next_Convert_Generation();
+	if (!Constructing) {
+		GpuTerrain_Invalidate_Drawers();
+	}
 }
 
 

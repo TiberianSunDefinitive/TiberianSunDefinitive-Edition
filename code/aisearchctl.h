@@ -10,6 +10,7 @@
 #pragma once
 
 #include "aisearch.h"
+#include "keepstate.h"
 
 class Cell;
 class FootClass;
@@ -31,6 +32,9 @@ namespace AISearchControl
 
 	/// Empties every record (new scenario).
 	void Reset(void);
+
+	/// The travel table as far as it is filled (keepstate.h). The records are saved.
+	std::function<void()> Keep_Table(void);
 
 	/// Start of the house's vision pass. True when the search runs and its record is set up, so that the calls
 	/// below until End_Pass count.

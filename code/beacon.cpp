@@ -527,7 +527,7 @@ bool Marker_Layout(BeaconType const & beacon, char const * hint, MarkerLayoutTyp
 	layout.Top = Point2D(layout.Base.X, layout.Base.Y - BEACON_MAST_HEIGHT * layout.Scale);
 
 	FontClass const * font = Font_From_TPF(BEACON_TEXT_STYLE);
-	layout.LineHeight = (font != NULL) ? font->Get_Height() + 1 : 14;
+	layout.LineHeight = ((font != NULL) ? font->Get_Height() + 1 : 14) * layout.Scale;
 	int width = 0;
 	int lines = 1;
 	if (font != NULL) {
@@ -546,11 +546,47 @@ bool Marker_Layout(BeaconType const & beacon, char const * hint, MarkerLayoutTyp
 		}
 	}
 
+	width *= layout.Scale;
+
 	// A label that reads as a wheel message carries its glyph at the plate's left, as tall as the name and label.
 	layout.Glyph = BeaconMessage::Index_Of(beacon.Label);
 	layout.GlyphCell = (layout.Glyph >= 0) ? 2 * layout.LineHeight + 4 : 0;
-	layout.Plate = Rect(layout.Top.X + (BEACON_PENNANT_WIDTH + 6) * layout.Scale, layout.Top.Y - 2, width + 10 + layout.GlyphCell, lines * layout.LineHeight + 4);
+	layout.Plate = Rect(layout.Top.X + (BEACON_PENNANT_WIDTH + 6) * layout.Scale, layout.Top.Y - 2, width + 10 * layout.Scale + layout.GlyphCell, lines * layout.LineHeight + 4 * layout.Scale);
 	return(true);
+}
+
+
+/// <summary>
+/// Prints a plate's line at the marker's size. The marker font is a bitmap, so a larger line is printed aside and
+/// copied up by the whole-number scale.
+/// </summary>
+void Print_Plate_Text(Surface & surface, char const * text, Point2D const & at, ColorScheme * scheme, int scale)
+{
+	FontClass const * font = Font_From_TPF(BEACON_TEXT_STYLE);
+	if (scale <= 1 || font == NULL) {
+		Fancy_Text_Print("%s", surface, TacticalRect, at, scheme, TBLACK, BEACON_TEXT_STYLE, text);
+		return;
+	}
+	int const width = font->String_Pixel_Width(text) + 4;
+	int const height = font->Get_Height() + 4;
+	static DSurface * line = NULL;
+	if (line == NULL || line->Get_Width() < width || line->Get_Height() < height) {
+		int const wide = std::max(width, (line != NULL) ? line->Get_Width() : 0);
+		int const tall = std::max(height, (line != NULL) ? line->Get_Height() : 0);
+		delete line;
+		line = new DSurface(wide, tall);
+	}
+	int const key = DSurface::Build_Hicolor_Pixel(255, 0, 255);
+	line->Fill(key);
+	Fancy_Text_Print("%s", *line, line->Get_Rect(), Point2D(1, 1), scheme, TBLACK, BEACON_TEXT_STYLE, text);
+	for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
+			int const pixel = line->Get_Pixel(Point2D(x, y));
+			if (pixel != key) {
+				surface.Fill_Rect(TacticalRect, Rect(at.X + (x - 1) * scale, at.Y + (y - 1) * scale, scale, scale), pixel);
+			}
+		}
+	}
 }
 
 
@@ -1576,18 +1612,19 @@ void Beacon_Draw(Surface & surface)
 			surface.Draw_Rect(TacticalRect, Rect(plate.X - 1, plate.Y - 1, plate.Width + 2, plate.Height + 2), DSurface::Build_Hicolor_Pixel(255, 255, 255));
 		}
 		ColorScheme * scheme = ColorSchemes[owner->Scheme];
-		int const text_x = plate.X + 6 + layout.GlyphCell;
+		int const text_x = plate.X + 6 * scale + layout.GlyphCell;
+		int const text_y = plate.Y + 2 * scale;
 		if (layout.Glyph >= 0) {
-			int const size = 2 * line_height - 2;
-			Draw_Glyph(surface, layout.Glyph, Point2D(plate.X + 4 + layout.GlyphCell / 2, plate.Y + 2 + line_height), size, scale, bright);
+			int const size = 2 * line_height - 2 * scale;
+			Draw_Glyph(surface, layout.Glyph, Point2D(plate.X + 4 * scale + layout.GlyphCell / 2, text_y + line_height), size, scale, bright);
 		}
-		Fancy_Text_Print("%s", surface, TacticalRect, Point2D(text_x, plate.Y + 2), scheme, TBLACK, BEACON_TEXT_STYLE, name);
+		Print_Plate_Text(surface, name, Point2D(text_x, text_y), scheme, scale);
 		if (beacon.Label[0] != '\0') {
-			Fancy_Text_Print("%s", surface, TacticalRect, Point2D(text_x, plate.Y + 2 + line_height), scheme, TBLACK, BEACON_TEXT_STYLE, beacon.Label);
+			Print_Plate_Text(surface, beacon.Label, Point2D(text_x, text_y + line_height), scheme, scale);
 		}
 		if (hint != NULL) {
 			int const row = (beacon.Label[0] != '\0') ? 2 : 1;
-			Fancy_Text_Print("%s", surface, TacticalRect, Point2D(text_x, plate.Y + 2 + row * line_height), Fetch_Scheme_By_Name("LightGrey"), TBLACK, BEACON_TEXT_STYLE, hint);
+			Print_Plate_Text(surface, hint, Point2D(text_x, text_y + row * line_height), Fetch_Scheme_By_Name("LightGrey"), scale);
 		}
 	}
 

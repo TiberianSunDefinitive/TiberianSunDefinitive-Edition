@@ -144,7 +144,16 @@ void Explored::Update(HouseClass const * house)
 		if (techno->RTTI != RTTI_AIRCRAFT && !techno->IsLocked) {
 			continue;
 		}
-		if (!Sees_For(techno->House, house) && (techno->LimpetType & (1 << house->HeapID)) == 0) {
+		bool limpet_seen = (techno->LimpetType & (1 << house->HeapID)) != 0;
+		if (!limpet_seen && Session.Type != GAME_NORMAL && Rule->IsAllyReveal && techno->LimpetType != 0) {
+			for (int h = 0; h < Houses.Count(); h++) {
+				if (Houses[h] != NULL && Houses[h]->Is_Ally(house) && (techno->LimpetType & (1 << Houses[h]->HeapID)) != 0) {
+					limpet_seen = true;
+					break;
+				}
+			}
+		}
+		if (!Sees_For(techno->House, house) && !limpet_seen) {
 			continue;
 		}
 		Coord const at = techno->PositionCoord;

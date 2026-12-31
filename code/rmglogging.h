@@ -75,6 +75,9 @@ namespace RMGLogging
 	constexpr int PATCHES_MAX = 4;
 	constexpr int WOOD_PERCENT = 45;
 	constexpr int FROM_START = 18;
+	constexpr int LEAST_FROM_START = 15;	// No wood begins nearer than this, so a clearing there takes no room from a base.
+	constexpr int RIM_FAULTS_PERCENT = 25;	// Of the two cells round a clearing, how much may be rock, water or a slope at a second look.
+	constexpr int PROOFS_AGAIN = 40;		// Whole maps gone through at a second look, a few thousandths of a second each at most.
 	constexpr int FROM_TIBERIUM = 6;
 	constexpr int TIBERIUM_THIN_REACH = 12;
 	constexpr int SAWMILL_REACH = 24;
@@ -455,6 +458,10 @@ namespace RMGLogging
 		int SeedlingObjects = 0;
 		int EdgeTrees = 0;
 		int RejectedByProof = 0;
+		int Looks = 1;			// How often it was looked for places: more than once only where none was found.
+		int FlatPlaces = 0;		// Even and wooded enough for a small clearing, wherever they lie,
+		int NearStarts = 0;		// those of them too near to a start,
+		int NearTiberium = 0;	// and those too near to Tiberium.
 		std::vector<Patch> Patches;
 	};
 
@@ -615,7 +622,8 @@ namespace RMGLogging
 		std::vector<Patch> const & group,
 		RMGSymmetry::Mode mode,
 		int center_sum,
-		bool check_distances = true)
+		bool check_distances = true,
+		int from_start = FROM_START)
 	{
 		int const w = board.Width;
 		int const h = board.Height;
@@ -731,7 +739,7 @@ namespace RMGLogging
 			if (check_distances) {
 				for (Point const & c : p.Felled) {
 					for (Point const & s : board.Starts) {
-						if (std::max(std::abs(c.X - s.X), std::abs(c.Y - s.Y)) < FROM_START) {
+						if (std::max(std::abs(c.X - s.X), std::abs(c.Y - s.Y)) < from_start) {
 							faults |= FAULT_D_FAR;
 						}
 					}
@@ -882,6 +890,21 @@ namespace RMGLogging
 			for (int y = y0; y < y1; ++y) {
 				for (int x = x0; x < x1; ++x) {
 					if (board.Heights[board.Index(x, y)] != level) return(false);
+				}
+			}
+			return(true);
+		}
+
+		// Are no more than so many cells round the clearing closed or on another level?
+		inline bool Is_Rim_Good(Board const & board, PrefixGrid const & blocked, int x0, int y0, int x1, int y1, int16_t level, int faults)
+		{
+			if (x0 < 2 || y0 < 2 || x1 > board.Width - 2 || y1 > board.Height - 2) return(false);
+			int const closed = blocked.Sum(x0, y0, x1, y1);
+			if (closed > faults) return(false);
+			int uneven = 0;
+			for (int y = y0; y < y1; ++y) {
+				for (int x = x0; x < x1; ++x) {
+					if (board.Heights[board.Index(x, y)] != level && ++uneven > faults) return(false);
 				}
 			}
 			return(true);
@@ -1081,6 +1104,10 @@ namespace RMGLogging
 				bool const on_x = gx != 0 && (p.X - mx) * gx > 0 && (p.X < x0 || p.X >= x0 + w) && p.Y >= y0 + c && p.Y < y0 + c + 3;
 				bool const on_y = gy != 0 && (p.Y - my) * gy > 0 && (p.Y < y0 || p.Y >= y0 + h) && p.X >= x0 + c && p.X < x0 + c + 3;
 				if (on_x || on_y) {
+					uint8_t const f = board.Flag_At(p.X, p.Y);
+					if ((f & CELL_VALID) == 0u || (f & (CELL_FIRM | CELL_USED)) != 0u || board.Height_At(p.X, p.Y) != level) {
+						return(false);		// Only where the rim may have faults.
+					}
 					gap.push_back(p);
 				}
 			}
@@ -1522,6 +1549,9 @@ namespace RMGLogging
 		};
 		rebuild_prefixes();
 
+		int from_start = FROM_START;
+		int rim_faults = 0;			// percent
+		int proofs_left = INT_MAX;
 		auto const try_anchor_phase = [&](AnchorKind anchor, std::vector<Patch> & accepted_group) -> bool {
 			if (anchor == AnchorKind::SAWMILL && board.Sawmills.empty()) return(false);
 			int w0 = rng.Range(PATCH_SIZE_MIN, PATCH_SIZE_MAX);
@@ -1560,7 +1590,8 @@ namespace RMGLogging
 				}
 				if (sx1 < sx0 || sy1 < sy0) continue;
 
-				int const step = (sx1 - sx0 + 1 > 160 || sy1 - sy0 + 1 > 160) ? 2 : 1;
+				// On the second look include clearings between the first sample rows and columns.
+				int const step = report.Looks == 1 && (sx1 - sx0 + 1 > 160 || sy1 - sy0 + 1 > 160) ? 2 : 1;
 				std::vector<Point> candidates;
 				for (int y0 = sy0; y0 <= sy1; y0 += step) {
 					for (int x0 = sx0; x0 <= sx1; x0 += step) {
@@ -1570,7 +1601,8 @@ namespace RMGLogging
 						int const rim_y1 = y0 + h + 2;
 						int const rim_area = (rim_x1 - rim_x0) * (rim_y1 - rim_y0);
 
-						if (blocked_sum.Sum(rim_x0, rim_y0, rim_x1, rim_y1) > 0) continue;
+						if (blocked_sum.Sum(x0, y0, x0 + w, y0 + h) > 0) continue;
+						if (rim_faults == 0 && blocked_sum.Sum(rim_x0, rim_y0, rim_x1, rim_y1) > 0) continue;
 						if (road_sum.Sum(x0, y0, x0 + w, y0 + h) > 0) continue;
 						int const wood = wood_sum.Sum(rim_x0, rim_y0, rim_x1, rim_y1);
 						if (wood * 100 < WOOD_PERCENT * rim_area) continue;
@@ -1578,9 +1610,20 @@ namespace RMGLogging
 						if (anchor == AnchorKind::FOREST_EDGE && wood >= rim_area) continue;
 
 						int16_t const level = board.Height_At(x0, y0);
-						if (!Detail::Is_Flat_Rect(board, rim_x0, rim_y0, rim_x1, rim_y1, level)) continue;
-						if (!Detail::Is_Rect_Far(x0, y0, w, h, board.Starts, FROM_START)) continue;
-						if (!Detail::Is_Rect_Far(x0, y0, w, h, board.Tiberium, FROM_TIBERIUM)) continue;
+						if (rim_faults == 0) {
+							if (!Detail::Is_Flat_Rect(board, rim_x0, rim_y0, rim_x1, rim_y1, level)) continue;
+						} else if (!Detail::Is_Flat_Rect(board, x0, y0, x0 + w, y0 + h, level)
+							|| !Detail::Is_Rim_Good(board, blocked_sum, rim_x0, rim_y0, rim_x1, rim_y1, level, (rim_area - w * h) * rim_faults / 100)) {
+							continue;
+						}
+						bool const is_far = Detail::Is_Rect_Far(x0, y0, w, h, board.Starts, from_start);
+						bool const is_off = Detail::Is_Rect_Far(x0, y0, w, h, board.Tiberium, FROM_TIBERIUM);
+						if (report.GroupsLaid == 0 && report.Looks == 1 && anchor == AnchorKind::FOREST_EDGE && si == size_count - 1) {
+							++report.FlatPlaces;
+							report.NearStarts += is_far ? 0 : 1;
+							report.NearTiberium += is_off ? 0 : 1;
+						}
+						if (!is_far || !is_off) continue;
 						candidates.push_back({x0, y0});
 					}
 				}
@@ -1608,7 +1651,7 @@ namespace RMGLogging
 					bool copies_ok = true;
 					for (int copy = 1; copy < copies; ++copy) {
 						Patch pc = Detail::Transform_Patch(group[0], mode, center_sum, copy);
-						if (!Detail::Is_Rect_Far(pc.X0, pc.Y0, pc.W, pc.H, board.Starts, FROM_START)
+						if (!Detail::Is_Rect_Far(pc.X0, pc.Y0, pc.W, pc.H, board.Starts, from_start)
 							|| !Detail::Is_Rect_Far(pc.X0, pc.Y0, pc.W, pc.H, board.Tiberium, FROM_TIBERIUM)) {
 							copies_ok = false;
 							break;
@@ -1644,7 +1687,8 @@ namespace RMGLogging
 					}
 					if (overlap) continue;
 
-					if (Prove_Group(board, cur_shut, after_shut, group, mode, center_sum, true) != FAULT_NONE) {
+					if (proofs_left-- <= 0) return(false);
+					if (Prove_Group(board, cur_shut, after_shut, group, mode, center_sum, true, from_start) != FAULT_NONE) {
 						++report.RejectedByProof;
 						continue;
 					}
@@ -1662,6 +1706,17 @@ namespace RMGLogging
 			bool laid = try_anchor_phase(AnchorKind::SAWMILL, group);
 			if (!laid) laid = try_anchor_phase(AnchorKind::DIRT_ROAD, group);
 			if (!laid) laid = try_anchor_phase(AnchorKind::FOREST_EDGE, group);
+			// A map of many players, hills and water has often no place that is good in every way: then one with a poorer rim,
+			// and after that one a little nearer to a start.
+			while (!laid && report.GroupsLaid == 0 && report.Looks < 3 && !force_single_group) {
+				++report.Looks;
+				rim_faults = RIM_FAULTS_PERCENT;
+				proofs_left = PROOFS_AGAIN;
+				from_start = report.Looks == 3 ? LEAST_FROM_START : FROM_START;
+				laid = try_anchor_phase(AnchorKind::SAWMILL, group);
+				if (!laid) laid = try_anchor_phase(AnchorKind::DIRT_ROAD, group);
+				if (!laid) laid = try_anchor_phase(AnchorKind::FOREST_EDGE, group);
+			}
 			if (!laid) break;
 
 			++report.GroupsLaid;

@@ -353,6 +353,24 @@ inline int High_Bridge_Lanes(OverlayType overlay)
 	return(Overlay_Is_Truss(overlay) ? 1 : (Overlay_Is_Narrow_High_Bridge(overlay) ? 2 : 3));
 }
 
+/// Returns true for the loose boxes, barrels, pipes and planks (CRAT01 to PALET04), which nobody picks up.
+inline bool Overlay_Is_Loose_Prop(OverlayType overlay)
+{
+	return(overlay >= OVERLAY_CRATE_01 && overlay <= OVERLAY_PALLET_04);
+}
+
+/// Returns true for the loose rocks (SROCK01 to TROCK05).
+inline bool Overlay_Is_Loose_Rock(OverlayType overlay)
+{
+	return(overlay >= OVERLAY_SAND_ROCK_01 && overlay <= OVERLAY_CLEAR_ROCK_05);
+}
+
+/// Returns true for every overlay that lies on a cell by itself and can be drawn from a model of its own name.
+inline bool Overlay_Is_Loose(OverlayType overlay)
+{
+	return(Overlay_Is_Loose_Prop(overlay) || Overlay_Is_Loose_Rock(overlay));
+}
+
 /// Returns true for elevated monorail overlays (half +2, max +4, or transition ramp).
 inline bool Overlay_Is_Elevated_Rail(OverlayType overlay)
 {

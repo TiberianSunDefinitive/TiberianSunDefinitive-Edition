@@ -74,6 +74,7 @@ std::vector<RimSpot> Rim_Of(char const * text)
 
 int main()
 {
+	Check(!Takes_Traffic(Kind::PATH) && Takes_Traffic(Kind::NARROW) && Takes_Traffic(Kind::WIDE), "coast walks are not destinations for vehicles");
 	// The way over every piece.
 	bool is_joined = true;
 	bool is_leaving = true;

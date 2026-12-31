@@ -98,6 +98,8 @@ static void Test_Window(void)
 {
 	Check(Wrap(-1, 8) == 7 && Wrap(8, 8) == 0 && Floor_Div(-1, 8) == -1 && Floor_Div(-8, 8) == -1 && Floor_Div(7, 8) == 0, "wrap and floor division below zero");
 	Check(Side_For(20.0f) == MIN_BLOCKS && Side_For(10000.0f) == 0 && Side_For(100.0f) * BLOCK_CELLS >= 120, "window sizes hold the view and its margin");
+	Check(Side_For(60.0f, 160.0f) == Side_For(160.0f) && Side_For(160.0f, 60.0f) == Side_For(160.0f) && Side_For(60.0f, 0.0f) == Side_For(60.0f), "a zoomed view keeps the widest one's window");
+	Check(Side_For(60.0f, 10000.0f) == Side_For(60.0f) && Side_For(10000.0f, 60.0f) == 0, "a widest view too large for the field counts for nothing");
 
 	Window const a = Place(Window(), 12, 100.0f, 60.0f, 30.0f);
 	Window const b = Place(a, 12, 101.0f, 60.0f, 30.0f);

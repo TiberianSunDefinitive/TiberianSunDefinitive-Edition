@@ -11,6 +11,8 @@
 #include "aipersonality.h"
 #include "gamemode.h"
 #include "horde.h"
+#include "hudicon.h"
+#include "shellruletips.h"
 
 #include "shelllobby.h"
 
@@ -85,15 +87,16 @@ struct RuleSliderType
 {
 	int Control;
 	char const * Label;
+	char const * Tip;
 };
 
 RuleSliderType const RuleSliders[] = {
-	{IDC_AIPLAYERS, "AI players"},
-	{IDC_AILEVEL_SLIDER, "AI level"},
-	{IDC_CREDITS, "Credits"},
-	{IDC_UNITCOUNT, "Units"},
-	{IDC_TECHLEVEL, "Tech level"},
-	{IDC_GAME_SPEED_SLIDER, "Speed"},
+	{IDC_AIPLAYERS, "AI players", "Sets how many computer players join the match."},
+	{IDC_AILEVEL_SLIDER, "AI level", "Sets the difficulty of the computer players."},
+	{IDC_CREDITS, "Credits", ShellRuleTips::CREDITS},
+	{IDC_UNITCOUNT, "Units", ShellRuleTips::UNITS},
+	{IDC_TECHLEVEL, "Tech level", ShellRuleTips::TECH},
+	{IDC_GAME_SPEED_SLIDER, "Speed", ShellRuleTips::SPEED},
 };
 
 struct RuleCheckType
@@ -213,6 +216,11 @@ class LobbyScreenClass : public ShellScreenClass
 		virtual int Click(int id, int arg, int direction) override;
 		virtual int Key(int code, int key) override;
 		virtual bool Text_Active(void) const override {return(true);}
+		virtual int Navigation_Page(void) const override
+		{
+			int const dialog = ShotDialog != 0 ? ShotDialog : Net2_Shell_Dialog();
+			return(dialog == IDD_MPLAYER_HOST || dialog == IDD_MPLAYER_GUEST ? 1 : 0);
+		}
 		virtual void Drag(int id, int arg, float fraction) override;
 		virtual void Release(int id, int arg) override;
 		virtual void Wheel(int id, int arg, int steps) override;
@@ -387,15 +395,15 @@ void LobbyScreenClass::Render_Chat(ShellCanvasClass & canvas, float x, float y, 
 
 	bool active = !EditingName;
 	Shell_Entry_Ground(canvas, x + 24.0f, inputy, w - 48.0f, inputh, active, Is_Hover(LH_CHAT, 0));
-	if (Chat.empty() && active) {
-		canvas.Text(x + 52.0f, inputy + 24.0f, "TYPE TO CHAT " SHELL_DOT " ENTER SENDS", SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
+	if (Chat.empty()) {
+		canvas.Text(x + 52.0f, inputy + 24.0f, "MESSAGE", SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
 	}
-	std::string shown = Fit(canvas, Chat.c_str(), SHELL_FONT_BODY, 28.0f, w - 140.0f);
-	float tw = canvas.Text(x + 52.0f, inputy + 22.0f, shown.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
+	float const tw = Fit_Field(canvas, x + 52.0f, inputy + 22.0f, w - 140.0f, Chat.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
 	if (active && (GetTickCount() / 500) % 2 == 0) {
-		canvas.Fill(x + 56.0f + tw, inputy + 18.0f, 3.0f, inputh - 36.0f, SHELL_GREEN);
+		canvas.Fill(x + 56.0f + tw, inputy + 18.0f, 3.0f, inputh - 36.0f, Shell_Highlight(canvas));
 	}
 	Hit(x + 24.0f, inputy, w - 48.0f, inputh, LH_CHAT, 0);
+	Tip(x + 24.0f, inputy, w - 48.0f, inputh, "Press Enter to send.");
 }
 
 
@@ -408,7 +416,7 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 	char online[16];
 	snprintf(online, sizeof(online), "%d", Session.Chat.Count());
 	std::vector<ShellTileType> tiles = {
-		{"ONLINE", online, SHELL_WHITE, SHELL_BLACK},
+		{"ONLINE", online, SHELL_WHITE, SHELL_BLACK, SHELL_ICON_PERSON},
 		{"STATUS", join == JOIN_WAIT_CONFIRM ? "JOINING" : "BROWSING", join == JOIN_WAIT_CONFIRM ? SHELL_AMBER : SHELL_GREEN, SHELL_BLACK},
 	};
 	Header(canvas, "LAN", "", tiles);
@@ -443,7 +451,7 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 			canvas.Text(gx + 40.0f, y + 14.0f, fitted.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, ink);
 			std::string detail = game->Game.IsOpen ? "OPEN" : "IN PROGRESS";
 			if (game->Game.Addon) detail += "  " SHELL_DOT "  FIRESTORM";
-			canvas.Text(gx + 40.0f, y + 54.0f, detail.c_str(), SHELL_FONT_MONO, 20.0f, game->Game.IsOpen ? (selected ? SHELL_BLACK : SHELL_GREEN) : sub, SHELL_ALIGN_LEFT, 0.12f);
+			canvas.Text(gx + 40.0f, y + 54.0f, detail.c_str(), SHELL_FONT_MONO, 20.0f, game->Game.IsOpen ? (selected ? mark.Ink : SHELL_GREEN) : sub, SHELL_ALIGN_LEFT, 0.12f);
 		}
 		Hit(gx + 12.0f, y, gw - 24.0f, 90.0f, LH_GAME, index);
 		y += 98.0f;
@@ -467,7 +475,7 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 	std::string shown = EditingName ? Name : Shell_From_Ansi(Session.Handle);
 	float tw = canvas.Text(px + 56.0f, y + 50.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
 	if (EditingName && (GetTickCount() / 500) % 2 == 0) {
-		canvas.Fill(px + 60.0f + tw, y + 46.0f, 3.0f, 44.0f, SHELL_GREEN);
+		canvas.Fill(px + 60.0f + tw, y + 46.0f, 3.0f, 44.0f, Shell_Highlight(canvas));
 	}
 	Hit(px + 32.0f, y + 30.0f, pw - 64.0f, 76.0f, LH_NAME, 0);
 	y += 136.0f;
@@ -481,7 +489,7 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 		canvas.Fill(sx, sy, sw, sw, Shell_Colorref_To_RGB(PlayerColorTable[color]));
 		// The chosen colour, and the one under the pointer, has a bar beneath it.
 		if (color == Session.ColorIdx || Is_Hover(LH_COLOR, color)) {
-			canvas.Fill(sx, sy + sw + 4.0f, sw, 8.0f, color == Session.ColorIdx ? SHELL_WHITE : SHELL_MUTED);
+			canvas.Fill(sx, sy + sw + 4.0f, sw, 8.0f, color == Session.ColorIdx ? Shell_Highlight(canvas) : SHELL_MUTED);
 		}
 		Hit(sx, sy, sw, sw, LH_COLOR, color);
 		Tip(sx, sy, sw, sw, Player_Color_Name(color));
@@ -495,7 +503,7 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 	if (current == 0) {
 		for (int index = 0; index < Session.Chat.Count() && y + 52.0f < top + height; index++) {
 			char const * name = index == 0 ? Session.Handle : Session.Chat[index]->Name;
-			canvas.Fill(px + 32.0f, y + 14.0f, 14.0f, 14.0f, index == 0 ? SHELL_GREEN : SHELL_RULE2);
+			Icon(canvas, SHELL_ICON_PERSON, px + 40.0f, y + 17.0f, 13.0f, index == 0 ? Shell_Highlight(canvas) : SHELL_MUTED);
 			canvas.Text(px + 64.0f, y, Shell_From_Ansi(name).c_str(), SHELL_FONT_BODY, 28.0f, index == 0 ? SHELL_WHITE : SHELL_SOFT);
 			y += 52.0f;
 		}
@@ -503,7 +511,11 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 		for (int index = 0; index < Session.Players.Count() && y + 52.0f < top + height; index++) {
 			NodeNameType const * player = Session.Players[index];
 			int color = std::clamp((int)player->Player.Color, 0, PlayerColors::COUNT - 1);
-			canvas.Fill(px + 32.0f, y + 10.0f, 22.0f, 22.0f, Shell_Colorref_To_RGB(PlayerColorTable[color]));
+			if (player->Player.House == LOBBY_OBSERVER_HOUSE) {
+				Hud_Icon_Draw(canvas, HudIcon::Find("eye"), px + 43.0f, y + 21.0f, 1.1f, SHELL_WHITE);
+			} else {
+				canvas.Fill(px + 32.0f, y + 10.0f, 22.0f, 22.0f, Shell_Colorref_To_RGB(PlayerColorTable[color]));
+			}
 			canvas.Text(px + 72.0f, y, Shell_From_Ansi(player->Name).c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
 			canvas.Text(px + pw - 32.0f, y + 6.0f, Shell_Upper(House_Name(player->Player.House)).c_str(), SHELL_FONT_MONO, 20.0f, House_Color(player->Player.House), SHELL_ALIGN_RIGHT, 0.12f);
 			y += 52.0f;
@@ -512,7 +524,7 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 
 	bool can_join = current > 0 && current < Session.Games.Count() && join == JOIN_NOTHING && Session.Games[current]->Game.IsOpen;
 	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "MAIN MENU", LH_BACK, 0, false, join != JOIN_WAIT_CONFIRM);
-	Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - 560.0f - 24.0f - 520.0f, SHELL_FOOT_Y, 520.0f, SHELL_FOOT_H, "HOST GAME", LH_HOST, 0, false, join == JOIN_NOTHING);
+	Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - SHELL_MAIN_W - 24.0f - SHELL_SECOND_W, SHELL_FOOT_Y, SHELL_SECOND_W, SHELL_FOOT_H, "HOST GAME", LH_HOST, 0, false, join == JOIN_NOTHING, SHELL_ICON_HOST);
 	Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - 560.0f, SHELL_FOOT_Y, 560.0f, SHELL_FOOT_H, join == JOIN_WAIT_CONFIRM ? "JOINING" SHELL_ELLIPSIS : "JOIN", LH_JOIN, 0, true, can_join);
 }
 
@@ -580,8 +592,8 @@ void LobbyScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float y, 
 			Shell_Quiet_Ground(canvas, x + 12.0f, ry, w - 48.0f, rowh - 4.0f, false);
 		}
 		if (row + 1 < MapRows && MapScroll + row + 1 < count) Shell_Row_Rule(canvas, x + 24.0f, ry + rowh - 3.0f, w - 72.0f);
-		std::string name = Fit(canvas, Shell_From_Ansi(Session.Scenarios[index]->Description()).c_str(), SHELL_FONT_BODY, 26.0f, w - 100.0f);
-		canvas.Text(x + 32.0f, ry + 12.0f, name.c_str(), SHELL_FONT_BODY, 26.0f, selected ? mark.Ink : SHELL_WHITE);
+		Fit_Line(canvas, x + 32.0f, ry + 12.0f, w - 100.0f, Shell_From_Ansi(Session.Scenarios[index]->Description()).c_str(),
+			SHELL_FONT_BODY, 26.0f, selected ? mark.Ink : SHELL_WHITE);
 		Hit(x + 12.0f, ry, w - 48.0f, rowh - 4.0f, LH_MAP, index);
 	}
 	if (count > MapRows) {
@@ -589,7 +601,7 @@ void LobbyScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float y, 
 		float thumb = std::max(48.0f, trackh * MapRows / count);
 		float ty = top + (trackh - thumb) * (MapScroll / (float)(count - MapRows));
 		canvas.Fill(x + w - 24.0f, top, 8.0f, trackh, SHELL_RULE);
-		canvas.Fill(x + w - 24.0f, ty, 8.0f, thumb, SHELL_SOFT);
+		canvas.Fill(x + w - 24.0f, ty, 8.0f, thumb, Is_Hover(LH_MAPSCROLL, 0) ? Shell_Highlight(canvas) : SHELL_SOFT);
 		Hit(x + w - 36.0f, top, 32.0f, trackh, LH_MAPSCROLL, 0, SHELL_HIT_DRAG);
 	}
 }
@@ -621,7 +633,11 @@ void LobbyScreenClass::Render_Players(ShellCanvasClass & canvas, float x, float 
 		std::string name = Shell_From_Ansi(player->Name);
 		if (is_me) name += "  (you)";
 		if (!two) {
-			canvas.Fill(cx + 32.0f, cy + 18.0f, 32.0f, 32.0f, Shell_Colorref_To_RGB(PlayerColorTable[color]));
+			if (house == LOBBY_OBSERVER_HOUSE) {
+				Hud_Icon_Draw(canvas, HudIcon::Find("eye"), cx + 48.0f, cy + 34.0f, 1.4f, SHELL_WHITE);
+			} else {
+				canvas.Fill(cx + 32.0f, cy + 18.0f, 32.0f, 32.0f, Shell_Colorref_To_RGB(PlayerColorTable[color]));
+			}
 			canvas.Text(cx + 90.0f, cy + 14.0f, name.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, SHELL_WHITE);
 			canvas.Text(cx + w * 0.55f, cy + 20.0f, Shell_Upper(House_Name(house)).c_str(), SHELL_FONT_MONO, 22.0f, House_Color(house), SHELL_ALIGN_LEFT, 0.12f);
 			float statex = cx + w - (host && !is_host ? 220.0f : 40.0f);
@@ -634,8 +650,12 @@ void LobbyScreenClass::Render_Players(ShellCanvasClass & canvas, float x, float 
 		}
 
 		float const mid = cy + rowh / 2.0f;
-		canvas.Fill(cx + 24.0f, mid - 13.0f, 26.0f, 26.0f, Shell_Colorref_To_RGB(PlayerColorTable[color]));
-		canvas.Fill(cx + 56.0f, mid - 13.0f, 6.0f, 26.0f, House_Color(house));
+		if (house == LOBBY_OBSERVER_HOUSE) {
+			Hud_Icon_Draw(canvas, HudIcon::Find("eye"), cx + 43.0f, mid, 1.4f, SHELL_WHITE);
+		} else {
+			canvas.Fill(cx + 24.0f, mid - 13.0f, 26.0f, 26.0f, Shell_Colorref_To_RGB(PlayerColorTable[color]));
+			canvas.Fill(cx + 56.0f, mid - 13.0f, 6.0f, 26.0f, House_Color(house));
+		}
 		float const kickw = host && !is_host && !is_me ? 110.0f : 0.0f;
 		float const statew = 150.0f;
 		std::string const shown = Fit(canvas, name.c_str(), SHELL_FONT_BODY_BOLD, 24.0f, colw - 90.0f - statew - kickw - 24.0f);
@@ -667,8 +687,11 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 	}
 	int const shown_h = side >= 0 && side < sides ? Shown_House(Net2_Shell_Combo_Data(IDC_YOURSIDE, side)) : -1;
 	char const * sidename = side >= 0 && side < sides ? House_Name(shown_h) : "?";
-	char const * side_icon = shown_h == HOUSE_GOOD ? "GDI.PNG" : (shown_h == HOUSE_BAD ? "NOD.PNG" : nullptr);
-	Cycler(canvas, x + 32.0f, top, w - 64.0f, 64.0f, sidename, LH_SIDE, 0, (forced >= 0 ? can_watch : sides > 1) && !Net2_Shell_Game_Started(), 0xFFFFFFFF, side_icon);
+	int const logo = shown_h == HOUSE_GOOD ? SPIN_GDI : (shown_h == HOUSE_BAD ? SPIN_NOD : -1);
+	Cycler(canvas, x + 32.0f, top, w - 64.0f, 64.0f, sidename, LH_SIDE, 0, (forced >= 0 ? can_watch : sides > 1) && !Net2_Shell_Game_Started(), shown_h == LOBBY_OBSERVER_HOUSE ? SHELL_PANEL2 : 0xFFFFFFFF, logo);
+	if (shown_h == LOBBY_OBSERVER_HOUSE) {
+		Hud_Icon_Draw(canvas, HudIcon::Find("eye"), x + 32.0f + SHELL_CYCLER_ARROW + 18.0f, top + 32.0f, 1.4f, SHELL_WHITE);
+	}
 	top += 80.0f;
 	int color = std::clamp(Net2_Shell_Get_Combo(IDC_YOURCOLOR), 0, PlayerColors::COUNT - 1);
 	Dropdown(canvas, x + 32.0f, top, w - 64.0f, 64.0f, Player_Color_Name(color), LH_MYCOLOR, 0, !Net2_Shell_Game_Started(), Shell_Colorref_To_RGB(PlayerColorTable[color]));
@@ -714,6 +737,7 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 			Slider(canvas, x + 260.0f, top + 22.0f, w - 260.0f - 200.0f, fraction, LH_SLIDER, index, Net2_Shell_Enabled(rule.Control) && !Net2_Shell_Game_Started());
 		}
 		canvas.Text(x + w - 32.0f, top + 6.0f, value, SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+		Tip(x + 32.0f, top, w - 64.0f, 64.0f, rule.Tip);
 		Shell_Row_Rule(canvas, x + 32.0f, top + 53.0f, w - 64.0f);
 		top += 64.0f;
 	}
@@ -726,6 +750,8 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 		std::string aitext = std::string("AI: ") + AIPersonality::Name(style);
 		std::string timetext = std::string("Time limit: ") + (timed ? TimeLimit::Label(GameModes::Time_Limit(Session.Options.GameMode, Session.Options.TimeLimit)) : std::string("Mode's own"));
 		float half = (w - 64.0f - 16.0f) / 2.0f;
+		Tip(x + 32.0f, top, half, 64.0f, AIPersonality::Summary(style));
+		Tip(x + 32.0f + half + 16.0f, top, half, 64.0f, ShellRuleTips::Time_Limit(timed));
 		if (host) {
 			Cycler(canvas, x + 32.0f, top, half, 64.0f, aitext.c_str(), LH_AISTYLE, 0, !Net2_Shell_Game_Started());
 			Cycler(canvas, x + 32.0f + half + 16.0f, top, half, 64.0f, timetext.c_str(), LH_TIMELIMIT, 0, timed && !Net2_Shell_Game_Started());
@@ -742,6 +768,7 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 		for (int field = Horde::SETUP_DIFFICULTY; field <= Horde::SETUP_TEAMS; field++) {
 			std::string text = std::string(labels[field]) + Horde::Setup_Text(Session.Options.GameMode, Session.Options.HordeSetup, field);
 			float fx = x + 32.0f + field * (third + 16.0f);
+			Tip(fx, top, third, 64.0f, ShellRuleTips::HORDE[field]);
 			if (host) {
 				Cycler(canvas, fx, top, third, 64.0f, text.c_str(), LH_HORDE, field, !Net2_Shell_Game_Started());
 			} else {
@@ -752,6 +779,7 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 	}
 	{
 		GameModeType const & mode = GameModes::At(Session.Options.GameMode);
+		Tip(x + 32.0f, top, w - 64.0f, 64.0f, ShellRuleTips::Mode(mode));
 		std::string modetext = std::string("Mode: ") + mode.Name;
 		if (host) {
 			Cycler(canvas, x + 32.0f, top, w - 64.0f, 64.0f, modetext.c_str(), LH_MODE, 0, !Net2_Shell_Game_Started());
@@ -761,11 +789,12 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 		top += 76.0f;
 	}
 	if (ZoneMode::Offered(Session.Options.GameMode)) {
+		Tip(x + 32.0f, top, w - 64.0f, 56.0f, ShellRuleTips::ZONE);
 		if (host) {
 			Checkbox(canvas, x + 32.0f, top, w - 64.0f, "Shrinking zone", Session.Options.ShrinkingZone, LH_ZONE, 0, !Net2_Shell_Game_Started());
 		} else {
 			canvas.Text(x + 32.0f, top + 4.0f, "Shrinking zone", SHELL_FONT_BODY, 26.0f, SHELL_SOFT);
-			canvas.Text(x + w - 32.0f, top + 6.0f, Session.Options.ShrinkingZone ? "ON" : "OFF", SHELL_FONT_MONO, 22.0f, Session.Options.ShrinkingZone ? SHELL_GREEN : SHELL_MUTED, SHELL_ALIGN_RIGHT);
+			canvas.Text(x + w - 32.0f, top + 6.0f, Session.Options.ShrinkingZone ? "ON" : "OFF", SHELL_FONT_MONO, 22.0f, Session.Options.ShrinkingZone ? Shell_Highlight(canvas) : SHELL_MUTED, SHELL_ALIGN_RIGHT);
 		}
 		top += 58.0f;
 	}
@@ -809,21 +838,23 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 		// Ion storms shares Active weather's row, so the list keeps its length.
 		bool const paired = rule.Control == IDC_WEATHER;
 		float const cw = paired ? (w - 64.0f - 16.0f) / 2.0f : w - 64.0f;
+		Tip(x + 32.0f, top, cw, pitch, ShellRuleTips::Rule(rule.Rule, fixed).c_str());
 		if (host) {
 			Checkbox(canvas, x + 32.0f, top, cw, rule.Label, on, LH_CHECK, index, !fixed);
 		} else {
 			canvas.Text(x + 32.0f, top + 4.0f, rule.Label, SHELL_FONT_BODY, 26.0f, SHELL_SOFT);
-			canvas.Text(x + 32.0f + cw, top + 6.0f, on ? "ON" : "OFF", SHELL_FONT_MONO, 22.0f, on ? SHELL_GREEN : SHELL_MUTED, SHELL_ALIGN_RIGHT);
+			canvas.Text(x + 32.0f + cw, top + 6.0f, on ? "ON" : "OFF", SHELL_FONT_MONO, 22.0f, on ? Shell_Highlight(canvas) : SHELL_MUTED, SHELL_ALIGN_RIGHT);
 		}
 		if (paired) {
 			bool enabled = false;
 			bool const ion = Lobby_Ion_Storms(on, enabled);
 			float const ix = x + 32.0f + cw + 16.0f;
+			Tip(ix, top, cw, pitch, ShellRuleTips::ION);
 			if (host) {
 				Checkbox(canvas, ix, top, cw, "Ion storms", ion, LH_IONSTORMS, 0, enabled && !Net2_Shell_Game_Started());
 			} else {
 				canvas.Text(ix, top + 4.0f, "Ion storms", SHELL_FONT_BODY, 26.0f, SHELL_SOFT);
-				canvas.Text(x + w - 32.0f, top + 6.0f, ion ? "ON" : "OFF", SHELL_FONT_MONO, 22.0f, ion ? SHELL_GREEN : SHELL_MUTED, SHELL_ALIGN_RIGHT);
+				canvas.Text(x + w - 32.0f, top + 6.0f, ion ? "ON" : "OFF", SHELL_FONT_MONO, 22.0f, ion ? Shell_Highlight(canvas) : SHELL_MUTED, SHELL_ALIGN_RIGHT);
 			}
 		}
 		top += pitch;
@@ -840,10 +871,9 @@ void LobbyScreenClass::Render_Room(ShellCanvasClass & canvas, bool host)
 	char players[16];
 	snprintf(players, sizeof(players), "%d / %d", ready, Session.Players.Count());
 	std::vector<ShellTileType> tiles = {
-		{"READY", players, SHELL_WHITE, SHELL_BLACK},
-		{"ROLE", host ? "HOST" : "GUEST", host ? SHELL_BLUE : SHELL_GREEN, SHELL_BLACK},
+		{"READY", players, SHELL_WHITE, SHELL_BLACK, SHELL_ICON_READY},
 	};
-	std::string code = std::string("LAN 02 ") + SHELL_DOT + " " + Shell_Upper(Shell_From_Ansi(Session.GameName).c_str()) + "'S GAME";
+	std::string const code = Shell_Upper(Shell_From_Ansi(Session.GameName).c_str()) + "'S GAME";
 	Header(canvas, host ? "HOSTING" : "JOINED", code.c_str(), tiles);
 
 	float top = SHELL_BODY_Y;

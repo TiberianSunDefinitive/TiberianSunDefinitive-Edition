@@ -221,8 +221,8 @@ void Test_Incompressible_Block(void)
 
 
 // Every way of cutting a stream short that leaves a partial block behind has to read as damage.
-// Cutting it on a block boundary does not: the blocks that remain are whole, which is why the
-// terrain readers also require the pack's own terminator.
+// Cutting it on a block boundary does not: the blocks that remain are whole, so terrain readers
+// accept a clean end between records and reject only a partial record or damaged block.
 void Test_Cut_Stream(void)
 {
 	int const size = BLOCK * 2 + 500;
@@ -417,6 +417,59 @@ void Test_Oversized_Block_Header(void)
 	Report("the pipe refuses a block larger than it can accumulate", put == 0 && Guard_Intact(0));
 }
 
+
+// Terrain packs accept a clean EOF between records (with or without CELL_NONE) and reject a cut record.
+void Test_Terrain_Record_End(void)
+{
+	auto read_records = [](unsigned char const * data, int len) -> bool {
+		BufferStraw feed(data, len);
+		LZOStraw decomp(LZOStraw::DECOMPRESS);
+		decomp.Get_From(&feed);
+		bool complete = true;
+		int got = 0;
+		unsigned short cell = 0;
+		while ((got = decomp.Get(&cell, sizeof(cell))) == (int)sizeof(cell)) {
+			if (cell == 0xFFFF) {
+				got = 0;
+				break;
+			}
+			unsigned char tail[6];
+			if (decomp.Get(tail, sizeof(tail)) != (int)sizeof(tail)) {
+				complete = false;
+				break;
+			}
+		}
+		if (got != 0) {
+			complete = false;
+		}
+		return(complete && !decomp.Is_Damaged());
+	};
+
+	// Two 8-byte cell records (no CELL_NONE).
+	for (int i = 0; i < 16; i++) {
+		Source[i] = (unsigned char)(i + 1);
+	}
+	int const no_term_len = Compress_Stream(Source, 16);
+	bool const no_term_ok = read_records(Packed, no_term_len);
+
+	// Two 8-byte cell records plus CELL_NONE (0xFFFF).
+	Source[16] = 0xFF;
+	Source[17] = 0xFF;
+	int const term_len = Compress_Stream(Source, 18);
+	bool const term_ok = read_records(Packed, term_len);
+
+	// One full 8-byte record plus 3 bytes (cut mid-record).
+	int const cut_rec_len = Compress_Stream(Source, 11);
+	bool const cut_rec_bad = !read_records(Packed, cut_rec_len);
+
+	// One full 8-byte record plus 1 byte (partial cell coordinate).
+	int const cut_cell_len = Compress_Stream(Source, 9);
+	bool const cut_cell_bad = !read_records(Packed, cut_cell_len);
+
+	Report("terrain record reader accepts clean EOF and rejects cut records",
+		no_term_ok && term_ok && cut_rec_bad && cut_cell_bad);
+}
+
 }	// namespace
 
 
@@ -434,6 +487,7 @@ int main(void)
 	Test_Bad_Headers();
 	Test_Corrupted_Block();
 	Test_Oversized_Block_Header();
+	Test_Terrain_Record_End();
 
 	std::printf("%d failures\n", Failures);
 

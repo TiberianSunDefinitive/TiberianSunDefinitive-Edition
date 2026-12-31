@@ -20,6 +20,7 @@
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
+#include "keyboard.h"
 #include "language/language.h"
 #include "matchresult.h"
 #include "menuprobe.h"
@@ -28,6 +29,7 @@
 #include "mpscore.h"
 #include "profile.h"
 #include "roadtraffic.h"
+#include "savehighlights.h"
 #include "scenario.h"
 #include "session.h"
 #include "achievements.h"
@@ -70,11 +72,14 @@ int const APM_POINTS_MAX = 90;			// The actions per minute graph averages longer
 int const ADAPT_MOMENTS = 2;			// learn-2431: the first adaptations of a "new" computer named as moments, at most this many each.
 
 
+using SaveHighlights::Moment;
+
 struct MomentType
 {
 	int Seconds;
 	int House;			// Index into Houses, or -1 for the battle as a whole.
 	std::string Text;
+	Moment Event;
 };
 
 
@@ -100,6 +105,7 @@ struct MatchType
 	int NextGraph = 0;
 	std::vector<int> Times;				// Seconds into the match of each graph point.
 	std::vector<TrackType> Houses;
+	std::vector<int> Teams;				// Each house's team, named by its first house; empty when the alliances make none.
 	std::vector<MomentType> Moments;
 	int Leader = -1;
 	int HillHolder = -1;
@@ -194,10 +200,18 @@ int Enemy_Kills(int victim, bool buildings_only)
 }
 
 
-void Note(int seconds, int house, std::string const & text)
+long Score_Kills(int const (&table)[20])
+{
+	long total = 0;
+	for (int count : table) total += count;
+	return(total);
+}
+
+
+void Note(int seconds, int house, std::string const & text, Moment event = Moment::NO_MOMENT)
 {
 	if ((int)Match.Moments.size() < MOMENTS_MAX) {
-		Match.Moments.push_back({seconds, house, text});
+		Match.Moments.push_back({seconds, house, text, event});
 	}
 }
 
@@ -298,11 +312,70 @@ void Graph_Point(int seconds, bool note = true)
 			bool const crowd = best->Key == KEY_HOSTILE && best->Houses > 1;
 			int const who = best->Key == KEY_HOSTILE ? best->House : best->Key;
 			std::string name = crowd ? std::string("Hostile forces") : House_Name(Houses[who]);
-			Note(seconds, who, name + (crowd ? " take" : " takes") + " the lead in army value");
+			Note(seconds, who, name + (crowd ? " take" : " takes") + " the lead in army value", Moment::ARMY_LEAD);
 		}
 	}
 }
 
+
+/// <summary>
+/// Reads the teams the houses' alliances make, each named by its first house. Empty when nobody is
+/// allied, or when the alliances do not divide the houses.
+/// </summary>
+std::vector<int> Read_Teams(void)
+{
+	auto const allied = [](int a, int b) {return(Houses[a]->Is_Ally(Houses[b]) && Houses[b]->Is_Ally(Houses[a]));};
+	std::vector<int> teams(Houses.Count(), -1);
+	bool any = false;
+	for (int index = 0; index < Houses.Count(); index++) {
+		if (!Takes_Part(Houses[index])) continue;
+		teams[index] = index;
+		for (int other = 0; other < index; other++) {
+			if (teams[other] != -1 && allied(index, other)) {
+				teams[index] = teams[other];
+				any = true;
+				break;
+			}
+		}
+		for (int other = 0; other < index; other++) {
+			if (teams[other] != -1 && allied(index, other) != (teams[index] == teams[other])) return(std::vector<int>());
+		}
+	}
+	return(any ? teams : std::vector<int>());
+}
+
+
+void Start_Match_Record(void)
+{
+	Match = MatchType();
+	Match.Started = true;
+	Match.Houses.resize(Houses.Count());
+	Match.Teams = Read_Teams();
+	Count_Forces(true, nullptr);
+}
+
+}
+
+
+void Shell_Score_Match_Loaded(void)
+{
+	// Loading a later save can leave both the frame order and the number of houses unchanged.
+	Start_Match_Record();
+	// Events that predate the save have no known timestamp.
+	for (int index = 0; index < Houses.Count(); index++) {
+		if (!Takes_Part(Houses[index])) continue;
+		Match.Houses[index].LostAny = Enemy_Kills(index, false) > 0;
+		Match.Houses[index].LostStructure = Enemy_Kills(index, true) > 0;
+	}
+	Match.HillTaken = GameModes::Is_Hill_Active() && GameModes::Hill_Holder() >= 0;
+	if (RoadTraffic::Is_Active()) {
+		RoadTrafficMath::CivicAlertLevel const alert = RoadTraffic::Civic_Alert_Level();
+		Match.CivicEmergencyNoted = alert >= RoadTrafficMath::ALERT_EMERGENCY;
+		Match.CivicLockdownNoted = alert >= RoadTrafficMath::ALERT_LOCKDOWN;
+		Match.RiotNoted = RoadTraffic::Riot_Dispatches() > 0u;
+		Match.StationLostNoted = RoadTraffic::Stations_Destroyed() > 0u;
+		Match.EvacNoted = RoadTraffic::Patients_Delivered() > 0u;
+	}
 }
 
 
@@ -312,12 +385,8 @@ void Shell_Score_Sample(void)
 		return;
 	}
 
-	// A new match, or a saved one picked up part way through, starts the record over.
 	if (!Match.Started || Frame < Match.LastFrame || (int)Match.Houses.size() != Houses.Count()) {
-		Match = MatchType();
-		Match.Started = true;
-		Match.Houses.resize(Houses.Count());
-		Count_Forces(true, nullptr);
+		Start_Match_Record();
 	}
 	if (Frame == Match.LastFrame) {
 		return;
@@ -336,12 +405,12 @@ void Shell_Score_Sample(void)
 			}
 			track.LostAny = true;
 			if (first) {
-				Note(seconds, index, "First contact " SHELL_EN_DASH " " + House_Name(house) + " takes losses");
+				Note(seconds, index, "First contact " SHELL_EN_DASH " " + House_Name(house) + " takes losses", Moment::FIRST_CONTACT);
 			}
 		}
 		if (!track.LostStructure && Enemy_Kills(index, true) > 0) {
 			track.LostStructure = true;
-			Note(seconds, index, House_Name(house) + " loses its first structure");
+			Note(seconds, index, House_Name(house) + " loses its first structure", Moment::STRUCTURE_LOST);
 		}
 		if (!track.Defeated && house->IsDefeated) {
 			track.Defeated = true;
@@ -349,14 +418,14 @@ void Shell_Score_Sample(void)
 			Note(seconds, index, House_Name(house) + " is defeated");
 		}
 		// learn-2431: what a "new" computer adapted to within the match (stage 6, ailearnctl.h).
-		// Only while room stays for a defeat line of every house still standing and for "Battle ends" (Note is first come).
+		// Only while room stays for a defeat line of every house still standing and for the notes at the end (Note is first come).
 		if (Frame % SAMPLE_FRAMES == 0 && track.Adapted < ADAPT_MOMENTS) {
 			int const adapts = std::min(ADAPT_MOMENTS, AILearnControl::Adapt_Count(house));
 			int standing = 0;
 			for (int other = 0; other < Houses.Count() && other < (int)Match.Houses.size(); other++) {
 				standing += Takes_Part(Houses[other]) && !Match.Houses[other].Defeated ? 1 : 0;
 			}
-			int const reserve = (AIProfileControl::Has_Active_Memory() ? 2 : 1) + (WDT_Challenge_In_Play() ? 1 : 0);
+			int const reserve = (AIProfileControl::Has_Active_Memory() ? 1 : 0) + (WDT_Challenge_In_Play() ? 1 : 0);
 			for (; track.Adapted < adapts && (int)Match.Moments.size() + standing + reserve < MOMENTS_MAX; track.Adapted++) {
 				char text[128];
 				if (AILearnControl::Adapt_Text(house, track.Adapted, text, (int)sizeof(text))) {
@@ -366,11 +435,18 @@ void Shell_Score_Sample(void)
 		}
 	}
 
+	// The teams stay as they were before the first house fell, for the fall of a computer turns the others' alliances
+	// around. The teams of a Versus horde are the lobby's; clearing its last level allies them all.
+	if (Frame % SAMPLE_FRAMES == 0 && !Horde::Is_Versus()
+		&& std::none_of(Match.Houses.begin(), Match.Houses.end(), [](TrackType const & track) {return(track.Defeated);})) {
+		Match.Teams = Read_Teams();
+	}
+
 	if (GameModes::Is_Hill_Active()) {
 		int holder = GameModes::Hill_Holder();
 		if (holder >= 0 && holder < Houses.Count() && !Match.HillTaken && !GameModes::Hill_Decided() && Takes_Part(Houses[holder])) {
 			Match.HillTaken = true;
-			Note(seconds, holder, House_Name(Houses[holder]) + " takes the hill first");
+			Note(seconds, holder, House_Name(Houses[holder]) + " takes the hill first", Moment::HILL_TAKEN);
 		}
 		Match.HillHolder = holder;
 		if (GameModes::Hill_Decided() && !Match.HillWon && holder >= 0 && holder < Houses.Count()) {
@@ -384,29 +460,29 @@ void Shell_Score_Sample(void)
 		for (int other = 0; other < Houses.Count() && other < (int)Match.Houses.size(); other++) {
 			standing += Takes_Part(Houses[other]) && !Match.Houses[other].Defeated ? 1 : 0;
 		}
-		int const reserve = standing + (AIProfileControl::Has_Active_Memory() ? 2 : 1) + (WDT_Challenge_In_Play() ? 1 : 0);
+		int const reserve = standing + (AIProfileControl::Has_Active_Memory() ? 1 : 0) + (WDT_Challenge_In_Play() ? 1 : 0);
 		auto can_note_civic = [&]() { return (int)Match.Moments.size() + reserve < MOMENTS_MAX; };
 
 		RoadTrafficMath::CivicAlertLevel const alert = RoadTraffic::Civic_Alert_Level();
 		if (!Match.CivicEmergencyNoted && alert >= RoadTrafficMath::ALERT_EMERGENCY && can_note_civic()) {
 			Match.CivicEmergencyNoted = true;
-			Note(seconds, -1, "City enters emergency response");
+			Note(seconds, -1, "City enters emergency response", Moment::EMERGENCY);
 		}
 		if (!Match.CivicLockdownNoted && alert >= RoadTrafficMath::ALERT_LOCKDOWN && can_note_civic()) {
 			Match.CivicLockdownNoted = true;
-			Note(seconds, -1, "Citywide lockdown declared");
+			Note(seconds, -1, "Citywide lockdown declared", Moment::LOCKDOWN);
 		}
 		if (!Match.RiotNoted && RoadTraffic::Riot_Dispatches() > 0u && can_note_civic()) {
 			Match.RiotNoted = true;
-			Note(seconds, -1, "Riot police mobilized against urban aggressors");
+			Note(seconds, -1, "Riot police mobilized against urban aggressors", Moment::RIOT);
 		}
 		if (!Match.StationLostNoted && RoadTraffic::Stations_Destroyed() > 0u && can_note_civic()) {
 			Match.StationLostNoted = true;
-			Note(seconds, -1, "Civic emergency station destroyed " SHELL_EN_DASH " mutual aid active");
+			Note(seconds, -1, "Civic emergency station destroyed " SHELL_EN_DASH " mutual aid active", Moment::STATION_LOST);
 		}
 		if (!Match.EvacNoted && RoadTraffic::Patients_Delivered() > 0u && can_note_civic()) {
 			Match.EvacNoted = true;
-			Note(seconds, -1, "Ambulances complete first hospital evacuation");
+			Note(seconds, -1, "Ambulances complete first hospital evacuation", Moment::EVACUATION);
 		}
 	}
 
@@ -429,6 +505,41 @@ int Shell_Score_Army(int house)
 		return(-1);
 	}
 	return(Match.Houses[house].Army.back());
+}
+
+
+/// <summary>
+/// Reports whether two houses are on one team, as the score screen divides the houses.
+/// </summary>
+/// <param name="house">The one house, by its index into Houses.</param>
+/// <param name="other">The other house.</param>
+bool Shell_Score_Same_Team(int house, int other)
+{
+	int const teams = (int)Match.Teams.size();
+	return(house >= 0 && house < teams && other >= 0 && other < teams && Match.Teams[house] != -1 && Match.Teams[house] == Match.Teams[other]);
+}
+
+
+bool SaveHighlights::Capture(Record & record)
+{
+	if (!ScenarioActive || Scen == nullptr || PlayerPtr == nullptr || PlayerPtr->IsObserver) return(false);
+	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) return(false);
+
+	record = Record();
+	record.Seconds = Match_Seconds();
+	record.Kills = Score_Kills(PlayerPtr->UnitsKilled) + Score_Kills(PlayerPtr->BuildingsKilled);
+	record.Losses = PlayerPtr->UnitsLost + PlayerPtr->BuildingsLost;
+	if (Match.Started && Frame == Match.LastFrame && (int)Match.Houses.size() == Houses.Count()) {
+		for (auto it = Match.Moments.rbegin(); it != Match.Moments.rend(); ++it) {
+			if (it->Event == Moment::NO_MOMENT || it->Seconds > record.Seconds) continue;
+			// First contact is a match-wide event, whether we inflicted the first loss or took it.
+			if (it->Event != Moment::FIRST_CONTACT && it->House != -1 && it->House != (int)PlayerPtr->HeapID) continue;
+			record.Event = it->Event;
+			record.EventSeconds = it->Seconds;
+			break;
+		}
+	}
+	return(true);
 }
 
 
@@ -470,16 +581,27 @@ struct RowType
 };
 
 
+// How the match ended for a side; none while its team fights on.
+enum VerdictType {
+	VERDICT_NONE,
+	VERDICT_WON,
+	VERDICT_LOST
+};
+
+
 struct ScoreSideType
 {
 	int House;
+	int Team;					// The first house of its team, or -1 without teams.
+	int Block;					// How many teams stand before its own in the list.
 	std::string Name;
 	std::string Detail;
 	std::string Tag;			// A computer's level and style; empty for a human.
 	std::string Faction;
 	unsigned Color;
 	unsigned FactionColor;
-	bool Winner;
+	VerdictType Verdict;		// Its team's.
+	bool Standing;				// Undefeated itself.
 	bool IsLocal;
 	long Kills;
 	long Losses;
@@ -500,6 +622,26 @@ std::string Number(long value)
 }
 
 
+char const * Verdict_Word(VerdictType verdict)
+{
+	return(verdict == VERDICT_WON ? "WINNER" : (verdict == VERDICT_LOST ? "DEFEATED" : ""));
+}
+
+
+// Two parts of a line with a dot between them, or the first alone.
+std::string With_Dot(std::string const & text, std::string const & more)
+{
+	return(more.empty() ? text : text + " " SHELL_DOT " " + more);
+}
+
+
+// The mode the match was played in, by the name the lobbies give it.
+std::string Mode_Name(void)
+{
+	return(Session.IsWDT ? std::string("WORLD DOMINATION TOUR") : Shell_Upper(Shell_From_Ansi(GameModes::Active().Name).c_str()));
+}
+
+
 std::string Row_Text(RowType const & row, long value)
 {
 	if (!row.IsClock) {
@@ -512,28 +654,27 @@ std::string Row_Text(RowType const & row, long value)
 }
 
 
-std::string Clock(int seconds)
-{
-	char text[32];
-	if (seconds >= 3600) {
-		snprintf(text, sizeof(text), "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
-	} else {
-		snprintf(text, sizeof(text), "%02d:%02d", seconds / 60, seconds % 60);
-	}
-	return(text);
-}
+float const TABS_Y = 240.0f;
+float const BODY_TOP = TABS_Y + SHELL_TAB_H + 16.0f;
+float const BODY_BOTTOM = 1900.0f;
+float const COLUMN_GAP = 48.0f;			// Between the columns of two teams.
+float const ROW_GAP = 24.0f;			// Between the rows of two teams.
 
 
 class ScoreScreenClass : public ShellScreenClass
 {
 	public:
-		ScoreScreenClass(bool won);
+		ScoreScreenClass(bool won, bool fighting);
 
 		// Bench only (Menuprobe ScoreShot): writes both pages, fully grown, as BMPs into the folder.
 		void Shoot(char const * folder);
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
+		virtual HoloRectType Navigation_Region(void) const override
+		{
+			return {SHELL_MARGIN, BODY_TOP, SHELL_CONTENT_W, BODY_BOTTOM - BODY_TOP};
+		}
 		virtual int Click(int id, int, int) override;
 		virtual int Key(int code, int) override;
 		virtual bool Tick(DWORD now) override;
@@ -555,16 +696,19 @@ class ScoreScreenClass : public ShellScreenClass
 		virtual int Poll(void) override;
 
 	private:
+		void Select_Page(bool statistics, int step = 0);
 		int Lead_Side(void) const;
 		void Render_Header(ShellCanvasClass & canvas);
 		void Render_Duel(ShellCanvasClass & canvas, float x, float y, float w, float h, float grow);
 		void Render_Table(ShellCanvasClass & canvas, float x, float y, float w, float h, float grow);
 		void Render_Leaderboard(ShellCanvasClass & canvas, float x, float y, float w, float h, float grow);
+		float Render_Graph_Head(ShellCanvasClass & canvas, float x, float y, float w, char const * code, char const * title, unsigned bar);
 		void Render_Graph(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Render_Moments(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Render_Apm(ShellCanvasClass & canvas, float x, float y, float w, float h);
 
 		bool Won;
+		bool Fighting;					// The local player is beaten and leaves while others fight on.
 		bool Watching;					// A spectator's screen: it names the winners and gives no verdict.
 		bool SoleSurvivor;				// Sole Survivor match: show survivor leaderboard and victor cleanly.
 		MatchResultType Result;
@@ -583,13 +727,14 @@ class ScoreScreenClass : public ShellScreenClass
 };
 
 
-ScoreScreenClass::ScoreScreenClass(bool won) :
+ScoreScreenClass::ScoreScreenClass(bool won, bool fighting) :
 	Won(won),
+	Fighting(fighting),
 	Watching(false),
 	SoleSurvivor(Session.Type != GAME_NORMAL && GameModes::Active().SoleSurvivor),
 	Result(),
 	Seconds(Match_Seconds()),
-	Mode(SoleSurvivor ? "SOLE SURVIVOR" : (Session.Type == GAME_SKIRMISH ? "SKIRMISH" : (Session.Type == GAME_IPX ? "LAN" : "MULTIPLAYER"))),
+	Mode(Mode_Name()),
 	Map(),
 	Rules(),
 	Sides(),
@@ -602,6 +747,10 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 {
 	Match_Result(Result);
 	Watching = Result.Observer;
+	if (Fighting) {
+		Result.Winners.clear();
+		Result.Headline.clear();
+	}
 
 	Map = Scen != nullptr && Scen->Description[0] != '\0' ? Shell_Upper(Shell_From_Ansi(Scen->Description).c_str()) : std::string("UNKNOWN");
 
@@ -621,26 +770,36 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 		Graph_Point(Seconds, false);
 	}
 
-	// The local player first, then everyone else in the order they joined.
+	// The local player first, then everyone else in the order they joined; the player's own team comes before the others,
+	// which follow by their first members.
 	std::vector<int> order;
 	if (PlayerPtr != nullptr && Takes_Part(PlayerPtr)) order.push_back((int)PlayerPtr->HeapID);
 	for (int index = 0; index < Houses.Count(); index++) {
 		if (Takes_Part(Houses[index]) && Houses[index] != PlayerPtr) order.push_back(index);
 	}
+	auto const team_of = [](int house) {return(house < (int)Match.Teams.size() ? Match.Teams[house] : -1);};
+	int const own = !order.empty() && Houses[order[0]] == PlayerPtr ? team_of(order[0]) : -1;
+	std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+		int const first = team_of(a);
+		int const second = team_of(b);
+		return((first == own ? -1 : first) < (second == own ? -1 : second));
+	});
 
 	for (int index : order) {
 		HouseClass const * house = Houses[index];
 		ScoreSideType side;
 		side.House = index;
+		side.Team = team_of(index);
+		side.Block = Sides.empty() ? 0 : Sides.back().Block + (side.Team != Sides.back().Team ? 1 : 0);
 		side.Name = Shell_Upper(House_Name(house).c_str());
-		side.Winner = house == PlayerPtr ? Won : !house->IsDefeated;
+		side.Verdict = VERDICT_NONE;
+		side.Standing = house == PlayerPtr ? Won : !house->IsDefeated;
 		side.IsLocal = (house == PlayerPtr);
 		side.Kills = 0;
 		side.Losses = 0;
 		side.Score = 0;
 		side.DefeatedFrame = (index < (int)Match.Houses.size()) ? Match.Houses[index].DefeatedFrame : -1;
 		side.Tag = Computer_Tag(house);
-		side.Detail = (side.Tag.empty() ? std::string(house->IsHuman ? "HUMAN" : "COMPUTER") : side.Tag) + " " SHELL_DOT " " + (side.Winner ? "WINNER" : "DEFEATED");
 		// [Nod] in RULES.INI carries Side=GDI, so a skirmish or multiplayer Nod seat is known by ActLike or House, as in the HUD.
 		bool nod = house->ActLike == HOUSE_BAD || (house->Class != nullptr && (house->Class->Side == SIDE_NOD || house->Class->House == HOUSE_BAD));
 		side.Faction = nod ? "NOD" : "GDI";
@@ -649,12 +808,28 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 		Sides.push_back(side);
 	}
 
+	// A fallen player shares what the rest of the team got; the local player's row says what the screen says.
+	for (ScoreSideType & side : Sides) {
+		bool standing = side.Standing;
+		for (ScoreSideType const & other : Sides) {
+			if (side.Team != -1 && other.Team == side.Team && other.Standing) standing = true;
+		}
+		if (side.IsLocal) {
+			side.Verdict = Won ? VERDICT_WON : VERDICT_LOST;
+		} else if (!standing) {
+			side.Verdict = VERDICT_LOST;
+		} else if (!Fighting) {
+			side.Verdict = VERDICT_WON;
+		}
+		side.Detail = side.Tag.empty() ? std::string(Verdict_Word(side.Verdict)) : With_Dot(side.Tag, Verdict_Word(side.Verdict));
+	}
+
 	// The score as the old screen tallied it: points earned, with a bonus for the winner
 	// worth half what the others earned on average.
 	auto score_of = [&](ScoreSideType const & side) -> long {
 		HouseClass const * house = Houses[side.House];
 		long score = std::max(house->PointTotal, 0);
-		if (side.Winner) {
+		if (side.Standing && !Fighting) {
 			long others = 0;
 			int count = 0;
 			for (ScoreSideType const & other : Sides) {
@@ -669,27 +844,21 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 		return(score);
 	};
 
-	auto kills = [](int const * table) -> long {
-		long total = 0;
-		for (int index = 0; index < 20; index++) total += table[index];
-		return(total);
-	};
-
 	RowType score = {"SCORE", {}, true};
 	RowType ubuilt = {"UNITS BUILT", {}, false};
 	RowType ukilled = {"UNITS KILLED", {}, false};
 	RowType ulost = {"UNITS LOST", {}, false};
-	RowType sbuilt = {"STRUCT BUILT", {}, false};
-	RowType skilled = {"STRUCT DESTROYED", {}, false};
-	RowType slost = {"STRUCT LOST", {}, false};
-	RowType harvested = {"CR HARVESTED", {}, false};
-	RowType spent = {"CR SPENT", {}, false};
+	RowType sbuilt = {"BUILDINGS BUILT", {}, false};
+	RowType skilled = {"BUILDINGS DESTROYED", {}, false};
+	RowType slost = {"BUILDINGS LOST", {}, false};
+	RowType harvested = {"CREDITS HARVESTED", {}, false};
+	RowType spent = {"CREDITS SPENT", {}, false};
 	for (ScoreSideType & side : Sides) {
 		HouseClass const * house = Houses[side.House];
 		bool tracked = side.House < (int)Match.Houses.size();
 		long const side_score = score_of(side);
-		long const unit_kills = kills(house->UnitsKilled);
-		long const struct_kills = kills(house->BuildingsKilled);
+		long const unit_kills = Score_Kills(house->UnitsKilled);
+		long const struct_kills = Score_Kills(house->BuildingsKilled);
 		side.Score = side_score;
 		side.Kills = unit_kills + struct_kills;
 		side.Losses = (long)house->UnitsLost + (long)house->BuildingsLost;
@@ -744,7 +913,7 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 		army.Values.push_back(most);
 		ApmCurves.push_back(curve);
 	}
-	StatRows = {apm, peak, commands, ubuilt, ulost, ukilled, sbuilt, slost, skilled, harvested, spent, army};
+	StatRows = {apm, peak, commands, ubuilt, ukilled, ulost, sbuilt, skilled, slost, harvested, spent, army};
 	if (SimCrowd::Total_Casualties() > 0) {
 		RowType civcas = {"CIVILIANS KILLED", {}, false};
 		for (ScoreSideType const & side : Sides) {
@@ -755,15 +924,14 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 
 	if (Match.Started) {
 		std::string const & prof_note = AIProfileControl::Last_Score_Note();
-		if (!prof_note.empty() && (int)Match.Moments.size() + 1 < MOMENTS_MAX) {
+		if (!prof_note.empty()) {
 			Note(Seconds, PlayerPtr != nullptr ? (int)PlayerPtr->HeapID : -1, Shell_From_Ansi(prof_note.c_str()));
 		}
 		std::string challenge_head;
 		std::string challenge_rest;
-		if (WDT_Challenge_Score_Note(challenge_head, challenge_rest) && (int)Match.Moments.size() + 1 < MOMENTS_MAX) {
+		if (WDT_Challenge_Score_Note(challenge_head, challenge_rest)) {
 			Note(Seconds, PlayerPtr != nullptr ? (int)PlayerPtr->HeapID : -1, challenge_head + " " SHELL_EN_DASH " " + challenge_rest);
 		}
-		Note(Seconds, -1, "Battle ends " SHELL_EN_DASH " " + Shell_From_Ansi(Result.Headline.c_str()));
 	}
 
 	// The score card takes the menu's new look (queue/w2/wave-3000.md, shellstyle-3001): the holotable is built again
@@ -819,14 +987,20 @@ void ScoreScreenClass::Shoot(char const * folder)
 }
 
 
-int ScoreScreenClass::Click(int id, int, int)
+void ScoreScreenClass::Select_Page(bool statistics, int step)
+{
+	if (Statistics == statistics) return;
+	Transition_Tab(0, step != 0 ? step : (statistics ? 1 : -1));
+	Statistics = statistics;
+}
+
+
+int ScoreScreenClass::Click(int id, int arg, int)
 {
 	if (id == 1) {
 		return(0);
 	}
-	if (id == 2) {
-		Statistics = !Statistics;
-	}
+	if (id == 2) Select_Page(arg == 1);
 	return(-1);
 }
 
@@ -843,7 +1017,7 @@ int ScoreScreenClass::Lead_Side(void) const
 }
 
 
-int ScoreScreenClass::Key(int code, int)
+int ScoreScreenClass::Key(int code, int key)
 {
 	switch (code) {
 		case VK_RETURN:
@@ -851,8 +1025,14 @@ int ScoreScreenClass::Key(int code, int)
 		case VK_SPACE:
 			return(0);
 		case VK_TAB:
+			Select_Page(!Statistics, (key & WWKEY_SHIFT_BIT) ? -1 : 1);
+			return(-1);
 		case 'S':
-			Statistics = !Statistics;
+			Select_Page(!Statistics);
+			return(-1);
+		case VK_LEFT:
+		case VK_RIGHT:
+			Select_Page(code == VK_RIGHT);
 			return(-1);
 	}
 	return(-1);
@@ -873,9 +1053,18 @@ void ScoreScreenClass::Render(ShellCanvasClass & canvas)
 	grow = 1.0f - (1.0f - grow) * (1.0f - grow) * (1.0f - grow);
 
 	Render_Header(canvas);
+	for (int page = 0; page < 2; page++) {
+		float const x = SHELL_MARGIN + page * 556.0f;
+		bool const active = Statistics == (page == 1);
+		ShellFocusInkType const mark = Shell_Open_Tab(canvas, x, TABS_Y, 544.0f, SHELL_TAB_H, active, Is_Hover(2, page));
+		canvas.Text(x + 272.0f, TABS_Y + SHELL_TAB_H / 2.0f - 16.0f, page == 1 ? "STATISTICS" : "SUMMARY", SHELL_FONT_BODY_BOLD, 28.0f, mark.Ink, SHELL_ALIGN_CENTER);
+		Hit(x, TABS_Y, 544.0f, SHELL_TAB_H, 2, page, SHELL_HIT_BUTTON);
+	}
+	Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - 560.0f, SHELL_FOOT_Y, 560.0f, SHELL_FOOT_H, "CONTINUE", 1, 0, true);
 
-	float top = 320.0f;
-	float height = 1580.0f;
+	HoloRectType const content = Navigation_Region();
+	float const top = content.Y;
+	float const height = content.H;
 	Shown = Statistics ? &StatRows : &Rows;
 	if (Sides.size() == 2) {
 		Render_Duel(canvas, SHELL_MARGIN, top, 2080.0f, height, grow);
@@ -885,29 +1074,28 @@ void ScoreScreenClass::Render(ShellCanvasClass & canvas)
 
 	float rx = 2280.0f;
 	float rw = SHELL_MARGIN + SHELL_CONTENT_W - rx;
-	float graphh = 72.0f + 620.0f;
-	Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - 560.0f - 24.0f - 480.0f, 2160.0f - 80.0f - 96.0f, 480.0f, 96.0f, Statistics ? "SUMMARY" : "STATISTICS", 2, 0, false);
+	float const graphh = 620.0f;
+	Render_Graph(canvas, rx, top, rw, graphh);
 	if (Statistics) {
-		Render_Apm(canvas, rx, top, rw, graphh);
-		Render_Graph(canvas, rx, top + graphh + 24.0f, rw, height - graphh - 24.0f);
-		Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - 560.0f, 2160.0f - 80.0f - 96.0f, 560.0f, 96.0f, "CONTINUE", 1, 0, true);
+		Render_Apm(canvas, rx, top + graphh + 24.0f, rw, height - graphh - 24.0f);
 		return;
 	}
-	Render_Graph(canvas, rx, top, rw, graphh);
 	// What the match earned the player takes the foot of the log's column.
 	std::vector<std::string> const earned = Watching ? std::vector<std::string>() : Achievements_Match_Earned();
-	float const earnedh = earned.empty() ? 0.0f : 150.0f + 24.0f;
+	float const earnedh = earned.empty() ? 0.0f : SHELL_EARNED_H + 24.0f;
 	Render_Moments(canvas, rx, top + graphh + 24.0f, rw, height - graphh - 24.0f - earnedh);
-	Shell_Draw_Earned_Panel(canvas, rx, top + height - 150.0f, rw, 150.0f, earned);
-
-	Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - 560.0f, 2160.0f - 80.0f - 96.0f, 560.0f, 96.0f, "CONTINUE", 1, 0, true);
+	if (!earned.empty()) {
+		float const ey = top + height - SHELL_EARNED_H;
+		Motion_Panel(rx, ey, rw, SHELL_EARNED_H);
+		Shell_Draw_Earned_Panel(canvas, rx, ey, rw, SHELL_EARNED_H, earned);
+	}
 }
 
 
 void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 {
 	float x = SHELL_MARGIN;
-	float y = 96.0f;
+	float y = 52.0f;
 	float h = 176.0f;
 	float bw = 1100.0f;
 
@@ -925,24 +1113,21 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 	} else {
 		canvas.Fill(x, y, bw, h, block);
 	}
-	char round[16];
-	snprintf(round, sizeof(round), "RES %02d", Session.CurGame + 1);
-	std::string code = std::string(round) + " " SHELL_DOT " " + Mode;
+	std::string code = Mode;
 	if (Watching) {
 		code += " " SHELL_DOT " OBSERVING";
 	}
 	if (Cheats::Match_Unrated()) {
 		code += " " SHELL_DOT " UNRATED (CHEATS)";
 	}
-	canvas.Text(x + 32.0f, y + 20.0f, code.c_str(), SHELL_FONT_MONO, 24.0f, ink, SHELL_ALIGN_LEFT, 0.16f);
+	float const codew = Fit_Line(canvas, x + 32.0f, y + 20.0f, bw - 164.0f, code.c_str(), SHELL_FONT_MONO, 24.0f, ink, SHELL_ALIGN_LEFT, 0.16f);
 
-	// A player who was beaten still sees who won, where the faction would otherwise be.
+	// Who won stands at the names below. Only a winner without a name there, the horde, is told here; in Sole Survivor
+	// the champion stands in the big type.
 	std::string verdict = Shell_Upper(Shell_From_Ansi(Result.Headline.c_str()).c_str());
-	if (!Sides.empty() && !Watching && !Won) {
-		float room = bw - 96.0f - canvas.Measure(code.c_str(), SHELL_FONT_MONO, 24.0f, 0.16f);
-		Fit_Line(canvas, x + bw - 32.0f, y + 20.0f, room, verdict.c_str(), SHELL_FONT_MONO, 24.0f, ink, SHELL_ALIGN_RIGHT, 0.16f);
-	} else if (!Sides.empty() && (!Watching || !Result.Winners.empty())) {
-		canvas.Text(x + bw - 32.0f, y + 20.0f, Sides[Lead_Side()].Faction.c_str(), SHELL_FONT_MONO, 24.0f, ink, SHELL_ALIGN_RIGHT, 0.16f);
+	bool const champion = SoleSurvivor && !Watching && !Won && !Result.Winners.empty();
+	if (!Sides.empty() && !Watching && !Won && Result.Winners.empty()) {
+		Fit_Line(canvas, x + bw - 32.0f, y + 20.0f, bw - 96.0f - codew, verdict.c_str(), SHELL_FONT_MONO, 24.0f, ink, SHELL_ALIGN_RIGHT, 0.16f);
 	}
 
 	if (Watching) {
@@ -953,7 +1138,7 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 		while (size > 36.0f && canvas.Measure(verdict.c_str(), SHELL_FONT_DISPLAY, size, 0.12f) > room) {
 			size -= 4.0f;
 		}
-		Fit_Line(canvas, x + 32.0f, y + h - 20.0f - 84.0f + (84.0f - size) * 0.6f, room, verdict.c_str(), SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_LEFT, 0.12f);
+		Fit_Line(canvas, x + 32.0f, y + h - 20.0f - size * 1.167f, room, verdict.c_str(), SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_LEFT, 0.12f);
 		float cx = x + bw - 32.0f - chips + 12.0f;
 		for (int winner : Result.Winners) {
 			for (ScoreSideType const & side : Sides) {
@@ -965,12 +1150,12 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 			}
 			cx += 52.0f;
 		}
-	} else if (SoleSurvivor && !Won && !Result.Winners.empty()) {
+	} else if (champion) {
 		// Eliminated in Sole Survivor: show both the local outcome and the actual champion prominently.
-		canvas.Text(x + 32.0f, y + h - 20.0f - 84.0f, "ELIMINATED", SHELL_FONT_DISPLAY, 66.0f, ink, SHELL_ALIGN_LEFT, 0.10f);
+		canvas.Text(x + 32.0f, y + h - 97.0f, "ELIMINATED", SHELL_FONT_DISPLAY, 66.0f, ink, SHELL_ALIGN_LEFT, 0.10f);
 		float const left_used = canvas.Measure("ELIMINATED", SHELL_FONT_DISPLAY, 66.0f, 0.10f) + 64.0f;
 		float const vroom = std::max(120.0f, bw - left_used - 72.0f);
-		float const vw = Fit_Line(canvas, x + bw - 32.0f, y + h - 24.0f - 44.0f, vroom, verdict.c_str(), SHELL_FONT_DISPLAY, 38.0f, SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.08f);
+		float const vw = Fit_Line(canvas, x + bw - 32.0f, y + h - 64.0f, vroom, verdict.c_str(), SHELL_FONT_DISPLAY, 38.0f, SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.08f);
 		for (ScoreSideType const & side : Sides) {
 			if (side.House == Result.Winners[0]) {
 				float const cx = x + bw - 32.0f - vw - 44.0f;
@@ -979,12 +1164,12 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 			}
 		}
 	} else {
-		canvas.Text(x + 32.0f, y + h - 20.0f - 84.0f, Won ? "VICTORY" : "DEFEAT", SHELL_FONT_DISPLAY, 84.0f, ink, SHELL_ALIGN_LEFT, 0.12f);
+		canvas.Text(x + 32.0f, y + h - 118.0f, Won ? "VICTORY" : "DEFEAT", SHELL_FONT_DISPLAY, 84.0f, ink, SHELL_ALIGN_LEFT, 0.12f);
 	}
 
 	struct { char const * Key; std::string Value; } meta[] = {
 		{"MAP", Map},
-		{"DURATION", Clock(Seconds)},
+		{"DURATION", Shell_Score_Clock(Seconds)},
 		{"RULES", Rules},
 	};
 	float mx = x + bw + 12.0f;
@@ -1016,16 +1201,14 @@ void ScoreScreenClass::Render_Duel(ShellCanvasClass & canvas, float x, float y, 
 	canvas.Text(lx - 32.0f - badge / 2.0f, y + headh / 2.0f - 16.0f, left.Faction.c_str(), SHELL_FONT_MONO, 26.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
 	canvas.Fill(lx - 32.0f - badge - 36.0f, y + 40.0f, 12.0f, 12.0f, left.Color);
 	Fit_Line(canvas, lx - 32.0f - badge - 60.0f, y + 26.0f, col - badge - 140.0f, left.Name.c_str(), SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT, 0.06f);
-	canvas.Text(lx - 32.0f - badge - 60.0f, y + 82.0f, left.Detail.c_str(), SHELL_FONT_MONO, 22.0f, left.Winner ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
-
-	canvas.Text(x + col + mid / 2.0f, y + headh / 2.0f - 14.0f, "VS", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.2f);
+	canvas.Text(lx - 32.0f - badge - 60.0f, y + 82.0f, left.Detail.c_str(), SHELL_FONT_MONO, 22.0f, left.Verdict == VERDICT_WON ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
 
 	badge = canvas.Measure(right.Faction.c_str(), SHELL_FONT_MONO, 26.0f, 0.12f) + 44.0f;
 	canvas.Fill(rx + 32.0f, y, badge, headh, right.FactionColor);
 	canvas.Text(rx + 32.0f + badge / 2.0f, y + headh / 2.0f - 16.0f, right.Faction.c_str(), SHELL_FONT_MONO, 26.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
 	canvas.Fill(rx + 32.0f + badge + 24.0f, y + 40.0f, 12.0f, 12.0f, right.Color);
 	Fit_Line(canvas, rx + 32.0f + badge + 60.0f, y + 26.0f, col - badge - 140.0f, right.Name.c_str(), SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
-	canvas.Text(rx + 32.0f + badge + 60.0f, y + 82.0f, right.Detail.c_str(), SHELL_FONT_MONO, 22.0f, right.Winner ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
+	canvas.Text(rx + 32.0f + badge + 60.0f, y + 82.0f, right.Detail.c_str(), SHELL_FONT_MONO, 22.0f, right.Verdict == VERDICT_WON ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 
 	// The tallies, the score row given more room than the rest.
 	float units = 0.0f;
@@ -1072,16 +1255,32 @@ void ScoreScreenClass::Render_Table(ShellCanvasClass & canvas, float x, float y,
 	Panel(canvas, x, y, w, h);
 	float label = 360.0f;
 	int count = std::max((int)Sides.size(), 1);
-	float col = (w - label - 32.0f) / count;
+	int const blocks = Sides.empty() ? 0 : Sides.back().Block;
+	float col = (w - label - 32.0f - blocks * COLUMN_GAP) / count;
 	float headh = 132.0f;
+
+	// The side, up to four players a computer's level and style, and the result: on one line, or the result on its own
+	// where a column is too narrow for that.
+	std::vector<std::string> about;
+	bool stacked = false;
+	for (ScoreSideType const & side : Sides) {
+		about.push_back(With_Dot(side.Faction, Sides.size() <= 4 ? side.Tag : std::string()));
+		if (canvas.Measure(With_Dot(about.back(), Verdict_Word(side.Verdict)).c_str(), SHELL_FONT_MONO, 20.0f, 0.1f) > col - 56.0f) stacked = true;
+	}
 
 	for (int index = 0; index < (int)Sides.size(); index++) {
 		ScoreSideType const & side = Sides[index];
-		float cx = x + label + index * col;
+		float cx = x + label + index * col + side.Block * COLUMN_GAP;
+		unsigned const ink = side.Verdict == VERDICT_WON ? side.FactionColor : SHELL_MUTED;
+		char const * const word = Verdict_Word(side.Verdict);
 		canvas.Fill(cx + 12.0f, y + 24.0f, 10.0f, headh - 48.0f, side.Color);
 		Fit_Line(canvas, cx + 40.0f, y + 22.0f, col - 56.0f, side.Name.c_str(), SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
-		std::string detail = side.Faction + " " SHELL_DOT " " + (side.Tag.empty() ? std::string() : side.Tag + " " SHELL_DOT " ") + (side.Winner ? "WINNER" : "DEFEATED");
-		Fit_Line(canvas, cx + 40.0f, y + 76.0f, col - 56.0f, detail.c_str(), SHELL_FONT_MONO, 20.0f, side.Winner ? side.FactionColor : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
+		if (stacked) {
+			Fit_Line(canvas, cx + 40.0f, y + 60.0f, col - 56.0f, about[index].c_str(), SHELL_FONT_MONO, 20.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
+			Fit_Line(canvas, cx + 40.0f, y + 88.0f, col - 56.0f, word, SHELL_FONT_MONO, 20.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
+		} else {
+			Fit_Line(canvas, cx + 40.0f, y + 76.0f, col - 56.0f, With_Dot(about[index], word).c_str(), SHELL_FONT_MONO, 20.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
+		}
 	}
 
 	float units = 0.0f;
@@ -1098,12 +1297,12 @@ void ScoreScreenClass::Render_Table(ShellCanvasClass & canvas, float x, float y,
 
 		canvas.Text(x + 32.0f, ry + rh / 2.0f - 14.0f, row.Label, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
 		for (int side = 0; side < (int)Sides.size() && side < (int)row.Values.size(); side++) {
-			float cx = x + label + side * col;
-			float ty = ry + rh / 2.0f - size * 0.62f - 14.0f;
+			float cx = x + label + side * col + Sides[side].Block * COLUMN_GAP;
+			float ty = ry + rh / 2.0f - size * 0.62f;
 			Digits(canvas, cx + 12.0f, ty, Row_Text(row, (long)(row.Values[side] * grow)).c_str(), font, size, SHELL_WHITE, SHELL_ALIGN_LEFT);
 			float barw = col - 36.0f;
 			float bar = barw * std::max(row.Values[side], 0L) / (float)most * grow;
-			float by = ry + rh / 2.0f + size * 0.5f;
+			float by = ry + rh / 2.0f + size * 0.5f + 8.0f;
 			canvas.Fill(cx + 12.0f, by, barw, 10.0f, SHELL_BLACK);
 			canvas.Fill(cx + 12.0f, by, bar, 10.0f, Sides[side].Color);
 		}
@@ -1125,7 +1324,7 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 	std::stable_sort(ranked.begin(), ranked.end(), [&](int a, int b) {
 		ScoreSideType const & sa = Sides[a];
 		ScoreSideType const & sb = Sides[b];
-		if (sa.Winner != sb.Winner) return(sa.Winner > sb.Winner);
+		if (sa.Standing != sb.Standing) return(sa.Standing > sb.Standing);
 		if (sa.DefeatedFrame != sb.DefeatedFrame) {
 			// Higher frame means eliminated later (survived longer); -1 (undefeated) beats any finite frame.
 			if (sa.DefeatedFrame < 0) return(true);
@@ -1135,8 +1334,15 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 		if (sa.Kills != sb.Kills) return(sa.Kills > sb.Kills);
 		return(sa.Score > sb.Score);
 	});
+	// Each player keeps the rank among all of them, and stands with the team.
+	std::vector<int> rank(Sides.size());
+	for (int pos = 0; pos < (int)ranked.size(); pos++) rank[ranked[pos]] = pos + 1;
+	std::stable_sort(ranked.begin(), ranked.end(), [&](int a, int b) {return(Sides[a].Block < Sides[b].Block);});
 
 	float const headh = 72.0f;
+	int const rows = std::max((int)ranked.size(), 1);
+	int const blocks = Sides.empty() ? 0 : Sides.back().Block;
+	float const rowh = std::min(112.0f, (h - headh - 8.0f - blocks * ROW_GAP) / (float)rows);
 	if (!Statistics) {
 		// Summary leaderboard: Rank, Player/House, Status, Kills, Losses, Score
 		float const col_rank = x + 32.0f;
@@ -1154,8 +1360,6 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 		canvas.Text(col_losses, y + 24.0f, "LOSSES", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 		canvas.Text(bar_right, y + 24.0f, "SCORE", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 
-		int const rows = std::max((int)ranked.size(), 1);
-		float const rowh = std::min(112.0f, (h - headh - 8.0f) / (float)rows);
 		float const text_sz = rowh >= 90.0f ? 28.0f : 24.0f;
 		float const mono_sz = rowh >= 90.0f ? 24.0f : 20.0f;
 
@@ -1163,11 +1367,13 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 		for (ScoreSideType const & s : Sides) most_score = std::max(most_score, s.Score);
 
 		for (int pos = 0; pos < (int)ranked.size(); pos++) {
-			ScoreSideType const & side = Sides[ranked[pos]];
-			float const ry = y + headh + 4.0f + pos * rowh;
+			int const si = ranked[pos];
+			ScoreSideType const & side = Sides[si];
+			float const ry = y + headh + 4.0f + pos * rowh + side.Block * ROW_GAP;
 			float const cy = ry + rowh * 0.5f;
+			bool const winner = side.Verdict == VERDICT_WON;
 
-			if (side.Winner) {
+			if (winner) {
 				canvas.Fill(x + 8.0f, ry + 2.0f, w - 16.0f, rowh - 4.0f, SHELL_PANEL2);
 			} else if (side.IsLocal) {
 				// On the holotable the row ground of the menu, see-through like the rest of the page.
@@ -1175,22 +1381,20 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 			}
 
 			char rankbuf[12];
-			snprintf(rankbuf, sizeof(rankbuf), "#%02d", pos + 1);
-			canvas.Text(col_rank, cy - mono_sz * 0.55f, rankbuf, SHELL_FONT_MONO, mono_sz, side.Winner ? SHELL_AMBER : SHELL_SOFT, SHELL_ALIGN_LEFT);
+			snprintf(rankbuf, sizeof(rankbuf), "#%02d", rank[si]);
+			canvas.Text(col_rank, cy - mono_sz * 0.55f, rankbuf, SHELL_FONT_MONO, mono_sz, winner ? SHELL_AMBER : SHELL_SOFT, SHELL_ALIGN_LEFT);
 
 			// House colour swatch + faction pill + player name
 			canvas.Fill(col_player, ry + 12.0f, 10.0f, rowh - 24.0f, side.Color);
 			canvas.Fill(col_player + 22.0f, cy - 15.0f, 70.0f, 30.0f, side.FactionColor);
 			canvas.Text(col_player + 57.0f, cy - 11.0f, side.Faction.c_str(), SHELL_FONT_MONO, 19.0f, SHELL_BLACK, SHELL_ALIGN_CENTER);
 
-			std::string display_name = side.Name;
-			if (side.IsLocal) display_name += " [YOU]";
+			std::string const display_name = side.Name + (side.IsLocal ? " [YOU]" : "");
 			Fit_Line(canvas, col_player + 110.0f, cy - text_sz * 0.58f, col_status - (col_player + 130.0f), display_name.c_str(),
-				SHELL_FONT_DISPLAY, text_sz, side.Winner || side.IsLocal ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_LEFT, 0.04f);
+				SHELL_FONT_DISPLAY, text_sz, winner || side.IsLocal ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_LEFT, 0.04f);
 
-			char const * status_txt = side.Winner ? "VICTOR" : "ELIMINATED";
-			unsigned const status_col = side.Winner ? side.FactionColor : SHELL_MUTED;
-			canvas.Text(col_status, cy - mono_sz * 0.55f, status_txt, SHELL_FONT_MONO, mono_sz, status_col, SHELL_ALIGN_LEFT, 0.12f);
+			unsigned const status_col = winner ? side.FactionColor : SHELL_MUTED;
+			canvas.Text(col_status, cy - mono_sz * 0.55f, Verdict_Word(side.Verdict), SHELL_FONT_MONO, mono_sz, status_col, SHELL_ALIGN_LEFT, 0.12f);
 
 			Digits(canvas, col_kills, cy - mono_sz * 0.55f, Number((long)(side.Kills * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 			Digits(canvas, col_losses, cy - mono_sz * 0.55f, Number((long)(side.Losses * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
@@ -1202,7 +1406,7 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 			canvas.Fill(bar_x, cy - 5.0f, bar, 10.0f, side.Color);
 			Digits(canvas, bar_right, cy - mono_sz * 0.55f, Number((long)(side.Score * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 
-			if (pos + 1 < (int)ranked.size()) {
+			if (pos + 1 < (int)ranked.size() && Sides[ranked[pos + 1]].Block == side.Block) {
 				Shell_Row_Rule(canvas, x + 24.0f, ry + rowh - 2.0f, w - 48.0f);
 			}
 		}
@@ -1226,27 +1430,27 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 		canvas.Text(col_losses, y + 24.0f, "LOSSES", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 		canvas.Text(col_score, y + 24.0f, "SCORE", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 
-		int const rows = std::max((int)ranked.size(), 1);
-		float const rowh = std::min(112.0f, (h - headh - 8.0f) / (float)rows);
 		float const text_sz = rowh >= 90.0f ? 26.0f : 22.0f;
 		float const mono_sz = rowh >= 90.0f ? 22.0f : 19.0f;
 
 		for (int pos = 0; pos < (int)ranked.size(); pos++) {
 			int const si = ranked[pos];
 			ScoreSideType const & side = Sides[si];
-			float const ry = y + headh + 4.0f + pos * rowh;
+			float const ry = y + headh + 4.0f + pos * rowh + side.Block * ROW_GAP;
 			float const cy = ry + rowh * 0.5f;
+			bool const winner = side.Verdict == VERDICT_WON;
 
-			if (side.Winner) {
+			if (winner) {
 				canvas.Fill(x + 8.0f, ry + 2.0f, w - 16.0f, rowh - 4.0f, SHELL_PANEL2);
 			}
 			char rankbuf[12];
-			snprintf(rankbuf, sizeof(rankbuf), "#%02d", pos + 1);
-			canvas.Text(col_rank, cy - mono_sz * 0.55f, rankbuf, SHELL_FONT_MONO, mono_sz, side.Winner ? SHELL_AMBER : SHELL_SOFT, SHELL_ALIGN_LEFT);
+			snprintf(rankbuf, sizeof(rankbuf), "#%02d", rank[si]);
+			canvas.Text(col_rank, cy - mono_sz * 0.55f, rankbuf, SHELL_FONT_MONO, mono_sz, winner ? SHELL_AMBER : SHELL_SOFT, SHELL_ALIGN_LEFT);
 
 			canvas.Fill(col_player, ry + 12.0f, 10.0f, rowh - 24.0f, side.Color);
-			Fit_Line(canvas, col_player + 24.0f, cy - text_sz * 0.58f, col_apm - col_player - 130.0f, side.Name.c_str(),
-				SHELL_FONT_DISPLAY, text_sz, side.Winner || side.IsLocal ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_LEFT, 0.04f);
+			std::string const display_name = side.Name + (side.IsLocal ? " [YOU]" : "");
+			Fit_Line(canvas, col_player + 24.0f, cy - text_sz * 0.58f, col_apm - col_player - 130.0f, display_name.c_str(),
+				SHELL_FONT_DISPLAY, text_sz, winner || side.IsLocal ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_LEFT, 0.04f);
 
 			long const apm_v = (StatRows.size() > 0 && si < (int)StatRows[0].Values.size()) ? StatRows[0].Values[si] : 0;
 			long const peak_v = (StatRows.size() > 1 && si < (int)StatRows[1].Values.size()) ? StatRows[1].Values[si] : 0;
@@ -1259,7 +1463,7 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 			Digits(canvas, col_losses, cy - mono_sz * 0.55f, Number((long)(side.Losses * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
 			Digits(canvas, col_score, cy - mono_sz * 0.55f, Number((long)(side.Score * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 
-			if (pos + 1 < (int)ranked.size()) {
+			if (pos + 1 < (int)ranked.size() && Sides[ranked[pos + 1]].Block == side.Block) {
 				Shell_Row_Rule(canvas, x + 24.0f, ry + rowh - 2.0f, w - 48.0f);
 			}
 		}
@@ -1267,40 +1471,57 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 }
 
 
+/// <summary>
+/// Draws the head of a graph: its heading and the key, each side's name beside its colour. Up to four
+/// sides stand at the right of the heading, more in two rows under it.
+/// </summary>
+/// <returns>Returns with the top of the plot.</returns>
+float ScoreScreenClass::Render_Graph_Head(ShellCanvasClass & canvas, float x, float y, float w, char const * code, char const * title, unsigned bar)
+{
+	Panel_Head(canvas, x, y, w, code, title, bar);
+
+	int const count = (int)Sides.size();
+	if (count > 4) {
+		int const per_row = (count + 1) / 2;
+		float const size = per_row > 4 ? 17.0f : 22.0f;
+		float const pad_x = 28.0f;
+		float const cell_w = (w - pad_x * 2.0f) / (float)per_row;
+		for (int index = 0; index < count; index++) {
+			float const lx = x + pad_x + (index % per_row) * cell_w;
+			float const ly = y + 78.0f + (index / per_row) * 28.0f;
+			canvas.Fill(lx, ly + size * 0.5f, 18.0f, 6.0f, Sides[index].Color);
+			Fit_Line(canvas, lx + 24.0f, ly, cell_w - 30.0f, Sides[index].Name.c_str(), SHELL_FONT_MONO, size, SHELL_SOFT, SHELL_ALIGN_LEFT);
+		}
+		return(y + 166.0f);
+	}
+
+	// The names share what the heading leaves them once they no longer fit at their full width.
+	float const headw = canvas.Measure(title, SHELL_FONT_DISPLAY, 24.0f, 0.1f)
+		+ (Holo_Drawing(canvas) ? 20.0f : canvas.Measure(code, SHELL_FONT_MONO, 22.0f, 0.16f) + 72.0f);
+	float const space = w - 28.0f - headw - 40.0f;
+	float const mark = 68.0f;
+	float room = 220.0f;
+	float used = 0.0f;
+	for (ScoreSideType const & side : Sides) used += std::min(canvas.Measure(side.Name.c_str(), SHELL_FONT_MONO, 22.0f), room) + mark;
+	if (used > space) room = space / count - mark;
+	float kx = x + w - 28.0f;
+	for (int index = count - 1; index >= 0; index--) {
+		float tw = Fit_Line(canvas, kx, y + 22.0f, room, Sides[index].Name.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+		kx -= tw + 12.0f + 28.0f;
+		canvas.Fill(kx, y + 32.0f, 28.0f, 6.0f, Sides[index].Color);
+		kx -= 28.0f;
+	}
+	return(y + 132.0f);
+}
+
+
 void ScoreScreenClass::Render_Graph(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
 	Panel(canvas, x, y, w, h);
-	Panel_Head(canvas, x, y, w, "ARMY VALUE", "", SHELL_BLUE);
-
-	bool const wrapped_key = Sides.size() > 8;
-	if (wrapped_key) {
-		// Two-row legend below the panel head so all 16 players remain legible without clipping.
-		int const per_row = ((int)Sides.size() + 1) / 2;
-		float const pad_x = 28.0f;
-		float const cell_w = (w - pad_x * 2.0f) / (float)std::max(per_row, 1);
-		for (int index = 0; index < (int)Sides.size(); index++) {
-			int const row = index / per_row;
-			int const col = index % per_row;
-			float const lx = x + pad_x + col * cell_w;
-			float const ly = y + 78.0f + row * 28.0f;
-			canvas.Fill(lx, ly + 8.0f, 18.0f, 6.0f, Sides[index].Color);
-			Fit_Line(canvas, lx + 24.0f, ly, std::max(40.0f, cell_w - 30.0f), Sides[index].Name.c_str(), SHELL_FONT_MONO, 17.0f, SHELL_SOFT, SHELL_ALIGN_LEFT);
-		}
-	} else {
-		// The key, right-aligned in the head.
-		float kx = x + w - 28.0f;
-		for (int index = (int)Sides.size() - 1; index >= 0; index--) {
-			float tw = Fit_Line(canvas, kx, y + 22.0f, 220.0f, Sides[index].Name.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT);
-			kx -= tw + 12.0f + 28.0f;
-			canvas.Fill(kx, y + 32.0f, 28.0f, 6.0f, Sides[index].Color);
-			kx -= 28.0f;
-			if (kx < x + 360.0f) break;
-		}
-	}
+	float const gy = Render_Graph_Head(canvas, x, y, w, "ARM", "ARMY VALUE", SHELL_BLUE);
 
 	float gx = x + 130.0f;
 	float gw = w - 130.0f - 70.0f;
-	float gy = y + 72.0f + (wrapped_key ? 78.0f : 60.0f);
 	float gh = h - (gy - y) - 100.0f;
 
 	int most = 1;
@@ -1333,12 +1554,12 @@ void ScoreScreenClass::Render_Graph(ShellCanvasClass & canvas, float x, float y,
 	int tick = minutes <= 6 ? 1 : (minutes <= 18 ? 3 : (minutes <= 36 ? 6 : (minutes <= 90 ? 15 : 30)));
 	for (int m = 0; m * 60 <= span; m += tick) {
 		char text[16];
-		snprintf(text, sizeof(text), "T+%d", m);
+		snprintf(text, sizeof(text), (m + tick) * 60 > span ? "%d MIN" : "%d", m);
 		canvas.Text(gx + gw * (m * 60.0f / span), gy + gh + 30.0f, text, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER);
 	}
 
 	if (Match.Times.size() < 2) {
-		canvas.Text(gx + gw / 2.0f, gy + gh / 2.0f - 16.0f, "NOT ENOUGH OF THE MATCH WAS SEEN", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
+		canvas.Text(gx + gw / 2.0f, gy + gh / 2.0f - 16.0f, "TOO SHORT FOR A GRAPH", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
 		return;
 	}
 
@@ -1361,43 +1582,14 @@ void ScoreScreenClass::Render_Graph(ShellCanvasClass & canvas, float x, float y,
 }
 
 
-// Commands per minute through the match, one line a side, each side's average in the key.
+// Commands per minute through the match, one line a side.
 void ScoreScreenClass::Render_Apm(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
 	Panel(canvas, x, y, w, h);
-	Panel_Head(canvas, x, y, w, "APM", "ACTIONS PER MINUTE", SHELL_GREEN);
-
-	bool const wrapped_key = Sides.size() > 8;
-	if (wrapped_key) {
-		int const per_row = ((int)Sides.size() + 1) / 2;
-		float const pad_x = 28.0f;
-		float const cell_w = (w - pad_x * 2.0f) / (float)std::max(per_row, 1);
-		for (int index = 0; index < (int)Sides.size(); index++) {
-			int const row = index / per_row;
-			int const col = index % per_row;
-			float const lx = x + pad_x + col * cell_w;
-			float const ly = y + 78.0f + row * 28.0f;
-			canvas.Fill(lx, ly + 8.0f, 18.0f, 6.0f, Sides[index].Color);
-			char key[48];
-			snprintf(key, sizeof(key), "%ld", index < (int)StatRows[0].Values.size() ? StatRows[0].Values[index] : 0L);
-			canvas.Text(lx + 24.0f, ly, key, SHELL_FONT_MONO, 17.0f, SHELL_SOFT, SHELL_ALIGN_LEFT);
-		}
-	} else {
-		float kx = x + w - 28.0f;
-		for (int index = (int)Sides.size() - 1; index >= 0; index--) {
-			char key[48];
-			snprintf(key, sizeof(key), "%ld", index < (int)StatRows[0].Values.size() ? StatRows[0].Values[index] : 0L);
-			float tw = canvas.Text(kx, y + 22.0f, key, SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT);
-			kx -= tw + 12.0f + 28.0f;
-			canvas.Fill(kx, y + 32.0f, 28.0f, 6.0f, Sides[index].Color);
-			kx -= 28.0f;
-			if (kx < x + 560.0f) break;
-		}
-	}
+	float const gy = Render_Graph_Head(canvas, x, y, w, "APM", "ACTIONS PER MINUTE", SHELL_GREEN);
 
 	float gx = x + 130.0f;
 	float gw = w - 130.0f - 70.0f;
-	float gy = y + 72.0f + (wrapped_key ? 78.0f : 60.0f);
 	float gh = h - (gy - y) - 100.0f;
 
 	int most = 1;
@@ -1424,12 +1616,12 @@ void ScoreScreenClass::Render_Apm(ShellCanvasClass & canvas, float x, float y, f
 	int tick = minutes <= 6 ? 1 : (minutes <= 18 ? 3 : (minutes <= 36 ? 6 : (minutes <= 90 ? 15 : 30)));
 	for (int m = 0; m * 60 <= span; m += tick) {
 		char text[16];
-		snprintf(text, sizeof(text), "T+%d", m);
+		snprintf(text, sizeof(text), (m + tick) * 60 > span ? "%d MIN" : "%d", m);
 		canvas.Text(gx + gw * (m * 60.0f / span), gy + gh + 30.0f, text, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER);
 	}
 
 	if (points < 2) {
-		canvas.Text(gx + gw / 2.0f, gy + gh / 2.0f - 16.0f, "THE MATCH WAS TOO SHORT TO GRAPH", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
+		canvas.Text(gx + gw / 2.0f, gy + gh / 2.0f - 16.0f, "TOO SHORT FOR A GRAPH", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
 		return;
 	}
 
@@ -1474,7 +1666,7 @@ void ScoreScreenClass::Render_Moments(ShellCanvasClass & canvas, float x, float 
 		for (ScoreSideType const & side : Sides) {
 			if (side.House == moment.House) color = side.Color;
 		}
-		canvas.Text(x + 32.0f, my + 12.0f, ("T+" + Clock(moment.Seconds)).c_str(), SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
+		canvas.Text(x + 32.0f, my + 12.0f, Shell_Score_Clock(moment.Seconds).c_str(), SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
 		canvas.Fill(x + 212.0f, my + 20.0f, 20.0f, 20.0f, moment.House == -1 ? SHELL_MUTED : color);
 		Marquee(canvas, x + 260.0f, my + 10.0f, w - 292.0f, moment.Text.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
 		my += rowh;
@@ -1484,7 +1676,7 @@ void ScoreScreenClass::Render_Moments(ShellCanvasClass & canvas, float x, float 
 }
 
 
-bool Shell_Score_Screen(bool won)
+bool Shell_Score_Screen(bool won, bool fighting)
 {
 	if (!Shell_Dialogs_Available() || HiddenSurface == nullptr || HiddenSurface->Get_Width() <= 640) {
 		return(false);
@@ -1502,7 +1694,7 @@ bool Shell_Score_Screen(bool won)
 	}
 
 	Shell_Mark_Transition("match end");
-	ScoreScreenClass screen(won);
+	ScoreScreenClass screen(won, fighting);
 	if (char const * folder = Menuprobe_Score_Shot_Dir()) {
 		screen.Shoot(folder);
 		return(true);

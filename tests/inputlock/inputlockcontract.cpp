@@ -87,7 +87,7 @@ int main(void)
 	std::string const hud = Read_Text("code/hud.cpp");
 	Check(hud.find("if (!(Scen != NULL && Scen->IsInputLocked) && Bay_Keyboard(input))") != std::string::npos,
 		"Hud_Input guards Bay_Keyboard on !IsInputLocked");
-	Check(hud.find("if (!(Scen != NULL && Scen->IsInputLocked) && input != KN_NONE && (input & KN_RLSE_BIT) == 0 && Map.IsSidebarActive && Grid_Keys_On()") != std::string::npos,
+	Check(hud.find("if (!(Scen != NULL && Scen->IsInputLocked && !_LaidPalette) && input != KN_NONE && (input & KN_RLSE_BIT) == 0 && (Map.IsSidebarActive || _LaidPalette) && Grid_Keys_On()") != std::string::npos,
 		"Hud_Input guards sidebar grid keys on !IsInputLocked");
 
 	Check(hud.find("if (!(Scen != NULL && Scen->IsInputLocked) && Wheel_Keyboard(input))") != std::string::npos,
@@ -133,9 +133,9 @@ int main(void)
 	std::string const scroll = Read_Text("code/scroll.cpp");
 	{
 		size_t const handler = scroll.find("void ScrollClass::Message_Handler(");
-		size_t const overlay = (handler == std::string::npos) ? std::string::npos : scroll.find("Overlay_Is_Active() && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN)", handler);
+		size_t const overlay = (handler == std::string::npos) ? std::string::npos : scroll.find("Overlay_Is_Active() && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)", handler);
 		size_t const gate = (handler == std::string::npos) ? std::string::npos : scroll.find("Hud_Wheel_Takes_Press(", handler);
-		size_t const sw = (handler == std::string::npos) ? std::string::npos : scroll.find("switch (message)", handler);
+		size_t const sw = (handler == std::string::npos) ? std::string::npos : scroll.find("switch (msg)", handler);
 		Check(overlay != std::string::npos && gate != std::string::npos && sw != std::string::npos && overlay < gate && gate < sw,
 			"the map asks the wheel's gate after the overlay test and before it acts on a press");
 	}

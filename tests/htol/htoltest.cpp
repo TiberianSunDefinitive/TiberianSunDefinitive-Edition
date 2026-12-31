@@ -121,5 +121,121 @@ int main()
 		Final_Glide_Height_Pure(dock_4x3, dock_4x3, east_rad, 640, entry_agl) == 0,
 		"turnaround final glide descends linearly from SE FinalEntry down to 0 AGL at SE threshold");
 
+	// 10x5 dedicated taxiway polyline and nose-out parking orientation.
+	Check(Stand_Parking_Facing_Dir256(64) == 128, "DIR_E runway parks aircraft nose-out facing DIR_S (128)");
+	Vec3 const rwy_105{4000 - 898, 4000 + 435, 0};
+	Vec3 const bay4_105{4000 + 756, 4000 - 309, 0};
+	TaxiwayRoute const dep_105 = Taxiway_Waypoints_Pure(bay4_105, rwy_105, east_rad, true);
+	TaxiwayRoute const arr_105 = Taxiway_Waypoints_Pure(bay4_105, rwy_105, east_rad, false);
+	Check(dep_105.Count == 4 && dep_105.Points[0].X == bay4_105.X && dep_105.Points[0].Y == bay4_105.Y &&
+		dep_105.Points[1].X == bay4_105.X && dep_105.Points[1].Y > bay4_105.Y && dep_105.Points[1].Y < rwy_105.Y &&
+		dep_105.Points[2].X == rwy_105.X && dep_105.Points[2].Y == dep_105.Points[1].Y &&
+		dep_105.Points[3].X == rwy_105.X && dep_105.Points[3].Y == rwy_105.Y,
+		"10x5 departure route pulls straight onto taxiway, runs west, then turns onto runway");
+	Check(arr_105.Count == 4 && arr_105.Points[0].X == rwy_105.X && arr_105.Points[0].Y == rwy_105.Y &&
+		arr_105.Points[3].X == bay4_105.X && arr_105.Points[3].Y == bay4_105.Y &&
+		arr_105.Points[1].Y == dep_105.Points[2].Y && arr_105.Points[2].Y == dep_105.Points[1].Y,
+		"10x5 arrival route reverses departure polyline back into bay stand");
+	Vec3 const next_d1 = Taxiway_Next_Waypoint_Pure(bay4_105, -744.0, 1654.0, rwy_105, east_rad, true);
+	Vec3 const next_d2 = Taxiway_Next_Waypoint_Pure(dep_105.Points[1], -744.0, 1654.0, rwy_105, east_rad, true);
+	Vec3 const next_d3 = Taxiway_Next_Waypoint_Pure(dep_105.Points[2], -744.0, 1654.0, rwy_105, east_rad, true);
+	Check(next_d1.X == bay4_105.X && next_d1.Y == dep_105.Points[1].Y &&
+		next_d2.X == rwy_105.X && next_d2.Y == dep_105.Points[2].Y &&
+		next_d3.X == rwy_105.X && next_d3.Y == rwy_105.Y,
+		"10x5 stateless departure stepper visits stand -> taxiway -> threshold in order");
+	Vec3 const next_a1 = Taxiway_Next_Waypoint_Pure(rwy_105, -744.0, 1654.0, rwy_105, east_rad, false);
+	Vec3 const next_a2 = Taxiway_Next_Waypoint_Pure(arr_105.Points[1], -744.0, 1654.0, rwy_105, east_rad, false);
+	Vec3 const next_a3 = Taxiway_Next_Waypoint_Pure(arr_105.Points[2], -744.0, 1654.0, rwy_105, east_rad, false);
+	Check(next_a1.X == rwy_105.X && next_a1.Y == arr_105.Points[1].Y &&
+		next_a2.X == bay4_105.X && next_a2.Y == arr_105.Points[2].Y &&
+		next_a3.X == bay4_105.X && next_a3.Y == bay4_105.Y,
+		"10x5 stateless arrival stepper visits threshold -> taxiway -> stand in order");
+
+	// Air-to-air deterministic integer arithmetic: bounds, pursuit lead, break-off and re-engagement.
+	Check(Isqrt64(0) == 0 && Isqrt64(1) == 1 && Isqrt64(65536) == 256 && Isqrt64(100000000LL) == 10000,
+		"Isqrt64 returns exact integer roots across combat distances");
+
+	PlayBounds const bounds = Make_Play_Bounds(101, 2, 4, 97, 95, 3);
+	Check(bounds.Valid, "Make_Play_Bounds builds a valid diamond on standard skirmish map");
+	Vec3 const inside{26112, 26112, 600};
+	Vec3 const inside_c = Clamp_To_Bounds(inside, bounds);
+	Check(inside_c.X == inside.X && inside_c.Y == inside.Y && inside_c.Z == inside.Z,
+		"Clamp_To_Bounds leaves an interior waypoint untouched");
+	Vec3 const outside{45000, 45000, 600};
+	Vec3 const outside_c = Clamp_To_Bounds(outside, bounds);
+	Check(outside_c.X + outside_c.Y <= bounds.SumMax && outside_c.X + outside_c.Y >= bounds.SumMin &&
+		outside_c.X - outside_c.Y <= bounds.DiffMax && outside_c.X - outside_c.Y >= bounds.DiffMin,
+		"Clamp_To_Bounds pulls an out-of-bounds waypoint back inside the diamond");
+
+	Check(Air_Breakoff_Distance(0) == AIR_BREAKOFF_MIN_LEPTONS &&
+		Air_Breakoff_Distance(120) > Air_Breakoff_Distance(40) &&
+		Air_Breakoff_Distance(500) == AIR_BREAKOFF_MAX_LEPTONS,
+		"Air_Breakoff_Distance scales with closing speed within min and max bounds");
+
+	// Head-on at 61 lep/tick each (closing ~122) breaks off before collision; tail chase presses its advantage.
+	Vec3 const jet_a{26000, 26000, 600};
+	Vec3 const jet_b_headon{26000 + 600, 26000, 600};
+	Check(Should_Break_Off(jet_a, 61 * 256, 0, 4096, 0, jet_b_headon, -61 * 256, 0, -4096, 0, 100, 101, 4),
+		"head-on HTOL fighters closing at high speed break off before ramming");
+	Vec3 const jet_b_tail{26000 + 500, 26000, 600};
+	AirGeometry const g_tail = Compute_Air_Geometry(jet_a, 66 * 256, 0, 4096, 0, jet_b_tail, 61 * 256, 0, 4096, 0);
+	Check(Has_Tail_Advantage(g_tail),
+		"fighter behind enemy 3/9 line pointing at target holds tail advantage");
+	Check(!Should_Break_Off(jet_a, 66 * 256, 0, 4096, 0, jet_b_tail, 61 * 256, 0, 4096, 0, 100, 101, 4),
+		"tail-chasing HTOL fighter presses its advantage instead of breaking off at medium range");
+	Vec3 const jet_b_tailpipe{26000 + 180, 26000, 600};
+	Check(Should_Break_Off(jet_a, 66 * 256, 0, 4096, 0, jet_b_tailpipe, 61 * 256, 0, 4096, 0, 100, 101, 4),
+		"tail chaser still pulls off inside the tail collision floor");
+	Vec3 const jet_b_behind{26000 - 500, 26000, 600};
+	Check(!Should_Break_Off(jet_a, 61 * 256, 0, 4096, 0, jet_b_behind, -61 * 256, 0, -4096, 0, 100, 101, 4),
+		"target already astern does not trigger break-off beyond hard floor");
+	Vec3 const jet_b_hard{26000 - 200, 26000, 600};
+	Check(Should_Break_Off(jet_a, 61 * 256, 0, 4096, 0, jet_b_hard, 0, 0, 4096, 0, 100, 101, 4),
+		"target inside hard collision floor always triggers break-off");
+
+	// Lead pursuit aims ahead of a crossing target, directly at a hoverer, and stays inside bounds.
+	Vec3 const crossing_tgt{26000, 24000, 600};
+	Vec3 const lead_cross = Air_Pursuit_Point(jet_a, 61, crossing_tgt, 61 * 256, 0, 89, 1664, bounds);
+	Check(lead_cross.X > crossing_tgt.X && lead_cross.Y == crossing_tgt.Y,
+		"Air_Pursuit_Point leads ahead of a target crossing to the east");
+	Vec3 const lead_hover = Air_Pursuit_Point(jet_a, 61, crossing_tgt, 0, 0, 89, 1664, bounds);
+	Check(lead_hover.X == crossing_tgt.X && lead_hover.Y == crossing_tgt.Y,
+		"Air_Pursuit_Point aims directly at a hovering target");
+
+	// Symmetric head-on break-off splits into complementary roles (short tight hook vs long shallow slash), never mirrored.
+	uint32_t const ph_a = Air_Pair_Hash(jet_a, jet_b_headon, 100, 101, 4);
+	uint32_t const ph_b = Air_Pair_Hash(jet_b_headon, jet_a, 101, 100, 4);
+	Check(ph_a == ph_b && Air_Pair_Role(100, 101, ph_a) != Air_Pair_Role(101, 100, ph_b),
+		"symmetric head-on pair shares hash and takes opposite hook/extend roles");
+	Vec3 const bp_a = Air_Breakoff_Point(jet_a, 4096, 0, jet_b_headon, -61 * 256, 0, -4096, 0, 100, 101, 4, bounds);
+	Vec3 const bp_b = Air_Breakoff_Point(jet_b_headon, -4096, 0, jet_a, 61 * 256, 0, 4096, 0, 101, 100, 4, bounds);
+	int const da = Isqrt64(int64_t(bp_a.X - jet_a.X) * (bp_a.X - jet_a.X) + int64_t(bp_a.Y - jet_a.Y) * (bp_a.Y - jet_a.Y));
+	int const db = Isqrt64(int64_t(bp_b.X - jet_b_headon.X) * (bp_b.X - jet_b_headon.X) + int64_t(bp_b.Y - jet_b_headon.Y) * (bp_b.Y - jet_b_headon.Y));
+	Check(std::abs(da - db) >= 512,
+		"symmetric head-on break-off assigns distinctly different leg lengths (hook vs slash)");
+	// Crossing geometry: jet behind target flying south across its nose hooks south onto its tail; jet ahead extends away.
+	Vec3 const cross_tgt{26000 + 600, 26000 + 200, 600};
+	Vec3 const bp_hook_tail = Air_Breakoff_Point(jet_a, 4096, 0, cross_tgt, 0, 61 * 256, 0, 4096, 100, 101, 4, bounds);
+	Check(bp_hook_tail.Y > jet_a.Y,
+		"crossing fighter behind target turns into target's flight direction to get on its tail");
+	Vec3 const tgt_on_right{26000 + 600, 26000 + 300, 600};
+	Vec3 const bp_away = Air_Breakoff_Point(jet_a, 4096, 0, tgt_on_right, 0, 0, 4096, 0, 100, 101, 4, bounds);
+	Check(bp_away.Y < jet_a.Y,
+		"break-off turns away from a hovering target offset to starboard");
+
+	// Re-engagement lets long slash legs finish, ends at anchor or far separation, and snaps back when cleanly behind target.
+	Vec3 const anchor_far{26000 + 1800, 26000 + 1000, 600};
+	Check(!Should_End_Breakoff(jet_a, 4096, 0, anchor_far, jet_b_headon, -4096, 0),
+		"break-off continues while still close to enemy and short of break-off anchor");
+	Vec3 const at_anchor{anchor_far.X - 100, anchor_far.Y, 600};
+	Check(Should_End_Breakoff(at_anchor, 4096, 0, anchor_far, at_anchor, -4096, 0),
+		"break-off ends upon reaching the break-off anchor");
+	Vec3 const enemy_far{26000 + AIR_REENGAGE_DIST_LEPTONS + 100, 26000, 600};
+	Check(Should_End_Breakoff(jet_a, 4096, 0, anchor_far, enemy_far, -4096, 0),
+		"break-off ends once clear beyond far re-engagement distance");
+	Vec3 const enemy_ahead_same{26000 + 900, 26000, 600};
+	Check(Should_End_Breakoff(jet_a, 4096, 0, anchor_far, enemy_ahead_same, 4096, 0),
+		"break-off snaps back to pursuit once cleanly behind enemy 3/9 line at safe distance");
+
 	return(Failures == 0 ? 0 : 1);
 }

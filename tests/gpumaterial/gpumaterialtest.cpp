@@ -236,11 +236,20 @@ void Test_Precedence_And_Header_Checks(std::string const & root)
 
 	short hdr[4] = { 0, 32, 24, 2 };
 	GpuMaterial_On_Shp_Retrieved("subdir\\test.shp", hdr);
+	int decoded_before = -1;
+	uint64_t key0 = 0, key1 = 0, key_bad = 1;
+	Check(GpuMaterial_Has_Frame(hdr, 0, &key0) && key0 != 0, "Has_Frame matches before decode with non-zero key");
+	Check(GpuMaterial_Has_Frame(hdr, 1, &key1) && key1 != 0 && key1 != key0, "Has_Frame is conservative for cold undecoded empty frame");
+	Check(!GpuMaterial_Has_Frame(hdr, -1, &key_bad) && key_bad == 0 && !GpuMaterial_Has_Frame(hdr, 2), "Has_Frame rejects out-of-range frames");
+	GpuMaterial_Stats(nullptr, nullptr, &decoded_before, nullptr);
+	Check(decoded_before == 0, "Has_Frame does not decode pack entries");
 	GpuMaterialFrame out;
 	Check(GpuMaterial_Find_Frame(hdr, 0, out), "matching SHP frame 0 found");
 	Check(out.X == 1 && out.Y == 2 && out.W == 2 && out.H == 2, "frame geometry preserved");
 	Check(out.Category == GpuMaterialLook::MAT_OBJECT, "overridden category active");
 	Check(out.Texels != nullptr && out.Texels[0] == 0xAA && out.Texels[3] == 0xDD, "overridden texels decoded");
+	uint64_t key1_after = 1;
+	Check(GpuMaterial_Has_Frame(hdr, 0) && !GpuMaterial_Has_Frame(hdr, 1, &key1_after) && key1_after == 0, "Has_Frame rejects empty frame once decoded");
 	Check(!GpuMaterial_Find_Frame(hdr, 1, out), "empty frame rejected");
 	Check(!GpuMaterial_Find_Frame(hdr, -1, out), "negative frame rejected");
 	Check(!GpuMaterial_Find_Frame(hdr, 2, out), "out-of-range frame rejected");
@@ -268,6 +277,7 @@ void Test_Precedence_And_Header_Checks(std::string const & root)
 
 	// Reusing the same memory address for an unmapped file must clear the prior mapping.
 	GpuMaterial_On_Shp_Retrieved("unmapped.shp", hdr);
+	Check(!GpuMaterial_Has_Frame(hdr, 0), "Has_Frame clears after address reuse");
 	Check(!GpuMaterial_Find_Frame(hdr, 0, out), "address reuse invalidates stale match");
 }
 

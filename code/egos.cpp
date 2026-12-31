@@ -512,7 +512,7 @@ void Show_Who_Was_Responsible (void)
 	if ((double)oldvolume == 0) {
 		Options.Set_Score_Volume(0.4f, false);
 	}
-	Theme.Queue_Song(Theme.From_Name("MADRAP"));
+	Theme.Queue_Song(Theme.Playlist_Theme("MADRAP"));
 
 	/*
 	**	Init misc timing variables.

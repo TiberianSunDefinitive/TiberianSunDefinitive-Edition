@@ -354,7 +354,7 @@ void ParticleClass::Gas_Behavior_AI(void)
 
 				if (result == RESULT_DESTROYED) {
 					HouseClass * const neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
-					if (Scen->IsTiberiumDeathToVisceroid && crewed && Rule->SmallVisceroid != NULL && neutral != NULL) {
+					if (Scen != NULL && Scen->Allows_Tiberium_Lifeforms() && crewed && Rule->SmallVisceroid != NULL && neutral != NULL) {
 						Coord coord = Map[ocoord].Cell_Coord();
 						if (!Map[coord].Flag.Occupy.Vehicle) {
 							UnitClass * visc = new UnitClass(Rule->SmallVisceroid, neutral);

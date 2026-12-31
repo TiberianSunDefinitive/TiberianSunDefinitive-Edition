@@ -50,6 +50,11 @@ struct GroundMarkEntry {
 	int RemainingFrames;
 	int Width;
 	TrackGauge Gauge;		// GROUND_MARK_TRACK only.
+	float StartDist;		// GROUND_MARK_TRACK only: cumulative path distance (leptons) at StartLocation.
+	float EndDist;			// GROUND_MARK_TRACK only: cumulative path distance (leptons) at Location.
+	int VehicleID;			// GROUND_MARK_TRACK only: emitting unit ID (-1 if unlinked).
+	uint8_t TrackFlags;		// GROUND_MARK_TRACK only: bit 0 tracked, bit 1 hard surface, bit 2 on bridge.
+	uint8_t TrackSeed;		// GROUND_MARK_TRACK only: per-vehicle hash 0..255.
 	bool LeftFoot;
 	bool HasSegment;		// GROUND_MARK_TRACK only: connect StartLocation to Location.
 	bool JoinedFrom;		// GROUND_MARK_TRACK only: starts where the previous segment ended.
@@ -59,11 +64,11 @@ struct GroundMarkEntry {
 
 class GroundMarkSystem {
 	public:
-		static const int MAX_MARKS = 4096;
+		static const int MAX_MARKS = 8192;
 		static GroundMarkEntry Marks[MAX_MARKS];
 		static int Head;
 
-		static void Add_Track(Coord const & coord, Dir256 facing, TrackGauge const & gauge, int lifetime = 900, int vehicle_id = -1);
+		static void Add_Track(Coord const & coord, Dir256 facing, TrackGauge const & gauge, int lifetime = 900, int vehicle_id = -1, bool is_tracked = false);
 		/* Render-only: the vehicle's gauge, measured once per voxel body (fixed widths for one without a voxel). */
 		static TrackGauge Track_Gauge(TechnoClass const * vehicle);
 		/* size: 4 = infantry boot, >= 10 = walker (mech) foot. */

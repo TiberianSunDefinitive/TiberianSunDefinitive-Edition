@@ -9,6 +9,8 @@
 
 #include "mission.hh"
 
+#include <string>
+
 class AbstractClass;
 class HouseClass;
 class TechnoClass;
@@ -32,6 +34,19 @@ namespace UnitChatter {
 		RESPONSE_MOVE,
 		RESPONSE_ATTACK
 	};
+
+	enum PreviewType {
+		PREVIEW_ORDER,
+		PREVIEW_REACTION,
+		PREVIEW_IDLE
+	};
+
+	/// For the options screen: a recorded line of the side, its level on the voice bus and whether
+	/// it is heard over the radio. False when no line of that kind is installed.
+	bool Preview_Line(PreviewType type, bool nod, std::string & file, float & gain, bool & radio);
+
+	/// For the options screen: a structure's select sound and its level.
+	bool Preview_Building(std::string & file, float & gain);
 
 	/// Called from the game's maintenance callback; rate limits itself.
 	void Update(void);

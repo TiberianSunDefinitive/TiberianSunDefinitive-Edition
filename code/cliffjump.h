@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "keepstate.h"
+
 class Cell;
 class InfantryClass;
 class TechnoClass;
@@ -53,6 +55,9 @@ namespace CliffJump {
 
 	// Clears pending local click/walk state.
 	void Clear(void);
+
+	// The clicks and the walks to an edge as they are now (keepstate.h).
+	std::function<void()> Keep(void);
 
 	// The local player clicked this soldier to the cell. True when he takes the jump instead of the order.
 	bool Click(InfantryClass * infantry, Cell const & cell);

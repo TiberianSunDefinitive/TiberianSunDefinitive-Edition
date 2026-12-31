@@ -110,6 +110,9 @@ static void Test_Accumulation(void)
 	CHECK(ShellBlend::Over_Premultiplied(0x80402010u, 0xFF0000FFu, 0) == 0x80402010u);
 	// Darken on a clear pixel gives black at that alpha.
 	CHECK(ShellBlend::Darken(0, 100) == 0x64000000u);
+	CHECK(ShellBlend::Darken(0, 170, true) == 0);
+	CHECK(ShellBlend::Darken(0x80603018u, 170, true) == 0x80201008u);
+	CHECK(ShellBlend::Darken(0xFF603018u, 170, true) == ShellBlend::Darken(0xFF603018u, 170));
 }
 
 

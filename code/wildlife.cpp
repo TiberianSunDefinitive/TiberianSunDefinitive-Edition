@@ -13,6 +13,7 @@
 #include "_rules.h"
 #include "ambience.h"
 #include "building.h"
+#include "carpath.h"
 #include "ccrand.h"
 #include "cell.h"
 #include "combat.h"
@@ -219,7 +220,7 @@ void Begin_Attack(FootClass & animal, WeaponTypeClass const & weapon)
 		}
 	}
 	if (weapon.Sound.Count() > 0) {
-		Sound_Effect((VocType)weapon.Sound.Pick(Scen->RandomNumber), animal.Center_Coord(), WORLD_LIFEFORM);
+		Sound_Effect((VocType)weapon.Sound.Pick(Scen->RandomNumber), animal.Center_Coord(), WORLD_LIFEFORM, weapon.Name());
 	}
 }
 
@@ -248,8 +249,14 @@ void Roam(FootClass & animal, int cells)
 	if (!Percent_Chance(ROAM_CHANCE)) {
 		return;
 	}
-	int const x = Random_Pick(-cells, cells);
-	int const y = Random_Pick(-cells, cells);
+	CarPath::Vec2 const direction = CarPath::Unit_Of(Random_Pick(0, 65535));
+	int const radius = Random_Pick(1, cells);
+	auto const offset = [radius](int axis) {
+		int const distance = (std::abs(axis) * radius + (1 << (CarPath::UNIT_Q - 1))) >> CarPath::UNIT_Q;
+		return(axis < 0 ? -distance : distance);
+	};
+	int const x = offset(direction.X);
+	int const y = offset(direction.Y);
 	Habitat::Territory const ground(animal, animal.HabitatHome, cells + 2);
 	Cell const goal = Habitat::Nearest(*animal.TClass, Cell(animal.HabitatHome.X + x, animal.HabitatHome.Y + y), 1, &ground);
 	if (goal != CELL_NONE && goal != animal.PositionCell) {
@@ -271,8 +278,9 @@ void Keep_Apart(FootClass & animal)
 		is_crowded = other != NULL && other->TClass == animal.TClass && other->IsActive && !other->IsInLimbo && other->PositionCell == animal.PositionCell
 			&& other->Fetch_ID() < animal.Fetch_ID();
 	}
+	unsigned const start = unsigned(animal.Fetch_ID()) * 5u + unsigned(Frame / LOOK_FRAMES);
 	for (int turn = 0; is_crowded && turn < 8; turn++) {
-		FacingType const facing = FacingType((animal.Fetch_ID() + turn) & 7);
+		FacingType const facing = FacingType((start + 3u * turn) & 7u);
 		WildRules::Step const step = WildRules::Facing_Step(facing);
 		Cell const cell(animal.PositionCell.X + step.X, animal.PositionCell.Y + step.Y);
 		if (Map.In_Radar(cell) && animal.Can_Enter_Cell(&Map[cell], facing, animal.Get_Cell_Height()) == MOVE_OK && Map[cell].Cell_Solid_Occupier() == NULL) {
@@ -777,9 +785,13 @@ void Start_Match(void)
 {
 	GameModeType const & mode = GameModes::Active();
 	_IsFilled = true;
-	// A generated map has its own "Tiberium life" setting and a World Domination battle its territory's. There is no other switch.
-	if (Scen->IsRandom) {
-		_Strength = RandomMapGen.SeedData.TiberiumWildlife;
+	// Gate ambient Tiberium wildlife on the scenario's unified lifeform flags.
+	if (Scen == NULL || !Scen->Allows_Tiberium_Lifeforms()) {
+		_Strength = 0;
+	} else if (Scen->IsRandom) {
+		_Strength = RandomMapGen.SeedData.TiberiumWildlife > 0
+			? RandomMapGen.SeedData.TiberiumWildlife
+			: WildRules::NORMAL_STRENGTH;
 	} else {
 		WDTTerritory const * const territory = Session.IsWDT ? WDT_Get_Territory(Session.WDTTerritory) : NULL;
 		_Strength = territory == NULL || territory->TiberiumCreatures ? WildRules::NORMAL_STRENGTH : 0;

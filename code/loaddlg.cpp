@@ -678,7 +678,7 @@ void LoadOptionsClass::Fill_List(HWND window)
 			fdata->Scenario = Scen->Scenario;
 			fdata->House = Scen->PlayerHouse;
 			fdata->Num = Scen->Campaign;
-			std::snprintf(fdata->PlayerName, sizeof(fdata->PlayerName), "%s", PlayerPtr->Class->GivenName);
+			std::snprintf(fdata->PlayerName, sizeof(fdata->PlayerName), "%s", PlayerPtr->Class->GivenName.c_str());
 		} else {
 			fdata->Scenario = 0;
 			fdata->House = (HousesType)Session.House;

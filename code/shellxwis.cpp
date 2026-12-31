@@ -170,6 +170,7 @@ class XwisScreenClass : public ShellScreenClass
 		bool Tick(DWORD now) override;
 		int Poll(void) override {return(Launched ? 2 : -1);}
 		bool Text_Active(void) const override {return(true);}
+		int Navigation_Page(void) const override {return(Page + (Overlay != OVERLAY_NONE ? 1 : 0));}
 		void Holo_Frame(double dt) override
 		{
 			if (!Holo_Page()) return;
@@ -451,7 +452,7 @@ void XwisScreenClass::Render(ShellCanvasClass & canvas)
 
 void XwisScreenClass::Render_Sign_In(ShellCanvasClass & canvas)
 {
-	Header_Tiles(canvas, "XWS", "XWIS 01 " SHELL_DOT " SIGN IN");
+	Header_Tiles(canvas, "XWS", "");
 	XwisSettingsType const & settings = Xwis_Settings();
 
 	float pw = 1700.0f;
@@ -464,11 +465,6 @@ void XwisScreenClass::Render_Sign_In(ShellCanvasClass & canvas)
 	float fw = pw - 140.0f;
 
 	std::string server = Server_Line();
-	canvas.Text(fx, y, "SERVICE", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	std::string service = server.empty() ? std::string("XWIS  " SHELL_DOT "  NO SERVER SET") : std::string("XWIS  " SHELL_DOT "  ") + Shell_Upper(server.c_str());
-	canvas.Text(fx, y + 30.0f, service.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, server.empty() ? SHELL_AMBER : SHELL_WHITE);
-	y += 100.0f;
-
 	Field_Box(canvas, fx, y, fw, "NICKNAME", Nick, false, FIELD_NICK, XH_NICK_FIELD);
 	y += 140.0f;
 
@@ -488,9 +484,8 @@ void XwisScreenClass::Render_Sign_In(ShellCanvasClass & canvas)
 	y += 140.0f;
 
 	Checkbox(canvas, fx, y, fw, "Remember me on this Windows account", settings.Remember, XH_REMEMBER, 0, !Busy);
-	canvas.Text(fx + 62.0f, y + 48.0f, "The password is sealed for you alone and can be cleared here.", SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
-	canvas.Text(fx + 62.0f, y + 78.0f, "This game sends the password to the server unencrypted.", SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
-	y += 120.0f;
+	canvas.Text(fx + 62.0f, y + 48.0f, "The password is sent to the server unencrypted.", SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
+	y += 100.0f;
 
 	// The result of the last attempt, in plain words.
 	if (!Message.empty()) {
@@ -503,12 +498,6 @@ void XwisScreenClass::Render_Sign_In(ShellCanvasClass & canvas)
 		}
 		y = std::max(y + 120.0f, my + 20.0f);
 	}
-
-	int unfinished = 0;
-	for (WireStepType const & step : Wire_Steps()) if (Is_Unfinished(step.Status)) unfinished++;
-	std::string note = "UNVERIFIED: " + std::to_string(unfinished) + " STEPS OF THIS SERVICE ARE NOT CONFIRMED YET";
-	canvas.Text(fx, py + ph - 270.0f, note.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.12f);
-	canvas.Text(fx, py + ph - 240.0f, "SEE THE MANUAL PAGE FOR THE LIST.", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 
 	float by = py + ph - 190.0f;
 	if (Busy) {
@@ -524,22 +513,19 @@ void XwisScreenClass::Render_Sign_In(ShellCanvasClass & canvas)
 
 void XwisScreenClass::Render_Create(ShellCanvasClass & canvas)
 {
-	Header_Tiles(canvas, "XWS", "XWIS 02 " SHELL_DOT " CREATE AN ACCOUNT");
+	Header_Tiles(canvas, "XWS", "");
 	XwisSettingsType const & settings = Xwis_Settings();
 	float pw = 1900.0f;
 	float px = (SHELL_DESIGN_WIDTH - pw) / 2.0f;
 	float py = SHELL_BODY_Y + 20.0f;
 	float ph = 1200.0f;
 	Panel(canvas, px, py, pw, ph);
-	float y = Panel_Head(canvas, px, py, pw, "NEW", "HOW AN XWIS ACCOUNT IS MADE", SHELL_AMBER) + 30.0f;
+	float y = Panel_Head(canvas, px, py, pw, "NEW", "CREATE AN XWIS ACCOUNT", SHELL_AMBER) + 30.0f;
 	float fx = px + 70.0f;
 	float fw = pw - 140.0f;
 
 	char const * const paragraphs[] = {
-		"An XWIS account is a nickname with a password. Westwood Online asked for a birth date and an e-mail address, then for the nickname and its password typed twice. XWIS keeps that nickname system.",
-		"This game does not create the account itself yet: the message the old client used to do it is not known for XWIS, so the step is not built rather than guessed.",
-		"Make the account on the service's registration page, then come back and sign in with the nickname and password you chose. A nickname has up to 9 characters and a password up to 8.",
-		"The game opens the page in your browser only when you press the button below. It sends nothing to the page.",
+		"Create the account on the registration page, then come back and sign in. A nickname has up to 9 characters, a password up to 8.",
 	};
 	for (char const * text : paragraphs) {
 		for (std::string const & line : Shell_Wrap(canvas, text, SHELL_FONT_BODY, 28.0f, fw)) {
@@ -560,8 +546,6 @@ void XwisScreenClass::Render_Create(ShellCanvasClass & canvas)
 
 	float by = py + ph - 190.0f;
 	Button(canvas, fx, by, 640.0f, 104.0f, "OPEN REGISTRATION PAGE", XH_OPEN_PAGE, 0, true, have_page);
-	Button(canvas, fx + 680.0f, by, 640.0f, 104.0f, "CREATE IN THE GAME", XH_BLOCK, 0, false, false);
-	canvas.Text(fx + 680.0f, by + 118.0f, "NOT FINISHED: THE SERVICE'S REGISTRATION MESSAGE IS NOT KNOWN", SHELL_FONT_MONO, 16.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
 	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "BACK", XH_CREATE_BACK, 0, false);
 }
 
@@ -571,7 +555,7 @@ void XwisScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 	LobbyModelType lobby = Client.Lobby();
 	bool in_game = lobby.Is_In_Game();
 	std::string where = lobby.Joined().empty() ? std::string("NO CHANNEL") : Shell_Upper(lobby.Joined().c_str());
-	Header_Tiles(canvas, "XWS", in_game ? "XWIS 04 " SHELL_DOT " GAME" : "XWIS 03 " SHELL_DOT " LOBBY");
+	Header_Tiles(canvas, "XWS", in_game ? "GAME" : "LOBBY");
 	XwisSettingsType const & settings = Xwis_Settings();
 
 	float top = SHELL_BODY_Y;
@@ -663,14 +647,14 @@ void XwisScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 	if (in_game) {
 		bool owner = lobby.Is_Owner();
 		bool ready = owner && lobby.Users().size() >= 2 && settings.AllowUnfinished;
-		Button(canvas, right - 480.0f, SHELL_FOOT_Y, 480.0f, SHELL_FOOT_H, "START", XH_START, 0, true, ready);
-		Button(canvas, right - 984.0f, SHELL_FOOT_Y, 480.0f, SHELL_FOOT_H, "LEAVE GAME", XH_LEAVE, 0, false);
+		Button(canvas, right - SHELL_MAIN_W, SHELL_FOOT_Y, SHELL_MAIN_W, SHELL_FOOT_H, "START", XH_START, 0, true, ready);
+		Button(canvas, right - 984.0f, SHELL_FOOT_Y, SHELL_SECOND_W, SHELL_FOOT_H, "LEAVE GAME", XH_LEAVE, 0, false);
 		if (!settings.AllowUnfinished) {
 			canvas.Text(right - 1000.0f, SHELL_FOOT_Y + 40.0f, "STARTING NEEDS THE UNFINISHED STEPS: OPTIONS, ONLINE, XWIS", SHELL_FONT_MONO, 18.0f, SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.1f);
 		}
 	} else {
-		Button(canvas, right - 480.0f, SHELL_FOOT_Y, 480.0f, SHELL_FOOT_H, "JOIN", XH_JOIN, 0, true, !SelectedGame.empty());
-		Button(canvas, right - 984.0f, SHELL_FOOT_Y, 480.0f, SHELL_FOOT_H, "HOST GAME", XH_HOST, 0, false);
+		Button(canvas, right - SHELL_MAIN_W, SHELL_FOOT_Y, SHELL_MAIN_W, SHELL_FOOT_H, "JOIN", XH_JOIN, 0, true, !SelectedGame.empty());
+		Button(canvas, right - 984.0f, SHELL_FOOT_Y, SHELL_SECOND_W, SHELL_FOOT_H, "HOST GAME", XH_HOST, 0, false);
 	}
 }
 
@@ -697,7 +681,6 @@ void XwisScreenClass::Render_Overlay(ShellCanvasClass & canvas)
 		// On the holotable the cycler fits then scrolls its value itself (Marquee); flat, it is cut first as always.
 		if (!Holo_Drawing(canvas)) map = Fit(canvas, map.c_str(), SHELL_FONT_BODY_BOLD, 26.0f, bw - 700.0f);
 		Cycler(canvas, bx + 540.0f, by + 442.0f, bw - 600.0f, 72.0f, map.c_str(), XH_MAP, 0, Session.Scenarios.Count() > 0);
-		canvas.Text(bx + 60.0f, by + 560.0f, "The old Westwood Online limit was 4 players; the limit of this service is not known.", SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
 		Button(canvas, bx + 60.0f, by + bh - 150.0f, 440.0f, 104.0f, "CANCEL", XH_HOST_CANCEL, 0, false);
 		Button(canvas, bx + bw - 500.0f, by + bh - 150.0f, 440.0f, 104.0f, "CREATE", XH_HOST_GO, 0, true, !HostName.empty() && Session.Scenarios.Count() > 0);
 	} else {

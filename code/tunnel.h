@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include "digpose.h"
 #include "ftimer.h"
 #include "loco.h"
 #include "timer.h"
@@ -55,6 +56,10 @@ class TunnelLocomotionClass : public LocomotionClass
 
 		/// Is the unit cutting through earth, from the dig-in turn until it has levelled out at the surface?
 		bool Is_Burrowing(void) const {return(State >= STATE_DIGGING_IN && State <= STATE_EMERGING);}
+
+		/// Which stage of the dig cycle its picture shows, and how far the timer of a stage that turns it has run, 0 to 1.
+		DigPose::Stage Dig_Stage(void) const;
+		double Dig_Progress(void) const {return(DigTimer.Progress());}
 
 		void Process_Turning(void);
 		void Process_Digging_In(void);

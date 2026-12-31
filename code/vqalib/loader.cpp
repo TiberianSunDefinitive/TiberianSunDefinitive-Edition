@@ -2250,7 +2250,7 @@ long VQA_MFCIPrepare(VQAHandleP *vqap, unsigned long index)
 
 		data2s[index].Data = data;
 
-		size = count * PADSIZE(tsize);
+		size = (unsigned long)count * (unsigned long)PADSIZE(tsize);
 		unsigned char *entries = (unsigned char *)config->MemoryHandler((VQAHandle *)vqap, VQAMEM_ALLOC, NULL, size);
 		if (entries == NULL)  {
 			return(VQAERR_NOMEM);
@@ -2308,7 +2308,7 @@ long VQA_MSCIPrepare(VQAHandleP *vqap, unsigned long index)
 
 		data2s[index].Data = data;
 
-		size = PADSIZE(tsize) * count;
+		size = (unsigned long)PADSIZE(tsize) * (unsigned long)count;
 		char *entries = (char *)config->MemoryHandler((VQAHandle *)vqap, VQAMEM_ALLOC, NULL, size);
 		if (entries == NULL)  {
 			return VQAERR_NOMEM;

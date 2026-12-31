@@ -122,5 +122,41 @@ int main()
 		Expect(Select_Guard_Target_Index(0, 0, list) == 1, "large coordinates avoid overflow");
 	}
 
+	// Crane repair vehicle identification, contact-first approach, and broadside/rear working arcs
+	{
+		Expect(Is_Crane_Repairer(true, false, true, true), "non-turreted spark-welding repair unit identified");
+		Expect(!Is_Crane_Repairer(true, true, true, true), "turreted repair IFV is not a hull-crane repairer");
+		Expect(!Is_Crane_Repairer(false, false, true, true), "infantry medic is not a hull-crane repairer");
+		Expect(!Is_Crane_Repairer(true, false, false, true), "combat unit is not a hull-crane repairer");
+
+		Expect(Should_Close_For_Contact(true, false, 512), "crane repairer closes from 2 cells");
+		Expect(Should_Close_For_Contact(true, false, 362), "crane repairer closes from diagonal to cardinal");
+		Expect(!Should_Close_For_Contact(true, false, 256), "crane repairer stops closing at cardinal contact");
+		Expect(!Should_Close_For_Contact(true, true, 512), "hold-ground crane repairer stays put");
+
+		Expect(!Should_Abort_Path_At_Range(true, 512, true), "crane repairer keeps rolling into clear contact cell");
+		Expect(Should_Abort_Path_At_Range(true, 512, false), "crane repairer aborts when contact cell is occupied");
+		Expect(Should_Abort_Path_At_Range(true, 256, true), "crane repairer stops upon reaching cardinal contact");
+		Expect(Should_Abort_Path_At_Range(false, 512, true), "normal unit still stops immediately at weapon range");
+
+		auto const card = Order_Ring_Offsets(15, 10, 10, 10, false);
+		Expect(card[0].DX == 1 && card[0].DY == 0, "nearest cardinal cell ordered first");
+		auto const diag = Order_Ring_Offsets(15, 15, 10, 10, true);
+		Expect(diag[0].DX == 1 && diag[0].DY == 1, "nearest diagonal cell ordered first");
+
+		std::int16_t want = 0;
+		Expect(Crane_Hull_Desired_Facing(0, 0, 256, want) && want == -16384, "nose-on cardinal pivots 90 deg broadside");
+		Expect(Crane_Hull_Desired_Facing(0, 4000, 256, want) && want == static_cast<std::int16_t>(4000 - 16384), "slight right cardinal pivots to nearer broadside");
+		Expect(Crane_Hull_Desired_Facing(0, -4000, 256, want) && want == static_cast<std::int16_t>(-4000 + 16384), "slight left cardinal pivots to nearer broadside");
+		Expect(!Crane_Hull_Desired_Facing(0, 16384, 256, want), "already broadside cardinal keeps heading");
+		Expect(!Crane_Hull_Desired_Facing(0, static_cast<std::int16_t>(-32768), 256, want), "rear cardinal keeps heading");
+
+		Expect(Crane_Hull_Desired_Facing(0, 16384, 362, want), "broadside diagonal swings rear crane toward patient");
+		int const diag_rel = std::abs(static_cast<int>(static_cast<std::int16_t>(16384 - want)));
+		Expect(diag_rel >= 29000, "diagonal desired heading puts rear crane toward patient");
+		Expect(!Crane_Hull_Desired_Facing(0, static_cast<std::int16_t>(-32768), 362, want), "rear diagonal keeps heading");
+		Expect(!Crane_Hull_Desired_Facing(0, 0, 512, want), "2-cell fallback does not spin hull");
+	}
+
 	return failures == 0 ? 0 : 1;
 }

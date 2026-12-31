@@ -43,11 +43,18 @@ namespace AISeat
 		return(computer ? Initial(definitive, campaign, FORCE_NONE) : CLASSIC);
 	}
 
-	/// Is a house's saved memory put back on a load? Only for a new house: a classic house starts a load with no
-	/// memory, as release 26.12.13 did.
+	/// Is a house's saved memory put back on a load outside the campaign? Only for a new house: a classic house starts a
+	/// load with no memory, as release 26.12.13 did.
 	constexpr bool Restores_Memory(int seat)
 	{
 		return(seat == NEW);
+	}
+
+	/// Is one record of that memory (aimemory.h) put back for a house? In a campaign mission, where every seat is classic,
+	/// the ones that hold what a computer has seen; elsewhere all of a new house, and a player's own.
+	constexpr bool Restores_Record(int seat, bool human, bool campaign, bool of_humans, bool of_campaign)
+	{
+		return(campaign ? of_campaign && !human : Restores_Memory(seat) || (of_humans && human));
 	}
 
 	/// What the two queries are asked about one house.

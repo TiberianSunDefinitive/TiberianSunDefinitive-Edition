@@ -28,18 +28,23 @@ namespace RoadTrafficMath {
 	constexpr int MAX_TOTAL_SLOTS = MAX_AMBIENT_SLOTS + MAX_RESPONDER_SLOTS;
 	constexpr int MAX_RIOT_SLOTS = 3;
 	constexpr int MAX_ROAD_PORTALS = 48;
+	constexpr int MAX_STATION_PORTALS = 32;	// Emergency stations leave the rest to garages and the map edge.
 	constexpr int MAX_ROAD_WAYPOINTS = 192;
 
 	constexpr int TICKS_PER_SEC = 15;
-	constexpr int SIGNAL_CYCLE_TICKS = 360;			// Exact match with SimCrowd crosswalk cycle.
-	constexpr int VEHICLE_GREEN_TICKS = 160;		// 0..159 = vehicle green; 160..359 = pedestrian walk.
 	constexpr int RESPONDER_COOLDOWN_TICKS = 225;	// 15 s cooldown per emergency role.
 	constexpr int RIOT_COOLDOWN_TICKS = 360;		// 24 s cooldown between Riot Police deterrent dispatches.
-	constexpr int RIOT_CASUALTY_THRESHOLD = 4;		// Civilian kills before Riot Police mobilize against aggressor infantry.
-	constexpr int RIOT_ENGAGE_RADIUS_CELLS = 10;	// Maximum radius within which Riot Police pursue aggressor infantry.
+	constexpr int RIOT_CASUALTY_THRESHOLD = 1;		// Civilian murder/assault kills before Riot Police mobilize.
+	constexpr int RIOT_ENGAGE_RADIUS_CELLS = 10;	// Maximum radius within which Riot Police pursue aggressors.
 	constexpr int RIOT_IDLE_RETREAT_TICKS = 225;	// 15 s idle without aggressor infantry -> withdraw cleanly.
+	constexpr int RIOT_MARCH_CELLS = 40;			// Riot Police come on foot, so only from this near.
+	constexpr int RIOT_MARCH_TICKS_PER_CELL = 24;	// Added to their time on duty for the way to the scene.
+	constexpr int RIOT_WITHDRAW_TICKS = 900;		// 60 s to walk back before an officer is taken off the map where he stands.
 	constexpr int STUCK_LIMIT_TICKS = 120;			// 8 s boxed-in timeout.
 	constexpr int ON_SCENE_DURATION_TICKS = 240;	// 16 s default active scene work.
+	constexpr int DEATH_KEPT_TICKS = 300;			// 20 s in which a police car may still set out for a death.
+	constexpr int POLICE_WALK_CELLS = 10;			// So far from a road the officers walk to the scene.
+	constexpr int CREW_POST_CELLS = 4;				// What a crew covers without its vehicle waiting any longer.
 	constexpr int COMBAT_SPAWN_EXCLUSION_CELLS = 9;	// Keep ambient spawns clear of firefights.
 	constexpr int CORDON_AVOID_CELLS = 7;			// Ambient cars divert around active police cordons.
 	constexpr int MAX_PATIENTS_PER_AMBULANCE = 3;	// Max stabilized casualties evacuated per ambulance run.
@@ -207,21 +212,6 @@ namespace RoadTrafficMath {
 	}
 
 	/// <summary>
-	/// Synchronized deterministic intersection light check for road vehicles.
-	/// Exact complement of SimCrowd::Check_Crosswalk_Wait_Sim so cars stop while pedestrians cross.
-	/// Emergency responders on active dispatch override red lights.
-	/// </summary>
-	inline bool Is_Vehicle_Red_Light(uint32_t frame, int signal_cx, int signal_cy, bool is_emergency_dispatch)
-	{
-		if (is_emergency_dispatch) {
-			return false;
-		}
-		uint32_t const phase_off = CrowdMath::Hash_U32(static_cast<uint32_t>(signal_cx * 73856093 ^ signal_cy * 19349663)) % static_cast<uint32_t>(SIGNAL_CYCLE_TICKS);
-		uint32_t const cyc = (frame + phase_off) % static_cast<uint32_t>(SIGNAL_CYCLE_TICKS);
-		return cyc >= static_cast<uint32_t>(VEHICLE_GREEN_TICKS);
-	}
-
-	/// <summary>
 	/// Maps a SimCrowd emergency incident kind to the primary emergency responder role.
 	/// </summary>
 	inline VehicleRole Primary_Role_For_Incident(SimCrowdMath::IncidentKind kind)
@@ -248,8 +238,32 @@ namespace RoadTrafficMath {
 	inline bool Incident_Warrants_Police(SimCrowdMath::IncidentKind kind)
 	{
 		return kind == SimCrowdMath::INC_COMBAT_PANIC
+			|| kind == SimCrowdMath::INC_INJURY
 			|| kind == SimCrowdMath::INC_FATALITY
 			|| kind == SimCrowdMath::INC_COLLAPSE;
+	}
+
+	/// <summary>
+	/// Does this death still wait for a police car? The one that no car could start for is kept for a while.
+	/// </summary>
+	inline bool Is_Death_Open(SimCrowdMath::SimIncident const & incident, uint32_t now)
+	{
+		return (incident.Kind == SimCrowdMath::INC_FATALITY || incident.Kind == SimCrowdMath::INC_COLLAPSE)
+			&& (incident.Severity & SimCrowdMath::INCIDENT_ANSWERED_BIT) == 0u
+			&& incident.Frame <= now && now - incident.Frame <= static_cast<uint32_t>(DEATH_KEPT_TICKS);
+	}
+
+	/// <summary>
+	/// The ticks a crew needs on foot, over what the usual time on the scene allows for, there and back.
+	/// </summary>
+	constexpr int Crew_Way_There(int cells)
+	{
+		return cells <= CREW_POST_CELLS ? 0 : (cells - CREW_POST_CELLS) * LEPTONS_PER_CELL / SimCrowdMath::CREW_LEPTONS_PER_TICK;
+	}
+
+	constexpr int Crew_Way_Back(int cells)
+	{
+		return cells <= CREW_POST_CELLS ? 0 : cells * LEPTONS_PER_CELL / SimCrowdMath::FLEE_LEPTONS_PER_TICK + TICKS_PER_SEC;
 	}
 
 	/// <summary>
@@ -354,16 +368,14 @@ namespace RoadTrafficMath {
 			|| CrowdMath::Starts_With_NoCase(ini_name, "TKSUBW")
 			|| CrowdMath::Starts_With_NoCase(ini_name, "TKATRM")
 			|| CrowdMath::Starts_With_NoCase(ini_name, "TKPFRY")) {
-			return static_cast<uint8_t>(PFLAG_GARAGE | PFLAG_TRANSIT_HUB);
+			return PFLAG_TRANSIT_HUB;
 		}
 		if (CrowdMath::Starts_With_NoCase(ini_name, "TKPRK")
-			|| CrowdMath::Starts_With_NoCase(ini_name, "TKEVST")
-			|| CrowdMath::Starts_With_NoCase(ini_name, "TKWARD")
-			|| CrowdMath::Starts_With_NoCase(ini_name, "TKPOST")
-			|| CrowdMath::Starts_With_NoCase(ini_name, "TKWRHS")
-			|| CrowdMath::Starts_With_NoCase(ini_name, "TKGRID")
-			|| CrowdMath::Starts_With_NoCase(ini_name, "TKAMNT")
-			|| CrowdMath::Starts_With_NoCase(ini_name, "TKAHNG")) {
+			|| CrowdMath::Starts_With_NoCase(ini_name, "TKAPRK")
+			|| CrowdMath::Starts_With_NoCase(ini_name, "TKSUPR")
+			|| CrowdMath::Starts_With_NoCase(ini_name, "CAGAR")
+			|| CrowdMath::Starts_With_NoCase(ini_name, "CAPARKING")
+			|| CrowdMath::Starts_With_NoCase(ini_name, "GARAGE")) {
 			return PFLAG_GARAGE;
 		}
 		return PFLAG_NONE;
@@ -431,15 +443,15 @@ namespace RoadTrafficMath {
 	/// Computes citywide civic alert state from recent combat incidents, casualties, and ion danger.
 	/// Drives smooth de-escalation of open-street ambient crowds as urban combat escalates.
 	/// </summary>
-	inline CivicAlertLevel Compute_Civic_Alert_Level(int recent_incidents, int total_casualties, int active_responders, bool ion_danger)
+	inline CivicAlertLevel Compute_Civic_Alert_Level(int recent_incidents, int recent_casualties, int active_responders, bool ion_danger)
 	{
-		if (ion_danger || recent_incidents >= 8 || total_casualties >= 18) {
+		if (ion_danger || recent_incidents >= 8 || recent_casualties >= 6) {
 			return ALERT_LOCKDOWN;
 		}
-		if (recent_incidents >= 4 || total_casualties >= 8 || active_responders >= 3) {
+		if (recent_incidents >= 4 || recent_casualties >= 3 || active_responders >= 3) {
 			return ALERT_EMERGENCY;
 		}
-		if (recent_incidents >= 1 || total_casualties >= 2 || active_responders >= 1) {
+		if (recent_incidents >= 1 || recent_casualties >= 1 || active_responders >= 1) {
 			return ALERT_CAUTION;
 		}
 		return ALERT_CALM;
@@ -455,7 +467,22 @@ namespace RoadTrafficMath {
 			case ALERT_CAUTION: return 75;
 			case ALERT_EMERGENCY: return 40;
 			case ALERT_LOCKDOWN:
-			default: return 0;
+			default: return 15;
+		}
+	}
+
+	/// <summary>
+	/// Percentage multiplier for pedestrians. The streets near a fight empty on their own as people run for shelter,
+	/// so the citywide level only thins the rest of the city out.
+	/// </summary>
+	inline int Alert_Crowd_Percent(CivicAlertLevel alert)
+	{
+		switch (alert) {
+			case ALERT_CALM: return 100;
+			case ALERT_CAUTION: return 95;
+			case ALERT_EMERGENCY: return 85;
+			case ALERT_LOCKDOWN:
+			default: return 70;
 		}
 	}
 

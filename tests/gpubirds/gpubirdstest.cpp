@@ -1,3 +1,4 @@
+#include "airclear.h"
 #include "birdmath.h"
 
 #include <cmath>
@@ -32,10 +33,24 @@ namespace {
 	void Test_Ecology_Multiplier(void)
 	{
 		BirdMath::EnvironmentState env;
-		env.Env = 2; // Temperate.
+		for (int biome = 0; biome < Atmosphere::ENV_COUNT; ++biome) {
+			if (biome != Atmosphere::ENV_PACIFICNW) {
+				env.Env = biome;
+				env.ModeOverride = BirdMath::MODE_RICH;
+				Check(BirdMath::Ecology_Multiplier(env) == 0.0f, "non-PNW skies stay empty even in rich mode");
+			}
+		}
+		env.Env = Atmosphere::ENV_PACIFICNW;
+		env.ModeOverride = BirdMath::MODE_AUTO;
+		for (int i = 0; i < BirdMath::SPECIES_COUNT; ++i) {
+			auto const species = static_cast<BirdMath::Species>(i);
+			float const slow = BirdMath::Cruise_Speed(species, 0.0f);
+			float const fast = BirdMath::Cruise_Speed(species, 1.0f);
+			Check(slow >= 0.9f && slow < fast && fast <= 1.9f, "PNW birds glide at calm speeds");
+		}
 		env.Hour = 12.0f;
 		float const clear_day = BirdMath::Ecology_Multiplier(env);
-		Check(std::fabs(clear_day - 1.0f) < 1.0e-3f, "temperate clear noon is 1.0");
+		Check(std::fabs(clear_day - 1.0f) < 1.0e-3f, "PNW clear noon is 1.0");
 
 		env.Hour = 7.0f;
 		float const dawn = BirdMath::Ecology_Multiplier(env);
@@ -66,17 +81,8 @@ namespace {
 		Check(BirdMath::Ecology_Multiplier(env) == 0.0f, "active ion storm clears sky");
 		env.IonActive = false;
 
-		env.Env = 3; // Desert.
-		float const desert = BirdMath::Ecology_Multiplier(env);
-		Check(desert > 0.0f && desert < 0.30f, "desert is sparse");
-
-		env.Env = 4; // Mutated.
-		float const mutated = BirdMath::Ecology_Multiplier(env);
-		Check(mutated > 0.0f && mutated < desert, "mutated is sparser than desert");
-
-		env.Env = 2;
 		env.IsMutated = true;
-		Check(std::fabs(BirdMath::Ecology_Multiplier(env) - mutated) < 1.0e-3f, "IsMutated flag matches mutated env");
+		Check(BirdMath::Ecology_Multiplier(env) < clear_day, "mutation reduces PNW activity");
 		env.IsMutated = false;
 
 		env.ModeOverride = BirdMath::MODE_NONE;
@@ -193,6 +199,36 @@ namespace {
 		Check(zoomed_out < mid, "far tactical zoom gently attenuates birds");
 	}
 
+	void Test_Plant_Height(void)
+	{
+		Check(BirdMath::Plant_Rise(240, 6, 4) == 110, "a tall tree rises from its trunk to its top row");
+		Check(BirdMath::Plant_Rise(48, 30, 0) == 0, "what lies below its point does not rise");
+		Check(BirdMath::Is_Under_Crown(0, 0, 0), "the trunk is under its own crown");
+		Check(BirdMath::Is_Under_Crown(256, 0, 80), "a broad crown reaches the next cell");
+		Check(!BirdMath::Is_Under_Crown(256, 0, 40), "a narrow one does not");
+		Check(!BirdMath::Is_Under_Crown(256, 256, 80), "nor does the broad one reach the cell across the corner");
+	}
+
+	// Birds ask for the lift at their lowest height over open ground, 28 pixels, as an aircraft at its cruising height.
+	void Test_Over_The_Bridge(void)
+	{
+		int const lowest = 28;
+		int const tower = 178;		// The highest top of the clearance table (tests/suspension).
+		bool is_clear = true;
+		for (int top = 40; top <= tower; ++top) {
+			is_clear = is_clear && lowest + AirClear::Lift_For(lowest, 1, 1, top, 0) > top;
+		}
+		Check(is_clear, "a bird passes over every part of the bridge");
+		int before = 0;
+		bool is_smooth = true;
+		for (int distance = 1000; distance >= 0; distance -= 32) {
+			int const lift = AirClear::Lift_For(lowest, 1, 1, tower, distance);
+			is_smooth = is_smooth && lift >= before && lift - before <= 12;
+			before = lift;
+		}
+		Check(is_smooth, "it climbs without a jump");
+	}
+
 } // namespace
 
 
@@ -204,6 +240,8 @@ int main(void)
 	Test_Avoidance_And_Heat();
 	Test_Flap_Cadence();
 	Test_Altitude_Alpha();
+	Test_Plant_Height();
+	Test_Over_The_Bridge();
 	if (_Failed != 0) {
 		std::printf("%d bird tests failed\n", _Failed);
 		return 1;

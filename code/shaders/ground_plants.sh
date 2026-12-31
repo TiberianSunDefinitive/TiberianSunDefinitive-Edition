@@ -35,7 +35,7 @@ vec4 Plants_Over(vec4 under, vec2 q, vec2 wind, inout float shines)
 {
 	vec2 block = clamp(floor(q * 2.0), vec2(0.0, 0.0), u_field.xx * 2.0 - 1.0);
 	vec2 at = q - block * 0.5;
-	vec2 uv = vec2(block.x * 2.0 + 0.5, block.y + u_field.x + 0.5) * u_field.y * vec2(0.25, 1.0 / 3.0);
+	vec2 uv = vec2(block.x * 2.0 + 0.5, block.y + u_field.x + 0.5) * (u_field.y * 0.25);
 	vec4 two = floor(texture2DLod(s_sheetNoise, uv, 0.0) * 255.0 + 0.5);
 	if (two.r + two.g < 0.5) {
 		return under;

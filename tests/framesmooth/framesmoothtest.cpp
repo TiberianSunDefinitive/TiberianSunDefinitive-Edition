@@ -230,8 +230,9 @@ int main()
 			}
 			Stride_Advance(w, counter, 5.0, 5.0, false, false, cycle);
 		}
-		Check(counter - counter_before == cycle && std::fabs((w.Phase - before) - 7.5) < 1e-9, "at half speed the legs run at half the counter's pace");
-		Check(std::fabs(w.StepLength - 20.0) < 1e-9, "a slow cycle does not shorten the full-speed step");
+		Check(counter - counter_before == cycle && w.Phase - before >= 7.5 && w.Phase - before < 8.0, "a slow cycle eases toward the shorter step");
+		Check(w.StepLength < 20.0 && w.StepLength > 10.0, "a slow cycle gradually forgets the old maximum");
+		double const eased = w.StepLength;
 
 		double const turn_start = w.Phase;
 		Stride_Advance(w, counter + 1, 0.0, 0.0, false, true, cycle);
@@ -245,7 +246,7 @@ int main()
 			}
 			Stride_Advance(w, counter, 40.0, 40.0, true, false, cycle);
 		}
-		Check(std::fabs(w.Phase - (back_start - 8.0)) < 1e-9 && std::fabs(w.StepLength - 20.0) < 1e-9, "reversing runs the legs backwards by distance and measures nothing");
+		Check(std::fabs(w.Phase - (back_start - 160.0 / eased)) < 1e-9 && w.StepLength == eased, "reversing runs the legs backwards by distance and measures nothing");
 
 		StrideTrack n;
 		n.Phase = -1.0;
@@ -463,6 +464,18 @@ int main()
 		PresentClock off;
 		Present_Capture(off, 5, 0.0, 0.0, false);
 		Check(Present_Frame(off, 3.0) == 0.0, "unpaced ticks: the latest tick as is");
+		// The same ticks still have a length: a walking machine has to know how fast it goes in a replay or a benchmark run as well.
+		{
+			TickLength length;
+			Check(length.Ms == 0.0, "no tick has run: their length is not known");
+			unsigned clock = 0xFFFFFF00u;		// Across the wrap.
+			for (int k = 0; k < 200; ++k, clock += 16u) length.Tick(clock, k == 0);
+			Check(std::fabs(length.Ms - 16.0) < 1.0e-9, "ticks that are not paced are measured");
+			for (int k = 0; k < 100; ++k, clock += 66u) length.Tick(clock, false);
+			Check(std::fabs(length.Ms - 66.0) < 0.5, "and measured again when they change");
+			length.Tick(clock + 5000u, false);
+			Check(std::fabs(length.Ms - 66.0) < 0.5, "a pause is no tick");
+		}
 		PresentClock jump;
 		Present_Capture(jump, 5, 0.0, 7.0, false);
 		Present_Capture(jump, 9, 30.0, 7.0, false);
@@ -526,6 +539,20 @@ int main()
 		Check(unpaced == 45.0, "game clock: a clock reset does not run it backwards");
 		GameClock::Advance(unpaced, true, 52.0, 50);
 		Check(unpaced == 50.0, "game clock: never past the latest tick");
+
+		// What runs by itself keeps to the clock on the wall when the game is faster than that.
+		double spare = 0.0;
+		double slow = 0.0;
+		double even = 0.0;
+		double fast = 0.0;
+		for (int i = 0; i < 100; ++i) slow += GameClock::Seen_Step(spare, 0.004, 0.01);
+		Check(std::fabs(slow - 0.4) < 1e-9, "seen clock: a slow game keeps its own pace");
+		spare = 0.1;
+		for (int i = 0; i < 100; ++i) even += GameClock::Seen_Step(spare, (i & 1) ? 0.015 : 0.005, 0.01);
+		Check(std::fabs(even - 1.0) < 1e-9, "seen clock: uneven frames lose no time");
+		spare = 0.0;
+		for (int i = 0; i < 100; ++i) fast += GameClock::Seen_Step(spare, 0.0417, 0.01);
+		Check(std::fabs(fast - 1.0) < 1e-9, "seen clock: a fast game moves nothing faster than the wall's");
 	}
 
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");

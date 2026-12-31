@@ -11,7 +11,9 @@
 // JSON escaping/parsing, line framing, TSMM1 matchmaking bucket & host election,
 // auth state transitions, friend sorting, and Spawner_Background() guards.
 
+#include "cncnetinvite.h"
 #include "discordsocial.h"
+#include "p2pinvite.h"
 
 #include <cstdio>
 #include <string>
@@ -29,17 +31,79 @@ void Check(bool condition, char const * what)
 	if (!condition) Failures++;
 }
 
+void Test_CnCNet_Invitation(void)
+{
+	DiscordJoin::SecretType key{};
+	key.Kind = DiscordJoin::KIND_CNCNET;
+	key.Token.Bytes[0] = 9;
+	key.Build = 1234;
+	key.Rules = 5678;
+	std::string const code = CnCNetInvite::Make(key, "Host", "#cncnet-ts-game1234567");
+	auto const ticket = CnCNetInvite::Parse(code);
+	Check(ticket.has_value(), "CnCNet room code created for the bridge");
+	if (!ticket) return;
+	DiscordJoin::PartyType party{true, ticket->Party_Id(), 3, 8, code};
+	DiscordJoin::JsonValue root;
+	std::string secret;
+	Check(DiscordJoin::Parse_Json(Cmd_Presence("Hosting a CnCNet game", "", 0, party), root)
+		&& Json_Int(root, "party_size", 0) == 3 && Json_Int(root, "party_max", 0) == 8
+		&& !Json_Bool(root, "party_public", true) && Json_String(root, "join_secret", secret) && secret == code,
+		"bridge receives private CnCNet presence and correct capacity");
+	BridgeEventType event;
+	DiscordJoin::JoinMachine guest;
+	guest.Set_Local(key.Build, key.Rules);
+	Check(Parse_Bridge_Event("{\"type\":\"activity_invite\",\"user_id\":\"42\",\"invite_key\":\"42:123\",\"party_id\":\"" + party.Id + "\"}", event)
+		&& guest.On_Invitation(event.InviteKey, event.UserId, event.PartyId, 100) && guest.Is_CnCNet()
+		&& guest.Request_Secret(200), "Discord friend reviews CnCNet invitation");
+	Check(Parse_Bridge_Event("{\"type\":\"activity_join\",\"secret\":\"" + code + "\",\"party_id\":\"" + party.Id + "\"}", event)
+		&& guest.On_Join_Event(event.Secret, 300, event.PartyId) && guest.Accept_Offer(400)
+		&& guest.Take_Private_Invite(500).empty() && guest.Take_CnCNet_Invite(600) == code,
+		"bridge ticket joins CnCNet only");
+	party.Id.replace(0, 4, "tse-");
+	Check(Cmd_Presence("Hosting a CnCNet game", "", 0, party).find("join_secret") == std::string::npos,
+		"room ticket withheld if paired with Epic activity");
+}
+
+
 void Test_Json_And_LineReader(void)
 {
 	std::string escaped = Json_Escape("hi \"world\"\\a\nb\rc\td\x07");
 	Check(escaped == "hi \\\"world\\\"\\\\a\\nb\\rc\\td\\u0007", "Json_Escape handles quotes, controls, and escapes");
 
-	std::string cmd = Cmd_Presence("Playing Skirmish", "Map: Terrace", 1700000000LL, "tsp-abc", 2, 4, "TSJ1C-secret");
+	P2P::InviteType invite;
+	invite.HostKey.fill(11);
+	invite.Secret.fill(17);
+	invite.ServerIds = {1, 3, 9};
+	auto ticket = P2P::Format_Invite(invite, P2P::InviteKind::EPIC);
+	auto party = DiscordJoin::Private_Party(ticket, 0, 0);
+	std::string cmd = Cmd_Presence("In the menus", "", 1700000000LL, party);
 	DiscordJoin::JsonValue root;
 	Check(DiscordJoin::Parse_Json(cmd, root) && root.Type == DiscordJoin::JsonValue::Object, "Cmd_Presence emits valid JSON");
 	std::string cmd_name;
 	Check(Json_String(root, "cmd", cmd_name) && cmd_name == "presence", "Cmd_Presence sets cmd=presence");
-	Check(Json_Int(root, "party_size", 0) == 2 && Json_Int(root, "party_max", 0) == 4, "Cmd_Presence writes party bounds");
+	Check(Json_Int(root, "party_size", 0) == 1 && Json_Int(root, "party_max", 0) == 2 && !Json_Bool(root, "party_public", true),
+		"Social SDK uses private two-player party");
+	std::string secret;
+	Check(Json_String(root, "join_secret", secret) && secret == ticket, "Social presence preserves Epic ticket");
+	auto const send = Cmd_Send_Invite("42", "Private Play", party.Id);
+	Check(send.find(party.Id) != std::string::npos && send.find(ticket) == std::string::npos, "send tied to party, no ticket in message");
+	Check(Cmd_Reply_Join("42", "42:123", true).find("\"invite_key\":\"42:123\"") != std::string::npos, "reply identifies original request");
+	BridgeEventType join;
+	Check(Parse_Bridge_Event("{\"type\":\"activity_join\",\"secret\":\"" + ticket + "\",\"party_id\":\"" + party.Id + "\"}", join)
+		&& join.Secret == ticket && join.PartyId == party.Id, "Social join passes ticket and party unchanged");
+	BridgeEventType offer;
+	DiscordJoin::JoinMachine guest;
+	guest.Set_Local(invite.Build, invite.Rules);
+	Check(Parse_Bridge_Event("{\"type\":\"activity_invite\",\"user_id\":\"42\",\"invite_key\":\"42:123\",\"party_id\":\"" + party.Id + "\"}", offer)
+		&& offer.Kind == BridgeEventType::ActivityInvite && guest.On_Invitation(offer.InviteKey, offer.UserId, offer.PartyId, 100),
+		"friend invite offers a private review");
+	Check(guest.Request_Secret(200) && guest.On_Join_Event(join.Secret, 300, join.PartyId)
+		&& guest.Accept_Offer(400) && guest.Take_Private_Invite(500) == ticket, "review resolves to the original Epic invite");
+	Check(!Parse_Bridge_Event("{\"type\":\"activity_join\",\"secret\":\"" + std::string(129, 'a') + "\"}", join), "reject long join");
+	party.Secret = "TSJ1C-secret";
+	Check(Cmd_Presence("In the menus", "", 0, party).find("join_secret") == std::string::npos, "legacy room secret withheld");
+	party.Secret = P2P::Format_Invite(invite);
+	Check(Cmd_Presence("In the menus", "", 0, party).find("party_id") == std::string::npos, "direct connection withheld");
 
 	LineReader reader;
 	reader.Feed("{\"type\":\"bridge_", 16);
@@ -190,6 +254,7 @@ void Test_Policy_And_Background_Guards(void)
 
 int main(void)
 {
+	Test_CnCNet_Invitation();
 	Test_Json_And_LineReader();
 	Test_Matchmaking();
 	Test_Auth_Transitions();

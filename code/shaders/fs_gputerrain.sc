@@ -129,7 +129,11 @@ uniform vec4 u_pave[3];
  *   [13] live darken, live saturate, live sheen drift (noise units per frame), crystal glow level 0..1 (the Developer page's Tiberium level)
  * u_gclassA[class]: relief, grass, grass masked, plain.  u_gclassB[class]: living, glow rgb.
  */
+#ifdef TERRAIN_SHEETS
+SAMPLER2D(s_sheetNoise, 11);		// Its last row holds this field and s_latField's (ground_sheets.sh): the sheets take slots 5 and 10.
+#else
 SAMPLER2D(s_tibField, 5);
+#endif
 uniform vec4 u_ground[14];
 uniform vec4 u_gclassA[16];
 uniform vec4 u_gclassB[16];
@@ -255,7 +259,9 @@ uniform vec4 u_wdepth[2];
  * u_latTone: [g] the mean colour of group g's plain tiles and its band; [7] the tone drift of clear, sand and rough.
  * u_latFringe: [2 (g - 2)] and [2 (g - 2) + 1] the painted tone of family g by its share of the pixel, eight steps.
  */
+#ifndef TERRAIN_SHEETS
 SAMPLER2D(s_latField, 10);
+#endif
 SAMPLER2DARRAY(s_hdTileAtlas, 13);
 SAMPLER2D(s_latWide, 14);
 SAMPLER2D(s_latNoise, 15);
@@ -263,7 +269,7 @@ uniform vec4 u_latBlend[6];
 uniform vec4 u_latPlain[30];
 uniform vec4 u_latTone[8];
 uniform vec4 u_latFringe[10];
-// High-definition terrain pages (hdterrain.h): 2048 x 2048 4x layers covering 512 x 512 1x quadrants in rows 0..2047 of s_tileAtlas.
+// High-definition terrain pages (hdterrain.h): non-sheet RG8 origins use twice the HD page Y to leave room for masks.
 // u_hdParams: x on, y allocated layers, z mip lod (2 at 1x, 1 at 2x, 0 at 4x), w world supersample factor (1, 2 or 4).
 // u_hdBaseTint: rgb the base colour table's scale at its mid row, w 1 / mid row.
 uniform vec4 u_hdParams;
@@ -473,7 +479,11 @@ float Sun_Horizon_Slope(vec2 p, float z, vec4 here)
 // The ground field's first square (0) or second (1) at a map position in cells.
 vec4 Ground_Field(vec2 cells, float square)
 {
+#ifdef TERRAIN_SHEETS
+	return texture2DLod(s_sheetNoise, (clamp(cells, vec2(0.5, 0.5), u_field.zz) + u_field.x * vec2(square, 3.0)) * (u_field.y * 0.25), 0.0);
+#else
 	return texture2DLod(s_tibField, vec2(clamp(cells.x, 0.5, u_field.z) + u_field.x * square, cells.y) * u_field.wy, 0.0);
+#endif
 }
 
 float Sun_Occlusion(float slope)
@@ -749,8 +759,9 @@ float Lat_Mask_At(float slot, vec2 sub_px, vec2 texel_1x)
 	return res;
 }
 
-bool Hd_Has(vec2 base_1x)
+bool Hd_Has(vec2 atlas_base)
 {
+	vec2 base_1x = atlas_base * vec2(1.0, 0.5);
 	bool ok = false;
 	if (u_hdParams.x > 0.5 && base_1x.x >= 0.0 && base_1x.y >= 0.0 && base_1x.y < 2047.5 && base_1x.x < 4095.5) {
 		vec2 q = floor(base_1x * (1.0 / 512.0));
@@ -760,8 +771,9 @@ bool Hd_Has(vec2 base_1x)
 	return ok;
 }
 
-bool Hd_Sample_Rgba(vec2 base_1x, vec2 sub_1x, out vec4 hd_rgba)
+bool Hd_Sample_Rgba(vec2 atlas_base, vec2 sub_1x, out vec4 hd_rgba)
 {
+	vec2 base_1x = atlas_base * vec2(1.0, 0.5); // Local offsets stay in image texels.
 	hd_rgba = vec4(0.0, 0.0, 0.0, 0.0);
 	if (u_hdParams.x < 0.5 || base_1x.x < 0.0 || base_1x.y < 0.0 || base_1x.y >= 2047.5 || base_1x.x >= 4095.5) {
 		return false;
@@ -1238,9 +1250,10 @@ vec4 Ground_Detail(vec2 uv)
 	float s = step(0.0, -fz);
 	float s2 = 2.0 * s - 1.0;
 	vec3 w = vec3(-fz * s2, s - fr.y * s2, s - fr.x * s2);
-	vec2 v1 = base + vec2(s, s);
-	vec2 v2 = base + vec2(s, 1.0 - s);
-	vec2 v3 = base + vec2(1.0 - s, s);
+	// "precise": the triangles round a corner must get the same offset for it (water_common.sh Wc_Hash).
+	precise vec2 v1 = base + vec2(s, s);
+	precise vec2 v2 = base + vec2(s, 1.0 - s);
+	precise vec2 v3 = base + vec2(1.0 - s, s);
 	vec2 o1 = vec2(Wc_Hash(v1 + 0.5), Wc_Hash(v1 + vec2(17.3, 4.1)));
 	vec2 o2 = vec2(Wc_Hash(v2 + 0.5), Wc_Hash(v2 + vec2(17.3, 4.1)));
 	vec2 o3 = vec2(Wc_Hash(v3 + 0.5), Wc_Hash(v3 + vec2(17.3, 4.1)));
@@ -1311,12 +1324,74 @@ float Scatter_Decal(int kind, vec2 sf, vec4 h, float soft)
 	return f;
 }
 
+// 2D Voronoi F2 - F1 edge distance for sharp polygonal crystalline ice fracture networks.
+float Ice_Voronoi_Edge(vec2 p)
+{
+	vec2 n = floor(p);
+	vec2 f = p - n;
+	float d1 = 8.0;
+	float d2 = 8.0;
+	for (int j = -1; j <= 1; ++j) {
+		for (int i = -1; i <= 1; ++i) {
+			vec2 g = vec2(float(i), float(j));
+			precise vec2 cell = n + g;
+			vec2 o = 0.14 + 0.72 * vec2(Wc_Hash(cell + vec2(1.7, 9.2)), Wc_Hash(cell + vec2(8.3, 2.8)));
+			vec2 r = g + o - f;
+			float d = dot(r, r);
+			if (d < d1) {
+				d2 = d1;
+				d1 = d;
+			} else if (d < d2) {
+				d2 = d;
+			}
+		}
+	}
+	return sqrt(d2) - sqrt(d1);
+}
+
 #ifdef TERRAIN_SHEETS
 #include "day_lift.sh"
 #include "ground_sheets.sh"
+#ifndef TERRAIN_SNOW
+#include "shore_bank.sh"
+#endif
 #include "motion_maps.sh"
 #include "growth_light.sh"
 #include "ground_plants.sh"
+
+// Smoothly ramps low-plant density from the far subset (0.55) to full coverage (1.0) across camera zoom 1.2..2.0
+// using the same per-root hash in every half cell touched by a plant so roots never clip on cell boundaries.
+vec4 Plants_Far(vec4 under, vec2 q, vec2 wind, inout float shines, float keep)
+{
+	vec2 block = clamp(floor(q * 2.0), vec2_splat(0.0), u_field.xx * 2.0 - 1.0);
+	vec2 at = q - block * 0.5;
+	vec2 uv = vec2(block.x * 2.0 + 0.5, block.y + u_field.x + 0.5) * (u_field.y * 0.25);
+	for (int pair_idx = 0; pair_idx < 2; ++pair_idx) {
+		vec4 two = floor(texture2DLod(s_sheetNoise, uv, 0.0) * 255.0 + 0.5);
+		for (int slot = 0; slot < 2; ++slot) {
+			float entry = two.r + two.g * 256.0;
+			if (entry < 0.5) return under;
+			vec2 root = block * 4.0 + vec2(mod(entry, 32.0), mod(floor(entry / 32.0), 32.0)) - 12.0;
+			float h = fract(dot(root, vec2(0.7548777, 0.5698403)));
+			BRANCH
+			if (h < keep) {
+				float fade = smoothstep(h, min(h + 0.08, 1.0), keep);
+				if (fade >= 0.999) {
+					under = Plants_One(entry, block, at, wind, under, shines);
+				} else if (fade > 0.001) {
+					float prev_sh = shines;
+					vec4 next = Plants_One(entry, block, at, wind, under, shines);
+					under = mix(under, next, fade);
+					shines = mix(prev_sh, shines, fade);
+				}
+			}
+			two = two.barg;
+		}
+		uv.x += u_field.y * 0.25;
+	}
+	return under;
+}
+
 #ifndef TERRAIN_NO_WATER
 #include "water_surf.sh"
 #endif
@@ -1483,7 +1558,7 @@ void main()
 			vec2 best_cc = ci;
 			for (int j = -1; j <= 1; j++) {
 				for (int i = -1; i <= 1; i++) {
-					vec2 cc = ci + vec2(float(i), float(j));
+					precise vec2 cc = ci + vec2(float(i), float(j));
 					vec2 fp = cc + vec2(Wc_Hash(cc + 1.7), Wc_Hash(cc + 8.3));
 					float dd = length(cp - fp);
 					if (dd < d1) {
@@ -1531,7 +1606,7 @@ void main()
 			float d2 = 9.0;
 			for (int j = -1; j <= 1; j++) {
 				for (int i = -1; i <= 1; i++) {
-					vec2 cc = ci + vec2(float(i), float(j));
+					precise vec2 cc = ci + vec2(float(i), float(j));
 					vec2 fp = cc + vec2(Wc_Hash(cc + 1.7), Wc_Hash(cc + 8.3));
 					float dd = length(cp - fp);
 					if (dd < d1) {
@@ -1965,6 +2040,9 @@ void main()
 	}
 	float sheet_lift = mod(floor(lat_flags / 256.0), 32.0);
 	bool sheet_hd = Sheet_Has(v_texcoord0.zw);
+	// The raised channel still owns its ground map after a snow shore has become natural ground.
+	bool sheet_water_extra = lat_extra && sheet_ramp > 0.5 && ((kind > 32.5 && kind < 33.5) || snow_shore);
+	bool sheet_has_map = !lat_extra || sheet_water_extra;
 	bool sheet_ground = !lat_extra;
 	/*
 	 * How many units of depth the pixel lies further back than its picture says. The coarse pixels of a cell end in steps up to a row beyond
@@ -1992,13 +2070,25 @@ void main()
 	float sheet_shines = 0.0;		// How much of the tile's own picture is liquid that shines by itself.
 	float sheet_lit = 0.0;			// 1: the picture has a light map (growth_light.sh),
 	vec3 sheet_light = vec3(0.0, 0.0, 0.0);		// and this is its light.
+#ifdef TERRAIN_SNOW
+	bool ice_change = v_texcoord1.z < -0.5;
+	float ice_left = 0.0;
+	float lake_ice = 0.0;
+	float freezing = -1.0;
+#endif
 	if (sheet_hd) {
-		float rim = 0.5 / SHEET_LOOK(4).w;		// Half a texel.
+		float rim = Sheet_Rim();
 		vec2 at = clamp(v_texcoord0.xy, vec2(rim, rim), v_texcoord4.xy - rim);
 		sheet_own = Sheet_Tile_Texel(v_texcoord0.zw, at);
+		float motion_word = floor(v_texcoord4.w + 0.5);
+#ifdef TERRAIN_SNOW
+		if (ice_change) {
+			motion_word = mod(motion_word, 16.0);
+		}
+#endif
 		BRANCH
-		if (v_texcoord4.w > 0.5 && !soil_ghost) {
-			float code = floor(v_texcoord4.w + 0.5);
+		if (motion_word > 0.5 && !soil_ghost) {
+			float code = motion_word;
 			float edges = floor(code / 16.0);
 			code -= 16.0 * edges;
 			float lamps = step(255.5, edges);
@@ -2007,19 +2097,19 @@ void main()
 			vec4 live = vec4(at, -1.0, 1.0);
 			BRANCH
 			if (code > 0.5) {
-				sheet_own = Motion_Picture(v_texcoord0.zw, at, v_texcoord4.xy, sheet_own, lat_extra, code, sheet_lit, sheet_p, sheet_q, sheet_shines, live);
+				sheet_own = Motion_Picture(v_texcoord0.zw, at, v_texcoord4.xy, sheet_own, lat_extra, sheet_has_map, code, sheet_lit, sheet_p, sheet_q, sheet_shines, live);
 			}
 			BRANCH
 			if (sheet_lit > 0.5 && u_growth[0].x > 0.0) {
-				sheet_light = Growth_Light(v_texcoord0.zw, v_texcoord4.xy, lat_extra, live, sheet_p, lamps);
+				sheet_light = Growth_Light(v_texcoord0.zw, v_texcoord4.xy, sheet_has_map, live, sheet_p, lamps);
 				if (edges > 1.5 && !lat_extra) {
 					sheet_light = Growth_Fade(sheet_light, edges - 1.0, vec2(v_texcoord0.y / 24.0 + (v_texcoord0.x - 24.0) / 48.0, v_texcoord0.y / 24.0 - (v_texcoord0.x - 24.0) / 48.0));
 				}
 			}
 			sheet_lit *= lat_extra ? 1.0 : sheet_own.a;
 		}
-		if (!lat_extra) {
-			vec4 map = Sheet_Tile_Texel(v_texcoord0.zw + vec2(0.0, 24.0), at);
+		if (sheet_has_map) {
+			vec4 map = Sheet_Tile_Texel(v_texcoord0.zw + vec2(0.0, v_texcoord4.y), at);
 			float role = floor(map.b * 255.0 + 0.5);
 			if (role < float(SHEET_ROLES) - 0.5) {
 				sheet_map = map;
@@ -2036,7 +2126,168 @@ void main()
 			}
 		}
 	}
-	if (lat_extra) {
+#ifdef TERRAIN_SNOW
+	BRANCH
+	if (ice_change) {
+		vec2 old_at = mod(floor(-v_texcoord1.zw - 0.5), 4096.0);
+		float rim = Sheet_Rim();
+		vec2 sample_at = clamp(v_texcoord0.xy, vec2(rim, rim), v_texcoord4.xy - rim);
+		vec4 old = Sheet_Tile_Texel(old_at, sample_at);
+		vec4 old_map = Sheet_Tile_Texel(old_at + vec2(0.0, v_texcoord4.y), sample_at);
+		float previous_role = old_map.b * 255.0;
+		float share = floor((v_texcoord4.w + 0.5) / 16.0) / 255.0;
+		if (previous_role > 12.5 && sheet_role < 7.5) {
+			// A hole opens over the water. Keep unpainted parts of the former sheet solid too.
+			old.rgb += (1.0 - old.a) * Sheet_Colour(u_sheets[13].x, sheet_p);
+			old.a = 1.0;
+		} else if (previous_role < 7.5 && sheet_role > 12.5) {
+			// The old white lip stays above the water as the new sheet freezes.
+			ice_left = old.a;
+			freezing = share;
+			old += sheet_own * (1.0 - old.a);
+		}
+		if (sheet_role > 12.5) {
+			sheet_map.g = mix((previous_role > 12.5) ? old_map.g : 1.0, sheet_map.g, share);
+		}
+		sheet_own = mix(old, sheet_own, share);
+	}
+#endif
+#ifdef TERRAIN_SNOW
+	// The third square of s_sheetNoise carries the lake across cell borders. Only the
+	// centre read names a picture. Every other read, including the grain, is in map space.
+	BRANCH
+	if (!lat_extra && !is_ghost && sheet_ramp < 0.5 && u_water[7].w > 0.5 && u_ground[11].z > 0.5
+		&& (abs(sheet_role - 7.0) < 0.5 || abs(sheet_role - 13.0) < 0.5)) {
+		vec2 centre = sheet_cell + vec2_splat(0.5);
+		vec4 owner = Sheet_Square(2.0, centre);
+		BRANCH
+		if (owner.a > 0.1) {
+			bool frozen = owner.a > 0.875;
+			bool bank = owner.a < 0.31;
+			bool fall = owner.a >= 0.31 && owner.a < 0.47;
+			bool beach = owner.a >= 0.47 && owner.a < 0.562;
+			bool inlet = owner.a >= 0.562 && owner.a < 0.625;
+			vec2 q = v_texcoord3.xy;
+			vec2 d = abs(q - centre);
+			float inside = 0.5 - max(d.x, d.y);
+			// Meet the opposite picture at the same point along the side. A screen
+			// normal advances three fifths as far on the other map axis.
+			vec2 side = (d.x > d.y) ? vec2(sign(q.x - centre.x), 0.0) : vec2(0.0, sign(q.y - centre.y));
+			vec2 edge = q + (side + 0.6 * side.yx) * inside;
+			// At the bisector the nearest side changes. End that side's pull
+			// smoothly there, leaving the continuous field at the corner.
+			float turn = smoothstep(0.0, 0.058, abs(d.x - d.y));
+			float inset = 1.0 - turn * (1.0 - smoothstep(0.02, 0.11, inside));
+			vec2 sample_q = mix(edge, q, inset);
+			vec4 lake = Sheet_Square(2.0, sample_q);
+			BRANCH
+			if (frozen || bank || lake.r > 0.075 || lake.b > 0.12 || beach || inlet || fall) {
+				// Follow the side only a little here. Drawn out along its normal the teeth turn into dashes.
+				vec2 grit = mix(q, sample_q, 0.25);
+				q = sample_q;
+				float rough = Wc_Noise(grit * 4.7 + vec2(7.1, 3.8)) - 0.5;
+				float chips = Wc_Noise(grit * 13.8 + vec2(1.3, 4.9)) - 0.5;
+				float tooth = 0.27 * rough + 0.15 * chips + 0.065 * (Wc_Noise(grit * 32.0) - 0.5);
+				float core = smoothstep(0.028, 0.255, inside);
+				float dry = smoothstep(0.19, 0.32, lake.b + 0.55 * tooth);
+				// A shore piece can meet either another bank or a plain water tile.
+				// Keep the shaped bank between shores. Carry the pool through a wet join.
+				if (inside < 0.24) {
+					vec4 beside = Sheet_Square(2.0, centre + side);
+					// Keep compatible shores on their common painted contour. Where the
+					// map places a wet side against a dry side, turn the lip inland.
+					if ((beach || inlet || fall) && beside.a > 0.31 && beside.a < 0.625) {
+						float bit = side.x > 0.5 ? 4.0 : (side.x < -0.5 ? 64.0 : (side.y > 0.5 ? 16.0 : 1.0));
+						float opposite = bit < 8.0 ? bit * 16.0 : bit * 0.0625;
+						float here = mod(floor((mod(floor(owner.a * 255.0 + 0.5), 16.0) + 16.0 * floor(owner.g * 255.0 + 0.5)) / bit), 4.0);
+						float there = mod(floor((mod(floor(beside.a * 255.0 + 0.5), 16.0) + 16.0 * floor(beside.g * 255.0 + 0.5)) / opposite), 4.0);
+						dry = max(dry, turn * min(abs(here - there), 1.0) * (1.0 - smoothstep(0.04, 0.20, inside + tooth * 0.30)));
+					}
+					if (beside.b > 0.5) {
+						dry = max(dry, turn * (1.0 - smoothstep(0.04, 0.18, inside + tooth * 0.30)));
+					}
+					if ((beach || inlet || fall) && beside.a > 0.625) {
+						float wet = turn * (1.0 - smoothstep(0.035, 0.19, inside + tooth * 0.36));
+						sheet_map.r = mix(sheet_map.r, 1.0, wet);
+						sheet_own *= beach ? 1.0 - wet : 1.0;
+					}
+				}
+				float cover = lake.r - 0.415 + tooth;
+				float blend_ice = lake.g;
+				float skin = 0.0;
+				if (frozen) {
+					// The art sets the silhouette in the interior. Its movement and the
+					// previous picture's alpha survive a break or a change of rim.
+					float art = (sheet_role > 12.5) ? 1.0 : sheet_own.a;
+					// Freeze above real water. Keeping the old lip inside this same
+					// contour avoids darkening an entire diamond as a separate pass.
+					BRANCH
+					if (freezing >= 0.0) {
+						vec2 fg = sheet_p * vec2(1.0, 2.0);
+						float beside = max(Ground_Field(q, 0.0).b - freezing, 0.0);
+						float needles = clamp(Ice_Voronoi_Edge(fg * 0.06 + vec2(3.7, 8.2)) * 1.6, 0.0, 1.0);
+						float late = 0.65 * Wc_Noise(fg * 0.055 + vec2(14.3, 5.9)) + 0.35 * needles;
+						float ahead = freezing * 1.34 - 0.17 + beside * 1.1 - late;
+						art = max(ice_left, smoothstep(-0.15, 0.15, ahead));
+						skin = core * 0.35 * min(freezing * 6.0, 1.0) * smoothstep(-0.45, -0.10, ahead);
+					}
+					cover = mix(cover, (art - 0.5) * 0.48 + tooth * 0.52, core * 0.90);
+					if (sheet_role > 12.5) {
+						blend_ice = mix(blend_ice, 1.0 - sheet_map.g, core * 0.67);
+					}
+					sheet_own = vec4_splat(0.0);
+					sheet_map.g = 0.0;
+				}
+				if (!bank) {
+					if (sheet_role > 12.5) {
+						sheet_map.r = 1.0 - dry;
+						sheet_role = 7.0;
+					} else {
+						sheet_map.r *= 1.0 - dry;
+						sheet_map.g *= core;
+						if (beach) {
+							sheet_own *= 1.0 - dry;
+						}
+					}
+				} else {
+					// The ice shore is on land. Keep its backing snow and let the same
+					// ragged lip cross it as crosses the water beside it.
+					sheet_map.r = 0.0;
+					sheet_own *= core;
+				}
+				float frost = max(skin, smoothstep(-0.053, 0.053, cover));
+				BRANCH
+				if (frost > 0.0) {
+					float clear = smoothstep(0.17, 0.87, blend_ice + tooth * 0.58);
+					vec3 grain = Sheet_Colour(u_sheets[13].x, sheet_p);
+					vec3 blue = mix(vec3(0.563, 0.667, 0.824), vec3(0.687, 0.801, 0.924), clear);
+					blue += (grain - vec3(0.676, 0.780, 0.885)) * mix(0.60, 0.41, clear);
+					blue += vec3(0.033, 0.031, 0.023) * (1.0 - smoothstep(0.04, 0.13, cover));
+					// A cracked sheet is opaque. Its fissures must survive even when no
+					// ground underneath it is left for the ordinary ground tint pass.
+					float cracks = smoothstep(0.08, 0.72, Ground_Field(q, 0.0).a);
+					BRANCH
+					if (cracks > 0.0) {
+						float fissure_d = Ice_Voronoi_Edge(sheet_p * vec2(0.045, 0.09) + vec2(rough, chips) * 0.24);
+						blue *= 1.0 - cracks * (0.036 + 0.36 * (1.0 - smoothstep(0.012, 0.072, fissure_d)));
+					}
+					lake_ice = frost * (1.0 - sheet_own.a);
+					sheet_own += vec4(blue, 1.0) * lake_ice;
+				}
+			}
+		}
+	}
+#endif
+	if (sheet_water_extra) {
+		if (pal_idx < 0.5) {
+			discard;
+		}
+		sheet_ground = true;
+		if (sheet_own.a < 0.5 && sheet_map.r < 0.02) {
+			sheet_back = Sheet_Outline(v_texcoord0.zw, texel, v_texcoord4.xy) ? 3.0 : 0.0;
+		}
+		sheet_own.rgb *= sheet_own.a;
+	} else if (lat_extra) {
 		if (!sheet_hd || sheet_own.a < 0.5) {
 			bool outline = sheet_ramp > 0.5 && Sheet_Outline(v_texcoord0.zw, texel, v_texcoord4.xy);
 			vec2 in_diamond = sheet_p - vec2((sheet_cell.x - sheet_cell.y) * 24.0 - 24.0, (sheet_cell.x + sheet_cell.y) * 12.0);
@@ -2081,17 +2332,31 @@ void main()
 	vec4 sheet_x = vec4(0.0, 0.0, 0.0, 0.0);	// the share of it that glows, takes the plain ground's tint, is plants, is paved (Sheet_Of),
 	vec2 sheet_tilt = vec2(0.0, 0.0);			// how it tilts to the lamps (Sheet_Tilt),
 	float sheet_ws = 0.0;						// and the share of open water over it.
+#ifndef TERRAIN_SNOW
+	BRANCH
+	if (!lat_extra && !is_ghost && sheet_ramp < 0.5 && abs(sheet_role - 7.0) < 0.5 && (sheet_map.r > 0.0 || sheet_map.a < 1.0)) {
+		vec2 local = vec2(v_texcoord0.y / 24.0 + (v_texcoord0.x - 24.0) / 48.0, v_texcoord0.y / 24.0 - (v_texcoord0.x - 24.0) / 48.0);
+		Sheet_Bank(sheet_map, v_texcoord0.zw, sheet_cell, local, sheet_lift);
+	}
+#endif
+	bool sheet_on_slope = sheet_ground && sheet_ramp > 0.5;		// Its place on the map is sheet_q.
 	if (sheet_ground) {
 		vec4 corners = u_ramp[int(clamp(sheet_ramp, 0.0, 20.0))];
 		float l0 = 0.0;
 		float l1 = 0.0;
-		if (sheet_ramp > 0.5) {
+		if (sheet_on_slope) {
 			/*
 			 * On a slope the field is read at the place of the slope the pixel shows. The sheets keep the density of flat ground: they are
 			 * read as on flat ground at the level below the place and at the one above, which change over between the two (Sheet_Slope_Lift).
 			 */
 			vec2 dl = sheet_q - sheet_cell;
 			vec2 tp = vec2(24.0 + (dl.x - dl.y) * 24.0, (dl.x + dl.y) * 12.0);
+			if (lat_extra && !sheet_water_extra) {
+				float own_lift = sheet_lift;
+				sheet_ramp = Sheet_Behind(sheet_ramp, sheet_cell, sheet_lift, tp);
+				corners = u_ramp[int(clamp(sheet_ramp, 0.0, 20.0))];
+				sheet_p.y += u_gvar[5].w * (sheet_lift - own_lift);
+			}
 			sheet_q = sheet_cell + Lat_Ramp_Place(corners, tp);
 			slift_w = Sheet_Slope_Lift(corners, tp, sheet_p - vec2(0.0, u_gvar[5].w * sheet_lift), l0, l1);
 		}
@@ -2124,16 +2389,21 @@ void main()
 				}
 				Sheet_Grow(grown, dbg_lo, dbg_hi);
 			}
+			vec2 slope_rise = is_ghost
+				? ((sheet_ramp > 0.5) ? Sheet_Slope_Rise(sheet_cell + vec2(0.5, 0.5), sheet_cell, sheet_lift, corners) : vec2(0.0, 0.0))
+				: Sheet_Slope_Rise(sheet_q, sheet_cell, sheet_lift, corners);
+			vec3 surf_lo = dbg_lo;
+			vec3 surf_hi = dbg_hi;
 			dbg_q = sheet_q;
 			lat_px = true;
 			lat_ca.w = 1.0;
 			float sheet_top;
 			vec2 sheet_at = sheet_p + vec2(0.0, u_gvar[5].w * l0);
-			sheet_c = Sheet_Surface(sheet_at, dbg_lo, dbg_hi, sheet_map, sheet_role, sheet_noise, sway, growth.y, sheet_x, sheet_top);
+			sheet_c = Sheet_Surface(sheet_at, surf_lo, surf_hi, sheet_map, sheet_role, sheet_noise, sway, growth.yz, sheet_x, sheet_top);
 			if (slift_w > 0.0) {
 				vec4 above_x;
 				float above_top;
-				vec4 above = Sheet_Surface(sheet_p + vec2(0.0, u_gvar[5].w * l1), dbg_lo, dbg_hi, sheet_map, sheet_role, sheet_noise, sway, growth.y, above_x, above_top);
+				vec4 above = Sheet_Surface(sheet_p + vec2(0.0, u_gvar[5].w * l1), surf_lo, surf_hi, sheet_map, sheet_role, sheet_noise, sway, growth.yz, above_x, above_top);
 				float aw = Sheet_Over(slift_w, sheet_c.a, above.a);
 				sheet_top = (aw > 0.5) ? above_top : sheet_top;
 				sheet_at.y = sheet_p.y + u_gvar[5].w * ((aw > 0.5) ? l1 : l0);
@@ -2141,13 +2411,90 @@ void main()
 				sheet_x = mix(sheet_x, above_x, aw);
 			}
 			sheet_tilt = Sheet_Tilt(sheet_top, sheet_at, sway);
-			vec3 slope_lit = is_ghost
-				? ((sheet_ramp > 0.5) ? Sheet_Slope_Light(sheet_cell + vec2(0.5, 0.5), sheet_cell, sheet_lift, corners) : vec3(1.0, 1.0, 1.0))
-				: Sheet_Slope_Light(sheet_q, sheet_cell, sheet_lift, corners);
+			bool on_slope = dot(slope_rise, slope_rise) > 0.0001;
+			float scree = 0.0;
+			BRANCH
+			if (on_slope && !is_ghost && cliff_code < 0.5 && sheet_x.w < 0.5) {
+				float second = (sheet_role >= 6.5 || abs(sheet_role - 5.0) <= 0.5) ? sheet_map.r : 0.0;
+				float shoulder = max(max(1.0 - sheet_map.a, second), max(max(growth.x, dbg_hi.y), sheet_pool));
+				BRANCH
+				if (shoulder < 0.15) {
+					scree = Sheet_Slope_Scree(sheet_q, slope_rise) * (1.0 - smoothstep(0.0, 0.15, shoulder));
+				}
+			}
+			bool natural_scree = scree > 0.0;
+			BRANCH
+			if (natural_scree) {
+				// The stones are those of the theatre's scree sheet, or of its rough ground where it has none (its row then holds the
+				// plain ground's sheets), half in the hue of the ground they lie on; between them the ground shows as it is.
+				float stone_role = (abs(u_sheets[10].x - u_sheets[1].x) < 0.5) ? 3.0 : 10.0;
+				vec4 rough_x;
+				float rough_top;
+				vec2 rough_at = sheet_p + vec2(0.0, u_gvar[5].w * l0);
+				vec4 rough_c = Sheet_Of(stone_role, rough_at, sheet_noise, sheet_map.g, vec2(0.0, 0.0), rough_x, rough_top);
+				if (slift_w > 0.0) {
+					vec4 rough_above_x;
+					float rough_above_top;
+					vec4 rough_above = Sheet_Of(stone_role, sheet_p + vec2(0.0, u_gvar[5].w * l1), sheet_noise, sheet_map.g,
+						vec2(0.0, 0.0), rough_above_x, rough_above_top);
+					float rw = Sheet_Over(slift_w, rough_c.a, rough_above.a);
+					rough_c = mix(rough_c, rough_above, rw);
+					rough_top = (rw > 0.5) ? rough_above_top : rough_top;
+					rough_at.y = sheet_p.y + u_gvar[5].w * ((rw > 0.5) ? l1 : l0);
+				}
+				float pebble_mask = smoothstep(0.0, 0.12, rough_c.a - (1.0 - 0.74 * scree));
+				float rough_luma = dot(rough_c.rgb, vec3(0.299, 0.587, 0.114));
+				float gravel = pebble_mask * (1.0 - smoothstep(0.45, 0.85, dbg_lo.z));
+				float soil_luma = dot(sheet_c.rgb, vec3(0.299, 0.587, 0.114));
+				vec3 stone = mix(rough_c.rgb, sheet_c.rgb * (rough_luma / max(soil_luma, 0.02)), 0.5);
+				float stone_share = gravel * mix(0.45, 0.85, smoothstep(0.30, 0.55, rough_c.a));
+#ifdef TERRAIN_SNOW
+				stone_share *= 0.6;		// Snow lies over the stones, and none of them is brighter than it.
+#else
+				stone *= 1.3;		// Bare rock is darker than the open ground.
+#endif
+				sheet_c.rgb = mix(sheet_c.rgb, min(stone, vec3(1.0, 1.0, 1.0)), stone_share);
+				vec2 rough_tilt = Sheet_Tilt(rough_top, rough_at, vec2(0.0, 0.0));
+				sheet_tilt = mix(sheet_tilt, rough_tilt, pebble_mask) * (1.0 + 0.55 * pebble_mask);
+				sheet_tilt *= min(u_sheetRelief[0].w / max(length(sheet_tilt), 0.001), 1.0);
+			}
+			vec3 slope_lit = Sheet_Slope_Light_Rise(slope_rise);
+			if (!is_ghost) {
+				float slope_boost = natural_scree ? (0.35 * scree) : 0.0;
+				if (sheet_ramp > 0.5) {
+					// Subtle mid-slope contrast lift across height-changing diagonal slopes so they separate cleanly from flat ground.
+					float cmin = min(min(corners.x, corners.y), min(corners.z, corners.w));
+					float cmax = max(max(corners.x, corners.y), max(corners.z, corners.w));
+					if (cmax - cmin > 0.5) {
+						float diag = abs((corners.y - corners.w) * (corners.x - corners.z)) > 0.5
+							? 1.0
+							: clamp(abs(corners.y - corners.x + corners.z - corners.w) * 0.5, 0.0, 1.0);
+						float mid_band = 4.0 * slift_w * (1.0 - slift_w);
+						slope_boost = max(slope_boost, diag * mid_band);
+					}
+				}
+				if (slope_boost > 0.001) {
+					float lit_luma = dot(slope_lit, vec3(0.299, 0.587, 0.114));
+					slope_lit = mix(vec3(1.0, 1.0, 1.0), slope_lit, 1.0 + 0.18 * slope_boost);
+					slope_lit *= 1.0 + (lit_luma - 1.0) * (0.10 * slope_boost);
+					slope_lit = clamp(slope_lit, vec3(0.55, 0.55, 0.55), vec3(1.28, 1.28, 1.28));
+				}
+			}
 			sheet_c.rgb = Sheet_Crystal_Light(sheet_c.rgb * slope_lit, growth);
 			BRANCH
-			if (u_plants[1].w > 0.5) {
-				sheet_own = Plants_Over(sheet_own, sheet_q, sway, sheet_shines);
+			if (u_plants[1].w > 0.5 && sheet_x.w < 0.5) {
+				float plant_keep = mix(0.55, 1.0, smoothstep(1.2, 2.0, Sheet_Zoom()));
+				BRANCH
+				if (on_slope) {
+					float macro_slope = smoothstep(0.25, 0.75, length(slope_rise));
+					plant_keep *= 1.0 - 0.55 * macro_slope;
+				}
+				BRANCH
+				if (plant_keep < 1.0) {
+					sheet_own = Plants_Far(sheet_own, sheet_q, sway, sheet_shines, plant_keep);
+				} else {
+					sheet_own = Plants_Over(sheet_own, sheet_q, sway, sheet_shines);
+				}
 			}
 		}
 		if (abs(sheet_role - 7.0) < 0.5) {
@@ -2335,7 +2682,11 @@ void main()
 		wpx = frag + u_water[0].yz;
 		wg = vec2(wpx.x, wpx.y * 2.0);
 		// The field, smoothed over four bilinear taps (a tent about a cell wide), so no cell grid shows.
+#ifdef TERRAIN_SHEETS
+		vec2 cp = sheet_on_slope ? sheet_q : (shore_extra ? v_texcoord3.zw + 0.5 : v_texcoord3.xy);
+#else
 		vec2 cp = shore_extra ? v_texcoord3.zw + 0.5 : v_texcoord3.xy;
+#endif
 		wcp = cp;
 		vec4 f00 = texture2DLod(s_waterField, WATER_FIELD_UV(cp + vec2(-0.35, -0.35)), 0.0);
 		vec4 f10 = texture2DLod(s_waterField, WATER_FIELD_UV(cp + vec2(0.35, -0.35)), 0.0);
@@ -2408,7 +2759,7 @@ void main()
 		// What hulls, blasts and a broken dam did to the water. An extra image has no map position of its own.
 		if (u_waterDisp.x > 0.0 && !shore_extra) {
 			wdisp = texture2DLod(s_waterDisp, cp * u_waterDisp.y, 0.0) * vec4(u_waterDisp.xxx, u_waterDisp.w);
-			wdisp.xy *= 1.0 / (1.0 + 0.6 * length(wdisp.xy));
+			wdisp.xy *= 0.65 / (1.0 + 0.85 * length(wdisp.xy));
 			wgrad += wdisp.xy;
 		}
 		/*
@@ -2524,7 +2875,8 @@ void main()
 	// The raised half of a slope is ground like its diamond, and both are lit at the place of the slope they show.
 	ramp = sheet_ramp;
 	is_extra = sheet_ground ? 0.0 : is_extra;
-	vec2 ground_at = (sheet_ground && sheet_ramp > 0.5) ? sheet_q : v_texcoord3.xy;
+	lift_levels = sheet_ground ? sheet_lift : lift_levels;
+	vec2 ground_at = sheet_on_slope ? sheet_q : v_texcoord3.xy;
 #define GROUND_AT ground_at
 #define GROUND_IN_CELL clamp(ground_at - sheet_cell, vec2(0.0, 0.0), vec2(1.0, 1.0))
 #else
@@ -2600,6 +2952,11 @@ void main()
 	float shade = floor(v_texcoord2.y + 0.5);
 	float shade_v = (shade + 0.5) / 256.0;
 	vec2 slot = floor(v_texcoord1.zw + 0.5);
+#if defined(TERRAIN_SHEETS) && defined(TERRAIN_SNOW)
+	if (ice_change) {
+		slot = floor((-slot - 1.0) / 4096.0) * vec2(256.0, 64.0);
+	}
+#endif
 	vec3 rgb;
 	vec3 snow_lit = vec3(0.0, 0.0, 0.0);
 	float g_row0 = 0.0;		// True colour: the lower of the two level rows around the band (relief taps).
@@ -2607,7 +2964,16 @@ void main()
 	vec3 hd_unlit = vec3(0.0, 0.0, 0.0);
 #ifdef TERRAIN_SHEETS
 	if (sheet_ws > 0.0) {
-		sheet_c.rgb = mix(sheet_c.rgb, Sheet_Water(sheet_p + sheet_shift, sheet_map.g, sheet_noise, sheet_thin), sheet_ws);
+		vec3 underlying = Sheet_Water(sheet_p + sheet_shift, sheet_map.g, sheet_noise, sheet_thin);
+#ifdef TERRAIN_SNOW
+		// Below the existing cascade use the same two levels as the snow on its banks.
+		BRANCH
+		if (u_water[7].w > 0.5 && sheet_on_slope && sheet_ramp > 2.5 && sheet_ramp < 4.5 && slift_w > 0.0) {
+			vec2 above = sheet_p + sheet_shift + vec2(0.0, u_gvar[5].w);
+			underlying = mix(underlying, Sheet_Water(above, sheet_map.g, sheet_noise, sheet_thin), slift_w);
+		}
+#endif
+		sheet_c.rgb = mix(sheet_c.rgb, underlying, sheet_ws);
 	}
 	sheet_ws *= sheet_seen;
 	sheet_x *= sheet_seen - sheet_ws;
@@ -2846,11 +3212,11 @@ void main()
 
 	// Same encoding as the sprite pass: integer z-buffer units / 65535, cleared to 1.0 (0xFFFF).
 	// Deferred water-run tiles lose equal-depth LEQUAL ties against earlier land while keeping water-over-water order.
-	float depth_units = is_mesh ? floor(clamp(v_texcoord2.x, 0.0, 65535.0) + 0.5) : mod(floor(v_texcoord2.x + 0.5) + use_z * z_byte, 65536.0);
+	float depth_units = is_mesh ? ceil(clamp(v_texcoord2.x, 0.0, 65535.0) - 0.0001) : mod(floor(v_texcoord2.x + 0.5) + use_z * z_byte, 65536.0);
 	float depth_bias = 0.0;
 #ifndef TERRAIN_NO_WATER
 #ifdef TERRAIN_SHEETS
-	if (use_z > 0.5 && (water || paved || sheet_open || shore_slope)) {
+	if (use_z > 0.5 && (water || paved || sheet_open || shore_slope || wpiece > 0.5)) {
 #else
 	if (use_z > 0.5 && (water || paved || shore_hole || raw_shore_extra || wpiece > 0.5)) {
 #endif
@@ -2860,7 +3226,8 @@ void main()
 #ifdef TERRAIN_SHEETS
 	depth_bias = max(depth_bias, sheet_back);
 #endif
-	gl_FragDepth = (depth_units + depth_bias) / 65535.0;
+	float biased_depth = clamp(depth_units + depth_bias, 0.0, 65535.0);
+	gl_FragDepth = biased_depth / 65535.0;
 
 	/*
 	 * Ground shading (docs/gpu_ground_shading.md): relief, large-scale tint, soil bleeding near
@@ -2883,6 +3250,36 @@ void main()
 #endif
 	lat_shore_dry *= shore_dry;
 	vec2 relief_g = vec2(0.0, 0.0);		// Relief slope (relative luminance, ground axes) for the G-buffer normal.
+#ifdef TERRAIN_SNOW
+	/*
+	 * New ice (kind 16) closes over its cell in place of standing there at once: the ground field's b at the cell's own centre is how
+	 * far it has come (gputerrain.cpp ICE_FORM_SECONDS; 1 on ice that has set). It grows from the ice beside the cell, where the field
+	 * between the cells is higher, in needles and plates; what is still open shows the water's tone, lit as the ice there is.
+	 */
+	if (kind > 15.5 && kind < 16.5 && is_extra < 0.5 && u_ground[11].z > 0.5 && u_terrainParams.w > 0.5) {
+		// The first fine sample can lie half a sample outside the mathematical diamond.
+		// Formation belongs to the owner, even where the adjoining water is already open.
+		float formed = Ground_Field(floor(v_texcoord3.zw + 0.5) + 0.5, 0.0).b;
+		BRANCH
+		if (formed < 0.996
+#ifdef TERRAIN_SHEETS
+			&& freezing < 0.0
+#endif
+			) {
+			vec2 fg = (lfrag + u_water[0].yz) * vec2(1.0, 2.0);
+			float beside = max(Ground_Field(lpos, 0.0).b - formed, 0.0);
+			float needles = clamp(Ice_Voronoi_Edge(fg * 0.06 + vec2(3.7, 8.2)) * 1.6, 0.0, 1.0);
+			float late = clamp(0.65 * Wc_Noise(fg * 0.055 + vec2(14.3, 5.9)) + 0.35 * needles, 0.0, 1.0);
+			float ahead = formed * 1.34 - 0.17 + beside * 1.1 - late;
+			float closed = smoothstep(-0.15, 0.15, ahead);
+#ifdef TERRAIN_SHEETS
+			closed = max(closed, ice_left);
+#endif
+			float skin = 0.35 * min(formed * 6.0, 1.0) * smoothstep(-0.45, -0.10, ahead);	// The thin grey skin ahead of the white.
+			rgb *= mix(vec3(0.18, 0.225, 0.25), vec3(1.0, 1.0, 1.0), max(closed, skin));
+		}
+	}
+#endif
 #ifdef TERRAIN_SHEETS
 	// The sheets hold what the 8-bit art is given here from its own pixels; the slow tint, damp, dew, dust and Tiberium's sick tint stay.
 	if (u_ground[1].w > 0.5 && sheet_x.y + sheet_x.z > 0.0 && u_terrainParams.w > 0.5 && abs(u_cellLight.w - 4.0) > 0.5) {
@@ -3299,18 +3696,27 @@ void main()
 			if (crack_vis > 0.001) {
 				rgb = mix(rgb, rgb * vec3(0.64, 0.76, 0.84), 0.36 * crack_vis * ice_w);
 				float art_crevice = clamp(-g_rel * 4.2, 0.0, 1.0) * ice_line;
-				float cr1 = 1.0 - abs(2.0 * Wc_Noise(gg * 0.13 + vec2(3.1, 7.4)) - 1.0);
-				float cr2 = 1.0 - abs(2.0 * Wc_Noise(vec2(gg.x * 0.10 - gg.y * 0.075, gg.x * 0.075 + gg.y * 0.10) + vec2(19.3, 4.7)) - 1.0);
-				float proc_crack = max(smoothstep(0.83, 0.975, cr1), smoothstep(0.85, 0.975, cr2) * 0.88);
-				float fissure = clamp(art_crevice * 1.35 + proc_crack * 0.88, 0.0, 1.0) * crack_vis * ice_w;
-				rgb = mix(rgb, rgb * vec3(0.10, 0.22, 0.28), fissure * 0.90);
+				vec2 ice_warp = (vec2(Wc_Noise(gg * 0.032 + vec2(3.1, 7.4)), Wc_Noise(gg * 0.032 + vec2(11.7, 2.9))) - 0.5) * 0.45;
+				float ve1 = Ice_Voronoi_Edge(gg * 0.045 + ice_warp);
+				vec2 gg_r = vec2(gg.x * 0.80 - gg.y * 0.60, gg.x * 0.60 + gg.y * 0.80);
+				float ve2 = Ice_Voronoi_Edge(gg_r * 0.095 - ice_warp * 0.7 + vec2(19.3, 4.7));
+				float c_pri = 1.0 - smoothstep(0.012, 0.070, ve1);
+				float c_sec = 1.0 - smoothstep(0.008, 0.052, ve2);
+				float proc_crack = max(c_pri, c_sec * 0.76);
+				float fissure = clamp(art_crevice * 1.20 + proc_crack * 0.94, 0.0, 1.0) * crack_vis * ice_w;
+				rgb = mix(rgb, rgb * vec3(0.08, 0.20, 0.27), fissure * 0.92);
 				float hp = Wc_Noise(gg * 0.006 + vec2(2.3, 8.1));
 				float tw = 0.65 + 0.35 * sin(gt * 0.003 + hp * 6.2831853);
-				float rim = clamp(ice_line * (0.55 + 0.45 * smoothstep(0.0, 0.16, g_rel)) + proc_crack * 0.35, 0.0, 1.0);
+				float edge_rim = smoothstep(0.032, 0.088, ve1) * (1.0 - smoothstep(0.088, 0.165, ve1))
+					+ 0.55 * smoothstep(0.022, 0.068, ve2) * (1.0 - smoothstep(0.068, 0.135, ve2));
+				float rim = clamp(ice_line * (0.50 + 0.45 * smoothstep(0.0, 0.16, g_rel)) + edge_rim * 0.65 + proc_crack * 0.20, 0.0, 1.0);
 				rgb += vec3(0.88, 0.96, 1.0) * (il * u_ice[2].x * rim * tw * vis * crack_vis * ice_w);
 			}
-			float ridge = 1.0 - abs(2.0 * Wc_Noise(gg * 0.09 + vec2(5.2, 1.3)) - 1.0);
-			rgb *= 1.0 - u_ice[2].y * smoothstep(0.88, 1.0, ridge) * (1.0 - crack_vis) * ice_w;
+			float ridge_w = u_ice[2].y * (1.0 - crack_vis) * ice_w;
+			if (ridge_w > 0.001) {
+				float ridge_e = Ice_Voronoi_Edge(gg * 0.038 + vec2(5.2, 1.3));
+				rgb *= 1.0 - ridge_w * (1.0 - smoothstep(0.015, 0.068, ridge_e));
+			}
 		}
 		rgb = clamp(rgb, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 #ifdef TERRAIN_SNOW
@@ -3322,18 +3728,66 @@ void main()
 
 	// Pavement and paved roads, dry (kind 36) or wet (32): the art's relief as the ground's (section 1 above) goes to the
 	// G-buffer normal only, so lamps, headlights and tower beams rake over slabs and cracks; the colour stays as painted.
-	if (!hd_own && u_matGround[1].z > 0.0 && u_matGround[0].x > 0.5 && u_terrainParams.w > 0.5 && is_extra < 0.5
+	// Retain subtle concrete slab/joint normal relief when hd_own is true (e.g. buildable GAPAVE) instead of zeroing it.
+	if (u_matGround[1].z > 0.0 && u_matGround[0].x > 0.5 && u_terrainParams.w > 0.5 && is_extra < 0.5
 		&& (abs(kind - 36.0) < 0.5 || abs(kind - 32.0) < 0.5) && abs(u_cellLight.w - 5.0) > 0.5) {
-		vec2 p0 = Ground_Tap(abase, atexel, slot, g_row0, 0.0, false);
-		vec2 pl = Ground_Tap(abase, atexel + vec2(-1.0, 0.0), slot, g_row0, p0.x, false);
-		vec2 pr = Ground_Tap(abase, atexel + vec2(1.0, 0.0), slot, g_row0, p0.x, false);
-		vec2 pu = Ground_Tap(abase, atexel + vec2(0.0, -1.0), slot, g_row0, p0.x, false);
-		vec2 pd = Ground_Tap(abase, atexel + vec2(0.0, 1.0), slot, g_row0, p0.x, false);
-		float pgx = 0.5 * (pr.x - pl.x);
-		float pgy = 0.5 * (pd.x - pu.x);
-		float pmean = max(0.2 * (p0.x + pl.x + pr.x + pu.x + pd.x), 0.02);
-		float pfade = clamp((pl.y + pr.y + pu.y + pd.y - 2.0) * 0.5, 0.0, 1.0) * (1.0 - smoothstep(0.22, 0.5, length(vec2(pgx, pgy)) / pmean));
-		relief_g = clamp(vec2(pgx, pgy * u_ground[3].x) / pmean, vec2(-1.0, -1.0), vec2(1.0, 1.0)) * (pfade * u_matGround[1].z);
+		if (!hd_own) {
+			vec2 p0 = Ground_Tap(abase, atexel, slot, g_row0, 0.0, false);
+			vec2 pl = Ground_Tap(abase, atexel + vec2(-1.0, 0.0), slot, g_row0, p0.x, false);
+			vec2 pr = Ground_Tap(abase, atexel + vec2(1.0, 0.0), slot, g_row0, p0.x, false);
+			vec2 pu = Ground_Tap(abase, atexel + vec2(0.0, -1.0), slot, g_row0, p0.x, false);
+			vec2 pd = Ground_Tap(abase, atexel + vec2(0.0, 1.0), slot, g_row0, p0.x, false);
+			float pgx = 0.5 * (pr.x - pl.x);
+			float pgy = 0.5 * (pd.x - pu.x);
+			float pmean = max(0.2 * (p0.x + pl.x + pr.x + pu.x + pd.x), 0.02);
+			float pfade = clamp((pl.y + pr.y + pu.y + pd.y - 2.0) * 0.5, 0.0, 1.0) * (1.0 - smoothstep(0.22, 0.5, length(vec2(pgx, pgy)) / pmean));
+			relief_g = clamp(vec2(pgx, pgy * u_ground[3].x) / pmean, vec2(-1.0, -1.0), vec2(1.0, 1.0)) * (pfade * u_matGround[1].z);
+		} else {
+			vec3 plw = vec3(0.299, 0.587, 0.114);
+			vec2 pmax = max(v_texcoord4.xy - 0.5, vec2(0.5, 0.5));
+			float pl0 = dot(hd_unlit, plw);
+			float pll = pl0;
+			float plr = pl0;
+			float plu = pl0;
+			float pld = pl0;
+			float pw = 1.0;
+#ifdef TERRAIN_SHEETS
+			if (sheet_hd && sheet_own.a > 0.05) {
+				pl0 = dot(sheet_own.rgb, plw);
+				vec4 sl = Sheet_Tile_Texel(v_texcoord0.zw, clamp(v_texcoord0.xy + vec2(-0.5, 0.0), vec2(0.5, 0.5), pmax));
+				vec4 sr = Sheet_Tile_Texel(v_texcoord0.zw, clamp(v_texcoord0.xy + vec2(0.5, 0.0), vec2(0.5, 0.5), pmax));
+				vec4 su = Sheet_Tile_Texel(v_texcoord0.zw, clamp(v_texcoord0.xy + vec2(0.0, -0.5), vec2(0.5, 0.5), pmax));
+				vec4 sd = Sheet_Tile_Texel(v_texcoord0.zw, clamp(v_texcoord0.xy + vec2(0.0, 0.5), vec2(0.5, 0.5), pmax));
+				pll = (sl.a > 0.25) ? dot(sl.rgb, plw) : pl0;
+				plr = (sr.a > 0.25) ? dot(sr.rgb, plw) : pl0;
+				plu = (su.a > 0.25) ? dot(su.rgb, plw) : pl0;
+				pld = (sd.a > 0.25) ? dot(sd.rgb, plw) : pl0;
+				pw = sheet_own.a;
+			} else {
+				pw = 0.0;
+			}
+#else
+			vec3 hl = hd_unlit;
+			vec3 hr = hd_unlit;
+			vec3 hu = hd_unlit;
+			vec3 hd = hd_unlit;
+			Hd_Sample(abase, clamp(own_sub_init + vec2(-0.5, 0.0), vec2(0.5, 0.5), pmax), hl);
+			Hd_Sample(abase, clamp(own_sub_init + vec2(0.5, 0.0), vec2(0.5, 0.5), pmax), hr);
+			Hd_Sample(abase, clamp(own_sub_init + vec2(0.0, -0.5), vec2(0.5, 0.5), pmax), hu);
+			Hd_Sample(abase, clamp(own_sub_init + vec2(0.0, 0.5), vec2(0.5, 0.5), pmax), hd);
+			pll = dot(hl, plw);
+			plr = dot(hr, plw);
+			plu = dot(hu, plw);
+			pld = dot(hd, plw);
+#endif
+			if (pw > 0.01) {
+				float pgx = 0.5 * (plr - pll);
+				float pgy = 0.5 * (pld - plu);
+				float pmean = max(0.2 * (pl0 + pll + plr + plu + pld), 0.02);
+				float pfade = 1.0 - smoothstep(0.28, 0.65, length(vec2(pgx, pgy)) / pmean);
+				relief_g = clamp(vec2(pgx, pgy * u_ground[3].x) / pmean, vec2(-1.0, -1.0), vec2(1.0, 1.0)) * (pfade * pw * 0.55 * u_matGround[1].z);
+			}
+		}
 	}
 
 	// The macro drift (ground variation): a slow drift of brightness, saturation and hue fixed to the map, read from the
@@ -3396,7 +3850,7 @@ void main()
 	// Smooth directional sun/sky slope shading (multiplicative so shroud stays black).
 	if (u_softTerrain.x > 0.5 && u_softTerrain.y > 0.0 && u_softTerrain.w > 0.0 && u_terrainParams.w > 0.5
 		&& is_extra < 0.5 && (!water || shorew) && owner_inside > 0.5) {
-		vec2 sg = Soft_Grad_Map(v_texcoord3.xy);
+		vec2 sg = Soft_Grad_Map(is_mesh ? v_texcoord3.xy : GROUND_AT);
 		vec2 sdir = u_sunShadow[0].yz;
 		float s_dot = clamp(-dot(sg, sdir), -1.5, 1.5);
 		float s_eff = s_dot;
@@ -3404,7 +3858,7 @@ void main()
 			// Ramp cells already carry 100% of their stock high-contrast art / lat_k;
 			// apply only a subtle curvature residual at the lip so contrast is never washed out.
 			vec4 frc = u_ramp[int(clamp(ramp, 0.0, 20.0))];
-			vec2 ff = fract(v_texcoord3.xy);
+			vec2 ff = is_mesh ? fract(v_texcoord3.xy) : GROUND_IN_CELL;
 			vec2 fg = vec2(mix(frc.y - frc.x, frc.z - frc.w, ff.y), mix(frc.w - frc.x, frc.z - frc.y, ff.x));
 			float f_dot = clamp(-dot(fg, sdir), -1.5, 1.5);
 			s_eff = 0.28 * (s_dot - f_dot);
@@ -3761,21 +4215,22 @@ void main()
 				cap_grad = Wc_Capillary(wg, t, u_water[1].xy, cap_amp);
 			}
 		}
-		vec3 nrm_swell = Wc_Normal(wgrad * 0.12);
-		vec3 nrm = Wc_Normal(wgrad * 0.42 + cap_grad);
+		// Quiet water stays smooth; only wind and rain raise the waves to the full slope.
+		vec3 nrm_swell = Wc_Normal(wgrad * mix(0.35, 0.60, wsea));
+		vec3 nrm = Wc_Normal(wgrad * mix(0.55, 0.95, wsea) + cap_grad * mix(0.70, 1.0, wsea));
 		vec2 vp = (wpx - u_water[0].yz + 0.5 - u_waterSky[6].xy) * u_waterSky[6].zw - 1.0;
 		float vp_aspect = u_waterSky[6].w / max(u_waterSky[6].z, 1.0e-5);
 		vec3 vdir = Wc_Iso_View(vp, u_waterSky[7].y, vp_aspect);
 		float slope = clamp(dot(nrm.xy, vec2(-0.55, -0.83)) * 2.2, -1.0, 1.0);
 		rgb *= 1.0 + u_water[6].x * slope * mix(0.30, 1.0, sun_vis) * wshore;
 		float wface = dot(wdisp.xy, vec2(0.55, 0.83));
-		wface *= 4.0 / (1.0 + 2.5 * abs(wface));		// Low waves show too, steep ones do not blow out.
+		wface *= 2.4 / (1.0 + 2.5 * abs(wface));		// Calmer displaced crest shading without harsh ridges.
 		rgb *= 1.0 + u_waterDisp.z * clamp(wface, -1.0, 1.0) * wshore;
 
 		float ndv = clamp(dot(nrm, vdir), 0.0, 1.0);
-		float fres_p = 0.04 + 0.96 * pow(max(1.0 - ndv, 0.0), 4.0);
+		float fres_p = 0.02 + 0.98 * pow(max(1.0 - ndv, 0.0), 5.0);
 		float ndv_s = clamp(dot(nrm_swell, vdir), 0.0, 1.0);
-		float fres_s = 0.04 + 0.96 * pow(max(1.0 - ndv_s, 0.0), 4.0);
+		float fres_s = 0.02 + 0.98 * pow(max(1.0 - ndv_s, 0.0), 5.0);
 		vec3 sky =
 #ifdef TERRAIN_SNOW
 			((u_water[7].w > 0.5) ? vec3(0.86, 0.90, 0.95) : vec3(0.70, 0.80, 0.98))
@@ -3793,14 +4248,15 @@ void main()
 		float sky_day = mix(0.24, 1.0, day) * mix(0.55, 1.0, sun_vis);
 		rgb += sky * (spec_vis * wshore * fres_p * u_water[6].y * 0.85 * sky_day * (1.0 - u_sea[4].z * wsea));
 		// A displaced wave's face toward the light catches the sky, or it would not show on dark water.
-		rgb += sky * (lit * wshore * u_waterDisp.z * 0.80 * max(wface, 0.0));
+		rgb += sky * (lit * wshore * u_waterDisp.z * 0.55 * max(wface, 0.0));
 
-		// 3-tier microfacet + circumsolar diffusion (broad swell cushion, shingled wave-flank ribbons, crisp crest core).
-		// Cloud and rough water both dull the light; cliff and bridge shadows (sun_vis) extinguish direct sun diffusion cleanly.
+		// Realistic wave-facet Fresnel specular + crisp GLINT_SHARP sun/moon sparkles (replacing broad plastic glaze).
+		// Cloud and rough water both dull the light; cliff and bridge shadows (sun_vis) extinguish direct sun glints cleanly.
 		float clear_sky = min(u_waterSky[0].w, 1.0 - u_sea[4].y * wsea);
 		float weather_broad = clear_sky * clear_sky * 0.85 + clear_sky * 0.15;
 		float weather_sharp = clear_sky * clear_sky;
 		float diff_gate = spec_vis * sun_vis * wshore * u_waterSky[7].x;
+		float glint_sharp = max(u_water[7].y, 64.0);
 		vec3 diff_add = vec3(0.0, 0.0, 0.0);
 		float sun_up = u_waterSky[7].z;
 		if (sun_up > 0.002 && diff_gate > 0.002) {
@@ -3809,14 +4265,13 @@ void main()
 			float ndh_s = clamp(dot(nrm_swell, hdir), 0.0, 1.0);
 			float ndh_f = clamp(dot(nrm, hdir), 0.0, 1.0);
 			float sun_slope = dot(nrm.xy, ldir.xy);
-			float trough = mix(0.62, 1.0, smoothstep(-0.20, 0.16, sun_slope));
-			float fs = clamp(0.75 + fres_s * 2.2, 0.75, 1.32);
-			float ff = clamp(0.70 + fres_p * 2.4, 0.70, 1.38);
-			float fc = clamp(0.75 + fres_p * 2.6, 0.75, 1.45);
-			float lobe_b_raw = Wc_Ggx(ndh_s, 0.40);
-			float lobe_b = lobe_b_raw * trough * fs;
-			float lobe_m = Wc_Ggx(ndh_f, 0.21) * ff;
-			float lobe_c = Wc_Ggx(ndh_f, 0.092) * fc;
+			float trough = mix(0.45, 1.0, smoothstep(-0.22, 0.14, sun_slope));
+			float fres_h = 0.02 + 0.98 * pow(max(1.0 - clamp(dot(vdir, hdir), 0.0, 1.0), 0.0), 5.0);
+			float fres_w = clamp(0.16 + fres_h * 1.15, 0.16, 1.0);
+			float lobe_b_raw = Wc_Ggx(ndh_s, 0.30);
+			float lobe_b = lobe_b_raw * trough * clamp(0.14 + fres_s * 1.10, 0.14, 1.0);
+			float lobe_m = Wc_Ggx(ndh_f, 0.135) * trough * fres_w;
+			float sparkle = pow(ndh_f, glint_sharp) * u_water[7].x * max(u_waterSky[3].w, 0.60) * (0.45 + 0.55 * fres_p);
 
 			// Stay warm copper-amber through all of dawn and dusk (including 18:15..19:15 as LowSun eases off).
 			float twilight_low = 1.0 - smoothstep(0.65, 0.96, day);
@@ -3824,7 +4279,7 @@ void main()
 			float warm = clamp(max(max(u_waterSky[2].z, twilight_low), red_bias), 0.0, 1.0);
 			// Warm the water base only inside the sunlit swath so outer water and rainy water stay cool slate-blue.
 			// Snow-theatre water keeps an arctic rose-slate base; Pacific Northwest sheets keep cool coastal jade-bronze depth.
-			float body_zone = smoothstep(0.16, 0.82, lobe_b_raw);
+			float body_zone = smoothstep(0.18, 0.84, lobe_b_raw);
 #ifdef TERRAIN_SNOW
 			bool snow_t = (u_water[7].w > 0.5);
 #else
@@ -3835,8 +4290,8 @@ void main()
 #else
 			bool sheet_t = false;
 #endif
-			float body_scale = snow_t ? 0.15 : (sheet_t ? 0.24 : 0.58);
-			float body_cap = snow_t ? 0.16 : (sheet_t ? 0.22 : 0.46);
+			float body_scale = snow_t ? 0.14 : (sheet_t ? 0.22 : 0.48);
+			float body_cap = snow_t ? 0.15 : (sheet_t ? 0.20 : 0.40);
 			float warm_body = clamp(body_zone * warm * sun_up * diff_gate * weather_broad * body_scale, 0.0, body_cap);
 			if (warm_body > 0.002) {
 				float base_l = dot(rgb, vec3(0.299, 0.587, 0.114));
@@ -3849,16 +4304,15 @@ void main()
 			}
 			vec3 warm_b = snow_t ? vec3(0.86, 0.64, 0.58) : (sheet_t ? vec3(0.92, 0.56, 0.42) : vec3(1.00, 0.36, 0.18));
 			vec3 warm_m = snow_t ? vec3(0.98, 0.78, 0.62) : (sheet_t ? vec3(1.00, 0.72, 0.50) : vec3(1.00, 0.55, 0.30));
-			vec3 warm_c = snow_t ? vec3(1.00, 0.94, 0.84) : (sheet_t ? vec3(1.00, 0.90, 0.72) : vec3(1.00, 0.78, 0.50));
+			vec3 warm_c = snow_t ? vec3(1.00, 0.94, 0.84) : (sheet_t ? vec3(1.00, 0.90, 0.72) : vec3(1.00, 0.82, 0.56));
 			vec3 col_b = mix(vec3(0.58, 0.76, 0.98), warm_b, warm);
 			vec3 col_m = mix(vec3(0.84, 0.91, 1.00), warm_m, warm);
 			vec3 col_c = mix(vec3(1.00, 0.99, 0.96), warm_c, warm);
 			vec3 sun_tint = mix(vec3(1.0, 1.0, 1.0), u_waterSky[1].xyz, 0.35);
-			float wb = mix(0.05, snow_t ? 0.17 : (sheet_t ? 0.19 : 0.31), warm);
-			float wm = mix(0.13, snow_t ? 0.34 : (sheet_t ? 0.30 : 0.38), warm);
-			float wc = mix(0.20, snow_t ? 0.36 : (sheet_t ? 0.32 : 0.34), warm);
+			float wb = mix(0.025, snow_t ? 0.12 : (sheet_t ? 0.13 : 0.22), warm);
+			float wm = mix(0.055, snow_t ? 0.24 : (sheet_t ? 0.22 : 0.28), warm);
 			diff_add += (col_b * (lobe_b * wb * weather_broad) + col_m * (lobe_m * wm * weather_sharp)
-				+ col_c * (lobe_c * wc * weather_sharp)) * (sun_tint * (sun_up * diff_gate));
+				+ col_c * (sparkle * 1.10 * weather_sharp)) * (sun_tint * (sun_up * diff_gate));
 		}
 		float moon_str = u_waterSky[7].w;
 		if (moon_str > 0.002 && diff_gate > 0.002) {
@@ -3867,17 +4321,16 @@ void main()
 			float ndh_s = clamp(dot(nrm_swell, hdir), 0.0, 1.0);
 			float ndh_f = clamp(dot(nrm, hdir), 0.0, 1.0);
 			float moon_slope = dot(nrm.xy, ldir.xy);
-			float trough = mix(0.68, 1.0, smoothstep(-0.20, 0.16, moon_slope));
-			float fs = clamp(0.75 + fres_s * 2.2, 0.75, 1.32);
-			float ff = clamp(0.70 + fres_p * 2.4, 0.70, 1.38);
-			float fc = clamp(0.75 + fres_p * 2.6, 0.75, 1.45);
-			float lobe_b = Wc_Ggx(ndh_s, 0.42) * trough * fs;
-			float lobe_m = Wc_Ggx(ndh_f, 0.22) * ff;
-			float lobe_c = Wc_Ggx(ndh_f, 0.095) * fc;
+			float trough = mix(0.50, 1.0, smoothstep(-0.22, 0.14, moon_slope));
+			float fres_h = 0.02 + 0.98 * pow(max(1.0 - clamp(dot(vdir, hdir), 0.0, 1.0), 0.0), 5.0);
+			float fres_w = clamp(0.16 + fres_h * 1.15, 0.16, 1.0);
+			float lobe_b = Wc_Ggx(ndh_s, 0.32) * trough * clamp(0.14 + fres_s * 1.10, 0.14, 1.0);
+			float lobe_m = Wc_Ggx(ndh_f, 0.145) * trough * fres_w;
+			float m_sparkle = pow(ndh_f, glint_sharp * 0.65) * u_water[7].x * (0.45 + 0.55 * fres_p);
 			vec3 moon_tint = mix(vec3(1.0, 1.0, 1.0), u_waterSky[1].xyz, 0.35);
-			diff_add += (vec3(0.32, 0.48, 0.88) * (lobe_b * 0.09 * weather_broad)
-				+ vec3(0.62, 0.76, 1.00) * (lobe_m * 0.17 * weather_sharp)
-				+ vec3(0.88, 0.93, 1.00) * (lobe_c * 0.21 * weather_sharp)) * (moon_tint * (moon_str * diff_gate));
+			diff_add += (vec3(0.32, 0.48, 0.88) * (lobe_b * 0.06 * weather_broad)
+				+ vec3(0.62, 0.76, 1.00) * (lobe_m * 0.09 * weather_sharp)
+				+ vec3(0.90, 0.95, 1.00) * (m_sparkle * 0.70 * weather_sharp)) * (moon_tint * (moon_str * diff_gate));
 		}
 		if (max(diff_add.r, max(diff_add.g, diff_add.b)) > 0.0005) {
 			vec3 room = max(vec3(1.0, 1.0, 1.0) - rgb, vec3(0.01, 0.01, 0.01));
@@ -4033,7 +4486,7 @@ void main()
 			// Foam the displaced water left, torn into patches as it thins.
 			float dn = 0.6 * Wc_Noise(wg * 0.085 + wdisp.xy * 5.0) + 0.4 * Wc_Noise(wg * 0.21 + vec2(4.7, 1.9) + wdisp.xy * 9.0);
 			float dthr = mix(0.62, 0.08, min(wdisp.w, 1.0));
-			foam = max(foam, smoothstep(dthr, dthr + 0.26, dn) * min(wdisp.w * 1.7, 0.9));
+			foam = max(foam, smoothstep(dthr, dthr + 0.26, dn) * min(wdisp.w * 1.25, 0.65));
 		}
 		foam = min(foam, 0.85) * wsb * wedge;
 #ifdef TERRAIN_SHEETS
@@ -4093,7 +4546,7 @@ void main()
 #ifdef TERRAIN_SHEETS
 	rgb = rgb * (1.0 - sheet_on.a) + sheet_on.rgb;
 #ifdef TERRAIN_SNOW
-	if (u_water[7].w > 0.5 && sheet_open && sheet_hd && !lat_extra && out_a < 0.5 / 255.0 && sheet_own.a > 0.5) {
+	if (u_water[7].w > 0.5 && !lat_extra && out_a < 0.5 / 255.0 && lake_ice > 0.5) {
 		out_a = 4.0 / 255.0;
 	}
 #endif
@@ -4230,6 +4683,18 @@ void main()
 		rgb = Growth_Lit(rgb, sheet_light, u_growth[0].x * min(light_val, 1.0));
 	}
 #endif
+	// Only the dry wash carries fractional flags. Keep the bed visible through shallow water.
+	float flood = (v_texcoord2.z - flags) * 4.0;
+	BRANCH
+	if (flood > 0.01 && !is_mesh) {
+		vec2 wash = v_texcoord3.xy;
+		float drift = u_water[0].x * 0.16;
+		float ripple = sin(dot(wash, vec2(6.1, 4.3)) - drift + sin(wash.y * 3.5 + drift * 0.33));
+		float foam = smoothstep(0.83, 1.0, ripple) * (0.5 + 0.5 * sin(wash.x * 11.0 + drift));
+		vec3 current = mix(vec3(0.35, 0.64, 0.67), vec3(0.07, 0.32, 0.45), flood);
+		current += vec3_splat(0.05 * ripple + 0.27 * foam);
+		rgb = mix(rgb, current * clamp(light_val, 0.18, 1.35), 0.20 + 0.64 * flood);
+	}
 	gl_FragData[0] = vec4(rgb, out_a);
 
 	/*
@@ -4251,11 +4716,12 @@ void main()
 		float hx = mix(c.y - c.x, c.z - c.w, f.y);		// d height / d map X (levels per cell).
 		float hy = mix(c.w - c.x, c.z - c.y, f.x);		// d height / d map Y.
 		if (u_softTerrain.x > 0.5 && u_softTerrain.w > 0.0 && is_extra < 0.5 && owner_inside > 0.5) {
-			vec2 sg = Soft_Grad_Map(v_texcoord3.xy);
+			vec2 sg = Soft_Grad_Map(is_mesh ? v_texcoord3.xy : GROUND_AT);
 			hx = sg.x;
 			hy = sg.y;
 		}
-		vec2 g = vec2(hx - hy, hx + hy) * (0.70710678 * u_matGround[0].z * (1.0 - is_extra)) + relief_g * u_matGround[0].y;
+		float ramp_on = (is_extra < 0.5 || (ramp > 0.5 && ramp < 20.5 && !(face_on && face_up > 0.0))) ? 1.0 : 0.0;
+		vec2 g = vec2(hx - hy, hx + hy) * (0.70710678 * u_matGround[0].z * ramp_on) + relief_g * u_matGround[0].y;
 		if (face_on && face_up > 0.0) {
 			// On a cliff face: the slope of the face itself, down the hill (map axes to ground axes as the ramp's). Falling water
 			// keeps less of it (sunshadow.h FALL_FLAT), so lamps light the spray from every side.
@@ -4263,14 +4729,11 @@ void main()
 		}
 #ifdef TERRAIN_SHEETS
 		// The relief of the ground's own sheet, for the lamps alone: the sun's light on it is in the picture. A tile's own picture has no height.
-		g += sheet_tilt * (sheet_seen * (1.0 - sheet_pool));
+		// On a slope a lamp or a blast grazes the ground, and the full relief would break its pool into dark patches.
+		g += sheet_tilt * (sheet_seen * (1.0 - sheet_pool) * ((sheet_ramp > 0.5) ? 0.4 : 1.0));
 #endif
 		vec3 n = normalize(vec3(-g.x, -g.y, 1.0));
-#ifdef TERRAIN_SHEETS
-		float key_low = mod(floor(depth_units + 0.125), 256.0);
-#else
-		float key_low = mod(depth_units, 256.0);
-#endif
+		float key_low = mod(floor(biased_depth + 0.125), 256.0);
 		// A's low bits mark for the reflections (fs_waterfx.sc Refl_Kind) a bridge head's extra image (kind 35, 1), the rock of a water
 		// tile (2), still water (3), water painted behind a face (4), flat-Z rock cliff face (8) and upper plateau lip probe (16); the light pass reads only the id.
 		float geom_piece = (is_extra > 0.5 && kind > 34.5 && kind < 35.5) ? 1.0 : 0.0;

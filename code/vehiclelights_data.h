@@ -137,4 +137,28 @@ static VehicleLightDef const VehicleLightDefs[] = {
 	{ "JPFRTL", 162, 32, 0, 0, 55, 373, 300, 664, 440, 1.12f, 2 },	// JRF electric freight locomotive (VLF_NO_TAIL)
 	{ "JPFRTC", 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.00f, 16 },	// JRF coupled container flatcar (VLF_NONE)
 	{ "JPFRTT", 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.00f, 16 },	// JRF coupled cylindrical tank car (VLF_NONE)
+	// Audit pass: 7 ground vehicles + 9 aircraft (VXL all-layer bounds, L = 6.0 leptons/unit, gen_vehicle_lights.py formula)
+	{ "3TNK", 99, 37, 110, 41, 55, 259, 240, 464, 380, 1.03f, 0 },	// Heavy Tank
+	{ "MNLY", 94, 37, 110, 41, 55, 249, 240, 449, 380, 1.01f, 0 },	// M548 Minelayer
+	{ "MNTK", 265, 80, 221, 88, 77, 634, 520, 1109, 760, 1.12f, 0 },	// Montauk
+	{ "MRJ", 105, 41, 105, 45, 55, 264, 240, 470, 380, 1.03f, 0 },	// Mobile Radar Jammer
+	{ "OH07", 121, 78, 149, 86, 76, 327, 294, 592, 441, 1.12f, 0 },	// Orca Harvester (5 layers)
+	{ "TRUCK2", 99, 30, 88, 33, 55, 242, 240, 426, 380, 0.97f, 0 },	// Gurkha RPV
+	{ "TRUK", 110, 30, 116, 33, 55, 283, 246, 504, 380, 1.07f, 0 },	// M923 Supply Truck
+	{ "HELI", 116, 41, 132, 0, 55, 264, 256, 0, 0, 1.06f, 40 },	// AH-64D Longbow (VLF_ONE_TAIL | VLF_AIRCRAFT)
+	{ "HIND", 127, 46, 132, 0, 55, 282, 268, 0, 0, 1.08f, 40 },	// Mi-24D Hind
+	{ "TRAN", 121, 32, 116, 0, 55, 263, 245, 0, 0, 1.04f, 40 },	// CH-47D Chinook
+	{ "TKACOM", 166, 133, 171, 0, 94, 367, 348, 0, 0, 1.20f, 40 },	// Haneda Orca Regional Commuter
+	{ "TKACRY", 182, 117, 171, 0, 83, 393, 365, 0, 0, 1.20f, 40 },	// Tokyo Bay Heavy Carryall
+	{ "TKAJET", 248, 189, 243, 0, 110, 542, 460, 0, 0, 1.20f, 40 },	// Haneda-30 Wide-Body Liner
+	{ "TKAKDK", 248, 163, 193, 0, 110, 512, 456, 0, 0, 1.20f, 40 },	// Husky-30 Heavy Air Freighter
+	{ "TKASAR", 132, 102, 144, 0, 72, 297, 285, 0, 0, 1.12f, 40 },	// Tokyo Coast Guard SAR Orca
+	{ "TKASST", 270, 158, 237, 0, 110, 574, 460, 0, 0, 1.20f, 40 },	// Shin-Haneda Mach-3.5 SST
+	// Pass 5 audit: 5 Tokyo infantry + Drop Pod aircraft (gen_vehicle_lights.py formula)
+	{ "TKFIRE", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
+	{ "TKPARA", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
+	{ "TKPOLC", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
+	{ "TKCSTR", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
+	{ "TKMANT", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
+	{ "DPOD", 60, 67, 60, 0, 55, 137, 240, 0, 0, 0.76f, 40 },	// DPOD
 };

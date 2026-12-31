@@ -49,7 +49,8 @@ enum Biome {
 	BIOME_DESERT = 3,
 	BIOME_MUTATED = 4,
 	BIOME_PACIFICNW = 5,
-	BIOME_TOKYO = 6
+	BIOME_TOKYO = 6,
+	BIOME_BADLANDS = 7
 };
 
 /// Do the ion storms of the weather cycle come in this environment without the map or the lobby asking for them?
@@ -165,7 +166,7 @@ inline void Initial_System(int biome, bool allow_ion, bool allow_random_start, i
 	unsigned seed, int & out_type, int & out_len_ticks, int & out_intensity, int ticks_per_minute)
 {
 	int const tpm = std::max(ticks_per_minute, 1);
-	if (biome < BIOME_TUNDRA || biome > BIOME_TOKYO) biome = BIOME_TEMPERATE;
+	if (biome < BIOME_TUNDRA || biome > BIOME_BADLANDS) biome = BIOME_TEMPERATE;
 	bool const snow = Is_Snow_Biome(biome);
 
 	if (start_override != START_AUTO) {
@@ -206,6 +207,7 @@ inline void Initial_System(int biome, bool allow_ion, bool allow_random_start, i
 	unsigned const roll = WeatherWind::Weather_Hash(seed, 0, 0x57A17u) % 100u;
 	int const r = static_cast<int>(roll);
 	switch (biome) {
+		case BIOME_BADLANDS:
 		case BIOME_DESERT:
 			if (r < 55) out_type = SYS_CLEAR;
 			else if (r < 75) out_type = SYS_OVERCAST;
@@ -264,7 +266,7 @@ inline void Initial_System(int biome, bool allow_ion, bool allow_random_start, i
 //   - SYS_HEAVY / SYS_STORM / SYS_ION never jump directly to SYS_CLEAR.
 inline int Next_System(int prev, int biome, int day_band, bool allow_ion, unsigned roll)
 {
-	if (biome < BIOME_TUNDRA || biome > BIOME_TOKYO) biome = BIOME_TEMPERATE;
+	if (biome < BIOME_TUNDRA || biome > BIOME_BADLANDS) biome = BIOME_TEMPERATE;
 	bool const snow = Is_Snow_Biome(biome);
 	bool const warm_half = (day_band == BAND_DAY || day_band == BAND_DUSK);
 	int w[7] = { 0, 0, 0, 0, 0, 0, 0 };
@@ -274,7 +276,7 @@ inline int Next_System(int prev, int biome, int day_band, bool allow_ion, unsign
 			if (biome == BIOME_TEMPERATE) {
 				w[SYS_OVERCAST] = warm_half ? 68 : 60;
 				w[SYS_CLEAR]    = warm_half ? 32 : 40;
-			} else if (biome == BIOME_DESERT) {
+			} else if (biome == BIOME_DESERT || biome == BIOME_BADLANDS) {
 				w[SYS_CLEAR]    = warm_half ? 38 : 54;
 				w[SYS_OVERCAST] = 30;
 				w[SYS_DUST]     = warm_half ? 32 : 16;
@@ -303,10 +305,10 @@ inline int Next_System(int prev, int biome, int day_band, bool allow_ion, unsign
 				w[SYS_LIGHT] = 42;
 				w[SYS_HEAVY] = warm_half ? 26 : 20;
 				w[SYS_ION]   = allow_ion ? 8 : 0;
-			} else if (biome == BIOME_DESERT) {
+			} else if (biome == BIOME_DESERT || biome == BIOME_BADLANDS) {
 				w[SYS_CLEAR] = warm_half ? 40 : 48;
-				w[SYS_LIGHT] = 16;
-				w[SYS_HEAVY] = warm_half ? 10 : 6;
+				w[SYS_LIGHT] = biome == BIOME_BADLANDS ? 20 : 16;
+				w[SYS_HEAVY] = (biome == BIOME_BADLANDS ? 8 : 0) + (warm_half ? 10 : 6);
 				w[SYS_DUST]  = warm_half ? 28 : 22;
 				w[SYS_ION]   = allow_ion ? 6 : 0;
 			} else if (biome == BIOME_TUNDRA) {
@@ -345,7 +347,7 @@ inline int Next_System(int prev, int biome, int day_band, bool allow_ion, unsign
 				w[SYS_OVERCAST] = 52;
 				w[SYS_HEAVY]    = warm_half ? 32 : 24;
 				w[SYS_CLEAR]    = warm_half ? 16 : 24;
-			} else if (biome == BIOME_DESERT) {
+			} else if (biome == BIOME_DESERT || biome == BIOME_BADLANDS) {
 				w[SYS_OVERCAST] = 50;
 				w[SYS_CLEAR]    = 36;
 				w[SYS_HEAVY]    = warm_half ? 14 : 10;

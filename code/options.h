@@ -32,6 +32,7 @@
 
 #pragma once
 
+#include "aa3d.h"
 #include "evaregistry.h"
 #include "keyboard.h"
 
@@ -134,6 +135,12 @@ class OptionsClass {
 		 * HdUnitIndicators). Off draws the stock art. Render-only.
 		 */
 		bool HdUnitIndicators;
+
+		/*
+		 * How a selected unit, soldier or aircraft is marked while HdUnitIndicators is on ([Options]
+		 * UnitIndicatorStyle): 0 = Classic, 1 = Ring, 2 = Arrow, 3 = Outline. Render-only.
+		 */
+		int UnitIndicatorStyle;
 
 		/*
 		 * If a campaign mission gives each factory building its own build queue, then this flag will
@@ -281,6 +288,12 @@ class OptionsClass {
 		 * to the next ([Options] MenuNoise, on unless said otherwise). Off is a plain cut.
 		 */
 		bool MenuNoise;
+
+		/*
+		 * Does the game start at the main menu without the startup movies
+		 * ([Options] SkipIntro, on unless said otherwise)?
+		 */
+		bool SkipIntro;
 		int AutoSaveMinutes;
 		int AutoSaveCount;
 		bool AutoSaveInSkirmish;
@@ -298,6 +311,14 @@ class OptionsClass {
 		 * If the movies are to be stretched to fill the screen, then this flag will be true.
 		 */
 		bool StretchMovies;
+
+		/*
+		 * Full-screen movie GPU restoration/upscale preset ([Video] MovieFilter, MovieView::Filter,
+		 * default Restore) and display aspect shape ([Video] MovieShape, MovieView::Shape, default
+		 * Original 16:10). Presentation only; never reaches simulation or saves.
+		 */
+		int MovieFilter;
+		int MovieShape;
 
 		/*
 		 * If the game is to cover the whole screen rather than sit in a window, then this
@@ -347,6 +368,14 @@ class OptionsClass {
 		bool ShowHiddenObjects;
 
 		/*
+		 * GPU world view only: subterranean units travelling below ground push up a moving ridge
+		 * of broken soil and leave a settling furrow behind them for viewers entitled to track
+		 * them. Render-only local display setting, kept in [Video] BurrowTrail; never in saves
+		 * or multiplayer sync.
+		 */
+		bool BurrowTrail;
+
+		/*
 		 * GPU world view only: windows, lamps and signs of buildings glow at night, in storms and in
 		 * dark places (docs/gpu_material_maps.md section 13). Render-only local display setting, kept
 		 * in [Video] BuildingNightLights; never in saves or multiplayer sync.
@@ -374,7 +403,8 @@ class OptionsClass {
 		bool SmoothStructureAnims;
 
 		// GPU world view, Modern HD look only: ground tiles that fade into another ground (sand, rough, green) blend
-		// in the shader instead of ending in a diamond outline. A local display setting in [Video] BlendGround.
+		// in the shader instead of ending in a diamond outline. Permanently enabled; legacy [Video] BlendGround entries
+		// in SUN.INI are ignored.
 		bool BlendGround;
 
 		// GPU world view, true-colour look: smooth C1 terrain slope mesh, normals and animated crater slump
@@ -386,7 +416,8 @@ class OptionsClass {
 		// setting in [Video] Reflections.
 		bool Reflections;
 		// GPU world view, true-colour look: the ground under shallow water and the waterline on vehicles in it
-		// (docs/gpu_water_stealth.md section 3.19). A local display setting in [Video] WaterDepth. [Video]
+		// (docs/gpu_water_stealth.md section 3.19). Permanently off: the terrain sheets
+		// draw no bed and 3D vehicles no such line; legacy [Video] WaterDepth entries in SUN.INI are ignored. [Video]
 		// WaterDepthStrength (0 .. 1) is a test key for the strength captures until a strength is chosen, not a player setting.
 		bool WaterDepth;
 		float WaterDepthStrength;
@@ -412,9 +443,12 @@ class OptionsClass {
 		// 2 Standard, 3 Dense).
 		int CrowdDensity;
 
-		// Use the optional true-colour HD artwork where available: .TC32 sidecars, fortified and clean civilian building art,
-		// and the HD folder's terrain, structures, infantry and voxel models. Off draws the original art. Local display setting
-		// in [Video] HdArtwork.
+		// GPU world view: vehicle tyre and tread tracks (trackmath.h, partsys.cpp): 0 Off, 1 Standard (lighter
+		// flat bands), 2 High (shaded soil ruts with tread texture). Local display setting in [Video] TrackQuality.
+		int TrackQuality;
+
+		// Deprecated toggle: true-colour HD artwork (.TC32 sidecars, fortified/clean civilian building art, and HD terrain/sprites/voxels)
+		// is permanently enabled; legacy [Video] HdArtwork entries in SUN.INI are ignored.
 		bool HdArtwork;
 
 		// Are garrisoned civilian structures drawn with their own fortified artwork, where a drawing exists? When off they
@@ -442,7 +476,7 @@ class OptionsClass {
 		// instead of disappearing instantly (collapsefx.h). A local display setting in [Video] VehicleDestruction.
 		bool VehicleDestruction;
 
-		// GPU world view: knocked-back infantry tumble in flight and lethal impacts fling ragdoll corpses
+		// GPU world view: soldiers killed by a blast are thrown through the air
 		// (infantryphysicsfx.h). Render-only local display setting in [Video] InfantryRagdolls.
 		bool InfantryRagdolls;
 
@@ -451,28 +485,18 @@ class OptionsClass {
 		int ImpactSparks;
 
 		/*
-		 * GPU world view, Modern HD look only: voxel vehicles and aircraft are also drawn at twice the size and
-		 * each pixel takes the mean colour of its block (gpuvoxel.h GpuVoxel_Job_Hi, docs/gpu_voxels.md
-		 * section 11). Render-only local display setting, kept in [Video] VoxelSupersample; never in saves or
-		 * multiplayer sync.
-		 */
-		bool VoxelSupersample;
-
-		/*
-		 * Real-time GPU 3D vehicle meshes (gpumesh.h): loads optional cooked .TSM sidecars from
-		 * HD\Vehicles\ in Modern HD GPU world view. Render-only local display setting, [Video] Vehicle3D.
+		 * Real-time GPU 3D vehicle meshes (gpumesh.h): permanently enabled (legacy [Video] Vehicle3D entries in SUN.INI are ignored).
 		 */
 		bool Vehicle3D;
 
 		/*
-		 * Real-time GPU 3D building meshes (building3d.h): loads optional cooked .TSM sidecars from
-		 * HD\Buildings\ in Modern HD GPU world view. Render-only local display setting, [Video] Building3D.
+		 * Real-time GPU 3D building meshes (building3d.h): permanently enabled (legacy [Video] Building3D entries in SUN.INI are ignored).
 		 */
 		bool Building3D;
 
 		/*
-		 * The walk of the 3D Titan (meshpose.h): 0 Classic, 1 Heavy, 2 Stalker, 3 March, 4 V2Heavy. The other walkers have their
-		 * own. Development switch, not in the menus, [Video] Vehicle3DGait.
+		 * The walk of the 3D Titan, a row of GpuMeshPose::GAITS: Classic (the default), Heavy, Stalker, March or
+		 * V2Heavy. The other walkers have their own. Development switch, not in the menus, [Video] Vehicle3DGait by name.
 		 */
 		int Vehicle3DGait;
 
@@ -607,3 +631,29 @@ class OptionsClass {
 
 		static char const * const HotkeyName;
 };
+
+/*
+ * 3D Anti-Aliasing & Filtering Suite settings (aa3d.h), persisted under [Video] in SUN.INI.
+ * Kept as plain data outside OptionsClass because init.cpp writes OptionsClass raw into RECORD.BIN.
+ * Render-only local display settings; never in saves, recordings, or multiplayer sync.
+ */
+extern AA3D::Settings AA3DOptions;
+
+// AudioDsp::ClassicMusicMode (0=Off, 1=Subtle, 2=Rich), persisted under [Audio] ClassicMusicEnhance.
+// Kept outside OptionsClass so RECORD.BIN binary layout stays unchanged.
+extern int ClassicMusicEnhance;
+
+// Player's own saved game speed, kept outside OptionsClass so RECORD.BIN layout stays unchanged.
+int Options_Own_Game_Speed(void);
+void Options_Set_Own_Game_Speed(int speed);
+
+// Presentation-only capture settings persisted under [Capture] in SUN.INI.
+// Kept outside OptionsClass so RECORD.BIN binary layout stays unchanged.
+struct CaptureOptionsType
+{
+	bool CopyToClipboard = true;
+	int ClipQuality = -1;			// -1 = auto (1080p30 on HW encoder, 720p30 on SW-only); 0=720p30, 1=1080p30, 2=1080p60.
+	bool IncludeGameAudio = true;
+	int ReplayBufferSeconds = 0;	// 0 = Off (default, zero cost); 15, 30, or 60 seconds rolling instant-replay buffer.
+};
+extern CaptureOptionsType CaptureOptions;

@@ -16,6 +16,7 @@
 #include "dbgprint.h"
 #include "globals.h"
 #include "house.h"
+#include "session.h"
 #include "techno.h"
 
 #include <objidl.h>
@@ -159,10 +160,10 @@ namespace
 	{
 		static std::vector<AIMemory::RecordType> records = [] {
 			std::vector<AIMemory::RecordType> list = {
-				{ AIBlock::Tag('B', 'L', 'D', 'G'), Write_Ever_Seen, Read_Ever_Seen, Clear_Ever_Seen, Digest_Ever_Seen },
-				{ AIBlock::Tag('G', 'R', 'N', 'D'), Write_Sectors<false>, Read_Sectors<false>, Clear_Sectors<false>, Digest_Ground },
-				{ AIBlock::Tag('S', 'E', 'N', 'T'), Write_Sectors<true>, Read_Sectors<true>, Clear_Sectors<true>, Digest_Sent },
-				{ AIBlock::Tag('U', 'N', 'I', 'T'), Write_Marks, Read_Marks, Clear_Marks, Digest_Marks },
+				{ AIBlock::Tag('B', 'L', 'D', 'G'), Write_Ever_Seen, Read_Ever_Seen, Clear_Ever_Seen, Digest_Ever_Seen, false, true },
+				{ AIBlock::Tag('G', 'R', 'N', 'D'), Write_Sectors<false>, Read_Sectors<false>, Clear_Sectors<false>, Digest_Ground, false, true },
+				{ AIBlock::Tag('S', 'E', 'N', 'T'), Write_Sectors<true>, Read_Sectors<true>, Clear_Sectors<true>, Digest_Sent, false, true },
+				{ AIBlock::Tag('U', 'N', 'I', 'T'), Write_Marks, Read_Marks, Clear_Marks, Digest_Marks, false, true },
 			};
 			std::sort(list.begin(), list.end(), [](AIMemory::RecordType const & a, AIMemory::RecordType const & b) {
 				return(a.Tag < b.Tag);
@@ -309,7 +310,8 @@ bool AIMemory::Load(IStream * stream)
 		HouseClass * house = (slot >= 0 && slot < Houses.Count()) ? Houses[slot] : NULL;
 		ok = AIBlock::For_Each_Record(in, records, [&](uint32_t tag, AIBlock::Reader & body) {
 			RecordType const * record = Find_Record(tag);
-			if (record != NULL && house != NULL && Has_Slot(house) && (AISeat::Restores_Memory(house->AISeat) || (record->Humans && house->Is_Human_Player()))) {
+			if (record != NULL && house != NULL && Has_Slot(house)
+				&& AISeat::Restores_Record(house->AISeat, house->Is_Human_Player(), Session.Type == GAME_NORMAL, record->Humans, record->Campaign)) {
 				record->Read(house, body);
 				read++;
 			}

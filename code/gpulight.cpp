@@ -11,7 +11,9 @@
 // Render-only: nothing here reads or writes simulation state, and nothing is read back.
 
 #include "gpulight.h"
+#include "bgfxhooks.h"
 #include "gpurectclamp.h"
+#include "sceneview.h"
 #include "lightgrow.h"
 #include "frameprof.h"
 #include "transientbuf.h"
@@ -30,7 +32,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -163,6 +164,11 @@ bgfx::TextureHandle _GodRayMapTex = BGFX_INVALID_HANDLE;
 bool _GodRayMapRg16 = true;
 bool _GodRayMapValid = false;
 bool _GodRayMapDirty = true;
+int _RayDirty[4] = {};
+float _RaySunX = 0.0f;
+float _RaySunY = 0.0f;
+float _RayTan = 0.0f;
+uint16_t _RayMaxOcc = 0;
 float _GodRayMapStretch = -1.0f;
 std::vector<float> _GodRayS;
 std::vector<float> _GodRayE;
@@ -176,6 +182,7 @@ bgfx::UniformHandle _BaseSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _EnergySampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _BloomTexSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _ResolveView = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _ResolveRect = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _ResolveTone = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _ResolveMode = BGFX_INVALID_HANDLE;	// u_hrMode: the Light blending option for the flash resolve.
 int const BLOOM_LEVELS = 4;
@@ -184,8 +191,9 @@ bgfx::FrameBufferHandle _BloomFb[BLOOM_LEVELS] = { BGFX_INVALID_HANDLE, BGFX_INV
 int _BloomW[BLOOM_LEVELS] = { 0, 0, 0, 0 };
 int _BloomH[BLOOM_LEVELS] = { 0, 0, 0, 0 };
 bgfx::TextureHandle _BaseCopy = BGFX_INVALID_HANDLE;
-int _HdrW = 0;
+int _HdrW = 0;		// Map pixels; the energy target and the scene copy hold _HdrN pixels to each.
 int _HdrH = 0;
+int _HdrN = 1;
 bool _HdrFailed = false;
 bool _HdrDrawn = false;						// This present's energy and bloom were submitted.
 int _HdrRect[4] = { 0, 0, 0, 0 };			// World pixels the resolve covers (x1, y1 exclusive).
@@ -433,11 +441,11 @@ void Write_Light(float * dst, GpuWorldLight const & l)
 }
 
 
-void Set_View_Ortho(bgfx::ViewId view_id, int width, int height)
+void Set_View_Ortho(bgfx::ViewId view_id, int width, int height, SceneGrid const & grid = SceneGrid())
 {
 	float view[16];
 	float proj[16];
-	bx::mtxIdentity(view);
+	Grid_View_Matrix(grid, view);
 	bx::mtxOrtho(proj, 0.0f, float(width), float(height), 0.0f, 0.0f, 1.0f, 0.0f, bgfx::getCaps()->homogeneousDepth);
 	bgfx::setViewTransform(view_id, view, proj);
 }
@@ -528,13 +536,29 @@ bool Ensure_ZShape(void)
 
 void Destroy_Hdr_Targets(void)
 {
-	if (bgfx::isValid(_EnergyFb)) { bgfx::destroy(_EnergyFb); _EnergyFb = BGFX_INVALID_HANDLE; }
+	if (bgfx::isValid(_EnergyFb)) {
+		bgfx::TextureHandle const tex = bgfx::getTexture(_EnergyFb);
+		if (bgfx::isValid(tex)) { g_bgfxHooks.Pre_Free_Texture(tex.idx); }
+		bgfx::destroy(_EnergyFb);
+		_EnergyFb = BGFX_INVALID_HANDLE;
+	}
 	for (int i = 0; i < BLOOM_LEVELS; ++i) {
-		if (bgfx::isValid(_BloomFb[i])) { bgfx::destroy(_BloomFb[i]); _BloomFb[i] = BGFX_INVALID_HANDLE; }
+		if (bgfx::isValid(_BloomFb[i])) {
+			bgfx::TextureHandle const tex = bgfx::getTexture(_BloomFb[i]);
+			if (bgfx::isValid(tex)) { g_bgfxHooks.Pre_Free_Texture(tex.idx); }
+			bgfx::destroy(_BloomFb[i]);
+			_BloomFb[i] = BGFX_INVALID_HANDLE;
+		}
 		_BloomW[i] = _BloomH[i] = 0;
 	}
-	if (bgfx::isValid(_BaseCopy)) { bgfx::destroy(_BaseCopy); _BaseCopy = BGFX_INVALID_HANDLE; }
+	if (bgfx::isValid(_BaseCopy)) {
+		g_bgfxHooks.Pre_Free_Texture(_BaseCopy.idx);
+		bgfx::destroy(_BaseCopy);
+		_BaseCopy = BGFX_INVALID_HANDLE;
+	}
 	_HdrW = _HdrH = 0;
+	_HdrN = 1;
+	_HdrIdle = 0;
 }
 
 
@@ -542,15 +566,30 @@ void Destroy_Hdr_Targets(void)
 /// The energy target (world size, RGBA16F: ten mantissa bits, so a flash's falloff shows no
 /// steps), the four bloom levels (half, quarter, eighth, sixteenth; R11G11B10F where it can be a
 /// render target, else RGBA16F: blurred, so fewer bits do) and the scene copy for the resolve.
-/// Remade when the world target's size changes.
+/// The chain shares one padded extent so normalized resolve coordinates agree at every level. w and h are map
+/// pixels; the energy and the copy have n pixels to each (sceneview.h), the levels, blurred, are sized by the map.
 /// </summary>
-bool Ensure_Hdr_Targets(int w, int h)
+bool Ensure_Hdr_Targets(int w, int h, int n)
 {
 	if (_HdrFailed || w <= 0 || h <= 0) {
 		return false;
 	}
-	if (_HdrW == w && _HdrH == h && bgfx::isValid(_EnergyFb) && bgfx::isValid(_BaseCopy)) {
+	n = std::max(n, 1);
+	int const limit = (int(bgfx::getCaps()->limits.maxTextureSize) / n) & ~((1 << BLOOM_LEVELS) - 1);
+	if (w > limit || h > limit) return false;
+	int const pad = std::max(128 / n, 1 << BLOOM_LEVELS) & ~((1 << BLOOM_LEVELS) - 1);
+	w = std::min(limit, (w + pad - 1) / pad * pad);
+	h = std::min(limit, (h + pad - 1) / pad * pad);
+	if (n != _HdrN) {
+		Destroy_Hdr_Targets();
+	}
+	bool const shrink = 3 * w <= 2 * _HdrW || 3 * h <= 2 * _HdrH;
+	if (!shrink && _HdrW >= w && _HdrH >= h && bgfx::isValid(_EnergyFb) && bgfx::isValid(_BaseCopy)) {
 		return true;
+	}
+	if (!shrink) {
+		w = std::max(_HdrW, w);
+		h = std::max(_HdrH, h);
 	}
 	Destroy_Hdr_Targets();
 	if (!bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::RGBA16F, BGFX_TEXTURE_RT)) {
@@ -562,7 +601,7 @@ bool Ensure_Hdr_Targets(int w, int h)
 		fmt = bgfx::TextureFormat::RGBA16F;
 	}
 	uint64_t const rt = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
-	_EnergyFb = bgfx::createFrameBuffer(uint16_t(w), uint16_t(h), bgfx::TextureFormat::RGBA16F, rt);
+	_EnergyFb = bgfx::createFrameBuffer(uint16_t(w * n), uint16_t(h * n), bgfx::TextureFormat::RGBA16F, rt);
 	int lw = w;
 	int lh = h;
 	bool ok = bgfx::isValid(_EnergyFb);
@@ -575,7 +614,7 @@ bool Ensure_Hdr_Targets(int w, int h)
 		ok = bgfx::isValid(_BloomFb[i]);
 	}
 	if (ok) {
-		_BaseCopy = bgfx::createTexture2D(uint16_t(w), uint16_t(h), false, 1, bgfx::TextureFormat::BGRA8,
+		_BaseCopy = bgfx::createTexture2D(uint16_t(w * n), uint16_t(h * n), false, 1, bgfx::TextureFormat::BGRA8,
 			BGFX_TEXTURE_BLIT_DST | BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 		ok = bgfx::isValid(_BaseCopy);
 	}
@@ -586,6 +625,7 @@ bool Ensure_Hdr_Targets(int w, int h)
 	}
 	_HdrW = w;
 	_HdrH = h;
+	_HdrN = n;
 	return true;
 }
 
@@ -770,6 +810,7 @@ bool GpuLight_Init(void)
 		_EnergySampler = bgfx::createUniform("s_hrEnergy", bgfx::UniformType::Sampler);
 		_BloomTexSampler = bgfx::createUniform("s_hrBloom", bgfx::UniformType::Sampler);
 		_ResolveView = bgfx::createUniform("u_hrView", bgfx::UniformType::Vec4);
+		_ResolveRect = bgfx::createUniform("u_hrRect", bgfx::UniformType::Vec4);
 		_ResolveTone = bgfx::createUniform("u_hrTone", bgfx::UniformType::Vec4);
 		_ResolveMode = bgfx::createUniform("u_hrMode", bgfx::UniformType::Vec4);
 	}
@@ -800,7 +841,7 @@ void GpuLight_Shutdown(void)
 	_DataRows = 0;
 	bgfx::UniformHandle * uniforms[] = { &_OccSampler, &_OccParams, &_ShadParams, &_Shad2Params, &_BloomSampler, &_BloomAuxSampler, &_BloomMode, &_BloomSize,
 		&_GodRayProj, &_GodRaySun, &_GodRayColor,
-		&_BaseSampler, &_EnergySampler, &_BloomTexSampler, &_ResolveView, &_ResolveTone, &_ResolveMode, &_WaterParams, &_PaveParams,
+		&_BaseSampler, &_EnergySampler, &_BloomTexSampler, &_ResolveView, &_ResolveRect, &_ResolveTone, &_ResolveMode, &_WaterParams, &_PaveParams,
 		&_WaveParams, &_SeaParams, &_DispSampler, &_DispParams, &_PuddleParams, &_FieldSampler, &_CastParams, &_Cast2Params, &_AtlasSampler, &_BldParams, &_Bld2Params,
 		&_GeomSampler, &_MatParams, &_VoxParams, &_PoolParams, &_TowerParams, &_LampParams, &_LookParams,
 		&_ZShapeSampler, &_ZShapeParams, &_Tower2Params, &_LowParams };
@@ -880,6 +921,17 @@ void GpuLight_Occluders_Changed(int x0, int y0, int x1, int y1)
 	y1 = std::clamp(y1, 0, GPU_LIGHT_OCC_H);
 	if (x0 >= x1 || y0 >= y1) {
 		return;
+	}
+	if (!_GodRayMapDirty) {
+		_RayDirty[0] = x0;
+		_RayDirty[1] = y0;
+		_RayDirty[2] = x1;
+		_RayDirty[3] = y1;
+	} else {
+		_RayDirty[0] = std::min(_RayDirty[0], x0);
+		_RayDirty[1] = std::min(_RayDirty[1], y0);
+		_RayDirty[2] = std::max(_RayDirty[2], x1);
+		_RayDirty[3] = std::max(_RayDirty[3], y1);
 	}
 	_GodRayMapDirty = true;
 	for (auto & changed : _OccChanged) {
@@ -1085,7 +1137,11 @@ int GpuLight_Add(int list, GpuWorldLight const & light)
 	_Lights[list].push_back(light);
 	// A flash lights what stands round it up its height (a cliff face beside a blast), not a ball's worth of it.
 	if (list == GPU_LIGHT_FLASH && light.Kind == GPU_LIGHT_POINT) {
-		_Lights[list].back().KZ = std::min(light.KZ, GpuLightLook::FLASH_VERTICAL);
+		GpuWorldLight & flash = _Lights[list].back();
+		flash.KZ = std::min(light.KZ, GpuLightLook::FLASH_VERTICAL);
+		if ((flash.Flags & GPU_LIGHT_SHADOW) && flash.ShadowZ <= flash.Z) {
+			flash.ShadowZ = flash.Z + GpuLightLook::SHADOW_FLASH_LIFT;
+		}
 	}
 	// Muzzle flashes, explosions and the other transient glows follow the Developer page's combat scale.
 	float const combat = list == GPU_LIGHT_FLASH ? Dev_Look(DEVLOOK_COMBAT) : 1.0f;
@@ -1223,14 +1279,18 @@ void GpuLight_Finish_Casters(void)
 	}
 	int const ncast = int(_Casters.size());
 	int const cast_base = _StagedRows * DATA_W;
-	int const index_base = ((cast_base + ncast * CAST_TEXELS + DATA_W - 1) / DATA_W) * DATA_W;
+	int const cast_end = cast_base + ncast * CAST_TEXELS;
+	int const index_base = ((cast_end + DATA_W - 1) / DATA_W) * DATA_W;
 	int const rows = (index_base + (total + 1) / 2 + DATA_W - 1) / DATA_W;
 	if (rows > _DataRowsMax) {
 		_Loss.CastersDropped += ncast;
 		_Casters.clear();		// No room this frame (only with the data texture at the device's largest size).
 		return;
 	}
-	_Staging.resize(size_t(rows) * size_t(DATA_W) * 4u, 0.0f);
+	size_t const cast_staged_floats = size_t(rows) * size_t(DATA_W) * 4u;
+	if (_Staging.size() < cast_staged_floats) {
+		_Staging.resize(cast_staged_floats);
+	}
 	for (int i = 0; i < ncast; ++i) {
 		GpuLightCaster const & c = _Casters[size_t(i)];
 		float const t[CAST_TEXELS][4] = {
@@ -1240,6 +1300,9 @@ void GpuLight_Finish_Casters(void)
 			{ c.OX, c.OY, c.MaxLen, float(c.Shape) }
 		};
 		std::memcpy(_Staging.data() + size_t(cast_base + i * CAST_TEXELS) * 4u, t, sizeof(t));
+	}
+	if (index_base > cast_end) {
+		std::memset(_Staging.data() + size_t(cast_end) * 4u, 0, size_t(index_base - cast_end) * 4u * sizeof(float));
 	}
 	static std::vector<int> fill;
 	fill.assign(size_t(tiles), 0);
@@ -1257,6 +1320,10 @@ void GpuLight_Finish_Casters(void)
 				}
 			}
 		}
+	}
+	size_t const cidx_end_floats = size_t(index_base) * 4u + size_t(total) * 2u;
+	if (cast_staged_floats > cidx_end_floats) {
+		std::memset(_Staging.data() + cidx_end_floats, 0, (cast_staged_floats - cidx_end_floats) * sizeof(float));
 	}
 	_StagedRows = rows;
 	_DataDirty = true;
@@ -1302,28 +1369,53 @@ static void Match_Pending_Bodies(void)
 	s = GpuLightRoofStats();
 	s.Records = int(_Buildings.size());
 	s.Bodies = int(_PendingBodies.size());
-	static std::unordered_map<void const *, int> owner_at;
-	owner_at.clear();
-	for (size_t i = 0; i < _Buildings.size(); ++i) {
-		if (_Buildings[i].Owner != nullptr) {
-			owner_at[_Buildings[i].Owner] = int(i);
+	if (!_PendingBodies.empty()) {
+		if (_Buildings.empty()) {
+			s.Unmatched = int(_PendingBodies.size());
+		} else {
+			struct OwnerSlot {
+				uintptr_t Owner;
+				int Index;
+			};
+			static std::vector<OwnerSlot> owner_at;
+			owner_at.clear();
+			for (size_t i = 0; i < _Buildings.size(); ++i) {
+				if (_Buildings[i].Owner != nullptr) {
+					owner_at.push_back({ reinterpret_cast<uintptr_t>(_Buildings[i].Owner), int(i) });
+				}
+			}
+			std::sort(owner_at.begin(), owner_at.end(), [](OwnerSlot const & a, OwnerSlot const & b) {
+				return (a.Owner != b.Owner) ? (a.Owner < b.Owner) : (a.Index < b.Index);
+			});
+			size_t unique_count = 0;
+			for (size_t i = 0; i < owner_at.size(); ++i) {
+				if (unique_count > 0 && owner_at[unique_count - 1].Owner == owner_at[i].Owner) {
+					owner_at[unique_count - 1].Index = owner_at[i].Index;
+				} else {
+					owner_at[unique_count++] = owner_at[i];
+				}
+			}
+			owner_at.resize(unique_count);
+			for (PendingBody const & p : _PendingBodies) {
+				uintptr_t const key = reinterpret_cast<uintptr_t>(p.Owner);
+				auto const it = std::lower_bound(owner_at.begin(), owner_at.end(), key, [](OwnerSlot const & slot, uintptr_t k) {
+					return slot.Owner < k;
+				});
+				if (it == owner_at.end() || it->Owner != key) {
+					s.Unmatched++;
+					continue;
+				}
+				BuildingRec & b = _Buildings[size_t(it->Index)];
+				b.T[4][0] = float(p.Key);
+				b.T[4][1] = float(p.ZOX);
+				b.T[4][2] = float(p.ZOY);
+				_ZShapeData = p.ZShape;
+				_ZShapeW = p.ZShapeW;
+				_ZShapeH = p.ZShapeH;
+			}
 		}
+		_PendingBodies.clear();
 	}
-	for (PendingBody const & p : _PendingBodies) {
-		auto const it = owner_at.find(p.Owner);
-		if (it == owner_at.end()) {
-			s.Unmatched++;
-			continue;
-		}
-		BuildingRec & b = _Buildings[size_t(it->second)];
-		b.T[4][0] = float(p.Key);
-		b.T[4][1] = float(p.ZOX);
-		b.T[4][2] = float(p.ZOY);
-		_ZShapeData = p.ZShape;
-		_ZShapeW = p.ZShapeW;
-		_ZShapeH = p.ZShapeH;
-	}
-	_PendingBodies.clear();
 	static std::vector<GpuWorldLight const *> pools;
 	pools.clear();
 	for (GpuWorldLight const & l : _Lights[GPU_LIGHT_WORLD]) {
@@ -1486,17 +1578,32 @@ void GpuLight_End_Frame(void)
 
 	int const index_texels = (int(entries.size()) + 3) / 4;
 	_StagedRows = std::min(_DataRowsMax, (_IndexBase + index_texels + DATA_W - 1) / DATA_W);
-	_Staging.assign(size_t(_StagedRows) * size_t(DATA_W) * 4u, 0.0f);
+	size_t const staged_floats = size_t(_StagedRows) * size_t(DATA_W) * 4u;
+	if (_Staging.size() < staged_floats) {
+		_Staging.resize(staged_floats);
+	}
 	int g = 0;
 	for (int li = 0; li < GPU_LIGHT_LISTS; ++li) {
 		for (GpuWorldLight const & l : _Lights[li]) {
-			Write_Light(_Staging.data() + size_t(g) * TEXELS_PER_LIGHT * 4u, l);
+			if (size_t(g + 1) * size_t(TEXELS_PER_LIGHT) * 4u <= staged_floats) {
+				Write_Light(_Staging.data() + size_t(g) * size_t(TEXELS_PER_LIGHT) * 4u, l);
+			}
 			++g;
 		}
 	}
-	float * idx = _Staging.data() + size_t(_IndexBase) * 4u;
-	for (size_t e = 0; e < entries.size(); ++e) {
+	size_t const light_floats = std::min(size_t(light_texels) * 4u, staged_floats);
+	size_t const idx_offset = std::min(size_t(_IndexBase) * 4u, staged_floats);
+	if (idx_offset > light_floats) {
+		std::memset(_Staging.data() + light_floats, 0, (idx_offset - light_floats) * sizeof(float));
+	}
+	size_t const entry_count = std::min(entries.size(), staged_floats - idx_offset);
+	float * idx = _Staging.data() + idx_offset;
+	for (size_t e = 0; e < entry_count; ++e) {
 		idx[e] = float(entries[e]);
+	}
+	size_t const used_floats = idx_offset + entry_count;
+	if (staged_floats > used_floats) {
+		std::memset(_Staging.data() + used_floats, 0, (staged_floats - used_floats) * sizeof(float));
 	}
 	_Staged = true;
 	_DataDirty = true;
@@ -1552,38 +1659,113 @@ void GpuLight_End_Frame(void)
 		_Loss.Buildings = std::max(_Loss.Buildings, int(_Buildings.size()));
 		int const nb = int(_Buildings.size());
 		int const bld_base = _StagedRows * DATA_W;
+		int const bld_end = bld_base + nb * BLD_TEXELS;
 		// Roof profiles after the records, four heights a texel, each array once (buildings of one type share it).
-		static std::vector<std::pair<float const *, int>> roofs;
+		struct RoofEntry {
+			float const * Roof;
+			int At;
+			int Count;
+		};
+		static std::vector<RoofEntry> roofs;
+		static std::vector<int> roof_slots;
 		roofs.clear();
+		bool roof_table_active = false;
+		auto hash_roof_ptr = [](float const * p, size_t mask) -> size_t {
+			uint64_t h = uint64_t(reinterpret_cast<uintptr_t>(p));
+			h ^= h >> 33;
+			h *= 0xFF51AFD7ED558CCDull;
+			h ^= h >> 33;
+			return size_t(h) & mask;
+		};
+		auto rebuild_roof_table = [&](size_t cap) {
+			roof_slots.assign(cap, -1);
+			size_t const mask = cap - 1;
+			for (size_t ri = 0; ri < roofs.size(); ++ri) {
+				size_t slot = hash_roof_ptr(roofs[ri].Roof, mask);
+				while (roof_slots[slot] >= 0) {
+					slot = (slot + 1) & mask;
+				}
+				roof_slots[slot] = int(ri);
+			}
+			roof_table_active = true;
+		};
+		float const * last_roof = nullptr;
+		int last_roof_n = -1;
+		int last_at = -1;
 		int roof_texels = 0;
 		for (BuildingRec & b : _Buildings) {
 			if (b.Roof == nullptr) continue;
 			int at = -1;
-			for (auto const & r : roofs) {
-				if (r.first == b.Roof) {
-					at = r.second;
-					break;
+			if (b.Roof == last_roof && b.RoofN == last_roof_n) {
+				at = last_at;
+			} else if (!roof_table_active) {
+				for (RoofEntry const & r : roofs) {
+					if (r.Roof == b.Roof && r.Count == b.RoofN) {
+						at = r.At;
+						break;
+					}
+				}
+			} else {
+				size_t const mask = roof_slots.size() - 1;
+				size_t slot = hash_roof_ptr(b.Roof, mask);
+				while (roof_slots[slot] >= 0) {
+					RoofEntry const & r = roofs[size_t(roof_slots[slot])];
+					if (r.Roof == b.Roof && r.Count == b.RoofN) {
+						at = r.At;
+						break;
+					}
+					slot = (slot + 1) & mask;
 				}
 			}
 			if (at < 0) {
-				at = bld_base + nb * BLD_TEXELS + roof_texels;
-				roofs.emplace_back(b.Roof, at);
+				at = bld_end + roof_texels;
+				int const new_idx = int(roofs.size());
+				roofs.push_back({ b.Roof, at, b.RoofN });
 				roof_texels += (b.RoofN + 3) / 4;
 				_RoofStats.Columns += b.RoofN;
+				if (!roof_table_active && roofs.size() > 8) {
+					size_t const cap = std::max<size_t>(roof_slots.size(), 256);
+					rebuild_roof_table(cap);
+				} else if (roof_table_active) {
+					if (roofs.size() * 2 >= roof_slots.size()) {
+						rebuild_roof_table(roof_slots.size() * 2);
+					} else {
+						size_t const mask = roof_slots.size() - 1;
+						size_t slot = hash_roof_ptr(b.Roof, mask);
+						while (roof_slots[slot] >= 0) {
+							slot = (slot + 1) & mask;
+						}
+						roof_slots[slot] = new_idx;
+					}
+				}
 			}
+			last_roof = b.Roof;
+			last_roof_n = b.RoofN;
+			last_at = at;
 			b.T[6][0] = float(at);
 			b.T[6][2] = float(b.RoofN);
 		}
-		int const bld_index = ((bld_base + nb * BLD_TEXELS + roof_texels + DATA_W - 1) / DATA_W) * DATA_W;
+		int const roof_end = bld_end + roof_texels;
+		int const bld_index = ((roof_end + DATA_W - 1) / DATA_W) * DATA_W;
 		int const rows = (bld_index + (btotal + 3) / 4 + DATA_W - 1) / DATA_W;
 		if (btotal > 0 && rows <= _DataRowsMax) {
-			_Staging.resize(size_t(rows) * size_t(DATA_W) * 4u, 0.0f);
+			size_t const bld_staged_floats = size_t(rows) * size_t(DATA_W) * 4u;
+			if (_Staging.size() < bld_staged_floats) {
+				_Staging.resize(bld_staged_floats);
+			}
 			for (int i = 0; i < nb; ++i) {
 				std::memcpy(_Staging.data() + size_t(bld_base + i * BLD_TEXELS) * 4u, _Buildings[size_t(i)].T, sizeof(_Buildings[size_t(i)].T));
-				BuildingRec const & b = _Buildings[size_t(i)];
-				if (b.Roof != nullptr) {
-					std::memcpy(_Staging.data() + size_t(b.T[6][0]) * 4u, b.Roof, sizeof(float) * size_t(b.RoofN));
+			}
+			for (RoofEntry const & r : roofs) {
+				float * dst = _Staging.data() + size_t(r.At) * 4u;
+				std::memcpy(dst, r.Roof, sizeof(float) * size_t(r.Count));
+				size_t const padded = size_t((r.Count + 3) / 4) * 4u;
+				for (size_t k = size_t(r.Count); k < padded; ++k) {
+					dst[k] = 0.0f;
 				}
+			}
+			if (bld_index > roof_end) {
+				std::memset(_Staging.data() + size_t(roof_end) * 4u, 0, size_t(bld_index - roof_end) * 4u * sizeof(float));
 			}
 			static std::vector<int> fill;
 			fill.assign(size_t(tiles), 0);
@@ -1600,6 +1782,10 @@ void GpuLight_End_Frame(void)
 						}
 					}
 				}
+			}
+			size_t const bidx_end_floats = size_t(bld_index) * 4u + size_t(btotal);
+			if (bld_staged_floats > bidx_end_floats) {
+				std::memset(_Staging.data() + bidx_end_floats, 0, (bld_staged_floats - bidx_end_floats) * sizeof(float));
 			}
 			_StagedRows = rows;
 			_Loss.DataRows = std::max(_Loss.DataRows, _StagedRows);
@@ -1666,8 +1852,9 @@ void Submit_Tiles(int list, std::vector<TileRun> const & tiles, uint16_t view_id
 		_DataDirty = true;
 	}
 	if (_DataDirty && _StagedRows > 0) {
+		uint32_t const staged_bytes = uint32_t(size_t(_StagedRows) * size_t(DATA_W) * 4u * sizeof(float));
 		bgfx::updateTexture2D(_DataTex, 0, 0, 0, 0, uint16_t(DATA_W), uint16_t(_StagedRows),
-			bgfx::copy(_Staging.data(), uint32_t(_Staging.size() * sizeof(float))));
+			bgfx::copy(_Staging.data(), staged_bytes));
 		_DataDirty = false;
 	}
 	bool const occ = Ensure_Occluders();
@@ -1815,11 +2002,13 @@ void Submit_Tiles(int list, std::vector<TileRun> const & tiles, uint16_t view_id
 	};
 	uint32_t const point = BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 	uint32_t const linear = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+	SceneGrid const energy_grid = { _HdrN, 0, 0, _HdrW, _HdrH };
+	SceneGrid const & grid = energy ? energy_grid : Scene_Grid();
 	bool const can_soft = (list == GPU_LIGHT_WORLD && !energy && _DebugMode == 0 && bgfx::isValid(_SoftProgram));
 	bool const can_noface = bgfx::isValid(_NoFaceProgram);
 	auto submit_range = [&](GpuPostRect const & p, bgfx::TransientVertexBuffer const & tvb, bgfx::TransientIndexBuffer const & tib, uint32_t idx_start, uint32_t idx_count, bgfx::ProgramHandle prog) {
 		int sx = 0, sy = 0, sw = 0, sh = 0;
-		if (!Clamp_NonNegative_Scissor(p.X0, p.Y0, p.X1, p.Y1, sx, sy, sw, sh)) {
+		if (!Grid_Scissor(grid, p.X0, p.Y0, p.X1, p.Y1, sx, sy, sw, sh)) {
 			return;
 		}
 		bgfx::setScissor(uint16_t(sx), uint16_t(sy), uint16_t(sw), uint16_t(sh));
@@ -1995,9 +2184,12 @@ bool GpuLight_Submit_Hdr(uint16_t energy_view, uint16_t const * bloom_views, int
 {
 	_HdrDrawn = false;
 	if (!GpuLight_Hdr_Wanted() || bloom_views == nullptr || pieces == nullptr || piece_count <= 0 || world_w != _View.Width || world_h != _View.Height) {
+		if (g_bgfxHooks.Target_Heaps.load(std::memory_order_relaxed) && bgfx::isValid(_EnergyFb) && ++_HdrIdle > 4) {
+			Destroy_Hdr_Targets();
+		}
 		return false;
 	}
-	if (!Ensure_Hdr_Targets(world_w, world_h)) {
+	if (!Ensure_Hdr_Targets(world_w, world_h, Scene_Grid().Density)) {
 		return false;
 	}
 	_HdrIdle = 0;
@@ -2029,27 +2221,32 @@ bool GpuLight_Submit_Hdr(uint16_t energy_view, uint16_t const * bloom_views, int
 		local[i].Y1 = std::clamp(local[i].Y1, 0, world_h);
 	}
 	bgfx::setViewFrameBuffer(energy_view, _EnergyFb);
-	bgfx::setViewRect(energy_view, 0, 0, uint16_t(world_w), uint16_t(world_h));
+	bgfx::setViewRect(energy_view, 0, 0, uint16_t(_HdrW * _HdrN), uint16_t(_HdrH * _HdrN));
 	bgfx::setViewClear(energy_view, BGFX_CLEAR_COLOR, 0x00000000);
-	Set_View_Ortho(energy_view, world_w, world_h);
+	Set_View_Ortho(energy_view, _HdrW * _HdrN, _HdrH * _HdrN, SceneGrid{ _HdrN, 0, 0, _HdrW, _HdrH });
 	bgfx::setViewMode(energy_view, bgfx::ViewMode::Sequential);
 	bgfx::touch(energy_view);
 	Submit_Tiles(GPU_LIGHT_FLASH, _Tiles[GPU_LIGHT_FLASH], energy_view, 0, 0, depth_tex_idx, color_tex_idx, local, local_count, true, BGFX_STATE_WRITE_RGB, 0);
 
 	/*
 	 * Bloom: down from the energy (over-range part only) to half, quarter, eighth and sixteenth
-	 * size, then back up, each level added onto the one below. Whole targets (half size at most:
-	 * cheap), no clears needed (every pixel is written going down).
+	 * size, then back up, each level added onto the one below. Keep the full texture stride for
+	 * UVs but shade only the active view and a filter border. Clear unused texels on the way down.
 	 */
 	uint32_t const lin = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 	auto bloom_pass = [&](int vi, bgfx::FrameBufferHandle dst, int dw, int dh, bgfx::TextureHandle src, int sw, int sh, float mode, bool add) {
 		bgfx::ViewId const view = bloom_views[vi];
+		int const scale = _HdrW / dw;
+		int const active_w = std::min(dw, (world_w + scale - 1) / scale + 4);
+		int const active_h = std::min(dh, (world_h + scale - 1) / scale + 4);
+		bool const padded = active_w < dw || active_h < dh;
 		bgfx::setViewFrameBuffer(view, dst);
 		bgfx::setViewRect(view, 0, 0, uint16_t(dw), uint16_t(dh));
-		bgfx::setViewClear(view, BGFX_CLEAR_NONE);
+		bgfx::setViewClear(view, !add && padded ? BGFX_CLEAR_COLOR : BGFX_CLEAR_NONE, 0x00000000);
 		Set_View_Ortho(view, dw, dh);
 		bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
-		float const mode_params[4] = { mode, GpuLightLook::HDR_HOT, 0.0f, 0.0f };
+		// z: map pixels a source texel is finer than, so that the first level still halves the map's (the radius on the map stays).
+		float const mode_params[4] = { mode, GpuLightLook::HDR_HOT, (vi == 0 && _HdrN > 1) ? float(_HdrN) : 0.0f, 0.0f };
 		float const size_params[4] = { 1.0f / float(sw), 1.0f / float(sh), 1.0f / float(dw), 1.0f / float(dh) };
 		bgfx::setTexture(0, _BloomSampler, src, lin);
 		bgfx::setTexture(1, _BloomAuxSampler, src, lin);
@@ -2058,9 +2255,9 @@ bool GpuLight_Submit_Hdr(uint16_t energy_view, uint16_t const * bloom_views, int
 		uint64_t const state = add
 			? (BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_ADD)
 			: BGFX_STATE_WRITE_RGB;
-		Submit_Full_Quad(view, _BloomProg, state, dw, dh);
+		Submit_Full_Quad(view, _BloomProg, state, active_w, active_h);
 	};
-	bloom_pass(0, _BloomFb[0], _BloomW[0], _BloomH[0], bgfx::getTexture(_EnergyFb), world_w, world_h, 0.0f, false);
+	bloom_pass(0, _BloomFb[0], _BloomW[0], _BloomH[0], bgfx::getTexture(_EnergyFb), _HdrW * _HdrN, _HdrH * _HdrN, 0.0f, false);
 	for (int i = 1; i < BLOOM_LEVELS; ++i) {
 		bloom_pass(i, _BloomFb[i], _BloomW[i], _BloomH[i], bgfx::getTexture(_BloomFb[i - 1]), _BloomW[i - 1], _BloomH[i - 1], 1.0f, false);
 	}
@@ -2089,14 +2286,17 @@ bool GpuLight_Submit_Hdr_Resolve(uint16_t view_id, uint16_t scene_tex_idx, int s
 	}
 	_HdrDrawn = false;
 	ClampedBlitRect blit_rect{};
-	if (!Compute_Shake_Blit_Rect(_HdrRect[0], _HdrRect[1], _HdrRect[2], _HdrRect[3], _HdrW, _HdrH, origin_x, origin_y, scene_w, scene_h, blit_rect)) {
+	SceneGrid const & grid = Scene_Grid();
+	int const n = _HdrN;
+	if (n != grid.Density || !Compute_Shake_Blit_Rect(_HdrRect[0] * n, _HdrRect[1] * n, _HdrRect[2] * n, _HdrRect[3] * n, _HdrW * n, _HdrH * n,
+		(origin_x - grid.X) * n, (origin_y - grid.Y) * n, n > 1 ? grid.Width * n : scene_w, n > 1 ? grid.Height * n : scene_h, blit_rect)) {
 		return false;
 	}
-	int const crx0 = blit_rect.DstX0;
-	int const cry0 = blit_rect.DstY0;
-	int const crx1 = blit_rect.DstX0 + blit_rect.Width;
-	int const cry1 = blit_rect.DstY0 + blit_rect.Height;
-	bgfx::blit(view_id, _BaseCopy, uint16_t(crx0), uint16_t(cry0), scene, uint16_t(blit_rect.SrcX0), uint16_t(blit_rect.SrcY0),
+	int const crx0 = blit_rect.DstX0 / n;		// Whole map pixels: every bound above is.
+	int const cry0 = blit_rect.DstY0 / n;
+	int const crx1 = (blit_rect.DstX0 + blit_rect.Width) / n;
+	int const cry1 = (blit_rect.DstY0 + blit_rect.Height) / n;
+	bgfx::blit(view_id, _BaseCopy, uint16_t(blit_rect.DstX0), uint16_t(blit_rect.DstY0), scene, uint16_t(blit_rect.SrcX0), uint16_t(blit_rect.SrcY0),
 		uint16_t(blit_rect.Width), uint16_t(blit_rect.Height));
 
 	bgfx::TransientVertexBuffer tvb;
@@ -2116,6 +2316,13 @@ bool GpuLight_Submit_Hdr_Resolve(uint16_t view_id, uint16_t scene_tex_idx, int s
 	idx[0] = 0; idx[1] = 1; idx[2] = 2; idx[3] = 0; idx[4] = 2; idx[5] = 3;
 
 	float const view_params[4] = { float(origin_x), float(origin_y), float(_HdrW), float(_HdrH) };
+	// The shader removes the shake origin, so only interior world edges need a feather.
+	float const rect[4] = {
+		(_HdrRect[0] > 0) ? float(_HdrRect[0]) : -48.0f,
+		(_HdrRect[1] > 0) ? float(_HdrRect[1]) : -48.0f,
+		(_HdrRect[2] < _View.Width) ? float(_HdrRect[2]) : float(_HdrW) + 48.0f,
+		(_HdrRect[3] < _View.Height) ? float(_HdrRect[3]) : float(_HdrH) + 48.0f
+	};
 	float const tone_params[4] = {
 		GpuLightLook::HDR_HOT,
 		GpuLightLook::HDR_SPILL,
@@ -2132,11 +2339,16 @@ bool GpuLight_Submit_Hdr_Resolve(uint16_t view_id, uint16_t scene_tex_idx, int s
 		if (!Clamp_Scissor_Rect(p.X0, p.Y0, p.X1, p.Y1, origin_x + crx0, origin_y + cry0, std::min(origin_x + crx1, scene_w), std::min(origin_y + cry1, scene_h), sx0, sy0, sx1, sy1)) {
 			continue;
 		}
-		bgfx::setScissor(uint16_t(sx0), uint16_t(sy0), uint16_t(sx1 - sx0), uint16_t(sy1 - sy0));
+		int sx = 0, sy = 0, sw = 0, sh = 0;
+		if (!Scene_Scissor(sx0, sy0, sx1, sy1, sx, sy, sw, sh)) {
+			continue;
+		}
+		bgfx::setScissor(uint16_t(sx), uint16_t(sy), uint16_t(sw), uint16_t(sh));
 		bgfx::setTexture(0, _BaseSampler, _BaseCopy, point);
 		bgfx::setTexture(1, _EnergySampler, bgfx::getTexture(_EnergyFb), point);
 		bgfx::setTexture(2, _BloomTexSampler, bgfx::getTexture(_BloomFb[0]), lin);
 		bgfx::setUniform(_ResolveView, view_params);
+		bgfx::setUniform(_ResolveRect, rect);
 		bgfx::setUniform(_ResolveTone, tone_params);
 		bgfx::setUniform(_ResolveMode, mode_params);
 		bgfx::setVertexBuffer(0, &tvb);
@@ -2157,13 +2369,22 @@ bool Ensure_God_Ray_Fb(int world_w, int world_h)
 	}
 	int const hw = std::max(1, (world_w + 1) / 2);
 	int const hh = std::max(1, (world_h + 1) / 2);
-	if (_GodRayW == hw && _GodRayH == hh && bgfx::isValid(_GodRayFb)) {
+	int const limit = int(bgfx::getCaps()->limits.maxTextureSize);
+	if (hw > limit || hh > limit) return false;
+	int const padded_w = std::min(limit, (hw + 63) & ~63);
+	int const padded_h = std::min(limit, (hh + 63) & ~63);
+	bool const shrink = 3 * padded_w <= 2 * _GodRayW || 3 * padded_h <= 2 * _GodRayH;
+	if (!shrink && _GodRayW >= hw && _GodRayH >= hh && bgfx::isValid(_GodRayFb)) {
 		return true;
 	}
 	if (bgfx::isValid(_GodRayFb)) {
+		bgfx::TextureHandle const tex = bgfx::getTexture(_GodRayFb);
+		if (bgfx::isValid(tex)) { g_bgfxHooks.Pre_Free_Texture(tex.idx); }
 		bgfx::destroy(_GodRayFb);
 		_GodRayFb = BGFX_INVALID_HANDLE;
 	}
+	int const cap_w = shrink ? padded_w : std::max(_GodRayW, padded_w);
+	int const cap_h = shrink ? padded_h : std::max(_GodRayH, padded_h);
 	_GodRayW = _GodRayH = 0;
 	bgfx::TextureFormat::Enum fmt = bgfx::TextureFormat::RG16F;
 	if (!bgfx::isTextureValid(0, false, 1, fmt, BGFX_TEXTURE_RT)) {
@@ -2174,13 +2395,13 @@ bool Ensure_God_Ray_Fb(int world_w, int world_h)
 		return false;
 	}
 	uint64_t const rt = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
-	_GodRayFb = bgfx::createFrameBuffer(uint16_t(hw), uint16_t(hh), fmt, rt);
+	_GodRayFb = bgfx::createFrameBuffer(uint16_t(cap_w), uint16_t(cap_h), fmt, rt);
 	if (!bgfx::isValid(_GodRayFb)) {
 		_GodRayFailed = true;
 		return false;
 	}
-	_GodRayW = hw;
-	_GodRayH = hh;
+	_GodRayW = cap_w;
+	_GodRayH = cap_h;
 	return true;
 }
 
@@ -2203,36 +2424,21 @@ bool Ensure_God_Ray_Map(void)
 		_GodRayMapDirty = true;
 	}
 	bool const stretch_changed = !_GodRayMapValid
+		|| std::abs(_GodRays.SunX - _RaySunX) > 0.005f || std::abs(_GodRays.SunY - _RaySunY) > 0.005f
+		|| std::abs(_GodRays.Tan - _RayTan) > 0.01f * std::max(_RayTan, 0.1f)
 		|| std::abs(_GodRays.Stretch - _GodRayMapStretch) > 0.01f * std::max(_GodRayMapStretch, 0.1f);
 	if (!stretch_changed && !_GodRayMapDirty) {
 		return true;
 	}
 
-	// Find active non-zero bounding box of the occluder map and pad by REACH_CELLS + 4.
-	int ax0 = W, ay0 = H, ax1 = 0, ay1 = 0;
-	for (int y = 0; y < H; ++y) {
-		uint16_t const * row = _OccCpu.data() + size_t(y) * size_t(W);
-		for (int x = 0; x < W; ++x) {
-			if (row[x] != 0) {
-				ax0 = std::min(ax0, x);
-				ay0 = std::min(ay0, y);
-				ax1 = std::max(ax1, x + 1);
-				ay1 = std::max(ay1, y + 1);
-			}
-		}
-	}
-	if (_GodRayS.size() != size_t(W) * size_t(H)) {
-		_GodRayS.assign(size_t(W) * size_t(H), 0.0f);
-		_GodRayE.assign(size_t(W) * size_t(H), 0.0f);
-	} else {
-		std::fill(_GodRayS.begin(), _GodRayS.end(), 0.0f);
-		std::fill(_GodRayE.begin(), _GodRayE.end(), 0.0f);
-	}
+	// Rays and their lateral envelope can only change within this halo of an edited occluder.
 	int const pad = SunShadow::REACH_CELLS + 4;
-	int const bx0 = (ax0 < ax1) ? std::max(0, ax0 - pad) : 0;
-	int const by0 = (ay0 < ay1) ? std::max(0, ay0 - pad) : 0;
-	int const bx1 = (ax0 < ax1) ? std::min(W, ax1 + pad) : 0;
-	int const by1 = (ay0 < ay1) ? std::min(H, ay1 + pad) : 0;
+	int const bx0 = stretch_changed ? 0 : std::max(0, _RayDirty[0] - pad);
+	int const by0 = stretch_changed ? 0 : std::max(0, _RayDirty[1] - pad);
+	int const bx1 = stretch_changed ? W : std::min(W, _RayDirty[2] + pad);
+	int const by1 = stretch_changed ? H : std::min(H, _RayDirty[3] + pad);
+	_GodRayS.resize(size_t(W) * size_t(H));
+	_GodRayE.resize(size_t(W) * size_t(H));
 
 	if (bx0 < bx1 && by0 < by1) {
 		float const inv_occ = 1.0f / GPU_LIGHT_OCC_SCALE;
@@ -2268,9 +2474,18 @@ bool Ensure_God_Ray_Map(void)
 		};
 
 		// Pass 1: shadow-top map S(c) = max_k [occ(c + k * d) - k * L * tanE], k = 0.5, 1..27.
-		float const sx = _GodRays.SunX;
-		float const sy = _GodRays.SunY;
-		float const fall = SunShadow::CELL_LEPTONS / std::max(_GodRays.Tan, 0.1f);
+		// A partial update must keep the same projection as the rest of the cached map.
+		float const sx = stretch_changed ? _GodRays.SunX : _RaySunX;
+		float const sy = stretch_changed ? _GodRays.SunY : _RaySunY;
+		float const fall = SunShadow::CELL_LEPTONS / std::max(stretch_changed ? _GodRays.Tan : _RayTan, 0.1f);
+		if (stretch_changed) {
+			_RayMaxOcc = 0;
+		}
+		for (int y = by0; y < by1; ++y) {
+			auto const row = _OccCpu.begin() + size_t(y) * W;
+			_RayMaxOcc = std::max(_RayMaxOcc, *std::max_element(row + bx0, row + bx1));
+		}
+		float const max_occ = float(_RayMaxOcc) * inv_occ;
 		for (int y = by0; y < by1; ++y) {
 			float const cy = float(y) + 0.5f;
 			for (int x = bx0; x < bx1; ++x) {
@@ -2282,6 +2497,9 @@ bool Ensure_God_Ray_Map(void)
 				}
 				for (int k = 1; k <= SunShadow::REACH_CELLS; ++k) {
 					float const fk = float(k);
+					if (max_occ - fk * fall <= best) {
+						break;
+					}
 					float const v = sample_occ(cx + sx * fk, cy + sy * fk) - fk * fall;
 					if (v > best) {
 						best = v;
@@ -2345,7 +2563,12 @@ bool Ensure_God_Ray_Map(void)
 	}
 	_GodRayMapValid = true;
 	_GodRayMapDirty = false;
-	_GodRayMapStretch = _GodRays.Stretch;
+	if (stretch_changed) {
+		_GodRayMapStretch = _GodRays.Stretch;
+		_RaySunX = _GodRays.SunX;
+		_RaySunY = _GodRays.SunY;
+		_RayTan = _GodRays.Tan;
+	}
 	return true;
 }
 
@@ -2355,6 +2578,12 @@ bool Ensure_God_Ray_Map(void)
 void GpuLight_Set_God_Rays(GpuGodRaysParams const & params)
 {
 	_GodRays = params;
+}
+
+
+float GpuLight_Get_Depth_Bias(void)
+{
+	return _View.DepthBias;
 }
 
 
@@ -2376,9 +2605,12 @@ bool GpuLight_Submit_God_Rays_March(uint16_t view_id, int world_w, int world_h, 
 		return false;
 	}
 	bgfx::ViewId const view = bgfx::ViewId(view_id);
+	int const active_w = (world_w + 1) / 2;
+	int const active_h = (world_h + 1) / 2;
+	bool const padded = active_w < _GodRayW || active_h < _GodRayH;
 	bgfx::setViewFrameBuffer(view, _GodRayFb);
 	bgfx::setViewRect(view, 0, 0, uint16_t(_GodRayW), uint16_t(_GodRayH));
-	bgfx::setViewClear(view, BGFX_CLEAR_NONE);
+	bgfx::setViewClear(view, padded ? BGFX_CLEAR_COLOR : BGFX_CLEAR_NONE, 0x00000000);
 	Set_View_Ortho(view, _GodRayW, _GodRayH);
 	bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
 
@@ -2407,7 +2639,7 @@ bool GpuLight_Submit_God_Rays_March(uint16_t view_id, int world_w, int world_h, 
 	bgfx::setUniform(_GodRayProj, proj_params);
 	bgfx::setUniform(_GodRaySun, sun_params);
 	bgfx::setUniform(_GodRayColor, color_params);
-	if (!Submit_Full_Quad(view, _BloomProg, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A, _GodRayW, _GodRayH)) {
+	if (!Submit_Full_Quad(view, _BloomProg, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A, active_w, active_h)) {
 		return false;
 	}
 	_GodRayDrawn = true;
@@ -2457,7 +2689,7 @@ void GpuLight_Submit_God_Rays_Composite(uint16_t view_id, int origin_x, int orig
 	for (int pi = 0; pi < piece_count; ++pi) {
 		GpuPostRect const & p = pieces[pi];
 		int sx = 0, sy = 0, sw = 0, sh = 0;
-		if (!Clamp_NonNegative_Scissor(p.X0, p.Y0, p.X1, p.Y1, sx, sy, sw, sh)) {
+		if (!Scene_Scissor(p.X0, p.Y0, p.X1, p.Y1, sx, sy, sw, sh)) {
 			continue;
 		}
 		bgfx::setScissor(uint16_t(sx), uint16_t(sy), uint16_t(sw), uint16_t(sh));

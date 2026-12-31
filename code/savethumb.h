@@ -9,24 +9,52 @@
 
 #pragma once
 
-#include <string>
+#include "shellvideo.h"
 
+#include <cstdint>
+#include <string>
+#include <vector>
+
+class FileEntryClass;
 class MapPreviewClass;
 
-/*
- * A saved game's thumbnail is the rendered map preview of the battlefield it was saved on,
- * kept beside the save under the same name with a .PRV extension. It is drawn from the map
- * alone, never from the synchronized game state, so taking one cannot disturb a multiplayer
- * match, and it needs no screenshot of the frame, so it costs no stall at 4K.
- *
- * A save without a thumbnail, such as one made before they existed or copied by hand, is
- * still a perfectly good save; the picker simply has no picture to show for it.
- */
+struct SaveArtType
+{
+	int Side = -1;
+	int Campaign = -1;
+	unsigned Step = 0;
+	bool Skirmish = false;
+	uint32_t Seed = 0;
+};
+
+SaveArtType Save_Art(int type, bool tour, char const * house, int campaign, unsigned step, uint32_t time);
+SaveArtType Save_Art(FileEntryClass const & entry);
+
+char const * Save_Kind_Label(int game_kind, bool is_wdt = false);
+
+// Hide the placeholder for an unnamed map in the UI only.
+std::string Save_Display_Title(std::string title);
+
+// The optional .PRV holds a briefing still or a map preview, independent of the save stream.
+bool Preview_Pixels(MapPreviewClass & preview, std::vector<uint32_t> & pixels, int & width, int & height);
+bool Current_Save_Pixels(std::vector<uint32_t> & pixels, int & width, int & height);
+bool Save_Archive_Pixels(char const * save_file, std::vector<uint32_t> & pixels, int & width, int & height,
+	SaveArtType const & art, std::string const & title, bool * is_movie = nullptr);
+
+struct SaveMediaType : ShellMovieLoopType
+{
+	std::vector<uint32_t> Map;
+	int MapWidth = 0;
+	int MapHeight = 0;
+};
+
+// Populate once per focused slot, passing nullptr for the current battlefield.
+void Save_Focus_Media(char const * save_file, SaveArtType const & art, std::string const & title, SaveMediaType & media, bool animate);
 
 /// The file a save's thumbnail is kept in.
 std::string Save_Thumbnail_Name(char const * save_file);
 
-/// Renders the loaded map and files its picture beside the save.
+// Files the current scenario picture beside the save.
 bool Save_Thumbnail_Write(char const * save_file);
 
 /// Removes a save's thumbnail along with the save.
@@ -34,6 +62,3 @@ void Save_Thumbnail_Delete(char const * save_file);
 
 /// Loads a save's thumbnail into a preview, ready for the picker to draw.
 bool Save_Thumbnail_Read(char const * save_file, MapPreviewClass & preview);
-
-/// Reads up to max_bytes of raw OPV1 RGB565 surface bytes as uppercase hex (empty if missing/invalid).
-std::string Save_Thumbnail_Read_Hex(char const * save_file, size_t max_bytes = 256);

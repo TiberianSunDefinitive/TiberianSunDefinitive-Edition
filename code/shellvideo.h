@@ -18,15 +18,35 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 struct IMFAttributes;
+struct IMFSourceReader;
+struct IMFMediaBuffer;
+struct IMFMediaType;
+
+struct ShellVideoFormatType {
+	int SourceWidth = 0;
+	int SourceHeight = 0;
+	long Stride = 0;
+	int X = 0;
+	int Y = 0;
+	int Width = 0;
+	int Height = 0;
+	bool Bt709 = true;
+	bool FullRange = false;
+
+	void Read(IMFSourceReader * reader, IMFMediaType * type);
+	bool Copy_Nv12(IMFMediaBuffer * buffer, std::vector<uint8_t> & planes) const;
+};
 
 // Configures Media Foundation source reader attributes to decode shell preview video in
 // software (RGB32 or NV12 on the CPU) without DXVA hardware transforms or a D3D device manager.
@@ -129,6 +149,64 @@ inline void Shell_Yuv_To_Rgb(int y, int cb, int cr, bool bt709, bool fullrange, 
 	r = q(rr);
 	g = q(gg);
 	b = q(bb);
+}
+
+
+// A save always opens on the same frame. Spread retries across the interior of the
+// clip so a fade does not leave a black preview.
+inline int Shell_Still_Frame(int frames, uint32_t seed, unsigned attempt)
+{
+	if (frames <= 1) return(0);
+	uint32_t const pick = (seed % 800u + attempt * 317u) % 800u + 100u;
+	return((int)((uint64_t)pick * frames / 1000u));
+}
+
+
+// A silent preview retains at most 24 native frames and 24 MiB of decoded pixels.
+struct ShellMovieLoopType
+{
+	struct Reader
+	{
+		virtual ~Reader() = default;
+		virtual bool Advance(ShellMovieLoopType & loop) = 0;
+	};
+
+	std::unique_ptr<Reader> Decoder;
+	std::vector<std::vector<uint32_t>> Frames;
+	int Width = 0;
+	int Height = 0;
+	float Fps = 0;
+
+	static int Frame_Limit(int width, int height)
+	{
+		if (width <= 0 || height <= 0 || width > 1280 || height > 960) return(0);
+		size_t const count = (24u * 1024 * 1024 / sizeof(uint32_t)) / ((size_t)width * height);
+		return(count < 24 ? (int)count : 24);
+	}
+
+	void Advance(void)
+	{
+		if (Decoder && !Decoder->Advance(*this)) Decoder.reset();
+	}
+
+	int Frame_Index(double elapsed_seconds) const
+	{
+		double const frame = elapsed_seconds * Fps;
+		if (Frames.size() < 2 || frame <= 0 || !std::isfinite(frame)) return(0);
+		if (Decoder && frame >= Frames.size()) return((int)Frames.size() - 1);
+		return((int)std::fmod(frame, (double)Frames.size()));
+	}
+};
+
+
+// Expand a VQA or save preview pixel to opaque ARGB.
+inline uint32_t Shell_Still_Pixel(uint16_t p, bool is565)
+{
+	unsigned const r = (p >> (is565 ? 11 : 10)) & 31;
+	unsigned const g = (p >> 5) & (is565 ? 63 : 31);
+	unsigned const b = p & 31;
+	unsigned const green = is565 ? (g << 2) | (g >> 4) : (g << 3) | (g >> 2);
+	return(0xFF000000u | ((r << 3 | r >> 2) << 16) | (green << 8) | (b << 3 | b >> 2));
 }
 
 

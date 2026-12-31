@@ -194,6 +194,8 @@ int main(int argc, char **)
 		int org_unmatched = 0;
 		int org_turned_bad = 0;
 		int org_non_rect = 0;
+		int org_boxy = 0;
+		int fill[2] = {};			// Percent of the box taken, plateaus counted, of the wide ones.
 		for (int n = 0; n < 5000; n++) {
 			Shape oshape;
 			if (!Draw_Shape(oshape, TOP_MIN + n % (TOP_MAX - TOP_MIN + 1), 2 + n % 2, org_rng, true)) continue;
@@ -213,6 +215,11 @@ int main(int argc, char **)
 					}
 				}
 			}
+			if (Is_Boxy(oshape)) org_boxy++;
+			if (std::min(maxx - minx, maxy - miny) + 1 >= SMALL_BOX) {
+				fill[0] += 100 * count / ((maxx - minx + 1) * (maxy - miny + 1));
+				fill[1]++;
+			}
 			if (count < (maxx - minx + 1) * (maxy - miny + 1)) org_non_rect++;
 
 			for (int copy = 1; copy < 4; copy++) {
@@ -222,6 +229,18 @@ int main(int argc, char **)
 		}
 		Check(org_drawn > 1500 && org_planned == org_drawn && org_unmatched == 0 && org_turned_bad == 0 && org_non_rect > org_drawn / 2,
 			"organic multi-lobe half plateaus close cleanly and remain symmetric");
+		Check(org_boxy == 0 && fill[1] > 1000 && fill[0] < FILL_MAX * fill[1], "no joined outline reads as a box");
+
+		// A plain box with its corners cut by one is what a joined outline must not be, a long wall neither.
+		Shape box;
+		box.W = box.H = 14 + 2 * PAD;
+		box.Top.assign(static_cast<std::size_t>(box.W) * box.H, 0);
+		for (int y = PAD; y < PAD + 14; y++) {
+			for (int x = PAD; x < PAD + 14; x++) {
+				box.Top[y * box.W + x] = (x == PAD || x == PAD + 13) && (y == PAD || y == PAD + 13) ? 0 : 1;
+			}
+		}
+		Check(Is_Boxy(box), "a box with cut corners is refused");
 	}
 	return Failures == 0 ? 0 : 1;
 }

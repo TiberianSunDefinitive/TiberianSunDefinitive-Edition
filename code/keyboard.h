@@ -61,6 +61,9 @@ class WWKeyboardClass
 		char To_ASCII(unsigned short num);
 		bool Down(unsigned short key);
 
+		// Where the mouse button waiting next was pressed or let go of. False when none waits next.
+		bool Next_Mouse_Point(int & x, int & y) const;
+
 		/* Define the main hook for the message processing loop.					*/
 		int Message_Handler(HWND hwnd, UINT message, UINT wParam, LONG lParam);
 
@@ -609,7 +612,7 @@ enum KeyNumType {
 	KN_PERIOD = VK_NONE_BE,
 	KN_PGDN = VK_NEXT,
 	KN_PGUP = VK_PRIOR,
-	KN_PRNTSCRN = VK_PRINT,
+	KN_PRNTSCRN = VK_SNAPSHOT,
 	KN_Q = VK_Q,
 	KN_R = VK_R,
 	KN_RALT = VK_MENU,

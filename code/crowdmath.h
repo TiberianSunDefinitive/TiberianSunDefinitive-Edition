@@ -24,6 +24,10 @@ namespace CrowdMath {
 	constexpr int BLOCK_CELLS = 8;
 	constexpr int MAX_PEDESTRIANS = 288;
 	constexpr float TWO_PI = 6.283185307179586f;
+	constexpr float PED_AVOID_RADIUS_CELLS = 0.70f;
+	constexpr float MIN_PED_SEP_CELLS = 0.34f;
+	constexpr float SIM_CROWD_SEP_CELLS = 0.36f;
+	constexpr float SIDEWALK_LANE_SPREAD_CELLS = 0.28f;
 
 	enum DensitySetting : uint8_t {
 		DENSITY_OFF = 0,
@@ -46,8 +50,38 @@ namespace CrowdMath {
 		STATE_FLEE = 3,
 		STATE_SHELTERING = 4,
 		STATE_DYING = 5,
-		STATE_CORPSE = 6
+		STATE_CORPSE = 6,
+		STATE_IDLE = 7
 	};
+
+	enum class Gait : uint8_t { Ready, Walk, Run, Prone };
+
+	constexpr Gait Pedestrian_Gait(ActorState state, bool civilian)
+	{
+		if (state == STATE_STARTLED) {
+			return civilian ? Gait::Ready : Gait::Prone;
+		}
+		if (state == STATE_IDLE || state == STATE_CROSSWALK_WAIT) {
+			return Gait::Ready;
+		}
+		return civilian && state == STATE_FLEE ? Gait::Run : Gait::Walk;
+	}
+
+
+	constexpr float Pedestrian_Speed(float base, bool fleeing, bool storm, bool rain)
+	{
+		if (fleeing) {
+			return base * (storm ? 2.15f : 1.85f);
+		}
+		return base * (rain ? 0.96f : 0.80f);
+	}
+
+
+	constexpr float Stride_Radians_Per_Second(float speed, bool fleeing)
+	{
+		return fleeing ? 13.5f : TWO_PI * speed / 0.54f;
+	}
+
 
 	enum DeathKind : uint8_t {
 		DEATH_COLLAPSE = 0,
@@ -124,13 +158,6 @@ namespace CrowdMath {
 		uint8_t DominantZone = UZONE_GENERAL;
 		float Heat = 0.0f;
 		float AllClearTimer = 120.0f;
-		float SampleSpawnX = 0.0f;
-		float SampleSpawnY = 0.0f;
-		float SampleHubX = 0.0f;
-		float SampleHubY = 0.0f;
-		float SampleShelterX = 0.0f;
-		float SampleShelterY = 0.0f;
-		int SampleShelterBuildingID = -1;
 		uint32_t Stamp = 0;
 	};
 
@@ -359,8 +386,13 @@ namespace CrowdMath {
 	{
 		is_commercial = false;
 		is_subway = false;
-		if (ini_name == nullptr || ini_name[0] == '\0') {
-			return can_be_occupied ? 2u : 0u;
+		if (is_tech || ini_name == nullptr || !*ini_name || Starts_With_NoCase(ini_name, "ABAN")
+			|| Starts_With_NoCase(ini_name, "PT") || Starts_With_NoCase(ini_name, "RUIN")
+			|| Starts_With_NoCase(ini_name, "TKPLZ1") || Str_Eq_NoCase(ini_name, "CITY19")) {
+			return 0u;
+		}
+		if (Starts_With_NoCase(ini_name, "CA00")) {
+			return ini_name[4] == '0' && ini_name[5] >= '1' && ini_name[5] <= '6' ? 3u : 0u;
 		}
 
 		// Tokyo transit & high-footfall Blue Zone landmarks.
@@ -377,7 +409,7 @@ namespace CrowdMath {
 			|| Starts_With_NoCase(ini_name, "TKDPT") || Starts_With_NoCase(ini_name, "TKZAK")
 			|| Starts_With_NoCase(ini_name, "TKAKI") || Starts_With_NoCase(ini_name, "TKKNB")
 			|| Starts_With_NoCase(ini_name, "TKIZK") || Starts_With_NoCase(ini_name, "TKSHP")
-			|| Starts_With_NoCase(ini_name, "TKCINE") || Starts_With_NoCase(ini_name, "TKSU")
+			|| Starts_With_NoCase(ini_name, "TKCINE") || Starts_With_NoCase(ini_name, "TKSUPR")
 			|| Starts_With_NoCase(ini_name, "TKHTL")) {
 			is_commercial = true;
 			return 7u;
@@ -391,25 +423,24 @@ namespace CrowdMath {
 			is_commercial = Starts_With_NoCase(ini_name, "TKCRP") || Starts_With_NoCase(ini_name, "TKOFC");
 			return 6u;
 		}
-		if (Starts_With_NoCase(ini_name, "TK")) {
+		if (Starts_With_NoCase(ini_name, "TKMNS") || Starts_With_NoCase(ini_name, "TKDANC")
+			|| Starts_With_NoCase(ini_name, "TKAPR") || Starts_With_NoCase(ini_name, "TKHOS")
+			|| Starts_With_NoCase(ini_name, "TKSHT") || Starts_With_NoCase(ini_name, "TKPEN")
+			|| Starts_With_NoCase(ini_name, "TKSENT") || Starts_With_NoCase(ini_name, "TKSHRN")
+			|| Starts_With_NoCase(ini_name, "TKTMPL") || Starts_With_NoCase(ini_name, "TKMEDI")
+			|| Starts_With_NoCase(ini_name, "TKATRM") || Starts_With_NoCase(ini_name, "TKPFRY")) {
 			return 4u;
 		}
 
-		// Stock Tiberian Sun & PNW urban buildings.
+		// Stock civilian buildings.
 		if (Starts_With_NoCase(ini_name, "CITY")) {
 			is_commercial = true;
 			return 5u;
 		}
-		if (Starts_With_NoCase(ini_name, "CAHOSP") || Starts_With_NoCase(ini_name, "CA00")) {
+		if (Starts_With_NoCase(ini_name, "CAHOSP")) {
 			return 3u;
 		}
-		if (Starts_With_NoCase(ini_name, "PT")) {
-			return 3u;
-		}
-		if (can_be_occupied || is_tech) {
-			return 2u;
-		}
-		return 0u;
+		return can_be_occupied && Starts_With_NoCase(ini_name, "CIV") ? 2u : 0u;
 	}
 
 	inline bool Block_Is_Urban_Viable(WardBlock const & blk)
@@ -420,8 +451,7 @@ namespace CrowdMath {
 		if (blk.Contamination > 2u || blk.Tiberium > 4u) {
 			return false;
 		}
-		// Require actual civic presence (buildings, hubs, or paved/sidewalk streetscape) so wilderness stays clear.
-		return blk.HubScore > 0u || blk.ShelterCount > 0u || blk.Sidewalk >= 3u;
+		return blk.HubScore > 0u && blk.ShelterCount > 0u;
 	}
 
 	inline float Block_Spawn_Weight(WardBlock const & blk, EnvironmentState const & env)
@@ -643,20 +673,6 @@ namespace CrowdMath {
 		float const away_bonus = std::clamp(d_threat_sh - d_threat_ped, -6.0f, 6.0f) * 0.65f;
 		float const subway_bonus = is_subway ? 2.6f : 0.0f;
 		return 12.0f - d_ped * 1.05f + away_bonus + std::min(shelter_weight, 4.0f) * 0.45f + subway_bonus;
-	}
-
-	// Calm pedestrians yield when crossing against a red vehicle/pedestrian signal phase.
-	inline bool Crosswalk_Must_Wait(int signal_frame, bool is_ped_signal, ActorState state)
-	{
-		if (state != STATE_CALM && state != STATE_CROSSWALK_WAIT) {
-			return false;
-		}
-		if (is_ped_signal) {
-			// TrafficSignal::Mode::BC_PED_*: frames 4 and 5 are red-stop for traffic (walk ok), 0..3 traffic flows.
-			return signal_frame < 4;
-		}
-		// TrafficSignal::Mode::CYCLE_EW/NS: frame 0 green (cars moving), frame 2..3 red (safe to cross).
-		return signal_frame == 0 || signal_frame == 1;
 	}
 
 	// Deterministic muted urban autumn wardrobe & rain umbrella palette (no neon clown colours).

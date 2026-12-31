@@ -57,6 +57,7 @@
 #include "_timer.h"
 #include "_uicontrol.h"
 #include "_xmouse.h"
+#include "conquer.h"
 #include "dbgprint.h"
 #include "dialog.h"
 #include "font.h"
@@ -1180,6 +1181,8 @@ void MessageListClass::Draw(void)
 {
 	char txt[2] = {0,0};
 
+	bool const suppress_shot_toast = ScreenCapture_Suppress_Toast();
+
 	/*
 	 * With the v2 HUD the in-game list is drawn in its style. The lines, their timing and the
 	 * typing are untouched; only the drawing is handed over.
@@ -1189,6 +1192,9 @@ void MessageListClass::Draw(void)
 		int count = 0;
 		for (GadgetClass * gadget = MessageList; gadget != NULL && count < 24; gadget = (GadgetClass *)gadget->Get_Next()) {
 			TextLabelClass * label = (TextLabelClass *)gadget;
+			if (suppress_shot_toast && (int)label->UserData2 == SCREENSHOT_MESSAGE_ID) {
+				continue;
+			}
 			lines[count].Text = label->Text;
 			lines[count].Color = label->Color;
 			lines[count].Remaining = (label->UserData1 != 0) ? std::max(0, (int)label->UserData1 - Message_Ticks()) : -1;
@@ -1228,7 +1234,17 @@ void MessageListClass::Draw(void)
 		Show_Mouse();
 	}
 	if (MessageList) {
-		MessageList->Draw_All();
+		if (!suppress_shot_toast) {
+			MessageList->Draw_All();
+		} else {
+			for (GadgetClass * gadget = MessageList; gadget != NULL; gadget = (GadgetClass *)gadget->Get_Next()) {
+				TextLabelClass * label = (TextLabelClass *)gadget;
+				if ((int)label->UserData2 == SCREENSHOT_MESSAGE_ID) {
+					continue;
+				}
+				label->Draw_Me(true);
+			}
+		}
 	}
 
 }	// end of Draw

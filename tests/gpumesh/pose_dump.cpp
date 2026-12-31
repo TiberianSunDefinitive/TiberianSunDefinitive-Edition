@@ -338,7 +338,9 @@ void Write_Vehicle(std::FILE * out, Model const & model, int frames, float strid
 	float turret_x = 0.0f;
 	for (int n = 0; n < model.Count; ++n) {
 		wheel = std::max(wheel, (parts.Role[n] == ROLE_WHEEL) ? parts.Radius[n] : 0.0f);
-		turret_x = (parts.Role[n] == ROLE_TURRET) ? model.Pivots[n][0] : turret_x;
+		for (int k = n; parts.Role[n] == ROLE_TURRET && k >= 0; k = model.Parents[k]) {
+			turret_x += model.Pivots[k][0];
+		}
 	}
 	double const way = (stride > 0.0f) ? double(stride) : ((wheel > 0.0f) ? 2.0 * double(PI_F) * double(wheel) : ((parts.BeltPitch > 0.0f) ? 12.0 * double(parts.BeltPitch) : 20.0));
 	std::string belts;
@@ -536,7 +538,8 @@ int main(int argc, char ** argv)
 	}
 	std::fprintf(out, "],\n\"gait\":{\"name\":\"%s\"", g_gaits[own].Name);
 	for (GaitField const & f : FIELDS) {
-		std::fprintf(out, ",\"%s\":%g", f.Name, double(g_gaits[own].*f.Value));
+		double const val = double(g_gaits[own].*f.Value);
+		std::fprintf(out, ",\"%s\":%g", f.Name, val);
 	}
 	std::fputs("}}\n", out);
 	bool const ok = std::ferror(out) == 0;

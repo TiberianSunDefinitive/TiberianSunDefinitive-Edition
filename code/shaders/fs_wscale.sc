@@ -170,13 +170,13 @@ void main()
 		discard;
 	}
 	if (u_wsVeh.z > 0.0) {
-		// Vehicles only: the texel under the pixel must be a GPU voxel's.
+		// Voxel 160 and MESH_MATERIAL 161..191 share the geometry pass.
 		vec2 g = floor(p) - u_wsVeh.xy;
 		float cls = 0.0;
 		if (g.x >= 0.0 && g.y >= 0.0 && g.x < u_wsVeh.z && g.y < u_wsVeh.w) {
 			cls = texture2DLod(s_geom, (g + 0.5) / u_wsVeh.zw, 0.0).a * 255.0;
 		}
-		if (abs(cls - 160.0) > 0.5) {
+		if (cls < 159.5 || cls > 191.5) {
 			discard;
 		}
 	}

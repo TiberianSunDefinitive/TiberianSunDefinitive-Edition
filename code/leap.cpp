@@ -234,7 +234,7 @@ boolean STDMETHODCALLTYPE LeapLocomotionClass::Process(void)
 	bool const is_side_step = CliffLeap::Is_Side_Step(ground_delta, LEVEL_LEPTON_H);
 	if (!is_side_step && LinkedTo->RTTI == RTTI_UNIT) {
 		UnitClass const & unit = *static_cast<UnitClass const *>(LinkedTo);
-		LeapFX::Progress(unit, Is_Spring(), Tick, flight.Lead, flight.Air);
+		LeapFX::Progress(unit, Is_Spring(), Tick, flight, From, To);
 		if (Tick == flight.Lead + 1) {
 			LeapFX::Takeoff(unit, Is_Spring(), Coord_At(flight, flight.Lead));
 		}
@@ -427,8 +427,9 @@ LayerType STDMETHODCALLTYPE LeapLocomotionClass::In_Which_Layer(void)
 
 
 /// <summary>
-/// Pitches the body along the arc: nose up while rising, nose down while falling. Drawing uses it, and so
-/// does TechnoClass::Turret_Coord for where a shot fired in mid air starts.
+/// Pitches the body along the arc: nose up while rising, nose down while falling. TechnoClass::Turret_Coord uses it
+/// for where a shot fired in mid air starts. A hull is drawn with the tilt of LeapFX::Hull_Pose, which runs between
+/// ticks and on into the landing, and this one is only for a leap that has not reported there yet (a loaded game).
 /// </summary>
 Matrix3D STDMETHODCALLTYPE LeapLocomotionClass::Draw_Matrix(int * key)
 {
@@ -438,6 +439,9 @@ Matrix3D STDMETHODCALLTYPE LeapLocomotionClass::Draw_Matrix(int * key)
 	}
 	if (key != NULL) {
 		*key = -1;
+		if (LinkedTo->RTTI == RTTI_UNIT && LeapFX::Tilts(*static_cast<UnitClass const *>(LinkedTo))) {
+			return(base);
+		}
 	}
 
 	CliffLeap::Flight const flight = Flight_Plan();

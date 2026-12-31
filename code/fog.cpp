@@ -379,16 +379,26 @@ void Draw_Fogged_Objects(Rect const & rect)
 				int base_b, base_tb, base_ab, base_r, base_g, base_bl;
 				cellptr->Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
 				ConvertClass * drawer = type->Ground_Drawer((base_drawer != NULL) ? base_drawer : cellptr->Drawer);
-				if (type != NULL && type->Fetch_RTTI() == RTTI_TERRAINTYPE && TiberiumFlora::Stage((TerrainTypeClass const *)type) > 0) {
-					ConvertClass * flora = TiberiumFlora::Drawer(*cellptr);
-					if (flora != NULL) drawer = flora;
-				}
-				if (type != NULL && type->Fetch_RTTI() == RTTI_TERRAINTYPE && ((TerrainTypeClass const *)type)->Is_Living()) {
-					ConvertClass * const living = ((TerrainTypeClass const *)type)->Living_Drawer(*cellptr);
-					if (living != NULL) drawer = living;
+				int tint = base_tb;
+				if (type != NULL && type->Fetch_RTTI() == RTTI_TERRAINTYPE) {
+					TerrainTypeClass const * const ttype = (TerrainTypeClass const *)type;
+					if (ttype->IsTiberiumSpawn && !ttype->Is_Living()) {
+						drawer = TiberiumDrawer;
+						tint = base_b;
+						xy -= Point2D(0, 16);
+					} else {
+						if (TiberiumFlora::Stage(ttype) > 0) {
+							ConvertClass * flora = TiberiumFlora::Drawer(*cellptr);
+							if (flora != NULL) drawer = flora;
+						}
+						if (ttype->Is_Living()) {
+							ConvertClass * const living = ttype->Living_Drawer(*cellptr);
+							if (living != NULL) drawer = living;
+						}
+					}
 				}
 
-				Draw_Shape(*LogicalSurface, *drawer, shape, shapenum, xy, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, base_tb);
+				Draw_Shape(*LogicalSurface, *drawer, shape, shapenum, xy, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, tint);
 
 				if (DrawShapeShadows) {
 					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum + shape->Get_Count() / 2, xy, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZWRITE), NULL, zadjust - (cellptr->Is_Tile_Rock_Slope() ? TreeLift::SHADOW_NEARER : 2), ZGRAD_GROUND, NORMAL_LIGHT);

@@ -64,6 +64,11 @@ bool Video_Shell_Presenting(void);
 // The holotable has handed its frame over to the 16-bit surface (or is gone): a present that falls due now
 // shows the 16-bit surface, not the holotable frame again.
 void Video_Shell_Stop(void);
+// Full-screen GPU movie presentation (gpumovie.h): draws into the scene target with no 16-bit
+// surface upload. Returns true when the device was recreated during the present.
+bool Video_Movie_Available(void);
+bool Video_Present_Movie(void);
+void Video_Movie_Stop(void);
 void Video_Apply_Display_Options(void);
 // HDR10 output as the options screen shows it (bgfxbackend.cpp follows the display and the settings).
 struct VideoHdrStatus
@@ -135,6 +140,8 @@ void Video_Set_Tactical_Zoom(float shownx, float showny, float shownwidth, float
 void Video_Set_Tactical_Zoom_Origin(double map_x, double map_y, bool gliding);
 // A new match or load: the zoom is off until published again, and the held zoomed frame is forgotten.
 void Video_Reset_Tactical_Zoom(void);
+// A map is loaded: the targets of every stop of the zoom are made with its first picture.
+void Video_Match_Begins(void);
 // Marks the interface scope drawn over the finished battlefield (buttons, messages, tooltip):
 // while the view is zoomed, what it draws is kept at native size instead of being magnified.
 void Video_Ui_Screen_Layer(bool on);

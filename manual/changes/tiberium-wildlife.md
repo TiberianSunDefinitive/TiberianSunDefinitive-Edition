@@ -89,4 +89,4 @@ On generated maps the existing "Tiberium life" setting turns them on and off. Ca
 
 Some of them glow faintly at night, and the Storm Cyst and the Ion Kite during ion storms. True-color pictures of the Tiberium Floater, the Tiberium Fiend and the visceroids, where installed, glow the same way and show their full detail when zoomed in. The Floater and the Fiend can come in several looks, one for each animal.
 
-Modders can give any vehicle or infantry type a behavior with `WildBehavior=` and a light of its own with `WildGlow=`. More than one true-color picture beside an SHP (`NAME.TC32`, `NAME_2.TC32` and so on) gives a type several looks. See the Tiberium creatures page.
+Modders can give any vehicle or infantry type a behavior with `WildBehavior=` and a light of its own with `WildGlow=`. More than one true-color picture beside an SHP (`NAME.TC32`, `NAME_2.TC32` and so on) gives a type several looks. The Young Floater, Cascade Siphon and Ion Kite honor weapon-specific sound replacements. Each species can also have a separate death sound. See the Tiberium creatures page.

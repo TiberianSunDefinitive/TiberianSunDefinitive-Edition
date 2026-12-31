@@ -84,6 +84,17 @@ static constexpr SiteType SITES[] = {
 
 static constexpr int SITE_COUNT = (int)(sizeof(SITES) / sizeof(SITES[0]));
 
+// Diagram anchors for Epic's example matchmaking regions, independent of the relay chosen for a connection.
+static constexpr SiteType EPIC_REGIONS[] = {
+	{ 41.0, -115.0, "US WEST" },
+	{ 37.0,  -99.0, "US CENTRAL" },
+	{ 35.0,  -81.0, "US EAST" },
+	{-13.0,  -64.0, "SOUTH AMERICA" },
+	{ 46.0,   19.0, "EUROPE" },
+};
+
+static constexpr unsigned EPIC_INK = 0x49DEFF;
+
 static constexpr ViewPoseType VIEWS[] = {
 	{ -38.0, 56.0 },
 	{ 16.0, 25.0 },

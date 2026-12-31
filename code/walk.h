@@ -61,6 +61,9 @@ class WalkLocomotionClass : public LocomotionClass, public IPiggyback
 		void Movement_AI(bool first_pass);
 		bool Mark_Head_To(Coord const & coord);
 
+		// The locomotor that waits below this one, if there is any.
+		ILocomotion * Carried(void) const {return(Piggybacker.GetInterfacePtr());}
+
 	private:
 		/*
 		 * This is the ultimate coordinate that the infantry is walking to. However many cells

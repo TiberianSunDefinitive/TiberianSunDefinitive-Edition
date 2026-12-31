@@ -50,20 +50,40 @@ The lobby stays closed when another program uses its port or when Windows cannot
 
 ## Online settings
 
-The Online page of the options and the lobby's settings window carry the settings of the CnCNet client's own CnCNet tab: skipping the name prompt, staying connected outside the lobby, writing the game's folder to the registry, detailed Discord status, game invitations from friends only, no pop-ups for private messages, who may send private messages, and which other games' rooms to list. The player's name and the local network's lobby and match ports are typed in on the same page. Every machine on a network must use the same lobby port; a match is played on the match port its host set. In the lobby, clicking a player starts a private message, and the chat takes `/msg`, `/friend`, `/unfriend`, `/invite` and `/help`.
+By default, the main menu signs in to CnCNet with your active player profile. Other players can see your nickname. The game adjusts it to fit CnCNet's 16-character limit and naming rules. To change it, use **Player Profiles**. The main menu counts compatible rooms with a free seat, including passworded rooms.
+
+Under **Options > Online**, turn off **Stay connected outside the lobby** to disconnect on leaving the lobby and stop background sign-in. Turn off **Connect automatically** to choose when to sign in. The **Internet** group links to Epic's terms and privacy policy.
+
+The online settings also control private messages, join notifications, other games in the room list and local network ports. Everyone on a local network needs the same lobby port. The host sets the match port.
+
+## Invite a friend
+
+1. Choose **Invite a Friend** from Multiplayer (`Q`), the CnCNet lobby or a room you host. Use the list on the left or press `Tab` to change services.
+2. Under Discord or Epic Games, select a friend and choose **Host & Invite**. For Steam or a room code, use the button described below. This opens CnCNet room setup. Check any selected recipient, set an optional password, then confirm. If you already host a room, select the friend and choose **Invite**.
+3. The guest accepts the invitation or pastes a room code. The game looks for the host on CnCNet and joins the room. Both players need the same game version and rules. The match uses the room's CnCNet relay.
+
+| Method | What you need |
+| --- | --- |
+| [Discord](/using/discord-invites/) | Link Discord through the bridge and enable Discord status and invites. Choose a friend from the list. |
+| Epic Games | Both players select **Sign In to Epic** on this tab once and allow the game to see their friends. Sign-in opens in the web browser. Only friends who have done the same appear. To receive an invitation, a friend must be in the menus. |
+| Steam | Select **Host & Open Steam Chat**, or **Copy & Open Steam Chat** if you already host a room. The game copies a room code and opens your Steam friends list. Paste the code into a chat. The guest copies it and chooses **Steam** and **Paste & Join**. Neither player needs to own a game on Steam. A Steam-enabled build launched through Steam lets you select a friend in the overlay instead. |
+| Room Code | Select **Host & Copy Code** or **Copy Room Code**. Send it privately. The guest chooses **Room Code** and **Paste & Join**. This works without a linked social account. While the code is active, the tab also shows it as a [QR code](#scan-a-room-code). |
+
+**Keep invitations private.** Anyone with a valid code can request entry, including to a passworded room. The host sends the password to the invited game automatically through an encrypted exchange. The code itself carries no password. CnCNet still receives the password when the guest joins. Codes last up to five minutes. **Revoke Invites** stops new requests. It cannot take back a password a guest has already received. Leaving, filling the room or starting the match also ends invitations.
+
+### Scan a room code
+
+The QR code on the **Room Code** tab contains the same text as **Copy Room Code**. Scan it with a phone camera, then send the text to the guest's PC through any messaging app. Scanning it does not join the room. The guest still needs **Paste & Join** in the game. Copy or share the scanned text; do not use a web search that the camera app may offer, because that sends the code to the search service.
+
+The QR code disappears when the code expires or you revoke it. Close the tab while streaming, because viewers can scan it.
+
+The chat command `/invite NAME` sends a room notice only. You can also click a player to send a private message or use `/msg`, `/friend`, `/unfriend` and `/help`.
 
 ## Discord
 
-With the Discord app running on the same machine, local Discord IPC shows what you are playing on your profile, and a room you host displays its size and a Join button (`TSJ1` ticket). A friend who clicks Join gets a Join a friend entry in the main menu, which opens the right lobby and prompts before joining the room. The ticket holds a random room token, the build id and a rules digest, and never an address or a name. **Show detailed status in Discord** turns status off, and **Discord invites** underneath turns invitations off.
+With **Discord status** on, Discord can show your lobby and player count. The optional bridge synchronizes room chat with a Discord lobby. Incoming lines start with `[Discord]`. When someone leaves, the host changes the shared chat code. A message sent during the change may miss the other side.
 
-When the optional `Discord/discord-bridge.exe` companion is installed, the CnCNet lobby also integrates with Discord Social SDK `v1.10.19337`:
-
-- **CONNECT DISCORD** (on Options -> Interface -> DISCORD, or when prompted in CnCNet) connects your Discord account via OAuth2 PKCE (`Discord/Profiles/discord_auth.ini`).
-- **INVITE DISCORD** inside a room opens a Discord friend browser with one-click invite sending, while incoming invites display an in-game **DISCORD INVITE** Join/Decline dialog.
-- Active online rooms bind to a synchronized Discord lobby (`TSRL2`) and relay Discord lobby chat messages into room chat as `[Discord] <author>: <text>`.
-- **DISCORD MATCH** in the online CnCNet lobby searches or creates a deterministic matchmaking lobby (`TSMM1-<build>-<rules>`), elects a host to create a 2-player CnCNet room, and moves both matched players together into the room automatically.
-
-[Discord invites](/using/discord-invites/) and [the Discord overlay](/using/discord-overlay/) cover setup, settings, and troubleshooting.
+To play one friend over an Epic relay instead, open [Private Play](/systems/private-play/) from **Epic Private Game**.
 
 ## Classic network lobby
 

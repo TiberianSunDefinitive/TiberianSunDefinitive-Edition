@@ -40,7 +40,10 @@ int main(void)
 	using TeamWaypoint::CellContentType;
 	using TeamWaypoint::Target_Gone;
 	CellContentType bare;
-	Check(Target_Gone(false, bare), "a ground team's step on a bare cell is over");
+	Check(Target_Gone(false, bare), "a ground team's step on a bare cell is over when another step follows");
+	Check(!Target_Gone(false, bare, false, false), "a terminal computer ground step on a bare staging cell stays active (FSGDI07)");
+	Check(Target_Gone(false, bare, false, true), "a terminal human ground step on a bare cell ends (GDI1A Airborne Rangers, NOD8A)");
+	Check(!Target_Gone(true, bare, false, true), "human-owned aircraft may still attack a bare cell");
 	Check(!Target_Gone(true, bare), "an aircraft team may attack a bare cell (drops, bombing runs)");
 	CellContentType object;
 	object.Object = true;

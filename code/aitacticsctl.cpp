@@ -1325,7 +1325,7 @@ namespace
 		if (t->IsConstructionYard) {
 			prio = has_engineer ? 300 : 220;
 		} else if (t->IsTemple || t->IsNukeSilo || t->IsEMPulseCannon || t->IsPlug || t->Upgrades > 0
-			|| t->SuperWeapon != SUPER_NONE || t->SuperWeapon2 != SUPER_NONE) {
+			|| t->SuperWeapon != SUPER_NONE || t->SuperWeapon2 != SUPER_NONE || t->SuperWeapon3 != SUPER_NONE) {
 			prio = 260;
 		} else if (t->ToBuild != RTTI_NONE) {
 			prio = has_engineer ? 240 : 200;
@@ -1919,7 +1919,7 @@ namespace
 			BuildingTypeClass const * t = b->Class;
 			int val = Worth(b);
 			if (t->IsTemple || t->IsNukeSilo || t->IsEMPulseCannon || t->IsPlug || t->Upgrades > 0
-				|| t->SuperWeapon != SUPER_NONE || t->SuperWeapon2 != SUPER_NONE) {
+				|| t->SuperWeapon != SUPER_NONE || t->SuperWeapon2 != SUPER_NONE || t->SuperWeapon3 != SUPER_NONE) {
 				val += 1800;
 			} else if (t->ToBuild == RTTI_UNITTYPE || t->IsConstructionYard) {
 				val += 1400;

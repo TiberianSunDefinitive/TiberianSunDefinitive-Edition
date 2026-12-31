@@ -468,10 +468,13 @@ bool Skirmish_Mode_Dialog(void)
 	if (Shell_Menu_Wanted()) {
 		int shell = Shell_Skirmish_Setup();
 		if (shell >= 0) {
-			Session.Write_MultiPlayer_Settings();
+			// The map editor has a setup of its own; what the player last chose for matches stays as it was.
+			if (!Shell_Live_Play_Page()) Session.Write_MultiPlayer_Settings();
 			return(shell == 1);
 		}
 	}
+	// The dialog below is skirmish only.
+	if (Shell_Live_Play_Page()) return(false);
 
 	// Legacy non-shell fallback: build and render previews only when the vector shell didn't run.
 	if (ModeMaps::Build_Missing()) {

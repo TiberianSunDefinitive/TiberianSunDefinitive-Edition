@@ -37,6 +37,7 @@ enum Env {
 	ENV_MUTATED,
 	ENV_PACIFICNW,
 	ENV_TOKYO,
+	ENV_BADLANDS,
 	ENV_COUNT
 };
 
@@ -162,7 +163,8 @@ constexpr float DEPTH_SIZE_LO = 0.6f;	// Size factor at depth 0 ...
 constexpr float DEPTH_SIZE_HI = 1.4f;	// ... and at depth 1.
 constexpr float MAX_POINT_RADIUS = 2.6f;	// The largest half width or radius of a flake, mote, streak or glint at depth 1, world pixels.
 constexpr float EXPOSURE_S = 0.045f;	// Motion blur: a streak is as long as the particle moves in this time.
-constexpr float DEVIL_HEIGHT_PX = 200.0f;	// Height of a dust devil's column.
+constexpr float DEVIL_HEIGHT_PX = 84.0f;
+constexpr float DEVIL_DRIFT = 0.24f;
 
 inline float Depth_Size(float depth)  { return DEPTH_SIZE_LO + (DEPTH_SIZE_HI - DEPTH_SIZE_LO) * std::clamp(depth, 0.0f, 1.0f); }
 inline float Depth_Speed(float depth) { return 0.75f + 0.5f * std::clamp(depth, 0.0f, 1.0f); }
@@ -175,18 +177,25 @@ inline float Blur_Length(float vx, float vy, float boost, float min_len)
 	return std::max(std::sqrt(vx * vx + vy * vy) * EXPOSURE_S * boost, min_len);
 }
 
-/// The dust devil column: its radius (pixels) at a height above its foot, and how much of the dust is left there.
-inline float Devil_Radius(float height_px)  { return 4.0f + 0.10f * height_px; }
+// Sand sweeps inward at ground level, then the lighter dust fans out in the wind.
+inline float Devil_Radius(float height_px)
+{
+	float const h = std::clamp(height_px, 0.0f, DEVIL_HEIGHT_PX);
+	float const skirt = std::max(0.0f, 1.0f - h / 23.0f);
+	return 6.0f + 21.0f * skirt * skirt + 0.12f * h;
+}
+
+
 inline float Devil_Density(float height_px)
 {
 	float const t = std::clamp(height_px / DEVIL_HEIGHT_PX, 0.0f, 1.0f);
-	float const u = std::clamp((t - 0.30f) / 0.70f, 0.0f, 1.0f);
-	return 1.0f - u * u * (3.0f - 2.0f * u);
+	return (1.0f - t) * (1.0f - 0.55f * t);
 }
-/// How dark the dust is at a height: darker than the ground at the foot, paling towards the top.
+
+
 inline float Devil_Shade(float height_px)
 {
-	return 0.20f + 0.40f * std::clamp(height_px / DEVIL_HEIGHT_PX, 0.0f, 1.0f);
+	return 0.78f + 0.31f * std::clamp(height_px / DEVIL_HEIGHT_PX, 0.0f, 1.0f);
 }
 
 inline KindInfo const * Kinds()
@@ -196,7 +205,7 @@ inline KindInfo const * Kinds()
 			//                                       rgb                      add    count size speed  drift alpha life night fog   fog rgb                heat strk sw    sr    sd    wind   look: len slant edge edge rgb flash
 			{"Tiberium dust",  STYLE_MOTE,        {0.55f, 0.95f, 0.42f},    true,  1500, 1.3f, -9,    0.9f, 0.85f, 14, 2.6f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {0, 0, 0, {0, 0, 0}, 0, 0, 2.5f}},
 			{"Pollen",         STYLE_MOTE,        {1.00f, 0.84f, 0.30f},    true,  2200, 1.6f, -6,    1.8f, 0.75f, 14, 1.2f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
-			{"Flurry",         STYLE_FLAKE,       {0.88f, 0.93f, 1.00f},    false, 900,  1.2f, 38,    0.8f, 0.85f, 12, 1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {0, 0, 0.60f, {0.50f, 0.62f, 0.82f}, 0}},
+			{"Flurry",         STYLE_FLAKE,       {0.88f, 0.93f, 1.00f},    false, 900,  1.2f, 38,    0.8f, 0.85f, 12, 1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.18f, 0.0f, 0.0f, 0.12f, {0, 0, 0.60f, {0.50f, 0.62f, 0.82f}, 0}},
 			{"Diamond dust",   STYLE_GLINT,       {0.80f, 0.94f, 1.00f},    true,  1400, 1.1f, 0,     0.0f, 1.00f, 4,  1.8f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
 			{"Ochre dust",     STYLE_MOTE,        {0.38f, 0.19f, 0.08f},    false, 2000, 1.5f, 0,     1.6f, 0.70f, 10, 1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.1f, 0.00f},
 			{"Teal spores",    STYLE_MOTE,        {0.30f, 0.95f, 0.80f},    true,  1100,  1.5f, -7,    0.6f, 0.90f, 14, 2.2f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {0, 0, 0, {0, 0, 0}, 0, 0, 3.0f}},
@@ -207,15 +216,15 @@ inline KindInfo const * Kinds()
 			{"Ground mist",    STYLE_BANK,        {0.86f, 0.84f, 0.52f},    false, 260,  150.0f, 0,   0.5f, 0.34f, 14, 1.0f, 0.12f, {0.86f, 0.84f, 0.52f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
 			{"Acid drizzle",   STYLE_RAIN,        {0.78f, 0.94f, 0.40f},    false, 1100,  0.6f, 480,   0.3f, 0.55f, 2,  1.0f, 0.12f, {0.34f, 0.42f, 0.22f}, 0, 0,    0.0f, 0.25f, 0.0f, 0.05f, {2.8f, 0, 0, {0, 0, 0}, 0}},
 			{"Acid shower",    STYLE_RAIN,        {0.86f, 0.98f, 0.34f},    false, 3400, 0.8f, 560,   0.5f, 0.80f, 2,  1.0f, 0.15f, {0.26f, 0.32f, 0.16f}, 0, 3.0f,  0.0f, 0.55f, 0.0f, 0.15f, {3.4f, 0, 0, {0, 0, 0}, 0.15f, 0, 0, {0.80f, 0.95f, 0.50f}}},
-			{"Spindrift",      STYLE_WIND_STREAK, {0.86f, 0.93f, 1.00f},    false, 6000, 0.8f, 330,   1.0f, 0.80f, 3,  1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.5f, 0.0f, 0.0f, 0.45f},
+			{"Spindrift",      STYLE_WIND_STREAK, {0.86f, 0.93f, 1.00f},    false, 6000, 0.8f, 330,   1.0f, 0.80f, 3,  1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.65f, 0.0f, 0.0f, 0.55f},
 			{"Ice fog",        STYLE_BANK,        {0.97f, 0.86f, 0.92f},    false, 340,  150.0f, 0,   0.4f, 0.38f, 14, 1.0f, 0.12f, {0.97f, 0.86f, 0.92f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
-			{"Whiteout",       STYLE_FLAKE,       {0.76f, 0.82f, 0.87f},    false, 20000, 1.1f, 70,    2.0f, 1.00f, 5,  1.0f, 0.50f, {0.76f, 0.82f, 0.87f}, 0, 0,    0.8f, 0.0f, 0.0f, 0.80f, {4.4f, 0, 0.50f, {0.55f, 0.64f, 0.80f}, 0}},
+			{"Whiteout",       STYLE_FLAKE,       {0.76f, 0.82f, 0.87f},    false, 20000, 1.1f, 70,    2.0f, 1.00f, 5,  1.0f, 0.50f, {0.76f, 0.82f, 0.87f}, 0, 0,    0.90f, 0.0f, 0.0f, 0.85f, {4.4f, 0, 0.50f, {0.55f, 0.64f, 0.80f}, 0}},
 			{"Heat shimmer",   STYLE_GLINT,       {1.00f, 0.92f, 0.68f},    true,  420,  0.9f, 0,     0.0f, 0.70f, 3,  1.0f, 0.10f, {1.00f, 0.84f, 0.52f}, 2.4f, 0, 0.0f, 0.0f, 0.0f, 0.00f},
-			{"Dust devil",     STYLE_DEVIL,       {0.90f, 0.72f, 0.46f},    false, 4500, 2.2f, 70,    0.7f, 0.85f, 4,  1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.2f, 0.0f, 0.2f, 0.25f},
+			{"Dust devil",     STYLE_DEVIL,       {0.90f, 0.69f, 0.49f},    false, 192, 13.0f, 36,    0.36f, 0.176f, 3.8f, 1.0f, 0.0f, {1, 1, 1},             0, 0,    0.2f, 0.0f, 0.2f, 0.25f},
 			{"Ochre storm",    STYLE_WIND_STREAK, {0.82f, 0.58f, 0.30f},    false, 3200, 0.8f, 420,   1.0f, 0.32f, 3,  1.0f, 0.45f, {0.75f, 0.50f, 0.25f}, 0, 0,    0.6f, 0.0f, 0.5f, 0.70f},
 			{"Dry lightning",  STYLE_NONE,        {0.95f, 0.72f, 1.00f},    false, 0,    0,    0,     0.0f, 0.00f, 10, 1.0f, 0.04f, {0.70f, 0.58f, 0.46f}, 0, 7.0f,  0.2f, 0.0f, 0.0f, 0.15f, {0, 0, 0, {0, 0, 0}, 0.20f, 0, 0, {0.96f, 0.80f, 1.00f}}},
-			{"Sleet",          STYLE_RAIN,        {0.50f, 0.68f, 0.86f},    false, 3800, 0.6f, 380,   0.7f, 0.70f, 2,  1.0f, 0.12f, {0.45f, 0.56f, 0.58f}, 0, 0,    0.0f, 0.30f, 0.0f, 0.10f, {1.0f, 2.5f, 0, {0, 0, 0}, 0}},
-			{"Wet snow",       STYLE_FLAKE,       {0.68f, 0.80f, 0.78f},    false, 8000, 1.7f, 55,    0.5f, 0.90f, 6,  1.0f, 0.14f, {0.46f, 0.58f, 0.52f}, 0, 0,    0.0f, 0.15f, 0.0f, 0.05f, {0.7f, 0, 0, {0, 0, 0}, 0}},
+			{"Sleet",          STYLE_RAIN,        {0.50f, 0.68f, 0.86f},    false, 3800, 0.6f, 380,   0.7f, 0.70f, 2,  1.0f, 0.12f, {0.45f, 0.56f, 0.58f}, 0, 0,    0.42f, 0.30f, 0.0f, 0.28f, {1.0f, 2.5f, 0, {0, 0, 0}, 0}},
+			{"Wet snow",       STYLE_FLAKE,       {0.68f, 0.80f, 0.78f},    false, 8000, 1.7f, 55,    0.5f, 0.90f, 6,  1.0f, 0.14f, {0.46f, 0.58f, 0.52f}, 0, 0,    0.32f, 0.15f, 0.0f, 0.20f, {0.7f, 0, 0, {0, 0, 0}, 0}},
 			{"Valley mist",    STYLE_BANK,        {0.50f, 0.80f, 0.72f},    false, 420,  150.0f, 0,   0.4f, 0.42f, 14, 1.0f, 0.10f, {0.50f, 0.80f, 0.72f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
 			{"Tiberium gas",   STYLE_BANK,        {0.66f, 0.80f, 0.22f},    false, 360,  150.0f, 0,   0.5f, 0.50f, 14, 1.0f, 0.12f, {0.44f, 0.54f, 0.16f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {0, 0, 0.60f, {0.22f, 0.28f, 0.06f}, 0}},
 			{"Crystal dust",   STYLE_SHARD,       {0.36f, 0.95f, 0.92f},    true,  900,  1.2f, 0,     1.8f, 0.90f, 8,  2.0f, 0.0f,  {1, 1, 1},             0, 0,    0.1f, 0.0f, 0.1f, 0.10f},
@@ -364,6 +373,8 @@ inline float Bank_Depth_Ground_Row(float ground_row, float surface_px, float hei
 /// density at the level, within the layer's pool.
 inline int Layer_Wanted(Kind kind, float level, float area)
 {
+	// One local vortex has the same footprint at every zoom.
+	if (kind == KIND_DUST_DEVIL && area > 0.0f) area = 1.0f;
 	return std::clamp(static_cast<int>(Info(kind).Count * area * level), 0, ATMO_LAYER_POOL);
 }
 
@@ -455,7 +466,7 @@ inline Kind Kind_From_Name(char const * name)
 
 inline Env Env_From_Name(char const * name, Env fallback)
 {
-	static char const * const names[ENV_COUNT] = {"tundra", "taiga", "temperate", "desert", "mutated", "pacificnw", "tokyo"};
+	static char const * const names[ENV_COUNT] = {"tundra", "taiga", "temperate", "desert", "mutated", "pacificnw", "tokyo", "badlands"};
 	if (name == nullptr) {
 		return fallback;
 	}
@@ -643,6 +654,17 @@ inline Profile const & Get_Profile(Env env)
 				{0.82f, 0.92f, 1.18f}, 0.25f,
 				{1.28f, 0.98f, 0.80f}, {0.82f, 0.92f, 1.12f},
 				{1.32f, 0.94f, 0.68f}, {0.76f, 0.82f, 1.22f}},
+		{"Badlands", {{KIND_TIB_SPORES, 0.09f}, {KIND_NONE, 0.0f}}, 260.0f, 0.67f,
+			{{KIND_HEAT_SHIMMER, {0.0f, 2.1f, 0.4f, 0.0f}, 0.35f, 0.80f, 80, 170},
+			 {KIND_DUST_DEVIL,   {0.0f, 0.48f, 0.18f, 0.0f}, 0.50f, 0.90f, 19, 42},
+			 {KIND_TIB_HAZE,     {0.4f, 0.7f, 1.0f, 0.2f}, 0.35f, 0.85f, 50, 130},
+			 {KIND_RAIN,         {1.0f, 0.5f, 1.3f, 0.7f}, 0.50f, 1.00f, 40, 90},
+			 {KIND_CRYSTAL_DUST, {0.4f, 0.8f, 1.0f, 0.9f}, 0.35f, 0.65f, 45, 100},
+			 {KIND_NONE,         {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 0, 0}},
+			1.20f, 1.34f, 0.26f, 0.65f, 0.0f, {1.0f, 1.0f, 1.0f},
+				{1.10f, 1.01f, 0.91f}, {1.19f, 0.93f, 1.08f}, {0.8f, 0.55f, 0.95f, 1.0f}, 0.0f,
+				{1.21f, 0.96f, 0.82f}, {1.08f, 0.89f, 1.09f}, 0.0f,
+				{1.03f, 1.0f, 0.95f}, {0.94f, 0.95f, 1.13f}},
 	};
 	return table[std::clamp(static_cast<int>(env), 0, static_cast<int>(ENV_COUNT) - 1)];
 }
@@ -920,6 +942,12 @@ inline State Evaluate(Env env, Mode mode, int frame, std::uint32_t seed, Clock c
 			night_k = 1.0f;		// These glow in the dark.
 		}
 		s.DustLevel[i] = std::clamp(p.Dust[i].Level * ms.DustScale * breath * night_k, 0.0f, 1.0f);
+		if (s.Dust[i] != KIND_NONE && s.DustLevel[i] > 0.0f) {
+			KindInfo const & dki = Info(s.Dust[i]);
+			float const gust_k = 0.6f + 0.8f * s.Gust;
+			s.SeaWind = std::max(s.SeaWind, std::clamp(dki.SeaWind * s.DustLevel[i] * gust_k, 0.0f, 1.0f));
+			s.Wind = std::max(s.Wind, std::clamp(dki.Wind * s.DustLevel[i] * gust_k, 0.0f, 1.0f));
+		}
 	}
 
 	// The standing haze: the environment's baseline air (Mutated: dim Tiberium green), scaled with the dusting level.
@@ -971,10 +999,10 @@ inline State Evaluate(Env env, Mode mode, int frame, std::uint32_t seed, Clock c
 		s.Heat = ki.Heat * level * std::clamp(1.0f - 2.5f * s.Night, 0.0f, 1.0f);
 		s.Strikes = ki.Strikes * level;
 		float const gust_k = 0.6f + 0.8f * s.Gust;
-		s.SeaWind = std::clamp(ki.SeaWind * level * gust_k, 0.0f, 1.0f);
+		s.SeaWind = std::max(s.SeaWind, std::clamp(ki.SeaWind * level * gust_k, 0.0f, 1.0f));
 		s.SeaRain = std::clamp(ki.SeaRain * level, 0.0f, 1.0f);
 		s.SeaDust = std::clamp(ki.SeaDust * level, 0.0f, 1.0f);
-		s.Wind = std::clamp(ki.Wind * level * gust_k, 0.0f, 1.0f);
+		s.Wind = std::max(s.Wind, std::clamp(ki.Wind * level * gust_k, 0.0f, 1.0f));
 	}
 	return s;
 }

@@ -46,4 +46,14 @@ constexpr int Loader_Frame(int stage, int rate, int remaining, bool returning)
 	return FIRST + ((STORED - FIRST) * std::clamp(ticks, 0, end) + end / 2) / end;
 }
 
+
+// How far in the chute is, 0 to 1, in a picture that is behind the tick by this part of one.
+constexpr float Loader_Share(int stage, int rate, int remaining, float behind, bool returning)
+{
+	int const period = std::clamp(rate, 1, 65535);
+	float const elapsed = float(period - std::clamp(remaining, 0, period)) - behind;
+	float const ticks = float(std::clamp(stage, 0, 4) * period) + (returning ? -elapsed : elapsed);
+	return std::clamp(ticks / float(4 * period), 0.0f, 1.0f);
+}
+
 }

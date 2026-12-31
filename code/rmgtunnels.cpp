@@ -48,6 +48,7 @@ using RMGTravel::Travel;
 
 int const PLACE_TRIES = 40;		// Places whose way round is measured,
 int const PLAN_TRIES = 16;		// and those of them that roads are looked for.
+int const POOR_TRIES = 6;			// Places that save less than they should, tried when no other took a tunnel.
 int const TRIED_NEAR = 3;			// A place so near to one that is no good is none either.
 int const ROAD_REACH = 26;		// A road so near to a mouth is joined.
 int const ROAD_MOST = 42;
@@ -126,7 +127,7 @@ int Look_At_Spot(Shape const & shape, Spot const & spot, std::vector<Cell> const
 	for (int along = 0; along < shape.Wide(); along++) {
 		for (int out = 0; out <= stone; out++) {
 			Cell const cell = at(out, along);
-			if (!My_In_Radar(cell) || !Map.In_Local_Radar(cell) || Edge_Of_Cliff(Map[cell]) != spot.Side || Map[cell].Height != (out == 0 ? low + LEVELS : low) || !Is_Bare(Map[cell])) {
+			if (!My_In_Radar(cell) || !Map.In_Local_Radar(cell) || RMG_Is_By_Planned_Rail(cell) || Edge_Of_Cliff(Map[cell]) != spot.Side || Map[cell].Height != (out == 0 ? low + LEVELS : low) || !Is_Bare(Map[cell])) {
 				return(-1);
 			}
 		}
@@ -444,7 +445,7 @@ Harm Harm_Done(Travel const & before, Travel const & after, std::vector<Cell> co
 
 
 /*
- * The road that leads away from a mouth: to the nearest road, or out to open ground that every player reaches.
+ * The road that leads away from a mouth: to a road, a place or the map edge.
  */
 bool Plan_Way_Out(Kind kind, Tunnel const & tunnel, int end, Travel const & travel, std::vector<Cell> const & keep_off, Plan & plan, bool & is_joined)
 {
@@ -452,33 +453,34 @@ bool Plan_Way_Out(Kind kind, Tunnel const & tunnel, int end, Travel const & trav
 	order.Is = kind;
 	order.KeepOff = keep_off;
 	order.Least = 3;
-	order.Most = ROAD_MOST;
+	order.AlongCliffs = kind == Kind::NARROW;
 	Spot const & mouth = tunnel.Mouths[end];
 	RMGRoads::Add_Open(order.From, Plus(mouth, Approach(mouth.Side, 0)), mouth.Side, 0);
-
-	Cell const middle = Before(tunnel, end);
-	std::vector<Cell> roads = RMGRoads::Roads_In(Rect(middle.X - ROAD_REACH, middle.Y - ROAD_REACH, 2 * ROAD_REACH + 1, 2 * ROAD_REACH + 1));
-	roads.erase(std::remove_if(roads.begin(), roads.end(), [&](Cell const & road) {
-		return(!travel.Is_Reached(road) || Nearest(road, keep_off) == 0);
-	}), roads.end());
-	RMGRoads::Add_Joints(order.To, kind, roads);
-	RMGRoads::Add_Beside_Roads(order.To, kind, roads);
-	is_joined = !order.To.empty() && Plan_Road(order, plan);
-	if (is_joined) {
-		return(true);
-	}
-
-	order.To.clear();
-	int const away = Roll(6, 11);
-	for (int y = -away; y <= away; y++) {
-		for (int x = -away; x <= away; x++) {
-			int const outwards = x * RMGRoads::Step(mouth.Side).X + y * RMGRoads::Step(mouth.Side).Y;
-			if (std::max(abs(x), abs(y)) == away && outwards >= 3 && travel.Is_Reached(middle + Cell(x, y))) {
-				RMGRoads::Add_Ends(order.To, middle + Cell(x, y));
-			}
+	// The mouth stands in a cliff and keeps these cells for its road.
+	for (int out = OUTSIDE; out < OUTSIDE + KEPT_AHEAD; out++) {
+		for (int lane = 0; lane < tunnel.Is.Lanes; lane++) {
+			order.ByCliff.push_back(Plus(mouth, Cell_Of(mouth.Side, out, 1 + lane)));
 		}
 	}
-	return(Plan_Road(order, plan));
+
+	Cell const middle = Before(tunnel, end);
+	for (int reach : {ROAD_REACH, FAR_ROAD}) {
+		order.Most = reach == ROAD_REACH ? ROAD_MOST : FAR_LENGTH;
+		std::vector<Cell> roads = RMGRoads::Roads_In(Rect(middle.X - reach, middle.Y - reach, 2 * reach + 1, 2 * reach + 1));
+		roads.erase(std::remove_if(roads.begin(), roads.end(), [&](Cell const & road) {
+			return(!travel.Is_Reached(road) || Nearest(road, keep_off) == 0);
+		}), roads.end());
+		order.To.clear();
+		RMGRoads::Add_Joints(order.To, kind, roads);
+		RMGRoads::Add_Beside_Roads(order.To, kind, roads);
+		is_joined = !order.To.empty() && Plan_Road(order, plan);
+		if (is_joined) {
+			return(true);
+		}
+	}
+
+	order.Most = 38;
+	return(RMGRoads::Plan_To_Anchor(order, middle, 24, travel, plan));
 }
 
 
@@ -590,7 +592,7 @@ bool Is_Set_There(int further)
  */
 void RMG_Lay_Tunnels(unsigned terrain_seed)
 {
-	bool const has_built = Is_Set_There(HalfCliff::FURTHER_LIT_ROAD_TUNNELS) && RMGRoads::Is_Kind_There(Kind::WIDE);
+	bool const has_built = RandomMapGen.SeedData.Biome != BIOME_BADLANDS && Is_Set_There(HalfCliff::FURTHER_LIT_ROAD_TUNNELS) && RMGRoads::Is_Kind_There(Kind::WIDE);
 	bool const has_rock = Is_Set_There(HalfCliff::FURTHER_ROCK_ROAD_TUNNELS) && RMGRoads::Is_Kind_There(Kind::NARROW) && RMGRoads::Is_Kind_There(Kind::PATH);
 	if (!has_built && !has_rock) {
 		return;
@@ -622,6 +624,9 @@ void RMG_Lay_Tunnels(unsigned terrain_seed)
 		return(std::max(abs(a.Mouths[0].X - b.Mouths[0].X), abs(a.Mouths[0].Y - b.Mouths[0].Y)) <= cells
 			&& std::max(abs(a.Mouths[1].X - b.Mouths[1].X), abs(a.Mouths[1].Y - b.Mouths[1].Y)) <= cells);
 	};
+
+	std::vector<std::pair<int, Tunnel>> poor;		// what a place saves that is not worth it, and the place
+	int saved = WAY_SAVED;
 
 	// Lays the tunnel, on every side of the map, when it is of use, does nobody harm, and roads find their way to it.
 	auto try_place = [&](Tunnel const & place) {
@@ -659,7 +664,11 @@ void RMG_Lay_Tunnels(unsigned terrain_seed)
 			}
 		}
 		int const round = RMGTravel::Distances_From(ends[0], dug, links)[Index(ends[1])];
-		if (!Is_Worth(place.Is, round, Cost_Through(place))) {
+		int const through = Cost_Through(place);
+		if (!Is_Worth(place.Is, round, through, saved)) {
+			if (round >= 0 && Is_Worth(place.Is, round, through, LEAST_SAVED)) {
+				poor.emplace_back(round - through, place);
+			}
 			return(false);
 		}
 		Dig(copies, dug, links);
@@ -749,6 +758,15 @@ void RMG_Lay_Tunnels(unsigned terrain_seed)
 		}
 		count++;
 	}
+	int again = 0;
+	if (count == 0 && !poor.empty()) {
+		std::stable_sort(poor.begin(), poor.end(), [](std::pair<int, Tunnel> const & a, std::pair<int, Tunnel> const & b) { return(a.first > b.first); });
+		saved = LEAST_SAVED;
+		for (; count == 0 && again < (int)poor.size() && again < POOR_TRIES; again++) {
+			count += try_place(poor[(size_t)again].second) ? 1 : 0;
+		}
+	}
+	DebugString("[TUNNELS] %d places save %d to %d cells, %d of them tried\n", (int)poor.size(), LEAST_SAVED, WAY_SAVED - 1, again);
 	DebugString("[TUNNELS] %d places measured, %d would close ground, %d shorten a way too much, %d favour a player, %d tried, %d of %d tunnels on each side\n", measured, harms[(int)Harm::CLOSED], harms[(int)Harm::SHORTER], harms[(int)Harm::SHARE], tries, count, wanted);
 }
 

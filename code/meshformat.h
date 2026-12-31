@@ -31,6 +31,13 @@ inline constexpr uint32_t MAX_VERTS = 65536u;
 inline constexpr uint32_t MAX_INDICES = 196608u;
 inline constexpr uint32_t MAX_TEX_DIM = 2048u;
 
+/*
+ * A vertex's node stands in the low byte of its last word. The byte above it is the number, from 1 on, of the light of a building that
+ * the vertex belongs to: whatever is painted lit there shines as that light does (GpuMeshBuilding::BuildingLamp::LIGHT). 0: none.
+ */
+inline constexpr uint32_t NODE_LIGHT = 256u;
+inline constexpr uint32_t LIGHTS_MAX = 32u;
+
 enum TexFormat : uint32_t
 {
 	TEXFMT_RGBA8 = 0u,
@@ -52,19 +59,30 @@ inline constexpr uint32_t FLAG_PREMIPPED = 4u;
 inline constexpr uint32_t FLAG_NIGHT = 8u;
 inline constexpr uint32_t TEXFMT_SHIFT = 4u;
 inline constexpr uint32_t TEXFMT_MASK = 0xF0u;
-inline constexpr uint32_t FLAGS_KNOWN = FLAG_DETAIL | FLAG_TRACK;
-inline constexpr uint32_t FLAGS_V1_KNOWN = FLAG_DETAIL | FLAG_TRACK;
-inline constexpr uint32_t FLAGS_V2_KNOWN = FLAG_DETAIL | FLAG_TRACK | FLAG_PREMIPPED | FLAG_NIGHT | TEXFMT_MASK;
+inline constexpr uint32_t FLAG_SKIN = 1u << 8;
+inline constexpr uint32_t FLAGS_KNOWN = FLAG_DETAIL | FLAG_TRACK | FLAG_SKIN;
+inline constexpr uint32_t FLAGS_V1_KNOWN = FLAG_DETAIL | FLAG_TRACK | FLAG_SKIN;
+inline constexpr uint32_t FLAGS_V2_KNOWN = FLAG_DETAIL | FLAG_TRACK | FLAG_PREMIPPED | FLAG_NIGHT | TEXFMT_MASK | FLAG_SKIN;
 
 inline constexpr size_t HEADER_BYTES = 32u;
 inline constexpr size_t NODE_BYTES = 32u;		// char name[16], int32 parent, float pivot[3].
 inline constexpr size_t VERTEX_BYTES = 36u;		// float pos[3], normal[3], uv[2], uint32 node.
 inline constexpr size_t WAY_BYTES = 12u;		// float way[3], only with FLAG_TRACK.
+inline constexpr size_t SKIN_BYTES = 8u;		// uint8 bones[4], uint8 weights[4], only with FLAG_SKIN.
+inline constexpr uint32_t MAX_SKIN_NODES = 24u;	// Shader u_meshNodes[72] holds up to 24 3x4 matrices.
 inline constexpr float TRACK_PITCH_MAX = 64.0f;	// A link is shorter than any machine.
 
 // The largest file the limits above allow: four pre-mipped 2048x2048 RGBA8 chains and the largest mesh, with belts.
 inline constexpr size_t FILE_BYTES_MAX = HEADER_BYTES + MAX_NODES * NODE_BYTES + size_t(MAX_VERTS) * (VERTEX_BYTES + WAY_BYTES)
 	+ size_t(MAX_INDICES) * 4u + 4u * size_t(22369620u);
+
+inline constexpr size_t D3D12_RESOURCE_STEP = 65536u;
+
+// Committed D3D12 buffers and non-MSAA textures allocate in 64 KB placement steps.
+inline constexpr size_t Align_64K(size_t bytes)
+{
+	return (bytes == 0u) ? 0u : ((bytes + D3D12_RESOURCE_STEP - 1u) & ~(D3D12_RESOURCE_STEP - 1u));
+}
 
 inline size_t Level_Bytes(int w, int h, TexFormat fmt)
 {
@@ -96,6 +114,44 @@ inline size_t Mip_Chain_Bytes_Fmt(int w, int h, TexFormat fmt)
 	}
 }
 
+/*
+ * Drops up to max_skip finest mip levels from a full mip chain (largest level first down to 1x1).
+ * For block-compressed formats (BC1/BC3/BC7), the new top level must stay a multiple of 4 (>= 4x4)
+ * while preserving the remaining 2x2 and 1x1 block tails.
+ */
+inline int Drop_Mip_Levels(int w, int h, TexFormat fmt, int max_skip,
+	size_t & out_offset, int & out_w, int & out_h, size_t & out_bytes)
+{
+	out_offset = 0u;
+	out_w = w;
+	out_h = h;
+	out_bytes = Mip_Chain_Bytes_Fmt(w, h, fmt);
+	if (w <= 0 || h <= 0 || max_skip <= 0) {
+		return 0;
+	}
+	int skipped = 0;
+	while (skipped < max_skip) {
+		if (out_w == 1 && out_h == 1) {
+			break;
+		}
+		int const nw = std::max(1, out_w / 2);
+		int const nh = std::max(1, out_h / 2);
+		if (fmt != TEXFMT_RGBA8 && (nw < 4 || nh < 4 || (nw % 4) != 0 || (nh % 4) != 0)) {
+			break;
+		}
+		size_t const lvl = Level_Bytes(out_w, out_h, fmt);
+		if (lvl >= out_bytes) {
+			break;
+		}
+		out_offset += lvl;
+		out_bytes -= lvl;
+		out_w = nw;
+		out_h = nh;
+		++skipped;
+	}
+	return skipped;
+}
+
 struct Header
 {
 	uint32_t Magic = 0;
@@ -121,7 +177,13 @@ struct Vertex
 	float Pos[3];
 	float Normal[3];
 	float Uv[2];
-	uint32_t NodeIdx;
+	uint32_t NodeIdx;			// And NODE_LIGHT times its light.
+};
+
+struct SkinWeights
+{
+	uint8_t Bones[4];
+	uint8_t Weights[4];
 };
 
 struct Layout
@@ -135,6 +197,7 @@ struct Layout
 	size_t DetailOffset = 0;	// 0 when the file has no detail map.
 	size_t NightOffset = 0;		// 0 when the file has no embedded night emission map (TSM2 FLAG_NIGHT).
 	size_t TrackOffset = 0;		// 0 when the model has no belts.
+	size_t SkinOffset = 0;		// 0 when the model is not GPU-skinned (FLAG_SKIN).
 	float TrackPitch = 0.0f;	// Mesh units; 0 without belts.
 	bool PreMipped = false;		// True for TSM2 pre-mipped chains.
 	TexFormat TexFmt = TEXFMT_RGBA8;
@@ -145,19 +208,20 @@ struct Layout
 static_assert(sizeof(Header) == HEADER_BYTES, "TSM1 header must be 32 bytes");
 static_assert(sizeof(NodeDesc) == NODE_BYTES, "TSM1 node must be 32 bytes");
 static_assert(sizeof(Vertex) == VERTEX_BYTES, "TSM1 vertex must be 36 bytes");
+static_assert(sizeof(SkinWeights) == SKIN_BYTES, "TSM1 skin weights must be 8 bytes");
 
 inline bool Is_Finite_F32(float v)
 {
 	return std::isfinite(v) && std::fabs(v) <= 1024.0f;
 }
 
-inline bool Validate_And_Parse(uint8_t const * data, size_t size, Layout & out)
+inline bool Parse_Header_Layout(uint8_t const * header_data, size_t header_size, size_t full_file_size, Layout & out)
 {
-	if (data == nullptr || size < HEADER_BYTES || size > FILE_BYTES_MAX) {
+	if (header_data == nullptr || header_size < HEADER_BYTES || full_file_size < HEADER_BYTES || full_file_size > FILE_BYTES_MAX) {
 		return false;
 	}
 	Header h;
-	std::memcpy(&h, data, sizeof(h));
+	std::memcpy(&h, header_data, sizeof(h));
 	if (h.Magic != MAGIC || (h.Version != VERSION_1 && h.Version != VERSION_2)) {
 		return false;
 	}
@@ -220,8 +284,12 @@ inline bool Validate_And_Parse(uint8_t const * data, size_t size, Layout & out)
 	}
 	out.TotalBytes = after_maps;
 	out.TrackOffset = 0u;
+	out.SkinOffset = 0u;
 	out.TrackPitch = 0.0f;
 	if ((h.Flags & FLAG_TRACK) != 0u) {
+		if ((h.Flags & FLAG_SKIN) != 0u) {
+			return false;
+		}
 		std::memcpy(&out.TrackPitch, &h.Reserved, sizeof(out.TrackPitch));
 		if (!std::isfinite(out.TrackPitch) || out.TrackPitch < 0.01f || out.TrackPitch > TRACK_PITCH_MAX) {
 			return false;
@@ -229,15 +297,27 @@ inline bool Validate_And_Parse(uint8_t const * data, size_t size, Layout & out)
 		out.TrackOffset = out.TotalBytes;
 		out.TotalBytes += size_t(h.VertexCount) * WAY_BYTES;
 	}
-
-	if (out.TotalBytes != size) {
-		return false;
+	if ((h.Flags & FLAG_SKIN) != 0u) {
+		if (h.NodeCount > MAX_SKIN_NODES) {
+			return false;
+		}
+		out.SkinOffset = out.TotalBytes;
+		out.TotalBytes += size_t(h.VertexCount) * SKIN_BYTES;
 	}
 
-	// Validate node hierarchy (acyclic, parent strictly precedes child) and finite pivots.
+	return out.TotalBytes == full_file_size;
+}
+
+// Validates the geometry prefix (header + nodes + vertices + indices, ending at AlbedoOffset) without reading textures.
+inline bool Validate_Geometry_Prefix(uint8_t const * data, size_t prefix_size, Layout const & lay)
+{
+	if (data == nullptr || prefix_size < lay.AlbedoOffset) {
+		return false;
+	}
+	Header const & h = lay.Hdr;
 	for (uint32_t i = 0; i < h.NodeCount; ++i) {
 		NodeDesc nd;
-		std::memcpy(&nd, data + out.NodesOffset + size_t(i) * NODE_BYTES, sizeof(nd));
+		std::memcpy(&nd, data + lay.NodesOffset + size_t(i) * NODE_BYTES, sizeof(nd));
 		if (nd.Parent < -1 || nd.Parent >= int32_t(i)) {
 			return false;
 		}
@@ -245,12 +325,10 @@ inline bool Validate_And_Parse(uint8_t const * data, size_t size, Layout & out)
 			return false;
 		}
 	}
-
-	// Validate vertices: finite geometry and in-range node indices.
 	for (uint32_t i = 0; i < h.VertexCount; ++i) {
 		Vertex v;
-		std::memcpy(&v, data + out.VertsOffset + size_t(i) * VERTEX_BYTES, sizeof(v));
-		if (v.NodeIdx >= h.NodeCount) {
+		std::memcpy(&v, data + lay.VertsOffset + size_t(i) * VERTEX_BYTES, sizeof(v));
+		if (v.NodeIdx % NODE_LIGHT >= h.NodeCount || v.NodeIdx / NODE_LIGHT > LIGHTS_MAX) {
 			return false;
 		}
 		if (!Is_Finite_F32(v.Pos[0]) || !Is_Finite_F32(v.Pos[1]) || !Is_Finite_F32(v.Pos[2])
@@ -259,6 +337,25 @@ inline bool Validate_And_Parse(uint8_t const * data, size_t size, Layout & out)
 			return false;
 		}
 	}
+	for (uint32_t i = 0; i < h.IndexCount; ++i) {
+		uint32_t idx = 0;
+		std::memcpy(&idx, data + lay.IndicesOffset + size_t(i) * sizeof(uint32_t), sizeof(idx));
+		if (idx >= h.VertexCount) {
+			return false;
+		}
+	}
+	return true;
+}
+
+inline bool Validate_And_Parse(uint8_t const * data, size_t size, Layout & out)
+{
+	if (!Parse_Header_Layout(data, size, size, out)) {
+		return false;
+	}
+	if (!Validate_Geometry_Prefix(data, size, out)) {
+		return false;
+	}
+	Header const & h = out.Hdr;
 
 	// A link moves on by about its own pitch; anything longer is no way to the next one.
 	for (uint32_t i = 0; out.TrackOffset != 0u && i < h.VertexCount; ++i) {
@@ -271,16 +368,199 @@ inline bool Validate_And_Parse(uint8_t const * data, size_t size, Layout & out)
 		}
 	}
 
-	// Validate triangle indices.
-	for (uint32_t i = 0; i < h.IndexCount; ++i) {
-		uint32_t idx = 0;
-		std::memcpy(&idx, data + out.IndicesOffset + size_t(i) * sizeof(uint32_t), sizeof(idx));
-		if (idx >= h.VertexCount) {
+	// Validate per-vertex skin bone indices and non-zero weight sums.
+	for (uint32_t i = 0; out.SkinOffset != 0u && i < h.VertexCount; ++i) {
+		SkinWeights sw;
+		std::memcpy(&sw, data + out.SkinOffset + size_t(i) * SKIN_BYTES, sizeof(sw));
+		uint32_t wsum = 0u;
+		for (int k = 0; k < 4; ++k) {
+			if (uint32_t(sw.Bones[k]) >= h.NodeCount) {
+				return false;
+			}
+			wsum += uint32_t(sw.Weights[k]);
+		}
+		if (wsum == 0u) {
 			return false;
 		}
 	}
 
 	return true;
+}
+
+struct TexelDensity
+{
+	float MinTexels = 0.0f;			// Minimum texels per finest pixel over non-degenerate triangles.
+	float MedianTexels = 0.0f;		// Area-weighted median texels per finest pixel.
+	float P95DetailTexels = 0.0f;	// 5th percentile of texels/px (95th percentile of detail needed by area).
+	float P95Texels = 0.0f;			// 95th percentile of texels/px by area.
+	int SkipLevels = 0;				// Finest mip levels that no triangle can ever read (0 = keep mip 0).
+};
+
+/*
+ * Measures how many texels fall on the finest pixel the game can draw (taking zoom, tile supersampling,
+ * hardware anisotropy, and sampler mip-LOD bias into account). If even a few non-degenerate triangles read
+ * mip level 0 (effective LOD < 1.0), SkipLevels stays 0 so the picture cannot soften anywhere.
+ */
+inline TexelDensity Measure_Texel_Density(Vertex const * verts, size_t vert_count, uint32_t const * indices, size_t index_count,
+	float const (*rest_pos)[3], uint32_t node_count, int tex_w, int tex_h,
+	float max_pixel_scale, float min_mip_bias, float max_aniso = 16.0f, bool rotation_invariant = true, bool want_percentiles = true)
+{
+	TexelDensity out;
+	if (verts == nullptr || indices == nullptr || vert_count == 0u || index_count < 3u || tex_w <= 0 || tex_h <= 0 || !(max_pixel_scale > 0.0f)) {
+		return out;
+	}
+	constexpr float INV_SQRT2 = 0.7071067811865475f;
+	constexpr float SIN_60 = 0.8660254037844386f;
+	constexpr float MIN_SIG_AREA = 0.02f;	// ~1.3 tile pixels at 8x; skips sub-pixel export slivers.
+	float const inv_aniso = 1.0f / std::max(max_aniso, 1.0f);
+	float const inv_scale = 1.0f / max_pixel_scale;
+
+	auto const world_pos = [&](Vertex const & v, float p[3]) {
+		uint32_t const n = v.NodeIdx % NODE_LIGHT;
+		if (rest_pos != nullptr && n < node_count) {
+			p[0] = v.Pos[0] + rest_pos[n][0];
+			p[1] = v.Pos[1] + rest_pos[n][1];
+			p[2] = v.Pos[2] + rest_pos[n][2];
+		} else {
+			p[0] = v.Pos[0];
+			p[1] = v.Pos[1];
+			p[2] = v.Pos[2];
+		}
+	};
+	auto const rho_from_gram = [inv_aniso](float aa, float bb, float ab) {
+		float const tr = aa + bb;
+		float const diff = aa - bb;
+		float const disc = std::sqrt(std::max(0.0f, diff * diff + 4.0f * ab * ab));
+		float const pmax = std::sqrt(0.5f * (tr + disc));
+		float const pmin = std::sqrt(std::max(0.0f, 0.5f * (tr - disc)));
+		return std::max(pmin, pmax * inv_aniso);
+	};
+
+	std::vector<std::pair<float, float>> samples;	// (texels_per_px, area)
+	if (want_percentiles) {
+		samples.reserve(index_count / 3u);
+	}
+	float min_sig = 1.0e30f;
+	float min_any = 1.0e30f;
+	bool has_sig = false;
+	bool has_any = false;
+
+	for (size_t t = 0; t + 2u < index_count; t += 3u) {
+		uint32_t const i0 = indices[t];
+		uint32_t const i1 = indices[t + 1u];
+		uint32_t const i2 = indices[t + 2u];
+		if (i0 >= vert_count || i1 >= vert_count || i2 >= vert_count) {
+			continue;
+		}
+		Vertex const & v0 = verts[i0];
+		Vertex const & v1 = verts[i1];
+		Vertex const & v2 = verts[i2];
+		float const du1 = (v1.Uv[0] - v0.Uv[0]) * float(tex_w);
+		float const dv1 = (v1.Uv[1] - v0.Uv[1]) * float(tex_h);
+		float const du2 = (v2.Uv[0] - v0.Uv[0]) * float(tex_w);
+		float const dv2 = (v2.Uv[1] - v0.Uv[1]) * float(tex_h);
+		if (std::fabs(du1 * dv2 - dv1 * du2) <= 1.0e-6f) {
+			continue;
+		}
+		float p0[3], p1[3], p2[3];
+		world_pos(v0, p0);
+		world_pos(v1, p1);
+		world_pos(v2, p2);
+
+		float area = 0.0f;
+		float rho_1x = 0.0f;
+		if (rotation_invariant) {
+			// 3D face-on texel density is a strict lower bound under any 3D rotation or orthographic view angle.
+			float const e1[3] = { p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2] };
+			float const e2[3] = { p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2] };
+			float const cx = e1[1] * e2[2] - e1[2] * e2[1];
+			float const cy = e1[2] * e2[0] - e1[0] * e2[2];
+			float const cz = e1[0] * e2[1] - e1[1] * e2[0];
+			area = 0.5f * std::sqrt(cx * cx + cy * cy + cz * cz);
+			float const l1 = std::sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
+			if (area <= 1.0e-6f || l1 <= 1.0e-6f) {
+				continue;
+			}
+			float const u1[3] = { e1[0] / l1, e1[1] / l1, e1[2] / l1 };
+			float const proj = e2[0] * u1[0] + e2[1] * u1[1] + e2[2] * u1[2];
+			float const q[3] = { e2[0] - proj * u1[0], e2[1] - proj * u1[1], e2[2] - proj * u1[2] };
+			float const l2 = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
+			if (l2 <= 1.0e-6f) {
+				continue;
+			}
+			float const a0 = du1 / l1, a1 = dv1 / l1;
+			float const b0 = (du2 - proj * a0) / l2, b1 = (dv2 - proj * a1) / l2;
+			rho_1x = rho_from_gram(a0 * a0 + a1 * a1, b0 * b0 + b1 * b1, a0 * b0 + a1 * b1);
+		} else {
+			auto const iso = [](float const p[3], float & x, float & y) {
+				float const rx = INV_SQRT2 * (p[0] + p[1]);
+				float const ry = INV_SQRT2 * (-p[0] + p[1]);
+				x = rx;
+				y = -(0.5f * ry + SIN_60 * p[2]);
+			};
+			float x0, y0, x1, y1, x2, y2;
+			iso(p0, x0, y0);
+			iso(p1, x1, y1);
+			iso(p2, x2, y2);
+			float const dx1 = x1 - x0, dy1 = y1 - y0;
+			float const dx2 = x2 - x0, dy2 = y2 - y0;
+			float const det = dx1 * dy2 - dy1 * dx2;
+			area = 0.5f * std::fabs(det);
+			if (area <= 1.0e-6f) {
+				continue;
+			}
+			float const invd = 1.0f / det;
+			float const a0 = (dy2 * du1 - dy1 * du2) * invd;
+			float const a1 = (dy2 * dv1 - dy1 * dv2) * invd;
+			float const b0 = (-dx2 * du1 + dx1 * du2) * invd;
+			float const b1 = (-dx2 * dv1 + dx1 * dv2) * invd;
+			rho_1x = rho_from_gram(a0 * a0 + a1 * a1, b0 * b0 + b1 * b1, a0 * b0 + a1 * b1);
+		}
+
+		float const tpx = rho_1x * inv_scale;
+		if (!(tpx > 0.0f) || !std::isfinite(tpx)) {
+			continue;
+		}
+		has_any = true;
+		min_any = std::min(min_any, tpx);
+		if (area >= MIN_SIG_AREA) {
+			has_sig = true;
+			min_sig = std::min(min_sig, tpx);
+		}
+		if (want_percentiles) {
+			samples.emplace_back(tpx, area);
+		}
+	}
+
+	if (!has_any) {
+		return out;
+	}
+	out.MinTexels = has_sig ? min_sig : min_any;
+	float const min_lod = std::log2(out.MinTexels) + min_mip_bias;
+	out.SkipLevels = (min_lod >= 1.0f) ? int(std::floor(min_lod)) : 0;
+
+	if (want_percentiles && !samples.empty()) {
+		std::sort(samples.begin(), samples.end(), [](auto const & a, auto const & b) { return a.first < b.first; });
+		double total_area = 0.0;
+		for (auto const & s : samples) {
+			total_area += double(s.second);
+		}
+		auto const pct = [&](double q) {
+			double acc = 0.0;
+			double const target = q * total_area;
+			for (auto const & s : samples) {
+				acc += double(s.second);
+				if (acc >= target) {
+					return s.first;
+				}
+			}
+			return samples.back().first;
+		};
+		out.P95DetailTexels = pct(0.05);
+		out.MedianTexels = pct(0.50);
+		out.P95Texels = pct(0.95);
+	}
+	return out;
 }
 
 /*

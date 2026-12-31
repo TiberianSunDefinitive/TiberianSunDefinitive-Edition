@@ -79,6 +79,10 @@ struct AchievementProgressType
 // catalog that failed to load.
 void Achievements_Refresh(bool force = false);
 
+// Imported unlocks never enter a live match or its toast queue.
+bool Achievements_Can_Sync(void);
+bool Achievements_Restore(std::vector<std::string> const & ids);
+
 // The catalog in display order: category, then each entry's Order. Empty when ACHIEVEMENTS.INI
 // is missing or unusable.
 int Achievements_Count(void);

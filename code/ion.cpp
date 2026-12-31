@@ -8,8 +8,10 @@
  ******************************************************************************/
 
 #include "always.h"
+#include "badlandsfloodruntime.h"
 
 #include "ion.h"
+#include "skyclouds.h"
 #include "weatherwind.h"
 #include "weathercycle.h"
 #include "weathersurface.h"
@@ -226,6 +228,7 @@ static int const WEATHER_CYCLE_MODEL_NEW = 1;
 static int _WeatherCycleModel = WEATHER_CYCLE_MODEL_NEW;
 static int _StartWeatherOverride = WeatherCycle::START_AUTO;
 static bool _DayNightEnabled = true;
+static int _BenchDayU = -1;					// Bench only: the day fraction the clock is held at, -1 while it runs.
 static int _DayLengthFrames = 45 * TICKS_PER_MINUTE;
 static int _StartHour = -1;
 static Coord _PendingTreeStrikeCoord = COORD_NONE;
@@ -829,6 +832,9 @@ static int Weather_Mood_Class(int u)
 /// Day fraction (0..65535) at this frame. Pure function of Frame, the [Weather] options and the map.
 static int Weather_Day_U(int frame)
 {
+	if (_BenchDayU >= 0) {
+		return _BenchDayU;
+	}
 	if (_DaylightModel >= 1 && _ScriptFrame >= 0 && frame >= _ScriptFrame) {
 		int const length = std::max(_DayLengthFrames, 1);
 		long long const along = (static_cast<long long>(frame - _ScriptFrame) % length) * 65536LL / length;
@@ -2018,7 +2024,9 @@ void IonStormClass::Ion_Storm_Begin(int duration, int warning)
 
 			Map.Update_Cell_Colors();
 			_BakedAmbient = -1;		// The cells were relit: the grade re-reads the baked values.
-			Theme.Play_Song(Theme.From_Name("IONSTORM"));
+			if (Theme.Playlist_Theme("IONSTORM") != THEME_NONE) {
+				Theme.Play_Song(Theme.Playlist_Theme("IONSTORM"));
+			}
 			Session.Messages.Add_Message(NULL, 0, Fetch_String(TXT_ION_STORM), GREEN, TextPrintType(TPF_USE_GRAD_PAL|TPF_FULLSHADOW|TPF_LED|TPF_8POINT), TICKS_PER_SECOND * 10);
 			// Neither announcer has an original line for the storm breaking; the new one is Definitive only (vox.hh).
 			if (!ScenarioInit && RuleGate::Ion_Storm_Rules()) {
@@ -2225,6 +2233,7 @@ void IonStormClass::AI(void)
 {
 	Weather_AI();
 	Sim_Surface_Update();
+	BadlandsFlood::Advance_Tick();
 
 	if (Is_Ion_Storm_Active()) {
 		if (Duration != -1 && StartFrame + Duration < Frame) {
@@ -2300,9 +2309,10 @@ void IonStormClass::AI(void)
 /// <summary>
 /// Re-applies the visible effects of an ion storm.
 /// This routine is used to put the world back into the state a raging storm leaves it
-/// in -- ion sensitive locomotors shut down, the ambient light dimmed, and every tile
-/// drawer and color scheme tinted. The save game loader calls this after restoring a
-/// scenario that was saved while a storm was in progress.
+/// in -- the ambient light dimmed, and every tile drawer and color scheme tinted. The save
+/// game loader calls this after restoring a scenario that was saved while a storm was in
+/// progress. Each locomotor was saved with its power on or off, and shutting one down again
+/// would shove it and take its destination.
 /// </summary>
 /// <param name="do_static">Should the screen static be shown while the tinting proceeds?</param>
 void IonStormClass::Apply_Secondary_Effect(bool do_static)
@@ -2311,13 +2321,6 @@ void IonStormClass::Apply_Secondary_Effect(bool do_static)
 	static int static_frame = 0;
 
 	if (Is_Ion_Storm_Active()) {
-		for (i = 0; i < Feet.Count(); i++) {
-			FootClass * foot = Feet[i];
-			if (foot->Locomotion != NULL && foot->Locomotion->Is_Ion_Sensitive()) {
-				foot->Locomotion->Power_Off();
-			}
-		}
-
 		Scen->DesiredAmbientLight = Scen->IonAmbientLight;
 		PlayerPtr->RecalcRadar = true;
 
@@ -2609,6 +2612,21 @@ void IonStormClass::Bench_Set_Moon(int phase)
 
 
 /// <summary>
+/// Bench only (previewfilm.cpp): holds the day clock at an hour, so a long recording keeps its light. Below zero
+/// the clock runs again.
+/// </summary>
+void IonStormClass::Bench_Hold_Hour(float hour)
+{
+	if (hour < 0.0f) {
+		_BenchDayU = -1;
+		return;
+	}
+	_BenchDayU = static_cast<int>(std::fmod(hour, 24.0f) * 65536.0f / 24.0f) & 0xFFFF;
+	_DayNightEnabled = true;
+}
+
+
+/// <summary>
 /// Sets a multiplayer match's special flags to the lobby's "Ion storms" choice
 /// (GameOptionsType::IonStorms) as the scenario is read: under the Definitive rules outside the
 /// campaign and the tour, On or Off, or the map file's [SpecialFlags] IonStorms when the lobby left
@@ -2797,13 +2815,19 @@ void IonStormClass::Weather_Post_Load(void)
 		Weather_Tint_Delta(Weather_Daylight_At(step_frame), Scen->AmbientLight, _TintAppliedR, _TintAppliedG, _TintAppliedB);
 	}
 	_DirectorPrimed = false;
+
+	// The map is lit before the director runs again, and lamps that shine by night only go by the hour.
+	if (Scen != NULL && Day_Night_Clock_Runs()) {
+		DaylightLevel = Weather_Daylight_At(Frame);
+	}
 }
 
 
 /// <summary>
 /// The global weather director. Runs once per logic tick, from IonStormClass::AI.
 /// </summary>
-void IonStormClass::Weather_AI(void)
+/// <param name="held">No tick runs: only what the weather and the light look like, and nothing that belongs to the battle.</param>
+void IonStormClass::Weather_AI(bool held)
 {
 	if (Scen == NULL || ScenarioInit || Scen->IsReadingScenario) {
 		return;
@@ -2880,7 +2904,7 @@ void IonStormClass::Weather_AI(void)
 	 * The decision is made on the exact first frame of the system, from sim state only, so every
 	 * peer makes it identically.
 	 */
-	if (sys_index >= 0 && Weather_Cycle_Ion_Is_Real(snow)) {
+	if (!held && sys_index >= 0 && Weather_Cycle_Ion_Is_Real(snow)) {
 		WeatherSystemRec const & sys = _Systems[sys_index];
 		if (sys.Type == WSYS_ION && Frame == sys.Start && !storm_active && Deferment == 0) {
 			int const warning = (Rule != NULL) ? static_cast<int>(TICKS_PER_SECOND * Rule->LightningDeferment) : 0;
@@ -2897,7 +2921,7 @@ void IonStormClass::Weather_AI(void)
 	 * On snow maps only an ion storm flashes, and ion is 0 there unless Weather_Ion_Storms.
 	 * Weather_Render turns some of them into harmless ground strikes (Weather_Harmless_Strike).
 	 */
-	if (!snow || ion > 0) {
+	if (!held && (!snow || ion > 0)) {
 		int storminess = 0;
 		if (!snow && precip > 700 && cloud > 900) {
 			storminess = precip - 600;
@@ -2993,6 +3017,9 @@ void IonStormClass::Weather_AI(void)
 
 	DaylightLevel = Weather_Daylight_At(Frame);
 
+	if (held && Frame > 0) {
+		return;		// The light stands as it was saved, and its next step belongs to the tick.
+	}
 	if (!first && (Frame % WEATHER_STEP_FRAMES) != 0) {
 		return;
 	}
@@ -3101,6 +3128,17 @@ void IonStormClass::Weather_AI(void)
 		}
 		Weather_Perf_Relights++;
 	}
+}
+
+
+/// <summary>
+/// Shows the weather and the light of this frame in the held map editor (liveplay.h). After a start or a load the
+/// director has not worked them out before the first tick, and what the screen shows follows in game time.
+/// </summary>
+void IonStormClass::Weather_Show(void)
+{
+	Weather_AI(true);
+	_GradeAmbient = -1.0f;
 }
 
 
@@ -3283,6 +3321,12 @@ int IonStormClass::Sim_Wetness(void)
 int IonStormClass::Sim_Snow_Cover(void)
 {
 	return _SimSurfSnow;
+}
+
+
+std::function<void()> IonStormClass::Keep_Sim_Ground(void)
+{
+	return Keep_State(_SimSurfFrame, _SimSurfSeed, _SimSurfKey, _SimSurfWet, _SimSurfSnow, _GradeWet);
 }
 
 
@@ -4314,6 +4358,9 @@ float IonStormClass::Render_Dust_Level(void)
 }
 
 
+#define WIND_HEADING_PERIOD		(90 * TICKS_PER_SECOND)
+
+
 static int Wind_Heading()
 {
 	int const base = Rule ? static_cast<int>(Rule->WindDirection) : -1;
@@ -4325,9 +4372,9 @@ static int Wind_Heading()
 		WeatherSystemRec const & sys = _Systems[k];
 		int const prev_type = (k > 0) ? _Systems[k - 1].Type : sys.Type;
 		int const ramp_t = Weather_Smooth(((frame - sys.Start) * 1024) / WEATHER_RAMP_FRAMES);
-		return WeatherWind::Heading_Frontal(base, seed, frame, 90 * TICKS_PER_SECOND, sys.Type, prev_type, ramp_t);
+		return WeatherWind::Heading_Frontal(base, seed, frame, WIND_HEADING_PERIOD, sys.Type, prev_type, ramp_t);
 	}
-	return WeatherWind::Heading(base, seed, frame, 90 * TICKS_PER_SECOND);
+	return WeatherWind::Heading(base, seed, frame, WIND_HEADING_PERIOD);
 }
 
 int IonStormClass::Sim_Wind_Direction()
@@ -4350,12 +4397,23 @@ void IonStormClass::Render_Base_Wind(float & east, float & north)
 	north = std::cos(angle);
 }
 
+/// <summary>
+/// The wind as it is drawn: the heading of Wind_Heading, so that dust, smoke and rain go where the compass and the
+/// simulation say, with the part of the frame that has passed.
+/// </summary>
 void IonStormClass::Render_Wind(float & east, float & north)
 {
 	int const base = Rule ? static_cast<int>(Rule->WindDirection) : -1;
 	bool const active = Scen && !ScenarioInit && !Scen->IsReadingScenario && Weather_Active();
 	double const frame_f = active ? (static_cast<double>(Frame) + static_cast<double>(std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f))) : 0.0;
-	double const heading = WeatherWind::Heading_Float(base, active ? Weather_Seed() : 0, frame_f, 240 * TICKS_PER_SECOND);
+	unsigned const seed = active ? Weather_Seed() : 0;
+	double heading = WeatherWind::Heading_Float(base, seed, frame_f, WIND_HEADING_PERIOD);
+	if (active && _WeatherCycleModel >= 1 && _WeatherOverride == WOVR_AUTO) {
+		int const k = Weather_System_Index(Frame, seed);
+		int const type = _Systems[k].Type;
+		int const ramp_t = Weather_Smooth(((Frame - _Systems[k].Start) * 1024) / WEATHER_RAMP_FRAMES);
+		heading += WeatherWind::Frontal_Shift(type, (k > 0) ? _Systems[k - 1].Type : type, ramp_t);
+	}
 	double const angle = heading * (6.283185307179586 / 8192.0);
 	east = static_cast<float>(std::sin(angle));
 	north = static_cast<float>(std::cos(angle));
@@ -4446,7 +4504,8 @@ float IonStormClass::Render_Wind_Storm(void)
 		float const g = 0.65f * Wind_Noise(ft / 225.0f, seed, 0x6057u) + 0.35f * Wind_Noise(ft / 95.0f + 11.0f, seed, 0x6058u);
 		float const u = std::clamp((g - 0.30f) / 0.50f, 0.0f, 1.0f);
 		float const gust = u * u * (3.0f - 2.0f * u);
-		float const other = static_cast<float>(std::max(std::clamp(IonLevel, 0, 1024), std::clamp(DustLevel, 0, 1024))) / 1024.0f;
+		int const dust = Render_Is_Blizzard() ? 0 : std::clamp(DustLevel, 0, 1024);
+		float const other = static_cast<float>(std::max(std::clamp(IonLevel, 0, 1024), dust)) / 1024.0f;
 		peak = spell * (1.0f - other);
 		level = peak * (0.30f + 0.55f * gust);
 	}
@@ -5246,7 +5305,10 @@ static void Atmo_Spawn(AtmoMote & m, int layer, Atmosphere::Kind kind, float lev
 	static float bank_mean = -1.0f;
 	bool roof = false;
 	for (int attempt = 0; attempt < 5; attempt++) {
-		if (clustered) {
+		if (ki.Draw == STYLE_DEVIL) {
+			m.X = _DevilX;
+			m.Y = _DevilY;
+		} else if (clustered) {
 			Coord const & c = _SporeSourceCells[std::min(static_cast<int>(Atmo_Rand01() * static_cast<float>(_SporeSourceCount)), _SporeSourceCount - 1)];
 			float const reach = ki.Look.Cluster * static_cast<float>(CELL_LEPTON);
 			m.X = static_cast<float>(c.X) + (Atmo_Rand01() + Atmo_Rand01() - 1.0f) * reach;
@@ -5284,7 +5346,7 @@ static void Atmo_Spawn(AtmoMote & m, int layer, Atmosphere::Kind kind, float lev
 		case STYLE_WIND_STREAK: height_px = 3.0f + 30.0f * Atmo_Rand01(); break;
 		case STYLE_EMBER:       height_px = 2.0f + 50.0f * Atmo_Rand01(); break;
 		case STYLE_GLINT:       height_px = 4.0f + 70.0f * Atmo_Rand01(); break;
-		case STYLE_DEVIL:       height_px = scatter ? 1.0f + (DEVIL_HEIGHT_PX - 10.0f) * Atmo_Rand01() : 1.0f; break;
+		case STYLE_DEVIL:       height_px = 1.0f; break;
 		default: break;
 	}
 	m.Z = m.Surface + height_px / zpx;
@@ -5296,6 +5358,11 @@ static void Atmo_Spawn(AtmoMote & m, int layer, Atmosphere::Kind kind, float lev
 	m.Aux = Atmo_Rand01() * 6.2832f;
 	m.Shown = 0.0f;
 	m.Depth = Atmo_Rand01();
+	if (ki.Draw == STYLE_DEVIL) {
+		// A gust entrains a ribbon of dust from one side of the footprint.
+		m.Age = 0.0f;
+		m.Aux = _DevilSide * _DevilAge * 1.47f + (m.Aux - 3.14f) * 0.63f;
+	}
 	m.Kind = static_cast<uint8_t>(kind);
 	m.Layer = static_cast<uint8_t>(layer);
 	m.Roof = roof;
@@ -5515,19 +5582,17 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 	float const fw = static_cast<float>(w);
 	float const fh = static_cast<float>(h);
 
-	// The wind on the ground (lepton axes: x east, y south), turned by the heading wander, and what a lepton along it is on the screen.
+	// The wind on the ground (lepton axes: x east, y south), and what a lepton along it is on the screen.
 	float wind_e = 1.0f, wind_n = 0.0f;
 	IonStormClass::Render_Wind(wind_e, wind_n);
-	float const wc = std::cos(st.WindWander);
-	float const ws = std::sin(st.WindWander);
-	float const dxl = wind_e * wc + wind_n * ws;
-	float const dyl = -wind_n * wc + wind_e * ws;
+	float const dxl = wind_e;
+	float const dyl = -wind_n;
 	float const sdx = (dxl - dyl) * static_cast<float>(ISO_TILE_PIXEL_W / 2) / static_cast<float>(CELL_LEPTON);
 	float const sdy = (dxl + dyl) * static_cast<float>(ISO_TILE_PIXEL_H / 2) / static_cast<float>(CELL_LEPTON);
 	float const per_lepton = std::max(std::sqrt(sdx * sdx + sdy * sdy), 0.001f);
 	float const sdir_x = sdx / per_lepton;
 	float const sdir_y = sdy / per_lepton;
-	float const gust_k = 0.55f + 0.9f * st.Gust;
+	float const gust_k = (0.55f + 0.9f * st.Gust) * SkyClouds::Wind_Scale(IonStormClass::Sim_Wind_Speed());
 	float const amb = std::clamp(Weather_Shown_Ambient() / 100.0f, 0.14f, 1.1f);
 	float const lum = 0.14f + 0.86f * amb;
 	DaylightLookType atmo_day;
@@ -5567,11 +5632,20 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 			_DevilAlive = true;
 		}
 		_DevilAge += dt;
-		float const speed = 0.25f * DRIFT_PX * st.WindScale * gust_k / per_lepton;
+		float const speed = DEVIL_DRIFT * _AtmoWindPx / per_lepton;
 		float const wob = std::sin(_DevilAge * 0.6f) * 0.5f * _DevilSide;
 		_DevilX += (dxl - dyl * wob) * speed * dt;
 		_DevilY += (dyl + dxl * wob) * speed * dt;
 		devil_strength = Smooth(_DevilAge / 5.0f) * Smooth((80.0f - _DevilAge) / 5.0f);
+		if (Weather_Cell_Clear(_DevilX, _DevilY)) {
+			Cell const foot(static_cast<int>(_DevilX) / CELL_LEPTON, static_cast<int>(_DevilY) / CELL_LEPTON);
+			CellClass const & ground = Map[foot];
+			if (ground.Land_Type() == LAND_WATER || ground.Cell_Building() != NULL || ground.IsUnderBridge || ground.IsBridgeDeck) {
+				devil_strength = 0.0f;
+			}
+		} else {
+			devil_strength = 0.0f;
+		}
 		{
 			float dcx, dcrow;
 			Weather_Project_Ground(_DevilX, _DevilY, dcx, dcrow);
@@ -5671,10 +5745,9 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 		float const dal = Depth_Alpha(depth);
 		// Motion in world space: the wind carries it; falling styles fall, light ones rise.
 		float const carried = ki.Drift * DRIFT_PX * st.WindScale * gust_k * dsp / per_lepton;
-		if (ki.Draw != STYLE_DEVIL) {
-			m.X += dxl * carried * dt;
-			m.Y += dyl * carried * dt;
-		}
+		float const drift = ki.Draw == STYLE_DEVIL ? DEVIL_DRIFT * _AtmoWindPx / per_lepton + carried * m.Depth * 0.51f : carried;
+		m.X += dxl * drift * dt;
+		m.Y += dyl * drift * dt;
 		if (ki.Draw == STYLE_WIND_STREAK) {
 			float const run = ki.Speed * 0.35f * gust_k * dsp / per_lepton;
 			m.X += dxl * run * dt;
@@ -5706,7 +5779,7 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 				m.Z += (-ki.Speed + 3.0f * std::sin(m.Phase + m.Age * 0.9f)) * dt / zpx;
 				break;
 			case STYLE_DEVIL:
-				m.Z += (ki.Speed > 0.0f ? ki.Speed : 38.0f) * dt / zpx;
+				m.Z += ki.Speed * (0.09f + m.Depth * m.Depth) * (0.95f + 0.17f * std::sin(m.Phase + m.Age * 2.1f)) * dt / zpx;
 				break;
 			default:
 				break;
@@ -5724,23 +5797,18 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 		}
 
 		float sx, row;
+		Weather_Project_Ground(m.X, m.Y, sx, row);
 		float height_px = (m.Z - m.Surface) * zpx;
 		float const unit = (m.Size - 0.7f) / 0.8f;		// A fixed random 0 .. 1 of the particle.
 		if (ki.Draw == STYLE_DEVIL) {
-			if (!_DevilAlive || height_px > DEVIL_HEIGHT_PX) {
+			if (height_px > DEVIL_HEIGHT_PX) {
 				m.Live = false;
 				continue;
 			}
-			// The whole column turns together, faster at the foot, and leans and meanders downwind with height.
-			m.Aux += (7.0f - 0.025f * height_px) * dt;
-			float csx, crow;
-			Weather_Project_Ground(_DevilX, _DevilY, csx, crow);
-			float const radius = Devil_Radius(height_px) * (0.35f + 0.75f * unit);
-			float const lean = 0.16f * height_px * sdir_x + 5.0f * std::sin(height_px * 0.045f + _DevilAge * 0.8f);
-			sx = csx + lean + radius * std::cos(m.Aux);
-			row = crow + radius * 0.5f * std::sin(m.Aux);
-		} else {
-			Weather_Project_Ground(m.X, m.Y, sx, row);
+			m.Aux += _DevilSide * (2.4f + 1.2f * unit) * dt / (1.0f + 0.032f * height_px);
+			float const radius = Devil_Radius(height_px) * (0.25f + 0.96f * unit);
+			sx += radius * std::cos(m.Aux);
+			row += radius * 0.5f * std::sin(m.Aux);
 		}
 		float const sy = row - m.Z * zpx;
 		// A bank is dropped only once its whole puff is past the edge of the view, so none is cut off on screen.
@@ -5752,8 +5820,8 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 			m.Live = false;
 			continue;
 		}
-		float const wx = (ki.Draw == STYLE_DEVIL) ? _DevilX : m.X;
-		float const wy = (ki.Draw == STYLE_DEVIL) ? _DevilY : m.Y;
+		float const wx = m.X;
+		float const wy = m.Y;
 		bool const clear = Weather_Cell_Clear(wx, wy);
 		if (bank) {
 			// A bank fades out over shroud and back in, rather than vanishing whole when its centre's cell does.
@@ -5781,7 +5849,7 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 		int const quads_before = static_cast<int>((_WxAdd.size() + _WxAlpha.size()) / 4);
 		if (Is_Tiberium_Atmo_Kind(static_cast<Atmosphere::Kind>(m.Kind))) {
 			Weather_Tiberium_Depth(wx, wy, m.Z, row, tactical_rect);
-		} else if (ki.Draw == STYLE_BANK) {
+		} else if (ki.Draw == STYLE_BANK || ki.Draw == STYLE_DEVIL) {
 			Weather_Bank_Depth(row, m.Surface * zpx, std::max(height_px, 0.0f), tactical_rect);
 		} else {
 			Weather_Particle_Depth(row, m.Roof, tactical_rect);
@@ -5798,20 +5866,12 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 				break;
 			}
 			case STYLE_DEVIL: {
-				// Many small dust wisps winding round the axis: dark and dense at the foot, thinning and paling towards the top.
-				float const dens = Devil_Density(height_px);
-				float const front = 0.5f + 0.5f * std::sin(m.Aux);			// The side facing the viewer is stronger than the far side.
-				float const dust = Devil_Shade(height_px);
-				float const t = std::clamp(height_px / DEVIL_HEIGHT_PX, 0.0f, 1.0f);
-				float const a = alpha * dens * (0.55f + 0.45f * front);
-				if (height_px < 16.0f && unit > 0.55f) {
-					// The foot: a broad, flat cloud of lifted dust.
-					Wx_Wisp(_WxAlpha, cx, cy, 9.0f + 8.0f * unit, 3.6f + 3.0f * unit, 0.0f, m.Phase, 0.60f, r * 0.80f, g * 0.74f, b * 0.66f, a * 0.55f);
-				} else {
-					float const w = rad * (0.8f + 0.5f * unit) * (1.0f + 0.5f * t);
-					float const stretch = 1.0f + 0.9f * std::fabs(std::sin(m.Aux));
-					Wx_Wisp(_WxAlpha, cx, cy, w * stretch, w * (1.0f + 0.3f * std::fabs(std::cos(m.Aux))) * 0.9f, 0.05f, m.Phase, 0.55f, r * dust, g * dust, b * dust, std::min(a * 1.3f, 0.95f));
-				}
+				float const skirt = 1.0f - Smooth(height_px / 22.0f);
+				float const dust = Devil_Shade(height_px) * (0.96f + 0.09f * std::cos(m.Aux));
+				float const width = rad * m.Size * (0.74f + 0.21f * m.Age);
+				float const a = alpha * Devil_Density(height_px) * (0.83f + 0.17f * std::sin(m.Aux));
+				Wx_Wisp(_WxAlpha, cx, cy, width * (1.0f + 0.62f * skirt), width * (0.93f - 0.56f * skirt),
+					0.0f, m.Phase, 0.59f, r * dust, g * dust, b * dust, a, 9.0f);
 				break;
 			}
 			case STYLE_BANK: {
@@ -5909,8 +5969,11 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 				float const arm = rad * 2.6f;
 				Wx_Point(_WxAdd, cx, cy, rad * 1.8f, rad * 1.8f, r, g, b, a * 0.6f);
 				Wx_Point(_WxAdd, cx, cy, rad * 0.8f, rad * 0.8f, 1.0f, 1.0f, 1.0f, a);
-				Wx_Soft_Streak(_WxAdd, cx + arm, cy, cx - arm, cy, 0.4f, 0.0f, r, g, b, a * 0.7f);
-				Wx_Soft_Streak(_WxAdd, cx, cy + arm, cx, cy - arm, 0.4f, 0.0f, r, g, b, a * 0.7f);
+				// A streak fades to its tail, so each arm is one of its own.
+				Wx_Soft_Streak(_WxAdd, cx, cy, cx + arm, cy, 0.4f, 0.0f, r, g, b, a * 0.7f);
+				Wx_Soft_Streak(_WxAdd, cx, cy, cx - arm, cy, 0.4f, 0.0f, r, g, b, a * 0.7f);
+				Wx_Soft_Streak(_WxAdd, cx, cy, cx, cy + arm, 0.4f, 0.0f, r, g, b, a * 0.7f);
+				Wx_Soft_Streak(_WxAdd, cx, cy, cx, cy - arm, 0.4f, 0.0f, r, g, b, a * 0.7f);
 				break;
 			}
 			case STYLE_SHARD: {
@@ -6045,7 +6108,6 @@ static const float WEATHER_ION_AURORA_SURGE_S = 2.5f;	// ... and the time consta
 static const float WEATHER_ION_DUST_SHARE = 0.40f;		// Ion dust: share of a full dust storm's streaks at a full ion storm (peak of its gusts is 1.25 times this).
 static const float WEATHER_ION_GUST_LOW = 0.30f;		// Ion dust gusts: the share of the peak left in a lull.
 static const float WEATHER_ION_GUST_SPEED = 0.7f;		// Ion dust speed change between a lull and a full gust.
-static const float WEATHER_ION_WANDER_RAD = 0.65f;		// Ion dust: how far its heading wanders from the wind, radians each way.
 static const float WEATHER_ION_HAZE_RATE = 5.0f;		// Ion dust: low haze puffs per second at a full storm and a full gust, at the reference view size.
 static const float WEATHER_ION_HAZE_ALPHA = 0.050f;		// Their opacity at the peak.
 static const float WEATHER_ION_VIOLET_SNOW = 0.25f;		// Share of the storm colour the blown snow takes.
@@ -6055,17 +6117,14 @@ static const float WEATHER_STORM_INTERF_BETWEEN = 0.5f;	// Regular storm: random
 
 
 /// <summary>
-/// Render-only: the ion storm's dust gust at game time game_s, 0 (lull) .. 1 (full gust), and the angle
-/// the dust's heading has wandered from the wind. Pure functions of the weather seed and game time, so
-/// nothing feeds the simulation and a paused game holds still.
+/// The ion storm dust gust ranges from zero in a lull to one at full strength.
 /// </summary>
-static float Ion_Dust_Gust(double game_s, float & wander)
+static float Ion_Dust_Gust(double game_s)
 {
 	unsigned const seed = Weather_Seed();
 	float const t = static_cast<float>(std::fmod(game_s, 1.0e5));
 	float const g = 0.60f * Wind_Noise(t / 7.0f, seed, 0x1D57u) + 0.40f * Wind_Noise(t / 2.3f + 5.0f, seed, 0x1D58u);
 	float const u = std::clamp((g - 0.25f) / 0.55f, 0.0f, 1.0f);
-	wander = (Wind_Noise(t / 23.0f, seed, 0x1D59u) * 2.0f - 1.0f) * WEATHER_ION_WANDER_RAD;
 	return u * u * (3.0f - 2.0f * u);
 }
 
@@ -6364,6 +6423,15 @@ float IonStormClass::Render_Tiberium_Reach(void)
 }
 
 
+int IonStormClass::Render_Noon_Ambient(void)
+{
+	if (Scen == NULL) {
+		return 100;
+	}
+	return std::clamp(std::max(Weather_Hourly() ? Weather_Reference(Scen->AmbientLight) : Scen->AmbientLight, DAYLIGHT_REFERENCE_MIN), 0, 200);
+}
+
+
 float IonStormClass::Render_Tiberium_Share(bool added)
 {
 	float const storm = std::min(Render_Ion_Storm(), 1.0f);
@@ -6463,28 +6531,22 @@ static void Weather_Mutated_Light(DaylightLookType const & look)
 	float wind_e = 1.0f;
 	float wind_n = 0.0f;
 	IonStormClass::Render_Wind(wind_e, wind_n);
-	float const wc = std::cos(st.WindWander);
-	float const ws = std::sin(st.WindWander);
-	float const dxl = wind_e * wc + wind_n * ws;
-	float const dyl = -wind_n * wc + wind_e * ws;
+	float const dxl = wind_e;
+	float const dyl = -wind_n;
 	float const sdx = (dxl - dyl) * static_cast<float>(ISO_TILE_PIXEL_W / 2);
 	float const sdy = (dxl + dyl) * static_cast<float>(ISO_TILE_PIXEL_H / 2);
-	float head_a[2];
-	float head_b[2];
-	float head_t[2];
-	MutatedLook::Layer_Heading(sdx, sdy, 0.0f, head_a);
-	MutatedLook::Layer_Heading(sdx, sdy, MutatedLook::LAYER_B_VEER, head_b);
-	MutatedLook::Layer_Heading(sdx, sdy, -0.5f, head_t);
-	double const wind_k = static_cast<double>(st.WindScale) * (0.8 + 0.4 * static_cast<double>(st.Gust));
+	float heading[2];
+	MutatedLook::Layer_Heading(sdx, sdy, 0.0f, heading);
+	double const wind_k = SkyClouds::Wind_Scale(IonStormClass::Sim_Wind_Speed()) * static_cast<double>(st.WindScale) * (0.8 + 0.4 * static_cast<double>(st.Gust));
 	double const step_a = dt * wind_k * MutatedLook::LAYER_A_SPEED / MutatedLook::LAYER_A_PX;
 	double const step_b = dt * wind_k * MutatedLook::LAYER_B_SPEED / MutatedLook::LAYER_B_PX;
 	double const step_t = dt * wind_k * MutatedLook::TOXIC_SPEED / MutatedLook::TOXIC_PX;
-	offset[0] -= head_a[0] * step_a;
-	offset[1] -= head_a[1] * step_a;
-	offset[2] -= head_b[0] * step_b;
-	offset[3] -= head_b[1] * step_b;
-	offset[4] -= head_t[0] * step_t;
-	offset[5] -= head_t[1] * step_t;
+	offset[0] -= heading[0] * step_a;
+	offset[1] -= heading[1] * step_a;
+	offset[2] -= heading[0] * step_b;
+	offset[3] -= heading[1] * step_b;
+	offset[4] -= heading[0] * step_t;
+	offset[5] -= heading[1] * step_t;
 
 	MutatedLook::Input in;
 	Atmosphere::Daypart_Mix(look.Hour, in.DayMix);
@@ -6675,18 +6737,8 @@ static void Weather_Atmosphere(DaylightLookType const & look, float flash, bool 
 	static ColorLut::Cube lut_cubes[2][Atmosphere::ENV_COUNT][4] = {};
 	static uint8_t lut_strip[ColorLut::STRIP_BYTES] = {};
 	static int lut_strip_key = 0;
-	static bool lut_was_hd = false;
-	if (!Options.HdArtwork) {
-		if (lut_was_hd) {
-			std::memset(lut_loaded, 0, sizeof(lut_loaded));
-			lut_strip_key = 0;
-			lut_was_hd = false;
-		}
-	} else {
-		lut_was_hd = true;
-	}
 
-	if (atmo_on && cur_env != Atmosphere::ENV_TOKYO && Options.HdArtwork && Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD
+	if (atmo_on && cur_env != Atmosphere::ENV_TOKYO
 		&& (Viewdiag_Effects_Off() & VIEWDIAG_OFF_COLOR_LUT) == 0 && ColorLut::Is_Supported_Env(cur_env)) {
 		float wet = 0.0f, surf_rain = 0.0f, surf_snow = 0.0f, surf_dust = 0.0f;
 		IonStormClass::Render_Surface_State(wet, surf_rain, surf_snow, surf_dust);
@@ -6929,7 +6981,6 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 		return;
 	}
 
-	bool const checksum_mode = Spawner_Frame_Checksum();
 	/*
 	 * GPU weather layer: drawn on the 32-bit scene target at present time (gpupost.cpp), with no
 	 * lock, dirty mark or composite upload. The CPU path below stays as the fallback whenever the
@@ -6943,7 +6994,7 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 		return;
 	}
 	Weather_Interference_Step(static_cast<unsigned int>(Spawner_Render_Clock_Ms()), Weather_Ion_Level(), Weather_Storm_Level(), FlashSerial);
-	unsigned int const now = checksum_mode ? static_cast<unsigned int>(Frame) * (1000 / TICKS_PER_SECOND) : static_cast<unsigned int>(timeGetTime());
+	unsigned int const now = static_cast<unsigned int>(Spawner_Render_Clock_Ms());
 	_WeatherRenderLastTime = now;
 
 	/*
@@ -7095,7 +7146,7 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 
 			/*
 			 * The slant follows the director's wind (Render_Wind, the same wind as the clouds and
-			 * the smoke): its screen x part. On the ground plane east is screen (1, 0.5) and north
+			 * the smoke) on both screen axes. On the ground plane east is screen (1, 0.5) and north
 			 * is (1, -0.5). Heavier rain leans more. Snow drifts further than rain.
 			 */
 			float wind_e = 1.0f, wind_n = 0.0f;
@@ -7106,13 +7157,16 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 			float const wlen = std::max(std::sqrt(wsx * wsx + wsy * wsy), 0.001f);
 			float const wind_x = wsx / wlen;
 			float const wind_y = wsy / wlen;
-			float const slant = snow ? wind_x * snow_drift * (0.65f + 0.70f * sim_wind_f)
-				: wind_x * (rl.SlantLight + (rl.SlantHeavy - rl.SlantLight) * precip) * (0.70f + 0.65f * sim_wind_f) * (1.0f + WEATHER_WIND_RAIN_LEAN * wind_storm);
-			float const dir_len = std::sqrt(1.0f + slant * slant);
+			float const lean = snow ? snow_drift * (0.65f + 0.70f * sim_wind_f)
+				: (rl.SlantLight + (rl.SlantHeavy - rl.SlantLight) * precip) * (0.70f + 0.65f * sim_wind_f) * (1.0f + WEATHER_WIND_RAIN_LEAN * wind_storm);
+			float const slant = wind_x * lean;
+			float const fall_y = std::max(0.15f, 1.0f + wind_y * lean);
+			float const dir_len = std::sqrt(fall_y * fall_y + slant * slant);
 			float const dir_x = slant / dir_len;
-			float const dir_y = 1.0f / dir_len;
+			float const dir_y = fall_y / dir_len;
 			float const snow_streak = (bliz > 0.30f || sim_wind_f > 0.60f) ? 1.0f : 0.0f;
-			double const squall_t = RenderInterp::Game_Seconds() * 0.14;
+			static SkyClouds::DriftState squall;
+			SkyClouds::Step_Drift(squall, RenderInterp::Game_Seconds(), wind_e, wind_n, 500.0 * SkyClouds::Wind_Scale(Sim_Wind_Speed()));
 			unsigned const squall_seed = Weather_Seed();
 
 			/*
@@ -7155,7 +7209,7 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 				int const zdrop = Weather_Particle_Depth(ground_row, p.Roof, tactical_rect);
 				float const fallen_px = (p.Z - p.Surface) * zpx;
 				// Spatial squall curtains sweeping across world ground position.
-				float const sq_coord = (p.X * wind_x + p.Y * wind_y) * 0.00028f + static_cast<float>(squall_t);
+				float const sq_coord = static_cast<float>(((p.X - squall.OffA) * wind_e - (p.Y - squall.OffB) * wind_n) * 0.00028);
 				float const squall_k = 0.65f + 0.55f * Wind_Noise(sq_coord, squall_seed, 0x5C01u);
 
 				if (snow) {
@@ -7164,7 +7218,7 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 					 * says) and sway; a settled flake fades where it lies.
 					 */
 					float const fx = sx - fallen_px * slant + std::sin(p.Phase) * WEATHER_SNOW_SWAY;
-					float const fy = ground_row - p.Z * zpx;
+					float const fy = ground_row - p.Z * zpx - fallen_px * (fall_y - 1.0f);
 					if (!Weather_Depth_Pass(static_cast<int>(fx), static_cast<int>(fy), zdrop, tactical_rect)) continue;
 					float alpha = WEATHER_SNOW_ALPHA * d_alp * squall_k;
 					if (p.Settle > 0.0f) {
@@ -7187,7 +7241,7 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 					 * says; the tail trails up and upwind, fading to nothing.
 					 */
 					float const hx = sx - fallen_px * slant;
-					float const hy = ground_row - p.Z * zpx;
+					float const hy = ground_row - p.Z * zpx - fallen_px * (fall_y - 1.0f);
 					float const len = static_cast<float>(p.Length) * rain_len * d_len;
 					float const tx = hx - len * dir_x;
 					float const ty = hy - len * dir_y;
@@ -7308,18 +7362,17 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 			float const dust = std::max(density * static_cast<float>(std::clamp(DustLevel, 0, 1024)) / 1024.0f, wind_storm * WEATHER_WIND_DUST_SHARE) * rain_keep;
 			/*
 			 * Ion dust: an ion storm drives a thin share of the streaks and grains in gusts, in the storm's
-			 * colour (blown snow on snow maps), along a heading that wanders around the wind. The count
+			 * colour (blown snow on snow maps) moving downwind. The count
 			 * follows the storm, the opacity and speed follow the gust.
 			 */
 			double const ion_game_s = (static_cast<double>(Frame) + static_cast<double>(std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f))) / static_cast<double>(TICKS_PER_SECOND);
 			float const ion_peak = std::clamp(WEATHER_ION_DUST_SHARE * Render_Ion_Storm(), 0.0f, 0.6f);
-			float ion_wander = 0.0f;
-			float const ion_gust = (ion_peak > 0.0f) ? Ion_Dust_Gust(ion_game_s, ion_wander) : 0.0f;
+			float const ion_gust = (ion_peak > 0.0f) ? Ion_Dust_Gust(ion_game_s) : 0.0f;
 			float const ion_dust = ion_peak * (WEATHER_ION_GUST_LOW + (1.25f - WEATHER_ION_GUST_LOW) * ion_gust);
 			float const streak_dust = std::max(dust, ion_dust);
 			float const ion_share = (ion_dust > 0.0f) ? ion_dust / (ion_dust + dust) : 0.0f;
 			float const violet = ion_share * (Weather_Is_Snow_Theater() ? WEATHER_ION_VIOLET_SNOW : 1.0f);
-			float const gust_speed = 1.0f + WEATHER_ION_GUST_SPEED * (ion_gust - 0.5f) * ion_share;
+			float const gust_speed = SkyClouds::Wind_Scale(Sim_Wind_Speed()) * (1.0f + WEATHER_ION_GUST_SPEED * (ion_gust - 0.5f) * ion_share);
 			// Streak and mote counts follow the spell without its gusts (a lull dims them instead of cutting them off).
 			float const dust_count = std::max({dust, wind_peak * WEATHER_WIND_DUST_SHARE, ion_peak});
 			float const area = Atmosphere::Zoomed_View_Area(w, h, TacticalScreenRect.Width, TacticalScreenRect.Height);
@@ -7328,10 +7381,8 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 			int const mote_active = storm ? std::clamp(static_cast<int>(static_cast<float>(WEATHER_MOTE_MAX) * area * dust_count), 0, WEATHER_MOTE_MAX) : 0;
 			float wind_e = 1.0f, wind_n = 0.0f;
 			Render_Wind(wind_e, wind_n);
-			float const wander_c = std::cos(ion_wander * ion_share);
-			float const wander_s = std::sin(ion_wander * ion_share);
-			float const dxl = wind_e * wander_c - (-wind_n) * wander_s;		// Lepton X runs east, lepton Y south.
-			float const dyl = wind_e * wander_s + (-wind_n) * wander_c;
+			float const dxl = wind_e;
+			float const dyl = -wind_n;
 			float const cxl = -dyl;			// Across the wind on the ground.
 			float const cyl = dxl;
 			float const zpx = Weather_ZPix();
@@ -7739,8 +7790,8 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 						p.Lift = std::min(p.Lift, p.Phase + 12.0f);
 						p.VLift *= std::exp(-4.0f * dt);
 						float const k = 1.0f - std::exp(-2.0f * dt);
-						p.VX += (dxl * 900.0f - p.VX) * k;
-						p.VY += (dyl * 900.0f - p.VY) * k;
+						p.VX += (dxl * 900.0f * gust_speed - p.VX) * k;
+						p.VY += (dyl * 900.0f * gust_speed - p.VY) * k;
 					}
 					p.X += p.VX * dt;
 					p.Y += p.VY * dt;
@@ -7808,6 +7859,9 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 			float const fh = static_cast<float>(h);
 			float wind_e = 1.0f, wind_n = 0.0f;
 			Render_Wind(wind_e, wind_n);
+			float const speed = SkyClouds::Wind_Scale(Sim_Wind_Speed());
+			wind_e *= speed;
+			wind_n *= speed;
 
 			if (surf_rain > 0.45f && (Frame % 6) == 0) {
 				int emitted = 0;

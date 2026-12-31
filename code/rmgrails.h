@@ -311,6 +311,62 @@ namespace RMGRails
 		CellInfo const & At(int x, int y) const { return(Cells[(std::size_t)Index(x, y)]); }
 	};
 
+	/*
+	 * Which part of the open ground every cell belongs to, -1 for a cell no track can lie on. Two cells of different parts are
+	 * never joined, and most of the pairs of portals on a broken map lie in different ones.
+	 */
+	inline std::vector<int> Parts_Of(Grid const & grid)
+	{
+		std::vector<int> parts(grid.Cells.size(), -1);
+		std::vector<int> line;
+		auto is_open = [&grid](int x, int y) {
+			return(grid.In_Bounds(x, y) && grid.At(x, y).Has(FLAG_IN_RADAR) && !grid.At(x, y).Has(FLAG_BLOCKED) && !grid.At(x, y).Has(FLAG_WATER));
+		};
+		int count = 0;
+		for (int first = 0; first < (int)parts.size(); first++) {
+			if (parts[(std::size_t)first] >= 0 || !is_open(first % grid.Width, first / grid.Width)) {
+				continue;
+			}
+			parts[(std::size_t)first] = count;
+			line.assign(1, first);
+			while (!line.empty()) {
+				int const at = line.back();
+				line.pop_back();
+				int const x = at % grid.Width;
+				int const y = at / grid.Width;
+				auto join = [&](int nx, int ny) {
+					if (is_open(nx, ny) && parts[(std::size_t)grid.Index(nx, ny)] < 0) {
+						parts[(std::size_t)grid.Index(nx, ny)] = count;
+						line.push_back(grid.Index(nx, ny));
+					}
+				};
+				for (int h = 0; h < HEADING_COUNT; h++) {
+					int const nx = x + DX[h];
+					int const ny = y + DY[h];
+					if (is_open(nx, ny) && grid.At(nx, ny).Height - grid.At(x, y).Height <= 1 && grid.At(x, y).Height - grid.At(nx, ny).Height <= 1) {
+						join(nx, ny);
+					}
+				}
+			}
+			count++;
+		}
+		// A bridge or a tunnel joins the parts at its two ends.
+		for (bool changed = true; changed;) {
+			changed = false;
+			for (ObstacleJump const & jump : grid.Jumps) {
+				if (!grid.In_Bounds(jump.Entry.X, jump.Entry.Y) || !grid.In_Bounds(jump.Exit.X, jump.Exit.Y)) continue;
+				int const a = parts[(std::size_t)grid.Index(jump.Entry.X, jump.Entry.Y)];
+				int const b = parts[(std::size_t)grid.Index(jump.Exit.X, jump.Exit.Y)];
+				if (a < 0 || b < 0 || a == b) continue;
+				for (int & part : parts) {
+					if (part == b) part = a;
+				}
+				changed = true;
+			}
+		}
+		return(parts);
+	}
+
 	enum class NodeKind : unsigned char
 	{
 		FLAT = 0,
@@ -345,6 +401,21 @@ namespace RMGRails
 		bool Is_Valid(void) const { return(!Corridors.empty()); }
 		void Clear(void) { Corridors.clear(); }
 	};
+
+	// The first cell of a plan that is closed now, for the log. False where every one is open.
+	inline bool Find_Closed(PlanResult const & plan, Grid const & grid, Point & closed)
+	{
+		for (Corridor const & cor : plan.Corridors) {
+			for (TrackNode const & node : cor.Nodes) {
+				if (!grid.In_Bounds(node.At.X, node.At.Y) || grid.At(node.At.X, node.At.Y).Has(FLAG_BLOCKED) || grid.At(node.At.X, node.At.Y).Has(FLAG_WATER)
+					|| (grid.At(node.At.X, node.At.Y).Is_Road() && !grid.At(node.At.X, node.At.Y).Can_Rail_Cross_Road(node.EnterHeading))) {
+					closed = node.At;
+					return(true);
+				}
+			}
+		}
+		return(false);
+	}
 
 	// Constraints optionally restricting A* to a half-plane or quadrant for symmetric routing.
 	struct SearchBounds

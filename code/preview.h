@@ -11,6 +11,8 @@
 
 #include "point.h"
 
+#include <cstdint>
+#include <span>
 #include <windows.h>
 
 class Surface;
@@ -39,6 +41,7 @@ public:
 	bool Write_Cache(char const * filename) const;
 	bool Read_Raw(char const * path);
 	bool Write_Raw(char const * path) const;
+	bool Set_Still(std::span<uint32_t const> pixels, int width, int height);
 	static void Cache_Loaded_Map(char const * filename);
 	static bool Render_Missing_Previews(void);
 	static int Cache_Version(void);		// Changes whenever the preview renderer does.

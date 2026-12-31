@@ -41,9 +41,15 @@ struct GrowthLook
 	static constexpr float RAGGED = 0.5f;			// Slow noise on the strength, so its border is ragged ...
 	static constexpr float WAVE = 2.4f;				// ... and the noise's waves in cells.
 	static constexpr float BLUE_FROM = 0.12f;		// On blue Tiberium: how far the sheet's green may lie over its blue before it turns,
-	static constexpr float BLUE_R = -1.2f, BLUE_G = -0.5f, BLUE_B = 1.6f;	// and what each colour gets of the rest.
+	static constexpr float BLUE_R = -0.8f, BLUE_G = -0.4f, BLUE_B = 0.6f;	// what each colour gets of the rest, the deep blue of the crystals,
+	static constexpr float BLUE_GREY = 0.85f;		// and how much of its colour the whole growth loses there: its moss is grey earth under them.
+	static constexpr float GREEN_DULL = 0.85f;		// On green Tiberium: how far the whole growth goes over to earth, so that the crystals are the greener.
 
-	static constexpr float LIGHT = 0.42f;			// The crystals' light on the ground at strength 1: colour x (1 + gain) + more, by the kind.
+	static constexpr float WEB = 0.55f;				// What the web in the growth keeps of its brightness by day, so that the crystals on it are brighter,
+	static constexpr float WEB_NIGHT = 0.30f;		// at full night, when the haze lies on it too,
+	static constexpr float WEB_GLOW = 0.25f;		// and of its glow then.
+	static constexpr float LIGHT_DAY = 0.15f;		// The crystals' light on the ground at strength 1, by day ...
+	static constexpr float LIGHT = 0.20f;			// ... and at full night: colour x (1 + gain) + more, by the kind.
 	static constexpr float GAIN[2][3] = { { 0.62f, 1.02f, 0.42f }, { 0.35f, 0.75f, 1.25f } };
 	static constexpr float MORE[2][3] = { { 0.05f, 0.13f, 0.02f }, { 0.00f, 0.05f, 0.13f } };
 };

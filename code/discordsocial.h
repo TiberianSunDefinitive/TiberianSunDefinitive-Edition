@@ -227,16 +227,6 @@ struct FriendInfoType
 	}
 };
 
-struct ActivityInviteInfoType
-{
-	std::string InviteKey;
-	std::string UserId;
-	std::string Username;
-	std::string DisplayName;
-	std::string PartyId;
-	bool Valid = true;
-};
-
 struct MatchMemberType
 {
 	uint64_t UserId = 0;
@@ -458,7 +448,8 @@ inline bool Parse_Bridge_Event(std::string_view line, BridgeEventType & out)
 	if (type == "activity_join") {
 		out.Kind = BridgeEventType::ActivityJoin;
 		Json_String(root, "secret", out.Secret);
-		return(!out.Secret.empty());
+		Json_String(root, "party_id", out.PartyId);
+		return(!out.Secret.empty() && out.Secret.size() <= 128);
 	}
 	if (type == "activity_join_request") {
 		out.Kind = BridgeEventType::ActivityJoinRequest;
@@ -830,10 +821,7 @@ inline std::string Cmd_Presence(
 	std::string_view details,
 	std::string_view state,
 	long long started,
-	std::string_view party_id,
-	int party_size,
-	int party_max,
-	std::string_view join_secret)
+	DiscordJoin::PartyType const & party)
 {
 	std::string out = "{\"cmd\":\"presence\"";
 	out += ",\"details\":" + Json_Quote(details);
@@ -841,13 +829,10 @@ inline std::string Cmd_Presence(
 	if (started > 0) {
 		out += ",\"start_ts\":" + std::to_string(started);
 	}
-	if (!party_id.empty() && party_max > 0) {
-		out += ",\"party_id\":" + Json_Quote(party_id);
-		out += ",\"party_size\":" + std::to_string(party_size < 1 ? 1 : party_size);
-		out += ",\"party_max\":" + std::to_string(party_max);
-	}
-	if (!join_secret.empty()) {
-		out += ",\"join_secret\":" + Json_Quote(join_secret);
+	if (DiscordJoin::Valid_Social_Party(party)) {
+		out += ",\"party_id\":" + Json_Quote(party.Id);
+		out += ",\"party_size\":" + std::to_string(party.Size) + ",\"party_max\":" + std::to_string(party.Max) + ",\"party_public\":false";
+		out += ",\"join_secret\":" + Json_Quote(party.Secret);
 	}
 	out += ",\"large_image\":\"tiberian_sun\"";
 	out += ",\"large_text\":\"Command & Conquer: Tiberian Sun\"";
@@ -863,14 +848,16 @@ inline std::string Cmd_Matchmake_Stop(void) {return("{\"cmd\":\"matchmake_stop\"
 inline std::string Cmd_Room_Lobby_Leave(void) {return("{\"cmd\":\"room_lobby_leave\"}\n");}
 inline std::string Cmd_Shutdown(void) {return("{\"cmd\":\"shutdown\"}\n");}
 
-inline std::string Cmd_Reply_Join(std::string_view user_id, bool allow)
+inline std::string Cmd_Reply_Join(std::string_view user_id, std::string_view key, bool allow)
 {
-	return("{\"cmd\":\"reply_join\",\"user_id\":" + Json_Quote(user_id) + ",\"allow\":" + (allow ? "true" : "false") + "}\n");
+	return("{\"cmd\":\"reply_join\",\"user_id\":" + Json_Quote(user_id) + ",\"invite_key\":" + Json_Quote(key)
+		+ ",\"allow\":" + (allow ? "true" : "false") + "}\n");
 }
 
-inline std::string Cmd_Send_Invite(std::string_view user_id, std::string_view content)
+inline std::string Cmd_Send_Invite(std::string_view user_id, std::string_view content, std::string_view party)
 {
-	return("{\"cmd\":\"send_invite\",\"user_id\":" + Json_Quote(user_id) + ",\"content\":" + Json_Quote(content) + "}\n");
+	return("{\"cmd\":\"send_invite\",\"user_id\":" + Json_Quote(user_id) + ",\"content\":" + Json_Quote(content)
+		+ ",\"party_id\":" + Json_Quote(party) + "}\n");
 }
 
 inline std::string Cmd_Accept_Invite(std::string_view invite_key, std::string_view user_id)
@@ -945,7 +932,7 @@ void Clear_Presence(void);
 
 // Join and join-request events piped into DiscordJoin::JoinMachine / RequestBook.
 bool Poll_Join_Events(std::vector<DiscordJoin::EventType> & out_events);
-void Reply_Join(std::string const & user_id, bool accept);
+void Reply_Join(std::string const & user_id, std::string const & key, bool accept);
 
 // OAuth2 account authentication (Options -> Interface -> DISCORD).
 void Auth_Connect(void);
@@ -955,15 +942,13 @@ DiscordSocialLogic::AuthStateType const & Auth_State(void);
 std::string const & Last_Notice(void);
 bool Consume_Auth_Dirty(void);
 
-// Friends list & invites (CnCNet rooms).
+// Friends and invitations for CnCNet and Private Play.
 std::vector<DiscordSocialLogic::FriendInfoType> const & Friends(void);
 void Refresh_Relationships(void);
-void Send_Invite(std::string const & user_id, std::string const & content);
+bool Send_Invite(std::string const & user_id, std::string const & content);
 bool Consume_Friends_Dirty(void);
 
-// Incoming Social SDK activity invites (when a friend sends a direct room invite).
-bool Poll_Incoming_Invite(DiscordSocialLogic::ActivityInviteInfoType & out_invite);
-void Accept_Incoming_Invite(std::string const & invite_key, std::string const & user_id);
+bool Accept_Incoming_Invite(std::string const & invite_key, std::string const & user_id);
 
 // Deterministic matchmaking via TSMM1-<build>-<rules> Social SDK lobby.
 void Matchmake_Start(std::string const & bucket, std::string const & player_name, unsigned host_wait_ms = 4500);

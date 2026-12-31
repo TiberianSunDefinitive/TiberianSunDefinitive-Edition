@@ -15,6 +15,7 @@
 #include "_weapon.h"
 #include "bgfxbackend.h"
 #include "building.h"
+#include "building3d.h"
 #include "builtype.h"
 #include "cell.h"
 #include "dbgprint.h"
@@ -26,6 +27,7 @@
 #include "house.h"
 #include "houstype.h"
 #include "laser.h"
+#include "meshrigs.h"
 #include "renderinterp.h"
 #include "rules.h"
 #include "scenario.h"
@@ -67,7 +69,8 @@ namespace
 		bool Late = false;			// It was kept on a beam and has not caught up with the game's turret yet.
 		Coord Stand;				// The building's draw point,
 		Point2D Place;				// and the middle of the gun's picture from there, in pixels.
-		bool Lifted = false;		// The gun has a picture of its own.
+		bool Lifted = false;		// The gun has a picture of its own, or it is a 3D model.
+		bool Modeled = false;		// It is a 3D model.
 		double Last = -1.0;			// Game seconds of the last update.
 		double LastBusy = -1.0e9;	// Game seconds when an enemy was last near, it had a target or was damaged.
 		int ScanFrame = -1;
@@ -181,7 +184,7 @@ namespace
 	// A sinking turret's data; null when the building is not drawn by this module.
 	TypeData const * Turret_Data(BuildingClass const * building)
 	{
-		if (building == nullptr || building->Class == nullptr || Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999) {
+		if (building == nullptr || building->Class == nullptr) {
 			return(nullptr);
 		}
 		if (Tc32_Is_Shown()) {
@@ -394,6 +397,16 @@ namespace
 	}
 
 
+	// How far the build-up or the sale has come at a frame of its pictures. A 3D model goes on between them.
+	float Sink_While_Built(BuildingClass const * building, Entry const & entry, int frame)
+	{
+		if (entry.Modeled && In_Buildup(building)) {
+			return(Sink_At_Place(static_cast<float>(STEP_BODY) * Building3D::Built_Share(*building)));
+		}
+		return(Sink_At_Step(Buildup_Step(frame, _Profile)));
+	}
+
+
 	// Moves the turret's sink amount to the frame being drawn. known: the entry holds where it was last seen; lifted: drawn with the
 	// pictures of the lift.
 	void Move(BuildingClass const * building, Entry & entry, double now, double dt, bool known, bool unseen, bool lifted)
@@ -405,14 +418,14 @@ namespace
 		}
 		if (Is_Constructing(building)) {
 			// It finishes raised and stays up for the idle time before it first sinks. On its lift it comes up as it is built.
-			entry.Sink = lifted ? Sink_At_Step(Buildup_Step(building->Shape_Number(), _Profile)) : 0.0f;
+			entry.Sink = lifted ? Sink_While_Built(building, entry, building->Shape_Number()) : 0.0f;
 			entry.LastBusy = now;
 			return;
 		}
 		MissionType const mission = building->Get_Mission();
 		if (lifted && mission == MISSION_DECONSTRUCTION) {
 			int const frame = (building->BState == BSTATE_CONSTRUCTION) ? building->Shape_Number() : _Profile.UpFrame;
-			entry.Sink = Sale_Sink(entry.Sink, frame, unseen ? FAST_RISE_SECONDS : static_cast<float>(dt), _Profile);
+			entry.Sink = Sale_Sink(entry.Sink, Sink_While_Built(building, entry, frame), unseen ? FAST_RISE_SECONDS : static_cast<float>(dt));
 			return;
 		}
 
@@ -463,7 +476,8 @@ void TurretSink::Update(BuildingClass const * building)
 		entry.Object = building;
 	}
 	double const dt = entry.Last < 0.0 ? 0.0 : now - entry.Last;
-	bool const lifted = On_Lift(*data);
+	bool const modeled = Building3D::Stands_In(*building);
+	bool const lifted = modeled || On_Lift(*data);
 	// Changed over from one kind of drawing to the other, it takes its state at once, as a turret never seen before: what holds the
 	// one still does not always hold the other.
 	bool const changed = !fresh && entry.Lifted != lifted;
@@ -474,6 +488,7 @@ void TurretSink::Update(BuildingClass const * building)
 	entry.Last = now;
 
 	entry.Lifted = lifted;
+	entry.Modeled = modeled;
 	entry.Stand = building->Render_Coord();
 	entry.Place = building->Class->AnimData[BANIM_TURRET].Location;
 	Move(building, entry, now, dt, !fresh && !changed, unseen, lifted);
@@ -492,7 +507,8 @@ TurretSinkLogic::Pose TurretSink::Pose(BuildingClass const * building)
 	if (data == nullptr) {
 		return(TurretSinkLogic::Pose());
 	}
-	bool const lifted = On_Lift(*data);
+	Entry const * const entry = Find(building);
+	bool const lifted = On_Lift(*data) || (entry != nullptr ? entry->Modeled : Building3D::Stands_In(*building));
 	float const sink = Sink_Of(building, lifted);
 	return(lifted ? Lift_Pose(sink, _Profile) : Pose_For(sink, _Profile));
 }
@@ -602,21 +618,32 @@ void TurretSink::Draw_Gun(BuildingClass const * building, Point2D const & xy, Re
 bool TurretSink::Has_Lens(int building_id)
 {
 	auto const found = _Entries.find(building_id);
-	return(found != _Entries.end() && found->second.Lifted && Tc32_Is_Shown() && GpuTerrain_World_View_Active());
+	return(found != _Entries.end() && found->second.Lifted && (found->second.Modeled || Tc32_Is_Shown()) && GpuTerrain_World_View_Active());
 }
 
 
-bool TurretSink::Lens(int building_id, float & x, float & y, int & frame)
+void TurretSink::Rig(BuildingClass const * building, GpuMeshRigs::RigInput & rig)
+{
+	Entry const * const entry = Find(building);
+	float const sink = Sink_Of(building, true);
+	rig.LiftStep = Lift_Place(sink);
+	rig.GunHeading = Gun_Heading(sink, entry != nullptr ? entry->Turn : Gun_Turn(Real_Heading(building), 0.0f, true));
+	rig.GunPitch = Gun_Tilt(sink, entry != nullptr ? entry->Look.Pitch : 0.0f);
+}
+
+
+bool TurretSink::Lens(int building_id, float & x, float & y, GunPose & gun)
 {
 	if (!Has_Lens(building_id)) {
 		return(false);
 	}
 	Entry const & entry = _Entries.find(building_id)->second;
-	frame = Gun_Frame(entry.Sink, entry.Turn, entry.Look.Pitch);
+	gun = entry.Modeled ? Gun_Pose(Lift_Place(entry.Sink), Gun_Heading(entry.Sink, entry.Turn), Gun_Tilt(entry.Sink, entry.Look.Pitch))
+		: Gun_Pose(Gun_Frame(entry.Sink, entry.Turn, entry.Look.Pitch));
 	Point2D at(0, 0);
 	TacticalMap->Coord_To_Pixel(entry.Stand, at);
 	at += entry.Place;
-	Spot const lens = Gun_Lens(frame);
+	Spot const lens = Gun_Lens(gun);
 	x = static_cast<float>(at.X) + lens.X;
 	y = static_cast<float>(at.Y) + lens.Y;
 	return(true);

@@ -40,6 +40,56 @@ namespace AudioDsp {
 		MIX_COUNT
 	};
 
+	enum ClassicMusicMode {
+		CLASSIC_MUSIC_OFF = 0,
+		CLASSIC_MUSIC_SUBTLE,
+		CLASSIC_MUSIC_RICH,
+		CLASSIC_MUSIC_COUNT
+	};
+
+	inline bool Is_Classic_Music_Source(int channels, int sample_rate)
+	{
+		return channels <= 1 || (sample_rate > 0 && sample_rate <= 24000);
+	}
+
+	inline char const * Classic_Music_Mode_Name(ClassicMusicMode mode)
+	{
+		switch (mode) {
+			case CLASSIC_MUSIC_SUBTLE:
+				return "Subtle";
+			case CLASSIC_MUSIC_RICH:
+				return "Rich";
+			case CLASSIC_MUSIC_OFF:
+			default:
+				return "Off";
+		}
+	}
+
+	struct ClassicMusicParams {
+		float LowShelfDb;
+		float LowMidCutDb;
+		float AdpcmDeGritDb;
+		float AirGain;
+		float BassHarmonicGain;
+		float StereoAngleRad;
+		float EarlyRefGain;
+		float TargetRms;
+		float MaxLevelGain;
+	};
+
+	inline ClassicMusicParams Classic_Music_Params(ClassicMusicMode mode)
+	{
+		switch (mode) {
+			case CLASSIC_MUSIC_RICH:
+				return ClassicMusicParams{2.8f, -1.0f, -1.4f, 2.80f, 0.12f, 0.82f, 0.26f, 0.190f, 1.70f};
+			case CLASSIC_MUSIC_SUBTLE:
+				return ClassicMusicParams{1.6f, -0.6f, -0.9f, 1.60f, 0.06f, 0.52f, 0.15f, 0.178f, 1.50f};
+			case CLASSIC_MUSIC_OFF:
+			default:
+				return ClassicMusicParams{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.178f, 1.0f};
+		}
+	}
+
 	struct MixPresetParams {
 		float ReverbScale;
 		float ConcussionScale;
@@ -619,6 +669,539 @@ namespace AudioDsp {
 					frame[c] = std::clamp(y, -CEILING, CEILING);
 				}
 			}
+		}
+	};
+
+	// Allocation-free real-time enhancer for legacy mono and <= 24 kHz music streams:
+	// anti-imaging LPF, warmth/ADPCM de-grit EQ, noise-gated harmonic air & bass warmth,
+	// mono-compatible Hilbert/all-pass stereoizer with centered bass (< 130 Hz),
+	// pure-Side early studio reflections, slow loudness leveling, and post-enhancer gain.
+	struct ClassicMusicEnhancerState {
+		struct Biquad {
+			float B0 = 1.0f, B1 = 0.0f, B2 = 0.0f, A1 = 0.0f, A2 = 0.0f;
+			float Z1 = 0.0f, Z2 = 0.0f;
+
+			void Reset_State()
+			{
+				Z1 = 0.0f;
+				Z2 = 0.0f;
+			}
+
+			void Flush_Denormals()
+			{
+				if (std::fabs(Z1) < 1e-20f) Z1 = 0.0f;
+				if (std::fabs(Z2) < 1e-20f) Z2 = 0.0f;
+			}
+
+			float Tick(float x)
+			{
+				float const y = B0 * x + Z1;
+				Z1 = B1 * x - A1 * y + Z2;
+				Z2 = B2 * x - A2 * y;
+				return y;
+			}
+
+			void Set_Lowpass(float hz, float q, float sr)
+			{
+				float const w0 = TWO_PI * std::clamp(hz, 20.0f, sr * 0.45f) / sr;
+				float const cosw = std::cos(w0);
+				float const alpha = std::sin(w0) / (2.0f * std::max(q, 0.1f));
+				float const a0 = 1.0f + alpha;
+				B0 = ((1.0f - cosw) * 0.5f) / a0;
+				B1 = (1.0f - cosw) / a0;
+				B2 = B0;
+				A1 = (-2.0f * cosw) / a0;
+				A2 = (1.0f - alpha) / a0;
+			}
+
+			void Set_Highpass(float hz, float q, float sr)
+			{
+				float const w0 = TWO_PI * std::clamp(hz, 20.0f, sr * 0.45f) / sr;
+				float const cosw = std::cos(w0);
+				float const alpha = std::sin(w0) / (2.0f * std::max(q, 0.1f));
+				float const a0 = 1.0f + alpha;
+				B0 = ((1.0f + cosw) * 0.5f) / a0;
+				B1 = -(1.0f + cosw) / a0;
+				B2 = B0;
+				A1 = (-2.0f * cosw) / a0;
+				A2 = (1.0f - alpha) / a0;
+			}
+
+			void Set_Peak(float hz, float gain_db, float q, float sr)
+			{
+				float const amp = std::pow(10.0f, gain_db / 40.0f);
+				float const w0 = TWO_PI * std::clamp(hz, 20.0f, sr * 0.45f) / sr;
+				float const cosw = std::cos(w0);
+				float const alpha = std::sin(w0) / (2.0f * std::max(q, 0.1f));
+				float const a0 = 1.0f + alpha / amp;
+				B0 = (1.0f + alpha * amp) / a0;
+				B1 = (-2.0f * cosw) / a0;
+				B2 = (1.0f - alpha * amp) / a0;
+				A1 = (-2.0f * cosw) / a0;
+				A2 = (1.0f - alpha / amp) / a0;
+			}
+
+			void Set_Low_Shelf(float hz, float gain_db, float q, float sr)
+			{
+				float const amp = std::pow(10.0f, gain_db / 40.0f);
+				float const w0 = TWO_PI * std::clamp(hz, 20.0f, sr * 0.45f) / sr;
+				float const cosw = std::cos(w0);
+				float const alpha = std::sin(w0) / (2.0f * std::max(q, 0.1f));
+				float const s = 2.0f * std::sqrt(amp) * alpha;
+				float const a0 = (amp + 1.0f) + (amp - 1.0f) * cosw + s;
+				B0 = (amp * ((amp + 1.0f) - (amp - 1.0f) * cosw + s)) / a0;
+				B1 = (2.0f * amp * ((amp - 1.0f) - (amp + 1.0f) * cosw)) / a0;
+				B2 = (amp * ((amp + 1.0f) - (amp - 1.0f) * cosw - s)) / a0;
+				A1 = (-2.0f * ((amp - 1.0f) + (amp + 1.0f) * cosw)) / a0;
+				A2 = ((amp + 1.0f) + (amp - 1.0f) * cosw - s) / a0;
+			}
+		};
+
+		struct AllPass1 {
+			float Coeff = 0.0f;
+			float X1 = 0.0f;
+			float Y1 = 0.0f;
+
+			void Reset_State()
+			{
+				X1 = 0.0f;
+				Y1 = 0.0f;
+			}
+
+			void Flush_Denormals()
+			{
+				if (std::fabs(X1) < 1e-20f) X1 = 0.0f;
+				if (std::fabs(Y1) < 1e-20f) Y1 = 0.0f;
+			}
+
+			void Set_Freq(float hz, float sr)
+			{
+				float const f = std::clamp(hz, 30.0f, sr * 0.44f);
+				float const t = std::tan(PI * f / sr);
+				Coeff = (t - 1.0f) / (t + 1.0f);
+			}
+
+			float Tick(float x)
+			{
+				float const y = Coeff * x + X1 - Coeff * Y1;
+				X1 = x;
+				Y1 = y;
+				return y;
+			}
+		};
+
+		struct HilbertStage {
+			double X1 = 0.0, X2 = 0.0, Y1 = 0.0, Y2 = 0.0;
+
+			void Reset()
+			{
+				X1 = X2 = Y1 = Y2 = 0.0;
+			}
+
+			void Flush_Denormals()
+			{
+				if (std::fabs(X1) < 1e-24) X1 = 0.0;
+				if (std::fabs(X2) < 1e-24) X2 = 0.0;
+				if (std::fabs(Y1) < 1e-24) Y1 = 0.0;
+				if (std::fabs(Y2) < 1e-24) Y2 = 0.0;
+			}
+
+			double Tick(double x, double c)
+			{
+				double const y = c * (x + Y2) - X2;
+				X2 = X1;
+				X1 = x;
+				Y2 = Y1;
+				Y1 = y;
+				return y;
+			}
+		};
+
+		static constexpr int ER_BUF_SIZE = 2048; // > 42 ms at 48 kHz (power of 2)
+		static constexpr int AIR_BUF_SIZE = 32;  // > 0.66 ms at 48 kHz (power of 2)
+
+		int SourceRate = 22050;
+		int SourceChannels = 1;
+		int ConfiguredRate = 0;
+		float ConfiguredRich = -1.0f;
+
+		float DcX1[2] = {};
+		float DcY1[2] = {};
+
+		// 6th-order Butterworth anti-imaging LPF (Q = 0.5176, 0.7071, 1.9319) for <= 24 kHz sources.
+		Biquad ImgLp1[2];
+		Biquad ImgLp2[2];
+		Biquad ImgLp3[2];
+
+		// Mastering tone shaping on Mid (and preserved Side for stereo low-rate sources).
+		Biquad LowShelfM, LowMidM, DeGritM;
+		Biquad LowShelfS, LowMidS, DeGritS;
+
+		// Noise-gated upper-octave harmonic air exciter (4.2-9.0 kHz -> 10.2-16.8 kHz).
+		Biquad AirSrcHp, AirSrcLp;
+		Biquad AirOutHp, AirOutLp;
+		float AirEnv = 0.0f;
+		float AirRing[AIR_BUF_SIZE] = {};
+		int AirPos = 0;
+
+		// Subtle bass harmonic warmth (50-125 Hz -> 85-240 Hz).
+		Biquad BassSrcHp, BassSrcLp;
+		Biquad BassOutHp, BassOutLp;
+
+		// 90-degree Hilbert all-pass pair (Olli Niemitalo, +/-0.7 deg across 50 Hz..20 kHz)
+		// plus centered-bass crossover (130 Hz) and 3-stage all-pass pan dispersion on Side.
+		HilbertStage HilbA[4];
+		HilbertStage HilbB[4];
+		double HilbDelayA = 0.0;
+		Biquad MidHp;
+		Biquad SideHp;
+		AllPass1 SideDisp[3];
+
+		// Pure Side-only early studio reflections (11-35 ms, no feedback).
+		float ErRing[ER_BUF_SIZE] = {};
+		int ErPos = 0;
+		float ErHpState = 0.0f;
+		float ErLpState = 0.0f;
+
+		// Live mono-content tracker for 2-ch low-rate sources and slow loudness leveler.
+		float MidSqEnv = 0.0f;
+		float SideSqEnv = 0.0f;
+		float RmsSqEnv = 0.02f;
+		float LevelGain = 1.24f;
+
+		// Click-free mode and stream-gain smoothers.
+		float BlendCurrent = 0.0f;
+		float RichCurrent = 0.0f;
+		bool BlendInitialized = false;
+		float GainCurrent = 1.0f;
+		bool GainInitialized = false;
+
+		void Reset(int source_rate = 22050, int source_channels = 1)
+		{
+			SourceRate = (source_rate > 0) ? source_rate : 22050;
+			SourceChannels = std::clamp(source_channels, 1, 2);
+			ConfiguredRate = 0;
+			ConfiguredRich = -1.0f;
+
+			DcX1[0] = DcX1[1] = 0.0f;
+			DcY1[0] = DcY1[1] = 0.0f;
+			for (int c = 0; c < 2; c++) {
+				ImgLp1[c].Reset_State();
+				ImgLp2[c].Reset_State();
+				ImgLp3[c].Reset_State();
+			}
+			LowShelfM.Reset_State(); LowMidM.Reset_State(); DeGritM.Reset_State();
+			LowShelfS.Reset_State(); LowMidS.Reset_State(); DeGritS.Reset_State();
+
+			AirSrcHp.Reset_State(); AirSrcLp.Reset_State();
+			AirOutHp.Reset_State(); AirOutLp.Reset_State();
+			AirEnv = 0.0f;
+			for (int i = 0; i < AIR_BUF_SIZE; i++) AirRing[i] = 0.0f;
+			AirPos = 0;
+
+			BassSrcHp.Reset_State(); BassSrcLp.Reset_State();
+			BassOutHp.Reset_State(); BassOutLp.Reset_State();
+
+			for (int i = 0; i < 4; i++) {
+				HilbA[i].Reset();
+				HilbB[i].Reset();
+			}
+			HilbDelayA = 0.0;
+			MidHp.Reset_State();
+			SideHp.Reset_State();
+			for (int i = 0; i < 3; i++) SideDisp[i].Reset_State();
+
+			for (int i = 0; i < ER_BUF_SIZE; i++) ErRing[i] = 0.0f;
+			ErPos = 0;
+			ErHpState = 0.0f;
+			ErLpState = 0.0f;
+
+			MidSqEnv = 0.0f;
+			SideSqEnv = 0.0f;
+			RmsSqEnv = 0.02f;
+			LevelGain = 1.24f;
+			BlendCurrent = 0.0f;
+			RichCurrent = 0.0f;
+			BlendInitialized = false;
+			GainCurrent = 1.0f;
+			GainInitialized = false;
+		}
+
+		void Configure_Filters(float sr, float rich_mix)
+		{
+			if (ConfiguredRate != static_cast<int>(sr)) {
+				float const img_cut = std::min(static_cast<float>(SourceRate) * 0.455f, 10050.0f);
+				for (int c = 0; c < 2; c++) {
+					ImgLp1[c].Set_Lowpass(img_cut, 0.5176381f, sr);
+					ImgLp2[c].Set_Lowpass(img_cut, 0.7071068f, sr);
+					ImgLp3[c].Set_Lowpass(img_cut, 1.9318517f, sr);
+				}
+				AirSrcHp.Set_Highpass(4800.0f, 0.7071068f, sr);
+				AirSrcLp.Set_Lowpass(9500.0f, 0.7071068f, sr);
+				AirOutHp.Set_Highpass(10200.0f, 0.7071068f, sr);
+				AirOutLp.Set_Lowpass(16800.0f, 0.7071068f, sr);
+
+				BassSrcHp.Set_Highpass(50.0f, 0.7071068f, sr);
+				BassSrcLp.Set_Lowpass(125.0f, 0.7071068f, sr);
+				BassOutHp.Set_Highpass(85.0f, 0.7071068f, sr);
+				BassOutLp.Set_Lowpass(240.0f, 0.7071068f, sr);
+
+				MidHp.Set_Highpass(130.0f, 0.7071068f, sr);
+				SideHp.Set_Highpass(130.0f, 0.7071068f, sr);
+				SideDisp[0].Set_Freq(360.0f, sr);
+				SideDisp[1].Set_Freq(1250.0f, sr);
+				SideDisp[2].Set_Freq(3900.0f, sr);
+
+				ConfiguredRate = static_cast<int>(sr);
+				ConfiguredRich = -1.0f;
+			}
+
+			if (std::fabs(rich_mix - ConfiguredRich) > 0.01f) {
+				ClassicMusicParams const ps = Classic_Music_Params(CLASSIC_MUSIC_SUBTLE);
+				ClassicMusicParams const pr = Classic_Music_Params(CLASSIC_MUSIC_RICH);
+				float const shelf_db = ps.LowShelfDb + (pr.LowShelfDb - ps.LowShelfDb) * rich_mix;
+				float const mid_db = ps.LowMidCutDb + (pr.LowMidCutDb - ps.LowMidCutDb) * rich_mix;
+				float const grit_db = (SourceRate <= 24000)
+					? (ps.AdpcmDeGritDb + (pr.AdpcmDeGritDb - ps.AdpcmDeGritDb) * rich_mix)
+					: 0.0f;
+				LowShelfM.Set_Low_Shelf(85.0f, shelf_db, 0.7071068f, sr);
+				LowMidM.Set_Peak(240.0f, mid_db, 0.9f, sr);
+				DeGritM.Set_Peak(7400.0f, grit_db, 1.2f, sr);
+				LowShelfS.Set_Low_Shelf(85.0f, shelf_db, 0.7071068f, sr);
+				LowMidS.Set_Peak(240.0f, mid_db, 0.9f, sr);
+				DeGritS.Set_Peak(7400.0f, grit_db, 1.2f, sr);
+				ConfiguredRich = rich_mix;
+			}
+		}
+
+		void Process(float * pcm, int frames, int channels, int rate, ClassicMusicMode mode, float post_gain = 1.0f, bool snap_gain = false)
+		{
+			if (pcm == nullptr || frames <= 0 || channels < 2 || rate <= 0) {
+				return;
+			}
+
+			float const sr = static_cast<float>(rate);
+			float const target_gain = std::clamp(post_gain, 0.0f, 4.0f);
+			if (!GainInitialized || snap_gain) {
+				GainCurrent = target_gain;
+				GainInitialized = true;
+			}
+			float const gain_slew = std::clamp(1.0f / (0.0055f * sr), 0.0005f, 0.05f);
+
+			float const target_blend = (mode == CLASSIC_MUSIC_OFF) ? 0.0f : 1.0f;
+			float const target_rich = (mode == CLASSIC_MUSIC_RICH) ? 1.0f : 0.0f;
+			if (!BlendInitialized) {
+				BlendCurrent = target_blend;
+				RichCurrent = target_rich;
+				BlendInitialized = true;
+			}
+
+			// True bypass when Off and crossfade has settled: apply stream gain only.
+			if (mode == CLASSIC_MUSIC_OFF && BlendCurrent < 0.0005f) {
+				BlendCurrent = 0.0f;
+				for (int f = 0; f < frames; f++) {
+					GainCurrent += (target_gain - GainCurrent) * gain_slew;
+					float * frame = pcm + f * channels;
+					frame[0] *= GainCurrent;
+					frame[1] *= GainCurrent;
+				}
+				return;
+			}
+
+			Configure_Filters(sr, RichCurrent);
+
+			ClassicMusicParams const ps = Classic_Music_Params(CLASSIC_MUSIC_SUBTLE);
+			ClassicMusicParams const pr = Classic_Music_Params(CLASSIC_MUSIC_RICH);
+
+			float const blend_slew = std::clamp(1.0f / (0.025f * sr), 0.0001f, 0.02f);
+			float const dc_r = std::clamp(1.0f - TWO_PI * 20.0f / sr, 0.990f, 0.9999f);
+			float const air_att = std::exp(-1.0f / (0.005f * sr));
+			float const air_rel = std::exp(-1.0f / (0.080f * sr));
+			float const ms_env_a = std::clamp(1.0f / (0.120f * sr), 0.00005f, 0.01f);
+			float const rms_c = std::exp(-1.0f / (1.500f * sr));
+			float const lvl_slew = std::clamp(1.0f / (1.200f * sr), 0.000005f, 0.002f);
+
+			float const er_hp_a = std::clamp((TWO_PI * 300.0f / sr) / (1.0f + TWO_PI * 300.0f / sr), 0.002f, 0.95f);
+			float const er_lp_a = std::clamp((TWO_PI * std::min(6200.0f, sr * 0.42f) / sr) / (1.0f + TWO_PI * std::min(6200.0f, sr * 0.42f) / sr), 0.02f, 0.95f);
+			int const er_taps[4] = {
+				std::clamp(static_cast<int>(sr * 0.0113f), 8, ER_BUF_SIZE - 1),
+				std::clamp(static_cast<int>(sr * 0.0179f), 8, ER_BUF_SIZE - 1),
+				std::clamp(static_cast<int>(sr * 0.0257f), 8, ER_BUF_SIZE - 1),
+				std::clamp(static_cast<int>(sr * 0.0351f), 8, ER_BUF_SIZE - 1),
+			};
+			static constexpr float ER_W[4] = {0.42f, -0.30f, 0.18f, -0.10f};
+			int const air_delay = std::clamp(static_cast<int>(sr * 0.00035f), 2, AIR_BUF_SIZE - 1);
+
+			static constexpr double HILB_A[4] = {0.47940086558884, 0.87621849353931, 0.97659758950820, 0.99749925593555};
+			static constexpr double HILB_B[4] = {0.16175849836770, 0.73302893234149, 0.94534970032911, 0.99059915668453};
+
+			bool const low_rate = (SourceRate <= 24000);
+			bool const mono_src = (SourceChannels <= 1);
+			constexpr float PEAK_KNEE = 0.80f;
+			constexpr float PEAK_CEILING = 0.92f; // -0.7 dBFS
+
+			for (int f = 0; f < frames; f++) {
+				BlendCurrent += (target_blend - BlendCurrent) * blend_slew;
+				RichCurrent += (target_rich - RichCurrent) * blend_slew;
+				GainCurrent += (target_gain - GainCurrent) * gain_slew;
+
+				float * frame = pcm + f * channels;
+				float const dry_l = frame[0];
+				float const dry_r = frame[1];
+
+				// 1. DC blocker (20 Hz HPF).
+				float xl = dry_l - DcX1[0] + dc_r * DcY1[0];
+				DcX1[0] = dry_l;
+				DcY1[0] = xl;
+				float xr = dry_r - DcX1[1] + dc_r * DcY1[1];
+				DcX1[1] = dry_r;
+				DcY1[1] = xr;
+
+				// 2. Anti-imaging 6th-order LPF for <= 24 kHz sources.
+				if (low_rate) {
+					xl = ImgLp3[0].Tick(ImgLp2[0].Tick(ImgLp1[0].Tick(xl)));
+					xr = ImgLp3[1].Tick(ImgLp2[1].Tick(ImgLp1[1].Tick(xr)));
+				}
+
+				// 3. Mid/Side split and adaptive mono weight.
+				float const mid_in = 0.5f * (xl + xr);
+				float const side_in = 0.5f * (xl - xr);
+				float mono_weight = 1.0f;
+				if (!mono_src) {
+					MidSqEnv += (mid_in * mid_in - MidSqEnv) * ms_env_a;
+					SideSqEnv += (side_in * side_in - SideSqEnv) * ms_env_a;
+					float const side_ratio = std::sqrt(SideSqEnv / (MidSqEnv + 1e-8f));
+					mono_weight = std::clamp(1.0f - side_ratio * 2.5f, 0.0f, 1.0f);
+				}
+
+				// 4. Mastering warmth, low-mid clarity, and ADPCM de-grit EQ.
+				float mid_eq = DeGritM.Tick(LowMidM.Tick(LowShelfM.Tick(mid_in)));
+				float const side_eq = mono_src ? 0.0f : DeGritS.Tick(LowMidS.Tick(LowShelfS.Tick(side_in)));
+
+				// 5. Subtle low-end harmonic warmth.
+				float const bass_gain = ps.BassHarmonicGain + (pr.BassHarmonicGain - ps.BassHarmonicGain) * RichCurrent;
+				float const bass_band = BassSrcLp.Tick(BassSrcHp.Tick(mid_eq));
+				float const bass_d = bass_band * 2.2f;
+				float const bass_h = (bass_d * bass_d) / (1.0f + std::fabs(bass_d));
+				float const bass_warm = BassOutLp.Tick(BassOutHp.Tick(bass_h)) * bass_gain;
+				float const mid_body = mid_eq + bass_warm;
+
+				// 6. Noise-gated upper-octave harmonic air exciter (<= 24 kHz sources).
+				float air_l = 0.0f;
+				float air_r = 0.0f;
+				if (low_rate) {
+					float const air_src = AirSrcLp.Tick(AirSrcHp.Tick(mid_in));
+					float const abs_src = std::fabs(air_src);
+					float const env_c = (abs_src > AirEnv) ? air_att : air_rel;
+					AirEnv = env_c * AirEnv + (1.0f - env_c) * abs_src;
+					// Gate below ~-56 dBFS so silent 4-bit ADPCM noise floor never turns into hiss.
+					float const gate = std::clamp((AirEnv - 0.0016f) / 0.0032f, 0.0f, 1.0f);
+					// Soft-knee full-wave rectifier synthesizes musical 2nd harmonics (9.6-19 kHz) cleanly across dynamics.
+					float const h_even = (air_src * air_src) / (0.0015f + abs_src);
+					float const raw_air = AirOutLp.Tick(AirOutHp.Tick(h_even));
+					float const air_gain = ps.AirGain + (pr.AirGain - ps.AirGain) * RichCurrent;
+					float const air = raw_air * gate * air_gain;
+					AirRing[AirPos] = air;
+					float const air_del = AirRing[(AirPos - air_delay + AIR_BUF_SIZE) & (AIR_BUF_SIZE - 1)];
+					AirPos = (AirPos + 1) & (AIR_BUF_SIZE - 1);
+					air_l = air;
+					air_r = air + (air_del - air) * mono_weight;
+				}
+
+				// 7. Mono-compatible Hilbert/all-pass stereoizer (bass < 130 Hz stays centered at unity gain).
+				double ha = static_cast<double>(mid_body);
+				double hb = ha;
+				for (int s = 0; s < 4; s++) {
+					ha = HilbA[s].Tick(ha, HILB_A[s]);
+					hb = HilbB[s].Tick(hb, HILB_B[s]);
+				}
+				double const h0_d = HilbDelayA;
+				HilbDelayA = ha;
+				float const h0 = static_cast<float>(h0_d);
+				float const h90 = static_cast<float>(hb);
+
+				float const h0_hi = MidHp.Tick(h0);
+				float const h0_bass = h0 - h0_hi;
+				float side_hi = SideHp.Tick(h90);
+				for (int s = 0; s < 3; s++) {
+					side_hi = SideDisp[s].Tick(side_hi);
+				}
+
+				// Pure Side-only micro studio early reflections (zero feedback, mono-sum transparent).
+				ErHpState += er_hp_a * (mid_body - ErHpState);
+				float const er_hp = mid_body - ErHpState;
+				ErLpState += er_lp_a * (er_hp - ErLpState);
+				ErRing[ErPos] = ErLpState;
+				float er_sum = 0.0f;
+				for (int t = 0; t < 4; t++) {
+					er_sum += ErRing[(ErPos - er_taps[t] + ER_BUF_SIZE) & (ER_BUF_SIZE - 1)] * ER_W[t];
+				}
+				ErPos = (ErPos + 1) & (ER_BUF_SIZE - 1);
+
+				float const angle = (ps.StereoAngleRad + (pr.StereoAngleRad - ps.StereoAngleRad) * RichCurrent) * mono_weight;
+				float const cos_t = std::cos(angle);
+				float const sin_t = std::sin(angle);
+				float const er_gain = (ps.EarlyRefGain + (pr.EarlyRefGain - ps.EarlyRefGain) * RichCurrent) * mono_weight;
+				float const synth_side = sin_t * side_hi + er_sum * er_gain;
+				float const mid_out = h0_bass + cos_t * h0_hi;
+
+				float wet_l = mid_out + side_eq + synth_side + air_l;
+				float wet_r = mid_out - side_eq - synth_side + air_r;
+
+				// 8. Symmetric slow RMS loudness match (lifts quiet classic tracks, never pulls loud ones below unity).
+				float const power = 0.5f * (wet_l * wet_l + wet_r * wet_r);
+				RmsSqEnv = rms_c * RmsSqEnv + (1.0f - rms_c) * power;
+				float const rms = std::sqrt(std::max(RmsSqEnv, 0.0f));
+				if (rms > 0.008f) {
+					float const target_rms = ps.TargetRms + (pr.TargetRms - ps.TargetRms) * RichCurrent;
+					float const max_lvl = ps.MaxLevelGain + (pr.MaxLevelGain - ps.MaxLevelGain) * RichCurrent;
+					float const desired = std::clamp(target_rms / rms, 0.90f, max_lvl);
+					LevelGain += (desired - LevelGain) * lvl_slew;
+				}
+				wet_l *= LevelGain;
+				wet_r *= LevelGain;
+
+				auto soft_limit = [](float y) {
+					if (y > PEAK_KNEE) {
+						return PEAK_KNEE + (PEAK_CEILING - PEAK_KNEE) * std::tanh((y - PEAK_KNEE) / (PEAK_CEILING - PEAK_KNEE));
+					}
+					if (y < -PEAK_KNEE) {
+						return -PEAK_KNEE + (PEAK_CEILING - PEAK_KNEE) * std::tanh((y + PEAK_KNEE) / (PEAK_CEILING - PEAK_KNEE));
+					}
+					return y;
+				};
+				wet_l = std::clamp(soft_limit(wet_l), -PEAK_CEILING, PEAK_CEILING);
+				wet_r = std::clamp(soft_limit(wet_r), -PEAK_CEILING, PEAK_CEILING);
+
+				// 9. Click-free dry/wet blend and smooth post-enhancer stream gain.
+				float const out_l = dry_l + (wet_l - dry_l) * BlendCurrent;
+				float const out_r = dry_r + (wet_r - dry_r) * BlendCurrent;
+				frame[0] = out_l * GainCurrent;
+				frame[1] = out_r * GainCurrent;
+			}
+
+			// Flush tiny IIR states to zero at block end to prevent SSE denormal stalls.
+			for (int c = 0; c < 2; c++) {
+				if (std::fabs(DcY1[c]) < 1e-20f) DcY1[c] = 0.0f;
+				ImgLp1[c].Flush_Denormals();
+				ImgLp2[c].Flush_Denormals();
+				ImgLp3[c].Flush_Denormals();
+			}
+			LowShelfM.Flush_Denormals(); LowMidM.Flush_Denormals(); DeGritM.Flush_Denormals();
+			LowShelfS.Flush_Denormals(); LowMidS.Flush_Denormals(); DeGritS.Flush_Denormals();
+			AirSrcHp.Flush_Denormals(); AirSrcLp.Flush_Denormals();
+			AirOutHp.Flush_Denormals(); AirOutLp.Flush_Denormals();
+			BassSrcHp.Flush_Denormals(); BassSrcLp.Flush_Denormals();
+			BassOutHp.Flush_Denormals(); BassOutLp.Flush_Denormals();
+			for (int s = 0; s < 4; s++) {
+				HilbA[s].Flush_Denormals();
+				HilbB[s].Flush_Denormals();
+			}
+			MidHp.Flush_Denormals();
+			SideHp.Flush_Denormals();
+			for (int s = 0; s < 3; s++) SideDisp[s].Flush_Denormals();
+			if (std::fabs(ErHpState) < 1e-20f) ErHpState = 0.0f;
+			if (std::fabs(ErLpState) < 1e-20f) ErLpState = 0.0f;
 		}
 	};
 

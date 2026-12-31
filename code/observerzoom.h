@@ -19,12 +19,10 @@
  *
  * Two numbers drive it. The shown zoom is a float eased every rendered frame; only the presenter
  * and the mouse mapping read it. The view zoom is what the drawn view (TacticalRect) is sized for:
- * the top left ceil(1/z) of the tactical area, so a closer view costs less to draw. It changes at
- * most once per gesture and never exceeds the shown zoom, so the drawn view always holds the part
- * shown, which sits at a fractional offset inside it. The presenter magnifies that part over the
- * whole area as the last step of the scene: point sampled at a whole factor on whole pixels, sharp
- * bilinear otherwise. The wheel and keys rest only on whole factors, so the blended picture shows
- * only while the zoom moves (and at a starting zoom between two of them). The interface over the battlefield (messages, tooltips, the HUD readouts)
+ * the top left ceil(1/z) of the tactical area. It never exceeds the shown zoom, so the drawn
+ * view holds the part shown at a fractional offset inside it. A long gesture uses the ordinary
+ * views of the stops it crosses (zoomview.h View_Zoom). Only the current picture is magnified.
+ * The interface over the battlefield (messages, tooltips, the HUD readouts)
  * stays native on every display path (video.h Video_Ui_Screen_Layer), and layout that belongs to
  * the screen rather than the view (sidebar, tab strip, radar button, tooltips, the message area,
  * the HUD readouts in hud.cpp) reads Tactical_Screen_Rect.
@@ -52,6 +50,9 @@ float Camera_Zoom(void);
 // The zoom the shown zoom is easing towards.
 float Camera_Zoom_Target(void);
 
+// The zoom the drawn view is sized for, never above the shown one.
+float Camera_Buffer_Zoom(void);
+
 // Moves the target by one stop (1x, 2x, 3x, 4x) per notch; fractions of a notch add up. The battlefield point under the mouse stays put when it is over the tactical area and
 // at_mouse is set; otherwise the centre of the view does.
 void Camera_Zoom_Step(float notches, bool at_mouse);
@@ -59,11 +60,22 @@ void Camera_Zoom_Step(float notches, bool at_mouse);
 // Sends the target back to 1x about the centre of the view.
 void Camera_Zoom_Reset_View(void);
 
+// Bench only (previewfilm.cpp): zooms to any factor at once, about the centre of the view. False where no zoom is allowed.
+bool Camera_Zoom_Bench_Set(float zoom);
+
+// Bench only: is the drawn view sized for the shown zoom and nothing left to move?
+bool Camera_Zoom_Bench_At_Rest(void);
+
+// Restore a local view across an in-memory load, centered on an absolute map pixel.
+void Camera_Zoom_Restore(Point2D const & center, float zoom);
 // The shown part of the drawn view, composite pixels, fractional.
 void Camera_Zoom_Shown(float & x, float & y, float & w, float & h);
 
 // The whole composite pixels that cover the shown part: what is on screen this frame.
 Rect Camera_Zoom_Shown_Rect(void);
+
+// What a zoom from the shown part to another factor about the mouse would show, in pixels from the drawn view's corner. It may reach beyond the view.
+Rect Camera_Zoom_Part(float zoom);
 
 // Eases the zoom and resizes the view when a gesture needs it. Called at the start of each
 // rendered frame (gscreen.cpp).
@@ -86,6 +98,10 @@ Point2D Observer_Zoom_Screen_To_View(Point2D const & screen);
 // As Observer_Zoom_Screen_To_View, but for any point, so that a drag which leaves the tactical
 // area keeps the scale it started with.
 Point2D Observer_Zoom_Screen_To_View_Any(Point2D const & screen);
+
+// As Observer_Zoom_Screen_To_View_Any, with the part of a view pixel, and counted from the view's
+// own corner: where the left upper corner of the composite pixel lies.
+void Observer_Zoom_Screen_To_View_Exact(Point2D const & screen, float & x, float & y);
 
 // The composite pixel that shows a given pixel of the drawn view: the reverse mapping.
 Point2D Observer_Zoom_View_To_Screen(Point2D const & point);

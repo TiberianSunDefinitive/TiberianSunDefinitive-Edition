@@ -536,7 +536,7 @@ void Test_Mapgen_Dirt_Road_Crossings()
 	Check(!src.empty()
 		&& src.find("Map[Cell(x, y)].Overlay = OVERLAY_LOWBRIDGE_21;") != std::string::npos
 		&& src.find("Bridge_Rural_Road_Water_Crossings") != std::string::npos
-		&& src.find("Low_Bridge_Piece_Overlay(family, 21)") != std::string::npos
+		&& src.find("Low_Bridge_Piece_Overlay(family, horizontal ? 21 : 23)") != std::string::npos
 		&& src.find("Rulesets::Is_Definitive()") != std::string::npos,
 		"mapgen.cpp keeps wide paved crossings on LOBRDG and gates NLOBRDG dirt-road bridges cleanly");
 }

@@ -58,6 +58,9 @@ class LeapLocomotionClass : public LocomotionClass, public IPiggyback
 		// Aims the leap from where the object stands to the landing coordinate.
 		void Launch(Coord const & to);
 
+		// The locomotor that waits below this one, if there is any.
+		ILocomotion * Carried(void) const {return(Piggybacker.GetInterfacePtr());}
+
 	private:
 		bool Is_Hover_Piggyback(void);
 		int Target_Hover_AGL(void);

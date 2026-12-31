@@ -66,9 +66,10 @@ MSFont::MSFont(char const * file_name) :
 	Blue(0)
 {
 	char palette_name[256];
-	strncpy(palette_name, file_name, 256);
+	strncpy(palette_name, file_name, sizeof(palette_name) - 1);
+	palette_name[sizeof(palette_name) - 1] = '\0';
 	strtok(palette_name, ".");
-	strncat(palette_name, ".PAL", 256);
+	strncat(palette_name, ".PAL", sizeof(palette_name) - strlen(palette_name) - 1);
 
 	Init(file_name, palette_name);
 	InstanceCount++;

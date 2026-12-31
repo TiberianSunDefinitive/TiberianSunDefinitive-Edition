@@ -19,6 +19,7 @@
 #include "_xmouse.h"
 #include "building.h"
 #include "buildgrid.h"
+#include "buildlevelplan.h"
 #include "builtype.h"
 #include "cell.h"
 #include "dialog.h"
@@ -634,6 +635,9 @@ namespace
 	// 0: every cell takes the structure; 1: some are held only by units that will move; 2: blocked.
 	int Footprint_State(HouseClass const * house, BuildingTypeClass const * type, Cell const & cell)
 	{
+		if (BuildLevelPlan::Can_Use(house, type)) {
+			return(BuildLevelPlan::Footprint_State(house, type, cell));
+		}
 		Cell const * occupy = type->Occupy_List(true);
 		if (occupy == NULL) {
 			return(2);

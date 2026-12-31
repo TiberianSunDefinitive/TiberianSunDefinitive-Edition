@@ -54,6 +54,8 @@ inline constexpr TheaterTraitsType TheaterTraits[THEATER_COUNT] = {
 	// Tokyo (Autumn Blue Zone): clean harbor/canal cyan-slate water, green turf ClearTile, tight desiccated mineral scar directly under crystals, no veinholes.
 	{THEATER_TEMPERATE,	false,	'T',	"UNITTKY.PAL",	"ISOTEM.PAL",	"MMT",	1.0f,	1.6f,	1.0,	false,	true,	true,	true,	Atmosphere::ENV_TOKYO,
 		{0.86f, 1.02f, 1.06f},	{0.62f, 0.78f, 0.96f},	{0.28f, 0.30f, 0.32f},	0.42f,	true},
+	{THEATER_TEMPERATE,	false,	'T',	"UNITBAD.PAL",	"ISOTEM.PAL",	"MMT",	1.0f,	1.6f,	1.0,	true,	true,	true,	false,	Atmosphere::ENV_BADLANDS,
+		{1.12f, 1.03f, 0.86f},	{0.74f, 0.95f, 0.94f},	{0.44f, 0.27f, 0.16f},	1.0f,	false},
 };
 
 static_assert(TheaterTraits[THEATER_COUNT - 1].BuildingLetter != '\0', "every theatre needs its row");

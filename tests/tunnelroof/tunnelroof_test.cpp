@@ -62,7 +62,7 @@ void Test_Per_Pixel()
 	Check(mx == 1.0f && my == 0.0f, "24 px right and 12 down is one cell along X");
 	TunnelRoof::Screen_To_Map(-24.0f, 12.0f, 0.0f, 0.0f, mx, my);
 	Check(mx == 0.0f && my == 1.0f, "24 px left and 12 down is one cell along Y");
-	TunnelRoof::Screen_To_Map(0.0f, -60.0f, 2.0f, 6.0f, mx, my);
+	TunnelRoof::Screen_To_Map(0.0f, -48.0f, 2.0f, 6.0f, mx, my);
 	Check(mx == 0.0f && my == 0.0f, "a pixel four levels up on the plateau is over the same cell as its foot");
 }
 

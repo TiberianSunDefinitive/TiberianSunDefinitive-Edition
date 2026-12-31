@@ -34,5 +34,6 @@ namespace VehicleAttitude
 
 	bool Compute_Pose(UnitClass const & unit, Pose & out_pose);
 
+	void Forget(int id);
 	void Clear(void);
 }

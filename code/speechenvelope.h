@@ -39,6 +39,10 @@ namespace SpeechEnvelope {
 	/// Builds the envelope of 16 bit PCM. Channels are interleaved.
 	Envelope From_Pcm16(int16_t const * samples, size_t frames, int channels, int rate, Tuning const & tuning = Tuning());
 
+	/// Decodes such a sample into interleaved 16 bit PCM and the rate it plays at. Returns false
+	/// for any other compression or a malformed sample.
+	bool Decode_Aud_Sample(void const * data, size_t size, std::vector<int16_t> & pcm, int & channels, int & rate);
+
 	/// Builds the envelope of a sample the way DSAudio plays it: an AUD header followed by raw PCM
 	/// or SOS frames. Size is the bytes available from data. Returns an unknown envelope for any
 	/// other compression or a malformed sample.

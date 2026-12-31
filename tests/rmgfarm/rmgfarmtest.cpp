@@ -370,12 +370,36 @@ void Check_Farms()
 	Check(!Plan_Farm(farm, table, whole, ALL_CROPS, 4, [](int x, int) { return x < 100; }, roll), "there is no farm without room for its track");
 	Check(!Plan_Farm(farm, table, {}, ALL_CROPS, 4, everywhere, roll), "nor without a barn");
 	Check(!Plan_Farm(farm, table, whole, {}, 4, everywhere, roll), "nor without fields");
+
+	auto pocket = [](int x, int y) { return x >= 98 && x < 116 && y >= 91 && y < 109; };
+	int large = 0;
+	int small = 0;
+	bool is_inside = true;
+	for (int number = 0; number < 400; number++) {
+		farm.X = 98 + 1;
+		farm.Out = Way::EAST;
+		farm.Yard = number % 2 == 0 ? Way::NORTH : Way::SOUTH;
+		large += Plan_Farm(farm, table, whole, ALL_CROPS, 4, [](int x, int y) { return x >= 98 && x < 109 && y >= 91 && y < 109; }, roll) ? 1 : 0;
+		if (!Plan_Farm(farm, table, whole, ALL_CROPS, 2, pocket, roll, SMALL)) continue;
+		small++;
+		for (Box const & box : farm.Boxes) {
+			is_inside = is_inside && pocket(box.X, box.Y) && pocket(box.X + box.Width - 1, box.Y + box.Height - 1);
+		}
+		is_inside = is_inside && !farm.Fields.empty() && !farm.Houses.empty() && farm.Length >= SMALL.Track;
+	}
+	Check(large == 0 && small > 0 && is_inside, "a small farm with one field fits where a track of the usual length does not");
 }
 
 }
 
 int main()
 {
+	Farm lane;
+	lane.X = lane.Y = 4;
+	lane.Out = Way::EAST;
+	lane.Yard = Way::SOUTH;
+	Check(Track_Room(lane, [](int x, int y) { return(x != 10 || y != 3); }) == 6,
+		"an obstruction beside the seventh row disqualifies a track");
 	Check_Reading();
 	Check_Twins();
 	Check_Numbers();

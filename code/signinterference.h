@@ -11,9 +11,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
-// Presentation-only interference calculator for city screens (ScreenNoise=yes) and
-// neon signage (NeonFlicker=yes) during Ion Storm / Ion Cannon events and EMP effects.
+// Presentation-only interference and playback calculator for city screens (ScreenNoise=yes) and
+// neon signage (NeonFlicker=yes): calm-night micro-life, fast render-only Tokyo neon/LED loop
+// playback, and Ion Storm / Ion Cannon / EMP sputter.
 // Pure function of read-only state; never touches simulation state or RNG.
 namespace SignInterference
 {
@@ -33,12 +35,15 @@ namespace SignInterference
 		int BuildingStunFrames = 0;        // owner->StunDuration (>0 under EMP stun)
 		float EmpDistCells = 9999.0f;      // Distance to nearest active EMPulseClass center in cells
 		float EmpSpreadCells = 0.0f;       // Spread radius of that EMPulseClass in cells
+		float NightLevel = 0.0f;           // 0..1 night darkness for calm-weather IdleLive micro-life
+		bool Powered = true;               // True when structure signage has active power
 	};
 
 	struct State
 	{
 		float Strength = 0.0f;             // 0..1 total interference strength
 		bool IsEmp = false;                // true if EMP stun or active EMP pulse dominates
+		float IdleLive = 0.0f;             // 0..1 calm-night baseline micro-life (AC hum + rare tube micro-wink)
 	};
 
 	constexpr State Evaluate(Inputs const & in)
@@ -73,7 +78,15 @@ namespace SignInterference
 		State out;
 		out.Strength = std::clamp(std::max(ion_s, emp_s), 0.0f, 1.0f);
 		out.IsEmp = emp_s > 0.0f && emp_s >= ion_s;
+		if (in.Powered && in.BuildingStunFrames <= 0 && in.NightLevel > 0.05f) {
+			out.IdleLive = std::clamp((in.NightLevel - 0.05f) / 0.40f, 0.0f, 1.0f);
+		}
 		return out;
+	}
+
+	constexpr bool Should_Tag(State const & st)
+	{
+		return st.Strength > 0.01f || st.IdleLive > 0.01f;
 	}
 
 	// Packs strength (0..1), EMP flag (+2), and ReduceFlashes flag (+4) into p1 of GPU_FX_SIGN_FX.
@@ -82,5 +95,110 @@ namespace SignInterference
 		return std::clamp(st.Strength, 0.0f, 1.0f)
 			+ (st.IsEmp ? 2.0f : 0.0f)
 			+ (reduce_flashes ? 4.0f : 0.0f);
+	}
+
+	// Deterministic 0..1 seed matching spritefx.cpp Hash01(cell.X * 17 + (id_salt & 255), cell.Y * 31 + ((id_salt >> 8) & 255)).
+	constexpr float Seed01(int cell_x, int cell_y, int id_salt)
+	{
+		uint32_t const a = static_cast<uint32_t>(cell_x * 17 + (id_salt & 255));
+		uint32_t const b = static_cast<uint32_t>(cell_y * 31 + ((id_salt >> 8) & 255));
+		uint32_t h = a * 73856093u ^ b * 19349663u ^ 0x9E3779B9u;
+		h ^= h >> 15;
+		h *= 0x85EBCA6Bu;
+		h ^= h >> 13;
+		h *= 0xC2B2AE35u;
+		h ^= h >> 16;
+		return static_cast<float>(h & 0xFFFFFFu) / static_cast<float>(0x1000000);
+	}
+
+	// Deterministic integer mix of owner/type ID and world coordinates (render-only; no pointers or RNG).
+	constexpr uint32_t Instance_Hash(int owner_id, int class_id, int coord_x, int coord_y, int coord_z)
+	{
+		uint32_t const a = static_cast<uint32_t>(owner_id) * 2654435761u ^ static_cast<uint32_t>(class_id) * 2246822519u;
+		uint32_t const b = static_cast<uint32_t>(coord_x) * 73856093u ^ static_cast<uint32_t>(coord_y) * 19349663u ^ static_cast<uint32_t>(coord_z) * 83492791u;
+		uint32_t h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u + (a << 6) + (a >> 2));
+		h ^= h >> 16;
+		h *= 0x85EBCA6Bu;
+		h ^= h >> 13;
+		h *= 0xC2B2AE35u;
+		h ^= h >> 16;
+		return h;
+	}
+
+	struct LoopBounds
+	{
+		int First = 0;
+		int Last = 0;
+	};
+
+	// Unclamped absolute [First, Last) frame bounds matching AnimClass::AI (anim.cpp:1801, 1818):
+	// LoopStart and LoopEnd are already absolute frame indices when LoopEnd > LoopStart; otherwise
+	// non-looped Stages is relative to Start.
+	constexpr LoopBounds Raw_Loop_Bounds(int start, int stages, int loop_start, int loop_end)
+	{
+		if (loop_end > loop_start) {
+			return LoopBounds{ loop_start, loop_end };
+		}
+		return LoopBounds{ start, (stages > 0) ? (start + stages) : 0 };
+	}
+
+	// Clamps raw or HD-replacement [raw_first, raw_last) bounds safely into [0, frame_count].
+	constexpr LoopBounds Clamp_Loop_Bounds(int raw_first, int raw_last, int frame_count)
+	{
+		int const total = std::max(0, frame_count);
+		int const first = std::clamp(raw_first, 0, total);
+		int const end = (raw_last > raw_first) ? raw_last : ((raw_last == 0 && raw_first < total) ? total : first);
+		int const last = std::clamp(end, first, total);
+		return LoopBounds{ first, last };
+	}
+
+	// Resolves absolute [First, Last) playback bounds with optional HD replacement override and clamping.
+	constexpr LoopBounds Resolve_Loop_Bounds(int start, int stages, int loop_start, int loop_end, int frame_count,
+		bool hd_override = false, int hd_first = 0, int hd_last = 0)
+	{
+		LoopBounds const raw = (hd_override && hd_last > hd_first)
+			? LoopBounds{ hd_first, hd_last }
+			: Raw_Loop_Bounds(start, stages, loop_start, loop_end);
+		return Clamp_Loop_Bounds(raw.First, raw.Last, frame_count);
+	}
+
+	struct Playback
+	{
+		bool Active = false;
+		int Frame = 0;
+		int NextFrame = -1;
+		float Mix = 0.0f;
+	};
+
+	// Render-only Tokyo neon & LED loop playback:
+	// - Disabled when reduce_flashes is true so high-contrast signage falls back to standard frame progression.
+	// - IsNeonFlicker: crisp stepped gas-tube chase at 12.0 + 4.0 * hash_rate FPS (no frame crossfade).
+	// - IsScreenNoise: smooth 15.0 + 5.0 * hash_rate FPS with sub-frame crossfade into NextFrame.
+	inline Playback Evaluate_Playback(bool is_neon, bool is_screen, bool powered, int first_frame, int last_frame,
+		double game_seconds, uint32_t instance_hash, bool reduce_flashes = false)
+	{
+		Playback out{};
+		int const frames = last_frame - first_frame;
+		if (!powered || reduce_flashes || (!is_neon && !is_screen) || frames < 3 || first_frame < 0) {
+			return out;
+		}
+		double const phase = static_cast<double>(instance_hash & 1023u) / 1024.0;
+		double const hash_rate = static_cast<double>((instance_hash >> 10) & 1023u) / 1023.0;
+		double const sec = std::max(0.0, game_seconds);
+		bool const smooth_led = is_screen && !is_neon;
+		double const fps = smooth_led ? (15.0 + 5.0 * hash_rate) : (12.0 + 4.0 * hash_rate);
+		double const span = static_cast<double>(frames);
+		double wrapped = std::fmod(sec * fps + phase * span, span);
+		if (wrapped < 0.0) {
+			wrapped += span;
+		}
+		int const rel_stage = std::clamp(static_cast<int>(std::floor(wrapped)), 0, frames - 1);
+		out.Active = true;
+		out.Frame = first_frame + rel_stage;
+		if (smooth_led) {
+			out.NextFrame = first_frame + ((rel_stage + 1) % frames);
+			out.Mix = std::clamp(static_cast<float>(wrapped - std::floor(wrapped)), 0.0f, 1.0f);
+		}
+		return out;
 	}
 }

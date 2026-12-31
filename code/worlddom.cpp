@@ -17,6 +17,7 @@
 #include "addon.h"
 #include "aiprofilectl.h"
 #include "ccfile.h"
+#include "computerlevel.h"
 #include "conquer.h"
 #include "gamemode.h"
 #include "grphmenu.h"
@@ -36,6 +37,8 @@
 #include "preview.h"
 #include "session.h"
 #include "shellmapsel.h"
+#include "shellmenu.h"
+#include "shellmissions.h"
 #include "wdtchallenge.h"
 #include "wdtchallengectl.h"
 #include "wdtcommanders.h"
@@ -49,6 +52,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 
 #include "holotour.h"
@@ -887,6 +891,14 @@ static_assert(WDT_TOUR_LOG_SIZE > HoloTour::LOG_TEXT_MAX, "[Tour] Log= must hold
 
 static char const * const WDT_Tour_Section = "Tour";
 
+
+static WDTTourSetupType WDT_Read_Tour_Setup(INIClass const & ini)
+{
+	return(WDT_Stored_Tour_Setup(ini.Get_Int(WDT_Tour_Section, "CycleID", 0), ini.Get_Int(WDT_Tour_Section, "Side", 0),
+		ini.Get_Int(WDT_Tour_Section, "Difficulty", DIFF_NORMAL)));
+}
+
+
 static int WDT_Parse_Owners(char const * text, unsigned char * owners, int max_count);
 
 
@@ -978,8 +990,8 @@ static bool WDT_Import_Legacy_Tour(INIClass & ini, char const * handle, std::str
 
 
 /// <summary>
-/// Loads the active profile's tour record. A profile with no WDT.INI takes over the legacy
-/// WDTHist.ini entry once, and the legacy file is then renamed so no later profile repeats it.
+/// Loads the active profile's tour record. Only the default profile imports the shared
+/// WDTHist.ini, so a new profile never inherits a different player's faction or progress.
 /// </summary>
 /// <param name="ini">Receives the record.</param>
 /// <param name="handle">The player name the legacy file recorded the tour under.</param>
@@ -989,6 +1001,7 @@ bool WDT_Load_Tour_Record(INIClass & ini, char const * handle)
 	if (Profiles.Load_WDT(ini)) {
 		return(true);
 	}
+	if (stricmp(Profiles.Name().c_str(), ProfileClass::Default_Name()) != 0) return(false);
 	std::string legacy;
 	if (!WDT_Import_Legacy_Tour(ini, handle, legacy)) {
 		return(false);
@@ -1228,7 +1241,8 @@ static bool WDT_Ready_Battle_Front(void)
 	if (!WDT_Load_Tour_Record(ini, g_NickName)) {
 		return(false);
 	}
-	if (ini.Get_Int(WDT_Tour_Section, "CycleID", 0) != g_WDTBattleCycle || ini.Get_Int(WDT_Tour_Section, "Side", 0) != g_WDTBattleSide) {
+	WDTTourSetupType const setup = WDT_Read_Tour_Setup(ini);
+	if (setup.Side == 0 || setup.CycleID != g_WDTBattleCycle || setup.Side != WDT_Tour_Side(g_WDTBattleSide)) {
 		return(false);
 	}
 
@@ -1246,7 +1260,8 @@ static bool WDT_Ready_Battle_Front(void)
 		}
 		owners = WDT_Current_Owners(*g_WDTNewState);
 	}
-	g_WDTChosenSide = g_WDTBattleSide;
+	g_WDTChosenSide = setup.Side;
+	g_WDTDifficulty = (DiffType)setup.Difficulty;
 	return(owners != NULL && owners[local] == WDTState::CONTESTED);
 }
 
@@ -1399,17 +1414,16 @@ static bool WDT_Tour_Read_For(char const * handle, WDTTourType & tour)
 	memset(all, WDT_TOUR_UNVISITED, sizeof(all));
 	std::vector<int> met;
 	if (have) {
-		int cycle = ini.Get_Int(WDT_Tour_Section, "CycleID", 0);
-		if (cycle > 0) {
-			tour.CycleID = cycle;
+		WDTTourSetupType const setup = WDT_Read_Tour_Setup(ini);
+		if (setup.CycleID > 0) {
+			tour.CycleID = setup.CycleID;
 			WDT_Read_Tour_Owners(ini, all);
 			ini.Get_String(WDT_Tour_Section, "Log", "", tour.Log, sizeof(tour.Log));
 			met = WDT_Parse_Challenge_List(ini.Get_String(WDT_Tour_Section, "Challenges").c_str(), WDT_TOUR_SLOTS);
 		}
-		int side = ini.Get_Int(WDT_Tour_Section, "Side", 0);
-		tour.Side = (side == 2 || side == 3) ? side : 0;
-		tour.SideConfirmed = tour.Side != 0 && ini.Get_Int(WDT_Tour_Section, "SideConfirmed", 0) != 0;
-		tour.Difficulty = std::clamp(ini.Get_Int(WDT_Tour_Section, "Difficulty", DIFF_NORMAL), (int)DIFF_EASY, (int)DIFF_HARD);
+		tour.Side = setup.Side;
+		tour.SideConfirmed = setup.Side != 0;
+		tour.Difficulty = setup.Difficulty;
 	}
 
 	WDTRuleFileBatch batch;
@@ -1450,60 +1464,41 @@ bool WDT_Tour_Read_Handle(char const * handle, WDTTourType & tour)
 
 
 /// <summary>
-/// Records the side the player fights for in the tour, which stays for the whole cycle.
+/// Commit the setup only after the player accepts both choices. Save_WDT replaces the profile's
+/// file atomically, so a failed restart leaves the previous cycle and its battles intact.
 /// </summary>
-void WDT_Tour_Set_Side(int side)
+bool WDT_Tour_Start(int side, int difficulty, bool restart)
 {
 	WDT_Set_Player_Name();
 	INIClass ini;
 	WDT_Load_Tour_Record(ini, g_NickName);
-	ini.Put_Int(WDT_Tour_Section, "Version", 1, 0);
-	ini.Put_Int(WDT_Tour_Section, "Side", side, 0);
-	ini.Put_Int(WDT_Tour_Section, "SideConfirmed", 1, 0);
-	if (ini.Get_Int(WDT_Tour_Section, "CycleID", 0) <= 0) {
-		ini.Put_Int(WDT_Tour_Section, "CycleID", 1, 0);
+	WDTTourSetupType setup = WDT_Read_Tour_Setup(ini);
+	bool const reset = restart || setup.CycleID == 0;
+	if (!WDT_Choose_Tour_Setup(setup, side, difficulty, restart)) return(false);
+
+	if (reset) {
+		ini.Clear(WDT_Tour_Section);
+		unsigned char all[WDT_TOUR_SLOTS];
+		memset(all, WDT_TOUR_UNVISITED, sizeof(all));
+		WDT_Write_Tour_Owners(ini, all);
+		ini.Put_Int(WDT_Tour_Section, "Previous", 0);
+		ini.Put_Int(WDT_Tour_Section, "Continent", 0);
 	}
-	WDT_Save_Tour_Record(ini);
-}
+	ini.Put_Int(WDT_Tour_Section, "Version", 1);
+	ini.Put_Int(WDT_Tour_Section, "CycleID", setup.CycleID);
+	ini.Put_Int(WDT_Tour_Section, "Side", setup.Side);
+	ini.Put_Int(WDT_Tour_Section, "SideConfirmed", 1);
+	ini.Put_Int(WDT_Tour_Section, "Difficulty", setup.Difficulty);
+	if (!WDT_Save_Tour_Record(ini)) return(false);
 
-
-void WDT_Tour_Set_Difficulty(int difficulty)
-{
-	WDT_Set_Player_Name();
-	INIClass ini;
-	WDT_Load_Tour_Record(ini, g_NickName);
-	ini.Put_Int(WDT_Tour_Section, "Version", 1, 0);
-	ini.Put_Int(WDT_Tour_Section, "Difficulty", std::clamp(difficulty, (int)DIFF_EASY, (int)DIFF_HARD), 0);
-	if (ini.Get_Int(WDT_Tour_Section, "CycleID", 0) <= 0) {
-		ini.Put_Int(WDT_Tour_Section, "CycleID", 1, 0);
-	}
-	WDT_Save_Tour_Record(ini);
-}
-
-
-/// <summary>
-/// Starts a new tour cycle: every territory returns to its opening holder and the side is chosen again.
-/// </summary>
-void WDT_Tour_Restart(void)
-{
-	WDT_Set_Player_Name();
-	INIClass old;
-	WDT_Load_Tour_Record(old, g_NickName);
-	int cycle = old.Get_Int(WDT_Tour_Section, "CycleID", 0);
-	int difficulty = old.Get_Int(WDT_Tour_Section, "Difficulty", DIFF_NORMAL);
-
-	INIClass ini;
-	unsigned char all[WDT_TOUR_SLOTS];
-	memset(all, WDT_TOUR_UNVISITED, sizeof(all));
-	ini.Put_Int(WDT_Tour_Section, "Version", 1, 0);
-	ini.Put_Int(WDT_Tour_Section, "Side", 0, 0);
-	ini.Put_Int(WDT_Tour_Section, "SideConfirmed", 0, 0);
-	ini.Put_Int(WDT_Tour_Section, "CycleID", std::max(cycle, 0) + 1, 0);
-	ini.Put_Int(WDT_Tour_Section, "Previous", 0, 0);
-	ini.Put_Int(WDT_Tour_Section, "Continent", 0, 0);
-	ini.Put_Int(WDT_Tour_Section, "Difficulty", difficulty, 0);
-	WDT_Write_Tour_Owners(ini, all);
-	WDT_Save_Tour_Record(ini);
+	g_WDTNewCampaign = NULL;
+	g_WDTNewState = NULL;
+	g_WDTMapReady = false;
+	g_WDTChosenSide = setup.Side;
+	g_WDTDifficulty = (DiffType)setup.Difficulty;
+	WDTPendingLogValid = false;
+	WDTPendingChallenge = -1;
+	return(true);
 }
 
 
@@ -1519,6 +1514,7 @@ static bool WDT_Build_Territory_Map(BUILD build)
 {
 	MapSeedClass & seed = RandomMapGen.SeedData;
 	int const first = seed.Seed;
+	RMGProgressPress const press;
 	for (int attempt = 0; attempt < RMGStarts::FALLBACK_TRIES; attempt++) {
 		seed.Seed = RMGStarts::Fallback_Seed(first, attempt);
 		if (build()) {
@@ -1556,12 +1552,11 @@ bool WDT_Tour_Deploy(int territory, bool (*progress)(void))
 	if (!WDT_Load_Tour_Record(ini, g_NickName)) {
 		return(false);
 	}
-	int side = ini.Get_Int(WDT_Tour_Section, "Side", 0);
-	if (side != 2 && side != 3) {
-		return(false);
-	}
-	int cycle = std::max(ini.Get_Int(WDT_Tour_Section, "CycleID", 0), 1);
-	g_WDTDifficulty = (DiffType)std::clamp(ini.Get_Int(WDT_Tour_Section, "Difficulty", DIFF_NORMAL), (int)DIFF_EASY, (int)DIFF_HARD);
+	WDTTourSetupType const setup = WDT_Read_Tour_Setup(ini);
+	int const side = setup.Side;
+	if (side == 0) return(false);
+	int const cycle = setup.CycleID;
+	g_WDTDifficulty = (DiffType)setup.Difficulty;
 
 	unsigned char all[WDT_TOUR_SLOTS];
 	memset(all, WDT_TOUR_UNVISITED, sizeof(all));
@@ -1751,6 +1746,32 @@ bool WDT_Tour_Render_Preview(int territory, bool (*progress)(void))
 }
 
 
+bool WDT_Tour_Render_Missing_Previews(bool (*stop)(void))
+{
+	typedef char PathType[WDT_PREVIEW_PATH_SIZE];
+	std::unique_ptr<PathType[]> const paths(new PathType[WDT_TOUR_SLOTS]);
+	std::unique_ptr<WDTTourType> const tour(new WDTTourType());
+	WDT_Tour_Preview_Paths(paths.get());
+	WDT_Tour_Read(*tour);
+
+	int made = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		for (int territory = 0; territory < WDT_TOUR_SLOTS; territory++) {
+			if (stop()) {
+				DebugString("WDT: %d battlefield previews made, stopped\n", made);
+				return(false);
+			}
+			bool const contested = tour->Territory[territory].Owner == WDTState::CONTESTED;
+			if (contested != (pass == 0) || paths[territory][0] == '\0') continue;
+			if (GetFileAttributesA(paths[territory]) != INVALID_FILE_ATTRIBUTES) continue;
+			if (WDT_Tour_Render_Preview(territory, NULL)) made++;
+		}
+	}
+	if (made > 0) DebugString("WDT: %d battlefield previews made\n", made);
+	return(true);
+}
+
+
 WDTBenchResult WDT_Bench_Territory(int territory, bool fallback)
 {
 	WDTBenchResult result;
@@ -1785,7 +1806,8 @@ enum {
 	WDT_PICK_WAIT = -1,
 	WDT_PICK_CANCEL = -2,
 	WDT_PICK_REGION = 0,
-	WDT_PICK_TERRITORY = 1
+	WDT_PICK_TERRITORY = 1,
+	WDT_PICK_DIFFICULTY = 2
 };
 
 struct WDTPickState {
@@ -1889,6 +1911,7 @@ static int WDT_Plain_Select(WDTPickState * pick)
 
 	LPCDLGTEMPLATE templ = (LPCDLGTEMPLATE)Fetch_Resource((LPCSTR)MAKEINTRESOURCE(IDD_WDT_SELECT_PLAIN), (LPCSTR)RT_DIALOG);
 	if (templ == NULL) {
+		if (pick->Mode == WDT_PICK_DIFFICULTY) return(WDT_PICK_CANCEL);
 		DebugString("WDT: select dialog missing, using first entry\n");
 		int fallback = pick->FirstSelect;
 		if (fallback < 0 || fallback >= pick->ItemCount) {
@@ -1908,6 +1931,26 @@ static int WDT_Plain_Select(WDTPickState * pick)
 		return(WDT_PICK_CANCEL);
 	}
 	return(pick->Result);
+}
+
+
+// The fallback has returned from play resolution to menu resolution. Use the shared difficulty
+// picker if the menu surface can draw it, otherwise use the tour's native list dialog.
+static int WDT_Pick_Difficulty(int initial)
+{
+	if (Shell_Menu_Available()) return(Shell_Choose_Difficulty(initial));
+
+	WDTPickState pick = {};
+	pick.Mode = WDT_PICK_DIFFICULTY;
+	pick.ItemCount = DIFF_COUNT;
+	pick.FirstSelect = initial;
+	strcpy(pick.Title, "AI difficulty");
+	strcpy(pick.Info, "Applies to the whole tour.");
+	for (int i = 0; i < DIFF_COUNT; i++) {
+		pick.ItemIds[i] = i;
+		strcpy(pick.ItemLabels[i], Computer_Level_Name(i));
+	}
+	return(WDT_Plain_Select(&pick));
 }
 
 
@@ -2068,22 +2111,6 @@ static void WDT_Announce_Continent(void)
 }
 
 
-static void WDT_Reset_Local_Cycle(void)
-{
-	WDTState * state = *g_WDTNewState;
-	int map_id = (state != NULL) ? (int)state->MapID : 0;
-	int cycle_id = (state != NULL) ? (int)state->CycleID + 1 : 1;
-	int count = (state != NULL && state->NumTerritories > 0) ? (int)state->NumTerritories : 30;
-	char desc[64];
-	desc[0] = '\0';
-	if (state != NULL && state->LongDesc != NULL) {
-		strncpy(desc, state->LongDesc, sizeof(desc) - 1);
-	}
-	WDT_Start_Local_Cycle(map_id, cycle_id, count, desc, NULL);
-	g_WDTChosenSide = 0;
-}
-
-
 /// <summary>
 /// Starts a local tour campaign from the shipped world map or the compiled continents.
 /// </summary>
@@ -2203,11 +2230,14 @@ bool WDT_Setup_Game(bool first_time)
 			WDT_Try_Resume_Cycle();
 		}
 
-		g_WDTChosenSide = Do_WDT_Faction_Choice_Menu();
-		if (g_WDTChosenSide == 0) {
-			done = true;
-			break;
-		}
+		// The small-display fallback shares the profile's setup with the shell.
+		INIClass record;
+		WDT_Load_Tour_Record(record, g_NickName);
+		WDTTourSetupType const setup = WDT_Read_Tour_Setup(record);
+		int const side = setup.Side != 0 ? setup.Side : Do_WDT_Faction_Choice_Menu();
+		if (side == 0) break;
+		int const difficulty = setup.Side != 0 ? setup.Difficulty : WDT_Pick_Difficulty(setup.Difficulty);
+		if (difficulty < 0) break;
 
 		int count = 30;
 		char desc[64];
@@ -2221,22 +2251,13 @@ bool WDT_Setup_Game(bool first_time)
 			done = true;
 			break;
 		}
-		if (*g_WDTNewCampaign == NULL || *g_WDTNewState == NULL || (*g_WDTNewState)->MapID != map_id) {
-			// Returning to a continent already fought on picks its front up from the tour record.
-			INIClass record;
-			unsigned char stored[MAX_WDT_TERRITORIES];
-			int stored_cycle = 0;
-			int stored_count = 0;
-			if (WDT_Load_Tour_Record(record, g_NickName)) {
-				stored_cycle = record.Get_Int(WDT_Tour_Section, "CycleID", 0);
-				stored_count = WDT_Tour_Slice(record, map_id, stored);
-			}
-			bool resume_slice = stored_cycle > 0 && stored_count == count;
-			if (!WDT_Start_Local_Cycle(map_id, resume_slice ? stored_cycle : 1, count, desc, resume_slice ? stored : NULL)) {
-				done = true;
-				break;
-			}
-		}
+		if (setup.Side == 0 && !WDT_Tour_Start(side, difficulty)) break;
+		g_WDTChosenSide = side;
+		g_WDTDifficulty = (DiffType)difficulty;
+		unsigned char stored[MAX_WDT_TERRITORIES];
+		int const stored_count = setup.CycleID > 0 ? WDT_Tour_Slice(record, map_id, stored) : 0;
+		// Even an unvisited theatre belongs to the current cycle.
+		if (!WDT_Start_Local_Cycle(map_id, std::max(1, setup.CycleID), count, desc, stored_count == count ? stored : NULL)) break;
 
 		Campaign * campaign = *g_WDTNewCampaign;
 		if (campaign == NULL) {
@@ -2245,20 +2266,11 @@ bool WDT_Setup_Game(bool first_time)
 		}
 
 		campaign->Set_Faction(g_WDTChosenSide);
-		HousesType chosen_house = HOUSE_GOOD;
-		if (g_WDTChosenSide == 3) {
-			chosen_house = HOUSE_BAD;
-		} else if (g_WDTChosenSide == 4) {
-			chosen_house = HOUSE_MUTANT;
-		} else if (g_WDTChosenSide == 5) {
-			chosen_house = (HousesType)5;
-		}
-		Session.House = chosen_house;
+		Session.House = g_WDTChosenSide == 3 ? HOUSE_BAD : HOUSE_GOOD;
 
 		if (WDT_Count_Contested(*g_WDTNewState) == 0) {
+			// A closed theatre is not a request to erase the rest of the tour.
 			WDT_Announce_Continent();
-			WDT_Reset_Local_Cycle();
-			WDT_Save_Local_Progress();
 			continue;
 		}
 

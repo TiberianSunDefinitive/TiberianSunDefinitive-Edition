@@ -87,20 +87,15 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	int x = point.X;
 	int y = point.Y;
 	Rect rect = shapefile->Get_Rect(shapenum);
-	void const * buffer = shapefile->Get_Data(shapenum);
 	int width = shapefile->Get_Width();
 	int height = shapefile->Get_Height();
-	BSurface const shape(rect.Width, rect.Height, 1, (void *)buffer);
 
 	Point2D zpoint = z_off;
-	BSurface * z_shape;
 	Rect z_rect;
 
 	if (z_shapefile != NULL) {
 		z_rect = z_shapefile->Get_Rect(z_shapenum);
-		z_shape = new BSurface(z_rect.Width, z_rect.Height, 1, z_shapefile->Get_Data(z_shapenum));
 	} else {
-		z_shape = NULL;
 		z_rect = RECT_NONE;
 	}
 
@@ -150,11 +145,13 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 		 * the GPU draws the same art the CPU would have.
 		 */
 		if (GpuSprite_Record_Shape(surface, convert, shapefile, shapenum, x, y, window, (unsigned int)flags, remap, height_offset, (int)zgrad, intensity, z_shapefile, z_shapenum, zpoint.X, zpoint.Y)) {
-			if (Tc32_Would_Draw_Shape(surface, convert, shapefile, shapenum, flags, z_shapefile)) {
-				GpuSprite_Record_Tc32(shapefile, shapenum, tc_base_x, tc_base_y, window);
-			}
-			if (z_shape != NULL) {
-				delete z_shape;
+			/*
+			 * The picture, frame and lighting are resolved once and handed on, rather than looked
+			 * up again by the record. Nothing resolved: the 8-bit record just made stands.
+			 */
+			Tc32Resolved tc;
+			if (Tc32_Resolve_Shape(surface, convert, shapefile, shapenum, flags, tc)) {
+				GpuSprite_Record_Tc32_Resolved(shapefile, shapenum, tc_base_x, tc_base_y, window, tc.Sprite, tc.Frame, tc.Light);
 			}
 			return;
 		}
@@ -168,9 +165,6 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 		if (GpuSprite_Active) {
 			GpuSprite_Record_Tc32(shapefile, shapenum, tc_base_x, tc_base_y, window);
 		}
-		if (z_shape != NULL) {
-			delete z_shape;
-		}
 		return;
 	}
 
@@ -179,6 +173,8 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	**	an RLE compressed shape. RLE compression uses different blitter routines
 	**	than the normal method.
 	*/
+	BSurface const shape(rect.Width, rect.Height, 1, (void *)shapefile->Get_Data(shapenum));
+	BSurface * z_shape = z_shapefile ? new BSurface(z_rect.Width, z_rect.Height, 1, z_shapefile->Get_Data(z_shapenum)) : NULL;
 	if (shapefile->Is_RLE_Compressed(shapenum)) {
 		RLEBlitter const * blitter = convert.RLEBlitter_From_Flags(flags);
 		if (blitter != NULL) {

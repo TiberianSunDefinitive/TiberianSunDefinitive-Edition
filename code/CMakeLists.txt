@@ -195,6 +195,21 @@ target_compile_definitions(OpenTS PRIVATE
     MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_WASAPI MA_ENABLE_NULL
     MA_NO_ENCODING MA_NO_GENERATION MA_NO_MP3 MA_NO_FLAC)
 
+set(OPENTS_STEAMWORKS_SDK "" CACHE PATH "Optional external Steamworks SDK root for CnCNet friend invitations")
+if(OPENTS_STEAMWORKS_SDK)
+    if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "Steam invitations require the x64 Visual Studio toolchain.")
+    endif()
+    set(_steam_lib "${OPENTS_STEAMWORKS_SDK}/redistributable_bin/win64/steam_api64.lib")
+    if(NOT EXISTS "${OPENTS_STEAMWORKS_SDK}/public/steam/steam_api.h" OR NOT EXISTS "${_steam_lib}")
+        message(FATAL_ERROR "OPENTS_STEAMWORKS_SDK must contain public/steam/steam_api.h and redistributable_bin/win64/steam_api64.lib.")
+    endif()
+    set_property(SOURCE steamfriendsopents.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${OPENTS_STEAMWORKS_SDK}/public")
+    set_property(SOURCE steamfriendsopents.cpp APPEND PROPERTY COMPILE_DEFINITIONS OPENTS_STEAMWORKS=1)
+    target_link_libraries(OpenTS PRIVATE "${_steam_lib}" delayimp)
+    target_link_options(OpenTS PRIVATE "/DELAYLOAD:steam_api64.dll")
+endif()
+
 # The generated build stamp has to exist before anything compiles.
 add_dependencies(OpenTS OpenTSBuildStamp)
 
@@ -245,11 +260,14 @@ foreach(_opents_bgfx_tu
     "${CMAKE_CURRENT_SOURCE_DIR}/gpusprite.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpulight.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpufield.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpudepth.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tibmodels.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpumuzzle.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpuspan.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpushell.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp"
@@ -340,11 +358,22 @@ if(OPENTS_GPU_SHADERS)
         "fragment|fs_shroud|varying_shroud.def.sc"
         "fragment|fs_present_sharp|varying_shroud.def.sc"
         "fragment|fs_present_hdr10|varying_shroud.def.sc"
+        "fragment|fs_aa_fxaa|varying_shroud.def.sc"
+        "fragment|fs_aa_smaa_edge|varying_shroud.def.sc"
+        "fragment|fs_aa_smaa_blend|varying_shroud.def.sc"
+        "fragment|fs_unitoutline|varying_shroud.def.sc"
         "vertex|vs_cfx|varying_cfx.def.sc"
         "fragment|fs_cfx|varying_cfx.def.sc"
         "fragment|fs_vqa_decode|varying_gpupost.def.sc"
+        "fragment|fs_vqa_restore|varying_gpupost.def.sc"
+        "fragment|fs_vqa_present|varying_gpupost.def.sc"
+        "compute|cs_span_input|varying_gpupost.def.sc"
+        "compute|cs_span_conv3x3|varying_gpupost.def.sc"
+        "compute|cs_span_cat1x1|varying_gpupost.def.sc"
+        "compute|cs_span_shuffle|varying_gpupost.def.sc"
         "fragment|fs_holoshell|varying_gpupost.def.sc"
         "fragment|fs_shell_layer|varying_gpupost.def.sc"
+        "fragment|fs_shell_glass|varying_gpupost.def.sc"
         "compute|cs_voxkey|varying_gpupost.def.sc"
         "compute|cs_voxtexel|varying_gpupost.def.sc"
         "compute|cs_voxfill|varying_gpupost.def.sc"
@@ -360,6 +389,10 @@ if(OPENTS_GPU_SHADERS)
         "vertex|vs_gpumesh|varying_gpumesh.def.sc"
         "fragment|fs_gpumesh|varying_gpumesh.def.sc"
         "fragment|fs_gpumesh_zoom|varying_gpumesh.def.sc"
+        "fragment|fs_gpumesh_tile|varying_gpumesh.def.sc"
+        "vertex|vs_tibmodels|varying_tibmodels.def.sc"
+        "fragment|fs_tibmodels|varying_tibmodels.def.sc"
+        "fragment|fs_tibmodels_zoom|varying_tibmodels.def.sc"
         "vertex|vs_gpumuzzle|varying_gpumuzzle.def.sc"
         "fragment|fs_gpumuzzle|varying_gpumuzzle.def.sc"
         "fragment|fs_wdstep|varying_gpupost.def.sc"
@@ -437,6 +470,10 @@ if(OPENTS_GPU_SHADERS)
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh.cpp" APPEND PROPERTY
         COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tibmodels.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tibmodels.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumuzzle.cpp" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumuzzle.cpp" APPEND PROPERTY
@@ -444,6 +481,10 @@ if(OPENTS_GPU_SHADERS)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpuspan.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpuspan.cpp" APPEND PROPERTY
         COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpushell.cpp" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
@@ -473,8 +514,10 @@ if(NOT OPENTS_GPU_SHADERS AND EXISTS "${OPENTS_PRECOMPILED_SHADER_DIR}/dxil/vs_g
         "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tibmodels.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpumuzzle.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpuspan.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpushell.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp"
@@ -524,6 +567,9 @@ target_link_libraries(OpenTS PRIVATE
     bimg
     ${OPENTS_MODERNIZATION_LIB}
     lzo
+    miniupnpc
+    monocypher
+    secp256k1
     comctl32
     dbghelp
     iphlpapi

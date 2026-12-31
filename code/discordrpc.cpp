@@ -10,6 +10,7 @@
 #include "always.h"
 
 #include "discordrpc.h"
+#include "cncnetinvite.h"
 
 #include "_rules.h"
 #include "ccini.h"
@@ -17,6 +18,7 @@
 #include "discordjoin.h"
 #include "discordpolicy.h"
 #include "discordsocial.h"
+#include "epicpipe.h"
 #include "gamemode.h"
 #include "shellcncnet.h"
 #include "spawner.h"
@@ -75,6 +77,7 @@ struct InboxType
 struct ReplyType
 {
 	std::string UserId;
+	std::string PartyId;
 	bool Accept = false;
 };
 
@@ -95,10 +98,8 @@ std::deque<ReplyType> Replies;
 DiscordSettingsType Settings;
 bool SettingsRead = false;
 DiscordJoin::PartyType PartyWanted;
-bool PartyHosting = false;
 DiscordJoin::JoinMachine Joiner;
 DiscordJoin::RequestBook Requests;
-std::deque<std::string> BridgeRequesters;	// Join requests that came through the bridge are answered there.
 
 
 // Discord wants UTF-8; a map or mission name in the game's code page is converted as Latin-1.
@@ -242,7 +243,7 @@ void Queue_Events(std::vector<DiscordJoin::EventType> & events)
 	if (events.empty()) return;
 	for (DiscordJoin::EventType const & event : events) {
 		if (event.Kind == DiscordJoin::EventType::Error) {
-			DebugString("Discord: IPC error %d: %s\n", event.ErrorCode, event.ErrorMessage.empty() ? "unknown" : event.ErrorMessage.c_str());
+			DebugString("Discord: IPC error %d\n", event.ErrorCode);
 		}
 	}
 	std::lock_guard<std::mutex> guard(Lock);
@@ -306,8 +307,10 @@ void Worker(void)
 			}
 		}
 		if (link.Is_Open()) {
-			for (ReplyType const & reply : replies) {
-				if (link.Reply(reply.Accept, reply.UserId)) DebugString("Discord: join request %s\n", reply.Accept ? "accepted" : "refused");
+			// A ticket may have been withdrawn while the desktop client was starting.
+			{
+				std::lock_guard<std::mutex> guard(Lock);
+				if (Changed && (want.Party.Id != Wanted.Party.Id || want.Invites != Wanted.Invites)) continue;
 			}
 			if (send) {
 				std::string activity = DiscordJoin::Activity_Json(want.Show, want.Details, want.State, want.Started, want.Party);
@@ -318,6 +321,10 @@ void Worker(void)
 				} else {
 					DebugString("Discord: pipe closed after a failed write\n");
 				}
+			}
+			for (ReplyType const & reply : replies) {
+				if (!ok || !want.Invites || !want.Party.Active || reply.PartyId != want.Party.Id) continue;
+				if (link.Reply(reply.Accept, reply.UserId)) DebugString("Discord: join request %s\n", reply.Accept ? "accepted" : "refused");
 			}
 			std::vector<DiscordJoin::EventType> events;
 			link.Poll(events);
@@ -508,9 +515,8 @@ void Discord_Presence(char const * details, char const * state, time_t started)
 void Discord_Clear(void)
 {
 	Last = WantType();
-	PartyWanted = DiscordJoin::PartyType();
-	PartyHosting = false;
-	Post(WantType());
+	if (PartyWanted.Active) Discord_Clear_Party();
+	else Post(WantType());
 }
 
 
@@ -528,25 +534,44 @@ void Discord_Refresh(void)
 }
 
 
-void Discord_Set_Party(char kind, DiscordJoin::TokenType const & token, int size, int max, bool joinable)
+bool Discord_Invites_Enabled(void)
 {
-	DiscordJoin::PartyType party;
-	party.Active = true;
-	party.Id = DiscordJoin::Party_Id(token);
-	party.Size = size;
-	party.Max = max;
-	if (joinable) {
-		DiscordJoin::SecretType secret;
-		secret.Kind = kind;
-		secret.Token = token;
-		secret.Build = Network_Build_Id();
-		secret.Rules = Rulesets::Lobby_Hash();
-		party.Secret = DiscordJoin::Format_Secret(secret);
-	}
-	PartyWanted = party;
-	PartyHosting = joinable;
-	if (!joinable) Requests.Clear();
-	Post(Last);
+	return(!PostShuttingDown && Plan(Discord_Settings()).Invites);
+}
+
+
+bool Discord_Share_Private(std::string const & invite)
+{
+	if (!Discord_Invites_Enabled() || !P2P::Epic_Relay_Available() || !RuleINI || !Last.Show) return(false);
+	auto party = DiscordJoin::Private_Party(invite, Network_Build_Id(), Rulesets::Lobby_Hash());
+	if (!party.Active) return(false);
+	if (PartyWanted.Active) Discord_Clear_Party();
+	PartyWanted = std::move(party);
+	Post(Last, true);
+	return(true);
+}
+
+
+bool Discord_Share_CnCNet(std::string const & code, int players, int seats)
+{
+	if (!Discord_Invites_Enabled() || !RuleINI || !Last.Show || !DiscordSocial::Auth_State().Connected) return(false);
+	auto const ticket = CnCNetInvite::Parse(code);
+	if (!ticket || ticket->Secret.Build != Network_Build_Id() || ticket->Secret.Rules != Rulesets::Lobby_Hash()) return(false);
+	DiscordJoin::PartyType party{true, ticket->Party_Id(), players, seats, code};
+	if (!DiscordJoin::Valid_Social_Party(party)) return(false);
+	PartyWanted = std::move(party);
+	Post(Last, true);
+	return(true);
+}
+
+
+bool Discord_Review_Invite(void)
+{
+	if (!Discord_Invites_Enabled() || (!Joiner.Is_CnCNet() && !P2P::Epic_Relay_Available())
+		|| !Joiner.Request_Secret(GetTickCount64())) return(false);
+	if (DiscordSocial::Accept_Incoming_Invite(Joiner.Invite_Key(), Joiner.User_Id())) return(true);
+	Joiner.Cancel();
+	return(false);
 }
 
 
@@ -554,30 +579,28 @@ void Discord_Clear_Party(void)
 {
 	if (!PartyWanted.Active) return;
 	PartyWanted = DiscordJoin::PartyType();
-	PartyHosting = false;
 	Requests.Clear();
-	Post(Last);
+	{
+		std::lock_guard<std::mutex> guard(Lock);
+		Replies.clear();
+		std::erase_if(Inbox, [](InboxType const & item) {return(item.Event.Kind == DiscordJoin::EventType::JoinRequest);});
+	}
+	Post(Last, true);
 }
 
 
 static void Dispatch_Join_Event(DiscordJoin::EventType const & event, ULONGLONG now, bool from_bridge)
 {
-	if (event.Kind == DiscordJoin::EventType::Join) {
-		if (Joiner.On_Join_Event(event.Secret, now)) {
-			DebugString("Discord: join invitation received\n");
-		} else {
-			DebugString("Discord: join event dropped\n");
-		}
-	} else if (event.Kind == DiscordJoin::EventType::JoinRequest && PartyHosting) {
-		if (Requests.Add(event.UserId, event.UserName, now)) {
-			if (from_bridge) {
-				if (BridgeRequesters.size() >= INBOX_MAX) BridgeRequesters.pop_front();
-				BridgeRequesters.push_back(event.UserId);
-			}
-			DebugString("Discord: join request received\n");
-		} else {
-			DebugString("Discord: join request dropped\n");
-		}
+	using Event = DiscordJoin::EventType;
+	if (event.Kind == Event::JoinRequest) {
+		if (!PartyWanted.Active || (from_bridge && (event.PartyId != PartyWanted.Id || event.InviteKey.empty()))) return;
+		Requests.Add(event.UserId, event.UserName, now, event.InviteKey);
+	} else if (event.Kind == Event::Withdrawn) {
+		if (Joiner.Stage() == DiscordJoin::JoinStage::Invitation && event.InviteKey == Joiner.Invite_Key()) Joiner.Cancel();
+	} else if (!PartyWanted.Active && event.Kind == Event::Invitation) {
+		Joiner.On_Invitation(event.InviteKey, event.UserId, event.PartyId, now);
+	} else if (!PartyWanted.Active && event.Kind == Event::Join) {
+		if (Joiner.On_Join_Event(event.Secret, now, event.PartyId)) DebugString("Discord: invitation received\n");
 	}
 }
 
@@ -610,7 +633,8 @@ void Discord_Poll_Join(void)
 		events.clear();
 		social_events.clear();
 		Requests.Clear();
-		BridgeRequesters.clear();
+		Joiner.Cancel();
+		Discord_Clear_Party();
 	}
 	ULONGLONG now = GetTickCount64();
 	if (!events.empty() || !social_events.empty()) {
@@ -651,14 +675,13 @@ void Discord_Reply_Join(bool accept)
 	DiscordJoin::RequestBook::RequestType request;
 	if (!Requests.Front(request)) return;
 	Requests.Remove_Front();
-	auto const bridged = std::find(BridgeRequesters.begin(), BridgeRequesters.end(), request.UserId);
-	if (bridged != BridgeRequesters.end()) {
-		BridgeRequesters.erase(bridged);
-		DiscordSocial::Reply_Join(request.UserId, accept);
+	if (!PartyWanted.Active || !Discord_Invites_Enabled()) return;
+	if (!request.InviteKey.empty()) {
+		DiscordSocial::Reply_Join(request.UserId, request.InviteKey, accept);
 		return;
 	}
 	std::lock_guard<std::mutex> guard(Lock);
-	if (Replies.size() < 8) Replies.push_back({request.UserId, accept});
+	if (Replies.size() < 8) Replies.push_back({request.UserId, PartyWanted.Id, accept});
 	Wake.notify_all();
 }
 
@@ -673,7 +696,8 @@ void Discord_Shutdown(void)
 {
 	Last = WantType();
 	PartyWanted = DiscordJoin::PartyType();
-	PartyHosting = false;
+	Joiner.Cancel();
+	Requests.Clear();
 	if (DiscordSocial::Bridge_Installed()) {
 		DiscordSocial::Shutdown();
 	}

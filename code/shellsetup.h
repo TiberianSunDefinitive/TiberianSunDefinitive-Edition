@@ -20,6 +20,13 @@ int Shell_Skirmish_Setup(void);
 // The next Shell_Skirmish_Setup starts the profile's saved setup at once (the holotable menu's quick action).
 // false drops a request that was not taken.
 void Shell_Skirmish_Request_Quick_Start(bool on = true);
+// Shell_Skirmish_Setup is the map editor's page while this is on. Only the main menu changes it, so the page is also
+// what a battle of the editor returns to.
+void Shell_Live_Play_Page(bool on);
+bool Shell_Live_Play_Page(void);
+// True while the map editor's last launch asked for a mission (GAME_NORMAL); fills difficulty (0..2).
+bool Shell_Live_Play_Mission(int & difficulty);
+// The game speed that belongs in the player's settings. The map editor has one of its own.
 // The profile's saved skirmish setup, as the setup screen's Load_Setup reads it: false with none.
 bool Shell_Skirmish_Saved_Setup(std::string & map, int & credits);
 
@@ -35,6 +42,10 @@ bool Shell_Options_Setup(void);
 void Shell_Options_Shoot(char const * folder);
 // Test only (HoloShot, HoloShotSet=options): every page of Options on the holotable, then the options saved.
 void Shell_Options_Holo_Shoot(char const * folder);
+// Test only (HoloShot, HoloShotSet=optprev): the Options pages with their preview pictures and the key editor, used as a
+// player would, and a run of one film. Nothing is saved.
+void Shell_Options_Preview_Shoot(char const * folder);
+void Shell_Options_Preview_Match_Shoot(void);
 // Test only (HoloShot, HoloShotSet=p1): the pilot pages on the holotable (queue/w2/holopages-2520.md).
 void Shell_Pages_Holo_Shoot(char const * folder, char const * scheme);
 // Test only (HoloShot, HoloShotSet=p1): the holotable turned off on the Options page; it is released afterwards.

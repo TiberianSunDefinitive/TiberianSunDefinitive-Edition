@@ -266,9 +266,9 @@ void IonBlastClass::AI(void)
 
 								float forwards = normal.X * facing_cos + normal.Y * facing_sin;
 								float sideways_zsin = -(normal.Z * facing_sin);
-								double sideways_zcos = normal.Z * facing_cos;
+								double sideways_zcos = (double)normal.Z * (double)facing_cos;
 								double sideways_y = normal.X * facing_sin - normal.Y * facing_cos;
-								float sideways = (float)std::sqrt(sideways_zsin * sideways_zsin + sideways_zcos * sideways_zcos + sideways_y * sideways_y);
+								float sideways = (float)std::sqrt((double)sideways_zsin * (double)sideways_zsin + sideways_zcos * sideways_zcos + sideways_y * sideways_y);
 
 								if (fabs(facing_cos * forwards - facing_sin * sideways - normal.X) > 0.0002
 									|| fabs(facing_cos * sideways + facing_sin * forwards - normal.Y) > 0.0002) {

@@ -7,12 +7,12 @@
  */
 uniform vec4 u_growth[4];
 
-// The light map's own texel, linear. live: xy the place read, z where its breath stands (below 0: none), w the strength of what runs there.
+// The light map's own texel, linear. has_map: a ground map lies between it and the picture. live: xy the place read, z where its breath stands (below 0: none), w the strength of what runs there.
 // lamps: 1 when the map holds the light of lamps too. Those burn steadily, and only their light has as much red as green.
-vec3 Growth_Light(vec2 base, vec2 size, bool raised, vec4 live, vec2 p, float lamps)
+vec3 Growth_Light(vec2 base, vec2 size, bool has_map, vec4 live, vec2 p, float lamps)
 {
-	vec2 rim = vec2_splat(0.5 / SHEET_LOOK(4).w);
-	vec4 m = Sheet_Tile_Texel(base + vec2(0.0, raised ? size.y : 2.0 * size.y), clamp(live.xy * 0.5, rim, size * 0.5 - rim));
+	vec2 rim = vec2_splat(Sheet_Rim());
+	vec4 m = Sheet_Tile_Texel(base + vec2(0.0, has_map ? 2.0 * size.y : size.y), clamp(live.xy * 0.5, rim, size * 0.5 - rim));
 	if (m.a < 0.004) {
 		return vec3(0.0, 0.0, 0.0);
 	}

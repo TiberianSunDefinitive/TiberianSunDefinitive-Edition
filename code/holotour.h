@@ -145,6 +145,27 @@ inline int Code(int owner, int lean)
 	return(lean == GDI ? 3 : 4);
 }
 
+// Keep the pressing side legible on either faction's panel. Held territory keeps its own colours.
+inline unsigned Front_Ink(int side)
+{
+	return(side == GDI ? 0x7DF2A6u : 0xDFA4FFu);
+}
+
+inline char const * Front_Label(int side)
+{
+	return(side == GDI ? "GDI PRESSING" : "NOD PRESSING");
+}
+
+// A hover never changes the row under the pointer. Only a committed selection or a battle report
+// takes space away from the fronts list.
+inline int Front_Rows(bool choosing, bool inspecting, bool preview, size_t reports)
+{
+	if (choosing || (inspecting && preview)) return(4);
+	if (inspecting) return(6);
+	if (reports == 0) return(11);
+	return(reports == 1 ? 8 : 6);
+}
+
 struct CountsType {
 	int Gdi = 0;
 	int Nod = 0;

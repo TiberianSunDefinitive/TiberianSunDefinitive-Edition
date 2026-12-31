@@ -15,6 +15,8 @@
 #include "_rules.h"
 #include "ambience.h"
 #include "anim.h"
+#include "carpath.h"
+#include "ccrand.h"
 #include "cell.h"
 #include "foot.h"
 #include "inline.h"
@@ -24,6 +26,7 @@
 #include "particle.h"
 #include "partsys.h"
 #include "psystype.h"
+#include "rulegate.h"
 #include "rules.h"
 #include "savestream.h"
 #include "techtype.h"
@@ -33,6 +36,8 @@
 
 #include "layer.hh"
 #include "wildlife.h"
+
+#include <cmath>
 
 
 LevitateLocomotionClass::GlobalControlsStruct LevitateLocomotionClass::GlobalControls = {
@@ -100,6 +105,13 @@ LevitateLocomotionClass::~LevitateLocomotionClass(void)
 }
 
 
+static int Drift_Wave(int id, unsigned rate)
+{
+	unsigned const phase = unsigned(Frame) * rate + unsigned(id) * 23917u;
+	return(CarPath::Sin_Q(int(phase & 0xffffu)));
+}
+
+
 /// <summary>
 /// Per-frame vertical/hover update for the levitation locomotor. Computes a sine-based
 /// "bob" offset from Rule->HoverBob, applies gravity and hover damping via the Dampen
@@ -121,16 +133,18 @@ void LevitateLocomotionClass::Hover_AI(void)
 
 	height = (int)((double)height + Dampen);
 
-	int id = LinkedTo->Fetch_ID();
-	double bob_scale;
-	if ((id & 1) != 0) {
-		bob_scale = 1.0;
+	int const id = LinkedTo->Fetch_ID();
+	double const bob_time = ((id & 1) ? 1.0 : 1.1) * Rule->HoverBob * TICKS_PER_MINUTE;
+	int const period = std::max(1, int(bob_time));
+	int final_height;
+	if (RuleGate::Floater_Free_Drift()) {
+		int const phase = int(((unsigned(Frame) + 2u * unsigned(id)) % unsigned(period)) * 65536ull / unsigned(period));
+		int const bob = 2 * CarPath::Sin_Q(phase) + Drift_Wave(id, 397u + (unsigned(id) % 17u) * 12u);
+		final_height = height + int(bob / (1 << CarPath::UNIT_Q));
 	} else {
-		bob_scale = 1.1;
+		double const bob = std::sinf((double)((Frame + 2 * id) % period) * DEG_TO_RAD(360) / bob_time);
+		final_height = (int)(bob + bob + (double)height);
 	}
-
-	double bob = std::sinf((double)((Frame + 2 * id) % (int)(bob_scale * Rule->HoverBob * TICKS_PER_MINUTE)) * DEG_TO_RAD(360) / (bob_scale * Rule->HoverBob * TICKS_PER_MINUTE));
-	int final_height = (int)(bob + bob + (double)height);
 	if (final_height < 0) {
 		Dampen = 0;
 		final_height = 0;
@@ -203,7 +217,7 @@ void LevitateLocomotionClass::Process_Idle(void)
 		Steer_Towards(LinkedTo->NavCom->Center_Coord());
 	} else {
 		if (LinkedTo->Mission != MISSION_STICKY) {
-			if (LinkedTo->Mission != MISSION_SLEEP) {
+			if (LinkedTo->Mission != MISSION_SLEEP && (AccelerationsRemaining == 0 || !RuleGate::Floater_Free_Drift())) {
 				if (Random_Double(0.0, 1.0) < GlobalControls.AccelerationProbability) {
 					double angle = DEG_TO_RAD(360) * (Random_Double(0.0, 1.0));
 					Accelerate(angle);
@@ -234,6 +248,10 @@ void LevitateLocomotionClass::Process_Accelerating(void)
 		State = STATE_DECELERATING;
 		MoveRate = GlobalControls.IntentionalDeacceleration;
 	} else if (AccelerationsRemaining == 0) {
+		// Negative ticks count down the pause between free-flight puffs.
+		if (RuleGate::Floater_Free_Drift()) {
+			AccelerationsRemaining = -Random_Pick(12, 43);
+		}
 		MoveRate = GlobalControls.Drag;
 		State = STATE_CRUISING;
 	}
@@ -385,17 +403,21 @@ void LevitateLocomotionClass::Process_Recentering(void)
 			dir = DirType(LinkedTo->Path[0]);
 		}
 
-		double angle = dir.As_Radian();
-		double sine = std::sinf(angle);
-		double cosine = std::cosf(angle);
-
 		AccelerationsRemaining = 0;
 		MoveRate = 0;
 		AccelerationY = 0;
 		AccelerationX = 0;
 
-		MoveX = GlobalControls.IntentionalDriftVelocity * cosine;
-		MoveY = -(GlobalControls.IntentionalDriftVelocity * sine);
+		if (RuleGate::Floater_Free_Drift()) {
+			int const heading = dir.As_Int() + Drift_Wave(LinkedTo->Fetch_ID(), 311u) / 12;
+			CarPath::Vec2 const departure = CarPath::Unit_Of(heading);
+			MoveX = GlobalControls.IntentionalDriftVelocity * departure.X / (1 << CarPath::UNIT_Q);
+			MoveY = GlobalControls.IntentionalDriftVelocity * departure.Y / (1 << CarPath::UNIT_Q);
+		} else {
+			double const angle = dir.As_Radian();
+			MoveX = GlobalControls.IntentionalDriftVelocity * std::cosf(angle);
+			MoveY = -(GlobalControls.IntentionalDriftVelocity * std::sinf(angle));
+		}
 		Speed = GlobalControls.IntentionalDriftVelocity;
 		State = STATE_DEPARTING;
 		return;
@@ -469,16 +491,28 @@ void LevitateLocomotionClass::Accelerate(double & angle)
 		}
 	}
 
-	AccelerationsRemaining = GlobalControls.AccelerationDuration;
+	double scale = 1.0;
+	double sine;
+	double cosine;
+	if (RuleGate::Floater_Free_Drift()) {
+		int const duration = std::max(0, GlobalControls.AccelerationDuration);
+		int const variation = duration / 4;
+		AccelerationsRemaining = duration + Random_Pick(-variation, variation);
+		scale = Random_Pick(208, 304) / 256.0;
+		int const phase = int(angle * (65536.0 / DEG_TO_RAD(360.0)));
+		sine = double(CarPath::Sin_Q(phase)) / (1 << CarPath::UNIT_Q);
+		cosine = double(CarPath::Sin_Q(phase + 16384)) / (1 << CarPath::UNIT_Q);
+	} else {
+		AccelerationsRemaining = GlobalControls.AccelerationDuration;
+		sine = std::sinf(angle);
+		cosine = std::cosf(angle);
+	}
 
-	double sine = std::sinf(angle);
-	double cosine = std::cosf(angle);
+	AccelerationX = GlobalControls.Acceleration * scale * cosine;
+	AccelerationY = -GlobalControls.Acceleration * scale * sine;
 
-	AccelerationX = +(GlobalControls.Acceleration * cosine);
-	AccelerationY = -(GlobalControls.Acceleration * sine);
-
-	MoveX += GlobalControls.InitialBoost * cosine;
-	MoveY -= GlobalControls.InitialBoost * sine;
+	MoveX += GlobalControls.InitialBoost * scale * cosine;
+	MoveY -= GlobalControls.InitialBoost * scale * sine;
 	Update_Speed();
 
 	// The floater's gas belongs to it; the animals of a habitat leave none behind.
@@ -540,17 +574,20 @@ void LevitateLocomotionClass::Drift_Towards(Coord const & coord)
 /// <param name="dir">Direction to drift in.</param>
 void LevitateLocomotionClass::Drift(DirType const & dir)
 {
-	double angle = dir.As_Radian();
-	double sine = std::sinf(angle);
-	double cosine = std::cosf(angle);
-
 	AccelerationsRemaining = 0;
 	MoveRate = 0;
 	AccelerationY = 0;
 	AccelerationX = 0;
 
-	MoveX = GlobalControls.IntentionalDriftVelocity * cosine;
-	MoveY = -GlobalControls.IntentionalDriftVelocity * sine;
+	if (RuleGate::Floater_Free_Drift()) {
+		CarPath::Vec2 const drift = CarPath::Unit_Of(dir.As_Int());
+		MoveX = GlobalControls.IntentionalDriftVelocity * drift.X / (1 << CarPath::UNIT_Q);
+		MoveY = GlobalControls.IntentionalDriftVelocity * drift.Y / (1 << CarPath::UNIT_Q);
+	} else {
+		double const angle = dir.As_Radian();
+		MoveX = GlobalControls.IntentionalDriftVelocity * std::cosf(angle);
+		MoveY = -GlobalControls.IntentionalDriftVelocity * std::sinf(angle);
+	}
 	Speed = GlobalControls.IntentionalDriftVelocity;
 
 	State = STATE_DRIFTING;
@@ -631,6 +668,7 @@ void LevitateLocomotionClass::Steer_Towards(Coord const & coord)
 /// </summary>
 void LevitateLocomotionClass::Move_AI(void)
 {
+	bool const is_free_drift = RuleGate::Floater_Free_Drift();
 	double drag = Speed - MoveRate;
 	if (drag <= 0.0) {
 		MoveY = 0;
@@ -645,6 +683,20 @@ void LevitateLocomotionClass::Move_AI(void)
 		MoveX += AccelerationX;
 		MoveY += AccelerationY;
 		AccelerationsRemaining--;
+	} else if (AccelerationsRemaining < 0 && !is_free_drift) {
+		// A pause from a game saved while it was taken under every ruleset.
+		AccelerationsRemaining = 0;
+	} else if (AccelerationsRemaining < 0 && Speed < GlobalControls.MaxVelocityWhenHappy) {
+		AccelerationsRemaining++;
+	}
+
+	if (is_free_drift && (State == STATE_ACCELERATING || State == STATE_CRUISING) && LinkedTo->TarCom == NULL) {
+		int const turn = Drift_Wave(LinkedTo->Fetch_ID(), 173u) / (LinkedTo->NavCom == NULL ? 96 : 320);
+		double const sine = double(CarPath::Sin_Q(turn)) / (1 << CarPath::UNIT_Q);
+		double const cosine = double(CarPath::Sin_Q(turn + 16384)) / (1 << CarPath::UNIT_Q);
+		double const x = MoveX;
+		MoveX = x * cosine - MoveY * sine;
+		MoveY = x * sine + MoveY * cosine;
 	}
 
 	Update_Speed();
@@ -652,6 +704,16 @@ void LevitateLocomotionClass::Move_AI(void)
 	Coord coord = LinkedTo->PositionCoord;
 	int move_x = (int)MoveX;
 	int move_y = (int)MoveY;
+	if (is_free_drift && (State == STATE_RECENTERING || State == STATE_DEPARTING || State == STATE_DRIFTING)) {
+		// Distribute sub-lepton motion over ticks without another saved accumulator.
+		auto const step = [](double velocity) {
+			unsigned const rate = static_cast<unsigned>(std::abs(velocity) * 256.0 + 0.5);
+			int const distance = int(rate >> 8) + (((unsigned(Frame) * rate) & 255u) < (rate & 255u));
+			return(velocity < 0.0 ? -distance : distance);
+		};
+		move_x = step(MoveX);
+		move_y = step(MoveY);
+	}
 	coord.X += move_x;
 	coord.Y += move_y;
 
@@ -662,7 +724,10 @@ void LevitateLocomotionClass::Move_AI(void)
 		} else {
 			Coord newcoord = coord;
 			if (move_x > 0) {
-				coord.X++;
+				// The original adds this lepton to the refused position, where it is lost.
+				if (is_free_drift) {
+					newcoord.X++;
+				}
 			} else if (move_x < 0) {
 				newcoord.X--;
 			}

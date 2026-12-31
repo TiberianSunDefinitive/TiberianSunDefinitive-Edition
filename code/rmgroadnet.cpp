@@ -31,6 +31,7 @@
 #include "overlay.hh"
 #include "ramp.hh"
 #include "rmghut.h"
+#include "rmgnearcells.h"
 #include "rmgplace.h"
 #include "rmgroadlay.h"
 #include "rmgroadnet.h"
@@ -45,6 +46,9 @@
 #include <map>
 #include <queue>
 #include <vector>
+
+
+bool RMG_Dirt_Road_Connects(CellClass const & cell, FacingType facing);
 
 
 namespace {
@@ -80,6 +84,15 @@ bool Is_Dirt_Road_Or_Slope(CellClass const & cell)
 }
 
 
+bool Is_Aligned_Dirt_Road(Road const & road, int dx, int dy, CellClass const & cell)
+{
+	if (abs(dx) + abs(dy) != 1 || !Is_Dirt_Road_Or_Slope(cell) || cell.Land_Type() != LAND_ROAD) return(false);
+	int const side = dx ? (dx > 0 ? EAST : WEST) : (dy > 0 ? SOUTH : NORTH);
+	return ((road.Open & Bit(side)) != 0 || road.Open == Bit(Opposite(side)))
+		&& RMG_Dirt_Road_Connects(cell, FacingType(2 * Opposite(side)));
+}
+
+
 // Is this cell a vehicular RMGRoads piece (Set 103 WIDE or Set 104 NARROW)? Never matches footpaths (105) or other further sets.
 bool Find_Vehicular_Road(Cell const & cell, Road & road, int & piece_out)
 {
@@ -104,7 +117,7 @@ bool Find_Vehicular_Road(Cell const & cell, Road & road, int & piece_out)
 
 
 // Is this vehicular road piece sitting at a valid terminal anchor (map edge, building/hamlet, bridge, tunnel mouth, coast way, or another vehicular road)?
-bool Is_Vehicular_Anchor(Road const & road, int piece, std::vector<Cell> const & building_cells)
+bool Is_Vehicular_Anchor(Road const & road, int piece, NearCells const & by_building)
 {
 	int const wide = Cells_Wide(road.Is);
 	Size const sz = Piece_Size(piece, wide);
@@ -121,7 +134,7 @@ bool Is_Vehicular_Anchor(Road const & road, int piece, std::vector<Cell> const &
 				}
 			}
 			// Near a building/hamlet (Chebyshev <= 4).
-			if (Nearest(cell, building_cells) <= 4) {
+			if (by_building.Is_Near(cell)) {
 				return(true);
 			}
 			// Adjacent/near a bridge, tunnel mouth, coast way, or cross-system vehicular road.
@@ -140,23 +153,12 @@ bool Is_Vehicular_Anchor(Road const & road, int piece, std::vector<Cell> const &
 					if (dist <= 2) {
 						if (RMG_Is_On_Farm(nb) || RMG_Is_On_Airport(nb)
 							|| Overlay_Is_Any_Low_Bridge(g.Overlay) || g.Is_Tile_High_Bridge() || g.IsBridgeDeck || g.IsUnderBridge
-							|| fset == HalfCliff::FURTHER_SMALL_BRIDGES
-							|| fset == HalfCliff::FURTHER_SEA_WALLS || fset == HalfCliff::FURTHER_SEA_PATHS
-							|| fset == HalfCliff::FURTHER_FARM_TRACKS
-							|| fset == HalfCliff::FURTHER_QUAYS || fset == HalfCliff::FURTHER_WHARVES
-							|| fset == HalfCliff::FURTHER_SUSPENSION_BRIDGES
-							|| HalfCliff::Is_Crosswalk_Set(fset) || HalfCliff::Is_Airport_Ground(fset)) {
+							|| RMGRoadNet::Is_Road_Terminal(fset, (int)g.ITType)) {
 							return(true);
-						}
-						if (IsometricTileTypeClass::NarrowBridgeSet != ISOTILE_INVALID) {
-							int const nb_off = (int)g.ITType - (int)IsometricTileTypeClass::NarrowBridgeSet;
-							if (nb_off >= 0 && nb_off < 64) {
-								return(true);
-							}
 						}
 					}
 					if (dist == 1) {
-						if (g.Is_Tile_Paved_Road() || g.Is_Tile_Paved_Road_End() || g.Is_Tile_Paved_Road_Slope() || Is_Dirt_Road_Or_Slope(g)) {
+						if (g.Is_Tile_Paved_Road() || g.Is_Tile_Paved_Road_End() || g.Is_Tile_Paved_Road_Slope() || Is_Aligned_Dirt_Road(road, nx, ny, g)) {
 							return(true);
 						}
 						Road other;
@@ -204,7 +206,7 @@ void Build_RMGRoads_Graph(
 	std::vector<PieceRecord> & records,
 	std::vector<RMGRoadNet::RoadNode> & nodes,
 	std::map<std::pair<int, int>, int> & cell_to_node,
-	std::vector<Cell> const & building_cells)
+	NearCells const & by_building)
 {
 	records.clear();
 	nodes.clear();
@@ -226,7 +228,7 @@ void Build_RMGRoads_Graph(
 		node.Y = road.At.Y;
 		node.System = (road.Is == Kind::WIDE) ? RMGRoadNet::RoadSystem::WIDE : RMGRoadNet::RoadSystem::NARROW;
 		node.OpenSides = road.Open;
-		node.IsTerminalAnchor = Is_Vehicular_Anchor(road, piece, building_cells);
+		node.IsTerminalAnchor = Is_Vehicular_Anchor(road, piece, by_building);
 		node.CanPrune = true;
 		nodes.push_back(node);
 
@@ -352,24 +354,13 @@ bool Is_Piece_Externally_Linked(Road const & road, int piece)
 					if (dist <= 2) {
 						if (RMG_Is_On_Farm(nb) || RMG_Is_On_Airport(nb)
 							|| Overlay_Is_Any_Low_Bridge(g.Overlay) || g.Is_Tile_High_Bridge() || g.IsBridgeDeck || g.IsUnderBridge
-							|| fset == HalfCliff::FURTHER_LIT_ROAD_TUNNELS || fset == HalfCliff::FURTHER_ROCK_ROAD_TUNNELS || g.Has_Tunnel()
-							|| fset == HalfCliff::FURTHER_SMALL_BRIDGES
-							|| fset == HalfCliff::FURTHER_SEA_WALLS || fset == HalfCliff::FURTHER_SEA_PATHS
-							|| fset == HalfCliff::FURTHER_FARM_TRACKS
-							|| fset == HalfCliff::FURTHER_QUAYS || fset == HalfCliff::FURTHER_WHARVES
-							|| fset == HalfCliff::FURTHER_SUSPENSION_BRIDGES
-							|| HalfCliff::Is_Crosswalk_Set(fset) || HalfCliff::Is_Airport_Ground(fset)) {
+							|| g.Has_Tunnel()
+							|| RMGRoadNet::Is_Road_Terminal(fset, (int)g.ITType)) {
 							return(true);
-						}
-						if (IsometricTileTypeClass::NarrowBridgeSet != ISOTILE_INVALID) {
-							int const nb_off = (int)g.ITType - (int)IsometricTileTypeClass::NarrowBridgeSet;
-							if (nb_off >= 0 && nb_off < 64) {
-								return(true);
-							}
 						}
 					}
 					if (dist == 1) {
-						if (g.Is_Tile_Paved_Road() || g.Is_Tile_Paved_Road_End() || g.Is_Tile_Paved_Road_Slope() || Is_Dirt_Road_Or_Slope(g)) {
+						if (g.Is_Tile_Paved_Road() || g.Is_Tile_Paved_Road_End() || g.Is_Tile_Paved_Road_Slope() || Is_Aligned_Dirt_Road(road, nx, ny, g)) {
 							return(true);
 						}
 					}
@@ -381,6 +372,19 @@ bool Is_Piece_Externally_Linked(Road const & road, int piece)
 }
 
 
+// Does a road that is open towards this cell go on there, be it only up to a house or out of the map? On bare ground it does not.
+bool Leads_On(Cell const & cell)
+{
+	if (!My_In_Radar(cell) || !Map.In_Local_Radar(cell) || RMG_Is_On_Farm(cell) || RMG_Is_On_Airport(cell)) {
+		return(true);
+	}
+	CellClass const & ground = Map[cell];
+	return((ground.Land_Type() == LAND_ROAD && !ground.Is_Tile_Footpath()) || ground.Is_Tile_Pavement() || ground.Is_Tile_Misc_Pavement() || ground.Cell_Building() != NULL
+		|| ground.Is_Bridge_Here() || ground.IsUnderBridge || ground.Is_Tile_High_Bridge() || Overlay_Is_Any_Low_Bridge(ground.Overlay)
+		|| ground.Has_Tunnel() || RMGRoadNet::Is_Road_Terminal(IsometricTileTypeClass::Further_Set(ground.ITType), (int)ground.ITType));
+}
+
+
 void Clear_Record_Tiles(PieceRecord const & rec, std::vector<Cell> & cleared_cells)
 {
 	Size const sz = Piece_Size(rec.Piece, Cells_Wide(rec.Info.Is));
@@ -388,7 +392,8 @@ void Clear_Record_Tiles(PieceRecord const & rec, std::vector<Cell> & cleared_cel
 		for (int dx = 0; dx < sz.Width; dx++) {
 			Cell const c(rec.Info.At.X + dx, rec.Info.At.Y + dy);
 			if (My_In_Radar(c)) {
-				Set_Tile(c, ISOTILE_NONE, 0);
+				int const ramp = Map[c].Ramp;
+				Set_Tile(c, Is_Slope(rec.Piece) && ramp != RAMP_NONE ? IsometricTileTypeClass::RampStart + ramp - 1 : ISOTILE_NONE, 0);
 				cleared_cells.push_back(c);
 			}
 		}
@@ -587,7 +592,7 @@ bool RMG_Build_Compact_Hamlet(Cell const & center, unsigned hamlet_seed)
 	}
 
 	// Commit the hamlet road and its symmetric buildings.
-	Lay_Road(plan);
+	if (Lay_Road(plan).empty()) return(false);
 	int unlimboed = 0;
 	for (PlannedHouse const & h : houses) {
 		BuildingTypeClass * const bt = BuildingTypes[h.Type];
@@ -726,8 +731,7 @@ void RMG_Stitch_Tunnel_Roads(unsigned terrain_seed)
 			Add_Joints(order.To, kind, targets);
 			Add_Beside_Roads(order.To, kind, targets);
 			Plan plan;
-			if (!order.From.empty() && !order.To.empty() && Plan_Road(order, plan)) {
-				Lay_Road(plan);
+			if (!order.From.empty() && !order.To.empty() && Plan_Road(order, plan) && !Lay_Road(plan).empty()) {
 				stitched++;
 				DebugString("[ROADNET] stitched tunnel mouth at %d,%d (%d cells)\n", enter.X, enter.Y, plan.Length);
 				break;
@@ -850,14 +854,14 @@ void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed)
 	}
 
 	int const copies = Copies();
-	std::vector<Cell> const building_cells = Gather_NonHut_Building_Cells();
+	NearCells const by_building(Gather_NonHut_Building_Cells(), 4);
 
 	// Part A: RMGRoads (Set 103 WIDE and Set 104 NARROW ONLY — footpaths Set 105 and other sets are untouched).
 	if (RMGRoads::Sets::From_Theater().HasWide || RMGRoads::Sets::From_Theater().HasNarrow) {
 		std::vector<PieceRecord> records;
 		std::vector<RMGRoadNet::RoadNode> nodes;
 		std::map<std::pair<int, int>, int> cell_to_node;
-		Build_RMGRoads_Graph(records, nodes, cell_to_node, building_cells);
+		Build_RMGRoads_Graph(records, nodes, cell_to_node, by_building);
 
 		// Pass 1: Stitch degree-1 unanchored ends within 3..16 cells of same-system road or <= 20 cells of map edge.
 		int stitched = 0;
@@ -914,8 +918,7 @@ void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed)
 			}
 
 			Plan plan;
-			if (!order.From.empty() && !order.To.empty() && Plan_Road(order, plan)) {
-				Lay_Road(plan);
+			if (!order.From.empty() && !order.To.empty() && Plan_Road(order, plan) && !Lay_Road(plan).empty()) {
 				stitched++;
 			}
 		}
@@ -924,7 +927,7 @@ void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed)
 		// to the nearest external road or map-edge portal within <= 48 cells.
 		int linked_islands = 0;
 		for (int island_pass = 0; island_pass < 8; island_pass++) {
-			Build_RMGRoads_Graph(records, nodes, cell_to_node, building_cells);
+			Build_RMGRoads_Graph(records, nodes, cell_to_node, by_building);
 			int const n = (int)records.size();
 			if (n == 0) break;
 
@@ -1027,8 +1030,7 @@ void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed)
 					Add_Joints(order.To, link_kind, ext_road_cells);
 					Add_Beside_Roads(order.To, link_kind, ext_road_cells);
 					Plan plan;
-					if (!order.From.empty() && !order.To.empty() && Plan_Road(order, plan)) {
-						Lay_Road(plan);
+					if (!order.From.empty() && !order.To.empty() && Plan_Road(order, plan) && !Lay_Road(plan).empty()) {
 						linked_islands++;
 						linked_any = true;
 						DebugString("[ROADNET] linked disconnected %d-piece road island at %d,%d to network (%d cells)\n",
@@ -1048,8 +1050,7 @@ void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed)
 					Add_Beside_Roads(order.From, link_kind, comp_cells);
 					Add_Nearby_Edge_Gates(order.To, link_kind, comp_center, ISLAND_LINK_REACH);
 					Plan plan;
-					if (!order.From.empty() && !order.To.empty() && Plan_Road(order, plan)) {
-						Lay_Road(plan);
+					if (!order.From.empty() && !order.To.empty() && Plan_Road(order, plan) && !Lay_Road(plan).empty()) {
 						linked_islands++;
 						linked_any = true;
 						DebugString("[ROADNET] linked disconnected %d-piece road island at %d,%d to map edge (%d cells)\n",
@@ -1061,7 +1062,7 @@ void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed)
 		}
 
 		// Pass 2: Rebuild graph and prune any remaining unstitchable open-field degree-1 vehicular stubs back to last degree >= 2 junction.
-		Build_RMGRoads_Graph(records, nodes, cell_to_node, building_cells);
+		Build_RMGRoads_Graph(records, nodes, cell_to_node, by_building);
 		std::vector<bool> pruned = RMGRoadNet::Compute_Prune_Set(nodes);
 
 		// Enforce symmetry on the prune mask: only prune a piece when all its symmetry copies are also prunable.
@@ -1085,98 +1086,106 @@ void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed)
 			pruned = sym_pruned;
 		}
 
-		int pruned_pieces = 0;
-		std::vector<Cell> cleared_cells;
-		for (int i = 0; i < (int)records.size(); i++) {
-			if (!pruned[i]) continue;
-			Clear_Record_Tiles(records[i], cleared_cells);
-			pruned_pieces++;
-		}
-
-		// Re-stamp every surviving piece that lost a pruned neighbor with Piece_For(remaining_connected_open_sides)
-		// so zero uncapped cut road ends remain.
-		for (int i = 0; i < (int)records.size(); i++) {
-			if (pruned[i]) continue;
+		auto adjacent = [&](int i, int side, int lane) {
 			Road const & road = records[i].Info;
-			int const wide = Cells_Wide(road.Is);
-			int const piece = records[i].Piece;
-			if (piece >= SLOPES) continue;
-			Size const sz = Piece_Size(piece, wide);
+			Size const size = Piece_Size(records[i].Piece, Cells_Wide(road.Is));
+			int const x = road.At.X + (side == EAST ? size.Width : side == WEST ? -1 : lane);
+			int const y = road.At.Y + (side == SOUTH ? size.Height : side == NORTH ? -1 : lane);
+			return Cell(x, y);
+		};
+		auto neighbor = [&](int i, int side, int lane) {
+			Cell const at = adjacent(i, side, lane);
+			auto const found = cell_to_node.find({at.X, at.Y});
+			return found == cell_to_node.end() ? -1 : found->second;
+		};
+		auto slope_connected = [&](int i, int side, int lane, int next) {
+			if (next >= 0) return (records[next].Info.Open & Bit(Opposite(side))) != 0;
+			Cell const at = adjacent(i, side, lane);
+			if (!Map.In_Local_Radar(at)) return true;
+			CellClass const & ground = Map[at];
+			return ground.Is_Bridge_Here() || ground.Has_Tunnel() || ground.Land_Type() == LAND_ROAD;
+		};
 
-			unsigned new_open = 0;
-			bool lost_neighbor = false;
-			for (int side = 0; side < SIDES; side++) {
-				if ((road.Open & Bit(side)) == 0) continue;
-				bool bordered_pruned = false;
-				int const lanes = Is_Along_X(side) ? sz.Height : sz.Width;
-				for (int lane = 0; lane < lanes; lane++) {
-					int const px = (side == EAST) ? road.At.X + sz.Width : (side == WEST) ? road.At.X - 1 : road.At.X + lane;
-					int const py = (side == SOUTH) ? road.At.Y + sz.Height : (side == NORTH) ? road.At.Y - 1 : road.At.Y + lane;
-					auto it = cell_to_node.find({px, py});
-					if (it != cell_to_node.end() && pruned[it->second]) {
-						bordered_pruned = true;
-						break;
+		// Resolve every deletion before stamping caps, since a wide cap consumes two straight pieces.
+		std::vector<unsigned> openings(records.size());
+		std::vector<int> partners(records.size(), -1);
+		for (;;) {
+			std::vector<int> remove;
+			for (int i = 0; i < int(records.size()); ++i) {
+				if (pruned[i]) continue;
+				Road const & road = records[i].Info;
+				int const wide = Cells_Wide(road.Is);
+				unsigned open = road.Open;
+				for (int side = 0; side < SIDES; ++side) {
+					if (!(open & Bit(side))) continue;
+					bool is_joined = Is_Slope(records[i].Piece);
+					bool is_bare = false;
+					for (int lane = 0; lane < wide; ++lane) {
+						is_joined |= neighbor(i, side, lane) >= 0;
+						is_bare |= !Leads_On(adjacent(i, side, lane));
 					}
-				}
-				if (bordered_pruned) {
-					lost_neighbor = true;
-				} else {
-					new_open |= Bit(side);
-				}
-			}
-			if (!lost_neighbor) continue;
-
-			int const new_piece = Piece_For(new_open);
-			if (new_piece == NO_PIECE) {
-				// All open neighbors were pruned; clear isolated uncapped piece.
-				Clear_Record_Tiles(records[i], cleared_cells);
-				pruned[i] = true;
-				pruned_pieces++;
-				continue;
-			}
-			int const first = HalfCliff::FURTHER_SETS[(int)road.Is].FirstTile;
-			if (wide == 1) {
-				Set_Tile(road.At, first + new_piece, 0);
-			} else if (sz.Width == wide && sz.Height == wide) {
-				std::vector<RMGRoads::Piece> replacement;
-				Add_Block(replacement, road.At.X, road.At.Y, new_open, wide);
-				for (RMGRoads::Piece const & rep : replacement) {
-					if (rep.Number == NO_PIECE) continue;
-					Size const rsz = Piece_Size(rep.Number, wide);
-					for (int k = 0; k < rsz.Width * rsz.Height; k++) {
-						Set_Tile(Cell(rep.X + k % rsz.Width, rep.Y + k / rsz.Width), first + rep.Number, k);
+					if (is_bare && !is_joined) {
+						open &= ~Bit(side);
+						continue;
 					}
-				}
-			} else {
-				// 1x2 / 2x1 WIDE straight piece lost one end: merge with its surviving straight neighbor into a 2x2 cap if possible.
-				int keep_side = NO_SIDE;
-				for (int side = 0; side < SIDES; side++) {
-					if ((new_open & Bit(side)) != 0) {
-						keep_side = side;
-						break;
-					}
-				}
-				bool capped = false;
-				if (keep_side != NO_SIDE) {
-					int const nx = (keep_side == EAST) ? road.At.X + sz.Width : (keep_side == WEST) ? road.At.X - 1 : road.At.X;
-					int const ny = (keep_side == SOUTH) ? road.At.Y + sz.Height : (keep_side == NORTH) ? road.At.Y - 1 : road.At.Y;
-					auto it = cell_to_node.find({nx, ny});
-					if (it != cell_to_node.end() && !pruned[it->second] && records[it->second].Info.Is == road.Is
-						&& records[it->second].Piece == piece) {
-						Cell const cap_at(std::min(road.At.X, records[it->second].Info.At.X), std::min(road.At.Y, records[it->second].Info.At.Y));
-						Size const cap_sz = Piece_Size(new_piece, wide);
-						if (cap_sz.Width == wide && cap_sz.Height == wide) {
-							for (int k = 0; k < wide * wide; k++) {
-								Set_Tile(Cell(cap_at.X + k % wide, cap_at.Y + k / wide), first + new_piece, k);
-							}
-							capped = true;
+					for (int lane = 0; lane < wide; ++lane) {
+						int const next = neighbor(i, side, lane);
+						if ((next >= 0 && pruned[next])
+							|| (Is_Slope(records[i].Piece) && !slope_connected(i, side, lane, next))) {
+							open &= ~Bit(side);
+							break;
 						}
 					}
 				}
-				if (!capped) {
-					Clear_Record_Tiles(records[i], cleared_cells);
-					pruned[i] = true;
-					pruned_pieces++;
+				openings[i] = open;
+				if (!open || (Is_Slope(records[i].Piece) && open != road.Open)) remove.push_back(i);
+			}
+			std::fill(partners.begin(), partners.end(), -1);
+			for (int i = 0; i < int(records.size()); ++i) {
+				Road const & road = records[i].Info;
+				if (pruned[i] || records[i].Piece > 1 || Cells_Wide(road.Is) != 2
+					|| openings[i] == 0 || openings[i] == road.Open) continue;
+				int side = 0;
+				while (!(openings[i] & Bit(side))) ++side;
+				int const next = neighbor(i, side, 0);
+				if (next < 0 || pruned[next] || next != neighbor(i, side, 1) || records[next].Info.Is != road.Is
+					|| records[next].Piece != records[i].Piece || openings[next] != road.Open) {
+					remove.push_back(i);
+				} else if (partners[next] >= 0) {
+					remove.push_back(i);
+					remove.push_back(partners[next]);
+				} else {
+					partners[i] = next;
+					partners[next] = i;
+				}
+			}
+			if (remove.empty()) break;
+			for (int i : remove) pruned[i] = true;
+		}
+
+		int pruned_pieces = 0;
+		std::vector<Cell> cleared_cells;
+		for (int i = 0; i < int(records.size()); ++i) {
+			if (pruned[i]) {
+				Clear_Record_Tiles(records[i], cleared_cells);
+				++pruned_pieces;
+				continue;
+			}
+			Road const & road = records[i].Info;
+			if (openings[i] == road.Open) continue;
+			Cell at = road.At;
+			if (partners[i] >= 0) {
+				Cell const other = records[partners[i]].Info.At;
+				at = Cell(std::min(at.X, other.X), std::min(at.Y, other.Y));
+			}
+			int const wide = Cells_Wide(road.Is);
+			int const first = HalfCliff::FURTHER_SETS[int(road.Is)].FirstTile;
+			std::vector<RMGRoads::Piece> replacement;
+			Add_Block(replacement, at.X, at.Y, openings[i], wide);
+			for (RMGRoads::Piece const & part : replacement) {
+				Size const size = Piece_Size(part.Number, wide);
+				for (int k = 0; k < size.Width * size.Height; ++k) {
+					Set_Tile(Cell(part.X + k % size.Width, part.Y + k / size.Width), first + part.Number, k);
 				}
 			}
 		}

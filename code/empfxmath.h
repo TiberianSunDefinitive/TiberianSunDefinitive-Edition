@@ -13,10 +13,9 @@
 #define EMPFXMATH_H
 
 /*
- * Geometry and timing curves for the EM Pulse electrical ball effect (shaderfx.cpp, render only).
- * Maps a pulse's cell radius and frame age onto a non-folding 3D plasma dome, concentric inner
- * surge shell, radial/perimeter arc reach, and dynamic wavefront lights reaching the exact outer
- * boundary of the pulse's effect area. Pure: no engine types.
+ * Sizes and timing of the EM pulse's picture (shaderfx.cpp, render only), measured on the animations of 1999: PULSEFX1 and PULSEFX2, the
+ * cannon's pulse, and MEMPFX, the mobile one. The disc and the ring are stretched so that they end at the edge of the pulse's effect area.
+ * Times are frames of the animation. Pure: no engine types.
  */
 
 #include <algorithm>
@@ -27,12 +26,20 @@ namespace EmpFxMath
 
 inline constexpr float CELL_LEPTONS = 256.0f;
 inline constexpr float LEPTONS_TO_SCREEN_PX = 33.94f / 256.0f;
-inline constexpr float DOME_FRAMES = 38.0f;
-inline constexpr float AFTER_FRAMES = 14.0f;
-inline constexpr float ARRIVAL_U = 0.63f;		// Normalized dome age when the outer front reaches 100% of the effect area.
-inline constexpr float MID_RING_RHO = 0.56f;	// Inner/outer dome mesh split radius.
-inline constexpr float OUTER_PAD_RHO = 1.04f;	// Polygon margin outside r = 1.0 so the shader rim never clips on chords.
-inline constexpr float MAX_SAFE_LIFT_SHARE = 0.25f;	// Below 0.22 / sqrt(1 - 0.56^2) = 0.265 so north limb quads never fold.
+
+inline constexpr float VIOLET_FRAMES = 21.0f;	// PULSEFX1
+inline constexpr float CYAN_FRAMES = 15.0f;		// PULSEFX2
+inline constexpr float RING_FRAMES = 12.0f;		// MEMPFX
+inline constexpr int PICTURE_TICKS = 48;		// None of them takes longer in game frames, two of which show one of theirs at the slowest speeds.
+
+// PULSEFX2 has a shorter flash than PULSEFX1 and is the same disc after it: its frame n is frame n + CYAN_LEAD of the other. The disc is
+// counted as PULSEFX1's.
+inline constexpr float CYAN_LEAD = 6.0f;
+inline constexpr float DISC_FROM = 7.0f;
+inline constexpr float DISC_END = 20.4f;
+
+inline constexpr float DISC_FULL_PX = 150.5f;	// Largest half widths in 1999.
+inline constexpr float RING_FULL_PX = 139.5f;
 
 
 inline float Smooth01(float e0, float e1, float x)
@@ -45,7 +52,17 @@ inline float Smooth01(float e0, float e1, float x)
 }
 
 
-// Exact horizontal screen-pixel radius corresponding to 'radius_cells * CELL_LEPTON' world leptons.
+// A size measured once for every frame from 'first' on, reached in the middle of the frame.
+template<int N>
+inline float At_Frame(float const (&sizes)[N], float first, float frame)
+{
+	float const at = std::clamp(frame - first - 0.5f, 0.0f, static_cast<float>(N - 1));
+	int const n = std::min(static_cast<int>(at), N - 2);
+	return sizes[n] + (sizes[n + 1] - sizes[n]) * (at - static_cast<float>(n));
+}
+
+
+// The pulse's radius of so many cells as a horizontal distance on the screen.
 inline float Full_Radius_Px(int radius_cells)
 {
 	if (radius_cells <= 0) {
@@ -55,109 +72,81 @@ inline float Full_Radius_Px(int radius_cells)
 }
 
 
-// Share (0..1) of the pulse's full effect-area radius reached at normalized dome age u (age / DOME_FRAMES).
-// Surges rapidly from an initial core orb (0.14) to exact 1.000 at u = ARRIVAL_U and holds the boundary through decay.
-inline float Ball_Radius_Share(float u)
+// The flash: radius of the ball, reach of the points it throws to both sides, and what is left of it (0..1).
+inline float Flash_Radius_Px(float frame, bool cyan)
 {
-	if (u <= 0.0f) {
-		return 0.14f;
-	}
-	if (u >= ARRIVAL_U) {
-		return 1.0f;
-	}
-	float const t = std::clamp(u / ARRIVAL_U, 0.0f, 1.0f);
-	return 0.14f + 0.86f * (1.0f - std::pow(1.0f - t, 2.35f));
+	constexpr float VIOLET[] = {21.0f, 34.0f, 43.0f, 59.5f, 71.5f, 75.0f, 70.5f, 59.0f, 42.0f};
+	constexpr float CYAN[] = {22.0f, 37.0f, 49.0f};
+	return cyan ? At_Frame(CYAN, 0.0f, frame) : At_Frame(VIOLET, 0.0f, frame);
 }
 
 
-// Opacity envelope (0..1) of the 3D electrical plasma dome across normalized age u (0..1).
-// Stays intense all the way to boundary arrival (u = ARRIVAL_U), flashes along the perimeter, and decays cleanly to 0 at u = 1.
-inline float Dome_Envelope(float u)
+inline float Flash_Points_Px(float frame, bool cyan)
 {
-	if (u < 0.0f || u >= 1.0f) {
-		return 0.0f;
-	}
-	float const ignite = Smooth01(0.0f, 0.035f, u);
-	if (u <= ARRIVAL_U) {
-		float const travel = u / ARRIVAL_U;
-		return ignite * (1.0f - 0.10f * travel);
-	}
-	float const tail = (u - ARRIVAL_U) / (1.0f - ARRIVAL_U);
-	float const boundary_surge = 0.10f * std::exp(-tail * 5.5f);
-	float const decay = std::pow(std::max(0.0f, 1.0f - tail), 1.45f);
-	return std::clamp((0.90f + boundary_surge) * decay, 0.0f, 1.0f);
+	return cyan ? 50.0f * Smooth01(0.5f, 1.0f, frame) : 94.0f * Smooth01(1.0f, 2.0f, frame) * (1.0f - Smooth01(8.2f, 9.2f, frame));
 }
 
 
-// Normalized radius (0..1.05, inside the current ball) of the secondary inner plasma surge shell.
-inline float Secondary_Wave_Share(float u)
+inline float Flash_Strength(float frame, bool cyan)
 {
-	float const w = (u - 0.12f) / 0.72f;
-	if (w <= 0.0f) {
+	if (frame < 0.0f) {
 		return 0.0f;
 	}
-	if (w >= 1.0f) {
-		return 1.02f;
-	}
-	return 1.02f * (1.0f - std::pow(1.0f - w, 1.85f));
+	return 1.0f - (cyan ? Smooth01(2.2f, 3.2f, frame) : Smooth01(8.3f, 9.3f, frame));
 }
 
 
-// Normalized radius (0..0.48, inside the current ball) of the incandescent central detonation orb.
-inline float Core_Orb_Share(float u)
+// The disc's radius in 1999 ...
+inline float Disc_Radius_1999_Px(float frame)
 {
-	if (u < 0.0f || u >= 0.72f) {
-		return 0.0f;
-	}
-	float const swell = Smooth01(0.0f, 0.10f, u);
-	float const cool = 1.0f - Smooth01(0.18f, 0.72f, u);
-	return (0.14f + 0.30f * swell) * cool;
+	constexpr float SIZES[] = {47.0f, 52.0f, 58.0f, 63.5f, 71.0f, 76.5f, 84.0f, 89.5f, 94.5f, 108.5f, 123.0f, 150.5f, 150.5f};
+	return At_Frame(SIZES, DISC_FROM, frame);
 }
 
 
-// Boundary-arrival surge (0..1): peaks as the electrical ball slams into and locks onto the outer edge of the effect area.
-inline float Boundary_Lock_Surge(float u)
+// ... and for a pulse of radius full_px. A large one starts at the same size, inside the flash, and grows faster after it.
+inline float Disc_Radius_Px(float frame, float full_px)
 {
-	if (u <= 0.42f || u >= 1.0f) {
-		return 0.0f;
+	float const old_px = Disc_Radius_1999_Px(frame);
+	if (full_px <= DISC_FULL_PX) {
+		return old_px * std::max(full_px, 0.0f) / DISC_FULL_PX;
 	}
-	float const rise = Smooth01(0.42f, ARRIVAL_U, u);
-	float const fall = 1.0f - Smooth01(ARRIVAL_U + 0.08f, 1.0f, u);
-	return rise * fall;
+	constexpr float BEHIND_FLASH_PX = 58.0f;
+	return old_px <= BEHIND_FLASH_PX ? old_px : BEHIND_FLASH_PX + (old_px - BEHIND_FLASH_PX) * (full_px - BEHIND_FLASH_PX) / (DISC_FULL_PX - BEHIND_FLASH_PX);
 }
 
 
-// Vertical screen-pixel arch of the 3D dome apex at radius_px and normalized age u, bounded so north quads stay monotonic.
-inline float Dome_Apex_Lift_Px(float radius_px, float u)
+// The mobile pulse's ring: its outer radius and the width of its band.
+inline float Ring_Radius_Px(float frame, float full_px)
 {
-	if (radius_px <= 0.0f) {
-		return 0.0f;
-	}
-	float const clamped_u = std::clamp(u, 0.0f, 1.0f);
-	float const share = std::min(MAX_SAFE_LIFT_SHARE, 0.235f - 0.045f * clamped_u);
-	return radius_px * share;
+	constexpr float SIZES[] = {12.0f, 26.5f, 39.0f, 50.0f, 59.0f, 67.5f, 84.5f, 97.5f, 107.5f, 119.0f, 130.0f, 139.5f};
+	return At_Frame(SIZES, 0.0f, frame) * std::max(full_px, 0.0f) / RING_FULL_PX;
 }
 
 
-// Central dynamic flash light reach in cells: covers the expanding ball out to the full effect-area radius + 1.5 cells margin.
-inline float Center_Light_Reach_Cells(int radius_cells, float u)
+inline float Ring_Band_Px(float frame, float full_px)
 {
-	if (radius_cells <= 0) {
-		return 0.0f;
-	}
-	float const r = static_cast<float>(radius_cells);
-	float const cur = r * Ball_Radius_Share(std::clamp(u, 0.0f, 1.0f));
-	return std::min(r + 1.5f, std::max(2.5f, cur + 1.5f));
+	float const u = std::clamp((frame - 0.5f) / (RING_FRAMES - 1.0f), 0.0f, 1.0f);
+	return (14.0f + 14.0f * std::sin(3.14159265f * u)) * std::max(full_px, 0.0f) / RING_FULL_PX;
 }
 
 
-// Radial distance in cells of the travelling perimeter arc lights riding the expanding wavefront to the boundary.
-inline float Wavefront_Light_Radius_Cells(int radius_cells, float u)
+// How strongly each of them lights what is round it (0..1).
+inline float Flash_Light(float frame, bool cyan)
 {
-	if (radius_cells <= 0) {
-		return 0.0f;
-	}
-	return static_cast<float>(radius_cells) * Ball_Radius_Share(std::clamp(u, 0.0f, 1.0f)) * 0.94f;
+	return Flash_Strength(frame, cyan) * Flash_Radius_Px(frame, cyan) / (cyan ? 49.0f : 75.0f);
+}
+
+
+inline float Disc_Light(float frame)
+{
+	return Smooth01(DISC_FROM, 9.0f, frame) * (1.0f - Smooth01(14.5f, 19.5f, frame));
+}
+
+
+inline float Ring_Light(float frame)
+{
+	return Smooth01(0.0f, 1.0f, frame) * (1.0f - Smooth01(6.0f, RING_FRAMES, frame));
 }
 
 } // namespace EmpFxMath

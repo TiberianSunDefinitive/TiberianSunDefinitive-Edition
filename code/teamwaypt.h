@@ -23,10 +23,14 @@ struct CellContentType
 // Has the target of an attack-waypoint step gone before the step began? A ground team then has
 // nothing to shoot at: the object the map placed there was destroyed earlier, and firing at the
 // bare ground would never end the step. Aircraft may attack bare ground on purpose (a drop or a
-// bombing run), and a bridge, wall or blastable cliff is a target in its own right.
-inline bool Target_Gone(bool aircraft_team, CellContentType const & cell)
+// bombing run), and a bridge, wall or blastable cliff is a target in its own right. A terminal
+// computer-owned step with no following mission stays active so scripts aimed at an empty staging
+// waypoint (e.g. FSGDI07's GDIbase/Reaper 1 at WP26) wait and engage enemies entering it instead
+// of aborting. Human-owned teams still end on a bare cell so player drop or reinforcement teams
+// (e.g. GDI1A's Airborne Rangers, NOD8A) do not fire at empty ground.
+inline bool Target_Gone(bool aircraft_team, CellContentType const & cell, bool has_following_step = true, bool is_human_player = false)
 {
-	return(!aircraft_team && !cell.Object && !cell.Overlay && !cell.Bridge && !cell.Cliff);
+	return((is_human_player || has_following_step) && !aircraft_team && !cell.Object && !cell.Overlay && !cell.Bridge && !cell.Cliff);
 }
 
 }

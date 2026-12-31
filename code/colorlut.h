@@ -34,6 +34,8 @@ constexpr int CUBE_ENTRIES = SIZE * SIZE * SIZE;	// 4096
 
 struct Cube {
 	float Data[CUBE_ENTRIES * 3] = {};
+	// Keep RGB dry for foreground pixels. Strip alpha carries the inverse of this mask.
+	std::uint8_t WetAsphalt[CUBE_ENTRIES] = {};
 };
 
 enum Preset {
@@ -263,23 +265,16 @@ inline void Eval_Grade(BandGrade const & g, float sr, float sg, float sb, float 
 	float const w_mid = Clamp01(1.0f - w_shad - w_high);
 
 	float const wet_k = Clamp01(wet);
-	float const wet_asphalt = wet_k * (1.0f - Smooth(0.08f, 0.24f, s_chroma))
-		* (1.0f - Smooth(0.30f, 0.65f, s_lum));
-	float const wet_mul[3] = {
-		1.0f - 0.070f * wet_asphalt,
-		1.0f - 0.052f * wet_asphalt,
-		1.0f - 0.014f * wet_asphalt
-	};
 
 	// Scale shadow lift gently to zero right at s_lum == 0 so shroud pure black stays exact 0.
 	float const lift_gate = Smooth(0.008f, 0.055f, s_lum) * w_shad * (1.0f - protect);
 	for (int ch = 0; ch < 3; ++ch) {
 		float const wheel = g.Shadow[ch] * w_shad + g.Mid[ch] * w_mid + g.High[ch] * w_high;
 		float const eff_wheel = 1.0f + (wheel - 1.0f) * (1.0f - protect);
-		c[ch] = std::max(c[ch] * eff_wheel * wet_mul[ch] + g.ShadowLift * lift_gate, 0.0f);
+		c[ch] = std::max(c[ch] * eff_wheel + g.ShadowLift * lift_gate, 0.0f);
 	}
 
-	float const contrast = g.Contrast + 0.035f * wet_k;
+	float const contrast = 0.5f * (g.Contrast + 0.035f * wet_k);
 	if (std::fabs(contrast) > 1.0e-5f) {
 		float const llin = std::max(0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2], 1.0e-5f);
 		float const ls = Linear_To_Srgb(Clamp01(llin));
@@ -297,7 +292,7 @@ inline void Eval_Grade(BandGrade const & g, float sr, float sg, float sb, float 
 			* Smooth(0.24f, 0.44f, s_chroma) * (1.0f - 0.5f * tib_mask);
 		if (warm_band > 1.0e-4f) {
 			float const llin = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
-			float const boost = 1.0f + g.WarmPop * warm_band;
+			float const boost = 1.0f + 0.5f * g.WarmPop * warm_band;
 			c[0] = std::max(llin + (c[0] - llin) * boost * 1.02f, 0.0f);
 			c[1] = std::max(llin + (c[1] - llin) * boost, 0.0f);
 			c[2] = std::max(llin + (c[2] - llin) * boost * 0.98f, 0.0f);
@@ -315,12 +310,12 @@ inline void Eval_Grade(BandGrade const & g, float sr, float sg, float sb, float 
 	}
 
 	if (g.Shoulder > 1.0e-4f) {
-		float const knee = 0.70f;
+		float const knee = 0.88f;
 		for (int ch = 0; ch < 3; ++ch) {
 			if (c[ch] > knee) {
 				float const over = c[ch] - knee;
 				float const keep_em = 1.0f - 0.65f * protect;
-				c[ch] = knee + over / (1.0f + over * (g.Shoulder * 3.2f * keep_em));
+				c[ch] = knee + over / (1.0f + over * (g.Shoulder * 1.6f * keep_em));
 			}
 		}
 	}
@@ -404,9 +399,8 @@ inline Cube Blend_Daypart_Cubes(Cube const (&cubes)[4], float const day_mix[4], 
 					float const s_lum = 0.299f * sr + 0.587f * sg + 0.114f * sb;
 					float const asphalt = wet_k * (1.0f - Smooth(0.08f, 0.24f, s_chroma))
 						* (1.0f - Smooth(0.30f, 0.65f, s_lum));
-					rgb[0] *= (1.0f - 0.060f * asphalt);
-					rgb[1] *= (1.0f - 0.045f * asphalt);
-					rgb[2] *= (1.0f - 0.012f * asphalt);
+					// The scene shader applies this once, after it knows the pixel's material.
+					out.WetAsphalt[idx / 3] = static_cast<std::uint8_t>(std::lround(asphalt * 255.0f));
 				}
 				out.Data[idx + 0] = Clamp01(rgb[0]);
 				out.Data[idx + 1] = Clamp01(rgb[1]);
@@ -428,7 +422,7 @@ inline void Pack_Strip_Rgba8(Cube const & cube, std::uint8_t out[STRIP_BYTES])
 				out[dst + 0] = static_cast<std::uint8_t>(std::lround(Clamp01(cube.Data[src + 0]) * 255.0f));
 				out[dst + 1] = static_cast<std::uint8_t>(std::lround(Clamp01(cube.Data[src + 1]) * 255.0f));
 				out[dst + 2] = static_cast<std::uint8_t>(std::lround(Clamp01(cube.Data[src + 2]) * 255.0f));
-				out[dst + 3] = 255u;
+				out[dst + 3] = static_cast<std::uint8_t>(255u - cube.WetAsphalt[src / 3]);
 			}
 		}
 	}
@@ -523,6 +517,7 @@ inline bool Parse_Cube(char const * text, std::size_t len, Cube & out)
 	if (vals.size() != expected) {
 		return false;
 	}
+	std::memset(out.WetAsphalt, 0, sizeof(out.WetAsphalt));
 	if (n == SIZE) {
 		std::memcpy(out.Data, vals.data(), sizeof(out.Data));
 		return true;
@@ -611,7 +606,7 @@ inline LookParams Evaluate(Atmosphere::Env env, Atmosphere::State const & st, fl
 	float const eff_wet = is_snow ? 0.0f : Clamp01(std::max(wet, precip));
 
 	bool const is_tokyo = (env == Atmosphere::ENV_TOKYO);
-	out.Strength = Clamp01((is_tokyo ? 0.88f : (is_snow ? 0.80f : 0.78f)) * keep);
+	out.Strength = Clamp01((is_tokyo ? 0.45f : (is_snow ? 0.40f : 0.38f)) * keep);
 	out.NeonProtect = Clamp01((0.45f + 0.55f * std::max(night, 0.70f * dusk)) * keep);
 	out.WetContrast = Clamp01(eff_wet * ((is_tokyo ? 0.45f : 0.40f) + 0.55f * std::max(night, 0.50f * dusk)) * keep);
 	out.Wet = eff_wet;

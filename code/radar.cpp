@@ -107,6 +107,7 @@
 #include "init.h"
 #include "language/language.h"
 #include "lightcon.h"
+#include "liveplay.h"
 #include "mixfile.h"
 #include "movies.h"
 #include "ordermode.h"
@@ -126,6 +127,7 @@
 #include "horde.h"
 
 #include <algorithm>
+#include <utility>
 
 
 // Fetches a cell's radar colors with a relief shade from its height difference to the cell above it on screen, matching the map preview.
@@ -409,6 +411,7 @@ void RadarClass::Draw_It(bool forced)
 	Process_Radar_Events();
 	Beacon_Radar_Process();		// Team beacon blips (beacon.h): put back what they covered.
 	ZoneDraw_Radar_Process();	// The shrinking zone's lines (zonedraw.h): likewise.
+	Hud_Observer_Radar_Process();
 	ThreatSensor_Radar_Process();	// Threat sensor marks (threatsensor.h): likewise.
 	BStart(BENCH_RADAR);
 	Render_Radar();
@@ -580,6 +583,16 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 		return(false);
 	}
 
+	// A right press puts away a tool of the map editor (hud.cpp), and the release that follows gives no order.
+	static bool _drops_tool = false;
+	if (flags & RIGHTPRESS) {
+		_drops_tool = LivePlay::Using_Tool();
+	}
+	if ((flags & RIGHTRELEASE) && std::exchange(_drops_tool, false)) {
+		GadgetClass::Action(0, key);
+		return(true);
+	}
+
 	if (Map.Is_Playing_Movie()) {
 		return(false);
 	}
@@ -640,9 +653,10 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 
 		/*
 		**	If there is a currently selected object, then the action to perform if
-		**	the left mouse button were clicked must be determined.
+		**	the left mouse button were clicked must be determined. With a tool of the
+		**	map editor in hand, a click on the radar only moves the view.
 		*/
-		if (CurrentObject.Count()) {
+		if (CurrentObject.Count() && !LivePlay::Using_Tool()) {
 			if (object) {
 				ObjectClass * lead = Best_Selected_Object();
 				action = lead->What_Action(object);
@@ -1103,8 +1117,8 @@ Rect RadarClass::Compute_Background(Rect const & cell_rect, Rect & update_rect, 
 		/*
 		 * Allocate and initialize the background color array.
 		 */
-		BackgroundColors = new RGBClass[cell_rect.Height * cell_rect.Width];
-		memset(BackgroundColors, 0, cell_rect.Height * cell_rect.Width * sizeof(RGBClass));	/// Redundant; the array elements are already cleared by their constructor.
+		BackgroundColors = new RGBClass[(size_t)cell_rect.Height * (size_t)cell_rect.Width];
+		memset(BackgroundColors, 0, (size_t)cell_rect.Height * (size_t)cell_rect.Width * sizeof(RGBClass));	/// Redundant; the array elements are already cleared by their constructor.
 		RadarCellWidth = cell_rect.Width;
 		RadarCellHeight = cell_rect.Height;
 	}
@@ -2374,6 +2388,7 @@ void RadarClass::Render_Radar(void)
 		Beacon_Radar_Draw(RadarRect);
 		ZoneDraw_Radar_Draw(RadarRect);
 		ThreatSensor_Radar_Draw(RadarRect);
+		Hud_Observer_Radar_Draw(RadarRect);
 
 		if (is_tactical) {
 			if (FullRedraw) {

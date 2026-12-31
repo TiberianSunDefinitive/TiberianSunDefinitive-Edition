@@ -52,8 +52,8 @@ struct GpuTerrainView
 	float FilmDust = 0.0f;
 	// Layered water, waterfalls, puddles and mist (docs/gpu_water_stealth.md section 3), all
 	// taken when the frame is recorded. SnowTheatre: the snow theatre's water tint. Night 0 day
-	// .. 1 night (IonStormClass::Render_Night_Level). WindX/WindY: the director's wind as a unit
-	// direction on the ground in screen axes (x right, y down the screen). Dust 0..1, Storm: an
+	// .. 1 night (IonStormClass::Render_Night_Level). WindX/WindY: the wind the match began with (Render_Base_Wind,
+	// it must not turn) as a unit direction on the ground in screen axes (x right, y down the screen). Dust 0..1, Storm: an
 	// ion storm or a blizzard is raging (mist stays away). DepthBias / ZPixPerLepton: as the
 	// light pass (world depth = 0x8000 - ground row + bias).
 	bool SnowTheatre = false;
@@ -215,8 +215,10 @@ struct GpuWaterLook
 	static constexpr float LIGHT_SHARP = 48.0f;			// Its specular power on the wave normal.
 	static constexpr float LIGHT_LIFT = 150.0f;			// Lights are reflected as if this many leptons above their pool.
 	static constexpr float RAIN_ROUGH = 0.6f;			// Waves are this much steeper in full rain.
-	static constexpr float WIND_CHOP = 0.12f;			// Light wind storm at a full gust: both wave layers are this much higher ...
-	static constexpr float WIND_FOAM = 0.15f;			// ... the shore foam this much brighter ...
+	static constexpr float WIND_CALM = 0.215f;			// Below this share of the simulated wind the water is calm (WeatherWind::Force_Label).
+	static constexpr float WIND_CHOP = 0.45f;			// Wind at full strength: both wave layers are this much higher ...
+	static constexpr float WIND_SPEED = 0.25f;			// ... and wave phase speed increases by this share (integrated monotonically) ...
+	static constexpr float WIND_FOAM = 0.20f;			// ... the shore foam this much brighter ...
 	static constexpr float WIND_FOAM_REACH = 0.10f;		// ... and its lapping line falls back this much further.
 	static constexpr float WIND_MIST_OFF = 0.25f;		// Mist is gone at this gust level (it eases out from half of it).
 	// 5b. Sea state (seastate.h): every term below is multiplied by the sea state 0..1 (rivers and ponds take SEA_RIVER_SHARE
@@ -229,7 +231,7 @@ struct GpuWaterLook
 	static constexpr float SEA_PATCH = 0.7f;			// Gust patches: chop height varies by this share over a slow noise (irregular, never repeating).
 	static constexpr float SEA_CLASS_LO = 0.15f;		// Water body class (waterbody.h, 0 stream .. 1 open sea): at or below this ...
 	static constexpr float SEA_CLASS_HI = 0.95f;		// ... the sea state acts at SEA_RIVER_SHARE, and fully from here (smooth between).
-	static constexpr float SEA_RIVER_SHARE = 0.25f;
+	static constexpr float SEA_RIVER_SHARE = 0.40f;
 	static constexpr float SIZE_SWELL = 0.35f;			// Layer A (the long swell) keeps this share of its height on the smallest water, and all of it on open water ...
 	static constexpr float SIZE_HEIGHT = 0.75f;			// ... layer B this share: small water shows short low ripples, in calm weather too.
 	static constexpr float SEA_CAP_START = 0.30f;		// Whitecaps and foam streaks appear above this sea state ...
@@ -886,11 +888,18 @@ bool GpuTerrain_Fall_Is_Dammed(int cell_x, int cell_y);
 // The fine water depth (cells from the bank) at a map position in leptons: 0 on a bank or dry ground, -1 when the field is
 // off or not built (docs/gpu_water_stealth.md section 3.19). Render-only; game thread.
 float GpuTerrain_Water_Depth_At(int lepton_x, int lepton_y);
+// The share of water the ground's own picture shows at a map position in leptons, shore pieces included: above 0.5 water, -1 when
+// not known. Render-only; game thread.
+float GpuTerrain_Water_Share_At(int lepton_x, int lepton_y);
 
 // Soft terrain (softterrain.h): render-only queries for unit/prop grounding and CliffFX ghost handoff.
 bool GpuTerrain_Soft_Mesh_Active(void);
 bool GpuTerrain_Soft_Cell_Meshed(int cell_x, int cell_y);
 float GpuTerrain_Soft_Delta_Levels(int lepton_x, int lepton_y);
+// The height of the smoothed surface itself, in levels, in a cell that is meshed.
+float GpuTerrain_Soft_Levels(int lepton_x, int lepton_y);
+// The same at the 5 x 5 corners it is drawn with, row by row.
+void GpuTerrain_Soft_Cell_Levels(int cell_x, int cell_y, float levels[25]);
 bool GpuTerrain_Soft_Residual_Grad(int lepton_x, int lepton_y, float & out_dhx, float & out_dhy);
 
 
@@ -907,6 +916,10 @@ void GpuTerrain_Submit_Water_Fx(int stage, uint16_t view_id, int origin_x, int o
 // can be sampled (z-buffer units / 65535, cleared to 1.0). Render-only (the weather layer's
 // per-pixel occlusion test); nothing reads it back.
 bool GpuTerrain_Get_World_Depth(uint16_t * idx);
+
+// Attach only the world colour, for effects that sample the world depth.
+bool GpuTerrain_Bind_Effects(uint16_t view);
+bool GpuTerrain_World_Depth_Sampleable(void);
 uint16_t GpuTerrain_World_Depth_Index(void);	// The depth target the world is drawn with this frame, before the world is ready to show.
 
 // The partial G-buffer (gpumaterial.h layout; docs/gpu_material_maps.md), under the same
@@ -998,6 +1011,10 @@ void GpuTerrain_Note_Ice_Change(int cell_x, int cell_y, bool water_changed);
 // sun-shadow occluder rows refresh on the next frame instead of waiting for the rolling row sweep. Render-only.
 void GpuTerrain_Note_Ground_Change(int y0, int y1);
 bool GpuTerrain_Pop_Occ_Dirty_Rows(int & y0, int & y1);
+// Marks edited terrain cells [x0, x1] x [y0, y1] dirty for live map editing so ground, LAT, Tiberium,
+// soft terrain, rain pools, water/shores/surf, and sun-shadow bridge decks refresh on the next frame. Render-only.
+void GpuTerrain_Note_Terrain_Edit(int x0, int y0, int x1, int y1, bool water_changed, bool bridge_changed);
+bool GpuTerrain_Pop_Bridge_Edit(void);
 // File name of the picture this cell is drawn from ("CLIFF06~2D.PNW"), the cell of the tile it shows and the cell where its block of ground begins.
 // Null while the ground does not come from sheets, or where the pack holds no picture. The plain tile's variants of the ground variation are not told apart. Render-only.
 char const * GpuTerrain_Cell_Picture(int cell_x, int cell_y, int * slot, int * block_x, int * block_y);

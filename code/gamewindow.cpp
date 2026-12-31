@@ -16,6 +16,7 @@
 #include "_surface.h"
 #include "_xmouse.h"
 #include "globals.h"
+#include "liveplay.h"
 #include "gscreen.h"
 #include "hud.h"
 #include "init.h"
@@ -81,6 +82,7 @@ void Game_Window_On_Mouse_Wheel(int delta)
 		return;
 	}
 
+	if (MouseCursor && LivePlay::Over_Panel(MouseCursor->Get_Mouse_Point())) return;
 	_WheelDelta += delta;
 
 	// An open HUD wheel takes the notch (Game_Window_Take_Wheel); the camera stays put under it.

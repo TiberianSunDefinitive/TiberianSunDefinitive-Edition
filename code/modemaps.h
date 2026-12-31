@@ -29,11 +29,25 @@ namespace ModeMaps
 	/// state only; Create_Units calls it before anyone is placed.
 	int Convert_Loaded_Map(void);
 
-	/// Makes the converted copy and preview of every multiplayer map that has no current one,
-	/// for every converting mode, showing progress on the loading screen. Esc stops it; what is
-	/// done is kept and the rest is made next time. Does nothing when everything is current.
-	/// Only for the menus: never call it during a match.
+	// Schedules the worker from legacy menus. Only the worker itself runs the batch.
 	bool Build_Missing(void);
+
+	void Start_Worker(void);
+	// In the parent, return only after the preview process has exited.
+	void Stop_Worker(void);
+	bool Open_Worker(unsigned long parent, unsigned long token);
+	namespace Detail {
+		inline bool Worker = false;
+	}
+	inline bool Is_Worker(void) { return Detail::Worker; }
+	bool Stop_Requested(void);
+	// In the parent: is the preview process still at work?
+	bool Worker_Running(void);
+	bool Run_Worker(void);
+
+	enum class PreviewSource { Embedded, Cached, Converted };
+	bool Upgrade_Preview(MapPreviewClass & preview, char const * filename, int mode, PreviewSource & source);
+	void Prune_Previews(void);
 
 	/// Loads the mode's converted preview of the map, when a current one exists. False
 	/// otherwise, and the caller shows the map's own preview.

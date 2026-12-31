@@ -15,6 +15,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <string_view>
 
 /*
  * Presentation-only rules for the yellow wrench tech structure flag (TECHFLAG / TECHFLGW):
@@ -40,6 +41,11 @@ namespace TechFlagLogic
 	// Tucks CAHOSP's ground pole beside its east concrete wall (cell 2,0 is empty apron).
 	constexpr int HOSPITAL_POLE_X = 43;
 	constexpr int HOSPITAL_POLE_Y = 34;
+
+	constexpr int PLATFORM_MAST_X = 31;
+	constexpr int PLATFORM_MAST_Y = 8;
+	constexpr int ROOF_POLE_X = 26;
+	constexpr int ROOF_POLE_Y = -12;
 
 	constexpr float CALM_CYCLES_PER_SEC = 0.85f;
 	constexpr float STORM_CYCLES_PER_SEC = 1.55f;
@@ -92,6 +98,20 @@ namespace TechFlagLogic
 	inline bool Use_Hospital_Corner_Anchor(char const * ini_name)
 	{
 		return Same_Name(ini_name, "CAHOSP");
+	}
+
+	inline bool Use_Deck_Mast(char const * name)
+	{
+		if (name == nullptr) return false;
+		for (char c : std::string_view("CAPLAT")) {
+			if (std::toupper(static_cast<unsigned char>(*name++)) != c) return false;
+		}
+		return true;
+	}
+
+	inline bool Use_Roof_Pole(char const * name)
+	{
+		return Same_Name(name, "GAOLLW");
 	}
 
 	inline bool Is_Armory_Flag_Anim(char const * ini_name, char const * graphic_name)

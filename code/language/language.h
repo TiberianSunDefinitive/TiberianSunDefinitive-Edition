@@ -884,6 +884,7 @@
 #define TXT_MAPSIZE_COLOSSAL            1126
 #define TXT_THEATER_MISSING             1127
 #define TXT_BIOME_TOKYO                 1129
+#define TXT_BIOME_BADLANDS              1130
 #define IDC_LADDER_TYPE                 1043
 #define IDC_LADDER_LOCATION             1044
 #define IDC_FINDGAME_LOCATION           1046

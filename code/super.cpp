@@ -1968,7 +1968,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 				} else {
 					for (int index = 0; index < BuildingTypes.Count(); index++) {
 						BuildingTypeClass const * btype = BuildingTypes[index];
-						if (btype->IsNukeSilo && (btype->SuperWeapon == Class->HeapID || btype->SuperWeapon2 == Class->HeapID)) {
+						if (btype->IsNukeSilo && (btype->SuperWeapon == Class->HeapID || btype->SuperWeapon2 == Class->HeapID || btype->SuperWeapon3 == Class->HeapID)) {
 
 							/*
 							**	Search for a suitable launch site for this missile.

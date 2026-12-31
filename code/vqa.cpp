@@ -16,6 +16,7 @@
 #include "vqa.h"
 
 #include "_keyboar.h"
+#include "bgfxbackend.h"
 #include "ccfile.h"
 #include "dbgprint.h"
 #include "globals.h"
@@ -62,7 +63,7 @@ bool VQA_Message_Handler(void)
 		}
 	}
 	Overlay_Poll();
-	if (Overlay_Needs_Present()) {
+	if (Overlay_Needs_Present() || Backend_Has_Pending_Screenshots()) {
 		Video_Present_Keepalive();
 	}
 	return(true);
@@ -142,7 +143,12 @@ VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surf
 		Config.OptionFlags &= ~VQAOPTF_MONO;
 	}
 
-	if (Get_Option(OPTION_NO_AUDIO) == true) {
+	if (Flags & VQACF_STILL) {
+		Config.OptionFlags |= VQAOPTF_STEP;
+		Config.DrawFlags |= VQACFGF_NOSKIP;
+	}
+	bool const silent = (Flags & VQACF_STILL) || Get_Option(OPTION_NO_AUDIO);
+	if (silent) {
 		Config.OptionFlags &= ~VQAOPTF_AUDIO;
 	} else {
 		Config.OptionFlags |= VQAOPTF_AUDIO;
@@ -168,7 +174,7 @@ VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surf
 	//
 	Config.DrawRate = draw_rate;
 
-	if (Get_Option(OPTION_NO_AUDIO) == true) {
+	if (silent) {
 		Config.NumFrameBufs = 1;
 	} else {
 		Config.NumFrameBufs = 14;
@@ -369,7 +375,7 @@ long VQAClass::CacheHandler(long action, void * buffer, long nbytes)
  *=========================================================================*/
 bool VQAClass::Open_And_Load_Buffers(void)
 {
-	if (!(Flags & VQACF_NO_MP4) && RawSink == NULL && !Movie_Parity_Wanted()) {
+	if (!(Flags & (VQACF_NO_MP4 | VQACF_STILL)) && RawSink == NULL && !Movie_Parity_Wanted()) {
 		std::wstring const mp4_path = Mp4Movie_Find_Path(Filename);
 		if (!mp4_path.empty()) {
 			Mp4MoviePlayer * player = new Mp4MoviePlayer();
@@ -508,6 +514,19 @@ void VQAClass::Seek_To_Frame(int frame)
 			CurrentFrame = frame;
 		}
 		return;
+	}
+	if (Flags & VQACF_STILL) {
+		// A random frame can omit blocks copied from its predecessor. Only the start of
+		// a VQA loop is independently drawable. The still reader walks forward from it.
+		auto const & loops = ((VQAHandleP *)Handle)->LoopInfo;
+		int start = 0;
+		if (loops.Data && (loops.Header.Flags & (VQALOOPF_DATAVALID | VQALOOPF_2))) {
+			for (int i = 0; i < loops.Header.Count; ++i) {
+				int const candidate = loops.Data[i].StartFrame;
+				if (candidate <= frame && candidate > start) start = candidate;
+			}
+		}
+		frame = start;
 	}
 	if (frame == (int)CurrentFrame) {
 		return;
@@ -793,7 +812,7 @@ bool VQAClass::Advance_Frame(bool & finished)
 		}
 	}
 
-	if (GameInFocus == true && !IsPaused) {
+	if ((GameInFocus || (Flags & VQACF_STILL)) && !IsPaused) {
 		int res = VQA_Play(Handle, VQAMODE_WALK, 0);
 		if (res >= VQAERR_OK) {
 			if (SurfaceDrawCallback) {

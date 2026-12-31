@@ -615,11 +615,11 @@ def validate_changes(
                 f"{context}: new changes must target development release {development}")
         if base_change and base_registry:
             old_release = base_change.get("release")
-            if old_release is not None and release != old_release:
+            old_release_row = base_registry.get("by_version", {}).get(old_release)
+            if old_release is not None and old_release_row is not None and release != old_release:
                 errors.append(
                     f"{context}: release assignment is stable and cannot be "
                     f"changed from {old_release!r} to {release!r}")
-            old_release_row = base_registry.get("by_version", {}).get(old_release)
             current_release_row = versions.get(old_release)
             if ((old_release_row and old_release_row.get("status") == "released")
                     or (current_release_row

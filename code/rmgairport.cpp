@@ -33,6 +33,7 @@
 #include "overtype.h"
 #include "ramp.hh"
 #include "rmgairport.h"
+#include "rmgcity.h"
 #include "rmgplace.h"
 #include "rmgroadlay.h"
 #include "rmgsymmetry.h"
@@ -66,7 +67,7 @@ struct LaidSite
 
 struct Candidate
 {
-	double Score = 0.0;
+	int Score = 0;
 	int X0 = 0;
 	int Y0 = 0;
 	int Level = 0;
@@ -96,7 +97,7 @@ bool Is_Passable_Ground(Cell const & cell)
 
 bool Is_Safe_Pad_Cell(Cell const & cell, std::vector<unsigned char> const & blocked_near)
 {
-	if (!Is_Passable_Ground(cell)) {
+	if (!Is_Passable_Ground(cell) || RMG_Is_Tokyo_Park_Cell(cell.X, cell.Y)) {
 		return(false);
 	}
 	CellClass const & g = Map[cell];
@@ -263,7 +264,7 @@ void RMG_Lay_Airports(unsigned terrain_seed)
 			Mark_Box_Mask(blocked_near, c, 2);
 		}
 		if (RMG_Is_Planned_Rail(c)) {
-			Mark_Box_Mask(blocked_near, c, 2);
+			Mark_Box_Mask(blocked_near, c, 3);
 		}
 	}
 	if (min_x >= max_x || min_y >= max_y) {
@@ -274,117 +275,145 @@ void RMG_Lay_Airports(unsigned terrain_seed)
 	int const center_sum = RMGPlace::Symmetry_Sum();
 	int const num_copies = RMGSymmetry::Copy_Count(mode);
 
+	// Reject a rectangle in constant time before composing its buildings. Check missed alignments on a second search.
+	RMGCity::CellSum const barred(MapCellStride, MapCellStride, [&](int x, int y) {
+		return(!Is_Safe_Pad_Cell(Cell(x, y), blocked_near));
+	});
+	RMGCity::CellSum const occupied(MapCellStride, MapCellStride, [&](int x, int y) {
+		Cell const at(x, y);
+		return(My_In_Radar(at) && (tib_near[RMGPlace::Index(at)] != 0 || Map[at].Land_Type() == LAND_ROAD));
+	});
 	for (int slot = 0; slot < Cfg.PerMap; slot++) {
 		if (roll(1, 100) > Cfg.Chance) {
 			continue;
 		}
-		Archetype const kind = RMGAirport::Choose_Archetype(Cfg, roll);
+		Archetype kind = RMGAirport::Choose_Archetype(Cfg, roll);
 		Axis const first_axis = roll(0, 1) == 0 ? Axis::X : Axis::Y;
 		Axis const axes[2] = {first_axis, first_axis == Axis::X ? Axis::Y : Axis::X};
 
 		std::vector<Candidate> candidates;
-		for (Axis const axis : axes) {
-			Blueprint const bp = RMGAirport::Compose_Blueprint(kind, axis, Cfg.Theme);
-			for (int y0 = min_y + 3; y0 + bp.Height + 3 <= max_y; y0 += 2) {
-				for (int x0 = min_x + 3; x0 + bp.Width + 3 <= max_x; x0 += 2) {
-					std::vector<PlacedCopy> copies;
-					copies.reserve(num_copies);
-					bool ok = true;
-					int road_bonus = 0;
-					int slope_cells = 0;
-					std::vector<int> levels;
-					levels.reserve((size_t)bp.Width * bp.Height * num_copies);
+		int found = 0;
+		auto better = [](Candidate const & a, Candidate const & b) {
+			if (a.Score != b.Score) return(a.Score < b.Score);
+			if (a.X0 != b.X0) return(a.X0 < b.X0);
+			return(a.Y0 < b.Y0);
+		};
+		auto search = [&](bool gaps) {
+			for (Axis const axis : axes) {
+				Blueprint const bp = RMGAirport::Compose_Blueprint(kind, axis, Cfg.Theme);
+				for (int y0 = min_y + 3; y0 + bp.Height + 3 <= max_y; y0 += gaps ? 1 : 2) {
+					for (int x0 = min_x + 3; x0 + bp.Width + 3 <= max_x; x0 += gaps ? 1 : 2) {
+						if (gaps && ((x0 - min_x - 3) & 1) == 0 && ((y0 - min_y - 3) & 1) == 0) continue;
+						if (barred.In(x0 - 2, y0 - 2, x0 + bp.Width + 2, y0 + bp.Height + 2) != 0
+							|| occupied.In(x0, y0, x0 + bp.Width, y0 + bp.Height) != 0) continue;
+						std::vector<PlacedCopy> copies;
+						copies.reserve(num_copies);
+						bool ok = true;
+						int road_bonus = 0;
+						int slope_cells = 0;
+						std::vector<int> levels;
+						levels.reserve((size_t)bp.Width * bp.Height * num_copies);
 
-					for (int copy = 0; copy < num_copies && ok; copy++) {
-						PlacedCopy pc = RMGAirport::Transform_Blueprint_Copy(bp, x0, y0, center_sum, mode, copy);
-						for (PlacedCopy const & prev : copies) {
-							if (RMGAirport::Boxes_Overlap_With_Gap(pc.X0, pc.Y0, pc.Width, pc.Height,
-								prev.X0, prev.Y0, prev.Width, prev.Height, RMGAirport::COPY_GAP)) {
-								ok = false;
-								break;
-							}
-						}
-						for (Cell const & st : starts) {
-							if (RMGAirport::Box_Point_Distance(pc.X0, pc.Y0, pc.Width, pc.Height, st.X, st.Y) < (double)RMGAirport::START_ROOM) {
-								ok = false;
-								break;
-							}
-						}
-						if (!ok) {
-							break;
-						}
-						for (int yy = pc.Y0 - 2; yy < pc.Y0 + pc.Height + 2 && ok; yy++) {
-							for (int xx = pc.X0 - 2; xx < pc.X0 + pc.Width + 2 && ok; xx++) {
-								Cell const c(xx, yy);
-								if (!Is_Safe_Pad_Cell(c, blocked_near)) {
+						for (int copy = 0; copy < num_copies && ok; copy++) {
+							PlacedCopy pc = RMGAirport::Transform_Blueprint_Copy(bp, x0, y0, center_sum, mode, copy);
+							for (PlacedCopy const & prev : copies) {
+								if (RMGAirport::Boxes_Overlap_With_Gap(pc.X0, pc.Y0, pc.Width, pc.Height,
+									prev.X0, prev.Y0, prev.Width, prev.Height, RMGAirport::COPY_GAP)) {
 									ok = false;
 									break;
 								}
-								bool const in_pad = (xx >= pc.X0 && xx < pc.X0 + pc.Width && yy >= pc.Y0 && yy < pc.Y0 + pc.Height);
-								if (in_pad) {
-									if (tib_near[RMGPlace::Index(c)] != 0 || IsOnAirport[RMGPlace::Index(c)] != 0) {
+							}
+							for (Cell const & st : starts) {
+								if (!RMGAirport::Clear_Of_Start(pc.X0, pc.Y0, pc.Width, pc.Height, st.X, st.Y)) {
+									ok = false;
+									break;
+								}
+							}
+							if (!ok) {
+								break;
+							}
+							for (int yy = pc.Y0 - 2; yy < pc.Y0 + pc.Height + 2 && ok; yy++) {
+								for (int xx = pc.X0 - 2; xx < pc.X0 + pc.Width + 2 && ok; xx++) {
+									Cell const c(xx, yy);
+									if (!Is_Safe_Pad_Cell(c, blocked_near)) {
 										ok = false;
 										break;
 									}
-									levels.push_back((int)Map[c].Height);
-									if (Map[c].Ramp != RAMP_NONE) {
-										slope_cells++;
+									bool const in_pad = (xx >= pc.X0 && xx < pc.X0 + pc.Width && yy >= pc.Y0 && yy < pc.Y0 + pc.Height);
+									if (in_pad) {
+										if (Map[c].Land_Type() == LAND_ROAD || tib_near[RMGPlace::Index(c)] != 0 || IsOnAirport[RMGPlace::Index(c)] != 0) {
+											ok = false;
+											break;
+										}
+										levels.push_back((int)Map[c].Height);
+										if (Map[c].Ramp != RAMP_NONE) {
+											slope_cells++;
+										}
+									} else if (Map[c].Land_Type() == LAND_ROAD) {
+										road_bonus++;
 									}
-								} else if (Map[c].Land_Type() == LAND_ROAD) {
-									road_bonus++;
 								}
 							}
+							if (ok) {
+								copies.push_back(std::move(pc));
+							}
 						}
-						if (ok) {
-							copies.push_back(std::move(pc));
+
+						if (!ok || levels.empty()) {
+							continue;
+						}
+						std::sort(levels.begin(), levels.end());
+						if (levels.back() - levels.front() > 1) {
+							continue;
+						}
+						int const dom_lvl = levels[levels.size() / 2];
+
+						bool rings_ok = true;
+						for (PlacedCopy const & pc : copies) {
+							auto pass_fn = [&](int px, int py) {
+								Cell const c(px, py);
+								return(Is_Passable_Ground(c) && std::abs((int)Map[c].Height - dom_lvl) <= 1);
+							};
+							if (!RMGAirport::Verify_Open_Two_Cell_Ring(pass_fn, pc.X0, pc.Y0, pc.Width, pc.Height)) {
+								rings_ok = false;
+								break;
+							}
+						}
+						if (!rings_ok) {
+							continue;
+						}
+
+						Candidate cand;
+						cand.X0 = x0;
+						cand.Y0 = y0;
+						cand.Level = dom_lvl;
+						cand.RunwayAxis = axis;
+						cand.Score = slope_cells - road_bonus * 4;
+						cand.Copies = std::move(copies);
+						found++;
+						auto const position = std::upper_bound(candidates.begin(), candidates.end(), cand, better);
+						if (position - candidates.begin() < 4) {
+							candidates.insert(position, std::move(cand));
+							if (candidates.size() > 4) candidates.pop_back();
 						}
 					}
-
-					if (!ok || levels.empty()) {
-						continue;
-					}
-					std::sort(levels.begin(), levels.end());
-					if (levels.back() - levels.front() > 1) {
-						continue;
-					}
-					int const dom_lvl = levels[levels.size() / 2];
-
-					bool rings_ok = true;
-					for (PlacedCopy const & pc : copies) {
-						auto pass_fn = [&](int px, int py) {
-							Cell const c(px, py);
-							return(Is_Passable_Ground(c) && std::abs((int)Map[c].Height - dom_lvl) <= 1);
-						};
-						if (!RMGAirport::Verify_Open_Two_Cell_Ring(pass_fn, pc.X0, pc.Y0, pc.Width, pc.Height)) {
-							rings_ok = false;
-							break;
-						}
-					}
-					if (!rings_ok) {
-						continue;
-					}
-
-					Candidate cand;
-					cand.X0 = x0;
-					cand.Y0 = y0;
-					cand.Level = dom_lvl;
-					cand.RunwayAxis = axis;
-					cand.Score = slope_cells * 0.5 - road_bonus * 2.0;
-					cand.Copies = std::move(copies);
-					candidates.push_back(std::move(cand));
 				}
 			}
+		};
+		search(false);
+		if (candidates.empty()) search(true);
+		Archetype const smaller = RMGAirport::Smaller_Strip(Cfg, kind);
+		if (candidates.empty() && smaller != kind) {
+			kind = smaller;
+			search(false);
+			if (candidates.empty()) search(true);
 		}
 
 		if (candidates.empty()) {
 			DebugString("[AIRPORT] no valid site for %s (copies=%d)\n", RMGAirport::Archetype_Name(kind), num_copies);
 			continue;
 		}
-		std::sort(candidates.begin(), candidates.end(), [](Candidate const & a, Candidate const & b) {
-			if (a.Score != b.Score) return(a.Score < b.Score);
-			if (a.X0 != b.X0) return(a.X0 < b.X0);
-			return(a.Y0 < b.Y0);
-		});
+
 		int const pick = roll(0, std::min(3, (int)candidates.size() - 1));
 		Candidate const & chosen = candidates[pick];
 
@@ -449,7 +478,7 @@ void RMG_Lay_Airports(unsigned terrain_seed)
 		DebugString("[AIRPORT] %s axis=%c at %d,%d %dx%d level=%d copies=%d buildings=%d spur=%d candidates=%d\n",
 			RMGAirport::Archetype_Name(kind), chosen.RunwayAxis == Axis::X ? 'X' : 'Y',
 			chosen.X0, chosen.Y0, chosen.Copies[0].Width, chosen.Copies[0].Height,
-			chosen.Level, num_copies, raised, spur, (int)candidates.size());
+			chosen.Level, num_copies, raised, spur, found);
 
 		Laid.push_back({kind, chosen.Level, chosen.Copies});
 	}

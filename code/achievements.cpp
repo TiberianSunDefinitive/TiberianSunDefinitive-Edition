@@ -38,6 +38,7 @@
 #include "session.h"
 #include "spawner.h"
 #include "stimer.h"
+#include "stockmissions.h"
 #include "suprtype.h"
 #include "techno.h"
 #include "unit.h"
@@ -68,31 +69,15 @@ char const * const CategoryKeys[ACH_CAT_COUNT] = {
 };
 char const * const CategoryNames[ACH_CAT_COUNT] = {
 	"CAMPAIGN: GDI", "CAMPAIGN: NOD", "FIRESTORM", "SKIRMISH", "GAME MODES",
-	"WORLD DOMINATION", "MULTIPLAYER", "COMBAT & ECONOMY", "EXPLORATION", "MASTERY"
+	"WORLD DOMINATION TOUR", "MULTIPLAYER", "COMBAT & ECONOMY", "EXPLORATION", "MASTERY"
 };
 char const * const CategoryShort[ACH_CAT_COUNT] = {
 	"GDI", "NOD", "FIRESTORM", "SKIRMISH", "GAME MODES",
-	"WORLD TOUR", "MULTIPLAYER", "COMBAT", "EXPLORATION", "MASTERY"
+	"WORLD DOMINATION TOUR", "MULTIPLAYER", "COMBAT", "EXPLORATION", "MASTERY"
 };
 char const * const TierKeys[ACH_TIER_COUNT] = {"Bronze", "Silver", "Gold", "Single"};
 
-// The Tiberian Sun and Firestorm mission maps, so the campaign record can be read without the
-// campaign tables, which are only loaded once the rules are.
-char const * const GdiMaps[] = {
-	"GDI1A", "GDI2A", "GDI3A", "GDI3B", "GDI4A", "GDI5A", "GDI5B", "GDI5C", "GDI6A", "GDI6B", "GDI7A", "GDI8A",
-	"GDI9A", "GDI9B", "GDI9C", "GDI9D", "GDI10A", "GDI10B", "GDI11A", "GDI12A"
-};
-char const * const NodMaps[] = {
-	"NOD1A", "NOD2A", "NOD3A", "NOD3B", "NOD4A", "NOD4B", "NOD5A", "NOD6A", "NOD6B", "NOD6C", "NOD7A", "NOD7B",
-	"NOD8A", "NOD9A", "NOD9B", "NOD10A", "NOD11A", "NOD12A", "NOD12B"
-};
-char const * const FsGdiMaps[] = {
-	"FSGDI01", "FSGDI02", "FSGDI03", "FSGDI04", "FSGDI05", "FSGDI06", "FSGDI07", "FSGDI08", "FSGDI09"
-};
-char const * const FsNodMaps[] = {
-	"FSNOD01", "FSNOD02", "FSNOD03", "FSNOD04", "FSNOD05", "FSNOD06", "FSNOD07", "FSNOD08", "FSNOD09"
-};
-char const * const CampaignNames[4] = {"GDI1", "NOD1", "GDIFS", "NODFS"};
+using StockMissions::CampaignNames;
 char const * const CampaignPrefix[4] = {"GDI", "NOD", "FSGDI", "FSNOD"};
 
 std::vector<AchievementDefType> Catalog;
@@ -347,7 +332,7 @@ void Load_State(void)
 
 
 // Written on top of the file as it is, so entries this version does not know are kept.
-void Save_State(void)
+bool Save_State(bool reverting = false)
 {
 	INIClass ini;
 	Profiles.Load_Achievements(ini);
@@ -366,6 +351,9 @@ void Save_State(void)
 			snprintf(line, sizeof(line), "%d,%d,%d,%s%s", progress.Unlocked ? 1 : 0, progress.Progress, def.Goal,
 				progress.Date.c_str(), progress.Retroactive ? ",R" : "");
 			ini.Put_String("Progress", def.Id.c_str(), line);
+		} else if (reverting) {
+			// A provisional unlock may already be on disk when the match becomes unrated.
+			ini.Clear("Progress", def.Id.c_str());
 		}
 		if (!Sets[index].empty()) {
 			std::string joined;
@@ -374,10 +362,12 @@ void Save_State(void)
 				joined += item;
 			}
 			ini.Put_String("Sets", def.Id.c_str(), joined.c_str());
+		} else if (reverting) {
+			ini.Clear("Sets", def.Id.c_str());
 		}
 	}
 
-	Profiles.Save_Achievements(ini);
+	return(Profiles.Save_Achievements(ini));
 }
 
 
@@ -489,28 +479,18 @@ void Read_Campaign_Facts(RetroFactsType & facts)
 		return;
 	}
 
-	struct {
-		char const * const * Maps;
-		int Count;
-	} const lists[] = {
-		{GdiMaps, (int)(sizeof(GdiMaps) / sizeof(GdiMaps[0]))},
-		{NodMaps, (int)(sizeof(NodMaps) / sizeof(NodMaps[0]))},
-		{FsGdiMaps, (int)(sizeof(FsGdiMaps) / sizeof(FsGdiMaps[0]))},
-		{FsNodMaps, (int)(sizeof(FsNodMaps) / sizeof(FsNodMaps[0]))},
-	};
-
 	// A mission's record is filed under the campaign's number in the rules, which this scan
 	// does not know, so every slot a campaign could hold is looked at.
-	for (auto const & list : lists) {
-		for (int map = 0; map < list.Count; map++) {
-			std::string name = std::string(list.Maps[map]) + ".MAP";
+	for (auto const & list : StockMissions::Maps) {
+		for (auto const map : list) {
+			std::string name = std::string(map) + ".MAP";
 			for (int slot = 0; slot < CAMPAIGN_SLOTS; slot++) {
 				ProfileMissionType mission = ProfileClass::Mission_Record(record, slot, name.c_str());
 				// A completion from a cheated match is unrated and earns no achievement.
 				if (mission.Completed && !mission.Unrated) {
-					auto found = facts.Best.find(list.Maps[map]);
+					auto found = facts.Best.find(map);
 					if (found == facts.Best.end()) {
-						facts.Best[list.Maps[map]] = mission.BestDifficulty;
+						facts.Best[map] = mission.BestDifficulty;
 					} else {
 						found->second = std::max(found->second, mission.BestDifficulty);
 					}
@@ -881,6 +861,31 @@ void Achievements_Refresh(bool force)
 }
 
 
+bool Achievements_Can_Sync(void)
+{
+	return(!ScenarioActive && !MatchOpen && ProfileLoaded && !Catalog.empty() && LoadedProfile == Profiles.Name());
+}
+
+
+bool Achievements_Restore(std::vector<std::string> const & ids)
+{
+	if (!Achievements_Can_Sync()) return(false);
+	auto const before = State;
+	int const notices = PendingRetro;
+	for (auto const & id : ids) {
+		int const index = Find(id.c_str());
+		if (index >= 0 && !State[index].Unlocked) {
+			Unlock(index, true);
+			State[index].Date.clear();
+		}
+	}
+	if (PendingRetro == notices || Save_State()) return(true);
+	State = before;
+	PendingRetro = notices;
+	return(false);
+}
+
+
 int Achievements_Count(void)
 {
 	return((int)Catalog.size());
@@ -956,7 +961,7 @@ char const * Achievements_Category_Short(int category)
 
 char const * Achievements_Tier_Name(int tier)
 {
-	static char const * const names[ACH_TIER_COUNT] = {"BRONZE", "SILVER", "GOLD", "SINGLE"};
+	static char const * const names[ACH_TIER_COUNT] = {"BRONZE", "SILVER", "GOLD", "SPECIAL"};
 	return(tier >= 0 && tier < ACH_TIER_COUNT ? names[tier] : "");
 }
 
@@ -1252,7 +1257,7 @@ void Live_Revert(void)
 	if (Live.Before.size() == State.size() && Live.BeforeSets.size() == Sets.size()) {
 		State = Live.Before;
 		Sets = Live.BeforeSets;
-		Save_State();
+		Save_State(true);
 	}
 	Live.Changed = false;
 	MatchEarned.clear();

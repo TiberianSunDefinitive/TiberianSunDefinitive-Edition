@@ -19,6 +19,7 @@
 #include "_tactica.h"
 #include "accessoptions.h"
 #include "aircraft.h"
+#include "fly.h"
 #include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
@@ -40,6 +41,7 @@
 #include "gpulight.h"
 #include "gputerrain.h"
 #include "house.h"
+#include "houstype.h"
 #include "ion.h"
 #include "language/language.h"
 #include "map.h"
@@ -63,10 +65,14 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <string>
+#include <unordered_map>
 
 namespace {
 
 using FlareLogic::FlareKind;
+using FlareLogic::FlareRgb;
+using FlareLogic::FlareTint;
 
 unsigned const FLARE_SAVE_VERSION = 1;
 int const FLARE_MAX_HOUSES = 64;
@@ -199,7 +205,7 @@ class DropEmergencyFlareCommandClass : public CommandClass {
 		virtual char const * Get_Display_Name(void) const override { return "Drop emergency flare"; }
 		virtual char const * Get_Category(void) const override { return Fetch_String(TXT_INTERFACE); }
 		virtual char const * Get_Description(void) const override {
-			return "Click explored ground to toss a burning crimson emergency flare that marks a distress rally point, pings allied radar, and lights nearby terrain for 30 seconds.";
+			return "Click explored ground to toss a burning emergency flare that marks a distress rally point, pings allied radar, and lights nearby terrain for 30 seconds.";
 		}
 		virtual void Execute(void) const override {
 			Flare::Toggle_Placement(FlareKind::EMERGENCY);
@@ -207,6 +213,18 @@ class DropEmergencyFlareCommandClass : public CommandClass {
 };
 
 // Render-side projection helpers matching shaderfx.cpp.
+// Decided from its two names, once for each pair of them.
+static bool Is_Crash_Asset(BuildingTypeClass const & type)
+{
+	static std::unordered_map<std::string, bool> _known;
+	static std::string _name;
+	char const * const ini = type.IniName;
+	char const * const graphic = type.Graphic_Name();
+	_name.assign(ini).append(1, '|').append(graphic);
+	auto const known = _known.find(_name);
+	return(known != _known.end() ? known->second : _known.emplace(_name, FlareLogic::Is_Ambient_Emergency_Crash_Asset(ini, graphic)).first->second);
+}
+
 static inline float Flare_Hash(unsigned id, unsigned salt)
 {
 	unsigned h = id * 747796405u + salt * 2891336453u + 17u;
@@ -221,6 +239,66 @@ static inline bool Flare_Visible(Coord const & at)
 		return false;
 	}
 	return !Map.Is_Shrouded_Apparent(at) && !Map.Is_Fogged_Apparent(at);
+}
+
+// Campaign flares and flares of nobody's house keep their stock colors.
+static FlareTint Owner_Tint(HouseClass const * house)
+{
+	FlareTint tint;
+	if (Session.Type == GAME_NORMAL || house == NULL || house->Class == NULL || house->Class->IsMultiplayPassive) {
+		return tint;
+	}
+	RGBClass const & c = house->RemapColorRGB;
+	tint.IsHouse = true;
+	tint.Color = FlareLogic::House_Flare_Color(c.Get_Red(), c.Get_Green(), c.Get_Blue());
+	return tint;
+}
+
+static FlareTint Owner_Tint(int house_id)
+{
+	return Owner_Tint((house_id >= 0 && house_id < Houses.Count()) ? Houses[house_id] : NULL);
+}
+
+template <class T>
+static inline void Set_Color(T & shape, FlareRgb const & c)
+{
+	shape.R = c.R;
+	shape.G = c.G;
+	shape.B = c.B;
+}
+
+// The puff shader's own under-glow is always orange, so a house-colored puff carries its glow in its body color.
+static inline void Glow_In_House_Color(GpuCfxShape & puff, FlareTint const & tint)
+{
+	if (!tint.IsHouse) {
+		return;
+	}
+	float const glow = 0.5f * puff.P[3];
+	puff.R = std::min(1.0f, puff.R + glow * tint.Color.R);
+	puff.G = std::min(1.0f, puff.G + glow * tint.Color.G);
+	puff.B = std::min(1.0f, puff.B + glow * tint.Color.B);
+	puff.P[3] = 0.0f;
+}
+
+static constexpr int MAX_TRANSPORT_LZS = 8;
+
+static bool Transport_LZ(AircraftClass const * a, Coord & lz)
+{
+	if (PlayerPtr == NULL || !a || !a->IsActive || a->IsInLimbo || !a->Class || !a->House || !a->NavCom) return false;
+	if (a->House != PlayerPtr && !PlayerPtr->IsObserver && !PlayerPtr->Is_Ally(a->House)) return false;
+	auto const mission = a->Get_Mission();
+	bool const delivery = mission == MISSION_MOVE && StartDelivery::Is_Held(a);
+	if (!delivery && !a->Class->IsCarryall && !a->Class->IsDropship) return false;
+	auto * fly = dynamic_cast<FlyLocomotionClass *>(a->Locomotion.GetInterfacePtr());
+	bool const carrying = mission == MISSION_MOVE && a->Class->IsCarryall && fly && fly->Is_Moving_Now()
+		&& (a->Has_Toted_Vehicle() || a->NavCom->RTTI == RTTI_UNIT);
+	if (!delivery && !carrying && mission != MISSION_UNLOAD && !(fly && fly->Is_Landing_Now())) return false;
+	Coord const at = a->Center_Coord();
+	if (a->Visual_Character() == VISUAL_HIDDEN || !Flare_Visible(at)) return false;
+	lz = a->NavCom->Center_Coord();
+	if (!Map.In_Local_Radar(lz.As_Cell()) || std::max(std::abs(at.X - lz.X), std::abs(at.Y - lz.Y)) > 8 * CELL_LEPTON) return false;
+	lz.Z = Map.Get_Height_GL(lz);
+	return Flare_Visible(lz);
 }
 
 static inline bool Flare_Project(Coord const & c, float & x, float & y)
@@ -377,7 +455,7 @@ static inline void Compute_Aircraft_Downwash(Coord const & at, float & out_dx, f
 	}
 }
 
-void Draw_Emergency_Road_Flare_FX(Coord const & at, unsigned seed, float now, float env, bool reduced)
+void Draw_Emergency_Road_Flare_FX(Coord const & at, unsigned seed, float now, float env, FlareTint const & tint, bool reduced)
 {
 	if (!GpuCfx_Can_Record(16) || env <= 0.02f) {
 		return;
@@ -396,9 +474,7 @@ void Draw_Emergency_Road_Flare_FX(Coord const & at, unsigned seed, float now, fl
 	wash.Blend = GPU_CFX_SCREEN;
 	wash.Kind = GPU_CFX_GLOW;
 	wash.Time = now;
-	wash.R = 1.0f;
-	wash.G = 0.14f;
-	wash.B = 0.08f;
+	Set_Color(wash, tint.Or(1.0f, 0.14f, 0.08f));
 	wash.A = 0.34f * env * flick;
 	wash.P[1] = 1.8f;
 	GpuCfx_Box(wash, px + 0.5f, py + 0.5f, 18.0f, 9.5f, gz);
@@ -410,24 +486,20 @@ void Draw_Emergency_Road_Flare_FX(Coord const & at, unsigned seed, float now, fl
 	core.Kind = GPU_CFX_GLOW;
 	core.Seed = Flare_Hash(seed, 3u);
 	core.Time = now;
-	core.R = 1.0f;
-	core.G = 0.72f;
-	core.B = 0.62f;
+	Set_Color(core, tint.Or(1.0f, 0.72f, 0.62f, 0.62f));
 	core.A = 0.92f * env * flick;
 	core.P[1] = 2.6f;
 	core.Upright = true;
 	GpuCfx_Box(core, px + 0.5f, py - 1.5f, 5.5f, 5.0f, z);
 
-	// Crimson inner chemical halo.
+	// Inner chemical halo.
 	GpuCfxShape halo = core;
-	halo.R = 1.0f;
-	halo.G = 0.16f;
-	halo.B = 0.10f;
+	Set_Color(halo, tint.Or(1.0f, 0.16f, 0.10f));
 	halo.A = 0.62f * env * flick;
 	halo.P[1] = 1.6f;
 	GpuCfx_Box(halo, px + 0.5f, py - 1.5f, 14.0f, 11.5f, z);
 
-	// Dense crimson-backlit wind-drifted smoke plume (5 lobes).
+	// Dense backlit wind-drifted smoke plume (5 lobes).
 	for (int k = 0; k < 5; k++) {
 		float const h1 = Flare_Hash(seed, 20u + static_cast<unsigned>(k));
 		float const h2 = Flare_Hash(seed, 40u + static_cast<unsigned>(k));
@@ -445,10 +517,17 @@ void Draw_Emergency_Road_Flare_FX(Coord const & at, unsigned seed, float now, fl
 		p.R = 0.68f - 0.24f * u;
 		p.G = 0.24f - 0.06f * u;
 		p.B = 0.22f - 0.05f * u;
+		if (tint.IsHouse) {
+			float const dye = 0.48f * (1.0f - 0.45f * u);
+			p.R = 0.20f - 0.04f * u + dye * tint.Color.R;
+			p.G = 0.20f - 0.04f * u + dye * tint.Color.G;
+			p.B = 0.20f - 0.04f * u + dye * tint.Color.B;
+		}
 		p.A = 0.52f * env * std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f);
 		p.P[0] = (6.5f + 11.0f * u) * (0.85f + 0.3f * h2);
 		p.P[2] = 0.72f;
-		p.P[3] = (1.0f - u) * (1.0f - u) * 0.92f * flick;	// Crimson under-glow near canister.
+		p.P[3] = (1.0f - u) * (1.0f - u) * 0.92f * flick;	// Under-glow near canister.
+		Glow_In_House_Color(p, tint);
 		GpuCfx_Box(p, px + drift_x + 0.5f, py + drift_y + 0.5f, p.P[0], p.P[0] * 0.85f, z - 2.0f);
 	}
 
@@ -470,16 +549,14 @@ void Draw_Emergency_Road_Flare_FX(Coord const & at, unsigned seed, float now, fl
 		tr.Blend = GPU_CFX_SCREEN;
 		tr.Kind = GPU_CFX_TRACER;
 		tr.Time = now;
-		tr.R = 1.0f;
-		tr.G = 0.52f;
-		tr.B = 0.24f;
+		Set_Color(tr, tint.Or(1.0f, 0.52f, 0.24f, 0.25f));
 		tr.A = 0.88f * env * (1.0f - su);
 		tr.P[1] = 1.0f;
 		GpuCfx_Line(tr, x0, y0, x1, y1, 1.5f, 0.5f, z + 1.0f, z + 1.0f);
 	}
 }
 
-void Draw_Landing_Flare_FX(Coord const & at, unsigned seed, float now, float env, bool contested, bool reduced)
+void Draw_Landing_Flare_FX(Coord const & at, unsigned seed, float now, float env, bool contested, FlareTint const & tint, bool reduced)
 {
 	if (!GpuCfx_Can_Record(14) || env <= 0.02f) {
 		return;
@@ -488,9 +565,11 @@ void Draw_Landing_Flare_FX(Coord const & at, unsigned seed, float now, float env
 	if (!Flare_Project(at, px, py)) {
 		return;
 	}
-	float const cr = contested ? 1.00f : 0.28f;
-	float const cg = contested ? 0.74f : 1.00f;
-	float const cb = contested ? 0.18f : 0.44f;
+	FlareTint const dye = contested ? FlareTint() : tint;
+	FlareRgb const color = contested ? FlareRgb{1.00f, 0.74f, 0.18f} : dye.Or(0.28f, 1.00f, 0.44f);
+	float const cr = color.R;
+	float const cg = color.G;
+	float const cb = color.B;
 	float const strobe = FlareLogic::Landing_Strobe_Envelope(static_cast<double>(now), reduced);
 	float const z = Flare_Depth(at, 8.0f);
 	float const gz = Flare_Ground_Depth(at, 2.0f);
@@ -539,6 +618,7 @@ void Draw_Landing_Flare_FX(Coord const & at, unsigned seed, float now, float env
 		p.P[2] = 0.68f;
 		float const base_lit = std::max(0.0f, 1.0f - u * 2.4f);
 		p.P[3] = base_lit * base_lit * 0.85f;	// Luminous base flare under-glow near canister only.
+		Glow_In_House_Color(p, dye);
 		GpuCfx_Box(p, px + wind_x + 0.5f, py + wind_y + 0.5f, p.P[0], p.P[0] * 0.86f, z - 2.0f);
 	}
 
@@ -557,7 +637,7 @@ void Draw_Landing_Flare_FX(Coord const & at, unsigned seed, float now, float env
 	GpuCfx_Box(flare, px + 0.5f, py - 1.0f, 9.5f, 8.0f, z + 2.0f);
 }
 
-void Draw_Illumination_Flare_FX(Coord const & air_pos, Coord const & ground_pos, unsigned seed, float now, float env, bool reduced)
+void Draw_Illumination_Flare_FX(Coord const & air_pos, Coord const & ground_pos, unsigned seed, float now, float env, FlareTint const & tint, bool reduced)
 {
 	if (!GpuCfx_Can_Record(16) || env <= 0.02f) {
 		return;
@@ -600,10 +680,11 @@ void Draw_Illumination_Flare_FX(Coord const & air_pos, Coord const & ground_pos,
 	canopy.A = 0.82f * env;
 	canopy.P[0] = 9.0f;
 	canopy.P[2] = 0.25f;
-	canopy.P[3] = 0.55f * env;	// Warm under-lighting from the magnesium star below!
+	canopy.P[3] = 0.55f * env;	// Under-lighting from the magnesium star below.
+	Glow_In_House_Color(canopy, tint);
 	GpuCfx_Box(canopy, chute_x + 0.5f, chute_y + 0.5f, 9.5f, 5.5f, z - 1.0f);
 
-	// Trailing wispy pale-white smoke ribbon drifting from the descending flare.
+	// Trailing wispy smoke ribbon drifting from the descending flare.
 	for (int k = 0; k < 4; k++) {
 		float const h1 = Flare_Hash(seed, 40u + static_cast<unsigned>(k));
 		float const u = std::fmod(now * 0.48f + static_cast<float>(k) * 0.25f + h1 * 0.1f, 1.0f);
@@ -614,25 +695,22 @@ void Draw_Illumination_Flare_FX(Coord const & air_pos, Coord const & ground_pos,
 		s.Seed = h1;
 		s.Age = u;
 		s.Time = now;
-		s.R = 0.84f;
-		s.G = 0.82f;
-		s.B = 0.76f;
+		Set_Color(s, tint.Or(0.84f, 0.82f, 0.76f, 0.30f));
 		s.A = 0.24f * env * (1.0f - u);
 		s.P[0] = 4.5f + 8.5f * u;
 		s.P[2] = 0.55f;
 		s.P[3] = (1.0f - u) * 0.45f;
+		Glow_In_House_Color(s, tint);
 		GpuCfx_Box(s, ax + 14.0f * u + 0.5f, ay - 16.0f * u + 0.5f, s.P[0], s.P[0] * 0.8f, z - 3.0f);
 	}
 
-	// Intense 4600K magnesium star core + wide atmospheric halo.
+	// Intense magnesium star core (4600K, white-hot at any tint) + wide atmospheric halo.
 	GpuCfxShape halo;
 	halo.List = GPU_CFX_LIGHT;
 	halo.Blend = GPU_CFX_SCREEN;
 	halo.Kind = GPU_CFX_GLOW;
 	halo.Time = now;
-	halo.R = 1.00f;
-	halo.G = 0.94f;
-	halo.B = 0.78f;
+	Set_Color(halo, tint.Or(1.00f, 0.94f, 0.78f));
 	halo.A = 0.52f * env * flick;
 	halo.P[1] = 1.5f;
 	halo.Upright = true;
@@ -653,9 +731,7 @@ void Draw_Illumination_Flare_FX(Coord const & air_pos, Coord const & ground_pos,
 	mote.Blend = GPU_CFX_SCREEN;
 	mote.Kind = GPU_CFX_MOTE;
 	mote.Time = now;
-	mote.R = 1.00f;
-	mote.G = 0.94f;
-	mote.B = 0.72f;
+	Set_Color(mote, tint.Or(1.00f, 0.94f, 0.72f));
 	mote.A = 0.80f * env * (1.0f - em_u);
 	GpuCfx_Box(mote, ax + std::sin(em_u * 6.0f) * 3.0f, ay + 4.0f + 28.0f * em_u * em_u, 2.5f, 2.5f, z + 1.0f);
 
@@ -1093,32 +1169,35 @@ void Add_Lights(void)
 		int const tail = std::max(1, (f.DurationFrames * 15) / 100);
 		int const left = std::max(0, f.DurationFrames - age);
 		float const env = (left < tail) ? (static_cast<float>(left) / static_cast<float>(tail)) : 1.0f;
+		FlareTint const tint = Owner_Tint(f.House);
 
 		if (f.Kind == FlareKind::ILLUMINATION) {
 			float const h = static_cast<float>(FlareLogic::Illum_Height_Leptons(age, f.DurationFrames));
 			Coord air = g;
 			air.Z += static_cast<int>(h);
 			float const str = (0.48f + 0.52f * night) * env * dev_lights;
-			Submit_World_Point_Light(g, h, 1600.0f, 1.00f, 0.96f, 0.84f, str * 0.92f, 0, 0.22f);
-			Submit_Optical_Flare(air, 1.00f, 0.96f, 0.84f, 0.92f * env * flash_mul, 8.0f, !reduced);
+			FlareRgb const pool = tint.Or(1.00f, 0.96f, 0.84f, 0.50f);	// Half white: it is there to see the ground by.
+			FlareRgb const star = tint.Or(1.00f, 0.96f, 0.84f);
+			Submit_World_Point_Light(g, h, 1600.0f, pool.R, pool.G, pool.B, str * 0.92f, 0, 0.22f);
+			Submit_Optical_Flare(air, star.R, star.G, star.B, 0.92f * env * flash_mul, 8.0f, !reduced);
 		} else if (f.Kind == FlareKind::EMERGENCY) {
 			float const flick = FlareLogic::Emergency_Flicker(f.Id, game_sec, reduced);
 			float const str = (0.42f + 0.58f * night) * env * flick * dev_lights;
-			Submit_World_Point_Light(g, 28.0f, 640.0f, 1.00f, 0.14f, 0.10f, str * 0.85f, 0, 0.55f);
+			FlareRgb const pool = tint.Or(1.00f, 0.14f, 0.10f);
+			FlareRgb const flame = tint.Or(1.00f, 0.18f, 0.12f);
+			Submit_World_Point_Light(g, 28.0f, 640.0f, pool.R, pool.G, pool.B, str * 0.85f, 0, 0.55f);
 			Coord tip = g;
 			tip.Z += 18;
-			Submit_Optical_Flare(tip, 1.00f, 0.18f, 0.12f, 0.85f * env * flick * flash_mul, 5.5f, !reduced);
+			Submit_Optical_Flare(tip, flame.R, flame.G, flame.B, 0.85f * env * flick * flash_mul, 5.5f, !reduced);
 		} else if (f.Kind == FlareKind::LANDING) {
 			bool const contested = (f.Flags & FlareLogic::FLARE_FLAG_CONTESTED) != 0;
-			float const r = contested ? 1.00f : 0.26f;
-			float const gr = contested ? 0.74f : 1.00f;
-			float const b = contested ? 0.18f : 0.44f;
+			FlareRgb const c = contested ? FlareRgb{1.00f, 0.74f, 0.18f} : tint.Or(0.26f, 1.00f, 0.44f);
 			float const strobe = FlareLogic::Landing_Strobe_Envelope(game_sec, reduced);
 			float const str = (0.36f + 0.64f * night) * env * (0.72f + 0.28f * strobe) * dev_lights;
-			Submit_World_Point_Light(g, 36.0f, 740.0f, r, gr, b, str * 0.72f, GPU_LIGHT_SOFT, 0.50f);
+			Submit_World_Point_Light(g, 36.0f, 740.0f, c.R, c.G, c.B, str * 0.72f, GPU_LIGHT_SOFT, 0.50f);
 			Coord tip = g;
 			tip.Z += 24;
-			Submit_Optical_Flare(tip, r, gr, b, (0.48f + 0.44f * strobe) * env * flash_mul, 5.0f, false);
+			Submit_Optical_Flare(tip, c.R, c.G, c.B, (0.48f + 0.44f * strobe) * env * flash_mul, 5.0f, false);
 		}
 	}
 
@@ -1151,18 +1230,20 @@ void Add_Lights(void)
 		}
 	}
 
-	// 3. Auto-LZ lights: StartDelivery inbound ships, Orbital Drop zones, and descending dropships/carryalls.
-	std::vector<Cell> delivery_lzs;
-	StartDelivery::Active_Landing_Zones(delivery_lzs);
-	for (Cell const & lz : delivery_lzs) {
-		Coord g = lz.As_Coord();
-		g.Z = Map.Get_Height_GL(g);
-		if (!Flare_Visible(g)) continue;
+	// Only the visible transport itself can authorize an automatic landing light.
+	int air_lzs = 0;
+	for (int i = 0; i < Aircraft.Count() && air_lzs < MAX_TRANSPORT_LZS; ++i) {
+		Coord g;
+		if (!Transport_LZ(Aircraft[i], g)) continue;
+		++air_lzs;
 		float const strobe = FlareLogic::Landing_Strobe_Envelope(game_sec, reduced);
-		Submit_World_Point_Light(g, 36.0f, 700.0f, 0.26f, 1.00f, 0.44f, day_scale * (0.70f + 0.30f * strobe) * 0.65f * dev_lights, GPU_LIGHT_SOFT, 0.50f);
+		FlareTint const tint = Owner_Tint(Aircraft[i]->House);
+		FlareRgb const pool = tint.Or(0.26f, 1.00f, 0.44f);
+		FlareRgb const pip = tint.Or(0.30f, 1.00f, 0.48f);
+		Submit_World_Point_Light(g, 36.0f, 700.0f, pool.R, pool.G, pool.B, day_scale * (0.70f + 0.30f * strobe) * 0.65f * dev_lights, GPU_LIGHT_SOFT, 0.50f);
 		Coord tip = g;
 		tip.Z += 20;
-		Submit_Optical_Flare(tip, 0.30f, 1.00f, 0.48f, (0.45f + 0.40f * strobe) * flash_mul, 4.5f, false);
+		Submit_Optical_Flare(tip, pip.R, pip.G, pip.B, (0.45f + 0.40f * strobe) * flash_mul, 4.5f, false);
 	}
 	int const dz_count = GameModes::Drop_Zone_Count();
 	for (int z = 0; z < dz_count; z++) {
@@ -1173,11 +1254,10 @@ void Add_Lights(void)
 		if (!Flare_Visible(g)) continue;
 		bool const contested = GameModes::Drop_Zone_Contested(z);
 		int const holder = GameModes::Drop_Zone_Holder(z);
-		float const r = contested ? 1.00f : (holder >= 0 ? 0.26f : 0.76f);
-		float const gr = contested ? 0.74f : (holder >= 0 ? 1.00f : 0.94f);
-		float const b = contested ? 0.18f : (holder >= 0 ? 0.44f : 1.00f);
+		FlareRgb const c = contested ? FlareRgb{1.00f, 0.74f, 0.18f}
+			: (holder >= 0 ? Owner_Tint(holder).Or(0.26f, 1.00f, 0.44f) : FlareRgb{0.76f, 0.94f, 1.00f});
 		float const strobe = FlareLogic::Landing_Strobe_Envelope(game_sec + static_cast<double>(z) * 0.23, reduced);
-		Submit_World_Point_Light(g, 40.0f, 760.0f, r, gr, b, day_scale * (0.68f + 0.32f * strobe) * 0.58f * dev_lights, GPU_LIGHT_SOFT, 0.48f);
+		Submit_World_Point_Light(g, 40.0f, 760.0f, c.R, c.G, c.B, day_scale * (0.68f + 0.32f * strobe) * 0.58f * dev_lights, GPU_LIGHT_SOFT, 0.48f);
 	}
 
 	// 4. Ambient emergency flares on crash/wreck sites + red-health/blackout structure emergency strobes.
@@ -1195,7 +1275,7 @@ void Add_Lights(void)
 			if (!Flare_Visible(c)) {
 				continue;
 			}
-			if (crash_flares < 12 && FlareLogic::Is_Ambient_Emergency_Crash_Asset(b->Class->IniName, b->Class->Graphic_Name())) {
+			if (crash_flares < 12 && Is_Crash_Asset(*b->Class)) {
 				// Ground-level road flare offset cleanly off the south-front apron of the wreck.
 				Coord at = c + Coord(CELL_LEPTON / 2, CELL_LEPTON, 0);
 				at.Z = Map.Get_Height_GL(at);
@@ -1252,16 +1332,17 @@ void Draw_FX(void)
 		int const tail = std::max(1, (f.DurationFrames * 15) / 100);
 		int const left = std::max(0, f.DurationFrames - age);
 		float const env = (left < tail) ? (static_cast<float>(left) / static_cast<float>(tail)) : 1.0f;
+		FlareTint const tint = Owner_Tint(f.House);
 
 		if (f.Kind == FlareKind::ILLUMINATION) {
 			Coord air = g;
 			air.Z += FlareLogic::Illum_Height_Leptons(age, f.DurationFrames);
-			Draw_Illumination_Flare_FX(air, g, f.Id, now, env, reduced);
+			Draw_Illumination_Flare_FX(air, g, f.Id, now, env, tint, reduced);
 		} else if (f.Kind == FlareKind::EMERGENCY) {
-			Draw_Emergency_Road_Flare_FX(g, f.Id, now, env, reduced);
+			Draw_Emergency_Road_Flare_FX(g, f.Id, now, env, tint, reduced);
 		} else if (f.Kind == FlareKind::LANDING) {
 			bool const contested = (f.Flags & FlareLogic::FLARE_FLAG_CONTESTED) != 0;
-			Draw_Landing_Flare_FX(g, f.Id, now, env, contested, reduced);
+			Draw_Landing_Flare_FX(g, f.Id, now, env, contested, tint, reduced);
 		}
 	}
 
@@ -1299,32 +1380,13 @@ void Draw_FX(void)
 		GpuCfx_Box(ring, px + 0.5f, py + 2.0f, 18.0f, 9.0f, Flare_Ground_Depth(at, 2.0f));
 	}
 
-	// StartDelivery inbound flying transport landing flares.
-	std::vector<Cell> delivery_lzs;
-	StartDelivery::Active_Landing_Zones(delivery_lzs);
-	for (size_t idx = 0; idx < delivery_lzs.size(); idx++) {
-		Coord g = delivery_lzs[idx].As_Coord();
-		g.Z = Map.Get_Height_GL(g);
-		if (!Flare_Visible(g)) continue;
-		Draw_Landing_Flare_FX(g, 9001u + static_cast<unsigned>(idx) * 37u, now, 1.0f, false, reduced);
-	}
-
-	// Descending Dropship / Carryall active unload LZ flares.
+	// The world light pass uses the same aircraft and visibility checks.
 	int air_lzs = 0;
-	for (int i = 0; i < Aircraft.Count() && air_lzs < 8; i++) {
+	for (int i = 0; i < Aircraft.Count() && air_lzs < MAX_TRANSPORT_LZS; i++) {
 		AircraftClass const * a = Aircraft[i];
-		if (a == nullptr || !a->IsActive || a->IsInLimbo || a->Class == nullptr) continue;
-		if (!a->Class->IsCarryall && !a->Class->IsDropship) continue;
-		if (a->Get_Mission() != MISSION_UNLOAD && !a->Locomotion->Is_Moving()) continue;
-		if (a->NavCom == nullptr) continue;
-		Coord lz = a->NavCom->Center_Coord();
-		lz.Z = Map.Get_Height_GL(lz);
-		if (!Flare_Visible(lz)) continue;
-		// Only pop landing flare once craft is on final approach (within 8 cells).
-		int const dx = std::abs(a->Center_Coord().X - lz.X);
-		int const dy = std::abs(a->Center_Coord().Y - lz.Y);
-		if (std::max(dx, dy) > 8 * CELL_LEPTON) continue;
-		Draw_Landing_Flare_FX(lz, 5500u + static_cast<unsigned>(a->Fetch_ID()), now, 0.90f, false, reduced);
+		Coord lz;
+		if (!Transport_LZ(a, lz)) continue;
+		Draw_Landing_Flare_FX(lz, 5500u + static_cast<unsigned>(a->Fetch_ID()), now, 0.90f, false, Owner_Tint(a->House), reduced);
 		air_lzs++;
 	}
 
@@ -1337,13 +1399,13 @@ void Draw_FX(void)
 				continue;
 			}
 			if (b->Visual_Character() == VISUAL_HIDDEN) continue;
-			if (!FlareLogic::Is_Ambient_Emergency_Crash_Asset(b->Class->IniName, b->Class->Graphic_Name())) {
+			if (!Is_Crash_Asset(*b->Class)) {
 				continue;
 			}
 			Coord at = b->Center_Coord() + Coord(CELL_LEPTON / 2, CELL_LEPTON, 0);
 			at.Z = Map.Get_Height_GL(at);
 			if (!Flare_Visible(at)) continue;
-			Draw_Emergency_Road_Flare_FX(at, 7700u + static_cast<unsigned>(b->Fetch_ID()), now, 0.88f, reduced);
+			Draw_Emergency_Road_Flare_FX(at, 7700u + static_cast<unsigned>(b->Fetch_ID()), now, 0.88f, FlareTint(), reduced);
 			crash_flares++;
 		}
 	}

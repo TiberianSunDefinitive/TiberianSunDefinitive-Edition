@@ -23,6 +23,8 @@
 //
 // Whole numbers only, and every choice comes from the caller's roll(min, max), as in rmgundergrowth.h.
 
+bool RMG_Wants_Farms(void);
+
 namespace RMGFarm
 {
 	using RMGRoadside::SIDES;
@@ -548,6 +550,30 @@ namespace RMGFarm
 		for (int i = (int)crops.size() - 1; i > 0; i--) std::swap(crops[i], crops[roll(0, i)]);
 	}
 
+	// What a farm has at the least. The small one is for ground that houses, water and slopes cut up.
+	struct Measures
+	{
+		int Track;
+		int Fields;
+	};
+
+	constexpr Measures USUAL = {SHORTEST_TRACK, FEWEST_FIELDS};
+	constexpr Measures SMALL = {7, 1};
+
+
+	template<class IsOpen>
+	int Track_Room(Farm const & farm, IsOpen && is_open)
+	{
+		int length = 0;
+		for (bool is_going = true; is_going && length < LONGEST_TRACK; length += is_going ? 1 : 0) {
+			for (int across = -1; across <= 1; across++) {
+				Offset const cell = farm.At(across, length);
+				is_going = is_going && is_open(cell.X, cell.Y);
+			}
+		}
+		return(length);
+	}
+
 	/*
 	 * Plans the track, the buildings and the fields of a farm that begins at this cell beside a road. Is_Open says whether a
 	 * cell is free and as high as this one. False where the farm has no room. Crops are what fields there can be, whole the
@@ -555,7 +581,8 @@ namespace RMGFarm
 	 * and at most one field is of the region's own kinds.
 	 */
 	template<class IsOpen, class Roll>
-	bool Plan_Farm(Farm & farm, Table const & table, std::vector<int> const & whole, std::vector<Crop> const & crops, int wanted, IsOpen && is_open, Roll && roll)
+	bool Plan_Farm(Farm & farm, Table const & table, std::vector<int> const & whole, std::vector<Crop> const & crops, int wanted, IsOpen && is_open, Roll && roll,
+		Measures const & least = USUAL)
 	{
 		farm.Boxes.clear();
 		farm.Houses.clear();
@@ -576,15 +603,9 @@ namespace RMGFarm
 			return(true);
 		};
 
-		int length = 0;
-		for (bool is_going = true; is_going && length < LONGEST_TRACK; length += is_going ? 1 : 0) {
-			for (int across = -1; across <= 1; across++) {
-				Offset const cell = farm.At(across, length);
-				is_going = is_going && is_open(cell.X, cell.Y);
-			}
-		}
-		if (length < SHORTEST_TRACK) return(false);
-		farm.Length = (int)roll(SHORTEST_TRACK, length);
+		int const length = Track_Room(farm, is_open);
+		if (length < least.Track) return(false);
+		farm.Length = (int)roll(least.Track, length);
 		farm.Boxes.push_back(farm.Around(0, 0, 1, farm.Length));
 
 		// The buildings look to the track. The house stands near the road, the barn behind it, the silo at the barn's far corner.
@@ -681,7 +702,7 @@ namespace RMGFarm
 		grow(true, false, yard_end + MEADOW);
 		grow(false, true, start);
 		grow(true, true, yard_end + MEADOW);
-		return((int)farm.Fields.size() >= FEWEST_FIELDS);
+		return((int)farm.Fields.size() >= least.Fields);
 	}
 
 

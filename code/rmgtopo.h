@@ -9,14 +9,8 @@
 
 // Pure integer stretch-typed cliff topography and isotropic foothill height
 // generation for the random map generator.
-//
-// Partitions 4-level elevation contours into alternating Feature/Sloped
-// stretches (~55-65% of perimeter, smooth 10-20 cell runs with >=3 straight
-// end cells and 6-cell low-ground runout) and Sheer stretches (~35-45%).
-// Only Sheer stretches receive domain-warped contour perturbation, balanced
-// morphological open/close, straight-wall capping (<=9 cells), and 45-degree
-// staircase sawtooth breaking (<=4 steps). All continuous fields are
-// symmetrized before quantization for exact Rot180 / FourWay symmetry.
+// Only straight landing pads with clear approaches are reserved for ramps.
+// Contour changes use integer noise and are applied to complete symmetry orbits.
 
 #pragma once
 
@@ -38,8 +32,10 @@ namespace RMGTopo
 	constexpr int FEATURE_MIN_LEN = 10;
 	constexpr int FEATURE_MAX_LEN = 20;
 	constexpr int FEATURE_RUNOUT = 6;
-	constexpr int SHEER_MAX_STRAIGHT = 9;
+	constexpr int SHEER_MAX_STRAIGHT = 7;
 	constexpr int SHEER_MAX_SAWTOOTH = 4;
+	constexpr int WALL_MAX_STRAIGHT = 13;	// A ramp approach with the sheer wall that goes on in its line.
+	constexpr int CORNER_MAX_CUT = 6;
 	constexpr int WATER_MARGIN = 4;
 
 	// Cardinal directions in clockwise order: N, E, S, W.
@@ -113,9 +109,9 @@ namespace RMGTopo
 		int const fy = y * FP;
 		int const wx = Value_Noise_FP(fx, fy, 12, seed ^ 0x13579BDFu) * 3;
 		int const wy = Value_Noise_FP(fx, fy, 12, seed ^ 0x2468ACE0u) * 3;
-		int const n1 = Value_Noise_FP(fx + wx, fy + wy, 7, seed ^ 0x369CF024u);
-		int const n2 = Value_Noise_FP(fx + wx / 2, fy + wy / 2, 4, seed ^ 0x48BF1357u);
-		return((n1 * 65 + n2 * 35) / 100);
+		int const n1 = Value_Noise_FP(fx + wx, fy + wy, 10, seed ^ 0x369CF024u);
+		int const n2 = Value_Noise_FP(fx + wx / 2, fy + wy / 2, 5, seed ^ 0x48BF1357u);
+		return((n1 * 75 + n2 * 25) / 100);
 	}
 
 	// 2-octave isotropic integer value noise in [-FP, +FP] for rolling foothills.
@@ -291,7 +287,7 @@ namespace RMGTopo
 		}
 
 		// Runs Expand_High_Ground notch fill (preserving Locked cells and symmetry).
-		inline void Expand_High_Ground_Sim(Grid & grid)
+		inline void Expand_High_Ground_Sim(Grid & grid, std::vector<unsigned char> const * protect = nullptr)
 		{
 			bool changed = true;
 			for (int iter = 0; iter < 16 && changed; iter++) {
@@ -303,7 +299,7 @@ namespace RMGTopo
 						if (grid.Locked[idx] != 0) continue;
 						if (Should_Raise_Notch(grid, x, y)) {
 							int const h = grid.Elevation[idx];
-							if (Try_Flip_Orbit(grid, x, y, h, h + TIER_STEP, nullptr)) {
+							if (Try_Flip_Orbit(grid, x, y, h, h + TIER_STEP, protect)) {
 								changed = true;
 							}
 						}
@@ -451,6 +447,65 @@ namespace RMGTopo
 			}
 			return(true);
 		}
+
+		// How far a corner may be cut along a wall of this length: what is left still holds a ramp approach where there was one.
+		constexpr int Corner_Reach(int length)
+		{
+			int const reach = length < FEATURE_MIN_LEN ? length / 3 : length < FEATURE_MIN_LEN + 4 ? (length - FEATURE_MIN_LEN) / 2 : (length - FEATURE_MIN_LEN - 2) / 2;
+			return(reach < CORNER_MAX_CUT ? reach : CORNER_MAX_CUT);
+		}
+
+		/*
+		 * Cuts the right angles where two walls meet back in steps, the corners that stand out as well as the ones between
+		 * two walls. The regions are cut from blocks, so nearly every corner of theirs is one.
+		 */
+		inline void Cut_Corners(Grid & grid, int tier, std::uint32_t seed)
+		{
+			std::vector<unsigned char> const open(grid.Elevation.size(), 0);
+			Contours const contours = Extract_Contours(grid, tier);
+			for (std::size_t c = 0; c < contours.ChainStart.size(); c++) {
+				int const start = contours.ChainStart[c];
+				int const len = contours.ChainEnd[c] - start + 1;
+				auto at = [&](int i) -> Face const & { return(contours.Faces[static_cast<std::size_t>(start + (i % len + len) % len)]); };
+				for (int i = 0; i < len; i++) {
+					Face const & a = at(i);
+					Face const & b = at(i + 1);
+					if (a.Side == b.Side || (a.Side + 2) % SIDES == b.Side) continue;
+					bool const out = b.Side == (a.Side + 1) % SIDES;
+					// The corner cell: the high one that shows both faces, or the low one both faces look at.
+					int const x = out ? a.X : a.X + DX[a.Side];
+					int const y = out ? a.Y : a.Y + DY[a.Side];
+					if (out ? (a.X != b.X || a.Y != b.Y) : (b.X + DX[b.Side] != x || b.Y + DY[b.Side] != y)) continue;
+					int before = 0;
+					int after = 0;
+					while (before < len && at(i - before).Side == a.Side) before++;
+					while (after < len && at(i + 1 + after).Side == b.Side) after++;
+					int const reach_a = Corner_Reach(before);
+					int const reach_b = Corner_Reach(after);
+					if (reach_a < 1 || reach_b < 1) continue;
+					std::uint32_t const h = Hash2D(x, y, seed ^ 0x3C6EF372u);
+					int const cut_a = 1 + static_cast<int>(h % static_cast<std::uint32_t>(reach_a));
+					int const cut_b = 1 + static_cast<int>((h >> 8) % static_cast<std::uint32_t>(reach_b));
+					// Steps two or three cells long on one of the two walls: one by one they make a saw of the same few pieces.
+					int const long_step = 2 + static_cast<int>((h >> 16) & 1u);
+					int const step_a = ((h >> 17) & 1u) != 0 ? long_step : 1;
+					int const step_b = step_a == 1 ? long_step : 1;
+					// Back along either wall from the corner: the faces run clockwise, against their turned side.
+					int const ax = -DX[(a.Side + 1) % SIDES];
+					int const ay = -DY[(a.Side + 1) % SIDES];
+					int const bx = DX[(b.Side + 1) % SIDES];
+					int const by = DY[(b.Side + 1) % SIDES];
+					std::vector<RMGSymmetry::Point> block;
+					for (int q = 0; q < cut_b; q++) {
+						for (int p = 0; p < cut_a; p++) {
+							if ((p - p % step_a) * cut_b + (q - q % step_b) * cut_a < cut_a * cut_b) block.push_back({x + ax * p + bx * q, y + ay * p + by * q});
+						}
+					}
+					Try_Flip_Block(grid, block, out ? tier : tier - TIER_STEP, out ? tier - TIER_STEP : tier, open);
+				}
+			}
+			Expand_High_Ground_Sim(grid);
+		}
 	}
 
 	// Pre-symmetrize an integer fixed-point field across all Rot180 / FourWay orbits.
@@ -563,8 +618,9 @@ namespace RMGTopo
 				continue;
 			}
 			int const low_h = tier - TIER_STEP;
+			Detail::Cut_Corners(grid, tier, seed);
 
-			// 3a. Extract contours and partition into alternating Feature (~60%) and Sheer (~40%) stretches.
+			// Reserve the longest viable ramp approaches first.
 			Detail::Contours const contours = Detail::Extract_Contours(grid, tier);
 			std::vector<unsigned char> face_kind(contours.Faces.size(), static_cast<unsigned char>(StretchKind::PLAIN));
 
@@ -587,7 +643,7 @@ namespace RMGTopo
 				int const len = end - start + 1;
 				if (len < FEATURE_MIN_LEN + 4) {
 					for (int i = start; i <= end; i++) {
-						stamp_face_orbit(i, StretchKind::FEATURE);
+						stamp_face_orbit(i, StretchKind::SHEER);
 					}
 					continue;
 				}
@@ -623,10 +679,28 @@ namespace RMGTopo
 						continue;
 					}
 					Face const & anchor = contours.Faces[static_cast<std::size_t>(fidx)];
+					if (want_feature) {
+						// The approach may lie a little further on: with its corners cut a wall seldom begins just here.
+						auto lands = [&](int first) {
+							Face const & head = contours.Faces[size_t(start + (best_offset + first) % len)];
+							for (int k = 0; k < FEATURE_MIN_LEN; ++k) {
+								int const idx = start + (best_offset + first + k) % len;
+								Face const & next = contours.Faces[size_t(idx)];
+								if (next.Side != head.Side || face_kind[size_t(idx)] != static_cast<unsigned char>(StretchKind::PLAIN)
+									|| !Detail::Has_Symmetric_Runout(grid, next, low_h)) return(false);
+							}
+							return(true);
+						};
+						int skip = 0;
+						while (skip < FEATURE_MAX_LEN && cursor + skip + FEATURE_MIN_LEN <= len && !lands(cursor + skip)) skip++;
+						if (skip > 0 && skip < FEATURE_MAX_LEN && cursor + skip + FEATURE_MIN_LEN <= len) {
+							for (int k = 0; k < skip; k++) stamp_face_orbit(start + (best_offset + cursor + k) % len, StretchKind::SHEER);
+							cursor += skip;
+							continue;
+						}
+					}
 					int const h = static_cast<int>(Hash2D(anchor.X + stretch_no * 13, anchor.Y + tier * 7, seed ^ 0xA5A5u));
-					int const span = want_feature
-						? (13 + (h & 3) * 2)		// 13, 15, 17, or 19 (within 10..20, avg 16)
-						: (9 + (h & 3));			// 9, 10, 11, or 12 (avg 10.5 => ~60% feature / ~40% sheer)
+					int const span = want_feature ? FEATURE_MIN_LEN : 20 + (h & 7);
 
 					int actual = 0;
 					for (int k = 0; k < span && cursor + k < len; k++) {
@@ -637,12 +711,12 @@ namespace RMGTopo
 						actual++;
 					}
 
-					// If a trailing unassigned slice is too short for a full feature stretch, prefer keeping it sheer
-					// unless it is adjacent to a locked zone.
-					StretchKind kind = want_feature ? StretchKind::FEATURE : StretchKind::SHEER;
-					if (want_feature && actual < FEATURE_MIN_LEN) {
-						kind = StretchKind::SHEER;
+					bool landing = want_feature && actual == FEATURE_MIN_LEN;
+					for (int k = 0; k < actual && landing; ++k) {
+						Face const & next = contours.Faces[size_t(start + (best_offset + cursor + k) % len)];
+						landing = next.Side == anchor.Side && Detail::Has_Symmetric_Runout(grid, next, low_h);
 					}
+					StretchKind const kind = landing ? StretchKind::FEATURE : StretchKind::SHEER;
 					for (int k = 0; k < actual; k++) {
 						int const idx = start + (best_offset + cursor + k) % len;
 						stamp_face_orbit(idx, kind);
@@ -760,64 +834,73 @@ namespace RMGTopo
 			morph_pass(true);	// dilate slits
 			morph_pass(true);	// close small gaps
 			morph_pass(false);	// re-erode single protrusions
-			Detail::Expand_High_Ground_Sim(grid);
+			Detail::Expand_High_Ground_Sim(grid, &feature_protect);
 
-			// 3e. Cap sheer straight walls at <= 9 cells with Expand_High_Ground-surviving 3x2 coves/headlands.
-			for (int iter = 0; iter < 5; iter++) {
-				Detail::Contours const cur = Detail::Extract_Contours(grid, tier);
-				bool any_broken = false;
-				for (std::size_t c = 0; c < cur.ChainStart.size(); c++) {
-					int const start = cur.ChainStart[c];
-					int const end = cur.ChainEnd[c];
-					int i = start;
-					while (i <= end) {
-						Face const & f0 = cur.Faces[static_cast<std::size_t>(i)];
-						int const side = f0.Side;
-						int j = i;
-						while (j <= end) {
-							Face const & fj = cur.Faces[static_cast<std::size_t>(j)];
-							std::size_t const fidx = static_cast<std::size_t>(grid.Index(fj.X, fj.Y));
-							if (fj.Side != side || feature_protect[fidx] != 0 || grid.Locked[fidx] != 0) break;
-							j++;
-						}
-						int const run_len = j - i;
-						if (run_len > SHEER_MAX_STRAIGHT) {
-							int const breaks = (run_len + SHEER_MAX_STRAIGHT - 1) / SHEER_MAX_STRAIGHT - 1;
-							int const step = run_len / (breaks + 1);
-							for (int b = 1; b <= breaks; b++) {
-								int const mid = i + b * step;
-								Face const & fm = cur.Faces[static_cast<std::size_t>(mid)];
-								int const along = (side + 1) % SIDES;
-								bool const prefer_cove = field[static_cast<std::size_t>(grid.Index(fm.X, fm.Y))] < 0;
-
-								auto try_notch = [&](bool is_cove, int depth_cells) -> bool {
-									std::vector<RMGSymmetry::Point> block;
-									for (int w = -1; w <= 1; w++) {
-										for (int d = 0; d < depth_cells; d++) {
-											int const dist = is_cove ? -d : (d + 1);
-											int const bx = fm.X + DX[along] * w + DX[side] * dist;
-											int const by = fm.Y + DY[along] * w + DY[side] * dist;
-											block.push_back({bx, by});
+			// Drift along the contour with at most one cell of displacement between neighbors.
+			auto break_walls = [&](void) {
+				for (int iter = 0; iter < 5; iter++) {
+					Detail::Contours const cur = Detail::Extract_Contours(grid, tier);
+					bool any_broken = false;
+					for (std::size_t c = 0; c < cur.ChainStart.size(); c++) {
+						int const start = cur.ChainStart[c];
+						int const end = cur.ChainEnd[c];
+						int i = start;
+						while (i <= end) {
+							Face const & f0 = cur.Faces[static_cast<std::size_t>(i)];
+							int const side = f0.Side;
+							int j = i;
+							while (j <= end) {
+								Face const & fj = cur.Faces[static_cast<std::size_t>(j)];
+								std::size_t const fidx = static_cast<std::size_t>(grid.Index(fj.X, fj.Y));
+								if (fj.Side != side || feature_protect[fidx] != 0 || grid.Locked[fidx] != 0) break;
+								j++;
+							}
+							int const run_len = j - i;
+							// A ramp approach in the same line makes one long wall with this run, so the run steps back beside it.
+							auto same_line = [&](int from, int turn) {
+								int count = 0;
+								while (from + turn * count >= start && from + turn * count <= end && cur.Faces[static_cast<std::size_t>(from + turn * count)].Side == side) count++;
+								return(count);
+							};
+							int const ahead = run_len > 0 ? same_line(j, 1) : 0;
+							int const behind = run_len > 0 ? same_line(i - 1, -1) : 0;
+							bool const long_line = run_len >= 3 && ahead + run_len + behind > WALL_MAX_STRAIGHT;
+							if (run_len > SHEER_MAX_STRAIGHT || long_line) {
+								int const breaks = std::max((run_len + SHEER_MAX_STRAIGHT - 1) / SHEER_MAX_STRAIGHT - 1, 1);
+								int const step = run_len / (breaks + 1);
+								for (int b = 1; b <= breaks; b++) {
+									int const mid = run_len > SHEER_MAX_STRAIGHT ? i + b * step : behind >= ahead ? i + 1 : j - 2;
+									Face const & fm = cur.Faces[static_cast<std::size_t>(mid)];
+									int const along = (side + 1) % SIDES;
+									int const noise = field[grid.Index(fm.X, fm.Y)];
+									int const radius = std::min({mid - i, j - mid - 1, 2 + std::abs(noise) / 96});
+									auto drift = [&](bool cove, int reach, int max_depth) {
+										std::vector<RMGSymmetry::Point> contour;
+										for (int w = -reach; w <= reach; ++w) {
+											int const x = fm.X + DX[along] * w;
+											int const y = fm.Y + DY[along] * w;
+											if (!grid.Is_Valid(x, y)) return false;
+											int const strength = field[grid.Index(x, y)] * (cove ? -1 : 1);
+											int const depth = std::abs(w) == reach ? 1 : std::min(max_depth, 1 + (strength > 0 || w == 0));
+											for (int d = 0; d < depth; ++d) {
+												int const offset = cove ? -d : d + 1;
+												contour.push_back({x + DX[side] * offset, y + DY[side] * offset});
+											}
 										}
-									}
-									return(Detail::Try_Flip_Block(grid, block, is_cove ? tier : low_h, is_cove ? low_h : tier, feature_protect));
-								};
-
-								bool ok = try_notch(prefer_cove, 2);
-								if (!ok) ok = try_notch(!prefer_cove, 2);
-								if (!ok) ok = try_notch(prefer_cove, 1);
-								if (!ok) ok = try_notch(!prefer_cove, 1);
-								if (ok) {
-									any_broken = true;
+										return Detail::Try_Flip_Block(grid, contour, cove ? tier : low_h, cove ? low_h : tier, feature_protect);
+									};
+									if (drift(noise < 0, radius, 2) || drift(noise >= 0, radius, 2)
+										|| drift(noise < 0, 1, 1) || drift(noise >= 0, 1, 1)) any_broken = true;
 								}
 							}
+							i = std::max(i + 1, j);
 						}
-						i = std::max(i + 1, j);
 					}
+					if (!any_broken) break;
+					Detail::Expand_High_Ground_Sim(grid, &feature_protect);
 				}
-				if (!any_broken) break;
-				Detail::Expand_High_Ground_Sim(grid);
-			}
+			};
+			break_walls();
 
 			// 3f. Break > 4-step 45-degree staircase sawtooths on sheer stretches.
 			for (int iter = 0; iter < 5; iter++) {
@@ -880,8 +963,15 @@ namespace RMGTopo
 					}
 				}
 				if (!any_broken) break;
-				Detail::Expand_High_Ground_Sim(grid);
+				Detail::Expand_High_Ground_Sim(grid, &feature_protect);
 			}
+
+			// 3g. Final morphological cleanup after drift/sawtooth breaking to eliminate residual 1-cell zigzag spikes and slits.
+			morph_pass(false);
+			morph_pass(true);
+			morph_pass(false);
+			Detail::Expand_High_Ground_Sim(grid, &feature_protect);
+			break_walls();		// The cleanup takes some of the small steps away again.
 		}
 
 		// 4. Stamp final Stretch classification on every final cliff rim & adjacent low anchor cell.

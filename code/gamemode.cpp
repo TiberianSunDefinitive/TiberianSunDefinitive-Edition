@@ -29,6 +29,7 @@
 #include "discarena.h"
 #include "engineermulti.h"
 #include "globals.h"
+#include "liveplay.h"
 #include "horde.h"
 #include "base.h"
 #include "buildgrid.h"
@@ -223,7 +224,9 @@ namespace
 
 	void Advance_Clock(void)
 	{
-		if (Session.Type == GAME_SKIRMISH) {
+		// The sandbox steps in game frames. Time spent staging or reloading cannot enter its clock.
+		bool const live = LivePlay::Active();
+		if (Session.Type == GAME_SKIRMISH && !live) {
 			auto const now = std::chrono::steady_clock::now();
 			if (ClockWallSet) {
 				long long step = std::chrono::duration_cast<std::chrono::milliseconds>(now - ClockWall).count();
@@ -233,7 +236,7 @@ namespace
 			ClockWallSet = true;
 			return;
 		}
-		int const rate = std::clamp(Session.DesiredFrameRate, 1, 120);
+		int const rate = live ? int(TICKS_PER_SECOND) : std::clamp(Session.DesiredFrameRate, 1, 120);
 		ClockRemainder += 1000;
 		ClockMs += ClockRemainder / rate;
 		ClockRemainder %= rate;
