@@ -1,0 +1,4 @@
+# GitHub Linguist language overrides for bgfx shaders and C++ headers.
+code/shaders/*.sc linguist-language=GLSL
+code/shaders/*.sh linguist-language=GLSL
+*.hh linguist-language=C++
