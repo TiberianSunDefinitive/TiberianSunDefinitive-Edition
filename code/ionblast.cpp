@@ -132,14 +132,18 @@ void IonBlastClass::AI(void)
 		Coord coord;
 
 		if (Map[Position].Land_Type() == LAND_WATER) {
-			new AnimClass(Rule->SplashList.Pick(Rule->SplashList.Count() - 1), Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0);
-		} else {
+			if (AnimTypeClass const * splash = Rule->SplashList.Pick(Rule->SplashList.Count() - 1)) {
+				new AnimClass(splash, Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0);
+			}
+		} else if (Rule->IonBlast != NULL) {
 			if (AnimClass * blast = new AnimClass(Rule->IonBlast, Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0)) {
 				blast->Mark_Gpu_Ion();
 			}
 		}
-		if (AnimClass * beam = new AnimClass(Rule->IonBeam, Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0)) {
-			beam->Mark_Gpu_Ion();
+		if (Rule->IonBeam != NULL) {
+			if (AnimClass * beam = new AnimClass(Rule->IonBeam, Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0)) {
+				beam->Mark_Gpu_Ion();
+			}
 		}
 
 		int const credit = GameModes::Arena_Credit(House);

@@ -771,12 +771,20 @@ bool Has_Explicit_Profile(char const * type_name, SideType side)
 }
 
 
+SideType Voice_Side(TechnoClass const & techno)
+{
+	if (techno.ActLike == HOUSE_GOOD) return SIDE_GDI;
+	if (techno.ActLike == HOUSE_BAD) return SIDE_NOD;
+	return Side_Of(techno.House);
+}
+
+
 TechnoTypeClass const * Voice_Type_Of(TechnoClass const * techno)
 {
 	if (techno == NULL) return(NULL);
 	if (Is_Deployed_Vehicle(techno)) {
 		BuildingTypeClass const * btype = static_cast<BuildingClass const *>(techno)->Class;
-		if (btype != NULL && techno->House != NULL && Has_Explicit_Profile(btype->Name(), Side_Of(techno->House))) {
+		if (btype != NULL && techno->House != NULL && Has_Explicit_Profile(btype->Name(), Voice_Side(*techno))) {
 			return(btype);
 		}
 		return(btype->UndeploysInto);
@@ -786,15 +794,14 @@ TechnoTypeClass const * Voice_Type_Of(TechnoClass const * techno)
 
 
 /// <summary>
-/// The profile a unit speaks with, or -1. An entry with a side (E1@GDI) matches only objects
-/// owned by a house of that side.
+/// The profile a unit speaks with, or -1. A side qualifier such as E1@GDI follows the unit through capture.
 /// </summary>
 int Profile_For(TechnoClass const * techno)
 {
 	if (techno == NULL || techno->House == NULL) return(-1);
 	TechnoTypeClass const * type = Voice_Type_Of(techno);
 	if (type == NULL) return(-1);
-	SideType const side = Side_Of(techno->House);
+	SideType const side = Voice_Side(*techno);
 	unsigned long long const key = ((unsigned long long)(uintptr_t)type << 8) | (unsigned long long)(side + 1);
 	auto found = _ProfileCache.find(key);
 	if (found != _ProfileCache.end()) return(found->second);

@@ -134,6 +134,7 @@ namespace {
 	StaticGrid _Grid;
 
 	// Presentation-only caches (never read by simulation, never saved or CRC'd).
+	std::array<CrowdMath::CrosswalkStart, MAX_SIM_ACTORS> _Crossings{};
 	std::vector<InfantryTypeClass const *> _CivTypes;
 	bool _HasTokyoPersonas = false;
 	InfantryTypeClass const * _MedicType = nullptr;
@@ -2266,6 +2267,45 @@ namespace {
 		}
 	}
 
+
+	float Drawn_Stride_Step(SimActor const & a, bool civilian)
+	{
+		if (civilian && a.State == SIM_CALM && a.Role == SROLE_CIVILIAN) {
+			return static_cast<float>(Walk_Stride_Step(IonStormClass::Sim_Rain_Level() > 120));
+		}
+		return (a.State == SIM_FLEE || a.State == SIM_BURNING) ? 9400.0f : 5200.0f;
+	}
+
+
+	SimActor Drawn_Actor(int slot, float alpha)
+	{
+		SimActor a = _State.Actors[slot];
+		auto & curb = _Crossings[slot];
+		double const now = RenderInterp::Game_Seconds();
+		if (a.State == SIM_CROSSWALK_WAIT) {
+			curb = { a.SeedU, now, double(a.X), double(a.Y), double(a.Z), double(a.StrideAccum) };
+		} else {
+			double const share = curb.Share(a.SeedU, now, a.State == SIM_CALM && a.StateTicks == 0u);
+			if (share < 1.0) {
+				auto const along = [share](double from, int32_t to) { return int32_t(std::lround(std::lerp(from, double(to), share))); };
+				a.PrevX = along(curb.X, a.PrevX);
+				a.PrevY = along(curb.Y, a.PrevY);
+				a.PrevZ = along(curb.Z, a.PrevZ);
+				a.X = along(curb.X, a.X);
+				a.Y = along(curb.Y, a.Y);
+				a.Z = along(curb.Z, a.Z);
+				if (share == 0.0 || a.StrideAccum == uint16_t(curb.Stride)) {
+					a.State = SIM_CROSSWALK_WAIT;
+					a.StrideAccum = uint16_t(curb.Stride);
+				} else {
+					a.StrideAccum = curb.Drawn_Stride(a.StrideAccum, Drawn_Stride_Step(a, true), alpha, share);
+				}
+			}
+		}
+		return a;
+	}
+
+
 	Coord Interpolated_Coord(SimActor const & a, float alpha)
 	{
 		float const t = std::clamp(alpha, 0.0f, 1.0f);
@@ -2300,6 +2340,12 @@ namespace {
 			}
 		} else if (a.State == SIM_CROSSWALK_WAIT || (a.State == SIM_CALM && a.StateTicks > 0u)) {
 			doit = DO_STAND_READY;
+			if (a.Role == SROLE_CIVILIAN) {
+				auto const idle = CrowdMath::Idle_Clip(a.SeedU, RenderInterp::Seen_Seconds(),
+					it->DoControls[DO_IDLE1].Count, it->DoControls[DO_IDLE2].Count, anim_progress);
+				if (idle == CrowdMath::Idle::First) doit = DO_IDLE1;
+				if (idle == CrowdMath::Idle::Second) doit = DO_IDLE2;
+			}
 		} else if (a.State == SIM_DYING || a.State == SIM_CORPSE) {
 			if (a.Death == SDEATH_BURN && it->DoControls[DO_FIRE_DEATH].Count > 0) {
 				doit = DO_FIRE_DEATH;
@@ -2324,10 +2370,7 @@ namespace {
 	/// How often he has gone through the clip he walks by, its whole turns left out.
 	float Stride_Cycles(InfantryTypeClass const * it, SimActor const & a, float alpha)
 	{
-		float stride_step = (a.State == SIM_FLEE || a.State == SIM_BURNING) ? 9400.0f : 5200.0f;
-		if (it->IsCivilian && a.State == SIM_CALM && a.Role == SROLE_CIVILIAN) {
-			stride_step = static_cast<float>(Walk_Stride_Step(IonStormClass::Sim_Rain_Level() > 120));
-		}
+		float const stride_step = Drawn_Stride_Step(a, it->IsCivilian);
 		return std::max(0.0f, (static_cast<float>(a.StrideAccum) + stride_step * alpha) / 65536.0f);
 	}
 
@@ -2653,7 +2696,7 @@ namespace {
 		float const screen_len = std::max(std::hypot(screen_dx, screen_dy), 1.0e-3f);
 		float const tilt_x = std::clamp(screen_dx / screen_len, -1.0f, 1.0f);
 		float const tilt_y = std::clamp(screen_dy / screen_len, -1.0f, 1.0f);
-		float const phase_rad = (static_cast<float>(a.StrideAccum) / 65536.0f) * CrowdMath::TWO_PI;
+		float const phase_rad = ((static_cast<float>(a.StrideAccum) + Drawn_Stride_Step(a, true) * alpha) / 65536.0f) * CrowdMath::TWO_PI;
 		float const stride_bob = (a.State == SIM_CROSSWALK_WAIT) ? 0.0f : (std::sin(phase_rad * 2.0f) * 0.45f);
 		float const height_px = 15.2f + 1.8f * CrowdMath::Hash_Float(a.SeedU ^ 0x33u);
 		float const night_dim = 1.0f - 0.28f * look.Moon;
@@ -2692,6 +2735,7 @@ void SimCrowd::Reset(void)
 {
 	_State = DirectorState();
 	_Grid = StaticGrid();
+	_Crossings = {};
 	_CivTypes.clear();
 	_HasTokyoPersonas = false;
 	_MedicType = nullptr;
@@ -3233,6 +3277,7 @@ void SimCrowd::Serialize(SaveStreamClass & stream)
 	}
 	if (stream.Is_Loading()) {
 		_Grid = StaticGrid();
+		_Crossings = {};
 	}
 }
 
@@ -3256,7 +3301,11 @@ void SimCrowd::Post_Load(void)
 
 std::function<void()> SimCrowd::Keep(void)
 {
-	return Keep_State(_State, _Grid);
+	auto restore = Keep_State(_State, _Grid);
+	return [restore = std::move(restore)]() {
+		restore();
+		_Crossings = {};
+	};
 }
 
 
@@ -3703,9 +3752,9 @@ void SimCrowd::Draw_Sprites(Rect const & cliprect)
 	_LastInViewCount = 0;
 	_FrameSprites = 0;
 	_FrameHdSprites = 0;
-	for (SimActor const & a : _State.Actors) {
-		if (a.State != SIM_INACTIVE) {
-			Submit_Sim_Sprite(a, cliprect, alpha);
+	for (int i = 0; i < MAX_SIM_ACTORS; ++i) {
+		if (_State.Actors[i].State != SIM_INACTIVE) {
+			Submit_Sim_Sprite(Drawn_Actor(i, alpha), cliprect, alpha);
 		}
 	}
 }
@@ -3722,9 +3771,9 @@ void SimCrowd::Render_Accessories(void)
 	DaylightLookType look;
 	IonStormClass::Render_Daylight_Look(look);
 	_FrameAccessories = 0;
-	for (SimActor const & a : _State.Actors) {
-		if (a.State != SIM_INACTIVE) {
-			Submit_Sim_Accessory(a, look, alpha, now_s, zoom);
+	for (int i = 0; i < MAX_SIM_ACTORS; ++i) {
+		if (_State.Actors[i].State != SIM_INACTIVE) {
+			Submit_Sim_Accessory(Drawn_Actor(i, alpha), look, alpha, now_s, zoom);
 		}
 	}
 }
@@ -3766,7 +3815,7 @@ void SimCrowd::Draw_Hover_Hint(Surface & composite)
 		if (a.State == SIM_INACTIVE || a.State == SIM_DYING || a.State == SIM_CORPSE || a.State == SIM_SHELTERING) {
 			continue;
 		}
-		Coord const pos = Interpolated_Coord(a, alpha);
+		Coord const pos = Interpolated_Coord(Drawn_Actor(i, alpha), alpha);
 		if (!Is_Locally_Visible(pos)) {
 			continue;
 		}

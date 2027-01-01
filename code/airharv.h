@@ -128,6 +128,14 @@ namespace AirHarv
 	}
 
 
+	// Offshore aerial refineries convert overflow Tiberium directly into credits once owner
+	// silos are full, so aerial harvesters docking there never stall waiting for silo room.
+	inline bool Bypasses_Storage_Wait(bool is_aerial_harvester, bool has_aerial_refinery_dock)
+	{
+		return is_aerial_harvester && has_aerial_refinery_dock;
+	}
+
+
 	// Deterministic 8-slot holding ring around a busy offshore rig so queued craft never overlap.
 	inline void Holding_Hover_Offset(int unit_id, int & dx, int & dy)
 	{

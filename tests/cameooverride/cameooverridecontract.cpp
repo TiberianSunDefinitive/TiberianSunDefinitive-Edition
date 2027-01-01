@@ -108,6 +108,14 @@ int main(void)
 		&& hud.find("Fetch_Cameo(entry.Stem, entry.Cameo)") != std::string::npos,
 		"hud.cpp passes explicit stems across cards, queue, and superweapon panels");
 
+	std::string const types = Read_Text("code/techtype.cpp");
+	size_t const reload = types.find("void TechnoTypeClass::Reload_Cameo(");
+	size_t const chosen = types.find("CameoData = Retrieve_Cameo(fname)", reload);
+	size_t const fallback = types.find("MFCD::Retrieve(\"XXICON.SHP\")", chosen);
+	Check(fallback != std::string::npos && types.find("if (CameoData == NULL)", chosen) < fallback
+		&& fallback < types.find("void TechnoTypeClass::Post_Load(", reload),
+		"loading a save keeps the configured cameo and falls back only if it is missing");
+
 	std::string const supr = Read_Text("code/suprtype.cpp");
 	std::string const sidebar = Read_Text("code/sidebar.cpp");
 	Check(supr.find("NodSidebarImage") != std::string::npos

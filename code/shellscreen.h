@@ -436,7 +436,7 @@ class ShellScreenClass
 		// For a screen driven from a loop that is not its own.
 		void Begin(void);
 		int Step(void);
-		void End(void);
+		void End(int result = -1);
 
 		// A flat page drawn on the holotable outside the main menu (the campaign map and the briefing between missions,
 		// queue/w2/wave-3000.md shellstyle-3001): once it is done, its last frame goes to the 16-bit surface and the
@@ -560,6 +560,8 @@ class ShellScreenClass
 		// on the GPU. The holotable keeps running from the screen before, and a dialog over it is its
 		// modal layer. Holo_Page_Fade is the crossfade of the page drawn next (seconds).
 		virtual bool Holo_Screen(void) const {return(HoloPage);}
+		virtual bool Holo_Page_Shown(void) const {return(false);}
+		virtual bool Holo_Back_Cover(int) const {return(true);}
 		virtual void Holo_Frame(double dt);
 		virtual double Holo_Page_Fade(void) {return(0.0);}
 		void Transition_Tab(int from, int to);

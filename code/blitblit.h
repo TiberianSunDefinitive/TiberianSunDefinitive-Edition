@@ -780,9 +780,8 @@ class BlitTransZRemapXlatAlphaZReadWrite : public Blitter {
 				dest = ((T *)dest) + 1;
 
 				zb++;
-				/*
-				 * `ap` is never advanced, so every pixel samples aLUT[*ap] from a_buff[0].
-				 */
+				ap++;
+				ap = Blit_Wrap_A_Buffer(ap);
 				zb = Blit_Wrap_Z_Buffer(zb);
 			}
 		}

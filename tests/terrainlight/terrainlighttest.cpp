@@ -23,6 +23,13 @@ int main()
 	double const nan = std::numeric_limits<double>::quiet_NaN();
 	double const inf = std::numeric_limits<double>::infinity();
 
+	Check(TerrainLight::Parking_Pool("PAVE04.TEM") && TerrainLight::Parking_Pool("PAVE14~0D.SNO")
+		&& TerrainLight::Parking_Pool("PAVE09.SNO") && TerrainLight::Parking_Pool("PAVE12~0B.TEM")
+		&& TerrainLight::Parking_Pool("pave04.tem") && TerrainLight::Parking_Pool("Pave14~0d.Sno"), "stock parking tile and variants omit fixed pools (case-insensitive)");
+	Check(!TerrainLight::Parking_Pool("PAVE03.SNO") && !TerrainLight::Parking_Pool("PAVE15.TEM")
+		&& !TerrainLight::Parking_Pool("PAVE12.TKY") && !TerrainLight::Parking_Pool("PAVE12X.SNO")
+		&& !TerrainLight::Parking_Pool("ROAD09.SNO") && !TerrainLight::Parking_Pool(""), "other terrain glow maps stay in use");
+
 	Check(TerrainLight::Scale_Light_Float(0.0, 1000) == 0, "0.0 scales to 0");
 	Check(TerrainLight::Scale_Light_Float(1.0, 1000) == 1000, "1.0 scales to 1000");
 	Check(TerrainLight::Scale_Light_Float(0.5, 1000) == 500, "0.5 scales to 500");

@@ -380,9 +380,7 @@ ScenarioClass::ScenarioClass(void)
 	for (i = 0; i < ARRAY_SIZE(Waypoint); i++) {
 		Waypoint[i] = CELL_NONE;
 	}
-	strcpy(Description, "");
 	strcpy(ScenarioName, "");
-	strcpy(BriefingText, "");
 	for (i = 0; i < ARRAY_SIZE(GlobalFlags); i++) {
 		GlobalFlags[i].VariableName[0] = '\0';
 		GlobalFlags[i].Number = 0;
@@ -404,6 +402,8 @@ ScenarioClass::ScenarioClass(void)
 /// </summary>
 void ScenarioClass::Reset(void)
 {
+	Description[0] = '\0';
+	BriefingText[0] = '\0';
 	// A match starts from the flags of a fresh program; a mission keeps what the one before it set.
 	if (Session.Type != GAME_NORMAL) {
 		Special.Init();
@@ -570,12 +570,19 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 		}
 	}
 
+	if (name == NULL || strlen(name) >= sizeof(Scen->ScenarioName)) {
+		return(false);
+	}
+
 	if (LivePlay::Pending()) {
 		briefing = false;
 		campaign = CAMPAIGN_NONE;
 	}
 
 	Scen->Campaign = campaign;
+	// The loading screen reads the mission before Read_Scenario_INI resets it.
+	Scen->Description[0] = '\0';
+	Scen->BriefingText[0] = '\0';
 
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
 		OutList.clear();
@@ -589,7 +596,9 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	DebugString("\n----- Starting scnenario: %s -----\n", name);
 	DebugString("Player Count: %d\n", Session.Players.Count());
 
-	strcpy(Scen->ScenarioName, name);
+	if (name != Scen->ScenarioName) {
+		strcpy(Scen->ScenarioName, name);
+	}
 	strupr(Scen->ScenarioName);
 
 	// A campaign mission takes the options row; the setting is saved with the game.
@@ -625,7 +634,10 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	**	mission behind the objectives and waits for the player. The movies are named in the
 	**	map, so it is looked at for them first.
 	*/
-	bool shell_briefing = !headless_bench && Session.Type == GAME_NORMAL && !LivePlay::Pending() && !Debug_Map && !Viewdiag_Active() && Shell_Dialogs_Available();
+	// Only the explicit briefing screenshot run needs this page in a background benchmark.
+	bool const capture_briefing = Spawner_Background() && Holo_Shot_Briefing() && Holo_Shot_Folder() != nullptr;
+	bool const shell_briefing = (!headless_bench || capture_briefing) && Session.Type == GAME_NORMAL && !LivePlay::Pending()
+		&& !Debug_Map && !Viewdiag_Active() && Shell_Dialogs_Available();
 	bool movies_played = false;
 	if (shell_briefing) {
 		CCFileClass file(name);
@@ -1108,6 +1120,9 @@ bool Read_Scenario(char const * fname)
 {
 	char name[_MAX_PATH];
 
+	if (fname == NULL || strlen(fname) >= sizeof(name)) {
+		return(false);
+	}
 	strcpy(name, fname);
 
 	Frame = 0;
@@ -1935,6 +1950,7 @@ void Clear_Scenario(void)
 	IonStormClass::Init();
 	Ambience::End_Match(false);
 	Theme.Clear_Low_Power_Hold();
+	Theme.Reset_Playlist_State();
 	StealthEngineClass::Init();
 	EMPulseClass::Reset();
 	VeinholeMonsterClass::Reset();
@@ -2539,7 +2555,11 @@ static void Lose_Scenario(bool leaving, bool fighting)
 
 	if (replay) {
 		Keyboard->Clear();
-		Start_Scenario(Scen->ScenarioName, false, Scen->Campaign);
+		if (!Start_Scenario(Scen->ScenarioName, false, Scen->Campaign)) {
+			GameActive = false;
+			Show_Mouse();
+			return;
+		}
 		Environment.Restore();
 
 		Map.Render();
@@ -2585,7 +2605,11 @@ void Do_Restart(void)
 	Map.Set_Default_Mouse(MOUSE_NORMAL);
 	Keyboard->Clear();
 
-	Start_Scenario(Scen->ScenarioName, false, Scen->Campaign);
+	if (!Start_Scenario(Scen->ScenarioName, false, Scen->Campaign)) {
+		GameActive = false;
+		Show_Mouse();
+		return;
+	}
 	Environment.Restore();
 
 	/*
@@ -2715,6 +2739,9 @@ static void Apply_Map_Fixes(CCINIClass & ini, char const * fname)
  *=============================================================================================*/
 ScenarioState Read_Scenario_INI(char const * fname, bool)
 {
+	if (fname == NULL || strlen(fname) >= sizeof(Scen->ScenarioName)) {
+		return(ScenarioState::NotRead);
+	}
 	Frame = 0;
 
 	if (TournamentTime > 0) {

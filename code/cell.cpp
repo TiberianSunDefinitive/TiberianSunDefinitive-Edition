@@ -175,6 +175,7 @@
 #include "tag.h"
 #include "tc_engine_glue.h"
 #include "terrain.h"
+#include "terrainlight.h"
 #include "theatertraits.h"
 #include "tiberium.h"
 #include "tiboverlay.h"
@@ -2703,16 +2704,23 @@ bool Settle_Wall(CellClass const & cell, int sink, int count, GpuMeshPose::Mat34
 bool Draw_Overlay_Mesh(CellClass const & cell, CrateModelLook const * crate, Point2D const & point, Rect const & clip,
 	int depth, int brightness, LightConvertClass const * drawer, int sink = 0, int shake = 0)
 {
-	if (!cell.IsMapped || !cell.IsVisible || cell.IsFogged || !Building3D::Enabled() || !GpuMesh_Has_Room()
-		|| GpuSprite_Ghost_Open()) return false;
-	bool const winter = Building3D::Is_Winter();
+	if (!Building3D::Enabled() || !GpuMesh_Has_Room() || GpuSprite_Ghost_Open()) return false;
 	bool const prop = !crate && Overlay_Is_Loose(cell.Overlay);
+	if (!cell.IsMapped || !cell.IsVisible || cell.IsFogged) {
+		// A prop added after the scenario preload can request its model without submitting a body or shadow.
+		if (prop && (!cell.IsMapped || cell.IsFogged)) {
+			char name[64];
+			Overlay_Model_Name(cell.Overlay, Building3D::Is_Winter(), name, sizeof(name));
+		}
+		return false;
+	}
+	bool const winter = Building3D::Is_Winter();
 	GpuMeshInstance inst;
 	GpuMeshPose::Mat34 world[GpuMeshPose::RIG_NODES_MAX] = {};
 	bool const afloat = crate && (cell.Overlay == OVERLAY_WATER_CRATE || cell.Land_Type() == LAND_WATER || cell.Is_Tile_Water());
 	if (prop) {
-		if (!Overlay_Model_Name(cell.Overlay, winter, inst.Name, sizeof(inst.Name))) return false;
-		if (!GpuMesh_Has_Model(inst.Name) && GpuMesh_Is_Coming(inst.Name)) {
+		if (!Overlay_Model_Name(cell.Overlay, winter, inst.Name, sizeof(inst.Name))) {
+			if (!inst.Name[0] || !GpuMesh_Is_Coming(inst.Name)) return false;
 			Overlay_Mesh_Submissions().insert(Overlay_Mesh_Key(cell));
 			return true;		// It is seen when it is there, and no picture of it before.
 		}
@@ -2738,6 +2746,7 @@ bool Draw_Overlay_Mesh(CellClass const & cell, CrateModelLook const * crate, Poi
 		int const damage = cell.OverlayData >> 4;
 		if (damage > (cell.Overlay == OVERLAY_SANDBAG_WALL ? 1 : 2)) return false;
 		inst.IsBuilding = true;
+		inst.GroundLevel = float(-depth - 2);		// The wall's two rows of depth bias are not height.
 		for (int i = 0; i < 4; ++i) inst.Ends[i] = (i < 2 ? -0.5f : 0.5f) * 33.9411255f;
 		auto ready = [&](int stage, char const * suffix) {
 			std::snprintf(inst.Name, sizeof(inst.Name), "B3D_%s_D%d%s", stem, stage, suffix);
@@ -2760,6 +2769,7 @@ bool Draw_Overlay_Mesh(CellClass const & cell, CrateModelLook const * crate, Poi
 			world[i] = p >= 0 && p < i ? GpuMeshPose::Multiply(world[p], local) : local;
 		}
 		if (!Settle_Wall(cell, sink, count, world, inst.Floor)) return false;
+		if (sink > 0 && WallRise::Hides_Shadow(cell.CellID)) inst.CastShadow = false;
 	}
 	inst.Parts = world;
 	// Undo the SHP's half-cell vertical registration for a ground-origin mesh. A loose prop has none (Overlay_Draw_Offset).
@@ -3374,7 +3384,11 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		int sink = 0;
 		int dx = 0;
 		bool const rises = WallRise::State(CellID, sink, dx);
-		if (Draw_Overlay_Mesh(*this, nullptr, point, cliprect, -2 - yoffset, base_brightness, base_drawer, sink, dx)) {
+		bool const modeled = Draw_Overlay_Mesh(*this, nullptr, point, cliprect, -2 - yoffset, base_brightness, base_drawer, sink, dx);
+#if OPENTS_GPU_TERRAIN
+		if (GpuSprite_Skip_Cpu && !GpuSprite_Ghost_Open()) TerrainLight::Set_Wall_Model(CellID.X, CellID.Y, modeled);
+#endif
+		if (modeled) {
 			return;
 		}
 		// A picture of a wall on sloped ground (RuleGate::Walls_On_Slopes) is drawn along the slope, column by column (wallslope.h).
@@ -4070,6 +4084,9 @@ void CellClass::Wall_Update(bool)
 				newcell.Overlay = OVERLAY_NONE;
 				newcell.OverlayData = 0;
 				newcell.Owner = HOUSE_NONE;
+#if OPENTS_GPU_TERRAIN
+				TerrainLight::Set_Wall_Model(newcell.CellID.X, newcell.CellID.Y, false);
+#endif
 				Detach_This_From_All(&newcell, true);
 				recalc_around = true;
 			}
@@ -4263,6 +4280,9 @@ int CellClass::Reduce_Wall(int damage)
 					Owner = HOUSE_NONE;
 					Overlay = OVERLAY_NONE;
 					OverlayData = 0;
+#if OPENTS_GPU_TERRAIN
+					TerrainLight::Set_Wall_Model(CellID.X, CellID.Y, false);
+#endif
 					Recalc_Attributes();
 					Map.Update_Cell_Zone(CellID);
 					Map.Update_Cell_Subzones(CellID);
@@ -5003,7 +5023,6 @@ bool CellClass::Goodie_Check(FootClass * object)
 					Coord scatter = Coord_Scatter(Center_Coord(), Random_Pick(0, 3 * CELL_LEPTON), true);
 					Map[scatter].Place_Tiberium(tibtype, 1);
 				}
-				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_MUTANT_SUPPLIES_FOUND);
 				break;
 			}
 
@@ -5169,7 +5188,6 @@ crate_money:
 				} else {
 					PlayerPtr->Refund_Money(force_money);
 				}
-				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_MUTANT_SUPPLIES_FOUND);
 				break;
 
 			/*

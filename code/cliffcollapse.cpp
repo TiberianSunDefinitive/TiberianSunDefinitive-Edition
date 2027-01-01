@@ -1001,7 +1001,6 @@ void CliffFX::Collapse_Begin(CellClass const * cptr)
 
 	int const cx = point.X + w / 2;
 	int const cy = point.Y + h / 2;
-	GpuTerrain_Note_Ground_Change(point.Y - 1, point.Y + h + 1);
 	ev.Centre = Cell_Centre(cx, cy);
 	ev.Centre.Z = ev.Pieces[0].Height * LEVEL_LEPTON_H;
 	float const reach = 0.5f * static_cast<float>(std::max(w, h)) + 1.5f;

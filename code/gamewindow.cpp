@@ -22,6 +22,7 @@
 #include "init.h"
 #include "movies.h"
 #include "observerzoom.h"
+#include "scenario.h"
 #include "shellscreen.h"
 #include "video.h"
 
@@ -98,7 +99,8 @@ void Game_Window_On_Mouse_Wheel(int delta)
 	}
 
 	// The sidebar commands need a running tactical scenario; menus keep the wheel for their lists.
-	if (!WheelGate::Allow_Sidebar_Wheel_Command(GameActive, ScenarioActive, TacticalActive, PlayerPtr != NULL)) {
+	if (!WheelGate::Allow_Sidebar_Wheel_Command(GameActive, ScenarioActive, TacticalActive, PlayerPtr != NULL,
+			Movie_Is_Playing(), Scen != NULL && Scen->IsInputLocked && !LivePlay::Editing())) {
 		return;
 	}
 

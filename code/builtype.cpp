@@ -828,14 +828,33 @@ void BuildingTypeClass::Fetch_Z_Data(void)
 		BuildingZShape = NULL;
 	}
 
-	int size = CCFileClass("BUILDNGZ.SHP").Size();
-	BuildingZShape = new char[size];
-	memcpy((void *)BuildingZShape, MFCD::Retrieve("BUILDNGZ.SHP"), size);
+	CCFileClass file("BUILDNGZ.SHP");
+	int const size = file.Is_Available() ? file.Size() : 0;
+	int const min_header = (int)sizeof(ShapeSet) + 24;	// ShapeSet header (8) + ShapeRecord[0] (24) in shapeset.h.
+	if (size < min_header) {
+		GpuSprite_Invalidate_Building_Z();
+		return;
+	}
 
-	ShapeSet * zshape = (ShapeSet *)BuildingZShape;
-	char * data = (char *)zshape->Get_Data(0);
-	int width = zshape->Get_Width();
-	int height = zshape->Get_Height();
+	char * buffer = new char[size];
+	if (file.Read(buffer, size) != size) {
+		delete [] buffer;
+		GpuSprite_Invalidate_Building_Z();
+		return;
+	}
+
+	ShapeSet * zshape = (ShapeSet *)buffer;
+	char * data = (zshape->Get_Count() > 0) ? (char *)zshape->Get_Data(0) : NULL;
+	int const width = zshape->Get_Width();
+	int const height = zshape->Get_Height();
+	long long const data_offset = (data != NULL) ? (long long)(data - buffer) : -1;
+	if (data == NULL || width <= 0 || height <= 0 || data_offset < min_header
+		|| (long long)width * (long long)height > (long long)size - data_offset) {
+		delete [] buffer;
+		GpuSprite_Invalidate_Building_Z();
+		return;
+	}
+	BuildingZShape = buffer;
 
 	for (int h = 0; h < height; h++) {
 		for (int w = 0; w < width; w++) {

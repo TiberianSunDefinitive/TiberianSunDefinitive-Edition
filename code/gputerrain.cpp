@@ -108,6 +108,8 @@
 #include "shapeset.h"
 #include "shroudart.h"
 #include "shroudfx.h"
+#include "shroudsync.h"
+#include "terrainlight.h"
 #include "softterrain.h"
 #include "spawner.h"
 #include "surface.h"
@@ -356,6 +358,7 @@ struct TerrainRun
 {
 	bool UseZ = false;
 	bool Water = false;
+	bool ReadOnlyDepth = false;
 	uint32_t Start = 0;
 	uint32_t Count = 0;
 };
@@ -696,6 +699,7 @@ static std::vector<int> _SoftSlumpIndex;	// Per-cell index into _SoftSlumpScratc
 static std::vector<uint64_t> _SoftCellSig;	// Per-cell signature for rolling change detection.
 static bool _SoftMapDirtyAll = true;
 static std::vector<SoftRect> _SoftDirtyRects;
+static std::vector<SoftRect> _SoftSigRects;
 static int _SoftScanRow = 0;
 static std::vector<Cell> _SoftPrevSlumps;
 static std::vector<uint8_t> _SoftArtScratch;
@@ -2523,6 +2527,8 @@ static bgfx::UniformHandle _TibFieldSampler = BGFX_INVALID_HANDLE;	// s_tibField
 static bgfx::TextureHandle _TibFieldTex = BGFX_INVALID_HANDLE;
 static bgfx::TextureHandle _SheetNoiseTex = BGFX_INVALID_HANDLE;	// s_sheetNoise: 4 x 4 squares of FIELD_N, with a copy of the ground field and of the blend's field in the last row.
 static std::vector<uint8_t> _TibBits;
+static std::vector<uint8_t> _TibMapped;		// What was mapped when this row was last drawn, before this picture's overlays.
+static std::vector<uint8_t> _TibRevealDue;
 static std::vector<uint8_t> _TibField;
 static std::vector<uint8_t> _VarField;		// The field's second square: each cell's macro drift (fs_gputerrain.sc s_tibField).
 static std::vector<uint32_t> _VarRowSig;	// Each row's ground classes as last seen: the drift is written again only for rows whose classes changed.
@@ -2565,20 +2571,24 @@ static int _GroundFrame = -1;
 static int Ground_Class_Keyed(IsometricTileTypeClass const * tile, int subtile, bool snow, int tile_index, bool clear_grass = false);
 
 /// Does this cell hold Tiberium, veins, or Firestorm green goop the player has mapped?
-static uint8_t Tib_Cell_Bit(int x, int y)
+static uint8_t Tib_Cell_Bit(int x, int y, uint8_t & mapped)
 {
+	mapped = 0;
 	Cell const c(x, y);
 	if (!Map.Is_Valid(c)) {
 		return 0;
 	}
 	CellClass const & cc = Map[c];
+	bool const has_tib_overlay = cc.IsMapped && cc.Overlay != OVERLAY_NONE && cc.Tiberium_Type_Here() != TIBERIUM_NONE;
+	// Bits 0..1: IsMapped / IsFogMapped; bit 2: actual mapped Tiberium overlay (distinct from empty GROUND_CRYSTAL/GROUND_SWAMP).
+	mapped = uint8_t(cc.IsMapped) | (uint8_t(cc.IsFogMapped) << 1) | (uint8_t(has_tib_overlay) << 2);
 	if (!cc.IsMapped) {
 		return 0;
 	}
+	if (has_tib_overlay) {
+		return 1;
+	}
 	if (cc.Overlay != OVERLAY_NONE) {
-		if (cc.Tiberium_Type_Here() != TIBERIUM_NONE) {
-			return 1;
-		}
 		OverlayTypeClass const * ot = OverlayTypes[cc.Overlay];
 		if (ot != nullptr && ot->IsVeins) {
 			return 1;
@@ -3201,7 +3211,7 @@ static bool Tib_Scan_Row(int y)
 				_IceFreezeStart.erase(key);
 			}
 		}
-		uint8_t const b = uint8_t(Tib_Cell_Bit(x, y) | (new_gclass << 1) | ((kind / GROUND_KIND_TONE) << 5));
+		uint8_t const b = uint8_t(Tib_Cell_Bit(x, y, _TibMapped[idx]) | (new_gclass << 1) | ((kind / GROUND_KIND_TONE) << 5));
 		if (((prev_b ^ b) & 1u) != 0u) {
 			tib_bit_changed = true;
 		}
@@ -3382,6 +3392,8 @@ static void Tib_Update_Field(int frame_number)
 	size_t const count = size_t(n) * size_t(n);
 	if (_TibBits.size() != count) {
 		_TibBits.assign(count, 0);
+		_TibMapped.assign(count, 0);
+		_TibRevealDue.assign(size_t(n), 0);
 		_TibField.assign(count * 4u, 0);
 		_VarField.assign(count * 4u, 0);
 		_VarRowSig.assign(size_t(n), 0u);
@@ -3464,14 +3476,24 @@ static void Tib_Update_Field(int frame_number)
 		_IceFadeUploadRows.clear();
 		_TibLastBuild = -1000;
 	} else {
-		bool immediate_ice = false;
+		bool immediate = false;
+		// Revealed crystals and their ground cover belong in the same picture.
+		for (int y = 0; y < n; ++y) {
+			if (!_TibRevealDue[y]) continue;
+			if (size_t(y) < _GrowthDue.size()) _GrowthDue[y] |= 2u;
+			if (Tib_Scan_Row(y)) {
+				_TibDirty = immediate = true;
+				_TibRows[0] = std::min(_TibRows[0], y);
+				_TibRows[1] = std::max(_TibRows[1], y);
+			}
+		}
 		if (_IceDirtyRows[1] >= _IceDirtyRows[0]) {
 			int const iy0 = std::clamp(_IceDirtyRows[0], 0, n - 1);
 			int const iy1 = std::clamp(_IceDirtyRows[1], 0, n - 1);
 			for (int y = iy0; y <= iy1; ++y) {
 				if (Tib_Scan_Row(y)) {
 					_TibDirty = true;
-					immediate_ice = true;
+					immediate = true;
 					if (size_t(y) < _GrowthDue.size()) {
 						_GrowthDue[y] = 1;
 					}
@@ -3488,7 +3510,7 @@ static void Tib_Update_Field(int frame_number)
 			for (int y = dy0; y <= dy1; ++y) {
 				if (Tib_Scan_Row(y)) {
 					_TibDirty = true;
-					immediate_ice = true;
+					immediate = true;
 					_TibRows[0] = std::min(_TibRows[0], y);
 					_TibRows[1] = std::max(_TibRows[1], y);
 				}
@@ -3508,7 +3530,7 @@ static void Tib_Update_Field(int frame_number)
 		for (int k = 0; k < GpuGroundLook::TIB_ROWS_PER_FRAME; ++k) {
 			int const y = _TibScan;
 			_TibScan = (_TibScan + 1) % n;
-			if (Tib_Scan_Row(y)) {
+			if (!_TibRevealDue[y] && Tib_Scan_Row(y)) {
 				_TibDirty = true;
 				if (size_t(y) < _GrowthDue.size()) {
 					_GrowthDue[y] = 1;
@@ -3523,10 +3545,11 @@ static void Tib_Update_Field(int frame_number)
 			_LatScan = (_LatScan + 1) % n;
 			_LatScanPass += (_LatScan == 0) ? 1u : 0u;
 		}
-		if (immediate_ice) {
+		if (immediate) {
 			_TibLastBuild = frame_number - GpuGroundLook::TIB_MIN_FRAMES;
 		}
 	}
+	std::fill(_TibRevealDue.begin(), _TibRevealDue.end(), uint8_t(0));
 	if (_LatScanRows[1] >= _LatScanRows[0]) {
 		int first = 0;
 		int last = 0;
@@ -4017,6 +4040,8 @@ static bgfx::TextureHandle _GroundRefTex = BGFX_INVALID_HANDLE;
 static bool _GroundRefDirty = true;
 static int _ContactPend[4] = { 0, 0, 0, 0 };		// Cells x0, y0, x1, y1 (exclusive) waiting for the bake.
 static bool _ContactReady = false;
+static std::vector<uint8_t> _WallModels;
+static int _WallModelDirty[4] = { INT_MAX, INT_MAX, INT_MIN, INT_MIN };
 static int _ContactFrame = -1;
 
 static void Contact_Bake_Rows(int cx0, int cy0, int cx1, int cy1)
@@ -4086,10 +4111,39 @@ static void Contact_Update_Field(int frame)
 	// A new game or a load: the whole field again before it is shown.
 	if (frame < _ContactFrame) {
 		_ContactReady = false;
+		std::fill(_WallModels.begin(), _WallModels.end(), uint8_t(0));
+		_WallModelDirty[0] = INT_MAX;
+		_WallModelDirty[1] = INT_MAX;
+		_WallModelDirty[2] = INT_MIN;
+		_WallModelDirty[3] = INT_MIN;
 	}
 	_ContactFrame = frame;
 	int ch[4] = { 0, 0, N, N };
-	bool const changed = GpuLight_Take_Occluders_Changed(GPU_LIGHT_OCC_CONTACT, ch);
+	bool changed = GpuLight_Take_Occluders_Changed(GPU_LIGHT_OCC_CONTACT, ch);
+	if (_WallModelDirty[0] < _WallModelDirty[2] && _WallModelDirty[1] < _WallModelDirty[3]) {
+		int const wx0 = std::clamp(_WallModelDirty[0], 0, N);
+		int const wy0 = std::clamp(_WallModelDirty[1], 0, N);
+		int const wx1 = std::clamp(_WallModelDirty[2], 0, N);
+		int const wy1 = std::clamp(_WallModelDirty[3], 0, N);
+		if (wx0 < wx1 && wy0 < wy1) {
+			if (changed) {
+				ch[0] = std::min(ch[0], wx0);
+				ch[1] = std::min(ch[1], wy0);
+				ch[2] = std::max(ch[2], wx1);
+				ch[3] = std::max(ch[3], wy1);
+			} else {
+				ch[0] = wx0;
+				ch[1] = wy0;
+				ch[2] = wx1;
+				ch[3] = wy1;
+				changed = true;
+			}
+		}
+		_WallModelDirty[0] = INT_MAX;
+		_WallModelDirty[1] = INT_MAX;
+		_WallModelDirty[2] = INT_MIN;
+		_WallModelDirty[3] = INT_MIN;
+	}
 	if (all) {
 		ch[0] = 0;
 		ch[1] = 0;
@@ -4103,6 +4157,12 @@ static void Contact_Update_Field(int frame)
 				size_t const ci = size_t(y) * N + size_t(x);
 				Cell const c(x, y);
 				bool const in = Map.Is_Valid(c) && Map.In_Radar(c);
+				if (ci < _WallModels.size() && _WallModels[ci]) {
+					bool const has_wall_overlay = in && Map[c].Overlay != OVERLAY_NONE && OverlayTypes[Map[c].Overlay]->IsWall;
+					if (!has_wall_overlay) {
+						_WallModels[ci] = 0;
+					}
+				}
 				for (int ty = 0; ty < CF::TEXELS; ++ty) {
 					for (int tx = 0; tx < CF::TEXELS; ++tx) {
 						uint16_t code = CF::VOID_CODE;
@@ -4118,7 +4178,7 @@ static void Contact_Update_Field(int frame)
 				uint16_t raise = 0;
 				// A mountain's rock is no structure: its pictures hold the shade at its foot.
 				uint16_t const bare = std::max(gnd[ci], RockRise::Unmarked(relief[ci]));
-				if (low[ci] > 0) {
+				if (low[ci] > 0 && (ci >= _WallModels.size() || !_WallModels[ci])) {
 					kind = CF::KIND_WALL;
 					raise = low[ci];
 				} else if (occ[ci] > bare + uint16_t(CF::CODE)) {
@@ -7428,6 +7488,8 @@ static void Sheets_Load_Maps(std::string const & dir, std::string const & env_di
 	for (SheetArt & art : _SheetArts) {
 		for (auto const & [key, index] : art.Items) {
 			HdSourceItem const & item = _HdSourceItems[size_t(index)];
+			if (&pack == &_SheetLight && item.IsExtra == 0 && (_HdTheater == THEATER_SNOW || _HdTheater == THEATER_TEMPERATE)
+				&& TerrainLight::Parking_Pool(item.Filename)) continue;
 			int const map = (item.IsExtra <= 1) ? pack.Find(item.Filename, item.Slot, item.IsExtra, item.W1x, item.H1x) : -1;
 			if (map >= 0) {
 				of[size_t(index)] = map;
@@ -8454,9 +8516,11 @@ static bool Tiberium_Is_Blue(TiberiumType type)
 
 
 /// Reads how strong the growth is in a row's cells. A cell under fog keeps what was last seen there.
-static void Growth_Scan_Row(int y, bool first)
+/// Returns true if any mapped cell in the row carries active Tiberium growth.
+static bool Growth_Scan_Row(int y, bool first)
 {
 	bool const fog = !first && Scen != nullptr && Scen->Special.IsFogOfWar && !Session.ObiWan && !Debug_Map;
+	bool has_tiberium = false;
 	for (int x = 0; x < FIELD_N; ++x) {
 		Cell const at(x, y);
 		GroundGrowth::Kind kind = GroundGrowth::GREEN;
@@ -8472,10 +8536,12 @@ static void Growth_Scan_Row(int y, bool first)
 				bool const crop = cell.Overlay != OVERLAY_NONE && OverlayTypes[cell.Overlay]->IsTiberium;
 				strength = GroundGrowth::Strength_Of(crop ? int(cell.OverlayData) : GrowthLook::STAGE_LAST);
 				kind = Tiberium_Is_Blue(type) ? GroundGrowth::BLUE : GroundGrowth::GREEN;
+				has_tiberium = true;
 			}
 		}
 		_Growth.Set_Cell(x, y, kind, strength);
 	}
+	return has_tiberium;
 }
 
 
@@ -8495,17 +8561,25 @@ static void Growth_Update(void)
 		_GrowthScan = 0;
 	} else {
 		for (int k = 0; k < GrowthLook::ROWS_PER_FRAME; ++k) {
-			_GrowthDue[_GrowthScan] = 1;
+			_GrowthDue[_GrowthScan] |= 1u;
 			_GrowthScan = (_GrowthScan + 1) % FIELD_N;
 		}
+		bool snap_revealed = false;
 		for (int y = 0; y < FIELD_N; ++y) {
 			if (_GrowthDue[y] != 0) {
+				bool const revealed = (_GrowthDue[y] & 2u) != 0u;
 				_GrowthDue[y] = 0;
-				Growth_Scan_Row(y, false);
+				if (Growth_Scan_Row(y, false) && revealed) {
+					snap_revealed = true;
+				}
 			}
 		}
 		_GrowthClock = std::min(_GrowthClock, now);
-		if (now - _GrowthClock >= double(GrowthLook::STEP_SECONDS)) {
+		if (snap_revealed) {
+			// Revealed Tiberium ground cover appears in the same frame as its revealed crystals.
+			_Growth.Settle();
+			_GrowthClock = now;
+		} else if (now - _GrowthClock >= double(GrowthLook::STEP_SECONDS)) {
 			_Growth.Ease(float(now - _GrowthClock));
 			_GrowthClock = now;
 		}
@@ -9469,21 +9543,38 @@ static bool Sheet_Picture_In_Ram(int index)
 /// Reads places that were wanted at once at their higher densities too, some each frame, so that a step closer finds them.
 static void Sheets_Refine(void)
 {
-	int unpack = 2;		// The most pictures the game unpacks here itself, for those the workers have not come to.
-	while (!_SheetCoarse.empty() && _SheetUploadBytes.size() < SHEET_BYTES_PER_FRAME) {
-		auto const it = _SheetPlaces.find(_SheetCoarse.back());
-		if (it != _SheetPlaces.end() && it->second.Entry.Width != 0 && !it->second.ReadFailed) {
-			if (!(Sheet_Picture_Ready(it->second.Own) && Sheet_Picture_Ready(it->second.Map))) {
-				_SheetReadAhead.Request(it->second.Own, true);
-				_SheetReadAhead.Request(it->second.Map, true);
-				_SheetReadAhead.Request(it->second.BentMotion, true);
-				if (unpack-- == 0) {
-					return;
+	// A scroll or reveal puts the pictures seen now ahead of work left from an earlier view.
+	int unpack = 2;				// Synchronous main-thread unpacks per frame (bounded to prevent hitches).
+	int request_budget = 8;		// Cap worker queue requests per frame to avoid ReadAhead mutex contention.
+	for (bool visible : { true, false }) {
+		size_t const budget = visible ? (SHEET_BYTES_PER_FRAME + SHEET_BYTES_PER_FRAME / 2u) : SHEET_BYTES_PER_FRAME;
+		for (size_t i = _SheetCoarse.size(); i > 0 && _SheetUploadBytes.size() < budget; ) {
+			--i;
+			auto const it = _SheetPlaces.find(_SheetCoarse[i]);
+			if (it != _SheetPlaces.end() && it->second.Entry.Width != 0 && !it->second.ReadFailed) {
+				SheetPlace & place = it->second;
+				if ((place.Seen == _PrepareSerial) != visible) continue;
+				bool const ready = Sheet_Picture_Ready(place.Own) && Sheet_Picture_Ready(place.Map) && Sheet_Picture_Ready(place.BentMotion);
+				if (!ready) {
+					if (unpack > 0 && (visible || Sheet_Picture_In_Ram(place.Own))) {
+						// Unpack directly on the main thread without enqueuing a redundant worker Request().
+						--unpack;
+					} else {
+						if (request_budget > 0) {
+							// Push visible sheets to the front of UrgentQueue and off-screen sheets to the back.
+							if (!Sheet_Picture_Ready(place.Own)) _SheetReadAhead.Request(place.Own, visible);
+							if (!Sheet_Picture_Ready(place.Map)) _SheetReadAhead.Request(place.Map, visible);
+							if (!Sheet_Picture_Ready(place.BentMotion)) _SheetReadAhead.Request(place.BentMotion, visible);
+							--request_budget;
+						}
+						continue;		// Remaining entries check atomic readiness with zero mutex locks.
+					}
 				}
+				Sheet_Load(place, _SheetDensity.Now());
 			}
-			Sheet_Load(it->second, _SheetDensity.Now());
+			_SheetCoarse[i] = _SheetCoarse.back();
+			_SheetCoarse.pop_back();
 		}
-		_SheetCoarse.pop_back();
 	}
 }
 
@@ -11465,25 +11556,25 @@ static bool Ensure_Light_Shape_In_Atlas(ShapeSet const * shape, int frame, Light
 /// instance: a tile without Z data neither tests nor writes depth on the CPU, which no fragment
 /// depth output can reproduce under one depth state.
 /// </summary>
-static void Append_Terrain_Run(std::vector<TerrainRun> & runs, bool use_z, bool water, uint32_t start, uint32_t count)
+static void Append_Terrain_Run(std::vector<TerrainRun> & runs, bool use_z, bool water, uint32_t start, uint32_t count, bool read_only)
 {
-	if (!runs.empty() && runs.back().UseZ == use_z && runs.back().Water == water) {
+	if (!runs.empty() && runs.back().UseZ == use_z && runs.back().Water == water && runs.back().ReadOnlyDepth == read_only) {
 		runs.back().Count += count;
 	} else {
-		runs.push_back(TerrainRun{ use_z, water, start, count });
+		runs.push_back(TerrainRun{ use_z, water, read_only, start, count });
 	}
 }
 
-static void Emit_Terrain(TerrainInstance const & inst, bool use_z, bool water = false, TerrainBand * band = nullptr)
+static void Emit_Terrain(TerrainInstance const & inst, bool use_z, bool water = false, TerrainBand * band = nullptr, bool read_only = false)
 {
 	bool const separate = use_z && water && bgfx::isValid(_CurrentView.SnowTheatre ? _TerrainSnowLandProgram : _TerrainLandProgram);
 	if (band != nullptr) {
-		Append_Terrain_Run(band->Runs, use_z, separate, uint32_t(band->Instances.size()), 1);
+		Append_Terrain_Run(band->Runs, use_z, separate, uint32_t(band->Instances.size()), 1, read_only);
 		band->Instances.push_back(inst);
 	} else if (separate) {
 		_TerrainWaterInstances.push_back(inst);
 	} else {
-		Append_Terrain_Run(_TerrainRuns, use_z, false, uint32_t(_TerrainInstances.size()), 1);
+		Append_Terrain_Run(_TerrainRuns, use_z, false, uint32_t(_TerrainInstances.size()), 1, read_only);
 		_TerrainInstances.push_back(inst);
 	}
 }
@@ -12746,6 +12837,7 @@ void GpuTerrain_Shutdown(void)
 	std::vector<uint8_t>().swap(_SoftArtScratch);
 	_SoftMapDirtyAll = true;
 	std::vector<SoftRect>().swap(_SoftDirtyRects);
+	std::vector<SoftRect>().swap(_SoftSigRects);
 	_SoftScanRow = 0;
 	_SoftTerrainOn = false;
 	release_texture(_CellLightTex);
@@ -12765,7 +12857,14 @@ void GpuTerrain_Shutdown(void)
 	_ContactPend[0] = 0;
 	_ContactPend[2] = 0;
 	_ContactReady = false;
+	_WallModels.clear();
+	_WallModelDirty[0] = INT_MAX;
+	_WallModelDirty[1] = INT_MAX;
+	_WallModelDirty[2] = INT_MIN;
+	_WallModelDirty[3] = INT_MIN;
 	_TibBits.clear();
+	_TibMapped.clear();
+	_TibRevealDue.clear();
 	_TibField.clear();
 	_VarField.clear();
 	_VarRowSig.clear();
@@ -12823,8 +12922,12 @@ void GpuTerrain_Drop_Fields(void)
 		*handle = BGFX_INVALID_HANDLE;
 	}
 
+	_WallModelDirty[0] = INT_MAX;
+	_WallModelDirty[1] = INT_MAX;
+	_WallModelDirty[2] = INT_MIN;
+	_WallModelDirty[3] = INT_MIN;
 	std::vector<uint8_t> * const bytes[] = { &_WaterField, &_WaterShore, &_WaterRock, &_WaterFlow, &_MistPool, &_DepthFine, &_DepthWater, &_PoolValue, &_PoolKind, &_PoolRowDirty,
-		&_TibBits, &_TibField, &_VarField, &_LatIsSlope, &_LatSlopeNear, &_LatSlopeAnswers, &_CellHeight,
+		&_WallModels, &_TibMapped, &_TibRevealDue, &_TibBits, &_TibField, &_VarField, &_LatIsSlope, &_LatSlopeNear, &_LatSlopeAnswers, &_CellHeight,
 		&_SurfField, &_SurfKind, &_SurfWide, &_SurfBeach, &_SheetNoise, &_GrowthDue, &_PlantsLevel, &_PlantsTiberium, &_FarmStage };
 	for (std::vector<uint8_t> * field : bytes) {
 		std::vector<uint8_t>().swap(*field);
@@ -12895,6 +12998,7 @@ void GpuTerrain_Drop_Fields(void)
 	std::vector<uint8_t>().swap(_SoftArtScratch);
 	_SoftMapDirtyAll = true;
 	std::vector<SoftRect>().swap(_SoftDirtyRects);
+	std::vector<SoftRect>().swap(_SoftSigRects);
 	_SoftScanRow = 0;
 	_SoftTerrainOn = false;
 }
@@ -13681,6 +13785,29 @@ void GpuTerrain_Submit_Water_Fx(int stage, uint16_t view_id, int origin_x, int o
 }
 
 
+static bool Hd_Sculpted_Ramp(IsometricTileTypeClass const * ittype)
+{
+	if (!_HdOn || ittype == nullptr) {
+		return false;
+	}
+	int const base = ittype->TileSetBaseID;
+	auto in_set = [base](IsometricTileType t) { return t != ISOTILE_INVALID && base == int(t); };
+	int const further = IsometricTileTypeClass::Further_Set(ittype->HeapID);
+	return in_set(IsometricTileTypeClass::SlopeSetPieces) || in_set(IsometricTileTypeClass::SlopeSetPieces2)
+		|| in_set(IsometricTileTypeClass::CliffRamps) || further == HalfCliff::FURTHER_SLOPE_FLANKS
+		|| (further == HalfCliff::FURTHER_BREAKABLE_SLOPES
+			&& HalfCliff::Is_Breakable_Fallen(further, int(ittype->HeapID) - HalfCliff::FURTHER_SETS[further].FirstTile));
+}
+
+
+// Keep the diamond and its raised picture together, two depth rows behind the feet on a sculpted lane.
+static int Ramp_Depth_Setback(bool sculpted, CellClass const & cell)
+{
+	LandType const land = cell.Land_Type();
+	return sculpted && cell.Ramp != RAMP_NONE && land != LAND_ROCK && land != LAND_WATER && land != LAND_WALL ? 2 : 0;
+}
+
+
 /// <summary>
 /// The terrain pass's depth at one tactical-view pixel of a cell's tile diamond: the same tile
 /// choice (Fetch_Icon and the variation walk), draw point and base depth as
@@ -13752,7 +13879,7 @@ bool GpuTerrain_Ground_Depth(int cell_x, int cell_y, int vx, int vy, int * z)
 	offset += lx - (24 - half);
 	uint8_t const * zdata = reinterpret_cast<uint8_t const *>(record) + record->ZDataOffset;
 	int const base_depth = GpuTerrain_Compute_Base_Depth(drawpoint.Y, set->Pixel_Height(), cellptr->Height);
-	*z = (base_depth + int(zdata[offset])) & 0xFFFF;
+	*z = (base_depth + int(zdata[offset]) + Ramp_Depth_Setback(Hd_Sculpted_Ramp(ittype), *cellptr)) & 0xFFFF;
 	return(true);
 }
 
@@ -13781,6 +13908,18 @@ void GpuTerrain_Note_Ice_Change(int cell_x, int cell_y, bool water_changed)
 }
 
 
+static void Note_Ground_Rows(int lo, int hi)
+{
+	_DeformDirtyRows[0] = std::min(_DeformDirtyRows[0], lo);
+	_DeformDirtyRows[1] = std::max(_DeformDirtyRows[1], hi);
+	_DeformOccRows[0] = std::min(_DeformOccRows[0], lo);
+	_DeformOccRows[1] = std::max(_DeformOccRows[1], hi);
+	for (int y = lo; y <= hi && size_t(y) < _GrowthDue.size(); ++y) {
+		_GrowthDue[size_t(y)] = 1;
+	}
+}
+
+
 void GpuTerrain_Note_Ground_Change(int y0, int y1)
 {
 	if (ScenarioInit || y1 < y0) {
@@ -13791,13 +13930,8 @@ void GpuTerrain_Note_Ground_Change(int y0, int y1)
 	if (lo > hi) {
 		return;
 	}
-	_DeformDirtyRows[0] = std::min(_DeformDirtyRows[0], lo);
-	_DeformDirtyRows[1] = std::max(_DeformDirtyRows[1], hi);
-	_DeformOccRows[0] = std::min(_DeformOccRows[0], lo);
-	_DeformOccRows[1] = std::max(_DeformOccRows[1], hi);
-	for (int y = lo; y <= hi && size_t(y) < _GrowthDue.size(); ++y) {
-		_GrowthDue[size_t(y)] = 1;
-	}
+	Note_Ground_Rows(lo, hi);
+	Soft_Push_Rect(_SoftSigRects, 0, lo, FIELD_N, hi + 1);
 }
 
 
@@ -13823,10 +13957,12 @@ void GpuTerrain_Note_Terrain_Edit(int x0, int y0, int x1, int y1, bool water_cha
 	int const cy0 = std::clamp(y0, 0, FIELD_N - 1);
 	int const cx1 = std::clamp(x1, 0, FIELD_N - 1);
 	int const cy1 = std::clamp(y1, 0, FIELD_N - 1);
-	GpuTerrain_Note_Ground_Change(cy0, cy1);
 	Soft_Mark_Dirty_Box(cx0 - 2, cy0 - 2, cx1 + 3, cy1 + 3);
 	int const py0 = std::max(0, cy0 - 2);
 	int const py1 = std::min(FIELD_N - 1, cy1 + 2);
+	if (!ScenarioInit) {
+		Note_Ground_Rows(py0, py1);
+	}
 	_PoolDirtyRows[0] = std::min(_PoolDirtyRows[0], py0);
 	_PoolDirtyRows[1] = std::max(_PoolDirtyRows[1], py1);
 	if (water_changed) {
@@ -13871,12 +14007,15 @@ LightConvertClass * GpuTerrain_Roof_Base_Drawer(void)
 /// code in the flags for fs_gputerrain.sc. They come after every tile, with the depth test, so the new ground shows beneath
 /// and units keep their place in front and behind.
 /// </summary>
-static void Emit_Cliff_Ghosts(GpuTerrainView const & view)
+static void Emit_Cliff_Ghosts(GpuTerrainView const & view, bool read_only_pass)
 {
 	static CliffFX::GhostPiece pieces[CliffMath::Look::MAX_GHOST_PIECES * 8];
 	int const count = CliffFX::Ghost_Pieces(pieces, int(sizeof(pieces) / sizeof(pieces[0])));
 	for (int i = 0; i < count; ++i) {
 		CliffFX::GhostPiece const & gp = pieces[i];
+		if (read_only_pass && gp.Soil) {
+			continue;
+		}
 		Cell const cell(gp.CellX, gp.CellY);
 		if (!Map.In_Radar(cell) || !Map.In_Local_Radar(cell, true) || gp.ITType < 0 || gp.ITType >= IsometricTileTypes.Count()) {
 			continue;
@@ -13920,6 +14059,11 @@ static void Emit_Cliff_Ghosts(GpuTerrainView const & view)
 		float const lut_y = float((drawer_slot / LUT_SLOTS_PER_ROW) * LUT_ROWS_PER_SLOT);
 		float const shade = float(GpuTerrain_Compute_Shade(_CellLightGpu ? Cell_Gpu_Lighting(*cellptr) : cellptr->TileBrightness));
 		bool const use_z = record->IsHasZData != 0;
+		// A slab tests against the new slope but must leave its depth for the units walking on it.
+		bool const read_only = !gp.Soil && use_z;
+		if (read_only != read_only_pass) {
+			continue;
+		}
 		float const ramp_flags = TERRAIN_FLAG_RAMP * float(std::clamp(int(record->RampType), 0, 20));
 		float const edge_flags = TERRAIN_FLAG_LIFT * float(std::clamp(gp.Height, 0, 30))
 			+ (Map.In_Local_Radar(cell, true) ? TERRAIN_FLAG_OWNER_INSIDE : 0.0f);
@@ -13967,7 +14111,7 @@ static void Emit_Cliff_Ghosts(GpuTerrainView const & view)
 					float(dentry.X), float(dentry.Y), lut_x, lut_y,
 					slab_depth, diamond_shade, (use_z ? TERRAIN_FLAG_USE_Z : 0.0f) + ramp_flags + edge_flags + ghost, cell_word
 				};
-				Emit_Terrain(inst, use_z);
+				Emit_Terrain(inst, use_z, false, nullptr, read_only);
 			}
 			if (have_extra) {
 				int const ex = record->ExtraX - record->X + drawpoint.X + gp.Dx[k];
@@ -13977,7 +14121,7 @@ static void Emit_Cliff_Ghosts(GpuTerrainView const & view)
 					float(eentry.X), float(eentry.Y), lut_x, lut_y,
 					slab_depth, extra_shade, (use_z ? TERRAIN_FLAG_USE_Z : 0.0f) + TERRAIN_FLAG_EXTRA + edge_flags + ((_SheetsOn || gp.Soil) ? ramp_flags : 0.0f) + ghost, extra_cell_word
 				};
-				Emit_Terrain(inst, use_z);
+				Emit_Terrain(inst, use_z, false, nullptr, read_only);
 			}
 		}
 	}
@@ -14149,6 +14293,7 @@ static bool Soft_Is_Cell_Morphable(Cell const & c, CellClass const & cc)
 			}
 			int const sb = it->TileSetBaseID;
 			auto in_set = [sb](IsometricTileType t) { return t != ISOTILE_INVALID && sb == int(t); };
+			int const further = IsometricTileTypeClass::Further_Set(it->HeapID);
 			if (in_set(IsometricTileTypeClass::CliffSet)
 				|| in_set(IsometricTileTypeClass::HalfCliffSet)
 				|| in_set(IsometricTileTypeClass::HalfCliffRamps)
@@ -14163,6 +14308,8 @@ static bool Soft_Is_Cell_Morphable(Cell const & c, CellClass const & cc)
 				|| in_set(IsometricTileTypeClass::SlopeSetPieces2)
 				|| in_set(IsometricTileTypeClass::CliffRamps)
 				|| in_set(IsometricTileTypeClass::DestroyableCliffs)
+				|| further == HalfCliff::FURTHER_SLOPE_FLANKS
+				|| further == HalfCliff::FURTHER_BREAKABLE_SLOPES
 				|| in_set(IsometricTileTypeClass::Rocks)
 				|| in_set(IsometricTileTypeClass::Ice1Set)
 				|| in_set(IsometricTileTypeClass::Ice2Set)
@@ -14246,6 +14393,7 @@ static void Soft_Update_Visible(void)
 		_SoftGradBandEnd = 0;
 		_SoftScanRow = 0;
 		_SoftDirtyRects.clear();
+		_SoftSigRects.clear();
 		_SoftGradRects.clear();
 	}
 
@@ -14328,6 +14476,7 @@ static void Soft_Update_Visible(void)
 		}
 		_SoftMapDirtyAll = false;
 		_SoftDirtyRects.clear();
+		_SoftSigRects.clear();
 		_SoftState.Update_Rect(0, 0, mw, mh);
 		Soft_Mark_Grad_Box(0, 0, mw, mh);
 	} else {
@@ -14343,6 +14492,18 @@ static void Soft_Update_Visible(void)
 			}
 		}
 		_SoftDirtyRects.clear();
+		for (SoftRect const & dr : _SoftSigRects) {
+			int const dx0 = std::clamp(dr.X0, 0, mw);
+			int const dy0 = std::clamp(dr.Y0, 0, mh);
+			int const dx1 = std::clamp(dr.X1, dx0, mw);
+			int const dy1 = std::clamp(dr.Y1, dy0, mh);
+			for (int cy = dy0; cy < dy1; ++cy) {
+				for (int cx = dx0; cx < dx1; ++cx) {
+					update_cell(cx, cy, false);
+				}
+			}
+		}
+		_SoftSigRects.clear();
 		int const rows_per_frame = std::min(8, mh);
 		for (int r = 0; r < rows_per_frame; ++r) {
 			int const cy = (_SoftScanRow + r) % mh;
@@ -15563,14 +15724,7 @@ static void Terrain_Walk_Rows(TerrainWalk const & walk, int iy_begin, int iy_end
 					// A stock, ramp, or generated slope takes the ground of the blend's field; its light box measures the raw slope art.
 					// In HD mode, sculpted multi-cell rocky/crag escarpments (SlopeSetPieces = RAMP01..10, SlopeSetPieces2, CliffRamps)
 					// keep their own 3D diorama escarpment artwork rather than being overwritten by plain CLEAR ground.
-					int const hd_further = ittype != nullptr ? IsometricTileTypeClass::Further_Set(ittype->HeapID) : -1;
-					bool const hd_sculpted_ramp = _HdOn && ittype != nullptr
-						&& ((IsometricTileTypeClass::SlopeSetPieces != ISOTILE_INVALID && ittype->TileSetBaseID == int(IsometricTileTypeClass::SlopeSetPieces))
-							|| (IsometricTileTypeClass::SlopeSetPieces2 != ISOTILE_INVALID && ittype->TileSetBaseID == int(IsometricTileTypeClass::SlopeSetPieces2))
-							|| (IsometricTileTypeClass::CliffRamps != ISOTILE_INVALID && ittype->TileSetBaseID == int(IsometricTileTypeClass::CliffRamps))
-							|| hd_further == HalfCliff::FURTHER_SLOPE_FLANKS
-							|| (hd_further == HalfCliff::FURTHER_BREAKABLE_SLOPES
-								&& HalfCliff::Is_Breakable_Fallen(hd_further, int(ittype->HeapID) - HalfCliff::FURTHER_SETS[hd_further].FirstTile)));
+					bool const hd_sculpted_ramp = Hd_Sculpted_Ramp(ittype);
 					LatSlopeLight slope_light = { -1, -1, 0 };
 					bool const slope_blend = _LatDraw && !_SheetsOn && !hd_sculpted_ramp && own_tile && raw_record != nullptr && raw_record->RampType != 0
 						&& Kind_Slope_Blend(kind, band, ittype, subtile) && Lat_Slope_Light(raw_record, slope_light, band, ittype);
@@ -15700,7 +15854,8 @@ static void Terrain_Walk_Rows(TerrainWalk const & walk, int iy_begin, int iy_end
 							&& GrowthLight::Has_Lamps(IsometricTileTypeClass::Further_Set(cellptr->ITType), cellptr->Is_Tile_High_Bridge());
 						float const mountain_flag = lamps ? TERRAIN_FLAG_LAMPS
 							: (_MountainRise && RockRise_Is_Block(int(cellptr->ITType))) ? TERRAIN_FLAG_MOUNTAIN : 0.0f;
-						float const base_depth = float(GpuTerrain_Compute_Base_Depth(drawpoint.Y, set->Pixel_Height(), cellptr->Height));
+						float const base_depth = float(GpuTerrain_Compute_Base_Depth(drawpoint.Y, set->Pixel_Height(), cellptr->Height)
+							+ Ramp_Depth_Setback(hd_sculpted_ramp, *cellptr));
 						bool const use_z = record->IsHasZData != 0;
 
 						/*
@@ -16111,7 +16266,7 @@ static void Terrain_Commit_Band(TerrainWalk const & walk, TerrainBand & band)
 			size_t const stop = std::min(end, limit);
 			auto & dest = run.Water ? _TerrainWaterInstances : _TerrainInstances;
 			if (!run.Water) {
-				Append_Terrain_Run(_TerrainRuns, run.UseZ, false, uint32_t(dest.size()), uint32_t(stop - at));
+				Append_Terrain_Run(_TerrainRuns, run.UseZ, false, uint32_t(dest.size()), uint32_t(stop - at), run.ReadOnlyDepth);
 			}
 			dest.insert(dest.end(), band.Instances.begin() + at, band.Instances.begin() + stop);
 			at = stop;
@@ -16212,15 +16367,18 @@ static void Terrain_Walk(TerrainWalk const & walk, int ycount)
 static void Terrain_Prepare_Finish(GpuTerrainView const & view, bool world_view, bool compare_frame, bool targets_ok, bool tile_atlas_was_full)
 {
 	if (world_view && !compare_frame && _ColourMode == 1) {
-		Emit_Cliff_Ghosts(view);
+		Emit_Cliff_Ghosts(view, false);
+	}
+	Splice_Cliff_Backfill();
+	Append_Water_Runs();
+	if (world_view && !compare_frame && _ColourMode == 1) {
+		Emit_Cliff_Ghosts(view, true);
 	}
 	if (_SheetsOn) {
 		Sheets_Read_For_Zoom(view);
 		Sheets_Upload();
 		MemStats::Ram[MemStats::READ_AHEAD].store(int64_t(_SheetReadAhead.Bytes_Held()), std::memory_order_relaxed);
 	}
-	Splice_Cliff_Backfill();
-	Append_Water_Runs();
 
 	// The water field, after this frame's crater values: uploaded only when something changed.
 	{
@@ -17071,7 +17229,7 @@ void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t
 
 		bool mesh_submitted = false;
 		for (TerrainRun const & run : _TerrainRuns) {
-			if (!mesh_submitted && run.Water) {
+			if (!mesh_submitted && (run.Water || run.ReadOnlyDepth)) {
 				submit_soft_mesh();
 				mesh_submitted = true;
 			}
@@ -17086,7 +17244,10 @@ void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t
 				state |= BGFX_STATE_WRITE_A;
 			}
 			if (run.UseZ) {
-				state |= BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LEQUAL;
+				state |= BGFX_STATE_DEPTH_TEST_LEQUAL;
+				if (!run.ReadOnlyDepth) {
+					state |= BGFX_STATE_WRITE_Z;
+				}
 			}
 			bgfx::setState(state);
 			bind_terrain_common();
@@ -17337,6 +17498,92 @@ bool GpuTerrain_Soft_Residual_Grad(int lepton_x, int lepton_y, float & out_dhx, 
 	float dh;
 	_SoftState.Sample_Delta_And_Residual_Grad(fx, fy, dh, out_dhx, out_dhy);
 	return true;
+}
+
+
+void GpuTerrain_Note_Shroud(ShroudSync::Tracker const & tracker, Rect const & view_rect, bool legacy_walk)
+{
+	int const n = FIELD_N;
+	if (_TibFull || _TibMapped.size() != size_t(n) * n) return;
+	auto const note_cell = [&](int x, int y) {
+		if (x < 0 || y < 0 || x >= n || y >= n || _TibRevealDue[size_t(y)]) return;
+		Cell const c(x, y);
+		if (!Map.Is_Valid(c)) return;
+		CellClass const & cell = Map[c];
+		uint8_t const mapped = uint8_t(cell.IsMapped) | (uint8_t(cell.IsFogMapped) << 1);
+		if (mapped != (_TibMapped[size_t(y) * n + x] & 3u)) _TibRevealDue[size_t(y)] = 1;
+	};
+	bool const full = legacy_walk || tracker.Plan_For(tracker.Walked_View()) == ShroudSync::Plan::Full;
+	if (!full) {
+		for (uint32_t key : tracker.Dirty_Cells()) {
+			note_cell(ShroudSync::Tracker::Unpack_X(key), ShroudSync::Tracker::Unpack_Y(key));
+		}
+		return;
+	}
+	// On Plan::Full (TerrainWatch crater/bridge edits, Spy Satellite/Reveal Map, or legacy shroud-walk),
+	// scan only cells in the current tactical view and mark ONLY rows whose mapped/fog flags actually changed.
+	if (TacticalMap == nullptr || view_rect.Width <= 0 || view_rect.Height <= 0) {
+		return;
+	}
+	Point2D const origin(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+	Point2D const corners[4] = {
+		origin,
+		origin + Point2D(view_rect.Width, 0),
+		origin + Point2D(0, view_rect.Height),
+		origin + Point2D(view_rect.Width, view_rect.Height)
+	};
+	int x0 = n, y0 = n, x1 = -1, y1 = -1;
+	for (Point2D const & pt : corners) {
+		Cell const cell = TacticalMap->Pixel_To_Coord_Absolute(pt).As_Cell();
+		x0 = std::min(x0, int(cell.X));
+		y0 = std::min(y0, int(cell.Y));
+		x1 = std::max(x1, int(cell.X));
+		y1 = std::max(y1, int(cell.Y));
+	}
+	x0 = std::clamp(x0 - 6, 0, n - 1);
+	y0 = std::clamp(y0 - 6, 0, n - 1);
+	x1 = std::clamp(x1 + 6, 0, n - 1);
+	y1 = std::clamp(y1 + 6, 0, n - 1);
+	for (int y = y0; y <= y1; ++y) {
+		if (_TibRevealDue[size_t(y)]) continue;
+		for (int x = x0; x <= x1; ++x) {
+			Cell const c(x, y);
+			if (!Map.Is_Valid(c)) continue;
+			CellClass const & cell = Map[c];
+			uint8_t const mapped = uint8_t(cell.IsMapped) | (uint8_t(cell.IsFogMapped) << 1);
+			if (mapped != (_TibMapped[size_t(y) * n + x] & 3u)) {
+				_TibRevealDue[size_t(y)] = 1;
+				break;
+			}
+		}
+	}
+}
+
+
+// The overlay pass precedes Tib_Update_Field. Only an empty, already explored cell can sprout.
+// Bit 2 of _TibMapped records actual Tiberium overlays so empty GROUND_CRYSTAL/GROUND_SWAMP tiles still sprout cleanly.
+bool GpuTerrain_Was_Open(int x, int y)
+{
+	int const n = FIELD_N;
+	if (!_GroundOn) return true;
+	if (_TibFull || x < 0 || y < 0 || x >= n || y >= n || _TibMapped.size() != size_t(n) * n) return false;
+	size_t const i = size_t(y) * n + x;
+	return (_TibMapped[i] & 1u) != 0u && (_TibMapped[i] & 4u) == 0u;
+}
+
+
+void TerrainLight::Set_Wall_Model(int x, int y, bool modeled)
+{
+	int const n = FIELD_N;
+	if (x < 0 || y < 0 || x >= n || y >= n) return;
+	if (_WallModels.size() != size_t(n) * n) _WallModels.assign(size_t(n) * n, 0);
+	uint8_t & shown = _WallModels[size_t(y) * n + x];
+	if (shown == uint8_t(modeled)) return;
+	shown = uint8_t(modeled);
+	_WallModelDirty[0] = std::min(_WallModelDirty[0], x);
+	_WallModelDirty[1] = std::min(_WallModelDirty[1], y);
+	_WallModelDirty[2] = std::max(_WallModelDirty[2], x + 1);
+	_WallModelDirty[3] = std::max(_WallModelDirty[3], y + 1);
 }
 
 #else // !OPENTS_GPU_TERRAIN

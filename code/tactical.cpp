@@ -48,6 +48,7 @@
 #include "bench.h"
 #include "building.h"
 #include "foundryart.h"
+#include "foundrylogic.h"
 #include "buildgrid.h"
 #include "buildlevelplan.h"
 #include "buildplan.h"
@@ -249,6 +250,7 @@ static int _LightingBridgeW = 0;
 static int _LightingBridgeH = 0;
 
 #if OPENTS_GPU_TERRAIN
+extern void GpuTerrain_Note_Shroud(ShroudSync::Tracker const & tracker, Rect const & view_rect, bool legacy_walk);
 static int _LastTerrainCompareFrame = -1;
 static std::unique_ptr<BSurface> _CmpSurface;
 static std::unique_ptr<ZBuffer> _CmpDepth;
@@ -2381,11 +2383,12 @@ struct GpuLightBodyBox
 	int RoofX = 0;							// Canvas pixels from the canvas centre to the first column's left edge.
 };
 
-static GpuLightBodyBox const & Gpu_Light_Body_Box(BuildingTypeClass const * type, HouseClass const * house)
+static GpuLightBodyBox const & Gpu_Light_Body_Box(BuildingClass const & building)
 {
+	BuildingTypeClass const * type = building.Class;
 	static std::unordered_map<BuildingTypeClass const *, GpuLightBodyBox> _boxes;
 	static GpuLightBodyBox _foundry_box;
-	auto const * foundry = FoundryArt::Select(type, house);
+	auto const * foundry = FoundryArt::Select(building);
 	ShapeSet const * body = foundry != nullptr ? foundry->Body : static_cast<ShapeSet const *>(type->Get_Image_Data());
 	ShapeSet const * bib = foundry != nullptr ? foundry->Apron : type->BibShape;
 	int const w = std::clamp(type->Width(), 1, 16);
@@ -2548,12 +2551,12 @@ static GpuLightBodyBox const & Gpu_Light_Body_Box(BuildingTypeClass const * type
 /// in leptons from the foundation's top corner, the pixels a lepton of height rises, and the blocks of like roof
 /// height. Presentation only; game thread. False when the art could not be read.
 /// </summary>
-bool Collapse_Body_Box(BuildingTypeClass const * type, HouseClass const * house, CollapseSurf::Box & out)
+bool Collapse_Body_Box(BuildingClass const & building, CollapseSurf::Box & out)
 {
-	if (type == NULL) {
+	if (building.Class == NULL) {
 		return false;
 	}
-	GpuLightBodyBox const & box = Gpu_Light_Body_Box(type, house);
+	GpuLightBodyBox const & box = Gpu_Light_Body_Box(building);
 	if (box.Tall <= 0 || box.X1 <= box.X0 || box.Y1 <= box.Y0) {
 		return false;
 	}
@@ -2585,7 +2588,7 @@ static bool Gpu_Light_Blocked(float lx, float ly, float x, float y, void const *
 		if (b == NULL || static_cast<void const *>(b) == owner || b->IsInLimbo || b->Class == NULL || b->Class->IsInvisibleInGame) continue;
 		if (Map.Is_Fogged_Apparent(p) || Map.Is_Shrouded_Apparent(p)) continue;
 		if (pads_open && !b->Class->IsWall) {
-			GpuLightBodyBox const & box = Gpu_Light_Body_Box(b->Class, b->House);
+			GpuLightBodyBox const & box = Gpu_Light_Body_Box(*b);
 			Coord const corner = b->Render_Coord();
 			int const px = c.X - corner.X / CELL_LEPTON;
 			int const py = c.Y - corner.Y / CELL_LEPTON;
@@ -2840,7 +2843,7 @@ static void Gpu_Light_Update_Occluders(void)
 		int const base = Map.Is_Valid(cc) ? static_cast<int>(Map[cc].Height) * LEVEL_LEPTON_H : 0;
 		int const tall = b->Class->IsWall ? 120 : 200 * std::clamp(b->Class->ZHeight, 1, 8);
 		// The tower beams' copy: the body cells only, as high as the art (pads are ground).
-		GpuLightBodyBox const * body = b->Class->IsWall ? NULL : &Gpu_Light_Body_Box(b->Class, b->House);
+		GpuLightBodyBox const * body = b->Class->IsWall ? NULL : &Gpu_Light_Body_Box(*b);
 		int const body_tall = (body != NULL && body->Tall > 0) ? body->Tall : tall;
 		// A wall-like structure (a Firestorm plate, a laser fence section) is a low wall on its cell; its frames are drawn from the cell's top corner.
 		ShapeSet const * const wall_art = b->Class->IsWall ? static_cast<ShapeSet const *>(b->Class->Get_Image_Data()) : NULL;
@@ -5204,8 +5207,16 @@ void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect 
 		 */
 		bool alpha_is_neutral = GpuSprite_Skip_Cpu && ShroudFX_Replaces_Edges() && AlphaBuffer != NULL;
 		if (alpha_is_neutral && !Shroud_Walk_Legacy()) {
+#if OPENTS_GPU_TERRAIN
+			GpuTerrain_Note_Shroud(ShroudSync::Get(), TacticalRect, false);		// Before the walk consumes the list of changed cells.
+#endif
 			Sync_Shroud_Frames(TacticalRect);
 		} else {
+#if OPENTS_GPU_TERRAIN
+			if (GpuSprite_Skip_Cpu) {
+				GpuTerrain_Note_Shroud(ShroudSync::Get(), TacticalRect, true);
+			}
+#endif
 			ShroudSync::Get().Invalidate();
 			Draw_Shroud(TacticalRect, alpha_is_neutral);
 		}
@@ -5748,7 +5759,6 @@ static void Gpu_Gather_Unit_Lights(Tactical & tac, Rect const & ground_clip, flo
 	float const blizz_01 = IonStormClass::Render_Is_Blizzard() ? precip_01 : 0.0f;
 	float const ion_01 = IonStormClass::Render_Ion_Storm();
 	bool const calm_ion = IonStormClass::Render_Ion_Calm();
-	int const nod_side_idx = static_cast<int>(SideClass::From_Name("Nod"));
 	bool const fx_cones_ok = _GpuLights && GpuPost_Fx_Recording() && LogicalSurface == CompositeSurface;
 	long const now = static_cast<long>(Frame);
 	if (now - _LightPruneFrame > TICKS_PER_SECOND * 30 || now < _LightPruneFrame || _LightTracks.size() > 4096) {
@@ -5947,7 +5957,7 @@ static void Gpu_Gather_Unit_Lights(Tactical & tac, Rect const & ground_clip, flo
 		bool const non_vehicle = !infantry && static_cast<UnitClass const *>(obj)->Class->IsNonVehicle;
 		bool const hover = loco_id == CLSID_HoverLocomotion;
 		bool const tracked = obj->Techno_Type_Class()->Speed == SPEED_TRACK;
-		bool const is_nod_side = (nod_side_idx >= 0 && obj->House != NULL && obj->House->Class != NULL && static_cast<int>(obj->House->Class->Side) == nod_side_idx);
+		bool const is_nod_side = ProductionFaction::Nod_Look(obj->ActLike, obj->House);
 		InfantryClass const * inf_obj = infantry ? static_cast<InfantryClass const *>(obj) : NULL;
 		bool const is_prone = (inf_obj != NULL && inf_obj->IsProne);
 
@@ -7400,13 +7410,21 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 				 */
 				if (_GpuLights) {
 					float const zpx = Gpu_Light_ZPix();
+					auto const hidden = [](ObjectClass const & obj) {
+						if (!obj.IsActive || obj.IsInLimbo || !obj.IsDown) return true;
+						if (MainWindow && !Debug_Map && obj.Visual_Character() == VISUAL_HIDDEN) return true;
+						if (obj.RTTI != RTTI_BUILDING) return false;
+						auto const * type = static_cast<BuildingClass const &>(obj).Class;
+						return type == nullptr || type->IsInvisibleInGame;
+					};
 					for (int ai = 0; ai < AlphaShapes.Count(); ai++) {
 						AlphaShapeClass const * ashp = AlphaShapes[ai];
-						if (ashp == NULL || ashp->IsToDelete || ashp->Owner == NULL || !Gpu_Alpha_Image_Is_Light(ashp)) continue;
+						if (ashp == NULL || ashp->IsToDelete || ashp->Owner == NULL || hidden(*ashp->Owner) || !Gpu_Alpha_Image_Is_Light(ashp)) continue;
 						if (ashp->Owner->RTTI == RTTI_BUILDING && Building3D::Has_Custom_Lights(*static_cast<BuildingClass const *>(ashp->Owner))) continue;
 						if (ashp->Owner->RTTI == RTTI_ANIM) {
 							AnimClass const & anim = *static_cast<AnimClass const *>(ashp->Owner);
 							BuildingClass const * owner = anim.IsBuildingAnim ? anim.Building_Owner() : nullptr;
+							if (owner && hidden(*owner)) continue;
 							if (owner && ((Building3D::Hides_Building_Anim(anim, *owner) && !Building3D::Shows_Sign(anim, *owner)) || Vehicle3D::Hides_Building_Anim(anim, *owner))) continue;
 						}
 						AlphaLight::Profile const & ap = Alpha_Light_Profile(Alpha_Image_Of(ashp));
@@ -12475,8 +12493,7 @@ void Tactical::Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect)
 	}
 	Point2D pixel;
 	if (TacticalMap->Coord_To_Pixel(object->Center_Coord(), pixel)) {
-		bool const talk_bubble = (TechnoClass::TalkBubbleOwner == tech && TechnoClass::TalkBubbleType > 0 && (int)TechnoClass::TalkBubbleTimer > 0);
-		bool const need_scope = !(GpuSprite_Skip_Cpu && UnitInd_Active() && !talk_bubble);
+		bool const need_scope = !UnitInd_Active();
 		if (need_scope) {
 			VideoUiScope scope;	// Selection brackets, health bar, pips: interface (weather_audit.md section 9).
 			Ui_Scope_Object(object, pixel);

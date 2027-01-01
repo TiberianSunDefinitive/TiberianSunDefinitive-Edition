@@ -138,6 +138,45 @@ void Test_Repeat_Track(void)
 	Check(Should_Repeat_Track(false, true, true, false, true), "loop-current loops any track under shuffle");
 }
 
+void Test_Auto_Queue_And_Ion_Storm_End(void)
+{
+	// Main_Loop auto-queue must only fire when truly idle with THEME_NONE queued.
+	Check(Should_Auto_Queue_Music(THEME_NONE, THEME_NONE, false), "auto-queues when idle with THEME_NONE pending");
+	Check(!Should_Auto_Queue_Music(THEME_NONE, THEME_QUIET, false), "does not clobber queued THEME_QUIET (-3)");
+	Check(!Should_Auto_Queue_Music(THEME_NONE, THEME_PICK_ANOTHER, false), "does not re-queue while THEME_PICK_ANOTHER (-2) is pending");
+	Check(!Should_Auto_Queue_Music(THEME_NONE, THEME_IONSTORM, false), "does not overwrite a queued track");
+	Check(!Should_Auto_Queue_Music(THEME_NONE, THEME_NONE, true), "does not auto-queue when repeat-off list ended");
+	Check(!Should_Auto_Queue_Music(THEME_VALVES1B, THEME_NONE, false), "does not auto-queue while a track is playing");
+
+	// Ion_Storm_End must preserve THEME_QUIET and trigger tracks, resume active storm, and cancel queued storm.
+	Check(Classify_Ion_Storm_End_Music(THEME_NONE, THEME_IONSTORM, THEME_NONE) == ION_END_LEAVE_ALONE,
+		"missing IONSTORM theme leaves music alone");
+	Check(Classify_Ion_Storm_End_Music(THEME_IONSTORM, THEME_IONSTORM, THEME_NONE) == ION_END_STOP_AND_RESUME,
+		"active IONSTORM with THEME_NONE queued stops and resumes");
+	Check(Classify_Ion_Storm_End_Music(THEME_IONSTORM, THEME_IONSTORM, THEME_PICK_ANOTHER) == ION_END_STOP_AND_RESUME,
+		"active IONSTORM with THEME_PICK_ANOTHER queued stops and resumes");
+	Check(Classify_Ion_Storm_End_Music(THEME_IONSTORM, THEME_IONSTORM, THEME_IONSTORM) == ION_END_STOP_AND_RESUME,
+		"active repeating IONSTORM stops and resumes");
+	Check(Classify_Ion_Storm_End_Music(THEME_IONSTORM, THEME_IONSTORM, THEME_QUIET) == ION_END_LEAVE_ALONE,
+		"active IONSTORM fading to THEME_QUIET is not overridden");
+	Check(Classify_Ion_Storm_End_Music(THEME_IONSTORM, THEME_IONSTORM, THEME_VALVES1B) == ION_END_LEAVE_ALONE,
+		"active IONSTORM fading to a trigger track is not overridden");
+	Check(Classify_Ion_Storm_End_Music(THEME_IONSTORM, THEME_NONE, THEME_IONSTORM) == ION_END_CANCEL_QUEUED,
+		"queued IONSTORM while idle is cancelled when the storm ends");
+	Check(Classify_Ion_Storm_End_Music(THEME_IONSTORM, THEME_VALVES1B, THEME_PICK_ANOTHER) == ION_END_LEAVE_ALONE,
+		"another track playing during storm is left alone");
+
+	// Empty-playlist retry deadline handles normal progression and 32-bit tick wraparound.
+	Check(!Retry_Elapsed(1000UL, 2000UL), "retry waits before deadline");
+	Check(Retry_Elapsed(2000UL, 2000UL), "retry fires at exact deadline");
+	Check(Retry_Elapsed(2500UL, 2000UL), "retry fires after deadline");
+	unsigned long const wrapped_deadline = 0xFFFFFF00UL + 1000UL;
+	Check(!Retry_Elapsed(0xFFFFFFF0UL, wrapped_deadline), "retry waits across 32-bit wrap before rollover");
+	Check(!Retry_Elapsed(wrapped_deadline - 1UL, wrapped_deadline), "retry waits one ms before wrapped deadline");
+	Check(Retry_Elapsed(wrapped_deadline, wrapped_deadline), "retry fires at wrapped deadline");
+	Check(Retry_Elapsed(wrapped_deadline + 50UL, wrapped_deadline), "retry fires after wrapped deadline");
+}
+
 }
 
 int main(void)
@@ -148,6 +187,7 @@ int main(void)
 	Test_Aud_Length();
 	Test_Suspend_Fade();
 	Test_Repeat_Track();
+	Test_Auto_Queue_And_Ion_Storm_End();
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

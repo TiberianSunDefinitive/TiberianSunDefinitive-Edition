@@ -75,11 +75,26 @@ namespace HudAudioLogic
 		return(true);
 	}
 
+	enum BridgeDepthKind {
+		BRIDGE_DEPTH_NONE = 0,
+		BRIDGE_DEPTH_ROAD = 1,			// Standard -2 road/wood/narrow/suspension/low bridge deck & -2.15 3D rail span.
+		BRIDGE_DEPTH_RAIL_TROUGH = 2,	// 3D rail bridge head trough (-4.15).
+		BRIDGE_DEPTH_ELEVATED_RAIL = 3	// 2D elevated rail viaduct (-6.0).
+	};
+
 	// Encodes the world-depth code passed to UnitInd_Bracket for occluded rear edges of 3D building selection boxes.
-	inline float Rear_Bracket_Depth_Code(bool rear, float ground_row, int coord_z, int base_z)
+	inline float Rear_Bracket_Depth_Code(bool rear, float ground_row, int coord_z, int base_z, BridgeDepthKind bridge = BRIDGE_DEPTH_NONE)
 	{
 		if (!rear) return(0.0f);
-		float const bias = (coord_z <= base_z) ? -2.0f : 2.0f;
+		float bias = 2.0f;
+		if (coord_z <= base_z) {
+			switch (bridge) {
+				case BRIDGE_DEPTH_ROAD:          bias = -3.25f; break;
+				case BRIDGE_DEPTH_RAIL_TROUGH:   bias = -5.0f;  break;
+				case BRIDGE_DEPTH_ELEVATED_RAIL: bias = -7.0f;  break;
+				default:                         bias = -2.0f;  break;
+			}
+		}
 		return(std::clamp(32768.0f - ground_row + bias, 1.0f, 65534.0f));
 	}
 }

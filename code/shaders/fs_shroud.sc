@@ -218,11 +218,13 @@ void main()
 	// 0 .. 1 level, with half a level taken back out of the haze to keep the mean. (The
 	// derivative is taken before the discard below so every pixel of a quad has one.)
 	float g = saturate(fwidth(alpha) * Grid_Density() * 80.0) * u_shRamp.z;
-	if (alpha >= 0.99999 && dark <= 0.0) {
+	float haze_amt = max(dark, veil);
+	if (alpha >= 0.99999 && haze_amt <= 0.0) {
 		discard;
 	}
 	// The cloud is a slow gradient of dark values, which bands in 8 bits without dither, and so does the haze.
-	g = dark > 0.0 || veil > 0.0 ? u_shRamp.z : g;
+	// Scale dither smoothly over the first 1/255 of opacity so sub-LSB edges never pop to a full 1-LSB step.
+	g = max(g, saturate(haze_amt * 255.0) * u_shRamp.z);
 	vec3 haze = v_color0.rgb * (dark * m.r) + u_shHaze.rgb * (veil * (0.76 + 0.4 * m.r));
 	float n = frac(52.9829189 * frac(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
 	haze = max(haze - vec3_splat(0.5 / 255.0 * g), vec3_splat(0.0)) + vec3_splat(n * g / 255.0);

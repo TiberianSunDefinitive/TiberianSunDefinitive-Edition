@@ -2765,6 +2765,22 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 			int alpha = snow_theater ? int(max_alpha * MechPrint::Fade(m.RemainingFrames, m.InitialLifetime)) : (max_alpha * m.RemainingFrames) / m.InitialLifetime;
 			if (alpha <= 2) continue;
 
+			if (gpu && Options.HdArtwork && GpuCfx_Recording()) {
+				// The distance-based snow prints in ShaderFX already cover clear and rough snow tiles.
+				if (snow_theater && (land == LAND_CLEAR || land == LAND_ROUGH)) continue;
+				if (GpuCfx_Can_Record()) {
+					bool slope;
+					double const height = Track_Ground_Z(m.Location.X, m.Location.Y, on_bridge, ground_z, slope);
+					float x, y;
+					TrackMath::Project_World(m.Location.X, m.Location.Y, height, tac_x, tac_y, x, y);
+					float const z = slope ? -float(height * TrackMath::Z_PX_PER_LEPTON) - TrackMath::DEPTH_MARGIN_SLOPE
+						: TrackMath::Corner_Depth_Cfx_Offset(Vfx_Mark_Depth(y), y);
+					GpuCfx_Boot_Print(x, y, z, float(DirType(m.Facing).As_Radian()), m.LeftFoot, false,
+						_GpuShade, float(alpha) / 256.0f, sun_x, sun_y);
+					continue;
+				}
+			}
+
 			DirType side_dir(static_cast<Dir256>((static_cast<int>(m.Facing) + (m.LeftFoot ? 192 : 64)) & 0xFF));
 			DirType fwd_dir(m.Facing);
 			DirType back_dir(static_cast<Dir256>((static_cast<int>(m.Facing) + 128) & 0xFF));

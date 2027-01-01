@@ -11,11 +11,14 @@
 // docs/gpu_combat_effects.md). Render-only: nothing here reads game state or reads back.
 
 #include "gpucfx.h"
+#include "gputerrain.h"
+#include "unitind.h"
 #include "zoomdetail.h"
 #include "cfxdepth.h"
 #include "gpurectclamp.h"
 #include "sceneview.h"
 #include "frameprof.h"
+#include "trackmath.h"
 #include "transientbuf.h"
 #include "devoptions.h"
 
@@ -66,6 +69,7 @@ bool _Tried = false;
 std::vector<CfxVertex> _Verts[GPU_CFX_LISTS];
 std::vector<uint8_t> _Blends[GPU_CFX_LISTS];
 int _Quads = 0;
+bool _ZoomPrints = false;
 bool _WantsAir = false;						// A shape of this frame is covered by the fliers (GPU_CFX_FLIER).
 bgfx::TextureHandle _AirDepth = BGFX_INVALID_HANDLE;	// Not ours: the sprite layer's (GpuCfx_Set_Air_Depth).
 int _AirDepthW = 0;
@@ -249,6 +253,7 @@ void GpuCfx_Shutdown(void)
 		_Blends[l].clear();
 	}
 	_Quads = 0;
+	_ZoomPrints = false;
 	_WantsAir = false;
 	_AirDepth = BGFX_INVALID_HANDLE;
 	_Ready = false;
@@ -306,6 +311,7 @@ void GpuCfx_Begin_Frame(void)
 		_Blends[l].clear();
 	}
 	_Quads = 0;
+	_ZoomPrints = false;
 	_WantsAir = false;
 }
 
@@ -450,6 +456,41 @@ void GpuCfx_Quad(GpuCfxShape const & s, float const (&x)[4], float const (&y)[4]
 }
 
 
+void GpuCfx_Boot_Print(float cx, float cy, float depth, float heading, bool left, bool snow,
+	float const (&shade)[3], float alpha, float sun_x, float sun_y)
+{
+	float const fx = std::cos(heading), fy = -std::sin(heading);
+	float const side = left ? 1.0f : -1.0f;
+	float const lx = side * fy, ly = -side * fx;
+	// The sole lies about twelve leptons from the walking centre line in the CIV1 and E1 clips.
+	constexpr float STANCE = 12.0f;
+	float const across[4] = { -12.0f, 12.0f, 12.0f, -12.0f };
+	float const along[4] = { -20.0f, -20.0f, 20.0f, 20.0f };
+	float x[4], y[4];
+	float const z[4] = { depth, depth, depth, depth };
+	for (int i = 0; i < 4; ++i) {
+		float const dx = fx * along[i] + lx * (STANCE + across[i]);
+		float const dy = fy * along[i] + ly * (STANCE + across[i]);
+		TrackMath::Project_World(dx, dy, 0.0, -cx, -cy, x[i], y[i]);
+	}
+
+	GpuCfxShape s;
+	s.List = GPU_CFX_GROUND;
+	s.Blend = GPU_CFX_ALPHA;
+	s.Kind = GPU_CFX_BOOT;
+	s.R = shade[0];
+	s.G = shade[1];
+	s.B = shade[2];
+	s.A = alpha;
+	// Rotate the ground light into the mirrored sole's axes before the view flattens the ground.
+	float const k = 0.70710678f * std::clamp(Dev_Look(DEVLOOK_RELIEF), 0.0f, 1.5f);
+	s.P[0] = k * ((lx - ly) * sun_x + (lx + ly) * sun_y);
+	s.P[1] = k * ((fx - fy) * sun_x + (fx + fy) * sun_y);
+	s.P[2] = snow ? 1.0f : 0.0f;
+	GpuCfx_Quad(s, x, y, across, along, z);
+}
+
+
 void GpuCfx_Corners(int list, int blend, int kind, GpuCfxCorner const (&corners)[4])
 {
 	GpuCfxShape s;
@@ -540,7 +581,16 @@ bool GpuCfx_Terrain_Copy_Bounds(float & x0, float & y0, float & x1, float & y1)
 }
 
 
-void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness, uint16_t ground_tex_idx, int ground_w, int ground_h, int ground_ss)
+extern bool Backend_Zoom_Detail_Due(void);
+
+
+bool GpuCfx_Has_Zoomed_Prints(void)
+{
+	return _ZoomPrints;
+}
+
+
+static void Submit_Cfx(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness, uint16_t ground_tex_idx, int ground_w, int ground_h, int ground_ss, float zx, float zy, bool zoom, int scene_wx = 0, int scene_wy = 0)
 {
 	FrameProf::Scope prof(FrameProf::S_Cfx_Sub);
 	if (!_Ready || list < 0 || list >= GPU_CFX_LISTS) {
@@ -550,6 +600,9 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 	std::vector<uint8_t> const & blends = _Blends[list];
 	int const quads = int(blends.size());
 	if (quads <= 0 || verts.size() < size_t(quads) * 4u) {
+		if (list == GPU_CFX_GROUND && !zoom) {
+			_ZoomPrints = false;
+		}
 		return;
 	}
 	bool const light = (list == GPU_CFX_LIGHT);
@@ -557,21 +610,39 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 		return;
 	}
 	bool const shader_test = depth_tex_idx != bgfx::kInvalidHandle && w > 0 && h > 0;
+	// A boot is only a few texels wide on a 1x tactical surface. When the world target is already
+	// supersampled (world_ss > 1), rasterize directly into it in GPU_CFX_GROUND; otherwise defer
+	// to VIEW_ZOOM under the native-res 3D models.
+	if (list == GPU_CFX_GROUND && !zoom) {
+		bool const want_zoom = GpuTerrain_Get_World_Supersample() <= 1
+			&& UnitInd_Is_Zoomed() && Backend_Zoom_Detail_Due() && GpuTerrain_World_Depth_Sampleable();
+		_ZoomPrints = false;
+		if (want_zoom) {
+			for (int i = 0; i < quads; ++i) {
+				if (verts[size_t(i) * 4u].Kind == GPU_CFX_BOOT) {
+					_ZoomPrints = true;
+					break;
+				}
+			}
+		}
+	}
+	auto deferred = [&](int i) { return list == GPU_CFX_GROUND && _ZoomPrints && verts[size_t(i) * 4].Kind == GPU_CFX_BOOT; };
 	bool const have_ground = !light && ground_tex_idx != bgfx::kInvalidHandle && ground_w > 0 && ground_h > 0;
 	float const view[4] = { dx, dy, 0.0f, bgfx::getCaps()->homogeneousDepth ? 1.0f : 0.0f };
-	float const depth[4] = { dx, dy, w > 0 ? 1.0f / float(w) : 0.0f, h > 0 ? 1.0f / float(h) : 0.0f };
+	float const depth[4] = { dx, dy, w > 0 ? 1.0f / (w * zx) : 0.0f, h > 0 ? 1.0f / (h * zy) : 0.0f };
 	float const mode[4] = { shader_test && light ? 1.0f : 0.0f, 1.0f, 1.0f / float(std::max(ground_ss, 1)), shader_test && !light ? 1.0f : 0.0f };
 	float const ground[4] = {
-		have_ground ? 1.0f / float(ground_w) : 0.0f,
-		have_ground ? 1.0f / float(ground_h) : 0.0f,
+		have_ground ? (zoom ? float(w) : 1.0f) / float(ground_w) : 0.0f,
+		have_ground ? (zoom ? float(h) : 1.0f) / float(ground_h) : 0.0f,
 		have_ground ? 1.0f : 0.0f,
 		bgfx::getCaps()->originBottomLeft ? 1.0f : 0.0f
 	};
 	// The fliers' depth lies on the world target, which is this list's own target or stands at (dx, dy) in it.
-	bool const have_air = bgfx::isValid(_AirDepth) && _AirDepthW > 0 && _AirDepthH > 0 && list != GPU_CFX_GROUND && (!light || (w > 0 && h > 0));
+	// In zoom boot mode s_cfxGround carries the scene alpha mask and u_cfxAir.xy carries its world origin UV (z = 0).
+	bool const have_air = !zoom && bgfx::isValid(_AirDepth) && _AirDepthW > 0 && _AirDepthH > 0 && list != GPU_CFX_GROUND && (!light || (w > 0 && h > 0));
 	float const air[4] = {
-		light ? dx : 0.0f,
-		light ? dy : 0.0f,
+		zoom ? (have_ground ? float(scene_wx) / float(ground_w) : 0.0f) : (light ? dx : 0.0f),
+		zoom ? (have_ground ? float(scene_wy) / float(ground_h) : 0.0f) : (light ? dy : 0.0f),
 		have_air ? 1.0f / float(shader_test ? w : _AirDepthW) : 0.0f,
 		have_air ? 1.0f / float(shader_test ? h : _AirDepthH) : 0.0f
 	};
@@ -582,9 +653,13 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 
 	int run = 0;
 	while (run < quads) {
+		if (deferred(run) != zoom) {
+			++run;
+			continue;
+		}
 		uint8_t const blend = blends[size_t(run)];
 		int end = run + 1;
-		while (end < quads && end - run < 16000 && blends[size_t(end)] == blend) {
+		while (end < quads && end - run < 16000 && blends[size_t(end)] == blend && deferred(end) == zoom) {
 			++end;
 		}
 		int const count = end - run;
@@ -598,10 +673,12 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 		bgfx::allocTransientIndexBuffer(&tib, uint32_t(count) * 6u);
 		CfxVertex * dst = reinterpret_cast<CfxVertex *>(tvb.data);
 		std::memcpy(dst, verts.data() + size_t(run) * 4u, size_t(count) * 4u * sizeof(CfxVertex));
-		if (dx != 0.0f || dy != 0.0f) {
+		if (zoom || dx != 0.0f || dy != 0.0f) {
 			for (int i = 0; i < count * 4; ++i) {
-				dst[i].X += dx;
-				dst[i].Y += dy;
+				// vs_cfx subtracts the row relative to dy. Undo the extra rows in its depth offset.
+				if (zoom) dst[i].Z += dst[i].Y * (zy - 1.0f);
+				dst[i].X = dst[i].X * zx + dx;
+				dst[i].Y = dst[i].Y * zy + dy;
 			}
 		}
 		uint16_t * idx = reinterpret_cast<uint16_t *>(tib.data);
@@ -614,7 +691,7 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 			idx[i * 6 + 4] = uint16_t(base + 2);
 			idx[i * 6 + 5] = uint16_t(base + 3);
 		}
-		bool const dim = light && brightness < 0.999f;
+		bool const dim = (light || zoom) && brightness < 0.999f;
 		uint64_t const one_src = dim ? BGFX_STATE_BLEND_FACTOR : BGFX_STATE_BLEND_ONE;
 		uint32_t rgba = 0u;
 		uint64_t state = BGFX_STATE_WRITE_RGB;
@@ -632,9 +709,10 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 		if (!light && !shader_test) {
 			state |= BGFX_STATE_DEPTH_TEST_LESS;
 		}
+		uint32_t const ground_flags = (zoom ? BGFX_SAMPLER_POINT : 0u) | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 		auto const bind = [&]() {
 			bgfx::setTexture(0, _DepthSampler, dtex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
-			bgfx::setTexture(1, _GroundSampler, gtex, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+			bgfx::setTexture(1, _GroundSampler, gtex, ground_flags);
 			bgfx::setTexture(2, _GasSampler, gas, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 			bgfx::setTexture(3, _AirSampler, atex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 			bgfx::setUniform(_AirParams, air);
@@ -651,7 +729,11 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 				bgfx::setState(state, rgba);
 			}
 		};
-		if (pieces == nullptr || piece_count <= 0) {
+		if (zoom) {
+			bgfx::setScissor(uint16_t(pieces->X0), uint16_t(pieces->Y0), uint16_t(pieces->X1 - pieces->X0), uint16_t(pieces->Y1 - pieces->Y0));
+			bind();
+			bgfx::submit(bgfx::ViewId(view_id), _Program);
+		} else if (pieces == nullptr || piece_count <= 0) {
 			bind();
 			bgfx::submit(bgfx::ViewId(view_id), _Program);
 		} else {
@@ -668,4 +750,19 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 		}
 		run = end;
 	}
+}
+
+
+void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness, uint16_t ground_tex_idx, int ground_w, int ground_h, int ground_ss)
+{
+	Submit_Cfx(list, view_id, dx, dy, pieces, piece_count, depth_tex_idx, w, h, brightness, ground_tex_idx, ground_w, ground_h, ground_ss, 1.0f, 1.0f, false);
+}
+
+
+void GpuCfx_Submit_Zoomed_Prints(uint16_t view, float ox, float oy, float zx, float zy, int w, int h,
+	GpuPostRect const & clip, uint16_t depth_idx, uint16_t scene_idx, int scene_w, int scene_h,
+	int world_x, int world_y, float brightness)
+{
+	if (!_ZoomPrints || depth_idx == bgfx::kInvalidHandle || w <= 0 || h <= 0 || clip.X1 <= clip.X0 || clip.Y1 <= clip.Y0) return;
+	Submit_Cfx(GPU_CFX_GROUND, view, ox, oy, &clip, 1, depth_idx, w, h, brightness, scene_idx, scene_w, scene_h, 1, zx, zy, true, world_x, world_y);
 }

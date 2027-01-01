@@ -102,6 +102,7 @@ $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
  *                 age = flags + 0.5 (bit 0 tracked, 1 join_start, 2 join_end, 3 snow displacement, 4 paved/bridge),
  *                 time = wetness 0..1 (soil) or signed turn-plow bias -1..1 (snow),
  *                 p2 = sun projection across strip -1..1, p3 = per-corner relief strength 0..1, p4 = night shade luma
+ * 46 boot          xy = (outward, forward) in leptons, p0 / p1 = ground light in sole axes, p2 = snow, rgb = daylight tint
  */
 SAMPLER2D(s_cfxDepth, 0);
 SAMPLER2D(s_cfxGround, 1);
@@ -1094,16 +1095,29 @@ void main()
 	bool world = u_cfxMode.w > 0.5;
 	bool test_light = u_cfxMode.x > 0.5 && !(kind > 20.5 && kind < 21.5) && (kind < 36.5 || (kind > 43.5 && kind < 44.5));
 	if ((world || test_light) && v_texcoord2.x > 0.0) {
-		vec2 pos = world ? gl_FragCoord.xy * u_cfxMode.z : Grid_Px(gl_FragCoord.xy);
+		vec2 raw_frag = vec2(gl_FragCoord.x, u_cfxGround.w > 0.5 ? (u_viewRect.w - gl_FragCoord.y) : gl_FragCoord.y);
+		vec2 pos = world ? raw_frag * u_cfxMode.z : Grid_Px(raw_frag);
 		vec2 uv = (pos - u_cfxDepth.xy) * u_cfxDepth.zw;
 		if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
-			gap = (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0;
+			if (kind > 45.5 && u_cfxGround.z > 0.5) {
+				vec2 suv = u_cfxAir.xy + uv * u_cfxGround.xy;
+				if (u_cfxGround.w > 0.5) {
+					suv.y = 1.0 - suv.y;
+				}
+				if (texture2DLod(s_cfxGround, suv, 0.0).a > 0.5 / 255.0) {
+					discard;
+				}
+			}
+			vec2 duv = (u_cfxGround.w > 0.5) ? vec2(uv.x, 1.0 - uv.y) : uv;
+			gap = (texture2DLod(s_cfxDepth, duv, 0.0).r - v_texcoord2.x) * 65535.0;
 			bool cloud = world && (abs(kind - 6.0) < 0.5 || abs(kind - 8.0) < 0.5);
 			bool burst = abs(kind - 29.0) < 0.5 && (v_texcoord2.y < 1.5 || v_texcoord2.y > 3.5);
 			bool water = abs(kind - 26.0) < 0.5 && v_texcoord2.y < 0.5;
 			if (gap <= 0.0 && !(cloud || burst || water)) {
 				discard;
 			}
+		} else if (kind > 45.5 && u_cfxGround.z > 0.5) {
+			discard;
 		}
 	}
 
@@ -1112,9 +1126,11 @@ void main()
 		bool jet = kind > 14.5 && kind < 15.5 && v_texcoord2.y > 0.0;
 		bool other = v_texcoord2.w > 63.5 && v_texcoord2.w < 64.5 && ((kind > 6.5 && kind < 7.5) || (kind > 10.5 && kind < 11.5) || (kind > 34.5 && kind < 35.5));
 		if (jet || other) {
-			vec2 uv = ((world ? gl_FragCoord.xy * u_cfxMode.z : Grid_Px(gl_FragCoord.xy)) - u_cfxAir.xy) * u_cfxAir.zw;
+			vec2 raw_frag = vec2(gl_FragCoord.x, u_cfxGround.w > 0.5 ? (u_viewRect.w - gl_FragCoord.y) : gl_FragCoord.y);
+			vec2 uv = ((world ? raw_frag * u_cfxMode.z : Grid_Px(raw_frag)) - u_cfxAir.xy) * u_cfxAir.zw;
 			float own = v_texcoord2.x + (jet ? v_texcoord1.z : v_texcoord2.z) / 65535.0;
-			if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0 && !(own < texture2DLod(s_cfxAir, uv, 0.0).r)) {
+			vec2 auv = (u_cfxGround.w > 0.5) ? vec2(uv.x, 1.0 - uv.y) : uv;
+			if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0 && !(own < texture2DLod(s_cfxAir, auv, 0.0).r)) {
 				discard;
 			}
 		}
@@ -1454,6 +1470,27 @@ void main()
 		vec3 rgb = (dcol * la + wcol * wa + trough_col * da) * scale_a;
 		gl_FragColor = vec4(rgb, alpha);
 		return;
+	} else if (kind > 45.5) {
+		// The toe curves inwards and the arch leaves a gap ahead of the narrower heel.
+		bool heel = p.y < -4.5;
+		float waist = 1.0 - smoothstep(-3.0, 4.0, p.y);
+		vec2 q = heel ? p - vec2(0.35, -10.0) : p - vec2(0.8 * waist - 0.45, 5.5);
+		vec2 half_size = heel ? vec2(4.8, 4.0) : vec2(6.0 - waist, 8.5);
+		float radius = heel ? 2.0 : mix(2.0, 4.8, smoothstep(3.0, 9.0, p.y));
+		vec2 e = abs(q) - half_size + vec2_splat(radius);
+		vec2 wall = max(e, vec2_splat(0.0)) * sign(q);
+		float d = length(wall) + min(max(e.x, e.y), 0.0) - radius;
+		vec2 n = wall / max(length(wall), 0.01);
+		float aa = clamp(0.50 * dot(abs(n), vec2(fw_u, fw_v)), 0.30, 5.0);
+		float pressed = 1.0 - smoothstep(-aa, aa, d);
+		float lip = (1.0 - smoothstep(0.15, 1.55 + aa, abs(d))) * (1.0 - smoothstep(3.0, 9.0, max(fw_u, fw_v)));
+		float facing = clamp(dot(n, vec2(p0, p1)), -1.0, 1.0);
+		float shade = max(facing, 0.0) * lip;
+		float rim = max(-facing, 0.0) * lip;
+		vec3 floor_col = mix(vec3(0.16, 0.135, 0.105), vec3(0.32, 0.40, 0.50), p2);
+		vec3 rim_col = mix(vec3(0.72, 0.66, 0.56), vec3(0.96, 0.98, 1.00), p2);
+		col *= mix(floor_col * (1.0 - 0.4 * shade), rim_col, rim);
+		a = (0.61 + 0.30 * shade) * pressed + 0.45 * (1.0 - pressed) * rim;
 	} else if (kind > 44.5) {
 		// Vehicle ground tracks (partsys.cpp, trackmath.h): single-pass shaded soil/road rut ribbon,
 		// or screen-space drifted snow displacement (s_cfxGround) with smooth rock/road transition fading.

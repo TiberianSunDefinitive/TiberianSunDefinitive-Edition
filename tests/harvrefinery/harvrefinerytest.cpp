@@ -1,5 +1,6 @@
 #include "harvrefinery.h"
 #include "foundrylogic.h"
+#include "barracksflaglogic.h"
 
 #include <cstdio>
 
@@ -16,6 +17,91 @@ void Check(bool ok, char const * expr, int line)
 }
 
 #define CHECK(expr) Check((expr), #expr, __LINE__)
+
+void Test_Production_Faction()
+{
+	using namespace ProductionFaction;
+	int const both = GDI | NOD;
+	CHECK(Shared(both));
+	CHECK(!Shared(GDI) && !Shared(NOD));
+	for (HousesType owner : {HOUSE_GOOD, HOUSE_BAD}) {
+		HousesType const other = owner == HOUSE_GOOD ? HOUSE_BAD : HOUSE_GOOD;
+		int const exclusive = other == HOUSE_GOOD ? GDI : NOD;
+
+		// A captured barracks or war factory retains its roster even when built by the other side.
+		CHECK(Producer(exclusive, owner) == other);
+		CHECK(Product(both, Producer(exclusive, owner), owner) == other);
+		CHECK(Product(exclusive, owner, other) == other);
+
+		// A captured yard builds a refinery whose free harvester belongs to the same faction.
+		HousesType const yard = Producer(both, other);
+		HousesType const refinery = Product(both, yard, owner);
+		HousesType const harvester = Product(both, Producer(both, refinery), owner);
+		CHECK(yard == other && refinery == other && harvester == other);
+		CHECK(Nod_Look(harvester, owner == HOUSE_BAD) == (other == HOUSE_BAD));
+
+		CHECK(Priority(other, owner, false, false) > -1);
+		CHECK(Priority(owner, owner, false, false) > Priority(other, owner, false, false));
+		CHECK(Priority(other, owner, true, false) > Priority(owner, owner, false, false));
+		CHECK(Priority(other, owner, false, true) > Priority(owner, owner, true, false));
+		CHECK(Product(both, HOUSE_NONE, owner) == owner);
+		CHECK(Nod_Look(HOUSE_NONE, owner == HOUSE_BAD) == (owner == HOUSE_BAD));
+	}
+	CHECK(Producer(1 << HOUSE_NEUTRAL, HOUSE_BAD) == HOUSE_NONE);
+	CHECK(Product(both, HOUSE_MUTANT, HOUSE_GOOD) == HOUSE_GOOD);
+
+	// A Nod owner raises its flag over GAPILE while the recruits still use GDI art.
+	CHECK(BarracksFlagLogic::Use_Nod_Flag(false, false, true));
+	CHECK(!Nod_Look(Product(both, Producer(GDI, HOUSE_BAD), HOUSE_BAD), true));
+
+	// Exclusive-owner types keep their own cameo faction across cross-faction capture in Definitive mode:
+	// MOBWARG / DGWEAP / GADEPT / GDISILO (Owner=GDI) stay GDI; MOBWARN / DNWEAP / Nod-only GASILO (Owner=Nod) stay Nod.
+	for (bool owner_nod : {false, true}) {
+		for (HousesType active : {HOUSE_NONE, HOUSE_GOOD, HOUSE_BAD}) {
+			CHECK(!Nod_Cameo_Decision(GDI, true, active, owner_nod));
+			CHECK(Nod_Cameo_Decision(NOD, true, active, owner_nod));
+			// Shared types (e.g. shared GASILO, PROC, E1) follow the active producer/object look, falling back to owner.
+			bool const expected_shared = active == HOUSE_BAD || (active == HOUSE_NONE && owner_nod);
+			CHECK(Nod_Cameo_Decision(both, true, active, owner_nod) == expected_shared);
+		}
+		// Classic mode preserves owner-based cameo fallback when no explicit object look overrides it.
+		CHECK(Nod_Cameo_Decision(GDI, false, HOUSE_NONE, owner_nod) == owner_nod);
+		CHECK(Nod_Cameo_Decision(NOD, false, HOUSE_NONE, owner_nod) == owner_nod);
+		// Neutral/Mutant-only types fall back to owner when Producer returns HOUSE_NONE.
+		CHECK(Nod_Cameo_Decision(1 << HOUSE_NEUTRAL, true, HOUSE_NONE, owner_nod) == owner_nod);
+	}
+
+	// Primary factory suppression applies only to per-factory queue kinds (Infantry/Unit),
+	// never to Construction Yards (RTTI_BUILDINGTYPE) or Helipads (RTTI_AIRCRAFTTYPE).
+	CHECK(!Uses_Per_Factory_Queue(true, RTTI_BUILDINGTYPE));
+	CHECK(!Uses_Per_Factory_Queue(true, RTTI_AIRCRAFTTYPE));
+	CHECK(Uses_Per_Factory_Queue(true, RTTI_INFANTRYTYPE));
+	CHECK(Uses_Per_Factory_Queue(true, RTTI_UNITTYPE));
+	CHECK(!Uses_Per_Factory_Queue(true, RTTI_NONE));
+	CHECK(!Uses_Per_Factory_Queue(false, RTTI_INFANTRYTYPE));
+	CHECK(!Uses_Per_Factory_Queue(false, RTTI_UNITTYPE));
+	CHECK(!Uses_Per_Factory_Queue(false, RTTI_BUILDINGTYPE));
+
+	// Neutral/Special/Mutant houses with campaign ActsLike=0 stay non-combat; Side=GDI + ActsLike=1 resolves Nod.
+	CHECK(House_Origin(HOUSE_NEUTRAL, SIDE_CIVILIAN, true, HOUSE_GOOD) == HOUSE_NEUTRAL);
+	CHECK(House_Origin(HOUSE_MUTANT, SIDE_MUTANT, true, HOUSE_GOOD) == HOUSE_MUTANT);
+	CHECK(House_Origin(HousesType(5), SIDE_CIVILIAN, false, HOUSE_GOOD) == HOUSE_NEUTRAL);
+	CHECK(House_Origin(HousesType(4), SIDE_GDI, false, HOUSE_GOOD) == HOUSE_GOOD);	// NOD6A [Mutants] (Side=GDI, ActsLike=0)
+	CHECK(House_Origin(HousesType(4), SIDE_GDI, false, HOUSE_BAD) == HOUSE_BAD);	// Campaign Nod house with Side=GDI, ActsLike=1
+	CHECK(House_Origin(HousesType(4), SIDE_NOD, false, HousesType(4)) == HOUSE_BAD);
+
+	// Origin preservation across Neutral/Mutant capture and neutralization:
+	// Neutral PROC captured by Nod stays Neutral (never morphs into GDI Foundry);
+	// GDI Foundry neutralized or captured by Mutants stays GDI (never morphs into NAREFN).
+	CHECK(Object_Origin(HOUSE_NEUTRAL, true, HOUSE_BAD) == HOUSE_NEUTRAL);
+	CHECK(Object_Origin(HOUSE_MUTANT, true, HOUSE_BAD) == HOUSE_MUTANT);
+	CHECK(Object_Origin(HOUSE_GOOD, true, HOUSE_NEUTRAL) == HOUSE_GOOD);
+	CHECK(Object_Origin(HOUSE_GOOD, true, HOUSE_MUTANT) == HOUSE_GOOD);
+	CHECK(Object_Origin(HOUSE_BAD, true, HOUSE_NEUTRAL) == HOUSE_BAD);
+	// Uncaptured Neutral/Mutant buildings from legacy saves with ActsLike=0 still resolve non-combat.
+	CHECK(Object_Origin(HOUSE_GOOD, false, HOUSE_NEUTRAL) == HOUSE_NEUTRAL);
+	CHECK(Object_Origin(HOUSE_GOOD, false, HOUSE_MUTANT) == HOUSE_MUTANT);
+}
 
 }
 
@@ -58,7 +144,9 @@ int main(void)
 		CHECK(Can_Use_Refinery(enabled, has_ref, active, limbo) == expected);
 	}
 
-	// Only an unambiguous GDI owner uses the new art on the shared building.
+	Test_Production_Faction();
+
+	// Only an unambiguous GDI faction uses the new art on the shared building.
 	for (int mask = 0; mask < 8; ++mask) {
 		CHECK(FoundryLogic::Use_Foundry((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0) == (mask == 1));
 	}

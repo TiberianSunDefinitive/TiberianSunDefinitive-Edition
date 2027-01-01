@@ -211,6 +211,9 @@ void ThemeClass::Init_Themes(CCINIClass const & ini)
 	for (int theme = THEME_FIRST; theme < Themes.Count(); theme++) {
 		Themes[theme]->Enabled = Options.Is_Theme_Enabled(Themes[theme]->Name);
 	}
+	ListEnded = false;
+	RetryActive = false;
+	NoneAllowedLogged = false;
 }
 
 
@@ -242,6 +245,9 @@ void ThemeClass::Free_Themes(void)
 	}
 	ShuffleDeck.clear();
 	ShuffleIndex = 0;
+	ListEnded = false;
+	RetryActive = false;
+	NoneAllowedLogged = false;
 }
 
 
@@ -498,6 +504,9 @@ void ThemeClass::Scan(void)
 			ShuffleDeck.clear();
 			ShuffleIndex = 0;
 		}
+		ListEnded = false;
+		RetryActive = false;
+		NoneAllowedLogged = false;
 	}
 }
 
@@ -548,6 +557,9 @@ ThemeClass::ThemeClass(void) :
 	Volume(255),
 	RepeatMode(THEME_REPEAT_ALL),
 	ListEnded(false),
+	RetryAt(0),
+	RetryActive(false),
+	NoneAllowedLogged(false),
 	IsShuffle(false),
 	IsFade(true),
 	PlayStartTick(0),
@@ -646,41 +658,77 @@ void ThemeClass::AI(void)
 			}
 		}
 		if (!Suspended && !LowPowerHold && ScoresPresent && Volume > 0 && (!Still_Playing() || Crossfade_Due())) {
-			if (Pending != THEME_NONE && Pending != THEME_QUIET && !ScenarioInit) {
+			if (!Still_Playing() && Score != THEME_NONE && (Pending == THEME_NONE || Pending == THEME_QUIET)) {
+				Current = -1;
+				Score = THEME_NONE;
+			}
+			if (Pending != THEME_NONE && Pending != THEME_QUIET && !ScenarioInit
+				&& (!RetryActive || ThemePlan::Retry_Elapsed(Theme_Now_Ms(), RetryAt))) {
+				RetryActive = false;
 				if (Pending > THEME_NONE && !Is_Enabled(Pending)) {
 					Pending = THEME_PICK_ANOTHER;
 				}
 				/*
 				**	If the pending song needs to be picked, then pick it now.
 				*/
+				bool start_pending = true;
 				if (Pending == THEME_PICK_ANOTHER) {
 					Pending = Next_Song(Score);
-					DebugString("Theme::AI(Next song = %d)\n", Pending);
-					if (Pending == THEME_NONE && ListEnded && Still_Playing()) {
-						return;
+					if (Pending == THEME_NONE) {
+						start_pending = false;
+						if (ListEnded) {
+							DebugString("Theme::AI(Next song = %d)\n", Pending);
+							if (!Still_Playing()) {
+								Current = -1;
+								Score = THEME_NONE;
+							}
+						} else {
+							if (!Still_Playing()) {
+								Current = -1;
+								Score = THEME_NONE;
+							}
+							Pending = THEME_PICK_ANOTHER;
+							if (!NoneAllowedLogged) {
+								DebugString("Theme::AI(No song is allowed)\n");
+								NoneAllowedLogged = true;
+							}
+							RetryAt = Theme_Now_Ms() + RETRY_MS;
+							RetryActive = true;
+						}
+					} else {
+						NoneAllowedLogged = false;
+						DebugString("Theme::AI(Next song = %d)\n", Pending);
 					}
 				}
 
-				/*
-				**	Start the song playing and then flag it so that a new song will
-				**	be picked when this one ends.
-				*/
-				ThemeType attempt = Pending;
-				Play_Song(attempt);
-
-				/*
-				**	A score that could not be started (missing or unreadable file) is skipped:
-				**	try the following ones, a few at most, rather than going silent.
-				*/
-				for (int tries = 0; tries < 4 && !Still_Playing() && attempt > THEME_NONE; tries++) {
-					attempt = Next_Song(attempt);
-					if (attempt <= THEME_NONE || !Themes[attempt]->Available) break;
+				if (start_pending) {
+					/*
+					**	Start the song playing and then flag it so that a new song will
+					**	be picked when this one ends.
+					*/
+					ThemeType attempt = Pending;
 					Play_Song(attempt);
-				}
-				if (!Still_Playing()) {
-					Pending = THEME_NONE;
-				} else if (Pending != Score) {
-					Pending = THEME_PICK_ANOTHER;
+
+					/*
+					**	A score that could not be started (missing or unreadable file) is skipped:
+					**	try the following ones, a few at most, rather than going silent.
+					*/
+					for (int tries = 0; tries < 4 && !Still_Playing() && attempt > THEME_NONE; tries++) {
+						attempt = Next_Song(attempt);
+						if (attempt <= THEME_NONE || !Themes[attempt]->Available) break;
+						Play_Song(attempt);
+					}
+					if (!Still_Playing()) {
+						if (ListEnded) {
+							Pending = THEME_NONE;
+						} else {
+							Pending = THEME_PICK_ANOTHER;
+							RetryAt = Theme_Now_Ms() + RETRY_MS;
+							RetryActive = true;
+						}
+					} else if (Pending != Score) {
+						Pending = THEME_PICK_ANOTHER;
+					}
 				}
 			}
 		}
@@ -697,22 +745,6 @@ void ThemeClass::Reshuffle_Deck(ThemeType last_played)
 	for (int t = THEME_FIRST; t < Themes.Count(); t++) {
 		if (Themes[t] && Is_Allowed((ThemeType)t)) {
 			ShuffleDeck.push_back((ThemeType)t);
-		}
-	}
-
-	if (ShuffleDeck.empty()) {
-		for (int t = THEME_FIRST; t < Themes.Count(); t++) {
-			if (Themes[t] && Themes[t]->Available && Themes[t]->Enabled && Themes[t]->Normal) {
-				ShuffleDeck.push_back((ThemeType)t);
-			}
-		}
-	}
-
-	if (ShuffleDeck.empty()) {
-		for (int t = THEME_FIRST; t < Themes.Count(); t++) {
-			if (Themes[t] && Themes[t]->Available && Themes[t]->Enabled) {
-				ShuffleDeck.push_back((ThemeType)t);
-			}
 		}
 	}
 
@@ -756,6 +788,13 @@ bool ThemeClass::Crossfade_Due(void) const
 
 void ThemeClass::Set_Shuffle(bool on)
 {
+	bool const was_ended = ListEnded;
+	ListEnded = false;
+	RetryActive = false;
+	NoneAllowedLogged = false;
+	if (was_ended && Score != THEME_NONE && Pending == THEME_NONE) {
+		Pending = THEME_PICK_ANOTHER;
+	}
 	IsShuffle = on;
 	if (on) {
 		Reshuffle_Deck(Score);
@@ -770,6 +809,15 @@ void ThemeClass::Set_Enabled(ThemeType theme, bool on)
 {
 	if ((unsigned)theme < (unsigned)Themes.Count() && Themes[theme]->Enabled != on) {
 		Themes[theme]->Enabled = on;
+		if (on) {
+			bool const was_ended = ListEnded;
+			ListEnded = false;
+			if (was_ended && Score != THEME_NONE && Pending == THEME_NONE) {
+				Pending = THEME_PICK_ANOTHER;
+			}
+		}
+		RetryActive = false;
+		NoneAllowedLogged = false;
 		if (IsShuffle) {
 			Reshuffle_Deck(Score);
 		}
@@ -835,12 +883,12 @@ ThemeType ThemeClass::Next_Song(ThemeType theme, bool skip)
 			}
 
 			if (ShuffleDeck.empty()) {
-				return(Is_Allowed(theme) ? theme : THEME_NONE);
+				return(THEME_NONE);
 			}
 
 			// Skip scores that were disabled or dropped from the play list since the deck was shuffled.
 			while (ShuffleIndex < (int)ShuffleDeck.size() &&
-				(!Is_Available(ShuffleDeck[ShuffleIndex]) || !Is_Enabled(ShuffleDeck[ShuffleIndex]))) {
+				!Is_Allowed(ShuffleDeck[ShuffleIndex])) {
 				ShuffleIndex++;
 			}
 			if (ShuffleIndex >= (int)ShuffleDeck.size()) {
@@ -852,7 +900,7 @@ ThemeType ThemeClass::Next_Song(ThemeType theme, bool skip)
 				}
 				Reshuffle_Deck(theme);
 				while (ShuffleIndex < (int)ShuffleDeck.size() &&
-					(!Is_Available(ShuffleDeck[ShuffleIndex]) || !Is_Enabled(ShuffleDeck[ShuffleIndex]))) {
+					!Is_Allowed(ShuffleDeck[ShuffleIndex])) {
 					ShuffleIndex++;
 				}
 				if (ShuffleIndex >= (int)ShuffleDeck.size()) {
@@ -941,8 +989,10 @@ void ThemeClass::Queue_Song(ThemeType theme)
 	}
 
 	Pending = theme;
+	RetryActive = false;
 	if (theme != THEME_QUIET && theme != THEME_NONE) {
 		ListEnded = false;
+		NoneAllowedLogged = false;
 	}
 	DebugString("Theme::QueueSong(%d)\n", theme);
 	if (Still_Playing() == true) {
@@ -986,6 +1036,11 @@ int ThemeClass::Play_Song(ThemeType theme)
 	*/
 	Suspended = false;
 	SuspendHold = HoldType::NONE;
+	RetryActive = false;
+	ThemeType const storm = From_Name("IONSTORM");
+	if (storm == THEME_NONE || theme != storm) {
+		Clear_Ion_Storm_Resume();
+	}
 
 	if (ScoresPresent && Audio_Available() && !Debug_Quiet) {
 		if (Current != -1 && Still_Playing()) {
@@ -996,7 +1051,7 @@ int ThemeClass::Play_Song(ThemeType theme)
 			}
 			Current = -1;
 		} else {
-			Stop(false);
+			Stop_Playback(false);
 		}
 		if (theme != THEME_NONE && theme != THEME_QUIET) {
 			if (theme > THEME_NONE && Volume > 0) {
@@ -1029,6 +1084,7 @@ int ThemeClass::Play_Song(ThemeType theme)
 				PlayStartTick = Theme_Now_Ms();
 				if ((unsigned)theme < (unsigned)Themes.Count()) Themes[theme]->FailCount = 0;
 				ListEnded = false;
+				NoneAllowedLogged = false;
 				LoopCurrent = LoopNext;
 				LoopNext = false;
 				bool repeat_this = ThemePlan::Should_Repeat_Track(
@@ -1227,7 +1283,7 @@ bool ThemeClass::Seek_Fraction(float fraction)
  * HISTORY:                                                                                    *
  *   09/08/1994 JLB : Created.                                                                 *
  *=============================================================================================*/
-void ThemeClass::Stop(bool fade)
+void ThemeClass::Stop_Playback(bool fade)
 {
 	/*
 	**	An explicit stop ends a suspended score for good; it must not come back on resume.
@@ -1238,8 +1294,6 @@ void ThemeClass::Stop(bool fade)
 	if (Suspended) {
 		Suspended = false;
 		SuspendHold = HoldType::NONE;
-		Score = THEME_NONE;
-		Pending = THEME_NONE;
 	}
 	// Also without a device: a handle kept here would bring the stopped score back with it.
 	if (Current != -1) {
@@ -1252,9 +1306,19 @@ void ThemeClass::Stop(bool fade)
 			Audio.Stop_Sample(Current);
 		}
 		Current = -1;
-		Score = THEME_NONE;
-		Pending = THEME_NONE;
 	}
+	Score = THEME_NONE;
+	Pending = THEME_NONE;
+}
+
+
+void ThemeClass::Stop(bool fade)
+{
+	ListEnded = false;
+	RetryActive = false;
+	NoneAllowedLogged = false;
+	Clear_Ion_Storm_Resume();
+	Stop_Playback(fade);
 }
 
 
@@ -1603,8 +1667,9 @@ void ThemeClass::Begin_Mission_Music(ThemeType start)
 {
 	MusicDirector::Reset(Director);
 	LastDirectorMs = 0;
-	IonSavedTheme = THEME_NONE;
-	IonSavedFraction = 0.0f;
+	Clear_Ion_Storm_Resume();
+	RetryActive = false;
+	NoneAllowedLogged = false;
 	if (start != THEME_NONE && Request_Mission_Song(start)) {
 		return;
 	}
@@ -1665,21 +1730,53 @@ void ThemeClass::Note_Combat_Event(float weight)
 }
 
 
+void ThemeClass::Clear_Ion_Storm_Resume(void)
+{
+	IonSavedTheme = THEME_NONE;
+	IonSavedFraction = 0.0f;
+}
+
+
+void ThemeClass::Reset_Playlist_State(void)
+{
+	bool const was_ended = ListEnded;
+	ListEnded = false;
+	RetryActive = false;
+	NoneAllowedLogged = false;
+	Clear_Ion_Storm_Resume();
+	if (Score == THEME_NONE && Pending == THEME_PICK_ANOTHER) {
+		Pending = THEME_NONE;
+	} else if (was_ended && Score != THEME_NONE && Pending == THEME_NONE) {
+		Pending = THEME_PICK_ANOTHER;
+	}
+}
+
+
+void ThemeClass::Stop_Ion_Storm(bool keep_resume)
+{
+	ListEnded = false;
+	RetryActive = false;
+	NoneAllowedLogged = false;
+	if (!keep_resume) {
+		Clear_Ion_Storm_Resume();
+	}
+	Stop_Playback(false);
+}
+
+
 void ThemeClass::Suspend_For_Ion_Storm(void)
 {
+	Clear_Ion_Storm_Resume();
 	// With the storm's own score out of the playlist the music carries on through the storm.
 	if (Playlist_Theme("IONSTORM") == THEME_NONE) {
-		IonSavedTheme = THEME_NONE;
-		IonSavedFraction = 0.0f;
 		return;
 	}
 	if (Current != -1 && Still_Playing() && Score >= THEME_FIRST && Score < Themes.Count()) {
-		IonSavedTheme = Score;
-		IonSavedFraction = Play_Progress();
-		Stop(true);
-	} else {
-		IonSavedTheme = THEME_NONE;
-		IonSavedFraction = 0.0f;
+		ThemeType const saved = Score;
+		float const frac = Play_Progress();
+		Stop_Playback(true);
+		IonSavedTheme = saved;
+		IonSavedFraction = frac;
 	}
 }
 
@@ -1688,24 +1785,36 @@ void ThemeClass::Resume_From_Ion_Storm(ThemeType fallback)
 {
 	ThemeType const saved = IonSavedTheme;
 	float const frac = std::clamp(IonSavedFraction, 0.0f, 0.99f);
-	IonSavedTheme = THEME_NONE;
-	IonSavedFraction = 0.0f;
-	if (Playlist_Theme("IONSTORM") == THEME_NONE) return;
+	Clear_Ion_Storm_Resume();
 	if (saved >= THEME_FIRST && saved < Themes.Count() && Is_Available(saved) && Is_Enabled(saved)
 			&& ScoresPresent && Audio_Available() && !Debug_Quiet && Volume > 0) {
-		Stop(false);
+		Stop_Playback(false);
 		Audio.StreamLowImpact = true;
-		Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(saved), 1, true, frac);
-		if (Current == -1 && frac > 0.0f) {
-			Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(saved), 1, true);
+		float started_frac = frac;
+		Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(saved), IsFade ? 1 : Volume, true, started_frac);
+		if (Current == -1 && started_frac > 0.0f) {
+			started_frac = 0.0f;
+			Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(saved), IsFade ? 1 : Volume, true);
 		}
 		Audio.StreamLowImpact = false;
 		if (Current != -1) {
-			Audio.Fade_In_Sample(Current, Volume, THEME_CROSSFADE);
+			if (IsFade) {
+				Audio.Fade_In_Sample(Current, Volume, THEME_CROSSFADE);
+			}
 			Score = saved;
-			Pending = THEME_PICK_ANOTHER;
+			ListEnded = false;
+			RetryActive = false;
+			NoneAllowedLogged = false;
+			LoopCurrent = false;
+			bool const repeat_this = ThemePlan::Should_Repeat_Track(
+				RepeatMode == THEME_REPEAT_ONE,
+				LoopCurrent,
+				IsShuffle,
+				Themes[saved]->Repeat,
+				Themes[saved]->Normal);
+			Pending = repeat_this ? saved : THEME_PICK_ANOTHER;
 			float const length_ms = Themes[saved]->Duration * 60000.0f;
-			PlayStartTick = Theme_Now_Ms() - (unsigned long)(length_ms > 0.0f ? frac * length_ms : 0.0f);
+			PlayStartTick = Theme_Now_Ms() - (unsigned long)(length_ms > 0.0f ? started_frac * length_ms : 0.0f);
 			return;
 		}
 	}

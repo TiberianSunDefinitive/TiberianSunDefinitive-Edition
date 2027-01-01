@@ -15,9 +15,11 @@ inline bool Allow_Sidebar_Wheel_Command(
 	bool game_active,
 	bool scenario_active,
 	bool tactical_active,
-	bool has_player)
+	bool has_player,
+	bool movie_playing,
+	bool input_locked)
 {
-	return(game_active && scenario_active && tactical_active && has_player);
+	return(game_active && scenario_active && tactical_active && has_player && !movie_playing && !input_locked);
 }
 
 }

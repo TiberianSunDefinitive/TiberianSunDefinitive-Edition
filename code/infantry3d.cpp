@@ -19,6 +19,7 @@
 #include "bullettype.h"
 #include "cell.h"
 #include "cloak.h"
+#include "crowdmath.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpumesh.h"
@@ -29,6 +30,7 @@
 #include "handstairs.h"
 #include "horde.h"
 #include "house.h"
+#include "foundrylogic.h"
 #include "houstype.h"
 #include "hullground.h"
 #include "idleanim.h"
@@ -100,7 +102,7 @@ struct Motion {
 	bool Flame = false;
 	bool HasPose = false;
 	InfantryAnim3D::Pose ShownPose;
-	double Cycles = 0.0;		// Of the walk, for one who is drawn by the tick.
+	CrowdMath::WalkCycleState Cycles;	// Of the walk, for one who is drawn by the tick or as a passerby.
 	SoldierAct::Look Look;
 	bool HasSpray = false;
 	float Spray[2] = {};		// Of Spray_Offset.
@@ -146,9 +148,9 @@ char const * Model(InfantryTypeClass const & type, bool nod)
 	return names.insert(sheet.Split ? sheet.Stem + (nod ? "NOD" : "GDI") : sheet.Stem).first->c_str();
 }
 
-char const * Model(InfantryTypeClass const & type, HouseClass const & house)
+char const * Model(InfantryTypeClass const & type, InfantryClass const & unit, HouseClass const * shown)
 {
-	return Model(type, house.Class && (house.Class->Side == SIDE_NOD || house.Class->House == HOUSE_BAD || house.ActLike == HOUSE_BAD));
+	return Model(type, ProductionFaction::Nod_Look(shown == unit.House ? unit.ActLike : HOUSE_NONE, shown));
 }
 
 bool Crawls_Without_Legs(InfantryTypeClass const & type)
@@ -222,7 +224,7 @@ SoldierAct::Look const * Shown_Lately(InfantryClass const & unit, InfantryAnim3D
 	auto const * const type = unit.Shown_Class();
 	auto const * const house = unit.Shown_House();
 	if (found == motions.end() || !found->second.Look.Has || GpuMesh_Picture() - found->second.Drawn > SHOWN_LATELY || !type || !house) return nullptr;
-	clips = GpuMesh_Infantry_Clips(Model(*type, *house));
+	clips = GpuMesh_Infantry_Clips(Model(*type, unit, house));
 	return (clips != nullptr && clips == found->second.Look.Clips) ? &found->second.Look : nullptr;
 }
 
@@ -282,7 +284,7 @@ bool Has_Resident_Model(InfantryClass const & unit)
 	auto const * type = unit.Shown_Class();
 	auto const * house = unit.Shown_House();
 	if (!type || !house || type->IsDoggie) return false;
-	return GpuMesh_Infantry_Resident(Model(*type, *house));
+	return GpuMesh_Infantry_Resident(Model(*type, unit, house));
 }
 
 bool Is_Coming(InfantryClass const & unit)
@@ -290,7 +292,7 @@ bool Is_Coming(InfantryClass const & unit)
 	if (!Can_Draw() || GpuSprite_Ghost_Open() || unit.CurrentTube != -1 || unit.Doing == DO_STRUGGLE || !unit.Class || unit.Class->IsDoggie) return false;
 	auto const * type = unit.Shown_Class();
 	auto const * house = unit.Shown_House();
-	return type && house && !type->IsDoggie && GpuMesh_Is_Coming((std::string("INF_") + Model(*type, *house)).c_str());
+	return type && house && !type->IsDoggie && GpuMesh_Is_Coming((std::string("INF_") + Model(*type, unit, house)).c_str());
 }
 
 void Preload_Scenario(void)
@@ -301,7 +303,7 @@ void Preload_Scenario(void)
 		if (!unit || !unit->IsActive || !unit->Class) continue;
 		auto const * type = unit->Shown_Class();
 		auto const * house = unit->Shown_House();
-		if (type && house) GpuMesh_Has_Infantry(Model(*type, *house));
+		if (type && house) GpuMesh_Has_Infantry(Model(*type, *unit, house));
 	}
 	for (char const * name : { "E1GDI", "E1NOD", "E2", "E3", "ENGINEER", "NENG", "MEDIC", "JUMPJET",
 			"WEEDGUY", "CYBORG", "CYC2", "GHOST", "ENGINEERGDI", "ENGINEERNOD" }) {
@@ -396,7 +398,7 @@ bool Draw_Passerby(Passerby const & who)
 	double const yaw = std::atan2(-who.FacingY, who.FacingX);
 	int const count = std::max(1, int(who.Type->DoControls[who.Doing].Count));
 	bool const goes = SoldierAct::Goes(who.Doing);
-	state.Cycles = !goes ? 0.0 : anew ? who.Cycles : state.Cycles + std::max(std::remainder(who.Cycles - state.Cycles, 1.0), 0.0);
+	double const cycles = CrowdMath::Walk_Cycles(state.Cycles, who.Cycles, goes, anew, !who.UnwrappedCycles);
 	double const play = Play_Ms();
 	SoldierAct::Seen seen;
 	seen.Dt = anew ? 0.0 : (play - state.LastPlay) / 1000.0;
@@ -405,10 +407,13 @@ bool Draw_Passerby(Passerby const & who)
 	seen.Stage = who.Done >= 0.0 ? std::min(who.Done, 0.9999) * count : (who.Cycles - std::floor(who.Cycles)) * count;
 	seen.Count = count;
 	seen.Place = InfantryFrames::Own_Place(int(who.ID & 0x7FFFFFFFu));
-	seen.Walked = seen.Crawled = state.Cycles;
+	seen.Gait = InfantryAnim3D::Gait_For(name, who.ID, who.Type->IsCivilian, who.Type->IsCyborg);
+	seen.Walked = seen.Crawled = cycles;
 	seen.Moves = goes;
 	seen.Prone = who.Doing == DO_CRAWL || who.Doing == DO_PRONE;
-	seen.OnFoot = stands && who.Done < 0.0;
+	seen.TimedIdle = who.Done >= 0.0 && (who.Doing == DO_IDLE1 || who.Doing == DO_IDLE2);
+	seen.OnFoot = stands && (who.Done < 0.0 || seen.TimedIdle);
+	if (who.Doing == DO_STAND_READY && stands) seen.Glance = CrowdMath::Glance(who.ID, RenderInterp::Seen_Seconds());
 	seen.Facing = seen.ToTarget = yaw;
 	seen.Falls = who.Type->DoControls[DO_LIE_DOWN].Count * RenderInterp::Tick_Ms() / 1000.0;
 
@@ -416,7 +421,8 @@ bool Draw_Passerby(Passerby const & who)
 	SoldierAct::Show(state.Look, clips, seen, act);
 	Mat34 parts[SKIN_NODES_MAX];
 	uint32_t hide = 0u;
-	float const breath = float(RenderInterp::Wall_Seconds() * 2.1) + float(who.ID % 61u) * 0.37f;
+	float const breath = seen.Gait.Breath_Phase(RenderInterp::Wall_Seconds());
+	if (std::fabs(state.Look.Glance) > 0.002) act.Flags |= InfantryAnim3D::CLIP_BREATHE;
 	if (clips.IsSkinned) {
 		InfantryAnim3D::Build_Skinned_Matrices(act.Figure, clips.BindPos, act.Flags, float(state.Look.Hips), 0.0f, 0.0f,
 			float(state.Look.Elevation), 0.0f, breath, float(state.Look.Glance), false, parts, hide, float(act.Twist));
@@ -520,7 +526,7 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 	LightConvertClass const * drawer = dynamic_cast<LightConvertClass const *>(unit.Object_Converter());
 	if (!drawer && scheme) drawer = scheme->Converter;
 	if (!drawer) return false;
-	char const * name = Model(*type, *house);
+	char const * name = Model(*type, unit, house);
 	if (!GpuMesh_Has_Infantry(name)) return false;
 
 	GpuMeshInstance inst;
@@ -654,6 +660,7 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 	}
 	inst.FlameSeed = float((unit.Fetch_ID() ^ state.Shot) & 255) / 256.0f;
 
+	auto const gait = InfantryAnim3D::Gait_For(name, uint32_t(unit.Fetch_ID()), type->IsCivilian, type->IsCyborg);
 	Mat34 clip_parts[SKIN_NODES_MAX];
 	InfantryAnim3D::ClipSet const * const clips = GpuMesh_Infantry_Clips(name);
 	if (clips != nullptr) {
@@ -666,6 +673,7 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		seen.Stage = stage;
 		seen.Count = count;
 		seen.Place = InfantryFrames::Own_Place(unit.Fetch_ID());
+		seen.Gait = gait;
 		RenderInterp::SoldierStride stride;
 		if (RenderInterp::Soldier_Stride(unit, stride)) {
 			seen.Next = Known_Action(stride.Next, legless);
@@ -675,8 +683,8 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		} else {
 			double const at = double(stage) / std::max(count, 1);
 			bool const goes = SoldierAct::Goes(doing);
-			state.Cycles = !goes ? 0.0 : state.Cycles > 0.0 && !anew ? state.Cycles + std::max(std::remainder(at - state.Cycles, 1.0), 0.0) : at;
-			seen.Walked = seen.Crawled = state.Cycles;
+			double const cycles = CrowdMath::Walk_Cycles(state.Cycles, at, goes, anew, true);
+			seen.Walked = seen.Crawled = cycles;
 		}
 		seen.Prone = unit.IsProne;
 		seen.Legless = legless;
@@ -711,7 +719,7 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		inst.FlameAge = (!inst.Card && state.Flame) ? float(act.Flame) : -1.0f;
 		float const twist = float(act.Twist);
 
-		float const breathe_phase = float(now * 2.1) + float(unit.Fetch_ID() % 61u) * 0.37f;
+		float const breathe_phase = gait.Breath_Phase(now);
 		// What is left of a turn goes on into the next action, whose own clip may not ask for one.
 		if (std::fabs(state.Aim) > 0.002f) clip_flags |= InfantryAnim3D::CLIP_AIM_OVERLAY;
 		if (std::fabs(state.Glance) > 0.002f) clip_flags |= InfantryAnim3D::CLIP_BREATHE;
@@ -742,7 +750,12 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		pose.DoType = doing;
 		pose.IdleVariant = int(unit.Fetch_ID() & 1);
 		bool const once = doing == DO_LIE_DOWN || doing == DO_GET_UP || (doing >= DO_GUN_DEATH && doing <= DO_FIRE_DEATH) || doing == DO_TUMBLE;
-		if (once) {
+		bool const goes = SoldierAct::Goes(doing);
+		double const cycles = CrowdMath::Walk_Cycles(state.Cycles, double(stage) / std::max(1, count), goes, anew, true);
+		if (goes && count > 1) {
+			pose.Phase = float(SoldierFeet::Part(InfantryFrames::Own_Place(unit.Fetch_ID()) + cycles * gait.Cadence));
+			state.LastPhase = pose.Phase;
+		} else if (once) {
 			pose.Phase = std::clamp(stage / float(std::max(1, count - 1)), 0.0f, 1.0f);
 		} else if (count > 1) {
 			pose.Phase = std::fmod(stage / float(count), 1.0f);
@@ -751,7 +764,7 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		} else if (state.Move > 0.01f) {
 			pose.Phase = state.LastPhase;
 		} else {
-			pose.Phase = std::fmod(float(now * 0.5) + pose.IdleVariant * 0.5f, 1.0f);
+			pose.Phase = float(SoldierFeet::Part(gait.Breath_Phase(now) / (2.0 * SoldierFeet::PI)));
 		}
 		pose.ProneWeight = unit.IsProne ? 1.0f : 0.0f;
 		pose.Legless = legless;
@@ -800,7 +813,7 @@ BodyLook Look_Of(InfantryClass const & unit)
 	BodyLook look;
 	auto const type = unit.Shown_Class();
 	auto const house = unit.Shown_House();
-	if (!type || !house || type->IsDoggie || unit.Class->IsDoggie || std::snprintf(look.Name, sizeof(look.Name), "%s", Model(*type, *house)) >= int(sizeof(look.Name))) {
+	if (!type || !house || type->IsDoggie || unit.Class->IsDoggie || std::snprintf(look.Name, sizeof(look.Name), "%s", Model(*type, unit, house)) >= int(sizeof(look.Name))) {
 		look.Name[0] = '\0';
 		return look;
 	}

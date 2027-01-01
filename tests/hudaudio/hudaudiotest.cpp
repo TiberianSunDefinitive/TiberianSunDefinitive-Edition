@@ -64,10 +64,23 @@ int main()
 	Check(Is_Powered_Damage_Source(0.25, 100, 0, false, "GAPOWR", true, false), "damaged faction power generator sparks");
 	Check(Is_Powered_Damage_Source(0.25, 0, 50, true, "GAWEAP", true, false), "damaged powered faction consumer sparks");
 
-	// Item 14: Rear selection bracket depth code matches world depth bias and clamp.
+	// Item 14 & 2: Rear selection bracket depth code matches world depth bias, deck-specific bridge bias, and foreground occlusion.
 	Check(Rear_Bracket_Depth_Code(false, 400.0f, 100, 100) == 0.0f, "front bracket passes unoccluded depth code 0");
 	Check(std::fabs(Rear_Bracket_Depth_Code(true, 400.0f, 100, 100) - (32768.0f - 402.0f)) < 0.01f, "rear base vertex gets -2 ground row bias");
 	Check(std::fabs(Rear_Bracket_Depth_Code(true, 400.0f, 300, 100) - (32768.0f - 398.0f)) < 0.01f, "rear roof vertex gets +2 bias");
+	// fs_weather tests (code + 0.25) < buffer_z; standard road/low/3D rail spans sit at -2.0..-2.25, while 3D unit feet start at -3.0.
+	float const road = Rear_Bracket_Depth_Code(true, 400.0f, 100, 100, BRIDGE_DEPTH_ROAD);
+	Check(road + 0.25f < 32768.0f - 402.25f, "road/low/rail span stroke clears -2.0..-2.25 decks");
+	Check(!(road + 0.25f < 32768.0f - 403.0f), "road bridge stroke stays occluded by unit feet & parapets at -3.0");
+	Check(!(road + 0.25f < 32768.0f - 404.0f), "road bridge stroke stays occluded by south foreground units");
+	float const trough = Rear_Bracket_Depth_Code(true, 400.0f, 100, 100, BRIDGE_DEPTH_RAIL_TROUGH);
+	Check(trough + 0.25f < 32768.0f - 404.15f, "rail head trough stroke clears -4.15 trough depth");
+	Check(!(trough + 0.25f < 32768.0f - 405.0f), "rail trough stroke stays occluded by foreground body above -5.0");
+	float const elevated = Rear_Bracket_Depth_Code(true, 400.0f, 100, 100, BRIDGE_DEPTH_ELEVATED_RAIL);
+	Check(elevated + 0.25f < 32768.0f - 406.0f, "elevated rail viaduct stroke clears -6.0 viaduct depth");
+	Check(!(elevated + 0.25f < 32768.0f - 407.0f), "elevated rail stroke stays occluded by closer foreground body");
+	Check(Rear_Bracket_Depth_Code(false, 400.0f, 100, 100, BRIDGE_DEPTH_ROAD) == 0.0f, "front edges stay unoccluded on a bridge");
+	Check(Rear_Bracket_Depth_Code(true, 400.0f, 300, 100, BRIDGE_DEPTH_ROAD) == 32768.0f - 398.0f, "a roof keeps its bias on a bridge");
 	Check(Rear_Bracket_Depth_Code(true, 50000.0f, 100, 100) == 1.0f, "rear depth clamps at lower bound 1.0");
 	Check(Rear_Bracket_Depth_Code(true, -50000.0f, 100, 100) == 65534.0f, "rear depth clamps at upper bound 65534.0");
 

@@ -1495,6 +1495,7 @@ restart:
 						process = false;
 						gameloaded = true;
 					} else {
+						UIControls.Clear_Side_Overrides();
 						selection = SEL_NONE;
 					}
 
@@ -4424,7 +4425,9 @@ class DeployCommandClass : public CommandClass
 									tech->Response_Move();
 								}
 							}
-							done = true;
+							if (tech == NULL || !tech->Cargo.Is_Something_Attached()) {
+								done = true;
+							}
 							AllowVoice = false;
 						}
 					}
@@ -7504,6 +7507,10 @@ bool Init_Hotkeys(void)
 
 			if (command != NULL) {
 				if (id != 0) {
+					if (HotkeyCommands.Is_Present(id)) {
+						DebugString("KEYBOARD.INI key %d already bound, skipping %s.\n", id, entry);
+						continue;
+					}
 					HotkeyCommands.Add_Index(id, command);
 				} else if (entry != NULL) {
 					unbound.insert(entry);

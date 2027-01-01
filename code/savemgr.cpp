@@ -515,6 +515,13 @@ bool SaveManagerClass::Perform_Multiplayer_Load(char const * file_name)
 {
 	DebugString("Loading %s in place of the running match\n", file_name);
 
+	SaveVersionInfo info;
+	if (!Get_Savefile_Info(file_name, &info) || info.Get_Internal_Version() != ExpectedGameVersion
+		|| (GameType)info.Get_Game_Type() != Session.Type) {
+		DebugString("Refusing to load the multiplayer save %s\n", file_name);
+		return(false);
+	}
+
 	// Nothing sent or received for the running match may reach the loaded one.
 	if (PacketTransport != NULL) {
 		PacketTransport->Discard_In_Buffers();

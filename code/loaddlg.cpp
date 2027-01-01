@@ -1019,7 +1019,7 @@ bool LoadOptionsClass::Allow_Run_Identity(SaveVersionInfo const & info) const
 
 bool MultiplayerLoadOptionsClass::Allow_Run_Identity(SaveVersionInfo const & info) const
 {
-	return(Allow_Save_Run_Identity(info, true));
+	return(info.Get_Internal_Version() == ExpectedGameVersion && Allow_Save_Run_Identity(info, true));
 }
 
 

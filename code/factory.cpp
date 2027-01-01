@@ -51,6 +51,7 @@
 #include "always.h"
 
 #include "factory.h"
+#include "foundrylogic.h"
 #include "rulegate.h"
 
 #include "_rules.h"
@@ -298,9 +299,9 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 	}
 
 	if (Object) {
-		if (Rule != NULL && Rule->Is_Base_Unit(&object)) {
+		if (Rule != NULL && (Rule->Is_Base_Unit(&object) || stricmp(object.IniName, "LPST") == 0)) {
 			int const own = object.Get_Ownable();
-			if (own != 0 && (own & (1 << Object->ActLike)) == 0) {
+			if (own != 0 && (unsigned(Object->ActLike) >= 32 || (own & (1u << Object->ActLike)) == 0)) {
 				if ((own & (1 << HOUSE_BAD)) != 0) Object->ActLike = HOUSE_BAD;
 				else if ((own & (1 << HOUSE_GOOD)) != 0) Object->ActLike = HOUSE_GOOD;
 			}
@@ -395,7 +396,12 @@ bool FactoryClass::Suspend(bool onhold)
 bool FactoryClass::Start(bool onhold)
 {
 	if ((Object || SpecialItem) && IsSuspended && !Has_Completed()) {
-			IsSuspended = false;
+		if (Object && Object->TClass && House) {
+			if (auto const * producer = ProductionFaction::Active(*Object->TClass, *House)) {
+				ProductionFaction::Inherit(*Object, *producer);
+			}
+		}
+		IsSuspended = false;
 		Set_Rate(Build_Rate());
 		if (House->Available_Money() >= Cost_Per_Tick()) {
 			IsOnHold = true;

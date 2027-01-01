@@ -509,7 +509,14 @@ void Test_Titan_Stop_Settle(void)
 		{ -0.88f, -4.28f, -0.59f }, { 1.37f, 0.0f, -3.94f }, { 0.87f, 0.0f, -6.79f }
 	};
 	GaitStyleDesc const & wg = Gait_Style(GAIT_WOLVERINE);
+	Check(wg.StopSettleMs == 230.0 && g.StopSettleMs == 300.0, "the lighter Wolverine settles sooner than the Titan");
+	float wd, w_pitch, wr, td, tp, tr;
+	Stop_Settle_Curve(wg.StopSettleMs, wd, w_pitch, wr, wg.StopSettleMs);
+	Stop_Settle_Curve(wg.StopSettleMs, td, tp, tr, g.StopSettleMs);
+	Check(wd == 0.0f && w_pitch == 0.0f && wr == 0.0f && td < 0.0f && tp < 0.0f, "the Wolverine is still during the Titan's rebound");
 	WalkGear const wgear = Biped_Gear(WOLV_PIVOTS, wg, 27.05);
+	Test_Start_And_Stop(wgear, "Wolverine");
+	Test_Corner(wgear, "Wolverine");
 	TwoFeet wfeet;
 	WalkMotion wm;
 	wm.March = 27.05 / 12.0;
@@ -536,6 +543,265 @@ void Test_Titan_Stop_Settle(void)
 	Check(wend.StopDrop == 0.0f && wend.StopPitchRad == 0.0f && wend.StopRollRad == 0.0f, "Wolverine standing after stop settle is steady");
 }
 
+
+void Test_Wolverine_Aim(void)
+{
+	static constexpr float pivots[WN_COUNT][3] = {
+		{ -0.88f, 0.0f, 12.96f },
+		{ 0.0f, 4.28f, 0.0f }, { 1.36f, 0.0f, -3.94f }, { 0.87f, 0.0f, -6.79f },
+		{ 0.0f, -4.28f, 0.0f }, { 1.36f, 0.0f, -3.94f }, { 0.87f, 0.0f, -6.79f },
+		{ 0.88f, 0.0f, 1.40f },
+		{ 1.24f, 7.40f, 6.20f }, { -3.76f, 1.43f, -8.02f }, { 10.21f, -0.62f, 0.0f }, { 12.4f, -0.62f, 0.0f },
+		{ 1.24f, -7.40f, 6.20f }, { -3.76f, -1.43f, -8.02f }, { 10.21f, 0.62f, 0.0f }, { 12.4f, 0.62f, 0.0f }
+	};
+	GaitStyleDesc const & gait = Gait_Style(GAIT_WOLVERINE);
+
+	// C1: Geometric line-of-sight target pitch (level when idle/marching, uphill elevates, downhill depresses).
+	Check(Wolverine_Target_Pitch(false, 1024.0f, 0.0f, 300.0f) == 0.0f, "idle/marching Wolverine carries guns dead level");
+	Check(Wolverine_Target_Pitch(true, 1024.0f, 0.0f, 0.0f) == 0.0f, "level target keeps Wolverine guns level");
+	float const uphill = Wolverine_Target_Pitch(true, 1024.0f, 0.0f, 104.0f);
+	float const steep_up = Wolverine_Target_Pitch(true, 512.0f, 0.0f, 416.0f);
+	float const downhill = Wolverine_Target_Pitch(true, 1536.0f, 0.0f, -104.0f);
+	float const steep_down = Wolverine_Target_Pitch(true, 768.0f, 0.0f, -416.0f);
+	Check(uphill > 0.09f && uphill < 0.11f, "uphill target elevates Wolverine guns smoothly");
+	Check(std::fabs(steep_up - WOLVERINE_ELEVATION) < 1.0e-5f, "steep uphill clamps to WOLVERINE_ELEVATION");
+	Check(downhill < -0.06f && downhill > -0.07f, "downhill target depresses Wolverine guns smoothly");
+	Check(std::fabs(steep_down + WOLVERINE_ARM_SWING) < 1.0e-5f, "steep downhill clamps to -WOLVERINE_ARM_SWING");
+	Check(Wolverine_Target_Pitch(true, std::numeric_limits<float>::quiet_NaN(), 0.0f, 100.0f) == 0.0f, "non-finite LOS returns level");
+
+	TitanPoseInput in;
+	in.GaitStyle = GAIT_WOLVERINE;
+	in.SoleToe = 5.685f;
+	in.SoleHeel = 5.415f;
+	in.StridePx = Stride_Limit(pivots, gait);
+	for (float pitch : { -1.0f, -0.03f, 0.0f, 0.06f, 1.0f }) {
+		in.BarrelPitchRad = pitch;
+		Mat34 world[WN_COUNT];
+		Evaluate_Rig_Nodes(RIG_WOLVERINE, pivots, RIG_TABLE[RIG_WOLVERINE].Parents, in, world);
+		float const want = std::clamp(pitch, -WOLVERINE_ARM_SWING, WOLVERINE_ELEVATION);
+		for (int gun : { WN_GUN_L, WN_GUN_R }) {
+			Check(std::fabs(std::asin(world[gun].M[8]) - want) < 0.001f, "both Wolverine guns follow the clamped elevation");
+		}
+	}
+
+	// M7: Standing or walking crouched keeps Wolverine torso socketed onto its pelvis (<= +0.20 over rest when standing crouched).
+	for (float crouch : { 0.0f, 0.18f, 0.50f }) {
+		TitanPoseInput st;
+		st.GaitStyle = GAIT_WOLVERINE;
+		st.SoleToe = 5.685f;
+		st.SoleHeel = 5.415f;
+		st.StridePx = Stride_Limit(pivots, gait);
+		st.Crouch = crouch;
+		Mat34 loc[WN_COUNT], world[WN_COUNT];
+		Pose_Rig(RIG_WOLVERINE, pivots, gait, st, loc);
+		To_World(loc, RIG_TABLE[RIG_WOLVERINE].Parents, WN_COUNT, world);
+		Check(loc[WN_TORSO].M[11] - pivots[WN_TORSO][2] <= 0.20f, "crouching Wolverine torso stays socketed onto pelvis");
+		for (int thigh : { TN_THIGH_L, TN_THIGH_R }) {
+			Check(world[thigh].M[11] - world[thigh + 1].M[11] > 1.05f, "standing crouched Wolverine keeps knees below chest");
+		}
+	}
+
+	// M5: Downhill walking arm-swing attenuates smoothly with no C^0 flat-clipping and never exceeds +WOLVERINE_ARM_SWING.
+	{
+		GaitStyleDesc pure_swing = gait;
+		pure_swing.Steady = 0.0f;
+		for (float pitch : { -0.035f, -0.070f }) {
+			float prev = 0.0f, prev_d = 0.0f;
+			float lo = 10.0f, hi = -10.0f;
+			float max_d2 = 0.0f;
+			for (int i = 0; i < 64; ++i) {
+				TitanPoseInput dn;
+				dn.GaitStyle = GAIT_WOLVERINE;
+				dn.WalkWeight = 1.0f;
+				dn.WalkPhase = float(i) / 64.0f;
+				dn.StridePx = Stride_Limit(pivots, gait);
+				dn.BarrelPitchRad = pitch;
+				Mat34 loc[WN_COUNT];
+				Pose_Rig(RIG_WOLVERINE, pivots, pure_swing, dn, loc);
+				float const sy = std::atan2(loc[WN_ARM_L].M[2], loc[WN_ARM_L].M[0]);
+				lo = std::min(lo, sy);
+				hi = std::max(hi, sy);
+				if (i >= 2) max_d2 = std::max(max_d2, std::fabs((sy - prev) - prev_d));
+				if (i >= 1) prev_d = sy - prev;
+				prev = sy;
+			}
+			Check(hi <= WOLVERINE_ARM_SWING + 1.0e-4f, "downhill arm swing respects rearward shoulder clearance");
+			if (pitch == -0.035f) {
+				Check((hi - lo) > 0.065f && max_d2 < 0.001f, "intermediate downhill swing is smooth and unclipped");
+			} else {
+				Check((hi - lo) < 1.0e-4f, "full downhill aim holds steady at rearward limit without half-cycle clip");
+			}
+		}
+	}
+
+	// M6: Hull roll + crouch + elevation keep guns level in yaw and symmetric L/R (no shoulder*hold cross-coupling).
+	{
+		TitanPoseInput rl;
+		rl.GaitStyle = GAIT_WOLVERINE;
+		rl.BodyRollRad = 0.12f;
+		rl.BodyPitchRad = -0.04f;
+		rl.BarrelPitchRad = WOLVERINE_ELEVATION;
+		rl.Crouch = 0.18f;
+		rl.SoleToe = 5.685f;
+		rl.SoleHeel = 5.415f;
+		rl.StridePx = Stride_Limit(pivots, gait);
+		Mat34 world[WN_COUNT];
+		Evaluate_Rig_Nodes(RIG_WOLVERINE, pivots, RIG_TABLE[RIG_WOLVERINE].Parents, rl, world);
+		float const yaw_l = std::atan2(world[WN_GUN_L].M[4], world[WN_GUN_L].M[0]);
+		float const yaw_r = std::atan2(world[WN_GUN_R].M[4], world[WN_GUN_R].M[0]);
+		float const roll_l = std::atan2(world[WN_GUN_L].M[9], world[WN_GUN_L].M[5]);
+		float const roll_r = std::atan2(world[WN_GUN_R].M[9], world[WN_GUN_R].M[5]);
+		Check(std::fabs(yaw_l) < 0.007f && std::fabs(yaw_r) < 0.007f, "hull roll does not cross-couple into Wolverine gun yaw");
+		Check(std::fabs(yaw_l - yaw_r) < 1.0e-4f && std::fabs(roll_l - roll_r) < 1.0e-4f, "crouch and roll preserve exact L/R gun symmetry");
+
+		GaitStyleDesc full_steady = gait;
+		full_steady.Steady = 1.0f;
+		Mat34 loc_full[WN_COUNT], world_full[WN_COUNT];
+		Pose_Rig(RIG_WOLVERINE, pivots, full_steady, rl, loc_full);
+		To_World(loc_full, RIG_TABLE[RIG_WOLVERINE].Parents, WN_COUNT, world_full);
+		float const fyaw = std::atan2(world_full[WN_GUN_L].M[4], world_full[WN_GUN_L].M[0]);
+		float const froll = std::atan2(world_full[WN_GUN_L].M[9], world_full[WN_GUN_L].M[5]);
+		Check(std::fabs(fyaw) < 1.0e-4f && std::fabs(froll) < 1.0e-4f, "full stabilization holds exact zero yaw and roll under hull roll and crouch");
+	}
+
+	// C2 & M8: Held-mode uphill & downhill TS ramps keep smooth positive swing clearance (no ramp drag or 3.3x velocity slam),
+	// and Held-mode crouch with hull pitch respects the 75-degree pelvis-space thigh bound.
+	{
+		WalkGear const wgear = Biped_Gear(pivots, gait, 27.05);
+		for (double slope : { 104.0 / 256.0, -104.0 / 256.0 }) {
+			auto const ramp = [slope](double x, double) { return slope * x; };
+			TwoFeet feet;
+			WalkMotion wm;
+			wm.March = 27.05 / 12.0;
+			wm.TickMs = 16.0;
+			double wx = 0.0;
+			feet.Advance(wgear, wm, 0.0, 0.0, 0.0, 0.0, 16.0, false, ramp);
+			wm.Under = true;
+			for (int i = 0; i < 40; ++i) {
+				wx += wm.March * 0.25;
+				feet.Advance(wgear, wm, wx, 0.0, ramp(wx, 0.0), 0.0, 4.0, false, ramp);
+			}
+			float max_clear = 0.0f;
+			int mid_swing = 0, cleared_mid = 0;
+			float prev_z[2] = {};
+			bool has_prev = false;
+			float max_dz = 0.0f;
+			for (int i = 0; i < 80; ++i) {
+				wx += wm.March * 0.25;
+				double const gz = ramp(wx, 0.0);
+				feet.Advance(wgear, wm, wx, 0.0, gz, 0.0, 4.0, false, ramp);
+				TitanPoseInput wp;
+				feet.Pose(wp, &gait);
+				wp.GaitStyle = GAIT_WOLVERINE;
+				wp.SoleToe = 5.685f;
+				wp.SoleHeel = 5.415f;
+				wp.StridePx = float(wgear.Stride);
+				wp.BodyPitchRad = float(std::atan(slope) * 0.6);
+				Mat34 world[WN_COUNT];
+				Evaluate_Rig_Nodes(RIG_WOLVERINE, pivots, RIG_TABLE[RIG_WOLVERINE].Parents, wp, world);
+				for (int s = 0; s < 2; ++s) {
+					int const fnode = (s == 0) ? TN_FOOT_L : TN_FOOT_R;
+					float const fx = world[fnode].M[3];
+					float const fz = world[fnode].M[11];
+					float const rest_z = pivots[TN_PELVIS][2] + pivots[TN_SHIN_L][2] + pivots[TN_FOOT_L][2];
+					float const above_ramp = fz - (float(slope * fx) + rest_z);
+					if (wp.Feet[s].Lift > 0.8f) {
+						++mid_swing;
+						if (above_ramp > 0.4f) ++cleared_mid;
+						max_clear = std::max(max_clear, above_ramp);
+					}
+					if (has_prev) max_dz = std::max(max_dz, std::fabs(fz - prev_z[s]));
+					prev_z[s] = fz;
+				}
+				has_prev = true;
+			}
+			Check(mid_swing > 0 && cleared_mid == mid_swing && max_clear > 1.2f, "Wolverine swing foot keeps full clearance on TS ramp");
+			Check(max_dz < 1.2f, "Wolverine ramp swing has no discontinuous vertical slam");
+		}
+
+		// M8: Pelvis-space thigh clearance stays <= 75.1 deg under steady-state Held flat walk + crouch,
+		// and crouch never pushes thigh past max(75.1 deg, uncrouched) even during startup or BodyPitch.
+		TwoFeet cfeet;
+		WalkMotion cm;
+		cm.March = 27.05 / 12.0;
+		cm.TickMs = 16.0;
+		double cx = 0.0;
+		cfeet.Advance(wgear, cm, 0.0, 0.0, 0.0, 0.0, 16.0, false, Flat);
+		cm.Under = true;
+		float max_steady_crouch_deg = 0.0f;
+		float max_excess = 0.0f;
+		for (int i = 0; i < 80; ++i) {
+			cx += cm.March * 0.5;
+			cfeet.Advance(wgear, cm, cx, 0.0, 0.0, 0.0, 8.0, false, Flat);
+			TitanPoseInput cp;
+			cfeet.Pose(cp, &gait);
+			cp.GaitStyle = GAIT_WOLVERINE;
+			cp.SoleToe = 5.685f;
+			cp.SoleHeel = 5.415f;
+			cp.StridePx = float(wgear.Stride);
+			auto const peak_thigh = [&](TitanPoseInput const & pin) {
+				Mat34 loc[WN_COUNT];
+				Pose_Rig(RIG_WOLVERINE, pivots, gait, pin, loc);
+				float hi = 0.0f;
+				for (int s = 0; s < 2; ++s) {
+					int const th = (s == 0) ? TN_THIGH_L : TN_THIGH_R;
+					int const sh = th + 1;
+					float kx, ky, kz;
+					loc[th].Rotate_Vec(pivots[sh][0], pivots[sh][1], pivots[sh][2], kx, ky, kz);
+					hi = std::max(hi, std::atan2(kx, -kz) * 180.0f / PI_F);
+				}
+				return hi;
+			};
+			for (float bp : { 0.0f, -0.08f }) {
+				cp.BodyPitchRad = bp;
+				cp.Crouch = 0.0f;
+				float const no_crouch = peak_thigh(cp);
+				cp.Crouch = 0.18f;
+				float const with_crouch = peak_thigh(cp);
+				max_excess = std::max(max_excess, with_crouch - std::max(75.1f, no_crouch));
+				if (bp == 0.0f && i >= 20) {
+					max_steady_crouch_deg = std::max(max_steady_crouch_deg, with_crouch);
+				}
+			}
+		}
+		Check(max_steady_crouch_deg <= 75.1f, "Held steady-state flat walk with crouch respects pelvis-space 75-degree thigh limit");
+		Check(max_excess <= 0.1f, "Held crouch never pushes thigh past 75 degrees on startup or hull pitch");
+	}
+
+	for (float turn : { -1.0f, 0.0f, 1.0f }) {
+		for (float crouch : { 0.0f, 0.18f, 0.50f }) {
+			for (int i = 0; i < 48; ++i) {
+				in.WalkPhase = float(i) / 48.0f;
+				in.WalkWeight = 1.0f;
+				in.TurnStep = turn;
+				in.Crouch = crouch;
+				in.BarrelPitchRad = 0.0f;
+				in.Shake = 0.0f;
+				Mat34 rest[WN_COUNT], aimed[WN_COUNT];
+				Pose_Rig(RIG_WOLVERINE, pivots, gait, in, rest);
+				in.BarrelPitchRad = (i % 2) ? -1.0f : 1.0f;
+				in.Shake = (i % 3) ? 1.0f : -1.0f;
+				Pose_Rig(RIG_WOLVERINE, pivots, gait, in, aimed);
+				Mat34 world[WN_COUNT];
+				To_World(aimed, RIG_TABLE[RIG_WOLVERINE].Parents, WN_COUNT, world);
+				if (turn == 0.0f) {
+					for (int thigh : { TN_THIGH_L, TN_THIGH_R }) {
+						Check(world[thigh].M[11] - world[thigh + 1].M[11] > 0.90f, "a walking or crouching Wolverine keeps both knees clear of its chest");
+					}
+				}
+				for (int node = TN_PELVIS; node <= WN_TORSO; ++node) {
+					for (int k = 0; k < 12; ++k) {
+						Check(aimed[node].M[k] == rest[node].M[k], "aiming and firing leave the torso and legs alone");
+					}
+				}
+				for (int gun : { WN_GUN_L, WN_GUN_R }) {
+					Check(std::fabs(aimed[gun].M[8] - rest[gun].M[8]) < 0.010f, "only the firing tremble and tiny cuff stabilization turn a gun in its cuff");
+				}
+			}
+		}
+	}
+}
+
 }	// namespace
 
 
@@ -555,6 +821,7 @@ int Walk_Feet_Tests(void)
 	Test_Motion();
 	Test_Settle();
 	Test_Titan_Stop_Settle();
+	Test_Wolverine_Aim();
 	Test_Heading();
 	Test_Arms();
 	return g_walk_fails;

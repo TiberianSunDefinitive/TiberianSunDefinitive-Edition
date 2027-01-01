@@ -479,6 +479,9 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 	TurretIndex(0)
 {
 	Create_ID();
+	if (house != NULL) {
+		ActLike = ProductionFaction::House_Origin(house);
+	}
 	Units.Add(this);
 	SimCache::On_Unit_Added(this);
 	SecondaryFacing.Set(PrimaryFacing.Current());
@@ -4455,6 +4458,7 @@ namespace {
 		double SinceFiring = 1.0e6;	// Milliseconds since they ended.
 		float Spin = 0.0f;			// Turn of the barrel clusters, radians, and its speed a second.
 		float SpinSpeed = 0.0f;
+		float AimPitch = 0.0f;		// Smoothed line-of-sight gun pitch for direct-fire walkers (RIG_WOLVERINE), radians.
 		bool WasRecoiling = false;
 	};
 
@@ -4482,7 +4486,8 @@ namespace {
 		GpuMeshPose::WalkMotion motion;
 		RenderInterp::Stride_Motion(&unit, motion);
 
-		if (state.Owner != &unit || Frame < state.LastFrame || Frame - state.LastFrame > 2 * TICKS_PER_SECOND) {
+		bool const fresh = state.Owner != &unit || Frame < state.LastFrame || Frame - state.LastFrame > 2 * TICKS_PER_SECOND;
+		if (fresh) {
 			state = MeshWalkState();
 			state.Owner = &unit;
 			state.Feet.Phase = double(ReverseMove::Walk_Frame(unit.TotalFramesWalked, cycle)) / double(cycle);
@@ -4555,6 +4560,25 @@ namespace {
 			state.SinceFiring += ease_dt;
 		}
 		state.Spin = std::remainder(state.Spin + GpuMeshPose::Run_Spin(state.SpinSpeed, state.SinceFiring == 0.0, ease_dt), 2.0f * GpuMeshPose::PI_F);
+
+		// Direct-fire walkers carry their guns level when idle/marching and ease onto geometric line-of-sight pitch when targeting.
+		float want_aim = 0.0f;
+		if (unit.TarCom != NULL && unit.StunDuration <= 0) {
+			bool const arcing = unit.PrimaryWeapon != NULL && unit.PrimaryWeapon->Bullet != NULL
+				&& !unit.PrimaryWeapon->Bullet->IsInvisible && unit.PrimaryWeapon->Bullet->IsArcing;
+			if (arcing) {
+				want_aim = std::clamp(Shown_Barrel_Pitch(unit), -GpuMeshPose::WOLVERINE_ARM_SWING, GpuMeshPose::WOLVERINE_ELEVATION);
+			} else {
+				Coord const way = unit.TarCom->Center_Coord() - drawn;
+				want_aim = GpuMeshPose::Wolverine_Target_Pitch(true, float(way.X), float(way.Y), float(way.Z), float(CELL_LEPTON_W));
+			}
+		}
+		if (fresh) {
+			state.AimPitch = want_aim;
+		} else if (ease_dt > 0.0) {
+			constexpr double AIM_EASE_MS = 150.0;
+			state.AimPitch += (want_aim - state.AimPitch) * float(1.0 - std::exp(-ease_dt / AIM_EASE_MS));
+		}
 		return(state);
 	}
 }
@@ -4924,7 +4948,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 		inst.Pose.BodyYawRad = body_yaw;
 		inst.Pose.TurretRelRad = tur_rel;
-		// The Wolverine and the Juggernaut carry their guns level.
+		// The Juggernaut carries its guns level; the Wolverine aims smoothly via Mesh_Walk below.
 		inst.Pose.BarrelPitchRad = 0.0f;
 		if (rig == GpuMeshPose::RIG_TITAN) {
 			// A gun whose shot is invisible rises a third as far (Sprite_Barrel_Pitch).
@@ -4977,6 +5001,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		inst.Pose.Recoil = GpuMeshPose::Recoil_Curve(walk.SinceShot);
 		inst.Pose.Kick = GpuMeshPose::Kick_Curve(walk.SinceShot);
 		if (rig == GpuMeshPose::RIG_WOLVERINE) {
+			inst.Pose.BarrelPitchRad = walk.AimPitch;
 			// The flames of the sprite's own firing frames (above): StartFiringFrame + FiringSyncDelay / 2.
 			int const flame = (FiringSyncDelay >= 0 && Class->FiringFrames > 0) ? GpuMeshPose::Flash_Shape(FiringSyncDelay / 2) : -1;
 			inst.Pose.Flash = (flame >= 0) ? 1.0f : 0.0f;
@@ -7082,11 +7107,39 @@ static bool Harvester_Waits_For(HouseClass const * house)
 
 
 /// <summary>
+/// Does this aerial harvester dock at an aerial refinery (CAPLAT*), which converts overflow
+/// Tiberium directly into credits once owner silos are full?
+/// </summary>
+static bool Aerial_Harvester_Uses_Overflow_Dock(UnitClass const * unit)
+{
+	if (unit == NULL || unit->Class == NULL || !unit->Class->IsAerialHarvester) {
+		return(false);
+	}
+	TechnoClass const * contact = unit->Contact_With_Whom();
+	if (contact != NULL && contact->RTTI == RTTI_BUILDING) {
+		BuildingClass const * b = static_cast<BuildingClass const *>(contact);
+		if (b->Class != NULL && b->Class->IsAerialRefinery) {
+			return(true);
+		}
+	}
+	for (int i = 0; i < unit->Class->Dock.Count(); i++) {
+		if (unit->Class->Dock[i] != NULL && unit->Class->Dock[i]->IsAerialRefinery) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
 /// Has the harvester's house nowhere left to put Tiberium? Only a house that waits for storage counts.
 /// </summary>
 static bool Harvester_Storage_Full(UnitClass const * unit)
 {
 	if (!RuleGate::Harvester_Waits_For_Storage() || !unit->Class->IsToHarvest) {
+		return(false);
+	}
+	if (AirHarv::Bypasses_Storage_Wait(unit->Class->IsAerialHarvester, Aerial_Harvester_Uses_Overflow_Dock(unit))) {
 		return(false);
 	}
 	HouseClass * house = unit->House;
@@ -7103,6 +7156,9 @@ static bool Harvester_Storage_Full(UnitClass const * unit)
 /// </summary>
 static bool Harvester_Storage_Short(UnitClass const * unit)
 {
+	if (AirHarv::Bypasses_Storage_Wait(unit->Class->IsAerialHarvester, Aerial_Harvester_Uses_Overflow_Dock(unit))) {
+		return(false);
+	}
 	if (!Harvester_Storage_Full(unit)) {
 		HouseClass * house = unit->House;
 		return(RuleGate::Harvester_Waits_For_Storage() && unit->Class->IsToHarvest && Harvester_Waits_For(house) &&
@@ -10392,7 +10448,7 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 				target = (spot != CELL_NONE) ? &Map[spot] : NULL;
 			}
 		}
-	} else if (b != NULL && Class->Dock.Count() > 0 && b->Class == (BuildingTypeClass *)Class->Dock[0] &&
+	} else if (b != NULL && Harvester_Is_Dock_Type(this, b->Class) &&
 		Fetch_RTTI() == RTTI_UNIT && (Class->IsToHarvest || Class->IsToVeinHarvest) &&
 		Mission != MISSION_UNLOAD && b->House->Is_Ally(House) && House->Is_Ally(b->House)) {
 

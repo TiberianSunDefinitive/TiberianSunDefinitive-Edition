@@ -87,7 +87,7 @@ void SaveVersionInfo::Set_Internal_Version(int num)
 /// Fetches the build version of the game that wrote the save.
 /// </summary>
 /// <returns>Returns with the internal version recorded in the save.</returns>
-int SaveVersionInfo::Get_Internal_Version(void)
+int SaveVersionInfo::Get_Internal_Version(void) const
 {
 	return(InternalVersion);
 }

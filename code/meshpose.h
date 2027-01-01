@@ -212,6 +212,8 @@ enum GaitStyleId : int
 	GAIT_COUNT = 7
 };
 
+inline constexpr double STOP_SETTLE_MS = 300.0;
+
 /*
  * One walking style. Shared phase convention: the left foot strikes (furthest forward) at phase 0
  * and the right foot at 0.5, which is where frames 0 and 7.5 of the 1999 sprite have them.
@@ -255,6 +257,7 @@ struct GaitStyleDesc
 	float HullBack = 0.0f;	// Upper body set back on the waist.
 	float Wide = 0.0f;		// Each foot set this much further out.
 	float Sit = 0.0f;		// Constant pelvis drop, standing and walking.
+	double StopSettleMs = STOP_SETTLE_MS;
 };
 
 inline constexpr float GAIT_LEG_PX = 14.0f;
@@ -290,7 +293,18 @@ inline constexpr MountRange ELBOW_YAW = { 0.100f, 0.160f };
 inline constexpr MountRange ELBOW_ROLL = { 0.140f, 0.220f };
 inline constexpr MountRange SHOULDER_SWING = { 0.120f, 0.200f };
 inline constexpr float WOLVERINE_ARM_SWING = 0.070f;	// Alternating shoulder counter-swing while walking, radians (~4.0 deg; COUP & MECHATAK).
+inline constexpr float WOLVERINE_ELEVATION = 0.18f;
 inline constexpr float WOLVERINE_SHAKE = 0.004f;		// Tremble of a firing gun about its elbow, radians.
+
+// Geometric line-of-sight pitch for direct-fire Wolverine guns: level carry without a target, clamped to shoulder limits.
+inline float Wolverine_Target_Pitch(bool has_target, float dx, float dy, float dz, float min_horiz = 256.0f)
+{
+	if (!has_target || !std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+		return 0.0f;
+	}
+	float const flat = std::max(std::hypot(dx, dy), std::max(min_horiz, 1.0f));
+	return std::clamp(std::atan2(dz, flat), -WOLVERINE_ARM_SWING, WOLVERINE_ELEVATION);
+}
 inline constexpr float WOLVERINE_JOLT = 0.22f;			// How far its barrels are pushed back with each tremble, for a TITAN_LEG_PX leg.
 inline constexpr double SHAKE_PERIOD_MS = 62.0;
 inline constexpr float SPIN_FULL = 21.0f;				// Turn of a firing barrel cluster, radians a second.
@@ -326,7 +340,7 @@ inline constexpr GaitStyleDesc GAITS[GAIT_COUNT] = {
 	{ "V2Heavy", 0.58f, 2.1f, 0.45f, 0.8f, 0.20f, 0.00f, 0.09f, 0.3f, 1.2f, 2.0f, 0.055f, 0.5f, 0.00f, 0.00f, 0.000f, 0.75f, 33.8f,
 				0.0f, 0.00f, 0.00f, 0.000f, 0.00f, 0.00f, 0.0f, 1.0f, 0.28f, 0.20f, 1.8f, 0.00f, 0.00f, 1.60f, 0.0f, 2.5f, 0.0f, 0.0f },
 	{ "Wolverine", 0.61f, 2.85f, 0.38f, 0.80f, 0.14f, 0.00f, 0.12f, 0.0f, 0.65f, 0.62f, 0.033f, 0.35f, 0.00f, 0.035f, 0.000f, 0.85f, 30.0f,
-				2.40f, 0.05f, 0.20f, 0.047f, 0.92f, 0.020f, 0.45f, 0.75f, 0.22f, 0.33f, -0.95f, 0.08f, 0.00f, 0.95f, -2.6f, 0.0f, 0.0f, 0.0f },
+				2.40f, 0.05f, 0.20f, 0.047f, 0.92f, 0.020f, 0.45f, 0.75f, 0.22f, 0.33f, -0.95f, 0.08f, 0.00f, 0.95f, -2.6f, 0.0f, 0.0f, 0.0f, 230.0 },
 	{ "Juggernaut", 0.62f, 1.7f, 0.45f, 0.9f, 0.10f, 0.00f, 0.10f, 0.3f, 2.1f, 2.0f, 0.055f, 0.4f, 0.00f, 0.00f, 0.000f, 0.65f, 35.0f,
 				0.0f, 0.00f, 0.00f, 0.000f, 0.00f, 0.00f, 0.0f, 1.0f, 0.10f, 0.34f, 1.1f, 0.00f, 0.00f, 0.00f, 0.0f, 0.0f, 0.0f, 0.0f },
 };
@@ -798,16 +812,14 @@ inline float Kick_Curve(double ms)
 	return (ms >= 0.0 && ms < 750.0) ? Smooth_Bump(float(ms), 0.0f, 200.0f, 750.0f) : 0.0f;
 }
 
-// Short damped mechanical settle after a Titan plants its closing foot and stops.
-inline constexpr double STOP_SETTLE_MS = 300.0;
-
-inline void Stop_Settle_Curve(double ms, float & drop_w, float & pitch_w, float & roll_w)
+// The clock starts at the closing footplant.
+inline void Stop_Settle_Curve(double ms, float & drop_w, float & pitch_w, float & roll_w, double duration = STOP_SETTLE_MS)
 {
-	if (!(ms > 0.0) || ms >= STOP_SETTLE_MS) {
+	if (!(ms > 0.0 && ms < duration)) {
 		drop_w = pitch_w = roll_w = 0.0f;
 		return;
 	}
-	float const u = float(ms / STOP_SETTLE_MS);
+	float const u = float(ms / duration);
 	float const dip = Smooth_Bump(u, 0.0f, 0.24f, 0.78f);
 	float const rebound = Smooth_Bump(u, 0.54f, 0.76f, 1.0f);
 	drop_w = dip - 0.14f * rebound;
@@ -1250,7 +1262,7 @@ inline void Solve_Leg(LegBones const & l, float const * knee, float const * ankl
  * with the knee on the side it has at rest. Body pitch, roll and lift move that ground plane with the whole machine.
  * Standing (WalkWeight 0) is the model's own pose.
  */
-inline WalkBody Solve_Walk(float const (*pivots)[3], GaitStyleDesc const & g, TitanPoseInput const & in, Mat34 * local)
+inline WalkBody Solve_Walk(RigKind rig, float const (*pivots)[3], GaitStyleDesc const & g, TitanPoseInput const & in, Mat34 * local)
 {
 	float const w = std::isfinite(in.WalkWeight) ? std::clamp(in.WalkWeight, 0.0f, 1.0f) : 0.0f;
 	float const raw_phase = std::isfinite(in.WalkPhase) ? in.WalkPhase : 0.0f;
@@ -1263,6 +1275,7 @@ inline WalkBody Solve_Walk(float const (*pivots)[3], GaitStyleDesc const & g, Ti
 		int Thigh, Shin, Foot;
 		float Rest[3];			// Standing ankle.
 		float Ankle[3];
+		float Lift;
 		float Yaw;
 		float Pitch;			// Foot pitch against the ground, positive = toe down.
 	};
@@ -1301,6 +1314,7 @@ inline WalkBody Solve_Walk(float const (*pivots)[3], GaitStyleDesc const & g, Ti
 			h.Ground_Turn().Rotate_Vec(ahead * std::cos(h.Yaw), ahead * std::sin(h.Yaw), above, to[0], to[1], to[2]);
 			l.Ankle[0] = h.X + to[0];
 			l.Ankle[1] = h.Y + to[1];
+			l.Lift = h.Lift;
 			l.Ankle[2] = h.Ground + h.Lift + to[2];
 			continue;
 		}
@@ -1330,7 +1344,8 @@ inline WalkBody Solve_Walk(float const (*pivots)[3], GaitStyleDesc const & g, Ti
 			l.Ankle[1] += (side == 0 ? g.Wide : -g.Wide) * scale;
 		}
 		// The pitched foot is carried on its lowest edge.
-		l.Ankle[2] = w * (g.Lift + 1.8f * std::fabs(turn)) * scale * f.Lift + l.Rest[2] * std::cos(l.Pitch)
+		l.Lift = w * (g.Lift + 1.8f * std::fabs(turn)) * scale * f.Lift;
+		l.Ankle[2] = l.Lift + l.Rest[2] * std::cos(l.Pitch)
 			+ std::sin(toe_off) * sole_toe + std::sin(toe_up) * sole_heel;
 	}
 
@@ -1369,7 +1384,9 @@ inline WalkBody Solve_Walk(float const (*pivots)[3], GaitStyleDesc const & g, Ti
 		}
 	}
 	constexpr float BEND_PX = 9.0f;
-	float const low = pivots[TN_PELVIS][2] - (g.Sit + (in.Held ? in.Bend * BEND_PX : 0.0f)) * scale - std::min(std::max(0.0f, in.Crouch), 0.5f) * GAIT_LEG_PX * scale;
+	float const crouch_in = std::isfinite(in.Crouch) ? std::clamp(in.Crouch, 0.0f, 0.5f) : 0.0f;
+	float const crouch = crouch_in * GAIT_LEG_PX * scale;
+	float const low = pivots[TN_PELVIS][2] - (g.Sit + (in.Held ? in.Bend * BEND_PX : 0.0f)) * scale - (rig == RIG_WOLVERINE ? 0.0f : crouch);
 
 	// The body also comes down as far as the longer of the two legs needs, eased by a soft minimum.
 	if (in.Held) {
@@ -1404,8 +1421,61 @@ inline WalkBody Solve_Walk(float const (*pivots)[3], GaitStyleDesc const & g, Ti
 		}
 		drop = w * drop + stop_drop * scale + soft * std::log(sum);
 	}
-	float const fall = drop;
-	float const pz = low - fall;
+	float pz = low - drop;
+	Mat34 const to_pelvis = Rotation_Inverse(pelvis_rot);
+	if (rig == RIG_WOLVERINE && crouch > 0.0f) {
+		// Scope crouch capping strictly to in.Crouch > 0, evaluated in pelvis space after sway and pelvis_rot.
+		constexpr float THIGH_LIMIT = 75.0f * PI_F / 180.0f;
+		float const max_bend = std::min(crouch, 0.25f * GAIT_LEG_PX * scale);
+		Mat34 base_carriage = Multiply(Mat34::Translation(px, py, pz), pelvis_rot);
+		Mat34 base_to_hips = to_pelvis;
+		if (in.Held) {
+			base_carriage = Multiply(sway, base_carriage);
+			base_to_hips = Rotation_Inverse(base_carriage);
+		}
+		float hip_v[2][3];
+		for (int side = 0; side < 2; ++side) {
+			Leg const & l = legs[side];
+			base_to_hips.Rotate_Vec(l.Ankle[0] - base_carriage.M[3], l.Ankle[1] - base_carriage.M[7], l.Ankle[2] - base_carriage.M[11],
+				hip_v[side][0], hip_v[side][1], hip_v[side][2]);
+			hip_v[side][0] -= pivots[l.Thigh][0];
+			hip_v[side][1] -= pivots[l.Thigh][1];
+			hip_v[side][2] -= pivots[l.Thigh][2];
+		}
+		auto const clear_at = [&](float b) {
+			for (int side = 0; side < 2; ++side) {
+				Leg const & l = legs[side];
+				float const dx = hip_v[side][0] + b * to_pelvis.M[2];
+				float const dy = hip_v[side][1] + b * to_pelvis.M[6];
+				float const dz = hip_v[side][2] + b * to_pelvis.M[10];
+				float const down = std::sqrt(std::max(dy * dy + dz * dz - l.Side * l.Side, 1.0e-6f));
+				float const dist = std::clamp(std::hypot(dx, down), std::fabs(l.L1 - l.L2) + 1.0e-4f, 0.99995f * (l.L1 + l.L2));
+				float const cos_hip = (l.L1 * l.L1 + dist * dist - l.L2 * l.L2) / (2.0f * l.L1 * dist);
+				float const thigh = std::atan2(dx, down) + l.Knee * std::acos(std::clamp(cos_hip, -1.0f, 1.0f));
+				if (!std::isfinite(thigh) || thigh > THIGH_LIMIT) {
+					return false;
+				}
+			}
+			return true;
+		};
+		float bend = 0.0f;
+		if (clear_at(max_bend)) {
+			bend = max_bend;
+		} else if (clear_at(0.0f)) {
+			float lo = 0.0f;
+			float hi = max_bend;
+			for (int iter = 0; iter < 12; ++iter) {
+				float const mid = 0.5f * (lo + hi);
+				if (clear_at(mid)) {
+					lo = mid;
+				} else {
+					hi = mid;
+				}
+			}
+			bend = lo;
+		}
+		pz -= bend;
+	}
 
 	// Ground plane of the machine: +X forward, +Y left, +Z up, origin at the draw point.
 	Mat34 root = Mat34::Translation(0.0f, 0.0f, in.IdleLiftPx);
@@ -1419,7 +1489,6 @@ inline WalkBody Solve_Walk(float const (*pivots)[3], GaitStyleDesc const & g, Ti
 	local[TN_PELVIS] = Multiply(root, Multiply(Mat34::Translation(px, py, pz), pelvis_rot));
 
 	// Legs: analytic two-bone solve in the pelvis frame.
-	Mat34 const to_pelvis = Rotation_Inverse(pelvis_rot);
 	Mat34 carriage = Multiply(Mat34::Translation(px, py, pz), pelvis_rot);		// The pelvis in the frame the feet are given in.
 	Mat34 to_hips = to_pelvis;
 	if (in.Held) {
@@ -1504,14 +1573,13 @@ inline void Pose_Titan(float const (*pivots)[3], WalkBody const & walk, TitanPos
 }
 
 /*
- * The Wolverine's: a torso without a turret and an arm with a gun on either side. The gun keeps its heading and stays level in the
- * world by turning on the elbow. The upper arm swings on the shoulder to where the elbow would be on a level torso, as far as an arm of
- * its length gets there, so the elbow moves less than the shoulder and no joint opens.
+ * The Wolverine aims from the shoulders so the guns clear the elbow cuffs. The elbows steady the guns against the torso's motion.
  */
 inline void Pose_Wolverine(float const (*pivots)[3], WalkBody const & walk, TitanPoseInput const & in, Mat34 * local)
 {
 	GaitStyleDesc const & g = walk.Gait;
 	walk.Seat_Torso(local[WN_TORSO], 0.0f, 0.0f);
+	float const crouch = Smooth_Step((std::isfinite(in.Crouch) ? std::max(0.0f, in.Crouch) : 0.0f) / 0.18f);
 
 	float const spin = std::isfinite(in.SpinRad) ? in.SpinRad : 0.0f;
 	float const flash = std::isfinite(in.Flash) ? std::clamp(in.Flash, 0.0f, 1.0f) : 0.0f;
@@ -1519,6 +1587,13 @@ inline void Pose_Wolverine(float const (*pivots)[3], WalkBody const & walk, Tita
 	float const shake = std::isfinite(in.Shake) ? std::clamp(in.Shake, -1.0f, 1.0f) : 0.0f;
 	Mat34 const late = walk.Torso_At(walk.Theta - 2.0f * PI_F * MOUNT_LATE);
 	Mat34 const level = Rotation_Inverse(late);
+	float const pitch = std::isfinite(in.BarrelPitchRad) ? std::clamp(in.BarrelPitchRad, -WOLVERINE_ARM_SWING, WOLVERINE_ELEVATION) : 0.0f;
+	// Smoothly attenuate walk counter-swing amplitude when aiming downhill so swing stays symmetric without C^0 flat-clipping.
+	float const swing_amp = (pitch < 0.0f) ? std::max(0.0f, WOLVERINE_ARM_SWING + pitch) : WOLVERINE_ARM_SWING;
+	Mat34 hold = Mat34::Identity();
+	if (g.Steady > 0.0f) {
+		hold = Hold_Aim(Multiply(walk.Root, late), in.BodyYawRad, 0.0f, g.Steady, ELBOW_PITCH, ELBOW_YAW, ELBOW_ROLL);
+	}
 	for (int side = 0; side < 2; ++side) {
 		int const arm = (side == 0) ? WN_ARM_L : WN_ARM_R;
 		int const gun = arm + 1;
@@ -1526,29 +1601,32 @@ inline void Pose_Wolverine(float const (*pivots)[3], WalkBody const & walk, Tita
 		int const flame = arm + 3;
 		float const mirror = (side == 0) ? 1.0f : -1.0f;
 
+		// Contralateral fore-aft shoulder counter-swing (COUP & MECHATAK): right arm forward at left strike, left arm back.
+		// Applied cleanly at the shoulder without counter-bending the elbow cuff, keeping arm/gun clearance zero-clip.
+		float const stride_arm = mirror * walk.Weight * swing_amp * std::cos(walk.Theta - 2.0f * PI_F * g.Lag);
+		float const swing = stride_arm - pitch;
+		Mat34 const arm_pitch = Mat34::RotY(swing);
+		Mat34 const shoulder = Multiply(Mat34::RotX(mirror * 0.012f * crouch), arm_pitch);
+
 		Mat34 stab = Mat34::Identity();
 		if (g.Steady > 0.0f) {
-			float rest[3], want[3];
+			float arm_vec[3], rest[3], want[3];
+			shoulder.Rotate_Vec(pivots[gun][0], pivots[gun][1], pivots[gun][2], arm_vec[0], arm_vec[1], arm_vec[2]);
 			for (int k = 0; k < 3; ++k) {
-				rest[k] = pivots[arm][k] + pivots[gun][k];
+				rest[k] = pivots[arm][k] + arm_vec[k];
 			}
 			level.Rotate_Vec(rest[0], rest[1], rest[2], want[0], want[1], want[2]);
 			for (int k = 0; k < 3; ++k) {
-				want[k] = pivots[gun][k] + g.Steady * (want[k] - rest[k]);
+				want[k] = arm_vec[k] + g.Steady * (want[k] - rest[k]);
 			}
-			stab = Swing_To(pivots[gun], want, SHOULDER_SWING);
+			stab = Swing_To(arm_vec, want, SHOULDER_SWING);
 		}
-		// Contralateral fore-aft shoulder counter-swing (COUP & MECHATAK): right arm forward at left strike, left arm back.
-		// Applied cleanly at the shoulder without counter-bending the elbow cuff, keeping arm/gun clearance zero-clip.
-		float const stride_arm = mirror * walk.Weight * WOLVERINE_ARM_SWING * std::cos(walk.Theta - 2.0f * PI_F * g.Lag);
-		local[arm] = Multiply(local[arm], Multiply(Mat34::RotY(stride_arm), stab));
+		Mat34 const arm_rot = Multiply(stab, shoulder);
+		local[arm] = Multiply(local[arm], arm_rot);
 
-		Mat34 hold = Mat34::RotY(-in.BarrelPitchRad);
-		if (g.Steady > 0.0f) {
-			hold = Hold_Aim(Multiply(walk.Root, late), in.BodyYawRad, in.BarrelPitchRad, g.Steady, ELBOW_PITCH, ELBOW_YAW, ELBOW_ROLL);
-		}
-		hold = Multiply(hold, Mat34::RotY(-WOLVERINE_SHAKE * mirror * shake));
-		local[gun] = Multiply(local[gun], Multiply(Rotation_Inverse(stab), hold));
+		// Conjugate torso-frame stabilization around the shoulder pitch so hull roll and crouch splay never cross-couple into gun yaw or L/R divergence.
+		Mat34 const gun_aim = Multiply(Multiply(Rotation_Inverse(arm_rot), hold), arm_pitch);
+		local[gun] = Multiply(local[gun], Multiply(gun_aim, Mat34::RotY(-WOLVERINE_SHAKE * mirror * shake)));
 
 		local[barrels] = Multiply(local[barrels], Mat34::Translation(-WOLVERINE_JOLT * walk.Size * std::fabs(shake), 0.0f, 0.0f));
 		local[barrels] = Multiply(local[barrels], Mat34::RotX(mirror * spin));
@@ -1580,7 +1658,7 @@ inline void Pose_Rig(RigKind rig, float const (*pivots)[3], GaitStyleDesc const 
 	for (int i = TN_TURRET; i < count; ++i) {
 		local[i] = Mat34::Translation(pivots[i][0], pivots[i][1], pivots[i][2]);
 	}
-	WalkBody const walk = Solve_Walk(pivots, g, in, local);
+	WalkBody const walk = Solve_Walk(rig, pivots, g, in, local);
 	switch (rig) {
 		case RIG_WOLVERINE:
 			Pose_Wolverine(pivots, walk, in, local);

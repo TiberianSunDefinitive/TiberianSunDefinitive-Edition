@@ -7,6 +7,7 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
+#include "crowdmath.h"
 #include "hdterrain.h"
 #include "meshbacks.h"
 #include "meshcache.h"
@@ -17,6 +18,7 @@
 #include "missionpreload.h"
 #include "modelahead.h"
 #include "readahead.h"
+#include "soldieract.h"
 #include "tsmfile.h"
 #include "zstdfile.h"
 
@@ -50,6 +52,157 @@ void Check(bool cond, char const * msg)
 		++g_fails;
 	}
 }
+
+
+void Test_Passerby_Motion(void)
+{
+	using namespace CrowdMath;
+	// M1: Stop -> resume starts Walk_Cycles at 0.0 and advances only by per-frame delta (no 1-frame foot pop).
+	WalkCycleState wrapped;
+	Check(Walk_Cycles(wrapped, 0.70, true, true, true) == 0.0, "Fresh wrapped walk starts at 0.0");
+	Check(std::abs(Walk_Cycles(wrapped, 0.80, true, false, true) - 0.10) < 1.0e-9, "Wrapped walk advances by delta");
+	Check(Walk_Cycles(wrapped, 0.80, false, false, true) == 0.0, "Stopping resets accumulated cycles to 0.0");
+	Check(Walk_Cycles(wrapped, 0.80, true, false, true) == 0.0, "Resuming in second half of stride starts at 0.0 (no jump)");
+	Check(std::abs(Walk_Cycles(wrapped, 0.84, true, false, true) - 0.04) < 1.0e-9, "Next frame after resume advances smoothly");
+	Check(std::abs(Walk_Cycles(wrapped, 0.04, true, false, true) - 0.24) < 1.0e-9, "Synced stride wraps forward across 1.0");
+	// M2: High-speed wrapped advance delta = 0.60 (non-wrap and wrap) never freezes legs.
+	WalkCycleState fast_w;
+	Walk_Cycles(fast_w, 0.10, true, true, true);
+	Check(std::abs(Walk_Cycles(fast_w, 0.70, true, false, true) - 0.60) < 1.0e-9, "Wrapped delta=0.60 advances without freezing");
+	Check(std::abs(Walk_Cycles(fast_w, 0.30, true, false, true) - 1.20) < 1.0e-9, "Wrapped delta=0.60 across wrap advances without freezing");
+	// Minor #2: Backward jitter deadband works even when LastRaw == 0.0 and never reverses or accumulates bounce-back.
+	WalkCycleState jit;
+	Walk_Cycles(jit, 0.0, true, true, true);
+	Check(Walk_Cycles(jit, 0.99, true, false, true) == 0.0, "Backward jitter at 0.0 does not jump +0.99");
+	Check(std::abs(Walk_Cycles(jit, 0.20, true, false, true) - 0.20) < 1.0e-9, "Forward step after 0.0 jitter advances cleanly");
+	Check(std::abs(Walk_Cycles(jit, 0.19, true, false, true) - 0.20) < 1.0e-9, "Small interpolation jitter never reverses a stride");
+	Check(std::abs(Walk_Cycles(jit, 0.20, true, false, true) - 0.20) < 1.0e-9, "Bounce-back after jitter adds zero phantom stride");
+	// M1 & M2: Unwrapped GpuCrowds cycles never modulo-wrap even for delta > 0.5 or > 1.0, and resume cleanly at 0.0.
+	WalkCycleState unwrapped;
+	Check(Walk_Cycles(unwrapped, 7.85, false, false, false) == 0.0, "Stopped unwrapped passerby resets to 0.0");
+	Check(Walk_Cycles(unwrapped, 7.85, true, false, false) == 0.0, "Resuming unwrapped ambient stride starts at 0.0");
+	Check(std::abs(Walk_Cycles(unwrapped, 8.50, true, false, false) - 0.65) < 1.0e-9, "Unwrapped delta=0.65 never freezes");
+	Check(std::abs(Walk_Cycles(unwrapped, 9.80, true, false, false) - 1.95) < 1.0e-9, "Unwrapped delta=1.30 never modulo-wraps");
+	Check(std::abs(Walk_Cycles(unwrapped, 9.79, true, false, false) - 1.95) < 1.0e-9, "Unwrapped tiny backward jitter holds steady");
+	Check(Walk_Cycles(unwrapped, 0.90, true, true, false) == 0.0, "Re-entering view restarts cleanly at 0.0");
+
+	// M1 end-to-end: feed stop -> resume Walk_Cycles into SoldierFeet::Place and verify no 1-frame foot pop.
+	{
+		using namespace GpuMeshPose;
+		InfantryAnim3D::ClipSet set;
+		set.Valid = set.IsSkinned = set.Feet.Valid = true;
+		set.NodeCount = INS_COUNT;
+		set.Feet.Walk = { { 0.125f, 0.625f }, { 0.58f, 0.58f } };
+		set.Clips[IA_READY] = { 0u, 1u, 0u, 1.0f };
+		set.Clips[IA_WALK] = { 0u, 1u, InfantryAnim3D::CLIP_LOOPING, 6.0f };
+		set.Frames.resize(1);
+		InfantryAnim3D::Pose & rest = set.Frames[0];
+		rest.NodeCount = INS_COUNT;
+		rest.Nodes[INS_CHEST].T[2] = 11.0f;
+		rest.Nodes[INS_HEAD].T[2] = 16.0f;
+		for (int f = 0; f < 2; ++f) {
+			rest.Nodes[SoldierFeet::THIGH[f]].T[2] = 10.0f;
+			rest.Nodes[SoldierFeet::SHIN[f]].T[0] = 3.0f;
+			rest.Nodes[SoldierFeet::SHIN[f]].T[2] = 6.0f;
+			rest.Nodes[SoldierFeet::FOOT[f]].T[2] = 1.0f;
+			for (auto & rim : set.Feet.Rim[f]) rim[2] = -1.0f;
+		}
+		WalkCycleState tracker;
+		SoldierAct::Look look;
+		SoldierAct::Seen seen;
+		seen.Gait = InfantryAnim3D::Gait_For("CIV1", 9u, true);
+		seen.Place = 0.2;
+		seen.Dt = 0.016;
+		// Stand waiting at curb.
+		seen.Doing = seen.Next = IA_READY;
+		seen.Walked = seen.Crawled = Walk_Cycles(tracker, 14.82, false, true, false);
+		SoldierAct::Shown shown;
+		SoldierAct::Show(look, set, seen, shown);
+		Mat34 world[INS_COUNT];
+		uint32_t mask = 0u;
+		InfantryAnim3D::Build_Skinned_Matrices(shown.Figure, set.BindPos, shown.Flags, 0, 0, 0, 0, 0, 0, 0, false, world, mask);
+		SoldierFeet::Place(look.Feet, set, shown.Feet, [](double, double) { return 0.0; }, world);
+		// Resume walking with large unwrapped stride phase (14.82 -> 14.85).
+		seen.Doing = seen.Next = IA_WALK;
+		seen.Moves = true;
+		seen.Walked = seen.Crawled = Walk_Cycles(tracker, 14.82, true, false, false);
+		SoldierAct::Show(look, set, seen, shown);
+		InfantryAnim3D::Build_Skinned_Matrices(shown.Figure, set.BindPos, shown.Flags, 0, 0, 0, 0, 0, 0, 0, false, world, mask);
+		double const prev_seen = look.Feet.Seen;
+		SoldierFeet::Place(look.Feet, set, shown.Feet, [](double, double) { return 0.0; }, world);
+		double const on0 = shown.Feet.Cycles - prev_seen;
+		Check(on0 >= 0.0 && on0 < 0.01, "Stop->resume enters SoldierFeet::Place with on==0 (no 1-frame teleport)");
+		Check(look.Feet.Of[0].DrawnUp < 0.05 && look.Feet.Of[1].DrawnUp < 0.05, "Stop->resume frame 0 has no mid-air lift pop");
+		// Next frame advances slightly (14.85).
+		seen.Walked = seen.Crawled = Walk_Cycles(tracker, 14.85, true, false, false);
+		SoldierAct::Show(look, set, seen, shown);
+		double const on1 = shown.Feet.Cycles - look.Feet.Seen;
+		Check(on1 > 0.0 && on1 < 0.1, "Stop->resume frame 1 advances smoothly with on < 0.1");
+	}
+
+	float const run = Stride_Radians_Per_Second(1.0f, true, 17u);
+	Check(std::abs(Stride_Radians_Per_Second(1.5f, true, 17u) - 1.5f * run) < 1.0e-5f, "Flee cadence follows speed");
+	Check(run != Stride_Radians_Per_Second(1.0f, true, 18u) && run == Stride_Radians_Per_Second(1.0f, true, 17u),
+		"Equal-speed runners have individual repeatable strides");
+
+	int waiting = 0;
+	for (uint32_t id = 0; id < 128; ++id) {
+		CrosswalkStart curb{ id, 1.0 };
+		if (curb.Share(id, 1.11, true) == 0.0) ++waiting;
+		double const moving = curb.Share(id, 1.221, true);
+		Check(moving > 0.0 && moving <= 1.0 && moving == curb.Share(id, 1.221, true), "Leave by 220 ms with accessories");
+		Check(curb.Share(id, 1.45, true) >= moving && curb.Share(id, 1.67, true) == 1.0, "Catch up to the crossing");
+	}
+	Check(waiting > 20 && waiting < 108, "The whole queue does not step off together");
+	CrosswalkStart curb{ 17u, 1.0 };
+	Check(curb.Share(18u, 1.001, true) == 1.0, "A reused actor slot never inherits the last wait");
+	curb = { 17u, 1.0 };
+	Check(curb.Share(17u, 1.001, false) == 1.0, "Panic cancels the wait immediately");
+	curb.Stride = 59000.0;
+	uint16_t const before = uint16_t(curb.Drawn_Stride(63400u, 4400.0, 1.0, 0.25) + 4400u);
+	uint16_t const after = curb.Drawn_Stride(2264u, 4400.0, 0.0, 0.25);
+	Check(before == 64500u && before == after, "A delayed sync stride interpolates continuously through wrap");
+
+	bool first = false, second = false, left = false, right = false;
+	float progress;
+	for (int i = 0; i < 400; ++i) {
+		double const seconds = i * 0.05;
+		Idle const idle = Idle_Clip(17u, seconds, 15, 14, progress);
+		first |= idle == Idle::First;
+		second |= idle == Idle::Second;
+		Check(idle == Idle::Ready ? progress < 0.0f : progress >= 0.0f && progress < 1.0f, "Timed idle progress is bounded");
+		Check(Idle_Clip(17u, seconds, 0, 14, progress) != Idle::First, "Skip absent idle clips");
+		left |= Glance(17u, seconds) < -0.2;
+		right |= Glance(17u, seconds) > 0.2;
+	}
+	Check(first && second && left && right, "Waiting pedestrians use both idle clips and glance both ways");
+	// Minor #3: Non-finite and negative seconds are safely guarded.
+	for (double bad : { -5.0, -0.01, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity() }) {
+		float p = 0.5f;
+		Check(Idle_Clip(17u, bad, 15, 14, p) == Idle::Ready && p < 0.0f, "Idle_Clip guards negative/non-finite seconds");
+		Check(Glance(17u, bad) == 0.0, "Glance guards negative/non-finite seconds");
+	}
+
+	using namespace GpuMeshPose;
+	InfantryAnim3D::ClipSet clips;
+	clips.Valid = true;
+	clips.Frames.resize(3);
+	clips.Clips[IA_READY].NumFrames = 1;
+	clips.Clips[IA_IDLE2] = { 1u, 2u, 0u, 14.0f };
+	clips.Frames[2].Nodes[IN_HEAD].T[2] = 4.0f;
+	SoldierAct::Seen seen;
+	seen.Doing = seen.Next = IA_IDLE2;
+	seen.Count = 14;
+	seen.Stage = 7.0;
+	SoldierAct::Look soldier, passerby;
+	SoldierAct::Shown pose;
+	SoldierAct::Show(soldier, clips, seen, pose);
+	Check(soldier.Act == IA_READY, "Ordinary infantry retain their quiet interval");
+	seen.TimedIdle = true;
+	SoldierAct::Show(passerby, clips, seen, pose);
+	Check(passerby.Act == IA_IDLE2 && pose.Goal.Nodes[IN_HEAD].T[2] == 2.0f, "A short stop can show the timed crowd clip immediately");
+}
+
 
 std::vector<uint8_t> Make_Valid_Tsm(void)
 {
@@ -2828,6 +2981,7 @@ void Test_Hdp_Zstd_And_ReadAhead(void)
 
 int main(void)
 {
+	Test_Passerby_Motion();
 	Test_Tsm_Validation();
 	Test_Tsm2_Format();
 	Test_Tsm3_Format_And_Reader();

@@ -91,7 +91,8 @@ enum {
 	GPU_CFX_LIQTIB = 42,
 	GPU_CFX_CROWD = 43,
 	GPU_CFX_BURROW_RIDGE = 44,
-	GPU_CFX_TRACK = 45
+	GPU_CFX_TRACK = 45,
+	GPU_CFX_BOOT = 46
 };
 
 // A depth offset below this draws without a depth test.
@@ -150,6 +151,15 @@ void GpuCfx_Box_Depths(GpuCfxShape const & s, float cx, float cy, float rx, floa
 void GpuCfx_Upright(GpuCfxShape const & s, float cx, float base_y, float half_w, float height, float z);
 // Any quad: corners (x, y) in view pixels, local coordinates (lx, ly) and depth offsets z per corner (vs_cfx.sc).
 void GpuCfx_Quad(GpuCfxShape const & s, float const (&x)[4], float const (&y)[4], float const (&lx)[4], float const (&ly)[4], float const (&z)[4]);
+
+bool GpuCfx_Has_Zoomed_Prints(void);
+void GpuCfx_Submit_Zoomed_Prints(uint16_t view, float ox, float oy, float zx, float zy, int w, int h,
+	GpuPostRect const & clip, uint16_t depth_idx, uint16_t scene_idx, int scene_w, int scene_h,
+	int world_x, int world_y, float brightness);
+
+// The centre follows the infantry path in view pixels, with a ground heading in radians and a vs_cfx depth offset.
+void GpuCfx_Boot_Print(float cx, float cy, float depth, float heading, bool left, bool snow,
+	float const (&shade)[3], float alpha, float sun_x, float sun_y);
 
 // A quad whose corners each carry their own values, for a shape that changes along its length: t0, t1 and t2 are v_texcoord0,
 // v_texcoord1.yzw and v_texcoord2.yzw of fs_cfx.sc, with the colour and strength in rgba.

@@ -80,7 +80,7 @@
 void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shapefile, int shapenum, Point2D const & point, Rect const & window, ShapeFlags_Type flags, unsigned char const * remap, int height_offset, ZGradientType zgrad, int intensity, ShapeSet const * z_shapefile, int z_shapenum, Point2D z_off)
 {
 	assert((flags & SHAPE_PREDATOR) == 0);	// Not yet supported.
-	assert(shapefile != NULL);
+	if (shapefile == NULL) return;
 	assert(shapenum != -1);
 
 	convert.Set_Remap(remap);

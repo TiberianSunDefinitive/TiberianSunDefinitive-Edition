@@ -699,6 +699,9 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	IsCaptureFreeUnitSpawned(false)
 {
 	Create_ID();
+	if (house != NULL) {
+		ActLike = ProductionFaction::House_Origin(house);
+	}
 
 	for (int i = 0; i < BUILDING_UPGRADE_MAX; i++) {
 		Upgrades[i] = NULL;
@@ -1561,20 +1564,39 @@ void Preload(void)
 }
 
 
-Pictures const * Select(BuildingTypeClass const * type, HouseClass const * house)
+static Pictures const * Select(BuildingTypeClass const * type, HouseClass const * house, HousesType act_like)
 {
 	if (type == nullptr || !type->IsRefinery || stricmp(type->IniName, "PROC") != 0 ||
-		stricmp(type->Graphic_Name(), "NAREFN") != 0 || Is_Neutral_Or_Special_House(house)) {
+		stricmp(type->Graphic_Name(), "NAREFN") != 0) {
 		return nullptr;
 	}
-	bool const gdi = house->ActLike == HOUSE_GOOD || house->Class->House == HOUSE_GOOD || house->Class->Side == SIDE_GDI;
-	bool const nod = house->ActLike == HOUSE_BAD || house->Class->House == HOUSE_BAD || house->Class->Side == SIDE_NOD;
-	if (!FoundryLogic::Use_Foundry(gdi, nod, house->Class->Side == SIDE_MUTANT || house->Class->House == HOUSE_MUTANT)) {
+	HousesType const origin = act_like != HOUSE_NONE ? act_like : ProductionFaction::House_Origin(house);
+	if (!FoundryLogic::Use_Foundry(origin == HOUSE_GOOD, origin == HOUSE_BAD, origin != HOUSE_GOOD && origin != HOUSE_BAD)) {
 		return nullptr;
 	}
 
 	Pictures const & art = Sheets();
 	return art.Body && art.Apron && art.Buildup && art.Loader && art.Fans ? &art : nullptr;
+}
+
+
+Pictures const * Select(BuildingTypeClass const * type, HouseClass const * house)
+{
+	// Only a local placement preview may consult a live yard. Fog records have just the last seen owner.
+	if (type && type->IsRefinery && house && house == PlayerPtr) {
+		if (auto const * yard = ProductionFaction::Active(*type, *house)) {
+			return Select(type, house, ProductionFaction::Producer_Origin(*yard));
+		}
+	}
+	return Select(type, house, HOUSE_NONE);
+}
+
+
+Pictures const * Select(BuildingClass const & building)
+{
+	if (building.IsInLimbo && building.House == PlayerPtr && !Debug_Map) return Select(building.Class, building.House);
+	return Select(building.Class, building.House, ProductionFaction::Object_Origin(
+		building.ActLike, building.IsCaptured, ProductionFaction::House_Origin(building.House)));
 }
 
 
@@ -1587,7 +1609,7 @@ bool Stock_Animation(char const * name)
 
 bool Replaces(BuildingClass const * building, char const * name)
 {
-	return building != nullptr && Stock_Animation(name) && Select(building->Class, building->House) != nullptr;
+	return building != nullptr && Stock_Animation(name) && Select(*building) != nullptr;
 }
 
 
@@ -1633,7 +1655,7 @@ bool At_Bay(UnitClass const & truck)
 	}
 	auto const * building = static_cast<BuildingClass const *>(contact);
 	return building->House == truck.House && building->Contact_With_Whom() == &truck &&
-		Select(building->Class, building->House) != nullptr &&
+		Select(*building) != nullptr &&
 		(truck.IsDumping || Map[Adjacent_Cell(truck.PositionCell, FACING_W)].Cell_Building() == building);
 }
 
@@ -1930,7 +1952,7 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 	/*
 	**	Draw the weapon factory custom overlay graphic.
 	*/
-	auto const * foundry = FoundryArt::Select(Class, House);
+	auto const * foundry = FoundryArt::Select(*this);
 	ShapeSet const * bib = foundry != nullptr ? foundry->Apron : Class->BibShape;
 	if (bib != nullptr && BState != BSTATE_CONSTRUCTION && (foundry == nullptr || shapefile == foundry->Body)) {
 		WeatheringState const outer_wx = GpuSprite_Get_Weathering();
@@ -2402,7 +2424,12 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 		*/
 		FactoryClass * factory = NULL;
 		if (House->Is_Human_Player()) {
-			factory = House->Fetch_Factory(Class->ToBuild);
+			if (ProductionFaction::Uses_Per_Factory_Queue(House->Has_Build_Queues(), Class->ToBuild)) {
+				int const slot = Class->ToBuild == RTTI_INFANTRYTYPE ? BuildQueue::SLOT_INFANTRY : BuildQueue::SLOT_UNIT;
+				factory = QueueNumber >= 1 ? House->Build_Queue_Factory(slot, QueueNumber - 1) : NULL;
+			} else {
+				factory = House->Fetch_Factory(Class->ToBuild);
+			}
 		} else {
 			factory = Factory;
 		}
@@ -2414,7 +2441,13 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 		if (factory != NULL) {
 			TechnoClass * obj = factory->Get_Object();
 			if (obj != NULL) {
-				Draw_Shape(*LogicalSurface, *CameoDrawer, Sidebar_Cameo_For_House(obj->TClass, House), 0, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL);
+				HousesType const look = (Class->ToBuild == RTTI_BUILDINGTYPE)
+					? obj->ActLike
+					: ProductionFaction::Producer_Origin(*this);
+				ShapeSet const * cameo = (look != HOUSE_NONE)
+					? Sidebar_Cameo_For_Look(obj->TClass, look, House)
+					: Sidebar_Cameo_For_Object(obj);
+				Draw_Shape(*LogicalSurface, *CameoDrawer, cameo, 0, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL);
 			}
 		}
 
@@ -7226,7 +7259,7 @@ bool BuildingClass::Active_Click_With(ActionType action, ObjectClass * object, b
 		if (BuildingLight_Mode_Order(this)) {
 			return(true);
 		}
-		if (Class->Is_Factory() && !House->Has_Build_Queues()) {
+		if (Class->Is_Factory() && !ProductionFaction::Uses_Per_Factory_Queue(House->Has_Build_Queues(), Class->ToBuild)) {
 			OutList.push_back(EventClass(Owner(), EventClass::PRIMARY, TargetClass(this)));
 			return(true);
 		}
@@ -7491,6 +7524,11 @@ static void AI_Shelve_Node(HouseClass * house, BaseNodeClass * node)
 int BuildingClass::Exit_Object(TechnoClass * base)
 {
 	if (!base) return(0);
+
+	// Hospitals and armories also release existing units through this path.
+	if (base->TClass && Class->ToBuild == base->TClass->RTTI && !Class->IsHospital && !Class->IsArmory) {
+		ProductionFaction::Inherit(*base, *this);
+	}
 
 	/*
 	**	A unit exiting a building is always considered to be "locked". That means, it
@@ -8509,6 +8547,7 @@ void BuildingClass::Grand_Opening(bool captured)
 			bool placed = false;
 			UnitClass * unit = new UnitClass(Class->FreeUnit, House);
 			if (unit != NULL) {
+				if (Class->IsRefinery) ProductionFaction::Inherit(*unit, *this);
 
 				/*
 				**	Try to place down the harvesters. If it could not be placed, then try
@@ -8766,7 +8805,7 @@ ActionType BuildingClass::What_Action(ObjectClass const * object, bool disallow_
 		} else if (PlayerPtr == House && ((BuildingLight != NULL && BuildingLight->Player_Next_Mode() >= 0)
 			|| (Class != NULL && LampPost::Is_Colorable_Post(Class->IniName, Class->LightIntensity, Class->IsInvisibleInGame)))) {
 			action = ACTION_SELF;	// A click on the selected Light Tower or Light Post steps its mode or color.
-		} else if (StunDuration == 0 && Class->Is_Factory() && PlayerPtr == House && !House->Has_Build_Queues() && *House->Factory_Counter(Class->ToBuild) > 1) {
+		} else if (StunDuration == 0 && Class->Is_Factory() && PlayerPtr == House && !ProductionFaction::Uses_Per_Factory_Queue(House->Has_Build_Queues(), Class->ToBuild) && *House->Factory_Counter(Class->ToBuild) > 1) {
 			switch (Class->ToBuild) {
 				case RTTI_INFANTRYTYPE:
 				case RTTI_INFANTRY:
@@ -9423,7 +9462,7 @@ bool BuildingClass::Toggle_Primary(void)
 	}
 
 	// With a queue per factory building there is no primary: every factory owns its queue.
-	if (House->Has_Build_Queues()) {
+	if (ProductionFaction::Uses_Per_Factory_Queue(House->Has_Build_Queues(), Class->ToBuild)) {
 		return(false);
 	}
 
@@ -9435,7 +9474,10 @@ bool BuildingClass::Toggle_Primary(void)
 
 			if (!building->IsInLimbo && building->House == House && building->Class->ToBuild == Class->ToBuild
 				&& (!RuleGate::Primary_Per_Roster() || building->Class->IsTechBuilding == Class->IsTechBuilding)) {
-				building->IsLeader = false;
+				if (building->IsLeader) {
+					building->IsLeader = false;
+					building->Mark(MARK_CHANGE);
+				}
 			}
 		}
 		IsLeader = true;
@@ -9444,6 +9486,13 @@ bool BuildingClass::Toggle_Primary(void)
 		}
 	}
 	Mark(MARK_CHANGE);
+	if (House == PlayerPtr) {
+		Map.Column[0].IsToRedraw = true;
+		Map.Column[1].IsToRedraw = true;
+		Map.SidebarClass::IsToRedraw = true;
+		Map.IsToBlitSidebar = true;
+		Map.Flag_To_Redraw();
+	}
 	return(IsLeader);
 }
 
@@ -9649,6 +9698,9 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		HouseClass * oldowner = House;
 		TargetClass tocap = this;
 
+		if (!IsCaptured) {
+			ActLike = ProductionFaction::Object_Origin(ActLike, false, ProductionFaction::House_Origin(House));
+		}
 		IsCaptured = true;
 		if (Class == Rule->BuildConst[0]) {
 			oldowner->ConYards.Delete(this);
@@ -13346,6 +13398,7 @@ bool Weapons_Factory_Producing(BuildingClass const * bldg)
 	}
 	TechnoClass * obj = f->Get_Object();
 	if (obj != NULL && obj->TClass != NULL) {
+		if (auto const * producer = ProductionFaction::Active(*obj->TClass, *bldg->House)) return producer == bldg;
 		return(obj->TClass->Who_Can_Build_Me(true, false, false, bldg->House) == bldg);
 	}
 	return(bldg->IsLeader || *bldg->House->Factory_Counter(bldg->Class->ToBuild) <= 1);
@@ -13524,7 +13577,7 @@ int BuildingClass::How_Many_Survivors(void) const
  *=============================================================================================*/
 void const * BuildingClass::Get_Image_Data(void) const
 {
-	auto const * foundry = FoundryArt::Select(Class, House);
+	auto const * foundry = FoundryArt::Select(*this);
 	if (BState == BSTATE_CONSTRUCTION || CurrentMission == MISSION_CONSTRUCTION || MissionQueue == MISSION_CONSTRUCTION) {
 		void const * buildup = Class->Get_Buildup_Data();
 		if (buildup != NULL) {
@@ -14178,6 +14231,10 @@ bool BuildingClass::Open_Gate(void)
 {
 	if (!Class->IsGate) {
 		return(true);
+	}
+
+	if (Mission == MISSION_DECONSTRUCTION) {
+		return(false);
 	}
 
 	if (Mission == MISSION_OPEN && !Door.Is_Door_Closing() && !Door.Is_Door_Closed()) {

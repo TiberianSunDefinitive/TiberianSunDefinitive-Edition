@@ -18,6 +18,7 @@
 
 #include "point.h"
 #include "resourcepips.h"
+#include "talk.hh"
 
 #include <cstdint>
 
@@ -119,6 +120,7 @@ void UnitInd_Block_Bar(void const * owner, Point2D const & first, int count, flo
 void UnitInd_Pip(Point2D const & center, int kind);
 void UnitInd_Rank(Point2D const & center, int rank);
 void UnitInd_Medic(Point2D const & center, float alpha);
+void UnitInd_Talk_Bubble(Point2D const & tip, TalkType type);
 void UnitInd_Wrench(Point2D const & center, unsigned render_ms, bool tech);
 float UnitInd_World_Pixel(void);
 /// Bench only: the wrench in its seven colour steps, on dark plates from a screen point.

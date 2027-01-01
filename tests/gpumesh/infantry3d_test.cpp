@@ -10,6 +10,7 @@
 #include "infantryanim3d.h"
 #include "meshformat.h"
 #include "meshpose.h"
+#include "soldieract.h"
 
 #include <cstdio>
 #include <cstring>
@@ -87,6 +88,163 @@ int Infantry3D_Tests()
 	auto check = [&](bool ok, char const * what) {
 		if (!ok) { ++failed; std::printf("Infantry: %s\n", what); }
 	};
+	{
+		using namespace InfantryAnim3D;
+		using Style = InfantryGaitProfile::Style;
+		auto const kind = [](char const * name) { return Gait_For(name, 42u, false).Kind; };
+		for (char const * name : { "e1gdi", "E1NOD", "ELITE", "CMDNOD", "TKPOLC" }) check(kind(name) == Style::RIFLE, "rifle walk");
+		for (char const * name : { "E2", "GHOST", "UMAGON", "CHAMSPY" }) check(kind(name) == Style::LIGHT, "light walk");
+		for (char const * name : { "E3", "WEEDGUY", "RIOT", "TOXIN", "TKFIRE" }) check(kind(name) == Style::HEAVY, "heavy walk");
+		for (char const * name : { "ENGINEERNOD", "ENGINEERGDI", "NENG", "MEDIC", "MMEDIC", "MHIJACK", "TKPARA", "TKMANT" }) check(kind(name) == Style::SUPPORT, "utility walk");
+		for (char const * name : { "MUTANT3", "MGRUNT", "MWMN", "JAKE" }) check(kind(name) == Style::MUTANT, "mutant walk");
+		for (char const * name : { "CYBORG", "CYC2" }) {
+			auto const g = Gait_For(name, 7u, false);
+			check(g.Kind == Style::MECHANICAL && g.Breath_Phase(0.0) == 0.0f && g.Breath_Phase(13.0) == 0.0f, "no mechanical breathing");
+		}
+		{
+			auto const custom_cyborg = Gait_For("CUSTOMBOT", 11u, false, true);
+			check(custom_cyborg.Kind == Style::MECHANICAL && custom_cyborg.Breath_Phase(5.0) == 0.0f, "IsCyborg flag enforces mechanical gait");
+			check(Gait_For("TKPOLC", 11u, true).Kind == Style::RIFLE, "uniformed Tokyo responders keep responder gait even with IsCivilian");
+		}
+
+		FootGait const feet = { { 0.125f, 0.625f }, { 0.62f, 0.62f } };
+		int starts[32] = {};
+		int styles[4] = {};
+		double slow = 1.0, fast = 1.0;
+		for (uint32_t id = 0; id < 1024; ++id) {
+			double const phase = SoldierFeet::Walk_Start(feet, id / 1024.0);
+			++starts[int(phase * 32)];
+			auto const g = Gait_For("CIV2", id, true);
+			auto const again = Gait_For("civ2", id, true);
+			check(g.Cadence == again.Cadence && g.Kind == again.Kind && g.HeadYaw == again.HeadYaw, "stable gait per model and ID");
+			check(g.Cadence >= 0.91 && g.Cadence <= 1.09 && g.Swing >= 0.85f && g.Swing <= 1.15f
+				&& g.Sway >= 0.85f && g.Sway <= 1.15f && g.BreathRate >= 1.7f && g.BreathRate <= 2.5f, "bounded motion");
+			check(std::abs(g.Lean) <= PI_F / 72 && std::abs(g.HeadTilt) <= PI_F / 60 && std::abs(g.HeadYaw) <= PI_F / 60, "small posture offsets");
+			if (g.Kind >= Style::BRISK && g.Kind <= Style::CARRY) ++styles[int(g.Kind) - int(Style::BRISK)];
+			slow = std::min(slow, g.Cadence);
+			fast = std::max(fast, g.Cadence);
+		}
+		for (int n : starts) check(n == 32, "double support does not compress the start phase");
+		for (int n : styles) check(n > 150, "all four civilian walks occur on the same model");
+		check(slow < 0.93 && fast > 1.07, "identical ground speeds drift apart in phase");
+
+		// Moving-clip IA_WALK fixture so posed[f].Mid.X != 0 exercises reciprocal stride reach (extra != 0).
+		ClipSet set;
+		set.Valid = set.IsSkinned = set.Feet.Valid = true;
+		set.NodeCount = INS_COUNT;
+		set.Feet.Walk = feet;
+		set.Clips[IA_READY] = { 0u, 1u, 0u, 1.0f };
+		set.Clips[IA_WALK] = { 1u, 24u, CLIP_LOOPING, 6.0f };
+		set.Frames.resize(25);
+		auto fill_pose = [&](Pose & p, float foot_x0, float foot_x1) {
+			p.NodeCount = INS_COUNT;
+			p.Nodes[INS_CHEST].T[2] = 11.0f;
+			p.Nodes[INS_HEAD].T[2] = 16.0f;
+			p.Nodes[INS_WEAPON].T[0] = 4.0f;
+			float const fx[2] = { foot_x0, foot_x1 };
+			for (int f = 0; f < 2; ++f) {
+				p.Nodes[SoldierFeet::THIGH[f]].T[2] = 10.0f;
+				p.Nodes[SoldierFeet::SHIN[f]].T[0] = 3.0f + 0.5f * fx[f];
+				p.Nodes[SoldierFeet::SHIN[f]].T[2] = 6.0f;
+				p.Nodes[SoldierFeet::FOOT[f]].T[0] = fx[f];
+				p.Nodes[SoldierFeet::FOOT[f]].T[2] = 1.0f;
+			}
+		};
+		fill_pose(set.Frames[0], 0.0f, 0.0f);
+		for (int k = 0; k < 24; ++k) {
+			double const ph = double(k) / 24.0;
+			float const x0 = float(3.0 * std::cos(2.0 * SoldierFeet::PI * (ph - 0.125)));
+			float const x1 = float(3.0 * std::cos(2.0 * SoldierFeet::PI * (ph - 0.625)));
+			fill_pose(set.Frames[1 + k], x0, x1);
+		}
+		for (int f = 0; f < 2; ++f) {
+			for (auto & rim : set.Feet.Rim[f]) rim[2] = -1.0f;
+		}
+		double max_reach[2] = {};
+		int cidx = 0;
+		for (double cadence : { slow, fast }) {
+			SoldierAct::Look look;
+			SoldierAct::Seen seen;
+			seen.Doing = seen.Next = IA_WALK;
+			seen.Gait = Gait_For("E1GDI", 15u, false);
+			seen.Gait.Cadence = cadence;
+			seen.Dt = 0.01;
+			double last[2] = {};
+			bool held[2] = {};
+			int plants = 0;
+			for (int i = 0; i < 401; ++i) {
+				seen.Walked = i * seen.Dt;
+				SoldierAct::Shown shown;
+				SoldierAct::Show(look, set, seen, shown);
+				auto & ask = shown.Feet;
+				ask.X = 6.0 * seen.Walked;
+				check(std::abs(ask.Cycles * ask.Stride - seen.Walked) < 1.0e-9 &&
+					std::abs(ask.Phase - SoldierFeet::Part(0.125 + seen.Walked * cadence)) < 1.0e-9, "clip and foot solver share cadence");
+				Mat34 world[INS_COUNT];
+				uint32_t mask = 0;
+				Build_Skinned_Matrices(shown.Figure, set.BindPos, shown.Flags, 0, 0, 0, 0, 0, 0, 0, false, world, mask);
+				SoldierFeet::Place(look.Feet, set, ask, [](double, double) { return 0.0; }, world);
+				for (int f = 0; f < 2; ++f) {
+					double const rel_x = world[SoldierFeet::FOOT[f]].M[3];
+					double const x = ask.X + rel_x;
+					bool const down = look.Feet.Of[f].Now == SoldierFeet::Foot::DOWN;
+					if (down && held[f]) check(std::abs(x - last[f]) < 0.0001, "planted sole does not slide at either cadence limit");
+					if (down && !held[f]) {
+						++plants;
+						if (i > 40) max_reach[cidx] = std::max(max_reach[cidx], rel_x);
+					}
+					held[f] = down;
+					last[f] = x;
+				}
+				for (int hand : { INS_HAND_R, INS_HAND_L }) {
+					auto const hand_at = SoldierFeet::Apply(world[hand], set.BindPos[hand]);
+					auto const gun_at = SoldierFeet::Apply(world[INS_WEAPON], set.BindPos[INS_WEAPON]);
+					check(std::abs(SoldierFeet::Length(gun_at - hand_at) - 4.0) < 0.0001, "posture keeps the two-handed grip");
+				}
+			}
+			check(plants >= 7, "both feet complete repeated steps");
+			++cidx;
+		}
+		check(max_reach[0] > max_reach[1] + 0.25, "slower cadence reaches farther forward via reciprocal extra stride");
+
+		// M3: STANDS -> WALKS never puts both feet in SWINGS simultaneously across Duty = 0.46..0.62 and all start phases.
+		bool both_airborne = false;
+		for (float duty : { 0.46f, 0.50f, 0.55f, 0.62f }) {
+			ClipSet dset = set;
+			dset.Feet.Walk = { { 0.125f, 0.625f }, { duty, duty } };
+			for (int p = 0; p < 64; ++p) {
+				SoldierAct::Look look;
+				SoldierAct::Seen seen;
+				seen.Gait = Gait_For("CIV1", uint32_t(p + 1), true);
+				seen.Gait.Cadence = 1.0;
+				seen.Place = double(p) / 64.0;
+				seen.Dt = 0.015;
+				// Stand on both feet first.
+				seen.Doing = seen.Next = IA_READY;
+				seen.Walked = 0.0;
+				SoldierAct::Shown shown;
+				SoldierAct::Show(look, dset, seen, shown);
+				Mat34 world[INS_COUNT];
+				uint32_t mask = 0;
+				Build_Skinned_Matrices(shown.Figure, dset.BindPos, shown.Flags, 0, 0, 0, 0, 0, 0, 0, false, world, mask);
+				SoldierFeet::Place(look.Feet, dset, shown.Feet, [](double, double) { return 0.0; }, world);
+				// Transition STANDS -> WALKS and step through a full stride cycle.
+				seen.Doing = seen.Next = IA_WALK;
+				seen.Moves = true;
+				for (int step = 0; step < 30; ++step) {
+					seen.Walked = step * 0.015;
+					SoldierAct::Show(look, dset, seen, shown);
+					shown.Feet.X = 6.0 * seen.Walked;
+					Build_Skinned_Matrices(shown.Figure, dset.BindPos, shown.Flags, 0, 0, 0, 0, 0, 0, 0, false, world, mask);
+					SoldierFeet::Place(look.Feet, dset, shown.Feet, [](double, double) { return 0.0; }, world);
+					if (look.Feet.Of[0].Now == SoldierFeet::Foot::SWINGS && look.Feet.Of[1].Now == SoldierFeet::Foot::SWINGS) {
+						both_airborne = true;
+					}
+				}
+			}
+		}
+		check(!both_airborne, "STANDS -> WALKS keeps at least one foot planted across Duty 0.46..0.62");
+	}
 	auto name = [](int n) { return INFANTRY_NODES[n]; };
 	check(Find_Rig(IN_COUNT, INFANTRY_PARENTS, name) == RIG_INFANTRY, "rig");
 	check(Find_Rig(IN_COUNT - 1, INFANTRY_PARENTS, name) == RIG_NONE, "incomplete rig");

@@ -83,6 +83,7 @@
 #include "mapsession.h"
 #include "goptions.h"
 #include "house.h"
+#include "foundrylogic.h"
 #include "vidscale.h"
 #include "logocolor.h"
 #include "hudcardname.h"
@@ -674,6 +675,7 @@ int _SelHealth = 0;
 int _SelPlus = 0;			// Power the selected structure type makes and uses.
 int _SelMinus = 0;
 TechnoTypeClass const * _SelType = NULL;	// Most numerous selected TechnoTypeClass for the D9 cameo well.
+bool _SelNodCameo = false;					// Resolved Nod cameo flag for the selected object(s) matching _SelType.
 int _SelRank = 0;							// Shared veterancy rank of selected objects matching _SelType.
 HudUnitStatus::BadgeList _SelStatus;		// Active unit status badges for the selected infantry/vehicles.
 bool _SelRepairing = false;					// Any selected building is currently repairing.
@@ -706,6 +708,7 @@ struct HudTeamStruct
 	int Health;							// Average health, as a percentage.
 	int Worst;							// The health of its worst-off member, as a percentage.
 	TechnoTypeClass const * Type;		// The most numerous type in the team.
+	bool NodCameo;						// Resolved Nod cameo flag for the team's representative type.
 	int Rank;							// Shared veterancy rank of team members matching Type.
 	bool IsSelected;
 	unsigned FlashUntil;				// The team is under attack until then.
@@ -859,6 +862,7 @@ struct HudRosterCardStruct
 	TargetClass Host;
 	TargetClass Passenger;
 	TechnoTypeClass const * Type;
+	bool NodCameo;
 	int TypeKey;
 	int HealthPercent;
 	int Rank;
@@ -2568,13 +2572,12 @@ bool Stem_Has_Art(std::string const & stem)
 }
 
 
-std::string Cameo_Stem_For_House(TechnoTypeClass const * obj, HouseClass const * house)
+std::string Cameo_Stem_Resolved(TechnoTypeClass const * obj, bool is_nod)
 {
 	if (obj == NULL) {
 		return(std::string());
 	}
 	obj = obj->Effective_Cameo_Type();
-	bool const is_nod = (house != NULL) && (house->ActLike == HOUSE_BAD || (house->Class != NULL && (house->Class->Side == SIDE_NOD || house->Class->House == HOUSE_BAD)));
 	uint64_t const cache_key = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(obj)) << 1) | (is_nod ? 1ull : 0ull);
 	auto it = _CameoStemCache.find(cache_key);
 	if (it != _CameoStemCache.end()) {
@@ -2595,6 +2598,26 @@ std::string Cameo_Stem_For_House(TechnoTypeClass const * obj, HouseClass const *
 	}
 	_CameoStemCache.emplace(cache_key, result);
 	return(result);
+}
+
+
+std::string Cameo_Stem_For_House(TechnoTypeClass const * obj, HouseClass const * house)
+{
+	if (obj == NULL) {
+		return(std::string());
+	}
+	obj = obj->Effective_Cameo_Type();
+	return(Cameo_Stem_Resolved(obj, ProductionFaction::Nod_Cameo(*obj, house)));
+}
+
+
+std::string Cameo_Stem_For_Look(TechnoTypeClass const * obj, HousesType act_like, HouseClass const * house)
+{
+	if (obj == NULL) {
+		return(std::string());
+	}
+	obj = obj->Effective_Cameo_Type();
+	return(Cameo_Stem_Resolved(obj, ProductionFaction::Nod_Cameo_For_Look(*obj, act_like, house)));
 }
 
 
@@ -3023,7 +3046,7 @@ void Mirror_Cameo(HudCardStruct & card, TechnoTypeClass const * obj)
 /// Works out what one build item shows: its state, progress, queued count and badge.
 /// This follows the old sidebar strip's own rules, so the cards agree with what a click does.
 /// </summary>
-void Gather_Item(HudCardStruct & card, RTTIType type, int id, FactoryClass * linked)
+void Gather_Item(HudCardStruct & card, RTTIType type, int id, FactoryClass * linked, HousesType act_like = HOUSE_NONE)
 {
 	memset(&card, 0, sizeof(card));
 	card.State = CARD_EMPTY;
@@ -3065,8 +3088,13 @@ void Gather_Item(HudCardStruct & card, RTTIType type, int id, FactoryClass * lin
 	}
 	strncpy(card.Name, obj->Full_Name(), sizeof(card.Name) - 1);
 	card.Cost = obj->Cost_Of(PlayerPtr);
-	card.Cameo = Sidebar_Cameo_For_Player(obj);
-	strncpy(card.Stem, Cameo_Stem_For_Player(obj).c_str(), sizeof(card.Stem) - 1);
+	if (act_like != HOUSE_NONE) {
+		card.Cameo = Sidebar_Cameo_For_Look(obj, act_like, PlayerPtr);
+		strncpy(card.Stem, Cameo_Stem_For_Look(obj, act_like, PlayerPtr).c_str(), sizeof(card.Stem) - 1);
+	} else {
+		card.Cameo = Sidebar_Cameo_For_Player(obj);
+		strncpy(card.Stem, Cameo_Stem_For_Player(obj).c_str(), sizeof(card.Stem) - 1);
+	}
 	card.Rank = Production_Cameo_Rank(obj, PlayerPtr, linked);
 	card.State = CARD_IDLE;
 
@@ -3246,6 +3274,7 @@ void Gather_Watched(HouseClass * house)
 		if (factory == NULL || factory->Get_House() != house) continue;
 		TechnoClass const * object = factory->Get_Object();
 		TechnoTypeClass const * current = (object != NULL) ? object->Techno_Type_Class() : NULL;
+		HousesType const factory_origin = ProductionFaction::Factory_Origin(*factory);
 		for (int kind = 0; kind < 4; kind++) {
 			for (int id = 0; id < counts[kind]; id++) {
 				TechnoTypeClass const * type = Fetch_Techno_Type(_kinds[kind], id);
@@ -3258,8 +3287,13 @@ void Gather_Watched(HouseClass * house)
 				card.ID = id;
 				strncpy(card.Name, type->Full_Name(), sizeof(card.Name) - 1);
 				card.Cost = type->Cost_Of(house);
-				card.Cameo = Sidebar_Cameo_For_House(type, house);
-				strncpy(card.Stem, Cameo_Stem_For_House(type, house).c_str(), sizeof(card.Stem) - 1);
+				bool const is_nod = factory_origin != HOUSE_NONE
+					? ProductionFaction::Nod_Cameo_For_Look(*type->Effective_Cameo_Type(), factory_origin, house)
+					: (type == current && object != NULL
+						? ProductionFaction::Nod_Cameo_For_Object(*object)
+						: ProductionFaction::Nod_Cameo(*type->Effective_Cameo_Type(), house));
+				card.Cameo = Sidebar_Cameo_Resolved(type, is_nod);
+				strncpy(card.Stem, Cameo_Stem_Resolved(type, is_nod).c_str(), sizeof(card.Stem) - 1);
 				card.Rank = Production_Cameo_Rank(type, house, (type == current) ? factory : nullptr);
 				if (type == current) {
 					card.Stage = std::clamp(factory->Completion(), 0, (int)FactoryClass::STEP_COUNT);
@@ -3564,8 +3598,11 @@ void Gather(void)
 						if (queue == PlayerPtr->Build_Queue_Selected(kind)) continue;
 						FactoryClass * factory = PlayerPtr->Build_Queue_Factory(slot, queue);
 						if (factory == NULL || factory->Get_Object() == NULL) continue;
-						TechnoTypeClass const * type = factory->Get_Object()->TClass;
-						Gather_Item(_Queue[count], type->RTTI, type->Fetch_Heap_ID(), factory);
+						TechnoClass const * prod = factory->Get_Object();
+						TechnoTypeClass const * type = prod->TClass;
+						BuildingClass const * b = PlayerPtr->Build_Queue_Building(kind, queue);
+						HousesType const queue_origin = b != NULL ? ProductionFaction::Producer_Origin(*b) : prod->ActLike;
+						Gather_Item(_Queue[count], type->RTTI, type->Fetch_Heap_ID(), factory, queue_origin);
 						int const total = factory->Total(type);
 						_Queue[count].Count = (total > 1) ? total : 0;
 						_Queue[count].Queue = queue + 1;
@@ -6577,6 +6614,7 @@ struct ObserverItem
 	int Progress;
 	char const * Status;
 	int Line;
+	bool NodCameo = false;
 };
 
 struct ObserverSide
@@ -6792,15 +6830,17 @@ void Observer_Report(TechnoClass const * object, HouseClass const * attacker, bo
 }
 
 
-void Add_Observer_Unit(std::vector<ObserverItem> & items, TechnoTypeClass const * type, int slot)
+void Add_Observer_Unit(std::vector<ObserverItem> & items, TechnoClass const & object, int slot)
 {
+	TechnoTypeClass const * type = object.Techno_Type_Class();
+	bool const is_nod = ProductionFaction::Nod_Cameo_For_Object(object);
 	for (auto & item : items) {
-		if (item.Type == type) {
+		if (item.Type == type && item.NodCameo == is_nod) {
 			++item.Count;
 			return;
 		}
 	}
-	items.push_back({type, slot, 1, -1, "", 0});
+	items.push_back({type, slot, 1, -1, "", 0, is_nod});
 }
 
 
@@ -6810,23 +6850,32 @@ void Observer_Production()
 	for (int f = 0; f < Factories.Count(); ++f) {
 		auto * factory = Factories[f];
 		if (!factory || !factory->Has_Production_Target()) continue;
-		int const slot = Observer_Slot(factory->Get_House());
+		HouseClass const * house = factory->Get_House();
+		int const slot = Observer_Slot(house);
 		int const side = _Observer.Pins.Side(slot);
 		if (side < 0 || _Observer.Stats[slot].Out) continue;
 		int const number = ++line[side];
 		auto & items = _Observer.Side[side].Items;
+		HousesType const factory_origin = ProductionFaction::Factory_Origin(*factory);
 		if (auto const * current = factory->Get_Object()) {
+			auto const * ctype = current->Techno_Type_Class();
+			bool const is_nod = factory_origin != HOUSE_NONE && ctype != nullptr
+				? ProductionFaction::Nod_Cameo_For_Look(*ctype->Effective_Cameo_Type(), factory_origin, house)
+				: ProductionFaction::Nod_Cameo_For_Object(*current);
 			int const percent = std::clamp(factory->Completion() * 100 / FactoryClass::STEP_COUNT, 0, 100);
 			char const * state = factory->Has_Completed() ? "READY" : !factory->Is_Building() ? "HOLD" : "";
-			items.push_back({current->Techno_Type_Class(), slot, 1, percent, state, number});
+			items.push_back({ctype, slot, 1, percent, state, number, is_nod});
 		}
 		for (int i = 0; i < factory->Pending_Count(); ++i) {
 			auto const * type = factory->Waiting_Type(i);
 			if (!type) break;
-			if (!items.empty() && items.back().Line == number && items.back().Progress < 0 && items.back().Type == type) {
+			bool const is_nod = factory_origin != HOUSE_NONE
+				? ProductionFaction::Nod_Cameo_For_Look(*type->Effective_Cameo_Type(), factory_origin, house)
+				: ProductionFaction::Nod_Cameo(*type->Effective_Cameo_Type(), house);
+			if (!items.empty() && items.back().Line == number && items.back().Progress < 0 && items.back().Type == type && items.back().NodCameo == is_nod) {
 				++items.back().Count;
 			} else {
-				items.push_back({type, slot, 1, -1, "QUEUE", number});
+				items.push_back({type, slot, 1, -1, "QUEUE", number, is_nod});
 			}
 		}
 	}
@@ -6951,7 +7000,7 @@ void Observer_Sample()
 					int const side = panel.Pins.Side(i);
 					if (side >= 0) {
 						auto & items = panel.Side[side].Items;
-						Add_Observer_Unit(items, type, i);
+						Add_Observer_Unit(items, *object, i);
 					}
 				}
 			}
@@ -7180,6 +7229,7 @@ unsigned long long Observer_Compare_Key(unsigned long long key)
 			for (int j = first; j < first + ObserverCompare::PAGE_SIZE && j < int(side.Items.size()); ++j) {
 				auto const & item = side.Items[j];
 				key = Hash_Add(key, (uintptr_t)item.Type);
+				key = Hash_Add(key, item.NodCameo ? 1u : 0u);
 				for (int value : {item.Slot, item.Count, item.Line, item.Progress}) key = Hash_Add(key, value);
 				key = Hash_Text(key, item.Status);
 			}
@@ -7284,8 +7334,7 @@ void Paint_Observer_Items(HudPieceStruct const & piece, int side, unsigned ink, 
 		auto const & item = data.Items[first + row];
 		float const y = piece.Y + ObserverCompare::ITEMS_TOP + row * ObserverCompare::ITEM;
 		canvas.Fill(x, y, width, 94, SHELL_PANEL2);
-		auto const * house = panel.Stats[item.Slot].House;
-		auto const * cameo = Fetch_Cameo(Cameo_Stem_For_House(item.Type, house).c_str(), Sidebar_Cameo_For_House(item.Type, house));
+		auto const * cameo = Fetch_Cameo(Cameo_Stem_Resolved(item.Type, item.NodCameo).c_str(), Sidebar_Cameo_Resolved(item.Type, item.NodCameo));
 		if (cameo) Draw_Cameo(canvas, *cameo, false, x + 5, y + 6, 68, 51);
 		std::string amount = army ? "x" + std::to_string(item.Count) : item.Status;
 		if (!army) {
@@ -8715,8 +8764,8 @@ void Paint_Bar_Selection(void)
 	}
 	float const wellw = 96.0f;
 	_BarCanvas->Fill(piece.X, piece.Y, wellw, piece.H, 0x050607u, 220);
-	std::string const base_stem = (_SelType != NULL) ? Cameo_Stem_For_Player(_SelType) : std::string();
-	ShapeSet const * const sel_shape = (_SelType != NULL) ? Sidebar_Cameo_For_Player(_SelType) : nullptr;
+	std::string const base_stem = (_SelType != NULL) ? Cameo_Stem_Resolved(_SelType, _SelNodCameo) : std::string();
+	ShapeSet const * const sel_shape = (_SelType != NULL) ? Sidebar_Cameo_Resolved(_SelType, _SelNodCameo) : nullptr;
 	std::string const base_anim_stem = (_SelType != NULL) ? Lookup_Cameo_Stem(base_stem.c_str(), sel_shape) : std::string();
 	std::vector<std::string> const state_stems = HudUnitStatus::Candidate_Cameo_Stems(
 		!base_anim_stem.empty() ? base_anim_stem : base_stem, _SelStatus);
@@ -8730,11 +8779,15 @@ void Paint_Bar_Selection(void)
 			HouseClass const * const sel_house = (CurrentObject.Count() > 0 && CurrentObject[0] != nullptr)
 				? CurrentObject[0]->Owner_HouseClass()
 				: PlayerPtr;
-			std::string ed_stem;
-			ShapeSet const * ed_shape = nullptr;
 			bool const look_alike = Is_Editor_Look_Alike(Editor_Tab_For_Techno(_SelType), _SelType, sel_house);
-			Resolve_Editor_Techno_Cameo(_SelType, sel_house, ed_stem, ed_shape, look_alike);
-			cameo = Fetch_Cameo(ed_stem.c_str(), ed_shape);
+			if (!look_alike && !Is_Placeholder_Cameo_Stem(base_stem) && Stem_Has_Art(base_stem)) {
+				cameo = Fetch_Cameo(base_stem.c_str(), sel_shape);
+			} else {
+				std::string ed_stem;
+				ShapeSet const * ed_shape = nullptr;
+				Resolve_Editor_Techno_Cameo(_SelType, sel_house, ed_stem, ed_shape, look_alike);
+				cameo = Fetch_Cameo(ed_stem.c_str(), ed_shape);
+			}
 		} else {
 			cameo = Fetch_Cameo(base_stem.c_str(), sel_shape);
 		}
@@ -8884,6 +8937,8 @@ void Gather_Teams(void)
 	double worst[HUD_TEAMS] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
 	TechnoTypeClass const * types[HUD_TEAMS][12] = {};
 	int typecounts[HUD_TEAMS][12] = {};
+	int typenod[HUD_TEAMS][12] = {};
+	bool typefirstnod[HUD_TEAMS][12] = {};
 	int typeranks[HUD_TEAMS][12];
 	for (int t = 0; t < HUD_TEAMS; t++) {
 		for (int s = 0; s < 12; s++) {
@@ -8904,10 +8959,15 @@ void Gather_Teams(void)
 		}
 		TechnoTypeClass const * type = static_cast<TechnoTypeClass const *>(object->Class_Of());
 		int const obj_rank = VeteranLogic::Cameo_Rank_Of(object->Veterancy.Experience);
+		bool const obj_nod = ProductionFaction::Nod_Cameo_For_Object(*object);
 		for (int slot = 0; slot < 12; slot++) {
 			if (types[team][slot] == type || types[team][slot] == NULL) {
+				if (types[team][slot] == NULL) {
+					typefirstnod[team][slot] = obj_nod;
+				}
 				types[team][slot] = type;
 				typecounts[team][slot]++;
+				if (obj_nod) typenod[team][slot]++;
 				typeranks[team][slot] = VeteranLogic::Combine_Selection_Rank(typeranks[team][slot], obj_rank);
 				break;
 			}
@@ -8925,12 +8985,15 @@ void Gather_Teams(void)
 		entry.Worst = (counts[team] > 0) ? std::clamp((int)(worst[team] * 100.0 + 0.5), 0, 100) : 0;
 		entry.IsSelected = counts[team] > 0 && selected[team] == counts[team] && CurrentObject.Count() == counts[team];
 		entry.Type = NULL;
+		entry.NodCameo = false;
 		entry.Rank = 0;
 		int best = 0;
 		for (int slot = 0; slot < 12; slot++) {
 			if (typecounts[team][slot] > best) {
 				best = typecounts[team][slot];
 				entry.Type = types[team][slot];
+				int const gdi = typecounts[team][slot] - typenod[team][slot];
+				entry.NodCameo = typenod[team][slot] != gdi ? typenod[team][slot] > gdi : typefirstnod[team][slot];
 				entry.Rank = std::max(0, typeranks[team][slot]);
 			}
 		}
@@ -8962,8 +9025,8 @@ void Paint_Team(int team, bool hover, bool flash)
 	// Unified occupied team tab (hud.css:342-350): full-bleed cameo (grayscale static frame 0 unselected,
 	// animated GPU DDS cameo when selected), top-left Oxanium digit, bottom-right xN, --lit active bar.
 	_BarCanvas->Fill(piece.X, piece.Y, piece.W, piece.H, entry.IsSelected ? tk.InstTop : 0x090B0Cu, 235);
-	std::string const team_stem = (entry.Type != NULL) ? Cameo_Stem_For_Player(entry.Type) : std::string();
-	ShapeSet const * const team_shape = (entry.Type != NULL) ? Sidebar_Cameo_For_Player(entry.Type) : nullptr;
+	std::string const team_stem = (entry.Type != NULL) ? Cameo_Stem_Resolved(entry.Type, entry.NodCameo) : std::string();
+	ShapeSet const * const team_shape = (entry.Type != NULL) ? Sidebar_Cameo_Resolved(entry.Type, entry.NodCameo) : nullptr;
 	HudCameoStruct const * cameo = (entry.Type != NULL) ? Fetch_Cameo(team_stem.c_str(), team_shape) : nullptr;
 	bool const has_cameo_area = (piece.W >= 48.0f);
 	if (cameo != nullptr && has_cameo_area) {
@@ -9765,6 +9828,7 @@ void Update_Editor_Bar(void)
 			key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Text(Hash_Add(key, Accent()), _SelName),
 				(unsigned)_SelCount), (unsigned)_SelHealth), (unsigned)_SelPlus), (unsigned)_SelMinus),
 				(unsigned long long)(uintptr_t)_SelType), (unsigned)_SelRank), _SelStatus.Pack_Key());
+			key = Hash_Add(key, _SelNodCameo ? 1u : 0u);
 			key = Hash_Add(key, _SelRepairing ? 1u : 0u);
 			key = Hash_Add(key, _Hover == PIECE_COUNT + BAR_SELECTION ? 1u : 0u);
 			key = Hash_Add(key, (unsigned)piece.W);
@@ -9931,15 +9995,29 @@ void Update_Bar(void)
 			}
 		}
 		_SelRank = 0;
+		_SelNodCameo = false;
 		if (_SelType != NULL) {
 			int min_rank = -1;
+			int nod_votes = 0;
+			int gdi_votes = 0;
+			bool first_set = false;
+			bool first_nod = false;
 			for (int index = 0; index < _SelCount; index++) {
 				ObjectClass const * object = CurrentObject[index];
 				if (object == NULL || !object->Is_Techno() || object->Class_Of() != _SelType) continue;
-				int const rank = VeteranLogic::Cameo_Rank_Of(static_cast<TechnoClass const *>(object)->Veterancy.Experience);
+				TechnoClass const * techno = static_cast<TechnoClass const *>(object);
+				int const rank = VeteranLogic::Cameo_Rank_Of(techno->Veterancy.Experience);
 				min_rank = VeteranLogic::Combine_Selection_Rank(min_rank, rank);
+				bool const obj_nod = ProductionFaction::Nod_Cameo_For_Object(*techno);
+				if (!first_set) {
+					first_nod = obj_nod;
+					first_set = true;
+				}
+				if (obj_nod) ++nod_votes; else ++gdi_votes;
 			}
 			_SelRank = std::max(0, min_rank);
+			_SelNodCameo = first_set ? (nod_votes != gdi_votes ? nod_votes > gdi_votes : first_nod)
+				: ProductionFaction::Nod_Cameo(*_SelType->Effective_Cameo_Type(), PlayerPtr);
 		}
 		_SelPlus = 0;
 		_SelMinus = 0;
@@ -9998,6 +10076,7 @@ void Update_Bar(void)
 		unsigned long long key;
 		if (index == BAR_SELECTION) {
 			key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Text(Hash_Add(seed, Accent()), _SelName), (unsigned)_SelCount), (unsigned)_SelHealth), (unsigned)_SelPlus), (unsigned)_SelMinus), (unsigned long long)(uintptr_t)_SelType), (unsigned)_SelRank), _SelStatus.Pack_Key());
+			key = Hash_Add(key, _SelNodCameo ? 1u : 0u);
 			key = Hash_Add(key, _SelRepairing ? 1u : 0u);
 			key = Hash_Add(key, _Hover == PIECE_COUNT + BAR_SELECTION ? 1u : 0u);
 			if (_SelIsScrolling) {
@@ -10042,7 +10121,7 @@ void Update_Bar(void)
 		bool hover = (_Hover == PIECE_COUNT + BAR_COUNT + team);
 		bool flash = entry.Count > 0 && (int)(entry.FlashUntil - now) > 0 && ((now / 200) & 1) == 0;
 		unsigned long long key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)entry.Count), (unsigned)entry.Health), (unsigned long long)(uintptr_t)entry.Type), Accent()), (unsigned)Health_Ink(entry.Worst));
-		key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(key, entry.IsSelected ? 1u : 0u), hover ? 1u : 0u), flash ? 1u : 0u), (unsigned)entry.Rank);
+		key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(key, entry.IsSelected ? 1u : 0u), hover ? 1u : 0u), flash ? 1u : 0u), (unsigned)entry.Rank), entry.NodCameo ? 1u : 0u);
 		if (!piece.IsValid || key != piece.Key) {
 			piece.Key = key;
 			Paint_Team(team, hover, flash);
@@ -14678,9 +14757,13 @@ void Gather_Cmds(void)
 		if (kind == RTTI_BUILDING) {
 			BuildingClass * building = (BuildingClass *)techno;
 			buildings = true;
-			if (building->Class->Is_Factory() && !PlayerPtr->Has_Build_Queues()) factory = true;
+			if (building->Class->Is_Factory()
+				&& !ProductionFaction::Uses_Per_Factory_Queue(PlayerPtr->Has_Build_Queues(), building->Class->ToBuild)
+				&& (!PlayerPtr->Has_Build_Queues() || building->IsLeader || PlayerPtr->Factory_Count(building->Class->ToBuild) > 1)) {
+				factory = true;
+			}
 			if (building->Can_Repair()) repair = true;
-			if (building->Can_Demolish()) sell = true;
+			if (!building->Considered_Vehicle() && building->Can_Demolish()) sell = true;
 			if (building->Offers_Power_Button()) {
 				power = true;
 				if (building->IsOn) poweron = true;
@@ -14746,10 +14829,11 @@ void Run_Cmd(int id)
 				if (building->Can_Repair()) OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::REPAIR, TargetClass(building)));
 				break;
 			case CMD_SELL:
-				if (building->Can_Demolish()) OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SELL, TargetClass(building)));
+				if (!building->Considered_Vehicle() && building->Can_Demolish()) OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SELL, TargetClass(building)));
 				break;
 			case CMD_PRIMARY:
-				if (!primarydone && building->Class->Is_Factory() && !PlayerPtr->Has_Build_Queues()) {
+				if (!primarydone && building->Class->Is_Factory()
+					&& !ProductionFaction::Uses_Per_Factory_Queue(PlayerPtr->Has_Build_Queues(), building->Class->ToBuild)) {
 					OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PRIMARY, TargetClass(building)));
 					primarydone = true;
 				}
@@ -15068,6 +15152,7 @@ int Gather_Roster(void)
 			card.Host = TargetClass(host);
 			card.Passenger = TargetClass(pass);
 			card.Type = ptype;
+			card.NodCameo = ProductionFaction::Nod_Cameo_For_Object(*pass);
 			int tkey = gathered;
 			for (int prev = 0; prev < gathered; prev++) {
 				if (_RosterCards[prev].Type == ptype) {
@@ -15166,7 +15251,7 @@ void Update_Roster(void)
 	for (int slot = 0; slot < layout.Shown; slot++) {
 		HudRosterCardStruct const & card = _RosterCards[slot];
 		key = Hash_Add(key, (unsigned long long)(uintptr_t)card.Type);
-		key = Hash_Add(Hash_Add(Hash_Add(key, (unsigned)card.HealthPercent), (unsigned)card.Rank), card.CanEject ? 1u : 0u);
+		key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(key, (unsigned)card.HealthPercent), (unsigned)card.Rank), card.CanEject ? 1u : 0u), card.NodCameo ? 1u : 0u);
 		key = Hash_Add(key, (hover == slot) ? 1u : 0u);
 	}
 
@@ -15217,7 +15302,7 @@ void Update_Roster(void)
 
 			_Over->Fill(cx, cy, cw, ch, 0x060809u, 225);
 			HudCameoStruct const * cameo = (card.Type != NULL)
-				? Fetch_Cameo(Cameo_Stem_For_Player(card.Type).c_str(), Sidebar_Cameo_For_Player(card.Type))
+				? Fetch_Cameo(Cameo_Stem_Resolved(card.Type, card.NodCameo).c_str(), Sidebar_Cameo_Resolved(card.Type, card.NodCameo))
 				: nullptr;
 			if (cameo != nullptr) {
 				Draw_Cameo(*_Over, *cameo, !card.CanEject, cx + 2.0f, cy + 2.0f, cw - 4.0f, ch - 8.0f);
@@ -15428,8 +15513,9 @@ void Update_Squad(void)
 		int const hp = std::clamp((int)(obj->Get_Health_Ratio() * 100.0 + 0.5), 0, 100);
 		int const rank = obj->Is_Techno() ? VeteranLogic::Cameo_Rank_Of(static_cast<TechnoClass const *>(obj)->Veterancy.Experience) : 0;
 		uint8_t const smask = Unit_Status_Mask(obj);
+		bool const obj_nod = obj->Is_Techno() && ProductionFaction::Nod_Cameo_For_Object(*static_cast<TechnoClass const *>(obj));
 		key = Hash_Add(key, (unsigned long long)(uintptr_t)obj);
-		key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(key, (unsigned)hp), (unsigned)rank), (unsigned)smask), (hover == i) ? 1u : 0u);
+		key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(key, (unsigned)hp), (unsigned)rank), (unsigned)smask), (hover == i) ? 1u : 0u), obj_nod ? 1u : 0u);
 	}
 
 	if (key != _SquadKey) {
@@ -15456,8 +15542,9 @@ void Update_Squad(void)
 			HudCameoStruct const * cameo = nullptr;
 			std::string moving_stem;
 			if (type != NULL) {
-				std::string const base_sq = Cameo_Stem_For_Player(type);
-				ShapeSet const * const sq_shape = Sidebar_Cameo_For_Player(type);
+				bool const obj_nod = obj->Is_Techno() && ProductionFaction::Nod_Cameo_For_Object(*static_cast<TechnoClass const *>(obj));
+				std::string const base_sq = Cameo_Stem_Resolved(type, obj_nod);
+				ShapeSet const * const sq_shape = Sidebar_Cameo_Resolved(type, obj_nod);
 				std::string const resolved_sq = Lookup_Cameo_Stem(base_sq.c_str(), sq_shape);
 				std::vector<std::string> const sq_cands = HudUnitStatus::Candidate_Cameo_Stems(
 					!resolved_sq.empty() ? resolved_sq : base_sq, badges);

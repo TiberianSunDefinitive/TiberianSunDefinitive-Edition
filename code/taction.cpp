@@ -44,6 +44,8 @@
 #include "always.h"
 
 #include "taction.h"
+#include "housecolor.h"
+#include "hud.h"
 #include "ironcurtain.h"
 #include "missiontrace.h"
 #include "revealshroud.h"
@@ -268,7 +270,8 @@ static const struct {
 	{"Apply Iron Curtain (unsupported)", "Numbered as in Vinifera. This action does nothing."},
 	{"Stop sounds at...", "Stops tracked trigger sounds attached to objects or started at the specified waypoint."},
 	{"Attach sound...", "Attaches a sound effect to every active placed object bound to this trigger."},
-	{"Detach sound", "Stops and detaches trigger sounds from objects bound to this trigger."}
+	{"Detach sound", "Stops and detaches trigger sounds from objects bound to this trigger."},
+	{"Change house color...", "Changes the trigger's house to the specified color scheme by name or [Colors] index."}
 };
 #endif
 
@@ -455,7 +458,7 @@ void TActionClass::Build_INI_Entry(char * ptr) const
 			TriggerRect.Height,
 			Waypoint_To_Name(EffectLocation));
 	}
-	else if (Action == TACTION_TEXT_TRIGGER || Action == TACTION_ENABLE_TEMPLATED_TEXT) {
+	else if (Action == TACTION_TEXT_TRIGGER || Action == TACTION_ENABLE_TEMPLATED_TEXT || Action == TACTION_CHANGE_HOUSE_COLOR) {
 		std::string const key = !TextKey.empty() ? TextKey : std::to_string(val);
 		sprintf(ptr, "%d,%d,%s,%d,%d,%d,%d,%s",
 			Action,
@@ -513,7 +516,7 @@ void TActionClass::Read_INI(void)
 	{
 		case PARAM_CODE_OTHER:
 			Data.Value = text != NULL ? val : 0;
-			if ((Action == TACTION_TEXT_TRIGGER || Action == TACTION_ENABLE_TEMPLATED_TEXT) && text != NULL) {
+			if ((Action == TACTION_TEXT_TRIGGER || Action == TACTION_ENABLE_TEMPLATED_TEXT || Action == TACTION_CHANGE_HOUSE_COLOR) && text != NULL) {
 				TextKey = text;
 			}
 			break;
@@ -805,6 +808,7 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 		INVOKE(ATTACH_SOUND);
 		INVOKE(DETACH_SOUND);
 		INVOKE(APPLY_IRON_CURTAIN);
+		INVOKE(CHANGE_HOUSE_COLOR);
 
 		/*
 		**	Do no action at all.
@@ -3004,7 +3008,7 @@ bool TActionClass::TAction_MAKE_ENEMY_ONE_WAY(HouseClass * house, ObjectClass * 
 	return(true);
 }
 
-static_assert(TACTION_MAKE_ENEMY_ONE_WAY == 118 && TACTION_MODIFY_GLOBAL_CONSTANT == 119 && TACTION_DETACH_SOUND == 139, "the Vinifera trigger action numbers");
+static_assert(TACTION_MAKE_ENEMY_ONE_WAY == 118 && TACTION_MODIFY_GLOBAL_CONSTANT == 119 && TACTION_DETACH_SOUND == 139 && TACTION_CHANGE_HOUSE_COLOR == 140, "the extended trigger action numbers");
 
 
 /// <summary>
@@ -3251,6 +3255,68 @@ bool TActionClass::TAction_APPLY_IRON_CURTAIN(HouseClass * house, ObjectClass * 
 }
 
 
+/// <summary>
+/// Changes the trigger house's color scheme in place to the named [Colors] entry (or 0-based
+/// [Colors] index) without transferring ownership of its units or structures.
+/// </summary>
+/// <returns>bool; Was a valid house and color scheme applied?</returns>
+bool TActionClass::TAction_CHANGE_HOUSE_COLOR(HouseClass * house, ObjectClass *, TriggerClass *, Cell const &)
+{
+	if (house == NULL) {
+		return(false);
+	}
+
+	int const scheme = HouseColor::Resolve_Lit_Scheme(
+		TextKey,
+		Data.Value,
+		ColorSchemes.Count(),
+		[](int index) -> HouseColor::SchemeEntry {
+			ColorScheme const * entry = ColorSchemes[index];
+			if (entry == NULL) {
+				return{nullptr, 1, false};
+			}
+			return{entry->Name, entry->IntensityLevels, entry->Converter != NULL};
+		});
+	if (scheme < 0 || scheme >= ColorSchemes.Count() || ColorSchemes[scheme] == NULL || ColorSchemes[scheme]->Converter == NULL) {
+		return(false);
+	}
+
+	house->Scheme = scheme;
+	if (house->Class != NULL) {
+		bool shared_class = false;
+		for (int i = 0; i < Houses.Count(); i++) {
+			if (Houses[i] != house && Houses[i]->Class == house->Class) {
+				shared_class = true;
+				break;
+			}
+		}
+		if (!shared_class) {
+			house->Class->Scheme = scheme;
+		}
+	}
+	house->Initialize_Radar_Color();
+
+	for (int index = 0; index < Technos.Count(); index++) {
+		TechnoClass * techno = Technos[index];
+		if (techno != NULL && techno->IsActive && techno->IsDown && !techno->IsInLimbo && techno->House == house) {
+			if (techno->RTTI == RTTI_BUILDING) {
+				static_cast<BuildingClass *>(techno)->Update_Anim_Appearance();
+			}
+			techno->Mark(MARK_CHANGE);
+		}
+	}
+
+	if (Map.RadarSurface != NULL) {
+		Map.Complete_Radar_Refresh();
+	}
+	Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	if (Hud_Active()) {
+		Hud_Layout();
+	}
+	return(true);
+}
+
+
 bool TActionClass::TAction_Unsupported(void)
 {
 	MissionTrace::Log("  action %d is not supported", (int)Action);
@@ -3423,6 +3489,7 @@ NeedType Action_Needs(TActionType action)
 		case TACTION_SET_TEAM_INFANTRY_RATIO:
 		case TACTION_SET_TEAM_UNIT_RATIO:
 		case TACTION_SET_GROUP_ID:
+		case TACTION_CHANGE_HOUSE_COLOR:
 			return(NEED_NUMBER);
 
 		case TACTION_SET_GLOBAL:
@@ -3554,7 +3621,7 @@ void TActionClass::Serialize(SaveStreamClass & stream)
 	if (stream.Version() >= SaveStamps::Wave_2000) {
 		stream.Serialize(TextKey);
 	} else if (stream.Is_Loading()) {
-		if (Action == TACTION_TEXT_TRIGGER || Action == TACTION_ENABLE_TEMPLATED_TEXT) {
+		if (Action == TACTION_TEXT_TRIGGER || Action == TACTION_ENABLE_TEMPLATED_TEXT || Action == TACTION_CHANGE_HOUSE_COLOR) {
 			TextKey = std::to_string(Data.Value);
 		} else {
 			TextKey.clear();

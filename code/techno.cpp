@@ -254,6 +254,7 @@
 #include "mono.h"
 #include "captureswap.h"
 #include "musicalchairs.h"
+#include "lowbridge.h"
 #include "narrowhigh.h"
 #include "tacitus.h"
 #include "overtype.h"
@@ -1638,6 +1639,7 @@ struct HdBracketType
 {
 	bool On = false;
 	bool Rear = false;
+	bool OnBridge = false;
 	int BaseZ = 0;
 	unsigned Rgb = 0xF4F8FC;
 	float Alpha = 1.0f;
@@ -1646,21 +1648,58 @@ HdBracketType _HdBracket;
 
 struct HdBracketScope
 {
-	HdBracketScope(int color, bool hd, bool rear, int base_z = 0)
+	HdBracketScope(int color, bool hd, bool rear, int base_z = 0, bool on_bridge = false)
 	{
 		_HdBracket.On = hd;
 		_HdBracket.Rear = rear;
+		_HdBracket.OnBridge = on_bridge;
 		_HdBracket.BaseZ = base_z;
 		_HdBracket.Rgb = (color == YELLOW) ? 0xFFE866 : (color == BLACK ? 0x4A5560 : 0xF4F8FC);
 		_HdBracket.Alpha = (color == BLACK ? 0.6f : 1.0f) * (rear ? 0.6f : 1.0f);
 	}
-	~HdBracketScope() { _HdBracket.On = false; _HdBracket.Rear = false; }
+	~HdBracketScope() { _HdBracket.On = false; _HdBracket.Rear = false; _HdBracket.OnBridge = false; }
 };
+
+HudAudioLogic::BridgeDepthKind Bridge_Depth_At(Coord const & coord, bool on_bridge)
+{
+	Cell const cid = coord.As_Cell();
+	if (!Map.Is_Valid(cid)) {
+		return on_bridge ? HudAudioLogic::BRIDGE_DEPTH_ROAD : HudAudioLogic::BRIDGE_DEPTH_NONE;
+	}
+	CellClass const & cell = Map[cid];
+	CellClass const * const deck = cell.Get_Bridge_Deck_CellClass();
+	if (on_bridge && (cell.Is_Overlay_Elevated_Rail() || (deck != NULL && deck->Is_Overlay_Elevated_Rail()))) {
+		return HudAudioLogic::BRIDGE_DEPTH_ELEVATED_RAIL;
+	}
+	auto const is_rail_head = [](CellClass const & c) {
+		if (IsometricTileTypeClass::TrainBridgeSet != ISOTILE_INVALID) {
+			int const n = int(c.ITType) - int(IsometricTileTypeClass::TrainBridgeSet);
+			if (n >= 0 && n < 6) return true;
+		}
+		if (IsometricTileTypeClass::NarrowBridgeSet != ISOTILE_INVALID) {
+			int const n = int(c.ITType) - int(IsometricTileTypeClass::NarrowBridgeSet);
+			if (n >= 24 && n < 36) return true;
+		}
+		return false;
+	};
+	// Rail bridge bank heads carry a dipped 3D trough (-4.15); match only when on the bridge or on the landward approach (never under a span).
+	if (is_rail_head(cell) && (on_bridge || (!cell.IsBridgeDeck && deck == NULL))) {
+		return HudAudioLogic::BRIDGE_DEPTH_RAIL_TROUGH;
+	}
+	if (on_bridge) {
+		return HudAudioLogic::BRIDGE_DEPTH_ROAD;
+	}
+	// 2D low bridges and LowBridge3D shore ends do not set IsOnBridge, yet write -2.0..-2.25 depth.
+	if (Overlay_Is_Any_Low_Bridge(cell.Overlay) || Low_Bridge_End_Index(cell.Overlay) > 0) {
+		return HudAudioLogic::BRIDGE_DEPTH_ROAD;
+	}
+	return HudAudioLogic::BRIDGE_DEPTH_NONE;
+}
 
 float Rear_Bracket_Depth(Coord const & coord, Point2D const & pt)
 {
 	float const ground_row0 = static_cast<float>(pt.Y + TacticalMap->Z_Lepton_To_Pixel(coord.Z));
-	return(HudAudioLogic::Rear_Bracket_Depth_Code(_HdBracket.Rear, ground_row0, coord.Z, _HdBracket.BaseZ));
+	return(HudAudioLogic::Rear_Bracket_Depth_Code(_HdBracket.Rear, ground_row0, coord.Z, _HdBracket.BaseZ, Bridge_Depth_At(coord, _HdBracket.OnBridge)));
 }
 
 // Sets the object the HD indicators draw for, so its bar and pips take its opacity (unitind.h).
@@ -1680,6 +1719,17 @@ int Hd_Pip(int pip)
 	return (pip >= UNITIND_PIP_EMPTY && pip <= UNITIND_PIP_BLUE) ? pip : UNITIND_PIP_GREEN;
 }
 
+void Draw_Fallback_Pip_Shape(ShapeSet const * shapes, int frame, Point2D const & pos, Rect const & rect)
+{
+	if (UnitInd_Active()) {
+		VideoUiScope scope;
+		Video_Ui_Scope_Rect(rect.X + pos.X - 16, rect.Y + pos.Y - 16, 32, 32);
+		Draw_Shape(*LogicalSurface, *NormalDrawer, shapes, frame, pos, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+	} else {
+		Draw_Shape(*LogicalSurface, *NormalDrawer, shapes, frame, pos, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+	}
+}
+
 void Draw_Single_Resource_Pip(Point2D const & pos, Rect const & rect, ShapeSet const * pip_shapes, int raw_pip_index)
 {
 	int const frame_count = (pip_shapes != NULL) ? pip_shapes->Get_Count() : 0;
@@ -1687,7 +1737,7 @@ void Draw_Single_Resource_Pip(Point2D const & pos, Rect const & rect, ShapeSet c
 	if (resolved.UseHd) {
 		UnitInd_Pip(pos, resolved.Frame);
 	} else if (pip_shapes != NULL && resolved.Frame >= 0) {
-		Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, resolved.Frame, pos, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+		Draw_Fallback_Pip_Shape(pip_shapes, resolved.Frame, pos, rect);
 	}
 }
 
@@ -1860,14 +1910,16 @@ int Floating_3D_Lift_Y(TechnoClass const * techno, Point2D const & xpoint)
 }
 
 // The box of a model lies on the ground, so all that stands on that ground covers it, first of all the model itself.
-void Draw_3D_Ground_Brackets(Coord const (&corners)[4], unsigned ink, float alpha)
+void Draw_3D_Ground_Brackets(Coord const (&corners)[4], unsigned ink, float alpha, bool on_bridge)
 {
 	Point2D points[4];
 	float depths[4];
 	for (int k = 0; k < 4; ++k) {
 		TacticalMap->Coord_To_Pixel(corners[k], points[k]);
-		float const ground_row0 = static_cast<float>(points[k].Y + TacticalMap->Z_Lepton_To_Pixel(corners[k].Z)) + Drawn_Ground_Rise(corners[k]);
-		depths[k] = HudAudioLogic::Rear_Bracket_Depth_Code(true, ground_row0, corners[k].Z, corners[k].Z);
+		HudAudioLogic::BridgeDepthKind const bridge = Bridge_Depth_At(corners[k], on_bridge);
+		float const ground_row0 = static_cast<float>(points[k].Y + TacticalMap->Z_Lepton_To_Pixel(corners[k].Z))
+			+ (on_bridge ? 0.0f : Drawn_Ground_Rise(corners[k]));
+		depths[k] = HudAudioLogic::Rear_Bracket_Depth_Code(true, ground_row0, corners[k].Z, corners[k].Z, bridge);
 	}
 	UnitInd_Ground_Brackets(points, ink, alpha, depths);
 }
@@ -1898,7 +1950,7 @@ void Draw_3D_Unit_Ground_Brackets(TechnoClass const * techno, bool powerup, bool
 		}
 	}
 	unsigned const ink = limpet ? 0xFF5A4Cu : (powerup ? 0xFFE866u : 0xF4F8FCu);
-	Draw_3D_Ground_Brackets(corners, ink, 1.0f);
+	Draw_3D_Ground_Brackets(corners, ink, 1.0f, techno->IsOnBridge);
 }
 
 // A structure, or a core defender that stands like one, keeps its brackets and block bar in every look.
@@ -1961,7 +2013,9 @@ void TechnoClass::Add_Look_Mark(Point2D const & point, bool allied, bool show_ba
 	Coord ground = Center_Coord();
 	ground.Z -= HeightAGL;
 	TacticalMap->Coord_To_Pixel(ground, mark.Ground);
-	mark.GroundDepth = std::clamp(32768.0f - (float)(mark.Ground.Y + TacticalMap->Z_Lepton_To_Pixel(ground.Z)) - Drawn_Ground_Rise(ground), 1.0f, 65534.0f);
+	float const ground_row = float(mark.Ground.Y + TacticalMap->Z_Lepton_To_Pixel(ground.Z))
+		+ (IsOnBridge ? 0.0f : Drawn_Ground_Rise(ground));
+	mark.GroundDepth = HudAudioLogic::Rear_Bracket_Depth_Code(true, ground_row, ground.Z, ground.Z, Bridge_Depth_At(ground, IsOnBridge));
 	bool const in_tube = Is_Foot() && static_cast<FootClass const *>(this)->CurrentTube >= TUBE_FIRST;
 	mark.Unseen = In_Which_Layer() == LAYER_UNDERGROUND || (in_tube && !Options.ShowHiddenObjects);
 	if (in_tube) mark.GroundDepth = 0.0f;	// The hill over a tunnel does not cover the ring.
@@ -2091,7 +2145,7 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 					center + Coord(-x, -y, 0), center + Coord(x, -y, 0), center + Coord(x, y, 0), center + Coord(-x, y, 0)
 				};
 				HdBracketScope const hd_bracket(color, true, false);
-				Draw_3D_Ground_Brackets(corners, _HdBracket.Rgb, _HdBracket.Alpha);
+				Draw_3D_Ground_Brackets(corners, _HdBracket.Rgb, _HdBracket.Alpha, IsOnBridge);
 				if (Strength > 0 && (House->Is_Ally(PlayerPtr) || Rule->IsHealthBar)) {
 					Draw_Health_Bar_Old(point, cliprect);
 				}
@@ -2182,7 +2236,11 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 	}
 
 	if (TalkBubbleOwner == this && TalkBubbleType > 0 && (int)TalkBubbleTimer > 0) {
-		Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::TalkBubbleShapes, TalkBubbleType - 1, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+		if (UnitInd_Active()) {
+			UnitInd_Talk_Bubble(point + Point2D(4, lift_y - 24), TalkBubbleType);
+		} else {
+			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::TalkBubbleShapes, TalkBubbleType - 1, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+		}
 	}
 }
 
@@ -2283,7 +2341,7 @@ void TechnoClass::Draw_Pre_Render(Point2D const & point, Rect const & cliprect) 
 		dim.X /= 2;
 		dim.Y /= 2;
 		Coord center = Center_Coord();
-		HdBracketScope const hd_bracket(color, UnitInd_Active(), true, center.Z);
+		HdBracketScope const hd_bracket(color, UnitInd_Active(), true, center.Z, IsOnBridge);
 		color = NormalDrawer->Convert_Pixel(color);
 		Draw_Double_Selection_Bracket(center + Coord(-dim.X, -dim.Y, 0), center + Coord(-dim.X, -dim.Y, dim.Z), color);
 		Draw_Double_Selection_Bracket(center + Coord(-dim.X, -dim.Y, 0), center + Coord(dim.X, -dim.Y, 0), color);
@@ -6150,7 +6208,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					EBoltDrawClass::Create(source, dest, zadjust, *weapon);
 				} else if (weapon->IsLaser) {
 					BuildingClass * building = dynamic_cast<BuildingClass *>(this);
-					Laser_Zap(target, which, PrimaryWeapon, COORD_NONE);
+					Laser_Zap(target, which, weapon, COORD_NONE);
 					if (building != NULL) {
 						building->BuildingStage.Set_Stage(0);
 						building->BuildingStage.Set_Rate(0);
@@ -11311,8 +11369,12 @@ void TechnoClass::Draw_Insignia(Point2D const & bottomleft, Point2D const & cent
 		Point2D const draw_pos = xy + UIControls.Special_Pip_Offset(RTTI);
 		if (special.UseHdMedic) {
 			UnitInd_Medic(draw_pos, 1.0f);
+		} else if (UnitInd_Active() && special.Frame >= PIP_EMPTY && special.Frame <= PIP_BLUE) {
+			UnitInd_Pip(draw_pos, Hd_Pip(special.Frame));
+		} else if (UnitInd_Active() && (special.Frame == PIP_VETERAN || special.Frame == PIP_ELITE || special.Frame == PIP_COUNT)) {
+			UnitInd_Rank(draw_pos, special.Frame == PIP_COUNT ? UNITIND_RANK_DUMBASS : (special.Frame == PIP_ELITE ? UNITIND_RANK_ELITE : UNITIND_RANK_VETERAN));
 		} else if (pips1 != NULL) {
-			Draw_Shape(*LogicalSurface, *NormalDrawer, pips1, special.Frame, draw_pos, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+			Draw_Fallback_Pip_Shape(pips1, special.Frame, draw_pos, rect);
 		}
 	}
 

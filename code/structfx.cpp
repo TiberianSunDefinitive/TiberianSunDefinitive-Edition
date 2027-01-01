@@ -25,6 +25,7 @@
 #include "animtype.h"
 #include "building.h"
 #include "foundryart.h"
+#include "foundrylogic.h"
 #include "building3d.h"
 #include "builtype.h"
 #include "cell.h"
@@ -249,7 +250,7 @@ bool Vent_Building(BuildingClass const * b, SM::VentSet const * & set)
 	static constexpr SM::VentSet mesh_foundry = {
 		"GAREFN", SM::VENT_STEAM, 2, {{-32.6f, -18.2f, 2.6f, -41.9f}, {-27.5f, -20.8f, 2.6f, -39.3f}}
 	};
-	bool const custom = FoundryArt::Select(b->Class, b->House) != nullptr;
+	bool const custom = FoundryArt::Select(*b) != nullptr;
 	if ((custom || stricmp(b->Class->IniName, "GAREFN") == 0) && Building3D::Stands_In(*b)) {
 		set = &mesh_foundry;
 	} else {
@@ -303,7 +304,8 @@ void Draw_Sprite_Fixtures(BuildingClass const & b, float now, float strength)
 	float progress;
 	bool primary;
 	if (!Building3D::Factory_Producing_State(b, progress, primary)) return;
-	bool const nod = b.Class->IniName[0] == 'N';
+	HousesType const origin = ProductionFaction::Producer_Origin(b);
+	bool const nod = origin == HOUSE_BAD || (origin == HOUSE_NONE && b.Class->IniName[0] == 'N');
 	bool const infantry = type == RTTI_INFANTRYTYPE;
 	float const blink = GpuMeshBuilding::Work_Blink(now, nod && infantry ? 2.5f : 2.2f);
 	float const level = strength * (primary ? 0.72f + 0.15f * progress : 0.42f);

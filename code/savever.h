@@ -41,7 +41,7 @@ class SaveVersionInfo
 		int Get_Version(void);
 
 		void Set_Internal_Version(int num);
-		int Get_Internal_Version(void);
+		int Get_Internal_Version(void) const;
 
 		void Set_Scenario_Description(const char * desc);
 		const char * Get_Scenario_Description(void);

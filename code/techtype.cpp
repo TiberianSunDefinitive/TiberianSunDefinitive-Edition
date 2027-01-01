@@ -1358,6 +1358,9 @@ void TechnoTypeClass::Reload_Cameo(void)
 		_makepath(fname, NULL, NULL, buffer, ".SHP");
 	}
 	CameoData = Retrieve_Cameo(fname);
+	if (CameoData == NULL) {
+		CameoData = (ShapeSet const *)MFCD::Retrieve("XXICON.SHP");
+	}
 }
 
 

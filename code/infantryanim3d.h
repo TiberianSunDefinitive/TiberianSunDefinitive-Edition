@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 #include <vector>
 
 /*
@@ -87,6 +88,94 @@ struct Pose
 	uint32_t NodeCount = NODE_COUNT;
 	NodePose Nodes[MAX_NODES];
 };
+
+// Runtime offsets to the authored clips, in radians and cycles. The clip set is shared by every instance.
+struct InfantryGaitProfile
+{
+	enum class Style { STANDARD, RIFLE, LIGHT, HEAVY, SUPPORT, MUTANT, BRISK, STROLL, SHUFFLE, CARRY, MECHANICAL };
+	Style Kind = Style::STANDARD;
+	double Cadence = 1.0;
+	float WalkLean = 0.0f;
+	float WalkRoll = 0.0f;
+	float Lean = 0.0f;
+	float HeadTilt = 0.0f;
+	float HeadYaw = 0.0f;
+	float Swing = 1.0f;
+	float Sway = 1.0f;
+	float BreathRate = 0.0f;
+	float BreathOffset = 0.0f;
+
+	float Breath_Phase(double seconds) const
+	{
+		return BreathRate == 0.0f ? 0.0f : float(seconds * BreathRate) + BreathOffset;
+	}
+};
+
+
+inline InfantryGaitProfile Gait_For(std::string_view model, uint32_t id, bool civilian, bool cyborg = false)
+{
+	using Style = InfantryGaitProfile::Style;
+	char name[32];
+	size_t const length = std::min(model.size(), sizeof(name));
+	uint32_t seed = 2166136261u;
+	for (size_t i = 0; i < length; ++i) {
+		char const c = model[i];
+		name[i] = c >= 'a' && c <= 'z' ? char(c - 'a' + 'A') : c;
+		seed = (seed ^ uint8_t(name[i])) * 16777619u;
+	}
+	std::string_view const type(name, length);
+	seed ^= id;
+	auto const sample = [seed](uint32_t channel) {
+		uint32_t x = seed + channel * 0x9e3779b9u;
+		x = (x ^ (x >> 16)) * 0x7feb352du;
+		x = (x ^ (x >> 15)) * 0x846ca68bu;
+		return float((x ^ (x >> 16)) >> 8) / 16777216.0f;
+	};
+
+	InfantryGaitProfile gait;
+	if (cyborg || type == "CYBORG" || type == "CYC2") gait.Kind = Style::MECHANICAL;
+	else if (type.starts_with("E1") || type == "ELITE" || type == "CMDNOD" || type == "TKPOLC") gait.Kind = Style::RIFLE;
+	else if (type == "E2" || type.starts_with("GHOST") || type == "UMAGON" || type == "CHAMSPY") gait.Kind = Style::LIGHT;
+	else if (type == "E3" || type == "WEEDGUY" || type == "RIOT" || type == "TOXIN" || type == "TKFIRE") gait.Kind = Style::HEAVY;
+	else if (type.starts_with("ENGINEER") || type == "NENG" || type == "MEDIC" || type == "MMEDIC" || type == "MHIJACK"
+		|| type == "TKPARA" || type == "TKMANT") gait.Kind = Style::SUPPORT;
+	else if (type.starts_with("MUTANT") || type == "MGRUNT" || type == "MWMN" || type == "JAKE") gait.Kind = Style::MUTANT;
+	else if (civilian || type.starts_with("CIV") || type.starts_with("TKCIV")) {
+		constexpr Style styles[] = { Style::BRISK, Style::STROLL, Style::SHUFFLE, Style::CARRY };
+		gait.Kind = styles[int(4.0f * sample(0))];
+	}
+
+	float constexpr degree = GpuMeshPose::PI_F / 180.0f;
+	auto const walk = [&](double pace, float lean, float roll, float swing, float sway) {
+		gait.Cadence = 1.0 + pace + (0.09 - std::abs(pace)) * (2.0 * sample(1) - 1.0);
+		gait.WalkLean = degree * lean;
+		gait.WalkRoll = degree * roll;
+		gait.Swing = swing + (0.15f - std::abs(swing - 1.0f)) * (2.0f * sample(5) - 1.0f);
+		gait.Sway = sway + (0.15f - std::abs(sway - 1.0f)) * (2.0f * sample(6) - 1.0f);
+	};
+	switch (gait.Kind) {
+	case Style::RIFLE:      walk( 0.000,  1.0f, 0.4f, 0.96f, 0.96f); break;
+	case Style::LIGHT:      walk( 0.015,  2.4f, 0.6f, 1.07f, 0.99f); break;
+	case Style::HEAVY:      walk(-0.015,  2.0f, 1.5f, 0.91f, 1.07f); break;
+	case Style::SUPPORT:    walk(-0.005, -0.8f, 0.5f, 0.94f, 0.98f); break;
+	case Style::MUTANT:     walk(-0.010,  2.5f, 1.8f, 1.04f, 1.10f); break;
+	case Style::BRISK:      walk( 0.015,  2.0f, 0.6f, 1.09f, 0.96f); break;
+	case Style::STROLL:     walk(-0.015, -1.5f, 1.2f, 1.02f, 1.07f); break;
+	case Style::SHUFFLE:    walk( 0.018,  1.2f, 0.3f, 0.90f, 0.92f); break;
+	case Style::CARRY:      walk(-0.005,  0.5f, 0.7f, 0.97f, 1.04f); break;
+	case Style::MECHANICAL: walk( 0.000,  0.0f, 0.0f, 0.95f, 0.95f); break;
+	default:                walk( 0.000,  0.0f, 0.0f, 1.00f, 1.00f); break;
+	}
+	gait.Lean = degree * 2.5f * (2.0f * sample(2) - 1.0f);
+	gait.HeadTilt = degree * 3.0f * (2.0f * sample(3) - 1.0f);
+	gait.HeadYaw = degree * 3.0f * (2.0f * sample(4) - 1.0f);
+	if (gait.Kind != Style::MECHANICAL) {
+		gait.BreathRate = 1.7f + 0.8f * sample(7);
+		gait.BreathOffset = 2.0f * GpuMeshPose::PI_F * sample(8);
+	}
+	return gait;
+}
+
 
 inline constexpr int SOLE_POINTS = 12;
 

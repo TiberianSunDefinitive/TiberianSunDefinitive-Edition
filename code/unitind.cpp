@@ -626,7 +626,7 @@ void Ground_Ring(float x, float y, float rx, float half, unsigned rgb, float alp
 		for (int step = 1; step <= last; step++) {
 			float const angle = -0.5f * PI + 2.0f * PI * (float)step / (float)steps;
 			float const nx = x + std::cos(angle) * rx, ny = y + std::sin(angle) * rx * 0.5f;
-			auto code = [&](float at) { return depth > 0.0f ? std::clamp(depth + (y - at) - 2.0f, 1.0f, 65534.0f) : 0.0f; };
+			auto code = [&](float at) { return depth > 0.0f ? std::clamp(depth + (y - at), 1.0f, 65534.0f) : 0.0f; };
 			Stroke(px, py, nx, ny, pass == 0 ? half + outline : half, pass == 0 ? INK_OUTLINE : rgb, pass == 0 ? alpha * 0.7f : alpha, code(py), code(ny));
 			px = nx;
 			py = ny;
@@ -1439,6 +1439,57 @@ void UnitInd_Medic(Point2D const & center, float alpha)
 	float const cross_half = std::max(0.6f, 0.38f * s);
 	Anchored_Stroke(x, y, -arm, 0.0f, arm, 0.0f, cross_half, INK_RED_MID, alpha);
 	Anchored_Stroke(x, y, 0.0f, -arm, 0.0f, arm, cross_half, INK_RED_MID, alpha);
+}
+
+
+void UnitInd_Talk_Bubble(Point2D const & tip, TalkType type)
+{
+	// Keep the tail on the speaker and rasterize the outline at the displayed size, even at full zoom.
+	static TextEntry bubble;
+	static TalkType last = TALK_NONE;
+	float const scale = _Zoomed ? std::max(UnitInd_Scale(), std::round(Camera_Zoom() * 3.0f) * 0.25f) : UnitInd_Scale();
+	int const w = int(32 * scale), h = int(24 * scale);
+	if (bubble.Width != w || last != type) {
+		bubble.Width = w;
+		bubble.Height = h;
+		last = type;
+		std::vector<uint32_t> paper(w * h), border(w * h);
+		auto coverage = [scale](float d) { return uint32_t(std::clamp(0.5f - d * scale, 0.0f, 1.0f) * 255.0f + 0.5f); };
+		for (int row = 0; row < h; ++row) {
+			for (int col = 0; col < w; ++col) {
+				float const x = (col + 0.5f) / scale - 16.0f, y = (row + 0.5f) / scale - 9.0f;
+				float const pill = std::hypot(std::max(0.0f, std::abs(x) - 6.0f), y) - 7.0f;
+				// The three inward edges meet at (-6,5), (1,5) and (-7,11).
+				float const tail = std::max({5.0f - y, (-6.0f * x - y - 31.0f) / std::sqrt(37.0f), (3.0f * x + 4.0f * y - 23.0f) / 5.0f});
+				float const outline = std::min(pill, tail);
+				float glyph = std::hypot(x, y - 3.7f) - 1.05f;
+				if (type == TALK_EXCLAMATION) {
+					glyph = std::min(glyph, std::hypot(x, y - std::clamp(y, -3.9f, 0.9f)) - 1.0f);
+				} else if (type == TALK_QUESTION) {
+					static constexpr float hook[][2] = {
+						{-2.4f, -2.7f}, {-2.0f, -3.6f}, {-1.1f, -4.1f}, {0.0f, -4.3f}, {1.2f, -4.1f},
+						{2.1f, -3.5f}, {2.4f, -2.4f}, {2.1f, -1.5f}, {0.3f, -0.1f}, {0.0f, 0.9f}
+					};
+					for (size_t i = 1; i < std::size(hook); ++i) {
+						float const u = x - hook[i - 1][0], v = y - hook[i - 1][1];
+						float const dx = hook[i][0] - hook[i - 1][0], dy = hook[i][1] - hook[i - 1][1];
+						float const t = std::clamp((u * dx + v * dy) / (dx * dx + dy * dy), 0.0f, 1.0f);
+						glyph = std::min(glyph, std::hypot(u - t * dx, v - t * dy) - 0.95f);
+					}
+				} else {
+					glyph = std::hypot(std::min(std::abs(x), std::abs(std::abs(x) - 5.0f)), y) - 1.45f;
+				}
+				paper[row * w + col] = coverage(std::max(outline, -glyph));
+				border[row * w + col] = coverage(outline - 1.1f);
+			}
+		}
+		Rgb const fill(0xF3F5F4u), ink(0x19232Bu);
+		UnitIndLogic::Coalesce_Text_Runs(paper.data(), border.data(), w, h, fill.R, fill.G, fill.B, ink.R, ink.G, ink.B, bubble.Runs);
+	}
+	for (UnitIndLogic::TextRun const & run : bubble.Runs) {
+		float const x = run.X - 9.0f * scale, y = run.Y - 22.0f * scale;
+		Anchored_Rect(float(tip.X), float(tip.Y), x, y, x + run.Width, y + 1.0f, run.R, run.G, run.B, run.A);
+	}
 }
 
 

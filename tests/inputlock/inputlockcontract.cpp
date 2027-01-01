@@ -84,6 +84,11 @@ int main(void)
 	Check(mainloop.find("Find_Command(\"Options\")") != std::string::npos,
 		"Keyboard_Process checks bound Options command during input lock");
 
+	std::string const screen = Definition_Of(Read_Text("code/gscreen.cpp"), "void GScreenClass::Input(KeyNumType & key, int & x, int & y)");
+	Check(screen.find("Scen->IsInputLocked && !LivePlay::Editing() && !GadgetClass::Is_Button_Held()") < screen.find("Buttons->Input()")
+		&& screen.find("Buttons->Draw_All(false)") != std::string::npos,
+		"locked sidebar and radar still draw and can finish an existing press");
+
 	std::string const hud = Read_Text("code/hud.cpp");
 	Check(hud.find("if (!(Scen != NULL && Scen->IsInputLocked) && Bay_Keyboard(input))") != std::string::npos,
 		"Hud_Input guards Bay_Keyboard on !IsInputLocked");

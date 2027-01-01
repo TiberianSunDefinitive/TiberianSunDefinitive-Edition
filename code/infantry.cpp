@@ -131,6 +131,7 @@
 #include "handstairs.h"
 #include "horde.h"
 #include "house.h"
+#include "foundrylogic.h"
 #include "houstype.h"
 #include "idleanim.h"
 #include "infantryanim.h"
@@ -553,6 +554,7 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 			switch (infdeath) {
 				default:
 				case 0:
+					if (Class->IsDoggie) InfantryPhysicsFX::Note_Stock_Body(*this, -1);
 					delthis = true;
 					break;
 
@@ -568,7 +570,9 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 					if (Class->IsCyborg && Class->DoControls[DO_EXPLOSION2_DEATH].Count > 1) {
 						Do_Action(DO_EXPLOSION2_DEATH, true);
 					} else {
-						new AnimClass(Rule->InfantryExplode, PositionCoord);
+						// Keep the synchronized explosion and removal timing even when the model replaces its picture.
+						AnimClass * const explosion = new AnimClass(Rule->InfantryExplode, PositionCoord);
+						if (Class->IsDoggie) InfantryPhysicsFX::Note_Stock_Body(*this, explosion ? explosion->Fetch_ID() : -1);
 						delthis = true;
 					}
 					break;
@@ -1958,6 +1962,7 @@ void InfantryClass::AI(void)
 
 	if (IsActive && !IsInLimbo && CurrentTube < 0 &&
 	    HeightAGL <= 0 && !IsOnBridge && !Is_JumpJet() &&
+	    !Class->IsDoggie && !Class->HabitatTerms.IsLocked &&
 	    Doing == DO_WALK && Locomotion != NULL &&
 	    (Locomotion->Is_Moving_Now() || (Locomotion->Is_Moving() && Speed > 0)) &&
 	    GroundMarkSystem::Can_Leave_Marks(this)) {
@@ -4488,10 +4493,10 @@ static SideArtStruct * Find_Side_Art(InfantryTypeClass const & type)
 
 
 // Everyone who is not Nod, civilians and mutants included, takes the GDI picture.
-static bool Is_Nod_Look(HouseClass const * house)
+static bool Is_Nod_Look(InfantryClass const & unit)
 {
-	return(house != NULL && house->Class != NULL &&
-		(house->Class->Side == SIDE_NOD || house->Class->House == HOUSE_BAD || house->ActLike == HOUSE_BAD));
+	HouseClass const * shown = unit.Shown_House();
+	return ProductionFaction::Nod_Look(shown == unit.House ? unit.ActLike : HOUSE_NONE, shown);
 }
 
 
@@ -4639,7 +4644,7 @@ ShapeSet const * Infantry_Corpse_Sheet(AnimClass const & anim)
 	if (anim.OwnerHouse == HOUSE_NONE || (unsigned)anim.OwnerHouse >= (unsigned)Houses.Count() || Rule == NULL) return(NULL);
 	for (int i = 0; i < Rule->DeadBodies.Count(); i++) {
 		if (Rule->DeadBodies[i] == anim.Class) {
-			return(Anim_Sheet(*anim.Class, Is_Nod_Look(Houses[anim.OwnerHouse]) ? "NOD" : "GDI"));
+			return(Anim_Sheet(*anim.Class, ProductionFaction::Nod_Look(HOUSE_NONE, Houses[anim.OwnerHouse]) ? "NOD" : "GDI"));
 		}
 	}
 	return(NULL);
@@ -4675,7 +4680,7 @@ void const * InfantryClass::Get_Image_Data(void) const
 	}
 	InfantryTypeClass const * const type = Shown_Class();
 	void const * const stock = type->Get_Image_Data();
-	void const * const side = Side_Image(*type, Is_Nod_Look(Shown_House()), Fetch_ID());
+	void const * const side = Side_Image(*type, Is_Nod_Look(*this), Fetch_ID());
 	return(side != NULL ? side : stock);
 }
 
@@ -4709,7 +4714,7 @@ ShapeFlags_Type InfantryClass::Sidecar_Flags(ShapeSet const * image) const
 	if (Is_Classic_Look()) return(SHAPE_NO_TC32);
 	InfantryTypeClass const * const type = Shown_Class();
 	bool const shared = Find_Side_Art(*type)->Split && image == (ShapeSet const *)type->Get_Image_Data();
-	return(shared && Is_Nod_Look(Shown_House()) ? SHAPE_NO_TC32 : SHAPE_NORMAL);
+	return(shared && Is_Nod_Look(*this) ? SHAPE_NO_TC32 : SHAPE_NORMAL);
 }
 
 
@@ -4724,7 +4729,7 @@ bool InfantryClass::Has_Own_Shadows(ShapeSet const * image) const
 		return(Infantry_Anim_Sheet(*Rule->WebbedInfantry) == image);
 	}
 	InfantryFrames::Table const * table = NULL;
-	return(Side_Image(*Shown_Class(), Is_Nod_Look(Shown_House()), Fetch_ID(), &table) == image && table != NULL);
+	return(Side_Image(*Shown_Class(), Is_Nod_Look(*this), Fetch_ID(), &table) == image && table != NULL);
 }
 
 
@@ -4747,7 +4752,7 @@ bool InfantryClass::Has_Glide_Art(void) const
 		if (Infantry3D::Has_Resident_Model(*this) || Creature3D::Has_Resident_Model(*this)) {
 			return(true);
 		}
-		Side_Image(*Shown_Class(), Is_Nod_Look(Shown_House()), Fetch_ID(), &table);
+		Side_Image(*Shown_Class(), Is_Nod_Look(*this), Fetch_ID(), &table);
 	}
 	return(InfantryFrames::Glides(table != NULL));
 }
@@ -4799,7 +4804,7 @@ int InfantryClass::Render_Shape_Number(void) const
 		bool const same = sequence.Frame == drawn.Frame && sequence.Count == drawn.Count && sequence.Jump == drawn.Jump;
 		InfantryFrames::Table const * table = NULL;
 		if (same) {
-			Side_Image(shown, Is_Nod_Look(Shown_House()), Fetch_ID(), &table);
+			Side_Image(shown, Is_Nod_Look(*this), Fetch_ID(), &table);
 		}
 
 		if (InfantryFrames::Turns_On_Spot(moment.Doing) && table != NULL && table->Runs[InfantryFrames::RUN_TURN].Sub > 1) {

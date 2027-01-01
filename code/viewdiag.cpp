@@ -3441,8 +3441,20 @@ void Viewdiag_Tick(void)
 		}
 	}
 	for (TrainTest const & t : _TrainTests) {
-		InfantryType const id = (PlayerPtr != NULL && Frame == t.Frame) ? InfantryTypeClass::From_Name(t.Type) : INFANTRY_NONE;
-		if (id != INFANTRY_NONE) DebugString("[VIEWDIAG] train %s frame=%d -> %d\n", t.Type, (int)Frame, (int)PlayerPtr->Begin_Production(RTTI_INFANTRYTYPE, id));
+		if (PlayerPtr == NULL || Frame != t.Frame) continue;
+		InfantryType const id = InfantryTypeClass::From_Name(t.Type);
+		if (id != INFANTRY_NONE) {
+			DebugString("[VIEWDIAG] train %s frame=%d -> %d\n", t.Type, (int)Frame, (int)PlayerPtr->Begin_Production(RTTI_INFANTRYTYPE, id));
+		} else {
+			UnitType const uid = UnitTypeClass::From_Name(t.Type);
+			if (uid != UNIT_NONE) {
+				bool const on_sidebar = Map.Is_On_Sidebar(RTTI_UNITTYPE, uid);
+				ProdFailType const res = PlayerPtr->Begin_Production(RTTI_UNITTYPE, uid);
+				DebugString("[VIEWDIAG] build %s frame=%d on_sidebar=%d -> %d credits=%d tib=%d/%d\n",
+					t.Type, (int)Frame, (int)on_sidebar, (int)res,
+					PlayerPtr->Credits, PlayerPtr->Tiberium.Get_Total_Amount(), PlayerPtr->Capacity);
+			}
+		}
 	}
 	if (_QueueBuilds && PlayerPtr != NULL && Frame == 40) {
 		// Bench only: the local house starts a vehicle, an infantry and a structure so the build queues show.
@@ -5528,6 +5540,21 @@ void Viewdiag_Tick(void)
 			if (unit != NULL) {
 				int const facing = (int)unit->PrimaryFacing.Current().Round_To_256();
 				trace(unit, unit->Class->IniName.c_str(), (int)unit->SecondaryFacing.Current().Round_To_256(), facing, facing);
+				if (unit->IsActive && !unit->IsInLimbo && unit->Class->IsToHarvest
+					&& _TraceTypes.find(std::string("/") + unit->Class->IniName.c_str() + "/") != std::string::npos) {
+					HouseClass * h = unit->House;
+					Cell const c = unit->Center_Coord().As_Cell();
+					DebugString("[TRACE_HARV] frame=%d id=%d type=%s house=%d cell=%d,%d hp=%d/%d bails=%d/%d air=%d perched=%d dumping=%d mission=%s status=%d credits=%d tib=%d/%d avail=%d\n",
+						(int)Frame, unit->ID, unit->Class->IniName.c_str(), h != NULL ? (int)h->HeapID : -1,
+						(int)c.X, (int)c.Y, unit->Strength, unit->Class->MaxStrength,
+						unit->Storage.Get_Total_Amount(), unit->Class->Capacity,
+						(int)unit->Is_Aerial_Flight_Active(), (int)unit->Is_Aerial_Perched(), (int)unit->IsDumping,
+						MissionClass::Mission_Name(unit->Get_Mission()), unit->Status,
+						h != NULL ? h->Credits : 0,
+						h != NULL ? h->Tiberium.Get_Total_Amount() : 0,
+						h != NULL ? h->Capacity : 0,
+						h != NULL ? (int)h->Available_Money() : 0);
+				}
 			}
 		}
 		for (int index = 0; index < Infantry.Count(); index++) {

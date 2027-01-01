@@ -201,6 +201,7 @@
 #include "droplz.h"
 #include "dsurface.h"
 #include "factory.h"
+#include "foundrylogic.h"
 #include "globals.h"
 #include "goptions.h"
 #include "houstype.h"
@@ -2744,7 +2745,7 @@ void HouseClass::Make_Ally(HouseClass * house)
 				Computer_Paranoid();
 			}
 
-			char buffer[80];
+			char buffer[256];
 
 			/*
 			**	Sweep through all techno objects and perform a cheeseball tarcom clear to ensure
@@ -2778,7 +2779,7 @@ void HouseClass::Make_Ally(HouseClass * house)
 			}
 
 			if (Is_Human_Player() && Session.Type != GAME_NORMAL && !house->Class->IsMultiplayPassive) {
-				wsprintf(buffer, Fetch_String(TXT_HAS_ALLIED), (char const *)IniName, (char const *)house->IniName);
+				snprintf(buffer, sizeof(buffer), Fetch_String(TXT_HAS_ALLIED), (char const *)IniName, (char const *)house->IniName);
 				Session.Messages.Add_Message(NULL, 0, buffer, Scheme, TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), int(TICKS_PER_MINUTE * Rule->MessageDelay));
 
 				if (Is_Player_Control()) {
@@ -2849,9 +2850,9 @@ void HouseClass::Make_Enemy(HouseClass * house)
 			}
 
 			if (Session.Type != GAME_NORMAL && !ScenarioInit && IsHuman) {
-				char buffer[80];
+				char buffer[256];
 
-				wsprintf(buffer, Fetch_String(TXT_AT_WAR), (char const *)IniName, (char const *)house->IniName);
+				snprintf(buffer, sizeof(buffer), Fetch_String(TXT_AT_WAR), (char const *)IniName, (char const *)house->IniName);
 				Session.Messages.Add_Message(NULL, 0, buffer, Class->Scheme, TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), int(TICKS_PER_MINUTE * Rule->MessageDelay));
 				Map.Flag_To_Redraw();
 				if (Is_Player_Control()) {
@@ -3420,6 +3421,9 @@ bool HouseClass::Place_Object(RTTIType type, Cell const & cell)
 					return(placed);
 				}
 				TechnoClass * builder = own;
+				if (builder == NULL && tech->TClass != nullptr) {
+					builder = ProductionFaction::Active(*tech->TClass, *this);
+				}
 				if (builder == NULL) {
 					builder = tech->Who_Can_Build_Me(false, true);
 				}
@@ -3459,7 +3463,8 @@ bool HouseClass::Place_Object(RTTIType type, Cell const & cell)
 
 		} else {
 			if (tech) {
-				TechnoClass * builder = tech->Who_Can_Build_Me(false, false);
+				BuildingClass * builder = tech->TClass != nullptr ? ProductionFaction::Active(*tech->TClass, *this) : nullptr;
+				if (builder == nullptr) builder = tech->Who_Can_Build_Me(false, false);
 				if (builder) {
 
 					// The reach the cursor shows is asked again here; an upgrade goes only into a host of the house.
@@ -3506,6 +3511,7 @@ bool HouseClass::Place_Object(RTTIType type, Cell const & cell)
 						return(false);
 					}
 
+					ProductionFaction::Inherit(*tech, *builder);
 					builder->Transmit_Message(RADIO_HELLO, tech);
 					if (tech->Unlimbo((Cell)cell)) {
 						if (tech->RTTI == RTTI_BUILDING) {
@@ -4029,7 +4035,7 @@ bool HouseClass::Flag_Attach(UnitClass * object, bool set_home)
  *=========================================================================*/
 void HouseClass::MPlayer_Defeated(void)
 {
-	char txt[80];
+	char txt[256];
 	int i,j;
 	HouseClass * hptr;
 	HouseClass * hptr2;
@@ -4099,7 +4105,7 @@ void HouseClass::MPlayer_Defeated(void)
 		/*
 		**	Pop up a message showing that I was defeated
 		*/
-		wsprintf(txt, Fetch_String(TXT_PLAYER_DEFEATED), (char const *)IniName);
+		snprintf(txt, sizeof(txt), Fetch_String(TXT_PLAYER_DEFEATED), (char const *)IniName);
 		Session.Messages.Add_Message(NULL, 0, txt, Scheme,
 		TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
 
@@ -4117,7 +4123,7 @@ void HouseClass::MPlayer_Defeated(void)
 		**	If it wasn't me, find out who was defeated
 		*/
 		if (!Class->IsMultiplayPassive) {
-			wsprintf(txt, Fetch_String(TXT_PLAYER_DEFEATED), (char const *)IniName);
+			snprintf(txt, sizeof(txt), Fetch_String(TXT_PLAYER_DEFEATED), (char const *)IniName);
 
 			Session.Messages.Add_Message(NULL, 0, txt, Scheme,
 				TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
@@ -5214,8 +5220,17 @@ bool HouseClass::AI_Raise_Money(UrgencyType urgency)
 	/*
 	 * A refinery plus a war factory means a harvester is the cheaper way back into business.
 	 */
-	bool can_build_harvester = ABQuantity.Value(Rule->BuildRefinery[0]->HeapID) > 0 &&
-		(ABQuantity.Value(Rule->BuildWeapons[0]->HeapID) > 0 || (Rule->BuildWeapons.Count() > 1 && ABQuantity.Value(Rule->BuildWeapons[1]->HeapID) > 0));
+	bool can_build_harvester = false;
+	if (ABQuantity.Value(Rule->BuildRefinery[0]->HeapID) > 0) {
+		int const count = Rule->BuildWeapons.Count();
+		int const limit = Rulesets::Is_Definitive() ? count : std::min(count, 2);
+		for (int index = 0; index < limit; index++) {
+			if (ABQuantity.Value(Rule->BuildWeapons[index]->HeapID) > 0) {
+				can_build_harvester = true;
+				break;
+			}
+		}
+	}
 	if (can_build_harvester) {
 		needed = Rule->HarvesterUnit[0]->Cost_Of(this);
 	} else {
@@ -6505,6 +6520,129 @@ namespace
 }
 
 
+HousesType ProductionFaction::House_Origin(HouseClass const * house)
+{
+	if (house == nullptr || house->Class == nullptr) return HOUSE_NONE;
+	HouseTypeClass const & hc = *house->Class;
+	bool const neutral_or_special = hc.IniName[0] != '\0'
+		&& (stricmp(hc.IniName, "Neutral") == 0 || stricmp(hc.IniName, "Special") == 0);
+	return House_Origin(hc.House, hc.Side, neutral_or_special, house->ActLike);
+}
+
+
+HousesType ProductionFaction::Producer_Origin(BuildingClass const & building)
+{
+	if (building.Class == nullptr) return HOUSE_NONE;
+	HousesType const origin = Object_Origin(building.ActLike, building.IsCaptured, House_Origin(building.House));
+	return Producer(building.Class->Ownable, origin);
+}
+
+
+HousesType ProductionFaction::Factory_Origin(FactoryClass & factory)
+{
+	HouseClass const * const house = factory.Get_House();
+	if (house != nullptr && house->Has_Build_Queues()) {
+		for (int slot = 0; slot < BuildQueue::SLOT_COUNT; ++slot) {
+			int const kind = BuildQueue::Kind_Of_Slot(slot);
+			if (!BuildQueue::Per_Factory(kind)) continue;
+			for (int queue = 0; queue < BuildQueue::MAX; ++queue) {
+				if (house->Build_Queue_Factory(slot, queue) == &factory) {
+					if (BuildingClass const * b = house->Build_Queue_Building(kind, queue)) {
+						return Producer_Origin(*b);
+					}
+				}
+			}
+		}
+	}
+	for (int i = 0; i < Buildings.Count(); ++i) {
+		BuildingClass const * b = Buildings[i];
+		if (b != nullptr && b->IsActive && !b->IsInLimbo && b->Factory == &factory) {
+			return Producer_Origin(*b);
+		}
+	}
+	return HOUSE_NONE;
+}
+
+
+BuildingClass * ProductionFaction::Active(TechnoTypeClass const & type, HouseClass const & house)
+{
+	if (!Rulesets::Is_Definitive() || !Shared(type.Get_Ownable())) return nullptr;
+	int const kind = Build_Queue_Kind(type.RTTI);
+	if (kind != BuildQueue::KIND_STRUCTURE && !BuildQueue::Per_Factory(kind)) return nullptr;
+
+	int const selected = house.Has_Build_Queues() && BuildQueue::Per_Factory(kind)
+		? BuildQueue::Number_Of(house.Build_Queue_Selected(kind)) : 0;
+	HousesType const house_origin = House_Origin(&house);
+	BuildingClass * best = nullptr;
+	int priority = -1;
+	for (int i = 0; i < Buildings.Count(); ++i) {
+		BuildingClass * b = Buildings[i];
+		if (!b || b->House != &house || !b->IsActive || b->IsInLimbo || b->Class->ToBuild != type.RTTI
+			|| b->Mission == MISSION_DECONSTRUCTION || b->MissionQueue == MISSION_DECONSTRUCTION
+			|| !(b->Class->Get_Ownable() & type.Get_Ownable()) || !type.Is_Allowed_At_Factory(b->Class)) {
+			continue;
+		}
+		bool const queued = selected != 0 && b->QueueNumber == selected;
+		if (!queued && (!b->IsOn || (kind != BuildQueue::KIND_STRUCTURE
+			&& (b->Mission == MISSION_CONSTRUCTION || b->MissionQueue == MISSION_CONSTRUCTION)))) {
+			continue;
+		}
+		HousesType const faction = Producer_Origin(*b);
+		if (faction != HOUSE_GOOD && faction != HOUSE_BAD) continue;
+		int const rank = Priority(faction, house_origin, b->IsLeader, queued);
+		if (rank >= priority) {
+			best = b;
+			priority = rank;
+			if (queued || (selected == 0 && b->IsLeader)) break;
+		}
+	}
+	return best;
+}
+
+
+void ProductionFaction::Inherit(TechnoClass & object, BuildingClass const & producer)
+{
+	if (Rulesets::Is_Definitive() && object.TClass != nullptr && producer.Class != nullptr) {
+		object.ActLike = Product(object.TClass->Get_Ownable(), Producer_Origin(producer), object.ActLike);
+	}
+}
+
+
+bool ProductionFaction::Nod_Look(HousesType act_like, HouseClass const * house)
+{
+	return Nod_Look(act_like, House_Origin(house) == HOUSE_BAD);
+}
+
+
+bool ProductionFaction::Nod_Cameo(TechnoTypeClass const & type, HouseClass const * house)
+{
+	HousesType active = HOUSE_NONE;
+	if (house != nullptr) {
+		if (auto const * b = Active(type, *house)) active = Producer_Origin(*b);
+	}
+	return Nod_Cameo_Decision(type.Get_Ownable(), Rulesets::Is_Definitive(), active, House_Origin(house) == HOUSE_BAD);
+}
+
+
+bool ProductionFaction::Nod_Cameo_For_Look(TechnoTypeClass const & type, HousesType act_like, HouseClass const * house)
+{
+	return Nod_Cameo_Decision(type.Get_Ownable(), Rulesets::Is_Definitive(), act_like, House_Origin(house) == HOUSE_BAD);
+}
+
+
+bool ProductionFaction::Nod_Cameo_For_Object(TechnoClass const & object)
+{
+	TechnoTypeClass const * const type = object.Techno_Type_Class();
+	if (type == nullptr) return false;
+	HousesType act_like = object.ActLike;
+	if (object.RTTI == RTTI_BUILDING) {
+		auto const & b = static_cast<BuildingClass const &>(object);
+		act_like = Object_Origin(b.ActLike, b.IsCaptured, House_Origin(b.House));
+	}
+	return Nod_Cameo_For_Look(*type->Effective_Cameo_Type(), act_like, object.House);
+}
+
+
 /// <summary>
 /// Reports whether this house builds in several queues per kind (RuleGate::Build_Queues). Only
 /// human players do; computer players keep one queue and the multiple factory speed bonus.
@@ -6622,7 +6760,8 @@ void HouseClass::Bind_Build_Queues(void)
 	}
 	for (int index = 0; index < Buildings.Count(); index++) {
 		BuildingClass * building = Buildings[index];
-		if (building != NULL && building->House == this && building->IsLeader && building->Class->ToBuild != RTTI_NONE) {
+		if (building != NULL && building->House == this && building->IsLeader
+			&& BuildQueue::Per_Factory(Build_Queue_Kind(building->Class->ToBuild))) {
 			building->IsLeader = false;
 		}
 
@@ -7789,7 +7928,7 @@ HouseClass * House_From_HousesType(HousesType house)
 
 	for (int index = 0; index < Houses.Count(); index++) {
 		HouseClass * housep = Houses[index];
-		if (housep->Class->House == house) {
+		if (housep->Class->House == house && !housep->IsObserver) {
 			return(housep);
 		}
 	}

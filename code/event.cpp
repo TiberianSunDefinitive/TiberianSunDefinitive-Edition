@@ -802,7 +802,7 @@ void EventClass::Execute(void)
 	const char *str = NULL;
 //	Cell cell;
 //	Coord coord;
-	char txt[80];
+	char txt[256];
 	char msg[256];
 //	bool formation = false;
 	int i;
@@ -893,7 +893,7 @@ void EventClass::Execute(void)
 				Special = Data.Options.Data;
 				Scen->Special = Data.Options.Data;
 
-				sprintf(txt, Fetch_String(TXT_SPECIAL_WARNING), (char const *)house->IniName);
+				snprintf(txt, sizeof(txt), Fetch_String(TXT_SPECIAL_WARNING), (char const *)house->IniName);
 				Session.Messages.Add_Message(NULL, 0, txt,
 					house->Scheme,
 					TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), 1200);
@@ -918,7 +918,8 @@ void EventClass::Execute(void)
 		*/
 		case SELL:
 			techno = Data.Target.Whom.As_Techno();
-			if (techno && techno->IsActive && techno->House->HeapID == ID) {
+			if (techno && techno->IsActive && techno->House != NULL
+				&& (techno->House->HeapID == ID || (Session.Type == GAME_NORMAL && techno->House->Is_Player_Control()))) {
 				if (techno->RTTI == RTTI_BUILDING || techno->Can_Demolish()) {
 					techno->Sell_Back(-1);
 				}
@@ -1314,7 +1315,8 @@ void EventClass::Execute(void)
 				*/
 				if (techno->RTTI == RTTI_BUILDING) {
 					BuildingClass * garrison = (BuildingClass *)techno;
-					if (garrison->Class->CanBeOccupied && garrison->Cargo.How_Many() > 0 && garrison->House == house) {
+					if (garrison->Class->CanBeOccupied && garrison->Cargo.How_Many() > 0 && garrison->House != NULL
+						&& (garrison->House == house || (Session.Type == GAME_NORMAL && garrison->House->Is_Player_Control()))) {
 						garrison->Evacuate_Garrison();
 					}
 					break;
@@ -1788,7 +1790,8 @@ void EventClass::Execute(void)
 			}
 			TechnoClass * host = Data.NavCom.Whom.As_Techno();
 			FootClass * passenger = dynamic_cast<FootClass *>(Data.NavCom.Where.As_Techno());
-			if (host == NULL || passenger == NULL || !host->IsActive || host->IsInLimbo || host->Strength <= 0 || host->House != house) {
+			if (host == NULL || passenger == NULL || !host->IsActive || host->IsInLimbo || host->Strength <= 0 || host->House == NULL
+				|| (host->House != house && !(Session.Type == GAME_NORMAL && host->House->Is_Player_Control()))) {
 				break;
 			}
 			if (!passenger->IsActive || !passenger->IsInLimbo || passenger->Strength <= 0 || !host->Has_Passenger(passenger)) {

@@ -68,6 +68,10 @@
 #define OPENTS_GPU_TIBMODELS_SHADERS 0
 #endif
 
+#if OPENTS_GPU_TERRAIN
+extern bool GpuTerrain_Was_Open(int x, int y);
+#endif
+
 namespace TibModels
 {
 namespace
@@ -880,7 +884,11 @@ AnswerType Add(CellClass const & cell, int colour, int x, int y, Rect const & cl
 		shows = *before;
 	} else {
 		shows.Key = Key_Of(cell.CellID);
-		if (stage > NEWLY_GROWN || !Was_In_View(place)) {
+		bool sprout = stage <= NEWLY_GROWN && Was_In_View(place);
+#if OPENTS_GPU_TERRAIN
+		sprout = sprout && GpuTerrain_Was_Open(cell.CellID.X, cell.CellID.Y);
+#endif
+		if (!sprout) {
 			shows.Way.Set(float(stage));
 		}
 	}

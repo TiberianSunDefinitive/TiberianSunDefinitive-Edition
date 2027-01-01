@@ -714,7 +714,13 @@ void GScreenClass::Input(KeyNumType & key, int & x, int & y)
 		Surface * oldpage = LogicalSurface;
 		LogicalSurface = HiddenSurface;
 
-		key = Buttons->Input();
+		// A button already held when a trigger locked input still needs its release.
+		if (Scen != NULL && Scen->IsInputLocked && !LivePlay::Editing() && !GadgetClass::Is_Button_Held()) {
+			Buttons->Draw_All(false);
+			key = Keyboard->Check() ? Keyboard->Get() : KN_NONE;
+		} else {
+			key = Buttons->Input();
+		}
 
 		LogicalSurface = oldpage;
 

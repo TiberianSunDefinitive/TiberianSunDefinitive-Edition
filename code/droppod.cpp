@@ -268,7 +268,9 @@ void STDMETHODCALLTYPE DropPodLocomotionClass::Move_To(Coord to)
 		if (LinkedTo->Unlimbo(dropcoord, DIR_S)) {
 			LinkedTo->PositionCoord = dropcoord;
 			LinkedTo->PrimaryFacing.Set(DIR_S << 8);
-			new AnimClass(Rule->AtmosphereEntry, dropcoord);
+			if (Rule->AtmosphereEntry != NULL) {
+				new AnimClass(Rule->AtmosphereEntry, dropcoord);
+			}
 		} else {
 			LinkedTo->Unlimbo(dropcoord, DIR_S);
 		}

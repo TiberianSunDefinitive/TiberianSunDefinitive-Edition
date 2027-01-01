@@ -114,6 +114,7 @@ namespace {
 
 	std::vector<int> _Supports;					// The anchor cells of the heads and piers, in the order they were found.
 	std::unordered_set<int> _Known;				// The same, to look one up.
+	bool _HasDeck[KIND_COUNT] = {};
 	bool _Ready[KIND_COUNT];
 	char const * _Ending = "";					// Building3D::Bridge_Ending.
 	bool _Walled = false;						// The banks beside a head are built walls and part of its model, as in Tokyo.
@@ -177,6 +178,13 @@ namespace {
 
 	void Note_Support(CellClass const & cell)
 	{
+		if (cell.IsBridgeDeck) {
+			if (cell.Is_Overlay_Bridge()) {
+				_HasDeck[ROAD] = true;
+			} else if (cell.Is_Overlay_Rail_Bridge()) {
+				_HasDeck[RAIL] = true;
+			}
+		}
 		if (Is_Anchor(cell) && _Known.insert(Key(cell.CellID)).second) {
 			_Supports.push_back(Key(cell.CellID));
 		}
@@ -195,6 +203,7 @@ namespace {
 		if (_Stale || Scen != _last_scen || Map.MapRect != _last_rect || long(Frame) < _last_frame) {
 			_Supports.clear();
 			_Known.clear();
+			std::fill(std::begin(_HasDeck), std::end(_HasDeck), false);
 			_ScanRow = 0;
 			Map.For_Each_Cell([](CellClass const & cell) { Note_Support(cell); });
 			_Stale = false;
@@ -340,6 +349,7 @@ namespace {
 void Bridge3D::Read_Map(void)
 {
 	_Stale = true;
+	std::fill(std::begin(_HasDeck), std::end(_HasDeck), false);
 	std::fill(std::begin(_Ready), std::end(_Ready), false);
 }
 
@@ -350,7 +360,7 @@ void Bridge3D::Preload_Scenario(void)
 		return;
 	}
 	Find_Supports();
-	bool wanted[KIND_COUNT] = {};
+	bool wanted[KIND_COUNT] = { _HasDeck[ROAD], _HasDeck[RAIL] };
 	for (int const key : _Supports) {
 		KindType kind = ROAD;
 		if (Tile_Of(Map[Cell_Of(key)], kind) != NULL) {
@@ -374,7 +384,7 @@ void Bridge3D::Update(void)
 		return;
 	}
 	Find_Supports();
-	bool wanted[KIND_COUNT] = {};
+	bool wanted[KIND_COUNT] = { _HasDeck[ROAD], _HasDeck[RAIL] };
 	for (int const key : _Supports) {
 		KindType kind = ROAD;
 		if (Tile_Of(Map[Cell_Of(key)], kind) != NULL) {

@@ -94,7 +94,7 @@
 #include <vector>
 
 // tactical.cpp: the light pass's body box, as the boxes a structure breaks by (collapsesurf.h).
-bool Collapse_Body_Box(BuildingTypeClass const * type, HouseClass const * house, CollapseSurf::Box & out);
+bool Collapse_Body_Box(BuildingClass const & building, CollapseSurf::Box & out);
 
 
 namespace
@@ -3294,7 +3294,7 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	bool const damaged = building.HealthRatio <= Rule->ConditionYellow;
 	// The bib (a war factory's front, laid over the vehicle leaving it) and, while a vehicle leaves, the floor under the
 	// door and the door itself (BuildingClass::Draw_It, Draw_Extras).
-	auto const * foundry = FoundryArt::Select(&type, building.House);
+	auto const * foundry = FoundryArt::Select(building);
 	ShapeSet const * apron = foundry != nullptr ? foundry->Apron : type.BibShape;
 	bool const bib = building.BState != BSTATE_CONSTRUCTION && Add_Object_Part(c, apron, shapenum, -1, ZGRAD_GROUND, true, brightness, true);
 	bool const under = unloading && Add_Object_Part(c, type.UnderDoorAnim, damaged ? 1 : 0, 0, ZGRAD_GROUND, true, brightness, true);
@@ -3374,12 +3374,12 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	// The body breaks by its surfaces (option "Collapse style"); art the box cannot read keeps today's slabs.
 	int const style = std::clamp(Options.CollapseStyle, 0, 2);
 	if (c.IsDam) {
-		Collapse_Body_Box(&type, building.House, c.Surf);
+		Collapse_Body_Box(building, c.Surf);
 		// The ground line of a piece is the row of the river under it, along Y.
 		c.Surf.X1 = 0.0f;
 		c.Surf.Y1 = 100000.0f;
 		c.Surf.Variant = CollapseSurf::VARIANT_NONE;
-	} else if (style != 0 && Collapse_Body_Box(&type, building.House, c.Surf)) {
+	} else if (style != 0 && Collapse_Body_Box(building, c.Surf)) {
 		c.Surf.Seed = c.Seed;
 		c.Surf.Mode = static_cast<int>(c.Mode);
 		c.Surf.Variant = (style == 2) ? CollapseSurf::VARIANT_FALL : CollapseSurf::VARIANT_CRUSH;

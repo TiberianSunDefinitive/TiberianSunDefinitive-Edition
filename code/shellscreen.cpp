@@ -1727,6 +1727,11 @@ bool Shell_Handle_Input_Message(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
 	switch (message) {
 		case WM_SYSKEYDOWN: case WM_KEYDOWN:
 		case WM_SYSKEYUP: case WM_KEYUP:
+			if (wParam == VK_PROCESSKEY) {
+				DefWindowProcW(hwnd, message, wParam, lParam);
+				return(true);
+			}
+			break;
 		case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
 		case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
 		case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
@@ -1843,8 +1848,10 @@ void ShellScreenClass::Begin(void)
 		holo.Get_Under(HoloSavedPass, HoloSavedContext);
 		holo.Set_Under([](void * self) {static_cast<ShellScreenClass *>(self)->Redraw_Holo_Screen(true);}, this);
 		Shell_Update_Holo_Hum(true);
-		if (HoloPage) Shell_Play_Sound(SHELL_SFX_HOLO_SWEEP);
-		NavigationOrigin = holo.Take_Cover();
+		if (!Holo_Page_Shown()) {
+			if (HoloPage) Shell_Play_Sound(SHELL_SFX_HOLO_SWEEP);
+			NavigationOrigin = holo.Take_Cover();
+		}
 	} else if (HoloModal) {
 		Layout();
 		NavigationOrigin = HoloShellClass::Get().Take_Cover(HoloAnim::Navigation::OpenDialog, Dialog_Bounds(), 1.0f - Backdrop_Brightness());
@@ -1870,7 +1877,7 @@ void ShellScreenClass::Begin(void)
 /// <summary>
 /// Finishes with a screen that was begun.
 /// </summary>
-void ShellScreenClass::End(void)
+void ShellScreenClass::End(int result)
 {
 	Close_Dropdown();
 	auto found = std::find_if(_OpenScreens.begin(), _OpenScreens.end(),
@@ -1909,7 +1916,7 @@ void ShellScreenClass::End(void)
 		HoloShellClass::Get().Set_Under(HoloSavedPass, HoloSavedContext);
 		HoloOwn = false;
 		if (Shell_Holo_Available()) {
-			HoloShellClass::Get().Take_Cover(HoloAnim::Navigation::Back);
+			if (Holo_Back_Cover(result)) HoloShellClass::Get().Take_Cover(HoloAnim::Navigation::Back);
 		} else {
 			Shell_Holo_Hand_Over();
 			Shell_Holo_Release();
@@ -2302,7 +2309,7 @@ int ShellScreenClass::Run(void)
 		Sleep(1);
 	}
 
-	End();
+	End(result);
 	return(result);
 }
 

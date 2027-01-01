@@ -29,6 +29,7 @@ namespace SoldierAct
 	using InfantryAnim3D::ClipDesc;
 	using InfantryAnim3D::ClipSet;
 	using InfantryAnim3D::FireShape;
+	using InfantryAnim3D::InfantryGaitProfile;
 	using InfantryAnim3D::NodePose;
 	using InfantryAnim3D::Pose;
 	using SoldierFeet::Part;
@@ -76,6 +77,7 @@ namespace SoldierAct
 		int Count = 1;					// of how many.
 		double Walked = 0.0;			// How often he has gone through the walk since he set off,
 		double Crawled = 0.0;			// and through the crawl, which goes faster.
+		InfantryGaitProfile Gait;
 		double Place = 0.0;				// His own place in the cycle, 0 .. 1. Below 0 he begins where the clip does.
 		bool Moves = false;				// He is drawn on his way.
 		bool Prone = false;
@@ -87,6 +89,7 @@ namespace SoldierAct
 		double ToTarget = 0.0;			// Which way his target is,
 		double Elevation = 0.0;			// and how high.
 		double Glance = 0.0;			// How far he looks round, standing ready.
+		bool TimedIdle = false;			// The crowd supplies the timing of its own idle clips.
 		double ShotIn = -1.0;			// Until his next shot is seen; below 0 when none is due.
 		int Shot = -100;				// The tick of his last shot,
 		double ShotAge = 1.0e6;			// and how long it has been seen.
@@ -118,6 +121,7 @@ namespace SoldierAct
 		double Held = 0.0;				// Which way he stands meanwhile.
 		double Facing = 0.0;			// What the simulation had him do last,
 		int Doing = IA_READY;
+		bool Calm = false;
 		double Walked = 0.0;			// and Seen::Walked and Seen::Place as they were.
 		double Place = 0.0;
 		SoldierFeet::Feet Feet;
@@ -333,6 +337,57 @@ namespace SoldierAct
 	}
 
 
+	// Rotate a whole chain together so a carried item stays in both hands.
+	inline void Turn_Chain(Pose & pose, int pivot, float roll, float pitch, float yaw, std::initializer_list<int> nodes)
+	{
+		if ((pose.HideMask & (1u << pivot)) != 0) return;
+		float rotation[4] = { 0.5f * roll, 0.5f * pitch, 0.5f * yaw, 1.0f };
+		InfantryAnim3D::Normalize_Quat(rotation);
+		auto const & at = pose.Nodes[pivot].T;
+		Mat34 const m = InfantryAnim3D::Quat_To_Mat34(rotation, at);
+		for (int n : nodes) {
+			if ((pose.HideMask & (1u << n)) != 0) continue;
+			NodePose & node = pose.Nodes[n];
+			NodePose const was = node;
+			Times(rotation, was.Q, node.Q);
+			m.Transform_Point(was.T[0] - at[0], was.T[1] - at[1], was.T[2] - at[2], node.T[0], node.T[1], node.T[2]);
+		}
+	}
+
+
+	inline void Posture(Pose & pose, InfantryGaitProfile const & gait, bool walks, double phase, bool planted)
+	{
+		using Style = InfantryGaitProfile::Style;
+		bool const skin = pose.NodeCount == INS_COUNT;
+		float const angle = float(phase) * 2.0f * PI_F;
+		float const side = walks ? std::sin(angle) : 0.0f;
+		float const lead = walks ? std::cos(angle - 0.28f) : 0.0f;
+		float const lean = gait.Lean + (walks ? gait.WalkLean : 0.0f);
+		float const roll = gait.WalkRoll * side + (gait.Kind == Style::CARRY ? 0.026f : 0.0f);
+		float const turn = (gait.Swing - 1.0f) * 0.18f * (side - lead);
+		int const pelvis = skin ? int(INS_PELVIS) : int(IN_PELVIS);
+		int const head = skin ? int(INS_HEAD) : int(IN_HEAD);
+		if (walks && planted) {
+			float const sway = pose.Nodes[pelvis].T[1] * (gait.Sway - 1.0f);
+			for (uint32_t i = 0; i < pose.NodeCount; ++i) pose.Nodes[i].T[1] += sway;
+		}
+		if (skin) {
+			bool const free = (pose.HideMask & (1u << INS_WEAPON)) && (pose.HideMask & (1u << INS_WEAPON_L));
+			if (walks && free && (gait.Kind == Style::BRISK || gait.Kind == Style::STROLL || gait.Kind == Style::SHUFFLE || gait.Kind == Style::CARRY)) {
+				float const swing = 0.26f * lead * (gait.Swing - 1.0f);
+				float const right = gait.Kind == Style::CARRY ? -0.18f * lead : swing;
+				Turn_Chain(pose, INS_UARM_R, 0.0f, right, 0.0f, { INS_UARM_R, INS_FARM_R, INS_HAND_R, INS_FING_R });
+				Turn_Chain(pose, INS_UARM_L, 0.0f, -swing, 0.0f, { INS_UARM_L, INS_FARM_L, INS_HAND_L, INS_FING_L });
+			}
+			Turn_Chain(pose, INS_CHEST, roll, lean, turn, { INS_CHEST, INS_HEAD, INS_UARM_R, INS_FARM_R, INS_HAND_R, INS_FING_R,
+				INS_UARM_L, INS_FARM_L, INS_HAND_L, INS_FING_L, INS_WEAPON, INS_WEAPON_L });
+		} else {
+			Turn_Chain(pose, IN_TORSO, roll, lean, turn, { IN_TORSO, IN_HEAD, IN_UARM_R, IN_FARM_R, IN_UARM_L, IN_FARM_L, IN_WEAPON });
+		}
+		Turn_Chain(pose, head, gait.HeadTilt, -0.5f * lean, gait.HeadYaw, { head });
+	}
+
+
 	// How long he takes from what he did to what he does.
 	inline double Blend_Time(int from, int to)
 	{
@@ -385,7 +440,8 @@ namespace SoldierAct
 		 */
 		bool const idles = doing == IA_IDLE1 || doing == IA_IDLE2;
 		bool const calm = (idles || doing == IA_READY || doing == IA_GUARD) && !goes && !down && !aims && !seen.Target && look.Lie <= 0.0;
-		if (!calm || first) {
+		bool const timed_idle = calm && idles && seen.TimedIdle;
+		if (!calm || first || timed_idle) {
 			look.Fidget = -1;
 			look.Quiet = FIDGET_EVERY * (first ? 1.0 : 0.6) * Part(seen.Place);
 			look.Held = seen.Facing;
@@ -413,14 +469,15 @@ namespace SoldierAct
 		int flat = IA_PRONE;
 		double up_at = 0.0;
 		double flat_at = 0.0;
+		double const walked = seen.Walked * seen.Gait.Cadence;
 		if (goes) {
 			up = act = IA_WALK;
 			flat = IA_CRAWL;
 			auto const start = [&](InfantryAnim3D::FootGait const & gait) {
 				return (seen.Place < 0.0) ? 0.0 : clips.Feet.Valid ? SoldierFeet::Walk_Start(gait, seen.Place) : seen.Place;
 			};
-			up_at = Part(start(clips.Feet.Walk) + seen.Walked);
-			flat_at = clips.Lies ? Part(std::max(seen.Place, 0.0) + seen.Crawled) : Part(start(clips.Feet.Crawl) + seen.Walked);
+			up_at = Part(start(clips.Feet.Walk) + walked);
+			flat_at = clips.Lies ? Part(std::max(seen.Place, 0.0) + seen.Crawled * seen.Gait.Cadence) : Part(start(clips.Feet.Crawl) + walked);
 		} else if (aims) {
 			act = hovers ? int(IA_FIREFLY) : int(IA_FIRE);
 			if (hovers || clips.Fire.Aims) {
@@ -431,6 +488,9 @@ namespace SoldierAct
 				flat = IA_FIRE_PRONE;
 				flat_at = Aim_At(clips.FireProne, look.SinceShot);
 			}
+		} else if (timed_idle) {
+			up = act = doing;
+			up_at = std::clamp(seen.Stage / std::max(seen.Count, 1), 0.0, 1.0);
 		} else if (look.Fidget >= 0) {
 			up = act = look.Fidget;
 			up_at = look.FidgetAge / std::max(Seconds_Of(clips, act), 1.0e-3);
@@ -441,7 +501,12 @@ namespace SoldierAct
 		}
 		uint16_t up_flags = 0;
 		uint16_t flat_flags = 0;
-		if (look.Lie < 1.0 || whole) InfantryAnim3D::Sample_Clip(clips, up, float(up_at), out.Goal, &up_flags);
+		if (look.Lie < 1.0 || whole) {
+			InfantryAnim3D::Sample_Clip(clips, up, float(up_at), out.Goal, &up_flags);
+			if (goes || (calm && (up == IA_READY || up == IA_GUARD))) {
+				Posture(out.Goal, seen.Gait, goes, up_at, clips.Feet.Valid && seen.OnFoot);
+			}
+		}
 		if (look.Lie > 0.0 && !whole) {
 			Pose lying;
 			InfantryAnim3D::Sample_Clip(clips, flat, float(flat_at), lying, &flat_flags);
@@ -459,9 +524,12 @@ namespace SoldierAct
 		int const kind = act + (down && !whole ? 64 : 0);
 		// Off again in the tick he stopped in, or come from the ramp of a carrier, he is elsewhere in the walk at once.
 		bool const leaps = goes && (seen.Walked < look.Walked || seen.Walked > look.Walked + 0.5 || seen.Place != look.Place);
+		bool const calm_posture = calm && (up == IA_READY || up == IA_GUARD);
+		bool const calm_changed = !first && look.Calm != calm_posture && look.Act == kind;
 		look.Walked = seen.Walked;
 		look.Place = seen.Place;
-		if (look.Act != kind || leaps) {
+		look.Calm = calm_posture;
+		if (look.Act != kind || leaps || calm_changed) {
 			double const span = first ? 0.0 : Blend_Time(look.Act & 63, act);
 			look.From = look.Shown;
 			look.Blend = (first || look.Shown.NodeCount != out.Goal.NodeCount) ? 1.0 : 0.0;
@@ -517,7 +585,8 @@ namespace SoldierAct
 		bool const upright = look.Lie < 0.5;
 		double const lie = clips.Lies ? look.Lie : 0.0;
 		feet.Phase = upright ? up_at : flat_at;
-		feet.Cycles = seen.Walked;
+		feet.Cycles = walked;
+		feet.Stride = 1.0 / seen.Gait.Cadence;
 		feet.Gait = upright ? &clips.Feet.Walk : &clips.Feet.Crawl;
 		feet.Share = down ? 1.0 - Smooth((lie - 0.8) / 0.2) : 1.0;
 		if (!seen.OnFoot || seen.Aloft || whole || seen.Legless || lie >= 1.0) feet.How = SoldierFeet::Way::OFF;

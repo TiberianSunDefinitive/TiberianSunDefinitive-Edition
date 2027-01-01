@@ -86,6 +86,7 @@
 #include "theatertraits.h"
 #include "tibflora.h"
 #include "theme.h"
+#include "themeplan.h"
 #include "unit.h"
 #include "unittype.h"
 #include "renderinterp.h"
@@ -1841,6 +1842,8 @@ void IonStormClass::Init(void)
 	StartFrame = -1;
 	Duration = -1;
 	Deferment = 0;
+	PreviousTheme = THEME_PICK_ANOTHER;
+	Theme.Clear_Ion_Storm_Resume();
 	_IonTintOnGpu = false;
 	Weather_Init();
 }
@@ -2061,7 +2064,14 @@ void IonStormClass::Ion_Storm_End(void)
 		Scen->DesiredAmbientLight = Scen->AmbientLight;
 		Set_Ion_Storm_Active(false);
 		if (PlayerPtr) PlayerPtr->RecalcRadar = true;
-		Theme.Stop();
+		ThemeType const storm = Theme.From_Name("IONSTORM");
+		ThemePlan::IonStormEndMusic const storm_music = ThemePlan::Classify_Ion_Storm_End_Music(
+			storm, Theme.What_Is_Playing(), Theme.Queued_Song());
+		if (storm_music == ThemePlan::ION_END_STOP_AND_RESUME) {
+			Theme.Stop_Ion_Storm(PlayerPtr != NULL);
+		} else if (storm_music == ThemePlan::ION_END_CANCEL_QUEUED) {
+			Theme.Stop();
+		}
 
 		CDTimerClass<SystemTimerClass> static_timer;
 
@@ -2106,8 +2116,10 @@ void IonStormClass::Ion_Storm_End(void)
 
 		Map.Update_Cell_Colors();
 		_BakedAmbient = -1;		// The cells were relit: the grade re-reads the baked values.
-		if (PlayerPtr != NULL) {
+		if (storm_music == ThemePlan::ION_END_STOP_AND_RESUME && PlayerPtr != NULL) {
 			Theme.Resume_From_Ion_Storm(PreviousTheme);
+		} else {
+			Theme.Clear_Ion_Storm_Resume();
 		}
 		PreviousTheme = THEME_PICK_ANOTHER;
 

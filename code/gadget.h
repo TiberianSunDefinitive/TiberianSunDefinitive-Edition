@@ -254,6 +254,7 @@ class GadgetClass : public LinkClass
 		**	the matching mouse button release will never arrive).
 		*/
 		static void Clear_Stuck(void);
+		static bool Is_Button_Held(void) {return(StuckOn != NULL);}
 
 	private:
 		virtual int Clicked_On(KeyNumType & key, unsigned flags, int x, int y);

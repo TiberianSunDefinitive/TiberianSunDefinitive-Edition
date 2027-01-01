@@ -1982,6 +1982,20 @@ trigger_actions:
     line: <TriggerID>=1,139,0,0,0,0,0,0,
   attaches_to: null
   status: generated
+- id: TACTION_CHANGE_HOUSE_COLOR
+  kind: trigger-action
+  index: 140
+  editor_name: Change house color...
+  editor_description: Changes the trigger's house to the specified color scheme by name or [Colors] index.
+  need: NEED_NUMBER
+  parameters:
+  - name: Number
+    type: integer
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,140,0,<Number>,0,0,0,0,
+  attaches_to: null
+  status: generated
 trigger_action_orphan_texts: []
 trigger_events:
 - id: TEVENT_NONE

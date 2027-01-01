@@ -253,6 +253,7 @@ Act Act_Of(InfantryClass const & animal)
 		case DO_CRAWL:
 			act.Role = "walk";
 			act.Walks = true;
+			if (is_fiend) act.Share = InfantryFrames::Own_Place(animal.Fetch_ID());
 			break;
 
 		case DO_FIRE_WEAPON:
@@ -331,7 +332,7 @@ bool Move_On(Motion & state, std::string const & model, CreatureClip::Set const 
 	if (act.Walks) {
 		bool const sets_out = is_new || std::strcmp(state.Role, act.Role) != 0;
 		if (sets_out) {
-			state.Round = act.Rounds >= 0.0 ? std::fmod(act.Rounds, 1.0) : 0.0;
+			state.Round = act.Rounds >= 0.0 ? std::fmod(act.Rounds, 1.0) : act.Share;
 		} else if (clip->Travel > 0.0f) {
 			// The feet stand still on the ground while the body passes over them.
 			double const covered = std::hypot(double(at.X - state.At.X), double(at.Y - state.At.Y));

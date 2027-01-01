@@ -47,6 +47,20 @@ bool Is_Function(unsigned vk)
 }
 
 
+bool Is_IME_Key(unsigned vk)
+{
+	switch (vk) {
+		case VK_KANA: case VK_IME_ON: case VK_JUNJA: case VK_FINAL:
+		case VK_HANJA: case VK_IME_OFF: case VK_CONVERT: case VK_NONCONVERT:
+		case VK_ACCEPT: case VK_MODECHANGE: case VK_PROCESSKEY:
+		case VK_OEM_ATTN: case VK_OEM_FINISH:
+		case VK_OEM_COPY: case VK_OEM_AUTO: case VK_OEM_ENLW: case VK_OEM_BACKTAB:
+			return(true);
+	}
+	return(false);
+}
+
+
 // Windows-key shortcuts that are never held: lock, task view, the graphics driver reset, input
 // language, HDR, and the accessibility tools some players need (Narrator, Magnifier, the on-screen
 // keyboard, the accessibility settings, colour filters).
@@ -88,7 +102,7 @@ KeyHoldVerdictType KeyHold_Decide(KeyHoldEventType const & e)
 		return((e.Down && !e.Repeat) ? KEYHOLD_PASS_MASKED : KEYHOLD_PASS);
 	}
 
-	if (Is_Media(e.Vk) || e.Vk == VK_SNAPSHOT) {
+	if (Is_Media(e.Vk) || e.Vk == VK_SNAPSHOT || Is_IME_Key(e.Vk)) {
 		return(KEYHOLD_PASS);
 	}
 
@@ -98,6 +112,13 @@ KeyHoldVerdictType KeyHold_Decide(KeyHoldEventType const & e)
 	}
 	if (e.Win) {
 		return(Win_Never_Held(e) ? KEYHOLD_PASS : KEYHOLD_SWALLOW);
+	}
+	// Windows and the active IME handle mode changes even outside a text field.
+	if ((e.Ctrl && !e.Alt && e.Vk == VK_SPACE)
+		|| (!e.Ctrl && e.Alt && e.Vk == VK_OEM_3)
+		|| ((e.Ctrl || e.Alt) && e.Vk == VK_CAPITAL)
+		|| (e.Ctrl && !e.Alt && !e.Shift && e.Vk == VK_OEM_PERIOD)) {
+		return(KEYHOLD_PASS);
 	}
 	if (e.Alt && e.Vk == VK_TAB) {
 		return(KEYHOLD_PASS);

@@ -102,6 +102,7 @@
 #include "globals.h"
 #include "goptions.h"
 #include "house.h"
+#include "foundrylogic.h"
 #include "houstype.h"
 #include "hud.h"
 #include "hudcardname.h"
@@ -2595,8 +2596,7 @@ char const * SidebarClass::StripClass::Help_Text(int id)
 /// <summary>
 /// Fetches the sidebar cameo to show the local player for a buildable type.
 /// A type shared by both sides may name a Nod-coloured cameo with the art key NodCameo
-/// (e.g. the Light Tower GASPOT, whose stock cameo has a GDI gold tip). A Nod player sees
-/// that cameo; everyone else, and any type without one, sees the normal Cameo. Display only.
+/// for use when the active producer is Nod. Types without one keep the normal Cameo.
 /// </summary>
 ShapeSet const * Sidebar_Cameo_For_Player(TechnoTypeClass const * obj)
 {
@@ -2604,18 +2604,13 @@ ShapeSet const * Sidebar_Cameo_For_Player(TechnoTypeClass const * obj)
 }
 
 
-/// <summary>
-/// The cameo of a buildable type as the given house's side sees it (see Sidebar_Cameo_For_Player).
-/// </summary>
-ShapeSet const * Sidebar_Cameo_For_House(TechnoTypeClass const * obj, HouseClass const * house)
+ShapeSet const * Sidebar_Cameo_Resolved(TechnoTypeClass const * obj, bool is_nod)
 {
 	if (obj == NULL) {
 		return(NULL);
 	}
 	obj = obj->Effective_Cameo_Type();
 	ShapeSet const * cameo = (ShapeSet const *)obj->Get_Cameo_Data();
-
-	bool is_nod = (house != NULL) && (house->ActLike == HOUSE_BAD || (house->Class != NULL && (house->Class->Side == SIDE_NOD || house->Class->House == HOUSE_BAD)));
 	if (!is_nod) {
 		return(cameo);
 	}
@@ -2634,6 +2629,38 @@ ShapeSet const * Sidebar_Cameo_For_House(TechnoTypeClass const * obj, HouseClass
 		found = _nod_cameos.emplace(key, alt).first;
 	}
 	return(found->second != NULL ? found->second : cameo);
+}
+
+
+/// <summary>
+/// The cameo of a buildable type for the given house and its active production queue.
+/// </summary>
+ShapeSet const * Sidebar_Cameo_For_House(TechnoTypeClass const * obj, HouseClass const * house)
+{
+	if (obj == NULL) {
+		return(NULL);
+	}
+	obj = obj->Effective_Cameo_Type();
+	return(Sidebar_Cameo_Resolved(obj, ProductionFaction::Nod_Cameo(*obj, house)));
+}
+
+
+ShapeSet const * Sidebar_Cameo_For_Look(TechnoTypeClass const * obj, HousesType act_like, HouseClass const * house)
+{
+	if (obj == NULL) {
+		return(NULL);
+	}
+	obj = obj->Effective_Cameo_Type();
+	return(Sidebar_Cameo_Resolved(obj, ProductionFaction::Nod_Cameo_For_Look(*obj, act_like, house)));
+}
+
+
+ShapeSet const * Sidebar_Cameo_For_Object(TechnoClass const * object)
+{
+	if (object == NULL) {
+		return(NULL);
+	}
+	return(Sidebar_Cameo_Resolved(object->Techno_Type_Class(), ProductionFaction::Nod_Cameo_For_Object(*object)));
 }
 
 

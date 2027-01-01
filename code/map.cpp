@@ -10356,6 +10356,7 @@ void MapClass::Collapse_Cliff(CellClass * cptr)
 			}
 		}
 
+		GpuTerrain_Note_Ground_Change(point.Y - 1, point.Y + h + 1);
 		Zone_Reset();
 		Cliff_Leap_Reset();
 
@@ -10468,6 +10469,7 @@ void MapClass::Collapse_Cliff(CellClass * cptr)
 				}
 			}
 		}
+		GpuTerrain_Note_Ground_Change(point.Y - 1, point.Y + ittype->Height + 1);
 		Cliff_Leap_Reset();
 
 		/*
@@ -10594,6 +10596,7 @@ void MapClass::Collapse_Cliff(CellClass * cptr)
 				}
 			}
 		}
+		GpuTerrain_Note_Ground_Change(point.Y - 1, point.Y + ittype->Height + 1);
 		Cliff_Leap_Reset();
 
 		/*

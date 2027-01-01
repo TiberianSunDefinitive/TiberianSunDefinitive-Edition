@@ -77,9 +77,60 @@ namespace CrowdMath {
 	}
 
 
-	constexpr float Stride_Radians_Per_Second(float speed, bool fleeing)
+	struct WalkCycleState {
+		double Cycles = 0.0;
+		double LastRaw = 0.0;
+		bool Active = false;
+	};
+
+	// Separates raw input phase tracking from accumulated walk cycles so resuming from stop starts
+	// at 0.0 (no 1-frame foot teleport in SoldierFeet::Place), unwrapped GpuCrowds cycles never
+	// modulo-wrap, and wrapped [0, 1) cycles advance smoothly across Δ in (0.5, 0.92) with a small
+	// backward-jitter deadband (including when LastRaw == 0.0).
+	inline double Walk_Cycles(WalkCycleState & state, double current, bool moving, bool anew, bool wrapped = true)
 	{
-		return fleeing ? 13.5f : TWO_PI * speed / 0.54f;
+		if (!std::isfinite(current)) {
+			if (!moving) {
+				state = WalkCycleState{};
+				return 0.0;
+			}
+			return state.Cycles;
+		}
+		if (!moving) {
+			state.Cycles = 0.0;
+			state.LastRaw = current;
+			state.Active = false;
+			return 0.0;
+		}
+		if (anew || !state.Active) {
+			state.Cycles = 0.0;
+			state.LastRaw = current;
+			state.Active = true;
+			return 0.0;
+		}
+		constexpr double JITTER_DEADBAND = 0.08;
+		double delta = current - state.LastRaw;
+		if (wrapped) {
+			delta -= std::floor(delta);
+			if (delta > 1.0 - JITTER_DEADBAND) {
+				// Tiny backward interpolation jitter: hold Cycles and LastRaw so bounce-back adds nothing.
+				return state.Cycles;
+			}
+			state.Cycles += delta;
+			state.LastRaw = current;
+			return state.Cycles;
+		}
+		if (delta < 0.0) {
+			if (delta >= -JITTER_DEADBAND) {
+				return state.Cycles;
+			}
+			// Genuine counter reset on an unwrapped stream: re-baseline without reversing or stalling.
+			state.LastRaw = current;
+			return state.Cycles;
+		}
+		state.Cycles += delta;
+		state.LastRaw = current;
+		return state.Cycles;
 	}
 
 
@@ -290,6 +341,77 @@ namespace CrowdMath {
 		float const t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
 		return t * t * (3.0f - 2.0f * t);
 	}
+
+
+	inline float Stride_Radians_Per_Second(float speed, bool fleeing, uint32_t id = 0u)
+	{
+		float const stride = fleeing ? 0.58f * (0.991f + 0.018f * Hash_Float(id ^ 0x52554E31u)) : 0.54f;
+		return TWO_PI * speed / stride;
+	}
+
+
+	enum class Idle { Ready, First, Second };
+
+	inline Idle Idle_Clip(uint32_t id, double seconds, int first, int second, float & progress)
+	{
+		progress = -1.0f;
+		if ((first <= 1 && second <= 1) || !std::isfinite(seconds) || seconds < 0.0) return Idle::Ready;
+		double const period = 5.5 + 4.0 * Hash_Float(id ^ 0x49444C45u);
+		double const time = seconds + period * Hash_Float(id ^ 0x46494447u);
+		double const cycles = std::floor(time / period);
+		uint32_t const cycle = static_cast<uint32_t>(std::fmod(cycles, 4294967296.0));
+		bool const use_first = second <= 1 || (first > 1 && ((cycle ^ id) & 1u) == 0u);
+		double const phase = (time - cycles * period) * 15.0 / (use_first ? first : second);
+		if (phase < 0.0 || phase >= 1.0) return Idle::Ready;
+		progress = float(phase);
+		return use_first ? Idle::First : Idle::Second;
+	}
+
+
+	inline double Glance(uint32_t id, double seconds)
+	{
+		if (!std::isfinite(seconds) || seconds < 0.0) return 0.0;
+		double const period = 3.5 + 3.5 * Hash_Float(id ^ 0x4C4F4F4Bu);
+		double const time = seconds + period * Hash_Float(id ^ 0x474C414Eu);
+		double const cycles = std::floor(time / period);
+		uint32_t const cycle = static_cast<uint32_t>(std::fmod(cycles, 4294967296.0));
+		float const at = float(time - cycles * period);
+		float const turn = Smoothstep(0.0f, 0.25f, at) * (1.0f - Smoothstep(0.6f, 1.0f, at));
+		return ((cycle ^ id) & 1u) ? -0.48 * turn : 0.48 * turn;
+	}
+
+
+	// The draw copy waits at the curb, then recovers its distance and stride phase together.
+	struct CrosswalkStart {
+		uint32_t ID = 0;
+		double LastWait = -1.0;
+		double X = 0.0;
+		double Y = 0.0;
+		double Z = 0.0;
+		double Stride = 0.0;
+
+		double Share(uint32_t id, double now, bool walking)
+		{
+			if (LastWait < 0.0) return 1.0;
+			double const elapsed = now - LastWait;
+			double const delay = (Hash_U32(id ^ 0x43555242u) % 221u) * 0.001;
+			if (!walking || ID != id || elapsed < 0.0 || elapsed >= delay + 0.44) {
+				LastWait = -1.0;
+				return 1.0;
+			}
+			if (elapsed <= delay) return 0.0;
+			return 1.0 - delay * (1.0 - Smoothstep(0.0f, 0.44f, float(elapsed - delay))) / elapsed;
+		}
+
+		// Stride_Cycles adds the interpolated part after this correction. A rain walk covers less than one turn in 660 game ms.
+		uint16_t Drawn_Stride(uint16_t current, double step, double alpha, double share) const
+		{
+			uint16_t const advanced = uint16_t(current - uint16_t(Stride));
+			double const covered = std::max(0.0, advanced - (1.0 - alpha) * step);
+			return uint16_t(current - std::lround((1.0 - share) * covered));
+		}
+	};
+
 
 	inline int Target_Cap(DensitySetting density, ModeOverride mode)
 	{

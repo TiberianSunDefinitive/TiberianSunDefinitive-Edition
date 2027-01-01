@@ -1730,9 +1730,16 @@ void Pose_Reaper(FootClass const & object, Vehicle3D::Placement const & at, Mach
 
 char const * Resolve_Look(TechnoClass const & object, char const * model)
 {
+	bool const nod = ProductionFaction::Nod_Look(object.ActLike, object.House);
+	if (nod && (model[0] == 'M' || model[0] == 'L')) {
+		char const * alternate = nullptr;
+		if (std::strcmp(model, "MCV") == 0) alternate = "NMCV";
+		if (std::strcmp(model, "LPST") == 0) alternate = "NLPST";
+		if (alternate && (GpuMesh_Rig(alternate) == GpuMeshPose::RIG_VEHICLE || !GpuMesh_Settled(alternate))) {
+			return alternate;
+		}
+	}
 	if (model[0] == 'H') {
-		bool const nod = object.House != NULL && object.House->Class != NULL
-			&& (object.House->Class->House == HOUSE_BAD || object.House->Class->Side == SIDE_NOD || object.House->ActLike == HOUSE_BAD);
 		char const * const harvester = GpuMeshPose::Harvester_Look(model, nod);
 		if (harvester != nullptr) {
 			if (nod && (GpuMesh_Rig(harvester) == GpuMeshPose::RIG_VEHICLE || !GpuMesh_Settled(harvester))) {
@@ -1860,8 +1867,7 @@ ShapeSet const * Vehicle3D::Buildup_Shape(BuildingClass const & building, ShapeS
 	char const * filename = nullptr;
 	std::string const raw_buildup = building.Class->BuildupFilename.c_str();
 	if (building.Class->IsConstructionYard) {
-		bool const nod = building.House != NULL && building.House->Class != NULL
-			&& (building.House->Class->House == HOUSE_BAD || building.House->Class->Side == SIDE_NOD || building.House->ActLike == HOUSE_BAD);
+		bool const nod = ProductionFaction::Nod_Look(building.ActLike, building.House);
 		if (!GpuMesh_Has_Model(nod ? "NMCV" : "MCV")) {
 			return(buildup);
 		}
@@ -2927,7 +2933,8 @@ bool Vehicle3D::Packed_Up(UnitClass const & unit, char const * model)
 bool Vehicle3D::Kicks_Itself(UnitClass const & unit)
 {
 	MachineState const * const state = Enabled() ? Model_Lately(unit, SHOWN_LATELY) : NULL;
-	return(state != NULL && GpuMesh_Rig(state->Model) == GpuMeshPose::RIG_TITAN);
+	GpuMeshPose::RigKind const rig = state != NULL ? GpuMesh_Rig(state->Model) : GpuMeshPose::RIG_NONE;
+	return(rig == GpuMeshPose::RIG_TITAN || rig == GpuMeshPose::RIG_WOLVERINE);
 }
 
 
@@ -3920,7 +3927,7 @@ void Vehicle3D::Preload_Scenario(void)
 	if (!GpuMesh_Available()) return;
 	Preload_Vehicles(true);
 	Preload_TaskForce_Vehicles();
-	for (char const * name : { "MCV", "NMCV", "HARV", "APC", "SAPC", "ORCA", "ORCABOMB", "CRATE3D", "CRATE3D_F", "DPOD" }) {
+	for (char const * name : { "MCV", "NMCV", "NLPST", "HARV", "APC", "SAPC", "ORCA", "ORCABOMB", "CRATE3D", "CRATE3D_F", "DPOD" }) {
 		GpuMesh_Has_Model(name);
 	}
 	for (int i = 0; i < VoxelAnimTypes.Count(); i++) {

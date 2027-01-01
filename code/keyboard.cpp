@@ -636,13 +636,14 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 	 */
 	if (Spawner_Frame_Checksum() && (message == WM_SYSKEYDOWN || message == WM_KEYDOWN || message == WM_SYSKEYUP || message == WM_KEYUP
 		|| (message >= WM_LBUTTONDOWN && message <= WM_MBUTTONDBLCLK && message != WM_MOUSEMOVE))) {
-		DefWindowProc(window, message, wParam, lParam);
+		DefWindowProcW(window, message, wParam, lParam);
 		return(true);
 	}
 
-	// The hold's Windows-key mask (keyholdrule.h) reaches this window as a key; it is not the game's.
-	if (KeyHold_Is_Mask_Message(message, wParam)) {
-		DefWindowProc(window, message, wParam, lParam);
+	// The Windows-key mask and the IME's placeholder must stay out of the command queue.
+	bool const key_message = message == WM_KEYDOWN || message == WM_KEYUP || message == WM_SYSKEYDOWN || message == WM_SYSKEYUP;
+	if (KeyHold_Is_Mask_Message(message, wParam) || (key_message && wParam == VK_PROCESSKEY)) {
+		DefWindowProcW(window, message, wParam, lParam);
 		return(true);
 	}
 
@@ -650,7 +651,7 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 	if (Overlay_Is_Active() && (message == WM_SYSKEYDOWN || message == WM_KEYDOWN || message == WM_LBUTTONDOWN
 		|| message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN || message == WM_LBUTTONDBLCLK
 		|| message == WM_RBUTTONDBLCLK || message == WM_MBUTTONDBLCLK)) {
-		DefWindowProc(window, message, wParam, lParam);
+		DefWindowProcW(window, message, wParam, lParam);
 		return(true);
 	}
 
@@ -796,7 +797,7 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 	**	directly.
 	*/
 	if (processed) {
-		DefWindowProc(window, message, wParam, lParam);
+		DefWindowProcW(window, message, wParam, lParam);
 		return(true);
 	}
 	return(false);

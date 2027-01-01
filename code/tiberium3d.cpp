@@ -178,6 +178,16 @@ void Preload_Scenario(void)
 		if (type >= 0) present[Species(type)] = true;
 	}
 
+	// A spawner can introduce a colour that has no crystals on the initial map.
+	for (int i = 0; i < Terrains.Count(); ++i) {
+		TerrainClass const * terrain = Terrains[i];
+		if (!terrain || !terrain->IsActive || !terrain->Class) continue;
+		monolith = monolith || Is_Large_Crystal(*terrain->Class);
+		int const type = terrain->Class->TiberiumToSpawn;
+		if (terrain->Class->IsTiberiumSpawn && type >= 0 && type < Tiberiums.Count()) {
+			present[Species(static_cast<TiberiumType>(type))] = true;
+		}
+	}
 	TibModels::Preload(present);
 	Veins3D::Preload(veins);
 	GpuMeshInstance inst;
@@ -189,10 +199,6 @@ void Preload_Scenario(void)
 				GpuMesh_Has_Tiberium(inst.Name, inst.Path);
 			}
 		}
-	}
-	for (int i = 0; !monolith && i < Terrains.Count(); ++i) {
-		TerrainClass const * terrain = Terrains[i];
-		monolith = terrain && terrain->IsActive && terrain->Class && Is_Large_Crystal(*terrain->Class);
 	}
 	if (monolith) {
 		Select_Model(inst, 1, 0, false, true);

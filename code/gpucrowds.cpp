@@ -180,6 +180,7 @@ namespace {
 	};
 
 	std::array<Pedestrian, MAX_PEDESTRIANS> _Peds{};
+	std::array<CrowdMath::CrosswalkStart, MAX_PEDESTRIANS> _Crossings{};
 	UrbanMap _Map;
 	uint32_t _RngCounter = 1u;
 	double _LastClockS = -1.0;
@@ -1800,7 +1801,7 @@ namespace {
 
 		bool const fleeing = p.State == CrowdMath::STATE_FLEE;
 		float const spd = CrowdMath::Pedestrian_Speed(p.Speed, fleeing, env.IonActive || env.IonLevel >= 0.35f, env.Rain > 0.12f);
-		float const cadence = CrowdMath::Stride_Radians_Per_Second(spd, fleeing);
+		float const cadence = CrowdMath::Stride_Radians_Per_Second(spd, fleeing, p.SeedU);
 
 		float const nx = p.X + ux * spd * dt_s;
 		float const ny = p.Y + uy * spd * dt_s;
@@ -2003,6 +2004,28 @@ namespace {
 		return InfantryClass::HumanShape[d32];
 	}
 
+
+	Pedestrian Drawn_Pedestrian(int slot)
+	{
+		Pedestrian p = _Peds[slot];
+		auto & curb = _Crossings[slot];
+		double const now = RenderInterp::Game_Seconds();
+		if (p.State == CrowdMath::STATE_CROSSWALK_WAIT) {
+			curb = { p.SeedU, now, p.X, p.Y, 0.0, p.StridePhase };
+		} else {
+			float const share = float(curb.Share(p.SeedU, now, p.State == CrowdMath::STATE_CALM));
+			if (share < 1.0f) {
+				p.X = std::lerp(float(curb.X), p.X, share);
+				p.Y = std::lerp(float(curb.Y), p.Y, share);
+				p.StridePhase = std::lerp(float(curb.Stride), p.StridePhase, share);
+				if (share == 0.0f || p.StridePhase == float(curb.Stride)) p.State = CrowdMath::STATE_CROSSWALK_WAIT;
+			}
+		}
+		if (p.State == CrowdMath::STATE_CROSSWALK_WAIT) p.Vx = p.Vy = 0.0f;
+		return p;
+	}
+
+
 	/// What a pedestrian does, and how much of it is over where it is an action that ends (else below 0).
 	DoType Select_Action(InfantryTypeClass const * it, Pedestrian const & p, float & anim_progress)
 	{
@@ -2012,6 +2035,12 @@ namespace {
 		CrowdMath::Gait const gait = CrowdMath::Pedestrian_Gait(p.State, it->IsCivilian);
 		if (gait == CrowdMath::Gait::Ready) {
 			doit = DO_STAND_READY;
+			if (p.State == CrowdMath::STATE_IDLE || p.State == CrowdMath::STATE_CROSSWALK_WAIT) {
+				auto const idle = CrowdMath::Idle_Clip(p.SeedU, RenderInterp::Seen_Seconds(),
+					it->DoControls[DO_IDLE1].Count, it->DoControls[DO_IDLE2].Count, anim_progress);
+				if (idle == CrowdMath::Idle::First) doit = DO_IDLE1;
+				if (idle == CrowdMath::Idle::Second) doit = DO_IDLE2;
+			}
 		} else if (gait == CrowdMath::Gait::Prone) {
 			doit = (it->DoControls[DO_PRONE].Count > 0) ? DO_PRONE : DO_STAND_READY;
 		} else if (p.State == CrowdMath::STATE_DYING || p.State == CrowdMath::STATE_CORPSE) {
@@ -2164,6 +2193,7 @@ namespace {
 		who.Doing = Select_Action(it, p, progress);
 		who.Done = progress;
 		who.Cycles = p.StridePhase / CrowdMath::TWO_PI;
+		who.UnwrappedCycles = true;
 		who.Brightness = brightness;
 		who.Shown = fade;
 		if (Infantry3D::Draw_Passerby(who)) {
@@ -2457,6 +2487,7 @@ namespace {
 
 void GpuCrowds::Clear(void)
 {
+	_Crossings = {};
 	for (Pedestrian & p : _Peds) {
 		p = Pedestrian();
 	}
@@ -2615,9 +2646,9 @@ void GpuCrowds::Draw_Sprites(Rect const & cliprect)
 
 	_FrameSprites = 0;
 	_FrameHdSprites = 0;
-	for (Pedestrian const & p : _Peds) {
-		if (p.Active) {
-			Submit_Pedestrian_Sprite(p, cliprect);
+	for (int i = 0; i < MAX_PEDESTRIANS; ++i) {
+		if (_Peds[i].Active) {
+			Submit_Pedestrian_Sprite(Drawn_Pedestrian(i), cliprect);
 		}
 	}
 }
@@ -2638,9 +2669,9 @@ void GpuCrowds::Render(void)
 	DaylightLookType look;
 	IonStormClass::Render_Daylight_Look(look);
 	_FrameAccessories = 0;
-	for (Pedestrian const & p : _Peds) {
-		if (p.Active) {
-			Submit_Pedestrian_Accessory(p, look, env, now_s);
+	for (int i = 0; i < MAX_PEDESTRIANS; ++i) {
+		if (_Peds[i].Active) {
+			Submit_Pedestrian_Accessory(Drawn_Pedestrian(i), look, env, now_s);
 		}
 	}
 }

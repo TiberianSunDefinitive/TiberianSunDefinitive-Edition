@@ -54,6 +54,7 @@
 #include "liveplay.h"
 #include "goptions.h"
 #include "hud.h"
+#include "ion.h"
 #include "ipxmgr.h"
 #include "keyhold.h"
 #include "language/language.h"
@@ -79,6 +80,7 @@
 #include "achievements.h"
 #include "shroudfx.h"
 #include "spawner.h"
+#include "themeplan.h"
 #include "viewdiag.h"
 #include "benchplay.h"
 #include "wildbench.h"
@@ -510,8 +512,9 @@ bool Main_Loop(void)
 	**	If there is no theme playing, but it looks like one is required, then start one
 	**	playing. This is usually the symptom of there being no transition score.
 	*/
-	if (Audio_Available() && Theme.What_Is_Playing() == THEME_NONE && !Theme.List_Ended()) {
-		Theme.Queue_Song(THEME_PICK_ANOTHER);
+	if (Audio_Available() && ThemePlan::Should_Auto_Queue_Music(Theme.What_Is_Playing(), Theme.Queued_Song(), Theme.List_Ended())) {
+		ThemeType const storm = IonStormClass::Is_Ion_Storm_Active() ? Theme.Playlist_Theme("IONSTORM") : THEME_NONE;
+		Theme.Queue_Song(storm != THEME_NONE ? storm : THEME_PICK_ANOTHER);
 	}
 
 	/*

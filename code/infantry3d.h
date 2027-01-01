@@ -70,6 +70,7 @@ namespace Infantry3D {
 		double FacingY = 0.0;
 		DoType Doing = DO_STAND_READY;
 		double Cycles = 0.0;		// How often he has gone through the clip he walks by; its whole turns may be left out.
+		bool UnwrappedCycles = false;	// True when Cycles is monotonically unwrapped (GpuCrowds) rather than [0, 1) wrapped.
 		double Done = -1.0;			// How much is over of an action that ends, 0 .. 1.
 		int Brightness = 1000;
 		float Shown = 1.0f;			// The share of him that is there.

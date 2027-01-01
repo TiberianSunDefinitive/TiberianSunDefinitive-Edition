@@ -81,6 +81,13 @@ void Test_Capture_Spawn_And_Dock_Pair()
 	Check(AirHarv::Is_Indestructible_Aerial_Harvester(true, true), "immune aerial harvester is indestructible");
 	Check(!AirHarv::Is_Indestructible_Aerial_Harvester(true, false), "non-immune aerial harvester takes damage normally");
 	Check(!AirHarv::Is_Indestructible_Aerial_Harvester(false, true), "non-aerial unit does not trigger aerial harvester guard");
+
+	// Aerial harvesters docking at offshore aerial refineries bypass silo storage waits so
+	// silos fill first and overflow converts directly to credits without stalling or bouncing.
+	Check(AirHarv::Bypasses_Storage_Wait(true, true), "aerial harvester with aerial refinery dock bypasses storage wait");
+	Check(!AirHarv::Bypasses_Storage_Wait(true, false), "aerial harvester without aerial refinery dock waits for storage");
+	Check(!AirHarv::Bypasses_Storage_Wait(false, true), "ground harvester does not bypass storage wait");
+	Check(!AirHarv::Bypasses_Storage_Wait(false, false), "non-aerial non-overflow unit does not bypass storage wait");
 }
 
 void Test_Holding_Hover_Slots()

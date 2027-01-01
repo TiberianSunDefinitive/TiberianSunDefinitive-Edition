@@ -250,6 +250,15 @@ AnimTypeClass::~AnimTypeClass(void)
 void AnimTypeClass::Init(TheaterType theater)
 {
 	AnimType index;
+	auto retrieve_theater_image = [theater](AnimTypeClass * anim) {
+		char fullname[_MAX_FNAME+_MAX_EXT];	// Fully constructed iconset name.
+		_makepath(fullname, NULL, NULL, anim->Name(), Theater_Art_Suffix(anim->Name(), theater));
+		anim->ImageData = MFCD::Retrieve(fullname);
+		if (anim->ImageData == NULL) {
+			_makepath(fullname, NULL, NULL, anim->Name(), ".SHP");
+			anim->ImageData = MFCD::Retrieve(fullname);
+		}
+	};
 
 	if (Debug_Map || theater != LastTheater) {
 		for (index = ANIM_FIRST; index < AnimTypes.Count(); index++) {
@@ -257,13 +266,7 @@ void AnimTypeClass::Init(TheaterType theater)
 
 			if (!anim->IsDemandLoad) {
 				if (anim->IsTheater) {
-					char fullname[_MAX_FNAME+_MAX_EXT];	// Fully constructed iconset name.
-					_makepath(fullname, NULL, NULL, anim->Name(), Theater_Art_Suffix(anim->Name(), theater));
-					anim->ImageData = MFCD::Retrieve(fullname);
-					if (anim->ImageData == NULL) {
-						_makepath(fullname, NULL, NULL, anim->Name(), ".SHP");
-						anim->ImageData = MFCD::Retrieve(fullname);
-					}
+					retrieve_theater_image(anim);
 				} else if (anim->IsNewTheater) {
 					anim->ImageData = NULL;
 					anim->Load_Image(theater);
@@ -279,7 +282,9 @@ void AnimTypeClass::Init(TheaterType theater)
 	} else {
 		for (index = ANIM_FIRST; index < AnimTypes.Count(); index++) {
 			AnimTypeClass * anim = AnimTypes[index];
-			if (anim->IsNewTheater && anim->ImageData == NULL) {
+			if (!anim->IsDemandLoad && anim->IsTheater && anim->ImageData == NULL) {
+				retrieve_theater_image(anim);
+			} else if (anim->IsNewTheater && anim->ImageData == NULL) {
 				anim->Load_Image(theater);
 			}
 		}

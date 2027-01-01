@@ -215,19 +215,10 @@ namespace SoldierFeet
 	}
 
 
-	/*
-	 * Where in the clip a man begins to walk who has this place in a cycle, 0 .. 1: with one foot under him and the other in the air, so his
-	 * first step is off the ground in the first picture. Half of the men begin with the left one, and few in step with one another.
-	 */
+	// Each half of the cycle starts on the opposite foot, including the time both soles are down.
 	inline double Walk_Start(InfantryAnim3D::FootGait const & gait, double place)
 	{
-		place = Part(place);
-		int const stands = place < 0.5 ? RIGHT : LEFT;
-		int const swings = 1 - stands;
-		double alone = Part(double(gait.Touch[swings]) + gait.Duty[swings] - gait.Touch[stands]);
-		if (alone > 0.5) alone = 0.0;
-		double const until = std::min(double(gait.Duty[stands]), Part(double(gait.Touch[swings]) - gait.Touch[stands]));
-		return Part(gait.Touch[stands] + alone + std::max(until - alone, 0.0) * (0.15 + 0.6 * Part(2.0 * place)));
+		return Part(gait.Touch[RIGHT] + place);
 	}
 
 
@@ -252,6 +243,7 @@ namespace SoldierFeet
 		double EndYaw = 0.0;			// and which way they will.
 		double Phase = 0.0;				// Of the clip he walks by,
 		double Cycles = 0.0;			// how often he has gone through it on this way,
+		double Stride = 1.0;			// Forward reach relative to the clip, reciprocal of cadence.
 		InfantryAnim3D::FootGait const * Gait = nullptr;	// and when his feet carry him in it.
 		double Share = 1.0;				// Lying down or getting up: how much of this he is given, 0 when he lies.
 		bool Level = true;				// Nothing round him is higher or lower than he stands.
@@ -396,6 +388,7 @@ namespace SoldierFeet
 		foot.OffY = foot.DrawnY - ask.Y - posed.Mid.Y;
 		foot.Turn = Wrap(foot.DrawnDir - posed.Dir);
 		foot.Rise = foot.DrawnUp - posed.Low;
+		foot.High = 0.0;
 		foot.Span = std::max(span, 1.0e-3);
 		foot.Land = cycles + foot.Span;
 	}
@@ -567,27 +560,62 @@ namespace SoldierFeet
 
 		if (ask.How == Way::WALKS) {
 			InfantryAnim3D::FootGait const & gait = ask.Gait != nullptr ? *ask.Gait : shape.Walk;
+			double const forward_x = std::cos(ask.Yaw);
+			double const forward_y = std::sin(ask.Yaw);
+			bool swinging[2] = {};
+			for (int f = 0; f < 2; ++f) {
+				Foot const & foot = feet.Of[f];
+				swinging[f] = foot.Now == Foot::SWINGS && (foot.Land - feet.Cycles) > 0.0;
+			}
 			for (int f = 0; f < 2; ++f) {
 				Foot & foot = feet.Of[f];
 				double const since = Part(ask.Phase - gait.Touch[f]);
+				double const other_since = Part(ask.Phase - gait.Touch[1 - f]);
 				bool const carries = since < gait.Duty[f];
 				// Lifted out of turn it comes down again within its time on the ground, if there is enough left.
 				double const soon = carries && gait.Duty[f] - since > 1.5 * TURN_LEAST ? TURN_LEAST : 1.0 - since;
-				if (foot.Now == Foot::DOWN) {
-					if (!carries || std::fabs(to[f].Turn) > LEAD_MOST || strain(f) > SINK_MOST) Swing_Off(foot, posed[f], ask, feet.Cycles - on, soon + on);
+				if (changed && since > other_since) {
+					// Give the trailing foot a first step, capped before the stance foot's toe-off so one foot stays planted.
+					double const other_carry = gait.Duty[1 - f] - other_since;
+					double const limit = other_carry - 1.0e-5;
+					if (limit > 1.0e-4) {
+						double const remain = 1.0 - since;
+						double const span = std::min(std::max(remain, TURN_LEAST), limit);
+						Swing_Off(foot, posed[f], ask, feet.Cycles - on, span + on);
+						foot.High = LIFT_WALK * std::min(span / TURN_LEAST, 1.0);
+						swinging[f] = (foot.Land - feet.Cycles) > 0.0;
+					} else if (foot.Now != Foot::DOWN) {
+						Swing_Off(foot, posed[f], ask, feet.Cycles - on, soon + on);
+						swinging[f] = (foot.Land - feet.Cycles) > 0.0;
+					}
+				} else if (foot.Now == Foot::DOWN) {
+					bool const imminent_touch = (1.0 - since) < TURN_LEAST;
+					bool const other_landing = swinging[1 - f] && (feet.Of[1 - f].Land - feet.Cycles <= std::max(on, 0.06) + 1.0e-4);
+					if ((!carries && !(swinging[1 - f] && (imminent_touch || other_landing)))
+						|| std::fabs(to[f].Turn) > LEAD_MOST || strain(f) > SINK_MOST) {
+						Swing_Off(foot, posed[f], ask, feet.Cycles - on, soon + on);
+						if (changed && !swinging[1 - f]) foot.High = LIFT_WALK;
+						swinging[f] = (foot.Land - feet.Cycles) > 0.0;
+					}
 				} else if (changed || foot.Now == Foot::STEPS) {
 					Swing_Off(foot, posed[f], ask, feet.Cycles - on, soon + on);
+					swinging[f] = (foot.Land - feet.Cycles) > 0.0;
 				} else if (turns) {
 					// It is not swept round with his hips, but goes from where it is to where it belongs now.
 					Swing_Off(foot, posed[f], ask, feet.Cycles - on, std::max(foot.Land - feet.Cycles, TURN_LEAST) + on);
+					swinging[f] = (foot.Land - feet.Cycles) > 0.0;
 				}
 				if (foot.Now != Foot::SWINGS) continue;
 				double const left = std::clamp((foot.Land - feet.Cycles) / foot.Span, 0.0, 1.0);
 				to[f].About = posed[f].Mid;
-				to[f].X = foot.OffX * left * left;
-				to[f].Y = foot.OffY * left * left;
+				// Reach the new print during swing only. A planted sole stays on its map pivot.
+				double const ahead = posed[f].Mid.X * forward_x + posed[f].Mid.Y * forward_y;
+				double const extra = (ask.Stride - 1.0) * ahead * (1.0 - left * left);
+				to[f].X = foot.OffX * left * left + extra * forward_x;
+				to[f].Y = foot.OffY * left * left + extra * forward_y;
 				to[f].Turn = foot.Turn * left * left;
 				to[f].Up = std::max(posed[f].Low + foot.Rise * left * left, Raise(foot, posed[f], ask, to[f], LIFT_WALK));
+				to[f].Up = std::max(to[f].Up, foot.High * 4.0 * left * (1.0 - left));
 				lands[f] = left <= 0.0;
 				if (lands[f] && foot.DrawnUp < 0.6) {
 					// It was all but down in the last picture, and there it stands.

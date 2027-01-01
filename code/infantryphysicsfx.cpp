@@ -22,6 +22,7 @@
 #include "building.h"
 #include "builtype.h"
 #include "cell.h"
+#include "creature3d.h"
 #include "damagefx.h"
 #include "draw.h"
 #include "droppod.h"
@@ -29,6 +30,7 @@
 #include "foot.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpumesh.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
 #include "infantry.h"
@@ -38,6 +40,7 @@
 #include "ion.h"
 #include "knockback.h"
 #include "lowbridge3d.h"
+#include "observerzoom.h"
 #include "overtype.h"
 #include "ragdoll.h"
 #include "renderinterp.h"
@@ -46,14 +49,22 @@
 #include "shaderfx.h"
 #include "shapeset.h"
 #include "tactical.h"
+#include "tc32/tc_look.hpp"
+#include "tc_engine_glue.h"
 #include "techno.h"
 #include "thrownbody.h"
+#include "vehicle3d.h"
 #include "voc.h"
+#include "voxel.h"
+#include "wildlight.h"
 #include "win.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <map>
+#include <memory>
+#include <string>
 
 namespace
 {
@@ -66,6 +77,14 @@ namespace
 	constexpr int SPLASH_TICKS = 16;
 	constexpr int DECK_REACH = 60;				// Leptons under a bridge's deck from which it still carries him.
 	constexpr float UNIT = 256.0f / 33.9411255f;	// Leptons in a mesh unit.
+
+	// Instant kills remove the object before Creature3D can play its death clip.
+	struct FiendDeath
+	{
+		GpuMeshInstance Model;
+		GpuMeshPose::Mat34 Facing;
+		CreatureClip::Pose Pose;
+	};
 
 	/*
 	 * A soldier with a model keeps his body: a Doll, from the hit until the body the simulation left is gone. That one is not drawn
@@ -95,6 +114,7 @@ namespace
 		bool StartsInWater = false;	// The simulation makes that splash.
 		bool HasSounded = false;
 
+		std::unique_ptr<FiendDeath> Fiend;
 		Infantry3D::BodyLook Look;
 		ShapeSet const * Shape = nullptr;
 		int ShapeNum = 0;
@@ -382,8 +402,56 @@ namespace
 		return(&corpse);
 	}
 
+	bool Shows_Fiends(void)
+	{
+		return(GpuSprite_Skip_Cpu && Options.HdArtwork && Tc32_Is_Shown() && GpuTerrain_True_Colour_Frame()
+			&& GpuTerrain_World_View_Active() && GpuMesh_Available());
+	}
+
+
+	void Start_Fiend_Death(InfantryClass const & inf, int anim_id)
+	{
+		if (!Shows_Fiends() || inf.IsInLimbo || inf.CurrentTube >= 0 || inf.Shown_Class() != inf.Class
+			|| !Visible(inf.PositionCoord) || inf.Visual_Character() == VISUAL_HIDDEN) {
+			return;
+		}
+		int const look = tc32::LookOf(uint32_t(inf.Fetch_ID()), 3);
+		std::string stem = inf.Class->Graphic_Name();
+		if (look > 0) stem += "_" + std::to_string(look + 1);
+		bool const far_view = Camera_Zoom() < 1.68f;
+		for (bool const distant : {far_view, !far_view}) {
+			std::string const name = distant ? stem + "_LO" : stem;
+			if (!GpuMesh_Has_Animal(name.c_str())) continue;
+			auto const * clips = GpuMesh_Animal_Clips(name.c_str());
+			auto const * death = clips ? clips->Find("death") : nullptr;
+			if (!death) continue;
+
+			Corpse & corpse = *Add_Corpse(inf);
+			corpse.Fiend = std::make_unique<FiendDeath>();
+			corpse.Life = int(std::ceil(death->Seconds * TICKS_PER_SECOND)) + 4;
+			corpse.StockID = anim_id;
+			if (anim_id >= 0) _Stock[anim_id] = inf.Fetch_ID();
+			corpse.Fiend->Facing = GpuMeshPose::Mat34::RotZ(float(VoxelFacing::Exact_Radian(inf.PrimaryFacing.Current())));
+			GpuMeshInstance & model = corpse.Fiend->Model;
+			std::snprintf(model.Name, sizeof(model.Name), "ANI_%s", name.c_str());
+			Vehicle3D::Set_Light(inf, IonStormClass::Night_Object_Brightness(Brightness_At(inf.PositionCoord, inf.IsOnBridge)), model);
+			WildLight::Glow glow;
+			if (WildLight::Glow_Of(inf, glow)) {
+				model.FixtureScale = glow.Factor;
+				model.NightWindow = glow.Factor * glow.Darkness;
+			}
+			if (clips->FleshAt) std::copy_n(clips->Head.Flesh, 3, model.HouseRamp[0]);
+			return;
+		}
+	}
+
+
 	void Throw(InfantryClass const & inf, float vx, float vy, float vz, bool under_hull, int life)
 	{
+		if ((inf.Class->IsDoggie && Shows_Fiends())
+			|| (inf.Class->HabitatTerms.IsLocked && (Creature3D::Has_Resident_Model(inf) || Creature3D::Is_Coming(inf)))) {
+			return;
+		}
 		ShapeSet const * const shape = static_cast<ShapeSet const *>(inf.Get_Image_Data());
 		ConvertClass * const conv = inf.Object_Converter();
 		if (shape == nullptr || conv == nullptr) {
@@ -493,6 +561,59 @@ namespace
 	{
 		return(static_cast<float>((corpse.Life >= REST_CORPSE_LIFE_FRAMES) ? DISSOLVE_FRAMES : 14));
 	}
+
+	void Draw_Fiend(Corpse & corpse)
+	{
+		float const tick = Ticks_Of(corpse);
+		Coord const at = To_Coord(corpse.Start);
+		Point2D point;
+		if (tick >= corpse.Life || !Shows_Fiends() || !GpuMesh_Has_Room() || !Visible(at)
+			|| Fell_With_Bridge(corpse.Start) || !TacticalMap->Coord_To_Pixel(at, point)) {
+			return;
+		}
+		FiendDeath & fiend = *corpse.Fiend;
+		GpuMeshInstance inst = fiend.Model;
+		auto const * clips = GpuMesh_Animal_Clips(inst.Name + sizeof("ANI_") - 1);
+		auto const * death = clips ? clips->Find("death") : nullptr;
+		if (!death) return;
+		float const duration = std::max(1.0f, death->Seconds * TICKS_PER_SECOND);
+		CreatureClip::Sample(*clips, *death, std::min(tick / duration, 1.0f), fiend.Pose);
+		float const gone = std::max(Given_Up(corpse), 1.0f - fiend.Pose.Shows * std::min(1.0f, (corpse.Life - tick) * 0.25f));
+		if (gone >= 0.996f) {
+			return;
+		}
+		if (!corpse.Start.Bridge) Set_On_Ground(at);
+		int const ground_z = static_cast<int>(Ground_At(corpse.Start.X, corpse.Start.Y, corpse.Start.Bridge).Z);
+		int const agl = std::max(0, at.Z - ground_z);
+		inst.DrawX = float(point.X);
+		inst.DrawY = float(point.Y + RenderInterp::DrawOffset.Y) + clips->Head.Down;
+		inst.ClipX1 = TacticalRect.Width;
+		inst.ClipY1 = TacticalRect.Height;
+		inst.ZAdjust = -Tactical::Z_Lepton_To_Pixel(at.Z) - 2 + RenderInterp::DrawZAdjust;
+		inst.SteppedDepthKey = float(0x8000 + inst.ZAdjust) - inst.DrawY;
+		if (agl > 0) {
+			inst.ShadowDrop = float(Tactical::Z_Lepton_To_Pixel(agl));
+		}
+		Vehicle3D::Stand_On(at, corpse.Start.Bridge, inst);
+		for (int c = 0; c < 3; ++c) inst.Light[c] *= fiend.Pose.Tint[c];
+		inst.FixtureScale *= fiend.Pose.Glow;
+		inst.NightWindow *= fiend.Pose.Glow;
+		inst.Gone = std::max(gone, 0.0f);
+		float stretch = 1.0f, snow_day = 0.0f;
+		GpuSprite_Get_Painted_Shadow(inst.ShadowDark, stretch, snow_day);
+		inst.ShadowDark *= std::max(1.0f - 2.0f * inst.Gone, 0.0f);
+		inst.Parts = &fiend.Facing;
+		inst.PartCount = 1;
+		inst.Body = &fiend.Pose;
+		bool const sun_shade = Gpu_Sun_Shade_Begin(at, static_cast<float>(at.Z - Map.Get_Height_GL(at)));
+		GpuMesh_Add_Instance(inst);
+		if (sun_shade) {
+			GpuSprite_Set_Sun_Shade(0.0f);
+		}
+		RenderInterp::DrawOffset = Point2D(0, 0);
+		RenderInterp::DrawZAdjust = 0;
+	}
+
 
 	void Draw_Doll(int id, Corpse & corpse)
 	{
@@ -697,6 +818,11 @@ namespace InfantryPhysicsFX
 
 	void Spawn_Corpse(InfantryClass const & inf, int vx_q8, int vy_q8, int vz_q8, bool under_hull, bool leave_body)
 	{
+		if (inf.Class->IsDoggie && Shows_Fiends()) {
+			// A ram or crush removes the animal directly. Damage from a slam already chose its death.
+			if (inf.Strength > 0) Start_Fiend_Death(inf, -1);
+			return;
+		}
 		if (!Enabled() || Has_Active_Corpse_For(inf.Fetch_ID())) {
 			return;
 		}
@@ -721,6 +847,10 @@ namespace InfantryPhysicsFX
 
 	void Note_Stock_Body(InfantryClass const & soldier, int anim_id)
 	{
+		if (soldier.Class->IsDoggie) {
+			Start_Fiend_Death(soldier, anim_id);
+			return;
+		}
 		auto const found = _Corpses.find(soldier.Fetch_ID());
 		if (found != _Corpses.end()) {
 			found->second.StockID = anim_id;
@@ -760,6 +890,9 @@ namespace InfantryPhysicsFX
 		if (found == _Corpses.end()) {
 			return(StockBody::InPlace);
 		}
+		if (found->second.Fiend) {
+			return(Shows_Fiends() ? StockBody::Hidden : StockBody::InPlace);
+		}
 		if (Has_Own_Body(found->second)) {
 			return(StockBody::Hidden);
 		}
@@ -782,7 +915,9 @@ namespace InfantryPhysicsFX
 		}
 		Sweep();
 		for (auto & [id, corpse] : _Corpses) {
-			if (Has_Own_Body(corpse)) {
+			if (corpse.Fiend) {
+				Draw_Fiend(corpse);
+			} else if (Has_Own_Body(corpse)) {
 				Draw_Doll(id, corpse);
 			} else {
 				Draw_Picture(id, corpse);

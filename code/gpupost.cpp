@@ -2527,10 +2527,12 @@ void GpuPost_Submit_Overlay(uint16_t view_id, int origin_x, int origin_y, uint16
 	 */
 	if (_WeatherReady) {
 		static std::vector<PostVertex> s_moved;
-		uint64_t const alpha = _InterfaceAlpha ? BGFX_STATE_WRITE_A : 0;
+		// When recording into the separated zoomed UI target (_OverlayCoverage), additive weapon/zone glows stay alpha 0 so they composite purely additively under (ONE, INV_SRC_ALPHA).
+		uint64_t const alpha_a = (_InterfaceAlpha || _OverlayCoverage) ? BGFX_STATE_WRITE_A : 0;
+		uint64_t const add_a = (_InterfaceAlpha && !_OverlayCoverage) ? BGFX_STATE_WRITE_A : 0;
 		uint64_t const states[GPU_WEATHER_LAYERS] = {
-			alpha | BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA),
-			alpha | BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE)
+			alpha_a | BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA),
+			add_a | BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE)
 		};
 		for (int layer = 0; layer < GPU_WEATHER_LAYERS; ++layer) {
 			if (_OvVerts[layer].empty()) {
@@ -2542,8 +2544,7 @@ void GpuPost_Submit_Overlay(uint16_t view_id, int origin_x, int origin_y, uint16
 				v.Y += float(origin_y);
 			}
 			// The translucent layer is interface (order lines, grids, rings, fills); the additive one is weapon light (laser beams), world.
-			uint64_t const coverage = (_OverlayCoverage && layer == GPU_WEATHER_ALPHA) ? BGFX_STATE_WRITE_A : 0;
-			Submit_Weather_Quads(view_id, states[layer] | coverage, s_moved.data(), int(s_moved.size() / 4), pieces, piece_count);
+			Submit_Weather_Quads(view_id, states[layer], s_moved.data(), int(s_moved.size() / 4), pieces, piece_count);
 		}
 	}
 

@@ -215,6 +215,17 @@ static ShapeSet const * Terrain_Image(char const * filename)
 }
 
 
+// A new scenario can recreate the types while keeping the previous theater.
+static constexpr bool Needs_Theater_Image(TheaterType theater, TheaterType last_theater, bool has_image)
+{
+	return(theater != last_theater || !has_image);
+}
+
+static_assert(Needs_Theater_Image(THEATER_TEMPERATE, THEATER_TEMPERATE, false));
+static_assert(!Needs_Theater_Image(THEATER_TEMPERATE, THEATER_TEMPERATE, true));
+static_assert(Needs_Theater_Image(THEATER_SNOW, THEATER_TEMPERATE, true));
+
+
 /***********************************************************************************************
  * TerrainTypeClass::Init -- Loads terrain object shape files.                                 *
  *                                                                                             *
@@ -232,26 +243,12 @@ static ShapeSet const * Terrain_Image(char const * filename)
  *=============================================================================================*/
 void TerrainTypeClass::Init(TheaterType theater)
 {
-	if (Debug_Map || theater != LastTheater) {
-
-		for (TerrainType index = TERRAIN_FIRST; index < TerrainTypes.Count(); index++) {
-			TerrainTypeClass * terrain = TerrainTypes[index];
-			char	fullname[_MAX_FNAME+_MAX_EXT];
-
-			if (terrain->IsTheater) {
-
-				/*
-				 * Clear any existing shape pointer.
-				 */
-				terrain->ImageData = NULL;
-
-				/*
-				**	Load in the appropriate object shape data.
-				*/
-				_makepath(fullname, NULL, NULL, terrain->Name(), Theater_Art_Suffix(terrain->Name(), theater));
-				terrain->ImageData = Terrain_Image(fullname);
-
-			}
+	for (TerrainType index = TERRAIN_FIRST; index < TerrainTypes.Count(); index++) {
+		TerrainTypeClass * terrain = TerrainTypes[index];
+		if (terrain->IsTheater && (Debug_Map || Needs_Theater_Image(theater, LastTheater, terrain->ImageData != nullptr))) {
+			char fullname[_MAX_FNAME+_MAX_EXT];
+			_makepath(fullname, NULL, NULL, terrain->Name(), Theater_Art_Suffix(terrain->Name(), theater));
+			terrain->ImageData = Terrain_Image(fullname);
 		}
 	}
 }

@@ -3297,9 +3297,16 @@ float Over_Shadow(DrawEntry const & e)
 	return std::max(at[1] - e.Inst.DrawY, std::min(e.Inst.ShadowLift, 0.0f) * GpuMeshPose::SIN_60);
 }
 
+// Overlay walls supply the ground separately from the depth key of their body.
+bool Has_Wall_Ground(DrawEntry const & e)
+{
+	return e.Inst.IsBuilding && e.Inst.GroundLevel > GpuMeshInstance::BY_DEPTH;
+}
+
 // The height of its draw point over level 0, mesh units. A building lies one row nearer than its ground, the piece of a bridge two.
 float Base_Elevation_Units(DrawEntry const & e)
 {
+	if (Has_Wall_Ground(e)) return Ground_Level(e) * HEIGHT_PER_PX;
 	if (e.Inst.IsBuilding) {
 		return float(-(e.Inst.ZAdjust + (e.Inst.Upright ? 2 : 1))) * HEIGHT_PER_PX;
 	}
@@ -3593,6 +3600,9 @@ void Find_Shadow_Boxes(int tactw, int tacth)
 
 float Near_Bias(DrawEntry const & e, float pass_mode)
 {
+	if (pass_mode == MESH_PASS_SHADOW && Has_Wall_Ground(e)) {
+		return 0.5f;		// Over the terrain, behind the adjoining wall's foot.
+	}
 	if (e.Inst.UprightRise > 0.0f && pass_mode == MESH_PASS_SHADOW) {
 		return -0.5f;		// Over the ground but under the low road itself, which the next piece's shadow would darken.
 	}
@@ -5739,6 +5749,8 @@ void GpuMesh_Submit_World(uint16_t view_objects, int index, int tactw, int tacth
 			Shadow_Fall(right, up);
 			params[15][0] = right;
 			params[15][1] = GpuMeshPose::SIN_60 - up;
+		} else if (Has_Wall_Ground(e)) {
+			params[1][0] = 32768.0f - Ground_Level(e);
 		} else if (e.Inst.IsBuilding) {
 			params[1][0] += e.Inst.ShadowDrop;
 			params[11][3] = float(-(e.Inst.ZAdjust + 1)) * HEIGHT_PER_PX;		// The level its key counts from.

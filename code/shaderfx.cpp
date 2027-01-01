@@ -81,6 +81,7 @@
 #include "isotype.h"
 #include "light.h"
 #include "lightcon.h"
+#include "lowbridge3d.h"
 #include "overtype.h"
 #include "overlay.hh"
 #include "_rect.h"
@@ -124,6 +125,7 @@
 #include "tactical.h"
 #include "techno.h"
 #include "trackgap.h"
+#include "trackmath.h"
 #include "turretsink.h"
 #include "terrain.h"
 #include "terrtype.h"
@@ -3998,6 +4000,8 @@ struct PrintMark
 	Coord At;
 	float Stamp;		// Snow-scaled seconds (_PrintClock) when it was pressed in.
 	unsigned Seed;
+	float Heading;
+	bool Left;
 	float Rx, Ry;		// Half size in pixels.
 	float A;
 	bool Used;
@@ -4309,7 +4313,7 @@ bool Snow_Ground(Coord const & c)
 }
 
 
-void Add_Print(Coord const & at, float rx, float ry, float a, unsigned seed)
+void Add_Print(Coord const & at, DirType const & facing, bool left, unsigned seed)
 {
 	PrintMark & m = _Prints[_PrintHead];
 	_PrintHead = (_PrintHead + 1) % LP::POOL;
@@ -4317,9 +4321,11 @@ void Add_Print(Coord const & at, float rx, float ry, float a, unsigned seed)
 	m.At.Z = Map.Get_Height_GL(at);
 	m.Stamp = _PrintClock;
 	m.Seed = seed;
-	m.Rx = rx;
-	m.Ry = ry;
-	m.A = a;
+	m.Heading = float(facing.As_Radian());
+	m.Left = left;
+	m.Rx = LP::FOOT_RX_PX;
+	m.Ry = LP::FOOT_RY_PX;
+	m.A = LP::FOOT_A;
 	m.Used = true;
 }
 
@@ -4428,27 +4434,43 @@ void Track_Feet(void)
 	}
 	for (int i = 0; i < Infantry.Count(); i++) {
 		InfantryClass const * u = Infantry[i];
-		if (u == nullptr || !u->IsActive || u->IsInLimbo) {
+		if (u == nullptr || !u->IsActive || u->IsInLimbo || u->Class == nullptr
+			|| u->Class->IsDoggie || u->Class->HabitatTerms.IsLocked) {
 			continue;
 		}
 		Coord const pos = u->PositionCoord;
 		auto found = _FootTracks.find(u->ID);
-		if (found == _FootTracks.end() || found->second.Seen != Frame - 1) {
+		if (found == _FootTracks.end() || !TrackGap::Bridged(found->second.Seen, Frame, Options.HdArtwork ? LS::TRACK_GAP_MAX : 1)) {
 			_FootTracks[u->ID] = FootTrack{ pos, pos, Frame, 0.0f, 0 };
 			continue;
 		}
 		FootTrack & ft = found->second;
+		int const gap = std::max(1, static_cast<int>(Frame) - ft.Seen);
 		ft.Prev = ft.Curr;
 		ft.Curr = pos;
 		ft.Seen = Frame;
 		Coord d = ft.Curr - ft.Prev;
 		d.Z = 0;
-		float const speed = static_cast<float>(d.Length());
-		if (speed < LP::MIN_SPEED || speed > CELL_LEPTON || u->HeightAGL > 16 || u->IsOnBridge
+		float const moved = static_cast<float>(d.Length());
+		float const speed = moved / static_cast<float>(gap);
+		if (speed < LP::MIN_SPEED || speed > CELL_LEPTON || u->Doing == DO_CRAWL || u->HeightAGL > 16 || u->IsOnBridge
 			|| ShaderFX::Is_Underground_Or_Buried(u->In_Which_Layer() != LAYER_GROUND, u->HeightAGL) || u->CurrentTube >= 0) {
 			continue;
 		}
-		ft.Dist += speed;
+		if (Options.HdArtwork) {
+			ft.Dist = TrackGap::Lay_Marks(ft.Dist, moved, LP::FOOT_SPACING, [&](float at) {
+				if (!GroundMarkSystem::Can_Leave_Marks(u)
+					|| (MainWindow && !Debug_Map && const_cast<InfantryClass *>(u)->Visual_Character() == VISUAL_HIDDEN)) return;
+				Coord p = ft.Prev;
+				p.X += int(std::lround(d.X * (at / moved)));
+				p.Y += int(std::lround(d.Y * (at / moved)));
+				if (!Visible(p) || !Snow_Ground(p) || GpuTerrain_Water_Share_At(p.X, p.Y) > 0.5f || Map[p.As_Cell()].Is_Tile_Cliff()) return;
+				ft.Side ^= 1;
+				Add_Print(p, u->PrimaryFacing.Current(), ft.Side == 0, 0u);
+			});
+			continue;
+		}
+		ft.Dist += moved;
 		if (ft.Dist < LP::FOOT_SPACING) {
 			continue;
 		}
@@ -4464,7 +4486,7 @@ void Track_Feet(void)
 		}
 		ft.Side ^= 1;
 		unsigned const seed = static_cast<unsigned>(u->ID) * 2654435761u ^ static_cast<unsigned>(Frame) * 97u;
-		Add_Print(Side_Of(pos, u->PrimaryFacing.Current(), ft.Side != 0, LP::FOOT_SIDE), LP::FOOT_RX_PX, LP::FOOT_RY_PX, LP::FOOT_A, seed);
+		Add_Print(Side_Of(pos, u->PrimaryFacing.Current(), ft.Side != 0, LP::FOOT_SIDE), u->PrimaryFacing.Current(), ft.Side == 0, seed);
 	}
 	for (auto it = _FootTracks.begin(); it != _FootTracks.end(); ) {
 		if (it->second.Seen != Frame) {
@@ -7740,6 +7762,8 @@ void Draw_Prints(float now)
 	float shade[3];
 	IonStormClass::Render_Night_Tint(tint);
 	NightShade::Scale(IonStormClass::Render_Night_Headroom(false), tint, shade);
+	GpuSunState sun;
+	bool const lit = GpuSprite_Get_Sun(sun);
 	int drawn = 0;
 	int quads = 0;
 	for (int i = 0; i < LP::POOL && drawn < LP::MAX_DRAWN && quads < LP::MAX_QUADS; i++) {
@@ -7766,6 +7790,26 @@ void Draw_Prints(float now)
 			break;
 		}
 		float x, y;
+		if (Options.HdArtwork) {
+			Cell const cell = m.At.As_Cell();
+			CellClass const & cellptr = Map[cell];
+			bool const soft = GpuTerrain_Soft_Cell_Meshed(cell.X, cell.Y);
+			double const lift = soft ? GpuTerrain_Soft_Delta_Levels(m.At.X, m.At.Y) * TrackMath::LEVEL_LEPTON_D : 0.0;
+			int const low_lift = (Overlay_Is_Any_Low_Bridge(cellptr.Overlay) || Low_Bridge_End_Index(cellptr.Overlay) > 0)
+				? LowBridge3D::Lift_Leptons(cellptr, m.At.X & 0xFF, m.At.Y & 0xFF)
+				: 0;
+			double const height = Map.Get_Height_GL(m.At) + lift + static_cast<double>(low_lift);
+			TrackMath::Project_World(m.At.X, m.At.Y, height, TacticalMap->TacPixelX, TacticalMap->TacPixelY, x, y);
+			if (x < -6.0f || y < -6.0f || x > TacticalRect.Width + 6.0f || y > TacticalRect.Height + 6.0f) continue;
+			bool const slope = soft || cellptr.Ramp != 0 || low_lift > 0;
+			float const depth = slope ? -float(height * TrackMath::Z_PX_PER_LEPTON) - TrackMath::DEPTH_MARGIN_SLOPE
+				: Ground_Depth(m.At, LP::DEPTH_MARGIN);
+			GpuCfx_Boot_Print(x, y, depth, m.Heading, m.Left, true, shade, alpha,
+				lit ? sun.Ground[0] : -0.45f, lit ? sun.Ground[1] : -0.50f);
+			++quads;
+			++drawn;
+			continue;
+		}
 		Project(m.At, x, y);
 		float const depth = Ground_Depth(m.At, LP::DEPTH_MARGIN);
 		GpuCfxShape s;
@@ -12353,7 +12397,7 @@ bool Draw_Orca_Bomb(BulletClass const & bullet, Coord const & at, Coord const & 
 		inst.Light[1] *= float(ion ? drawer->IonGreenTint : drawer->NormalGreenTint) / 1000.0f;
 		inst.Light[2] *= float(ion ? drawer->IonBlueTint : drawer->NormalBlueTint) / 1000.0f;
 	}
-	inst.CastShadow = inst.GroundShadow = cell.IsMapped && cell.IsVisible && !cell.IsFogged && Visible(ground);
+	inst.CastShadow = inst.GroundShadow = cell.IsMapped && cell.IsVisible && !cell.IsFogged && Visible(ground) && bullet.Class->IsShadow;
 	if (inst.CastShadow) {
 		Project(ground, inst.ShadowX, inst.ShadowY);
 		inst.ShadowZAdjust = -Tactical::Z_Lepton_To_Pixel(ground.Z);
@@ -12365,6 +12409,7 @@ bool Draw_Orca_Bomb(BulletClass const & bullet, Coord const & at, Coord const & 
 // The shadow BulletClass::Draw_It lays under a thrown object drawn from its picture, on the ground or the bridge below it.
 void Projectile_Shadow(BulletClass const & bullet, Coord const & at, float rx, float ry)
 {
+	if (bullet.Class && !bullet.Class->IsShadow) return;
 	Coord ground = at;
 	ground.Z = Map.Get_Height_GL(at);
 	if (!bullet.IsOnBridge && Map[at.As_Cell()].IsUnderBridge && at.Z - ground.Z >= BRIDGE_LEPTON_HEIGHT) {

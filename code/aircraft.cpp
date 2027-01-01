@@ -2974,7 +2974,8 @@ void AircraftClass::Drop_Off_Cargo(void)
 	unit->Locomotion = Create_Locomotor(unit->TClass->Locomotor);
 	unit->Locomotion->Link_To_Object(unit);
 
-	if (!unit->Unlimbo(coord)) {
+	Dir256 const facing = Rulesets::Is_Definitive() ? unit->PrimaryFacing.Current().As_Dir256() : DIR_N;
+	if (!unit->Unlimbo(coord, facing)) {
 		Cargo.Attach(unit);
 	} else {
 		unit->IsInTransport = false;

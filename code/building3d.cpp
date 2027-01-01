@@ -32,6 +32,7 @@
 #include "factory.h"
 #include "fly.h"
 #include "foundryart.h"
+#include "foundrylogic.h"
 #include "gamedirs.h"
 #include "garrisonlook.h"
 #include "globals.h"
@@ -89,6 +90,7 @@ bool GpuMesh_Has_Large_Budget(void);
 #include <deque>
 #include <optional>
 #include <set>
+#include <tuple>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -115,7 +117,13 @@ bool Factory_Producing_State(BuildingClass const & b, float & out_progress, bool
 		bool primary = true;
 		if (shared) {
 			TechnoClass const * obj = factory->Get_Object();
-			BuildingClass const * builder = obj && obj->TClass ? obj->TClass->Who_Can_Build_Me(type != RTTI_AIRCRAFTTYPE, false, false, b.House) : nullptr;
+			BuildingClass const * builder = nullptr;
+			if (obj && obj->TClass) {
+				builder = ProductionFaction::Active(*obj->TClass, *b.House);
+				if (!builder) {
+					builder = obj->TClass->Who_Can_Build_Me(type != RTTI_AIRCRAFTTYPE, false, false, b.House);
+				}
+			}
 			primary = builder ? builder == &b : b.IsLeader || *b.House->Factory_Counter(type) <= 1;
 			if (!primary) {
 				if (type != RTTI_AIRCRAFTTYPE) return false;
@@ -156,6 +164,7 @@ double _WinterTurned = -1000.0;			// When snow settled, or thawed, on RenderInte
 constexpr int WINTER_SNOW_THRESHOLD = 307;
 constexpr double WINTER_SPREAD = 8.0;	// Seconds in which one building after the other follows.
 constexpr double WINTER_FADE = 2.0;		// Those it takes to come over one of them.
+constexpr double DAMAGE_FADE = 0.25;	// Only when another stage stood in during a read.
 std::unordered_map<std::string, GpuMeshBuilding::BuildingManifestEntry> _Entries;
 
 struct TrackedBuilding
@@ -217,7 +226,10 @@ struct TrackedBuilding
 	double LastSeenSec = -1.0;		// The same on RenderInterp::Seen_Seconds.
 	std::string Body, BodyNight;	// What it showed last, at which stage of damage.
 	int BodyStage = -1;
-	std::string OldBody, OldNight;	// What it showed before, while snow comes over that or goes.
+	int OldBodyStage = -1;
+	bool WasStandingIn = false;
+	std::string OldBody, OldNight;
+	double FadeDuration = WINTER_FADE;
 	unsigned SpritePicture = ~0u;	// The last one that showed the picture of 1999 in place of its model.
 	double FadeSince = 0.0;
 	int BayOwnerId[4] = { -1, -1, -1, -1 };
@@ -994,7 +1006,8 @@ GpuMeshBuilding::BuildingManifestEntry const * Find_Entry_Of_Type(BuildingTypeCl
  * house or of its side as RULES.INI has it. A new faction needs its section and files there and nothing here. The plain section, without an
  * emblem, is for those who have none.
  */
-GpuMeshBuilding::BuildingManifestEntry const * Of_Faction(GpuMeshBuilding::BuildingManifestEntry const * e, HouseClass const * house)
+GpuMeshBuilding::BuildingManifestEntry const * Of_Faction(GpuMeshBuilding::BuildingManifestEntry const * e, HouseClass const * house,
+	HousesType act_like = HOUSE_NONE)
 {
 	if (e == nullptr || !e->IsByFaction || house == nullptr || house->Class == nullptr) {
 		return e;
@@ -1003,20 +1016,30 @@ GpuMeshBuilding::BuildingManifestEntry const * Of_Faction(GpuMeshBuilding::Build
 	auto const own = [&base_id](char const * faction) {
 		return Find_Entry_By_Name(GpuMeshBuilding::Faction_Id(base_id, faction).c_str());
 	};
-	if (auto const * const mine = own(house->Class->IniName)) {
-		return mine;
-	}
-	SideType const side = house->Class->Side;
-	if (side >= 0 && side < Sides.Count()) {
-		if (auto const * const mine = own(Sides[side]->IniName)) {
+	HousesType const house_origin = ProductionFaction::House_Origin(house);
+	HousesType const origin = act_like != HOUSE_NONE ? act_like : house_origin;
+	if (origin == house_origin) {
+		if (auto const * const mine = own(house->Class->IniName)) {
 			return mine;
 		}
 	}
-	// A house of a campaign that only acts like one of them. Civilians and mutants stay what they are.
-	if (house->Class->House != HOUSE_NEUTRAL && side != SIDE_CIVILIAN && house->Class->House != HOUSE_MUTANT && side != SIDE_MUTANT
-		&& house->ActLike >= 0 && house->ActLike < HouseTypes.Count()) {
-		if (auto const * const mine = own(HouseTypes[house->ActLike]->IniName)) {
+	if (origin >= 0 && origin < HouseTypes.Count() && HouseTypes[origin] != nullptr) {
+		auto const * ht = HouseTypes[origin];
+		if (auto const * mine = own(ht->IniName)) {
 			return mine;
+		}
+		if (ht->Side >= 0 && ht->Side < Sides.Count() && (origin != HOUSE_BAD || ht->Side != SIDE_GDI)) {
+			if (auto const * mine = own(Sides[ht->Side]->IniName)) {
+				return mine;
+			}
+		}
+	}
+	if (origin == house_origin && origin != HOUSE_GOOD && origin != HOUSE_BAD) {
+		SideType const side = house->Class->Side;
+		if (side >= 0 && side < Sides.Count()) {
+			if (auto const * const mine = own(Sides[side]->IniName)) {
+				return mine;
+			}
 		}
 	}
 	return e;
@@ -1031,7 +1054,7 @@ GpuMeshBuilding::BuildingManifestEntry const * Find_Entry(BuildingClass const & 
 	if (_Entries.empty()) {
 		return nullptr;
 	}
-	if ((!scenario && FoundryArt::Select(building.Class, building.House)) || stricmp(building.Class->IniName, "GAREFN") == 0) {
+	if ((!scenario && FoundryArt::Select(building)) || stricmp(building.Class->IniName, "GAREFN") == 0) {
 		return Find_Entry_By_Name("GAREFN");
 	}
 	GpuMeshBuilding::BuildingManifestEntry const * e = Find_Entry_Of_Type(*building.Class);
@@ -1040,7 +1063,7 @@ GpuMeshBuilding::BuildingManifestEntry const * Find_Entry(BuildingClass const & 
 		if (auto const * array = Find_Entry_By_Name("CAARAY")) return array;
 	}
 	HouseClass const * house = building.House;
-	e = Of_Faction(e, house);
+	e = Of_Faction(e, house, ProductionFaction::Object_Origin(building.ActLike, building.IsCaptured, ProductionFaction::House_Origin(house)));
 	if (e != nullptr && e->Id == "GAPILE" && Is_Nod_House(building.House)) {
 		bool const civilian = house->Class->House == HOUSE_NEUTRAL || house->Class->Side == SIDE_CIVILIAN
 			|| stricmp(house->Class->IniName, "Special") == 0 || stricmp(house->Class->IniName, "Neutral") == 0;
@@ -1055,7 +1078,7 @@ GpuMeshBuilding::BuildingManifestEntry const * Find_Entry(BuildingClass const & 
 			if (auto const * nod = Find_Entry_By_Name("GAPILE_CN")) return nod;
 		}
 	}
-	if (e != nullptr && e->Id == "GADEPT" && Is_Nod_House(building.House)) {
+	if (e != nullptr && e->Id == "GADEPT" && ProductionFaction::Nod_Look(building.ActLike, house)) {
 		if (GpuMeshBuilding::BuildingManifestEntry const * nod_e = Find_Entry_By_Name("GADEPT_CN11")) {
 			return nod_e;
 		}
@@ -1151,7 +1174,7 @@ struct FilmCast
 };
 
 // False until every piece of it is loaded. What is missing is on its way then.
-bool Film_Ready(HouseClass const * house, GpuMeshBuilding::BuildingManifestEntry const & entry, FilmCast * out = nullptr)
+bool Film_Ready(bool nod, GpuMeshBuilding::BuildingManifestEntry const & entry, FilmCast * out = nullptr)
 {
 	if (entry.Film.empty()) {
 		return false;
@@ -1164,7 +1187,7 @@ bool Film_Ready(HouseClass const * house, GpuMeshBuilding::BuildingManifestEntry
 	if (winter) {
 		ready &= have(entry.Winter[0], entry.Pick_Night(0, true));
 	}
-	std::string const & vehicle = entry.FilmVehicle[Is_Nod_House(house) ? 1 : 0];
+	std::string const & vehicle = entry.FilmVehicle[nod ? 1 : 0];
 	if (!entry.FilmParts.empty()) {
 		ready &= GpuMesh_Has_Model(vehicle.c_str());
 	}
@@ -1190,7 +1213,7 @@ bool Film_Ready(HouseClass const * house, GpuMeshBuilding::BuildingManifestEntry
 bool Build_Up_Body(BuildingClass const & building, GpuMeshBuilding::BuildingManifestEntry const & entry,
 	std::string * out_body = nullptr, std::string * out_night = nullptr)
 {
-	if (out_body == nullptr && Film_Ready(building.House, entry)) {
+	if (out_body == nullptr && Film_Ready(ProductionFaction::Nod_Look(building.ActLike, building.House), entry)) {
 		return true;
 	}
 	bool const winter = In_Winter(building);
@@ -1703,7 +1726,7 @@ bool Draw_Film(BuildingClass const & building, GpuMeshBuilding::BuildingManifest
 bool Draw_Build_Up(BuildingClass const & building, GpuMeshBuilding::BuildingManifestEntry const & entry, Point2D const & xy, Rect const & clip, int brightness)
 {
 	FilmCast cast;
-	if (Film_Ready(building.House, entry, &cast)) {
+	if (Film_Ready(ProductionFaction::Nod_Look(building.ActLike, building.House), entry, &cast)) {
 		return Draw_Film(building, entry, cast, xy, clip, brightness);
 	}
 	std::string body, night;
@@ -1988,7 +2011,7 @@ GpuMeshBuilding::BuildingPoseInput Build_Pose_Input(BuildingClass const & buildi
 	TrackedBuilding & tb, unsigned pic)
 {
 	bool const powered = building.Is_Powered_On();
-	bool const is_nod = Is_Nod_House(building.House);
+	bool const is_nod = ProductionFaction::Nod_Look(building.ActLike, building.House);
 	bool const active = (building.BState == BSTATE_ACTIVE);
 	std::string const base_id = GpuMeshBuilding::Base_Building_Id(entry.Id);
 	bool const depot_repair = (base_id == "GADEPT") && (
@@ -2213,6 +2236,8 @@ struct BodyFiles
 {
 	std::string const * Body;		// Never null, empty when the building has no model.
 	std::string const * Night;
+	int Stage;
+	bool IsStandIn;
 	bool IsReady;
 };
 
@@ -2226,7 +2251,15 @@ BodyFiles Find_Body(GpuMeshBuilding::BuildingManifestEntry const & entry, int st
 	auto const pick = [&](int stage, bool snowed) {
 		bool used_winter = false;
 		std::string const & body = entry.Pick_Body(stage, snowed, used_winter);
-		return BodyFiles{ &body, with_night ? &entry.Pick_Night(stage, used_winter) : &NONE, false };
+		std::string const & night = with_night ? entry.Pick_Night(stage, used_winter) : NONE;
+		// A sparse manifest can substitute another stage before streaming even starts.
+		for (int i = 0; i < GpuMeshBuilding::HEALTH_STAGES; ++i) {
+			if (&body == &entry.Body[i] || &body == &entry.Winter[i]) {
+				stage = i;
+				break;
+			}
+		}
+		return BodyFiles{ &body, &night, stage, false, false };
 	};
 	BodyFiles wanted = pick(stage_idx, winter);
 	wanted.IsReady = GpuMesh_Has_Building(Make_Mesh_Key(*wanted.Body).c_str(), wanted.Body->c_str(), wanted.Night->c_str());
@@ -2244,6 +2277,7 @@ BodyFiles Find_Body(GpuMeshBuilding::BuildingManifestEntry const & entry, int st
 				// Only a settled one is asked for, so none is loaded to stand in.
 				held.IsReady = GpuMesh_Settled_Key(key.c_str()) && GpuMesh_Has_Building(key.c_str(), held.Body->c_str(), held.Night->c_str());
 				if (held.IsReady) {
+					held.IsStandIn = (held.Stage != wanted.Stage);
 					return held;
 				}
 			}
@@ -2590,19 +2624,27 @@ bool Building3D::Draw(BuildingClass const & building, Point2D const & xy, Rect c
 	BodyFiles const body = Find_Body(*entry, stage_idx, winter);
 	bool const cast_shadow = (building.Cloak == UNCLOAKED && building.TranslucencyLevel < 8);
 	if (tb.Body != *body.Body) {
-		// Snow comes over a building that is in view, or goes, and does not replace it. Another stage of damage does.
-		bool const fades = !tb.Body.empty() && tb.BodyStage == stage_idx && pic - tb.LastDrawSerial <= 1u;
+		bool const snow = tb.BodyStage == body.Stage;
+		bool const fades = !tb.Body.empty() && pic - tb.LastDrawSerial <= 1u && (snow || tb.WasStandingIn);
+		if (!snow && fades) {
+			DebugString("[B3D] damage fade %s -> %s (stage %d -> %d, standin=%d, dur=%.2fs)\n",
+				tb.Body.c_str(), body.Body->c_str(), tb.BodyStage, body.Stage, body.IsStandIn ? 1 : 0, DAMAGE_FADE);
+		}
+		tb.FadeDuration = snow ? WINTER_FADE : DAMAGE_FADE;
 		tb.OldBody = fades ? tb.Body : std::string();
 		tb.OldNight = tb.BodyNight;
+		tb.OldBodyStage = tb.BodyStage;
 		tb.FadeSince = RenderInterp::Seen_Seconds();
 		tb.Body = *body.Body;
 		tb.BodyNight = *body.Night;
 	}
-	tb.BodyStage = stage_idx;
+	tb.WasStandingIn = body.IsStandIn;
 	FilmLook coming;
 	if (!tb.OldBody.empty() && _Capture == nullptr && GpuMesh_Remaining_Room() >= (occupied ? 3 : 2)) {
 		FilmLook going;
-		going.Dither = -float(std::clamp((RenderInterp::Seen_Seconds() - tb.FadeSince) / WINTER_FADE, 0.02, 1.0));
+		going.Dither = -float(std::clamp((RenderInterp::Seen_Seconds() - tb.FadeSince) / tb.FadeDuration, 0.02, 1.0));
+		int const old_stage = (tb.OldBodyStage >= 0) ? tb.OldBodyStage : body.Stage;
+		tb.BodyStage = old_stage;
 		if (going.Dither > -1.0f && Fill_And_Add_Mesh(tb.OldBody, tb.OldNight, *entry, building, xy, clip, brightness, night_w, fixture_scale, false, pose_in,
 			-1, false, &tb, 0, 1.0f, -1.0f, &going)) {
 			coming.Dither = -going.Dither;
@@ -2610,6 +2652,7 @@ bool Building3D::Draw(BuildingClass const & building, Point2D const & xy, Rect c
 			tb.OldBody.clear();
 		}
 	}
+	tb.BodyStage = body.Stage;
 	// Always pass the night file so the night map loads on initial mesh load even during daytime.
 	if (!Fill_And_Add_Mesh(*body.Body, *body.Night, *entry, building, xy, clip, brightness, night_w, fixture_scale, cast_shadow, pose_in, -1, false, &tb,
 		0, 1.0f, -1.0f, &coming)) {
@@ -2986,7 +3029,7 @@ void Preload_Standing(bool scenario, bool winter)
 {
 	Ensure_Manifest();
 	auto const request = [winter](GpuMeshBuilding::BuildingManifestEntry const * entry, int stage) { Request(entry, stage, winter); };
-	for (char const * id : { "GAREFN", "GASILO", "NAREFN", "TECHFLAG" }) request(Find_Entry_By_Name(id), 0);
+	for (char const * id : { "GAREFN", "GASILO", "CASILOG", "NAREFN", "TECHFLAG" }) request(Find_Entry_By_Name(id), 0);
 	if (scenario) {
 		_SeenHealth.clear();
 		for (char const * id : { "GAPOWR", "GAPOWR_B", "GAPILE", "GAWEAP", "GACTWR",
@@ -3019,15 +3062,15 @@ void Preload_Standing(bool scenario, bool winter)
 		}
 	}
 	// What a vehicle can unfold into is loaded before the order comes.
-	std::set<std::pair<UnitTypeClass const *, HouseClass const *>> seen;
+	std::set<std::tuple<UnitTypeClass const *, HouseClass const *, HousesType>> seen;
 	for (int i = 0; i < Units.Count(); ++i) {
 		UnitClass const * const unit = Units[i];
 		if (unit == nullptr || !unit->IsActive || unit->Class == nullptr || unit->Class->DeploysInto == nullptr
-			|| !seen.insert({ unit->Class, unit->House }).second) {
+			|| !seen.insert({ unit->Class, unit->House, unit->ActLike }).second) {
 			continue;
 		}
-		if (auto const * const entry = Of_Faction(Find_Entry_Of_Type(*unit->Class->DeploysInto), unit->House)) {
-			Film_Ready(unit->House, *entry);
+		if (auto const * const entry = Of_Faction(Find_Entry_Of_Type(*unit->Class->DeploysInto), unit->House, unit->ActLike)) {
+			Film_Ready(ProductionFaction::Nod_Look(unit->ActLike, unit->House), *entry);
 		}
 	}
 	if (scenario) {
@@ -3053,7 +3096,7 @@ void Preload_Standing(bool scenario, bool winter)
 				if (auto const * const entry = Of_Faction(Find_Entry_Of_Type(*utype->DeploysInto), tt->House)) {
 					Request(entry, 0, winter);
 					if (tt->House != nullptr) {
-						Film_Ready(tt->House, *entry);
+						Film_Ready(is_nod, *entry);
 					}
 				}
 			}
@@ -3150,7 +3193,7 @@ void Preload_Buildings(int from, int to, bool scenario, bool winter, bool stream
 				request(entry, stage_idx, true);
 			}
 		}
-		if (b->Class->UndeploysInto != nullptr) Film_Ready(b->House, *entry);
+		if (b->Class->UndeploysInto != nullptr) Film_Ready(ProductionFaction::Nod_Look(b->ActLike, b->House), *entry);
 		// One that is being shot at: what the next hits will turn it into and its wreck are loaded before they fall.
 		int const next_idx = is_hit ? std::min(stage_idx + 1, GpuMeshBuilding::HEALTH_STAGES - 1) : stage_idx;
 		if (is_hit) {

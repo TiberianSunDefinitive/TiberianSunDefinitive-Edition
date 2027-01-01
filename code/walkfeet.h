@@ -304,6 +304,7 @@ struct TwoFeet
 		if (!turning && pace > 0.0) MarchPace = pace;
 		Haste = (turning && MarchPace > 0.0) ? std::clamp(pace / MarchPace, 1.0, 3.0) : 1.0;
 		double const hold = std::max(WALK_HOLD_TICKS * motion.TickMs, 45.0);
+		double const settle_ms = gear.Gait ? gear.Gait->StopSettleMs : STOP_SETTLE_MS;
 		for (int i = 1; i <= parts; ++i) {
 			double const share = double(i) / double(parts);
 			At[0] = LastX + dx * share;
@@ -349,13 +350,13 @@ struct TwoFeet
 					StopPeakWeight = 0.0;
 				}
 			}
-			if (!Going && !idle && StopSettleMs < STOP_SETTLE_MS) {
+			if (!Going && !idle && StopSettleMs < settle_ms) {
 				StopSettleMs += h;
 			}
 			Body(gear, Going && SinceMoved <= hold ? pace * h : 0.0, h, motion);
 			for (int k = 0; k < 2; ++k) Pitch(gear, k, h, motion);
 		}
-		if (!Going && !Idling && Feet[0].Down && Feet[1].Down && was_active && StopPeakWeight > 0.20 && StopSettleMs >= STOP_SETTLE_MS && Weight < 0.08) {
+		if (!Going && !Idling && Feet[0].Down && Feet[1].Down && was_active && StopPeakWeight > 0.20 && StopSettleMs >= settle_ms && Weight < 0.08) {
 			StopSettleMs = 0.0;
 			StopSettleAmp = std::clamp(StopPeakWeight, 0.0, 1.0);
 			StopSettleSide = (Last == 0) ? 1.0 : -1.0;
@@ -397,9 +398,9 @@ struct TwoFeet
 		in.StopDrop = 0.0f;
 		in.StopPitchRad = 0.0f;
 		in.StopRollRad = 0.0f;
-		if (settle_gait != nullptr && StopSettleMs < STOP_SETTLE_MS && StopSettleAmp > 0.0 && (settle_gait->Drop > 0.0f || settle_gait->Settle > 0.0f)) {
+		if (settle_gait != nullptr && StopSettleMs < settle_gait->StopSettleMs && StopSettleAmp > 0.0 && (settle_gait->Drop > 0.0f || settle_gait->Settle > 0.0f)) {
 			float drop_w = 0.0f, pitch_w = 0.0f, roll_w = 0.0f;
-			Stop_Settle_Curve(StopSettleMs, drop_w, pitch_w, roll_w);
+			Stop_Settle_Curve(StopSettleMs, drop_w, pitch_w, roll_w, settle_gait->StopSettleMs);
 			float const amp = float(StopSettleAmp);
 			in.StopDrop = amp * drop_w * (0.35f * settle_gait->Drop + 0.45f * settle_gait->Settle);
 			in.StopPitchRad = amp * pitch_w * (0.65f * settle_gait->Dip);

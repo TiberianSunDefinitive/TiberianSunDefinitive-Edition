@@ -139,7 +139,7 @@ void main()
 		c.rgb = mix(c.rgb, Glide_Colour(base, pos - base, c), -u_zoomHd.y);
 	}
 
-	float out_a = 1.0;
+	float out_a = (u_zoomHdScale.w < -0.5) ? c.a : 1.0;
 	if (u_zoomHdScale.w > 0.5) {
 		// Propagate conservative UI alpha coverage across the contributing 2x2 source
 		// neighborhood of the sharp-bilinear footprint so mixed world/UI border pixels

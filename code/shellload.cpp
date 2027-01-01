@@ -187,6 +187,8 @@ class LoadScreenClass : public ShellScreenClass
 		virtual int Abandoned(void) override {return(BRIEF_BEGIN);}
 		virtual int Poll(void) override;
 		virtual bool Header_Nod(void) const override {return(Briefing && !GDI);}
+		virtual bool Holo_Page_Shown(void) const override {return(Shown);}
+		virtual bool Holo_Back_Cover(int result) const override {return(result != BRIEF_BEGIN);}
 		// The briefing is about a side and wears its scheme on the holotable, as the mission record does.
 		virtual ShellThemeMode Holo_Page_Theme(void) const override {return(Briefing ? (GDI ? SHELL_THEME_GDI : SHELL_THEME_NOD) : HoloShellClass::Get().Scheme_Theme());}
 		virtual bool Holo_Page_Nod(void) const override {return(Briefing && !GDI);}
@@ -575,7 +577,8 @@ void LoadScreenClass::Refresh_Briefing(void)
 		MapName = Shell_Mission_Name(Shell_From_Ansi(Scen->Description));
 	}
 
-	if (Objectives.empty()) {
+	// The scenario's own text supersedes the provisional mission database entry.
+	if (Loaded || Objectives.empty() || Scen->BriefingText[0] != '\0') {
 		std::string text = Scen->BriefingText;
 		if (text.empty() && Scen->ScenarioName[0] != '\0') {
 			// The original missions keep their briefings in the mission database instead.
@@ -654,6 +657,7 @@ int LoadScreenClass::Wait_Ready(void)
 	Shell_Mark_Transition("mission loaded");
 	Feed_Start();
 	int result = Run();
+	Shown = false;	// Replay releases the holotable before returning to this screen.
 	Feed_Stop();
 	WentBack = result == BRIEF_BACK;
 	return(result);
@@ -765,6 +769,10 @@ int LoadScreenClass::Poll(void)
 		DWORD const now = GetTickCount();
 		if (HoldSince == 0) {
 			HoldSince = now;
+			if (Holo_Shot_Briefing() && Holo_Page()) {
+				std::string const name = std::string("s3001_brief_") + (GDI ? "gdi_" : "nod_") + FileName + "_first_ready";
+				Holo_Shot_Page_Still(*this, true, name.c_str());
+			}
 		}
 		if (now - HoldSince >= 1500) {
 			if (Holo_Shot_Briefing()) {

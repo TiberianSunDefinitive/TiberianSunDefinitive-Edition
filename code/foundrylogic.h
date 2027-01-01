@@ -1,6 +1,129 @@
 #pragma once
 
+#include "buildqueue.h"
+#include "house.hh"
+#include "rtti.hh"
+#include "side.hh"
+
 #include <algorithm>
+
+class BuildingClass;
+class FactoryClass;
+class HouseClass;
+class ShapeSet;
+class TechnoClass;
+class TechnoTypeClass;
+
+namespace ProductionFaction {
+
+constexpr int GDI = 1 << HOUSE_GOOD;
+constexpr int NOD = 1 << HOUSE_BAD;
+
+
+constexpr bool Shared(int owners)
+{
+	return (owners & (GDI | NOD)) == (GDI | NOD);
+}
+
+
+constexpr HousesType Producer(int owners, HousesType act_like)
+{
+	switch (owners & (GDI | NOD)) {
+		case GDI: return HOUSE_GOOD;
+		case NOD: return HOUSE_BAD;
+		case GDI | NOD: return act_like;
+		default: return HOUSE_NONE;
+	}
+}
+
+
+constexpr HousesType Product(int owners, HousesType producer, HousesType fallback)
+{
+	if (producer == HOUSE_GOOD && (owners & GDI)) return HOUSE_GOOD;
+	if (producer == HOUSE_BAD && (owners & NOD)) return HOUSE_BAD;
+	return fallback;
+}
+
+
+constexpr int Priority(HousesType producer, HousesType house, bool primary, bool selected)
+{
+	return selected ? 3 : primary ? 2 : producer == house ? 1 : 0;
+}
+
+
+constexpr bool Nod_Look(HousesType act_like, bool owner_nod)
+{
+	return act_like == HOUSE_BAD || (act_like == HOUSE_NONE && owner_nod);
+}
+
+
+constexpr int Queue_Kind(RTTIType rtti)
+{
+	switch (rtti) {
+		case RTTI_BUILDING:
+		case RTTI_BUILDINGTYPE: return BuildQueue::KIND_STRUCTURE;
+		case RTTI_INFANTRY:
+		case RTTI_INFANTRYTYPE: return BuildQueue::KIND_INFANTRY;
+		case RTTI_UNIT:
+		case RTTI_UNITTYPE: return BuildQueue::KIND_UNIT;
+		case RTTI_AIRCRAFT:
+		case RTTI_AIRCRAFTTYPE: return BuildQueue::KIND_AIRCRAFT;
+		default: return -1;
+	}
+}
+
+
+constexpr bool Uses_Per_Factory_Queue(bool has_build_queues, RTTIType to_build)
+{
+	return has_build_queues && BuildQueue::Per_Factory(Queue_Kind(to_build));
+}
+
+
+constexpr HousesType House_Origin(HousesType house_type, SideType side, bool neutral_or_special_name, HousesType act_like)
+{
+	if (house_type == HOUSE_MUTANT || side == SIDE_MUTANT) return HOUSE_MUTANT;
+	if (house_type == HOUSE_NEUTRAL || side == SIDE_CIVILIAN || neutral_or_special_name) return HOUSE_NEUTRAL;
+	if (act_like == HOUSE_GOOD || act_like == HOUSE_BAD) return act_like;
+	if (house_type == HOUSE_BAD || side == SIDE_NOD) return HOUSE_BAD;
+	if (house_type == HOUSE_GOOD || side == SIDE_GDI) return HOUSE_GOOD;
+	return act_like != HOUSE_NONE ? act_like : house_type;
+}
+
+
+constexpr HousesType Object_Origin(HousesType act_like, bool captured, HousesType house_origin)
+{
+	if (!captured && (house_origin == HOUSE_NEUTRAL || house_origin == HOUSE_MUTANT)) {
+		return house_origin;
+	}
+	return act_like != HOUSE_NONE ? act_like : house_origin;
+}
+
+
+constexpr bool Nod_Cameo_Decision(int owners, bool definitive, HousesType act_like, bool owner_nod)
+{
+	if (definitive && !Shared(owners)) {
+		HousesType const own = Producer(owners, HOUSE_NONE);
+		if (own != HOUSE_NONE) return own == HOUSE_BAD;
+	}
+	return Nod_Look(act_like, owner_nod);
+}
+
+
+BuildingClass * Active(TechnoTypeClass const & type, HouseClass const & house);
+HousesType House_Origin(HouseClass const * house);
+HousesType Producer_Origin(BuildingClass const & producer);
+HousesType Factory_Origin(FactoryClass & factory);
+void Inherit(TechnoClass & object, BuildingClass const & producer);
+bool Nod_Cameo(TechnoTypeClass const & type, HouseClass const * house);
+bool Nod_Cameo_For_Look(TechnoTypeClass const & type, HousesType act_like, HouseClass const * house);
+bool Nod_Cameo_For_Object(TechnoClass const & object);
+bool Nod_Look(HousesType act_like, HouseClass const * house);
+
+}
+
+ShapeSet const * Sidebar_Cameo_Resolved(TechnoTypeClass const * obj, bool is_nod);
+ShapeSet const * Sidebar_Cameo_For_Look(TechnoTypeClass const * obj, HousesType act_like, HouseClass const * house);
+ShapeSet const * Sidebar_Cameo_For_Object(TechnoClass const * object);
 
 namespace FoundryLogic {
 

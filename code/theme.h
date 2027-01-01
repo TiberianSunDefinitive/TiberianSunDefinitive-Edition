@@ -82,6 +82,9 @@ class ThemeClass
 		 */
 		ThemeRepeatType RepeatMode;
 		bool ListEnded;				// Repeat is off and the playlist has run out.
+		unsigned long RetryAt;			// GetTickCount() before which an empty allowed list is not retried.
+		bool RetryActive;
+		bool NoneAllowedLogged;
 
 		/*
 		 * If the next score is to be picked at random rather than in order, then this flag
@@ -111,6 +114,7 @@ class ThemeClass
 		int SuspendLevel;				// Volume it was fading in from, or -1 when it was at the score volume.
 		int SuspendFadeTicks;			// Ticks of that fade still to run.
 		bool Suspend_Current(char const * why);
+		void Stop_Playback(bool fade);
 		bool Crossfade_Due(void) const;
 
 		// A front-end screen's score plays again whenever it ends, shuffle or not.
@@ -136,7 +140,8 @@ class ThemeClass
 
 		enum {
 			THEME_DELAY=TIMER_SECOND,
-			THEME_CROSSFADE=TIMER_SECOND*4		// Overlap, in ticks, when fading between scores.
+			THEME_CROSSFADE=TIMER_SECOND*4,		// Overlap, in ticks, when fading between scores.
+			RETRY_MS=1000						// Delay, in milliseconds, before retrying an empty allowed list.
 		};
 
 	public:
@@ -146,6 +151,7 @@ class ThemeClass
 		ThemeType Playlist_Theme(char const * name) const;
 		ThemeType Next_Song(ThemeType index, bool skip = false);
 		ThemeType What_Is_Playing(void) const {return(Score);}
+		ThemeType Queued_Song(void) const {return(Pending);}
 		bool Is_Allowed(ThemeType index) const;
 		bool Is_Available(ThemeType theme) const {return(theme >= 0 && (unsigned)theme < (unsigned)Themes.Count() && Themes[theme]->Available);}
 		bool Is_Enabled(ThemeType theme) const {return(theme >= 0 && (unsigned)theme < (unsigned)Themes.Count() && Themes[theme]->Enabled);}
@@ -177,16 +183,25 @@ class ThemeClass
 		bool Is_Low_Power_Hold(void) const {return(LowPowerHold);}
 		void Note_Combat_Event(float weight);
 		void Suspend_For_Ion_Storm(void);
+		void Stop_Ion_Storm(bool keep_resume);
+		void Clear_Ion_Storm_Resume(void);
 		void Resume_From_Ion_Storm(ThemeType fallback);
+		void Reset_Playlist_State(void);
 		bool Is_Suspended(void) const {return(Suspended);}
 		void Set_Shuffle(bool on);
 		void Set_Repeat_Mode(ThemeRepeatType mode)
 		{
+			bool const was_ended = ListEnded;
 			if (RepeatMode == THEME_REPEAT_ONE && mode != THEME_REPEAT_ONE && Score != THEME_NONE && Pending == Score) {
 				Pending = THEME_PICK_ANOTHER;
 			}
 			RepeatMode = mode;
 			ListEnded = false;
+			RetryActive = false;
+			NoneAllowedLogged = false;
+			if (was_ended && mode != THEME_REPEAT_OFF && Score != THEME_NONE && Pending == THEME_NONE) {
+				Pending = THEME_PICK_ANOTHER;
+			}
 		}
 		ThemeRepeatType Repeat_Mode(void) const {return(RepeatMode);}
 		bool List_Ended(void) const {return(ListEnded);}

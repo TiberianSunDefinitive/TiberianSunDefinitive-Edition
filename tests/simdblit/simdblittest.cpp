@@ -1,8 +1,96 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "simdblit.h"
+#include "blitblit.h"
+#include "rlerle.h"
 
 #include <cstdio>
 #include <cstring>
 #include <vector>
+
+// Minimal standalone backing for Blit_Wrap_{A,Z}_Buffer and AlphaLightingRemapInit in this test binary.
+ABuffer * AlphaBuffer = nullptr;
+ZBuffer * DepthBuffer = nullptr;
+AlphaLightingRemapInitClass AlphaLightingRemapInit;
+
+ABuffer::ABuffer(Rect rect) :
+	Bounds(rect),
+	SurfaceOffset(0),
+	SurfacePtr(nullptr),
+	BufferStart(0),
+	BufferEnd(0),
+	BufferSize(0),
+	ScrollOffset(0),
+	BufferWidth(rect.Width),
+	BufferHeight(rect.Height)
+{
+}
+
+void ABuffer::Release_Surface(void) {}
+
+ZBuffer::ZBuffer(Rect rect) :
+	Bounds(rect),
+	SurfaceOffset(0),
+	SurfacePtr(nullptr),
+	BufferStart(0),
+	BufferEnd(0),
+	BufferSize(0),
+	ScrollOffset(0),
+	BufferWidth(rect.Width),
+	BufferHeight(rect.Height)
+{
+}
+
+void ZBuffer::Release_Surface(void) {}
+
+AlphaLightingRemapInitClass::AlphaLightingRemapInitClass(void) {}
+AlphaLightingRemapInitClass::~AlphaLightingRemapInitClass(void) {}
+
+AlphaLightingRemapClass::AlphaLightingRemapClass(int count, int red_tint, int green_tint, int blue_tint) :
+	Count(count),
+	RedTint(red_tint),
+	GreenTint(green_tint),
+	BlueTint(blue_tint),
+	RefCount(1)
+{
+	// Map each alpha entry a to row (a & 0x0F) << 8 so distinct alpha values pick distinct TranslateTable bands.
+	for (int row = 0; row < 256; ++row) {
+		for (int a = 0; a < 256; ++a) {
+			Buffer[row][a] = static_cast<unsigned short>((a & 0x0F) << 8);
+		}
+	}
+}
+
+AlphaLightingRemapClass::~AlphaLightingRemapClass(void) {}
+
+AlphaLightingRemapClass * AlphaLightingRemapInitClass::Init(int count, int red_tint, int green_tint, int blue_tint)
+{
+	return(new AlphaLightingRemapClass(count, red_tint, green_tint, blue_tint));
+}
+
+void AlphaLightingRemapInitClass::Deinit(AlphaLightingRemapClass * ptr)
+{
+	delete ptr;
+}
+
+class IsometricTileTypeClass {
+public:
+	static void Bind(ABuffer & abuf, unsigned short * data, size_t count)
+	{
+		abuf.BufferStart = reinterpret_cast<uintptr_t>(data);
+		abuf.BufferSize = count * sizeof(unsigned short);
+		abuf.BufferEnd = abuf.BufferStart + abuf.BufferSize;
+	}
+
+	static void Bind(ZBuffer & zbuf, unsigned short * data, size_t count)
+	{
+		zbuf.BufferStart = reinterpret_cast<uintptr_t>(data);
+		zbuf.BufferSize = count * sizeof(unsigned short);
+		zbuf.BufferEnd = zbuf.BufferStart + zbuf.BufferSize;
+	}
+};
 
 namespace {
 
@@ -28,6 +116,77 @@ uint16_t Ref_Blend50_Exact(uint16_t s, uint16_t d)
 	uint32_t const bd = d & 0x1Fu;
 	return(static_cast<uint16_t>((((rs + rd + 1u) >> 1) << 11) | (((gs + gd + 1u) >> 1) << 5) | ((bs + bd + 1u) >> 1)));
 }
+
+void Test_RLE_Depth(void)
+{
+	unsigned char const source[] = {1, 0, 2, 1, 1};
+	unsigned char const remap[] = {0, 1};
+	unsigned char const * table = remap;
+	unsigned short const colors[] = {0, 64};
+	RLEBlitTransZRemapXlatZReadWrite<unsigned short> translate(&table, colors);
+	RLEBlitTransRemapDestZReadWrite<unsigned short> remap_dest(colors);
+	RLEBlitTransLucent25ZReadWrite<unsigned short> blend25(colors, 0xFFFF);
+	RLEBlitTransLucent75ZReadWrite<unsigned short> blend75(colors, 0xFFFF);
+	RLEBlitter const * blitters[] = {&translate, &remap_dest, &blend25, &blend75};
+	for (RLEBlitter const * blitter : blitters) {
+		unsigned short pixels[] = {1, 1, 1, 1, 1};
+		unsigned short depth[] = {200, 200, 200, 50, 200};
+		signed char shape[] = {1, 2, 3, 4, 5, 6, 7, 8};
+		ZBuffer zring(Rect(0, 0, 5, 1));
+		IsometricTileTypeClass::Bind(zring, depth, 5);
+		DepthBuffer = &zring;
+		blitter->Blit(pixels, source, 5, 0, 100, depth, nullptr, 0, 0, shape);
+		DepthBuffer = nullptr;
+		CHECK(depth[0] == 99 && depth[1] == 200 && depth[2] == 200);
+		CHECK(depth[3] == 50 && depth[4] == 95);
+		CHECK(pixels[0] != 1 && pixels[1] == 1 && pixels[2] == 1 && pixels[3] == 1 && pixels[4] != 1);
+	}
+}
+
+
+void Test_Blit_Alpha_ZReadWrite(void)
+{
+	unsigned char const source[] = {1, 0, 2, 3, 4};
+	unsigned char const remap[] = {0, 1, 2, 3, 4};
+	unsigned char const * table = remap;
+	std::vector<unsigned short> xlat(16 * 256, 0);
+	for (unsigned band = 0; band < 16; ++band) {
+		for (unsigned color = 0; color < 256; ++color) {
+			xlat[(band << 8) | color] = static_cast<unsigned short>(0x1000u + (band << 4) + color);
+		}
+	}
+
+	BlitTransZRemapXlatAlphaZReadWrite<unsigned short> blitter(&table, xlat.data(), 16);
+
+	unsigned short pixels[] = {0xAAAA, 0xAAAA, 0xAAAA, 0xAAAA, 0xAAAA};
+	unsigned short depth[] = {200, 200, 200, 50, 200};
+	// Start at alpha[2] so the 5-pixel span advances through transparent/z-failed pixels and wraps the ring.
+	unsigned short alpha[] = {5, 1, 2, 3, 4};
+
+	ZBuffer zring(Rect(0, 0, 5, 1));
+	ABuffer aring(Rect(0, 0, 5, 1));
+	IsometricTileTypeClass::Bind(zring, depth, 5);
+	IsometricTileTypeClass::Bind(aring, alpha, 5);
+	DepthBuffer = &zring;
+	AlphaBuffer = &aring;
+
+	blitter.BlitForward(pixels, source, 5, 100, depth, alpha + 2, 1000);
+
+	DepthBuffer = nullptr;
+	AlphaBuffer = nullptr;
+
+	// Pixel 0: color=1, alpha[2]=2, passes z (100 < 200) -> draws and updates depth.
+	CHECK(pixels[0] == xlat[(2u << 8) | 1u] && depth[0] == 100);
+	// Pixel 1: color=0 (transparent), alpha[3]=3 -> untouched, but ap still advances.
+	CHECK(pixels[1] == 0xAAAA && depth[1] == 200);
+	// Pixel 2: color=2, alpha[4]=4, passes z -> draws with band 4 (not stuck at alpha[2]=2).
+	CHECK(pixels[2] == xlat[(4u << 8) | 2u] && depth[2] == 100);
+	// Pixel 3: color=3, wrapped to alpha[0]=5, fails z (100 < 50 is false) -> untouched, ap advances.
+	CHECK(pixels[3] == 0xAAAA && depth[3] == 50);
+	// Pixel 4: color=4, wrapped to alpha[1]=1, passes z -> draws with band 1.
+	CHECK(pixels[4] == xlat[(1u << 8) | 4u] && depth[4] == 100);
+}
+
 
 void Test_Channel_Rounding(void)
 {
@@ -178,6 +337,8 @@ void Test_Blitter_Parity(void)
 
 int main(void)
 {
+	Test_RLE_Depth();
+	Test_Blit_Alpha_ZReadWrite();
 	Test_Channel_Rounding();
 	Test_Blitter_Parity();
 	if (g_failures > 0) {

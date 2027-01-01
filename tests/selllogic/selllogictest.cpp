@@ -126,6 +126,11 @@ static void Test_Flags_And_Deconstruction(void)
 
 static void Test_Source_Contracts(void)
 {
+	std::string const hud = Read_Source("code/hud.cpp");
+	Check(hud.find("!building->Considered_Vehicle() && building->Can_Demolish()) sell = true") != std::string::npos
+		&& hud.find("!building->Considered_Vehicle() && building->Can_Demolish()) OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SELL") != std::string::npos,
+		"neither the Sell button nor its key sells a deployed vehicle");
+
 	std::string const b_cpp = Read_Source("code/building.cpp");
 	Check(!b_cpp.empty(), "code/building.cpp is readable");
 

@@ -320,6 +320,7 @@ class TActionClass : public AbstractClass
 		bool TAction_ATTACH_SOUND(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
 		bool TAction_DETACH_SOUND(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
 		bool TAction_APPLY_IRON_CURTAIN(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
+		bool TAction_CHANGE_HOUSE_COLOR(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
 		bool TAction_Unsupported(void);
 		bool Modify_Variable(bool is_global, int operand_kind);
 };

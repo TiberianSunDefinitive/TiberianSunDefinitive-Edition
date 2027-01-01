@@ -15,8 +15,28 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <string_view>
 
 namespace TerrainLight {
+
+// A submitted wall casts its own contact shadow. Tower beams still need the wall height.
+void Set_Wall_Model(int x, int y, bool modeled);
+
+// The stock parking lots repeat a light pool even on tiles without a lamp. Leave other glow maps alone.
+inline bool Parking_Pool(std::string_view file)
+{
+	auto const upper = [](char c) { return static_cast<char>(std::toupper(static_cast<unsigned char>(c))); };
+	if (file.size() < 10) return false;
+	if (upper(file[0]) != 'P' || upper(file[1]) != 'A' || upper(file[2]) != 'V' || upper(file[3]) != 'E') return false;
+	if (!((file[4] == '0' && file[5] >= '4' && file[5] <= '9') || (file[4] == '1' && file[5] >= '0' && file[5] <= '4'))) return false;
+	file.remove_prefix(6);
+	if (file.size() == 7 && file[0] == '~' && file[1] == '0' && upper(file[2]) >= 'B' && upper(file[2]) <= 'D') file.remove_prefix(3);
+	if (file.size() != 4 || file[0] != '.') return false;
+	char const e1 = upper(file[1]);
+	char const e2 = upper(file[2]);
+	char const e3 = upper(file[3]);
+	return (e1 == 'S' && e2 == 'N' && e3 == 'O') || (e1 == 'T' && e2 == 'E' && e3 == 'M');
+}
 
 inline constexpr int DEFAULT_VISIBILITY = 5000;
 inline constexpr int DEFAULT_INTENSITY = 0;

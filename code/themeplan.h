@@ -7,7 +7,10 @@
 
 #pragma once
 
+#include "theme.hh"
+
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -201,5 +204,39 @@ namespace ThemePlan {
 	inline bool Should_Repeat_Track(bool repeat_one, bool loop_current, bool is_shuffle, bool track_repeat, bool track_normal)
 	{
 		return(repeat_one || loop_current || (track_repeat && (!is_shuffle || !track_normal)));
+	}
+
+	/// Reports whether Main_Loop should auto-queue music from an idle state.
+	/// THEME_QUIET (-3) and THEME_PICK_ANOTHER (-2) must not be clobbered.
+	inline bool Should_Auto_Queue_Music(ThemeType playing, ThemeType queued, bool list_ended)
+	{
+		return(playing == THEME_NONE && queued == THEME_NONE && !list_ended);
+	}
+
+	/// What Ion_Storm_End should do with the music when a storm finishes.
+	enum IonStormEndMusic {
+		ION_END_LEAVE_ALONE,		// Another track or THEME_QUIET took over; leave it alone.
+		ION_END_STOP_AND_RESUME,	// IONSTORM is actively playing with nothing else replacing it.
+		ION_END_CANCEL_QUEUED		// IONSTORM was only queued while idle; cancel it before it starts.
+	};
+
+	inline IonStormEndMusic Classify_Ion_Storm_End_Music(ThemeType storm, ThemeType playing, ThemeType queued)
+	{
+		if (storm == THEME_NONE) {
+			return(ION_END_LEAVE_ALONE);
+		}
+		if (playing == storm && (queued == THEME_NONE || queued == THEME_PICK_ANOTHER || queued == storm)) {
+			return(ION_END_STOP_AND_RESUME);
+		}
+		if (playing == THEME_NONE && queued == storm) {
+			return(ION_END_CANCEL_QUEUED);
+		}
+		return(ION_END_LEAVE_ALONE);
+	}
+
+	/// Wrap-safe elapsed check for GetTickCount()-style 32-bit millisecond retry deadlines.
+	inline bool Retry_Elapsed(unsigned long now_ms, unsigned long retry_at_ms)
+	{
+		return(static_cast<std::int32_t>(static_cast<std::uint32_t>(now_ms) - static_cast<std::uint32_t>(retry_at_ms)) >= 0);
 	}
 }

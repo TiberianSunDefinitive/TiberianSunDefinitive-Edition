@@ -1364,6 +1364,22 @@ static unsigned int Fold_Tile_Ground(unsigned int digest)
 }
 
 
+// The theater owns these copies. Draw_Shape accepts a missing shadow or slope depth shape.
+static ShapeSet * Read_Tile_Shape(char const * name)
+{
+	CCFileClass file(name);
+	int const size = file.Is_Available() ? file.Size() : 0;
+	if (size <= 0) return(NULL);
+
+	char * data = new char[size];
+	if (file.Read(data, size) != size) {
+		delete [] data;
+		return(NULL);
+	}
+	return((ShapeSet *)data);
+}
+
+
 /// <summary>
 /// Reads the tile control file for a theater.
 /// This routine builds the isometric tile type heap from scratch: it loads the theater
@@ -1394,13 +1410,11 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	}
 	Ensure_Loose_Tile_Lookup();
 
-	CCFileClass cshadow("C_SHADOW.SHP");
 	if (CellShadowShapes) {
 		delete [] ((char *)CellShadowShapes);
 		CellShadowShapes = NULL;
 	}
-	CellShadowShapes = (ShapeSet *)new char[cshadow.Size()];
-	cshadow.Read(CellShadowShapes, cshadow.Size());
+	CellShadowShapes = Read_Tile_Shape("C_SHADOW.SHP");
 
 	if (TileInsertTypes.Count() != 0) {
 		for (i = TileInsertTypes.Count() - 1; i >= 0; --i) {
@@ -1421,9 +1435,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		char slopzname[32];
 		sprintf(stem, "SLOP%02dZ", i + 1);
 		_makepath(slopzname, NULL, NULL, stem, Theater_Art_Suffix(stem, theater));
-		CCFileClass slopz(slopzname);
-		SlopeZShapes[i] = (ShapeSet *)new char[slopz.Size()];
-		slopz.Read(SlopeZShapes[i], slopz.Size());
+		SlopeZShapes[i] = Read_Tile_Shape(slopzname);
 	}
 
 	while (IsometricTileTypes.Count() != 0) {

@@ -139,7 +139,7 @@ void Rule_Tests(void)
 	Check(Decide(VK_ESCAPE, ctrl), KEYHOLD_TO_GAME, "Ctrl+Esc goes to the game");
 	Check(Decide(VK_ESCAPE, ctrl, true, false, false, false, true), KEYHOLD_TO_GAME, "Ctrl+Esc goes to the game while typing");
 
-	// Every Ctrl, Alt and function-key combination goes to the game, bound or not.
+	// Other Ctrl, Alt and function-key combinations go to the game, bound or not.
 	Check(Decide('Z', alt), KEYHOLD_TO_GAME, "Alt+Z goes to the game");
 	Check(Decide('R', alt), KEYHOLD_TO_GAME, "Alt+R goes to the game");
 	Check(Decide('S', {true, true, false, false}), KEYHOLD_TO_GAME, "Ctrl+Shift+S goes to the game");
@@ -175,6 +175,51 @@ void Rule_Tests(void)
 	Check(Decide(VK_MEDIA_PLAY_PAUSE, ctrl), KEYHOLD_PASS, "Ctrl+Play passes");
 	Check(Decide(VK_SNAPSHOT, none), KEYHOLD_PASS, "Print Screen passes");
 	Check(Decide(VK_SNAPSHOT, alt), KEYHOLD_PASS, "Alt+Print Screen passes");
+}
+
+
+void IME_Tests(void)
+{
+	Check(Decide(VK_SPACE, ctrl), KEYHOLD_PASS, "Ctrl+Space passes");
+	Check(Decide(VK_SPACE, {true, true, false, false}), KEYHOLD_PASS, "Ctrl+Shift+Space passes");
+	Check(Decide(VK_OEM_3, alt), KEYHOLD_PASS, "Alt+grave passes");
+	Check(Decide(VK_OEM_3, {false, true, true, false}), KEYHOLD_PASS, "Alt+tilde passes");
+	Check(Decide(VK_CAPITAL, ctrl), KEYHOLD_PASS, "Ctrl+CapsLock passes");
+	Check(Decide(VK_CAPITAL, alt), KEYHOLD_PASS, "Alt+CapsLock passes");
+	Check(Decide(VK_CAPITAL, ctrlalt), KEYHOLD_PASS, "Ctrl+Alt+CapsLock passes");
+	Check(Decide(VK_OEM_PERIOD, ctrl), KEYHOLD_PASS, "Ctrl+period passes");
+	Check(Decide(VK_OEM_PERIOD, {true, true, false, false}), KEYHOLD_TO_GAME, "Ctrl+Shift+period stays in the game");
+	Check(Decide(VK_OEM_PERIOD, ctrlalt), KEYHOLD_TO_GAME, "Ctrl+Alt+period stays in the game");
+	Check(Decide(VK_OEM_3, ctrlalt), KEYHOLD_TO_GAME, "Ctrl+Alt+grave stays in the game");
+	Check(Decide(VK_SPACE, ctrlalt), KEYHOLD_TO_GAME, "Ctrl+Alt+Space stays in the game");
+	Check(Decide(VK_CAPITAL, {true, false, false, true}), KEYHOLD_SWALLOW, "Win+Ctrl+CapsLock stays blocked");
+	Check(Decide(VK_LSHIFT, ctrl), KEYHOLD_PASS, "Ctrl+LShift (IME / input switch) passes");
+	Check(Decide(VK_RSHIFT, ctrl), KEYHOLD_PASS, "Ctrl+RShift (IME / input switch) passes");
+	Check(Decide(VK_LCONTROL, shift), KEYHOLD_PASS, "Shift+LCtrl (IME / input switch) passes");
+	Check(Decide(VK_LSHIFT, alt), KEYHOLD_PASS, "Alt+LShift (input language switch) passes");
+	Check(Decide(VK_RSHIFT, alt), KEYHOLD_PASS, "Alt+RShift (input language switch) passes");
+	Check(Decide(VK_LMENU, shift), KEYHOLD_PASS, "Shift+LAlt (input language switch) passes");
+
+	unsigned const keys[] = {VK_KANA, VK_HANGUL, VK_IME_ON, VK_JUNJA, VK_FINAL, VK_HANJA, VK_KANJI, VK_IME_OFF,
+		VK_CONVERT, VK_NONCONVERT, VK_ACCEPT, VK_MODECHANGE, VK_PROCESSKEY,
+		VK_OEM_ATTN, VK_OEM_FINISH, VK_OEM_COPY, VK_OEM_AUTO, VK_OEM_ENLW, VK_OEM_BACKTAB};
+	for (unsigned vk : keys) {
+		bool passes = true;
+		for (int mask = 0; mask < 16; mask++) {
+			Mods const mods = {(mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0};
+			if (Decide(vk, mods) != KEYHOLD_PASS) passes = false;
+		}
+		char label[64];
+		std::snprintf(label, sizeof(label), "IME key 0x%02X passes with any modifiers", vk);
+		Check_True(passes, label);
+	}
+
+	KeyHoldTrackerType tracker;
+	KeyHold_Reset(tracker);
+	Check_Step(KeyHold_Step(tracker, Event(VK_SPACE, ctrl), true), KEYHOLD_PASS, false, false, false, "Ctrl+Space press passes");
+	Check_Step(KeyHold_Step(tracker, Event(VK_SPACE, alt), true), KEYHOLD_PASS, false, false, false, "Space repeat after Ctrl changes to Alt passes");
+	Check_Step(KeyHold_Step(tracker, Event(VK_SPACE, alt, false), true), KEYHOLD_PASS, false, false, false, "Space release passes");
+	Check_Step(KeyHold_Step(tracker, Event(VK_SPACE, alt), true), KEYHOLD_TO_GAME, true, true, false, "New Alt+Space press goes to the game");
 }
 
 
@@ -301,6 +346,7 @@ void Thread_Tests(void)
 int main(void)
 {
 	Rule_Tests();
+	IME_Tests();
 	Step_Tests();
 	Mask_Tests();
 	Thread_Tests();
