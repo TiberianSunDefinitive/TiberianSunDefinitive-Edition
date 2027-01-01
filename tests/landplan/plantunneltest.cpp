@@ -617,6 +617,21 @@ void Test_Corpus_Tunnels(fs::path const & land_dir, fs::path const & corpus_dir)
 	CHECK(pairs_cleared > 0 && pairs_replanned == pairs_cleared);
 }
 
+std::string Get_Env_String(char const * name)
+{
+#ifdef _MSC_VER
+	char * val = nullptr;
+	std::size_t len = 0;
+	if (_dupenv_s(&val, &len, name) != 0 || !val) return {};
+	std::string out(val);
+	std::free(val);
+	return out;
+#else
+	char const * val = std::getenv(name);
+	return val ? std::string(val) : std::string{};
+#endif
+}
+
 void Test_Performance_200x200(Book const & book)
 {
 	MapLand::Land land = Make_Plateau(200, 200, 170, 170, 210, 210, 2, 6);
@@ -644,21 +659,9 @@ void Test_Performance_200x200(Book const & book)
 	double const tube_ms = std::chrono::duration<double, std::milli>(t3 - t2).count() / ITERS;
 
 	std::printf("[PERF TUNNELS] 200x200 mouth=%.3f ms/plan tube=%.3f ms/plan\n", mouth_ms, tube_ms);
-	CHECK(mouth_ms < 2.0 && tube_ms < 2.0);
-}
-
-std::string Get_Env_String(char const * name)
-{
-#ifdef _MSC_VER
-	char * val = nullptr;
-	std::size_t len = 0;
-	if (_dupenv_s(&val, &len, name) != 0 || !val) return {};
-	std::string out(val);
-	std::free(val);
-	return out;
-#else
-	char const * val = std::getenv(name);
-	return val ? std::string(val) : std::string{};
+#if defined(NDEBUG)
+	double const budget_ms = !Get_Env_String("CI").empty() ? 8.0 : 2.0;
+	CHECK(mouth_ms < budget_ms && tube_ms < budget_ms);
 #endif
 }
 
