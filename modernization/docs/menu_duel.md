@@ -88,8 +88,8 @@ whose faster-whisper transcript matches the text and that is not cut off, finish
 - EVA 04 and 15: the recogniser writes "CABAL" as "Cavill"; the rest of the words match.
 - CABAL 02, 05 and 08: the words match, but every take of 8 (and 16 on a retry) failed the cut-off or silence check.
 
-Nobody has listened. Redo a line (close OmniVoice Studio first):
-`C:\Westwood\SUN\Reference\OmniVoice\.venv\Scripts\python.exe -I modernization\tools\audio\voicegen\duel_lines.py --voice CABAL --nums 02 --takes 16`
+Nobody has listened. Redo a line (using the local OmniVoice Python environment, with OmniVoice Studio closed):
+`<omnivoice-venv>\python.exe -I modernization\tools\audio\voicegen\duel_lines.py --voice CABAL --nums 02 --takes 16`
 
 ## Test
 

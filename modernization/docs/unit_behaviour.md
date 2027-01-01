@@ -1,8 +1,7 @@
 # Unit behaviour
 
 Owner document for player-order behaviour of individual units that has no feature document of its own.
-Related: the abandon-chase rule is in [audit_gameplay_balance.md](audit_gameplay_balance.md) section 3.3; the
-chem sprayer's heal is in [chem_heal.md](chem_heal.md).
+Related: the chem sprayer's heal is in [chem_heal.md](chem_heal.md).
 
 ## Healers escort an attacking group
 
@@ -86,8 +85,7 @@ what event to send). `AttackOrderFrame`, `EscortGroupFrame` and `EscortPost` are
 
 ## Attack-move and hold ground (b32-move-orders)
 
-Two player orders from the command bar and the keyboard (design: `_triage/plan-movement-modes.md`, decisions AM and
-HG; layout and keys in [audit_gui_hud_ux.md](audit_gui_hud_ux.md)). Both are offered under the Definitive rules only
+Two player orders from the command bar and the keyboard (decisions AM and HG). Both are offered under the Definitive rules only
 (`Rulesets::Is_Definitive()`, read by the interface; the commands refuse with `ScoldSound` elsewhere).
 
 ### Who takes them
@@ -191,10 +189,8 @@ version string).
 
 ## Reverse move (b32-reverse-move)
 
-A player order from the command bar (Reverse, Alt+D; layout in [audit_gui_hud_ux.md](audit_gui_hud_ux.md)) that
-backs vehicles up to a cell, hull and fixed guns still toward what they leave behind. Design: plan RV-1 to RV-12 and
-the verification pass in `_triage/plan-movement-modes.md`; every body-facing read is classified in
-`_triage/movement-modes/reverse-facing-audit.md`. Save format 0x000218.
+A player order from the command bar (Reverse, Alt+D) that
+backs vehicles up to a cell, hull and fixed guns still toward what they leave behind. Save format 0x000218.
 
 ### Who reverses
 

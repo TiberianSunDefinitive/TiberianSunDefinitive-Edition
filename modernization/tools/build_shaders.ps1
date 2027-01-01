@@ -2,8 +2,12 @@
 $ErrorActionPreference = 'Stop'
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$RepoRoot = Resolve-Path (Join-Path $ScriptDir '..\..')
-$MainRoot = Join-Path $RepoRoot 'OpenTS-src'
+$RepoRoot = (Resolve-Path (Join-Path $ScriptDir '..\..')).Path
+if (Test-Path -LiteralPath (Join-Path $RepoRoot 'code\shaders')) {
+	$MainRoot = $RepoRoot
+} else {
+	$MainRoot = Join-Path $RepoRoot 'OpenTS-src'
+}
 $ReuseShaderc = [bool]$EngineRoot
 if (-not $EngineRoot) { $EngineRoot = $MainRoot }
 $BgfxCmakeDir = Join-Path $MainRoot 'thirdparty\bgfx.cmake'

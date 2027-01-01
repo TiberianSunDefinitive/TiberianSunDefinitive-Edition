@@ -17,7 +17,7 @@
   load, game process load, GPU utilisation once a second) and <Label>_debuglog.txt (BENCH lines).
 #>
 param(
-    [string]$GameDir = 'C:\Westwood\_scratch_prof1204',
+    [string]$GameDir = '',
     [string]$OutDir = '',      # default: <DEV>\modernization\bench\results
     [string]$Label = ('frameprof_' + (Get-Date -Format 'yyyyMMdd_HHmmss')),
     [int]$Frames = 3000,
@@ -37,7 +37,7 @@ if (-not $ModDir) {
         if (Test-Path -LiteralPath (Join-Path $c 'paths.ps1')) { $ModDir = (Resolve-Path $c).Path; break }
     }
 }
-if (-not $ModDir) { $ModDir = 'C:\Westwood\SUN\modernization' }
+if (-not $ModDir) { throw 'Cannot find modernization\paths.ps1; set SUN_DEV_DIR.' }
 . (Join-Path $ModDir 'paths.ps1')
 if (-not $OutDir) { $OutDir = Join-Path $ModDir 'bench\results' }
 . (Join-Path $ModDir 'bench\isolation.ps1')
@@ -45,6 +45,7 @@ Assert-IsolatedDesktop
 $AudioMode = $env:SUN_ISO_AUDIO_MODE
 if ($AudioMode -ne 'key' -and $AudioMode -ne 'session') { throw 'Audio mode unknown: run this through run_isolated.ps1.' }
 $Install = $SunGame
+if (-not $GameDir) { throw 'Pass -GameDir <scratch copy of game install>.' }
 if ((Resolve-Path $GameDir).Path.TrimEnd('\') -ieq $Install) { throw 'GameDir must not be the install.' }
 if ($Exe -and ((Resolve-Path $Exe).Path -ine (Join-Path (Resolve-Path $GameDir).Path 'Game.exe'))) { throw '-Exe must be <GameDir>\Game.exe, the build that runs.' }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

@@ -739,7 +739,7 @@ derived material excluded from this repository and from public packages):
 
 ### Packed project archives
 
-Five packed `.MIX` archives distribute the edition's rules, art and audio ([`manifest.json`](../package/manifest.json)):
+Five packed `.MIX` archives distribute the edition's rules, art and audio:
 
 - **`SUNFIRST.MIX`** (mounted ahead of `PATCH.MIX`): `art.ini`, `THEME01.INI`, `CNCNET.INI`, `WDTChoice.ini`,
   `MAPSEL01.INI`, `TACITUS.INI`, Mutant Hovel (`CA0008`), Chameleon Spy (`CHAMSPY`), Armory animation, `HMEC.HVA`

@@ -6,7 +6,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(DISCORD_SDK_DIR "C:/Westwood/SUN-dev/work/thirdparty/discord_social_sdk" CACHE PATH "Path to discord_social_sdk")
+set(DISCORD_SDK_DIR "$ENV{DISCORD_SDK_DIR}" CACHE PATH "Path to the Discord Social SDK (or set DISCORD_SDK_DIR env var)")
+if(NOT DISCORD_SDK_DIR OR NOT EXISTS "${DISCORD_SDK_DIR}/include/discordpp.h")
+    message(FATAL_ERROR "Discord Social SDK not found. Pass -DDISCORD_SDK_DIR=<path> or set the DISCORD_SDK_DIR environment variable (expected include/discordpp.h).")
+endif()
 
 set(DISCORD_SDK_LIB_RELEASE "${DISCORD_SDK_DIR}/lib/release/discord_partner_sdk.lib")
 set(DISCORD_SDK_LIB_DEBUG "${DISCORD_SDK_DIR}/lib/debug/discord_partner_sdk.lib")

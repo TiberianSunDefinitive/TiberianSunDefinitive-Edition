@@ -68,8 +68,8 @@ required to play.
 | `code/` and `tests/` | Standalone C++20 engine sources and `489` CTest checks. |
 | `manual/` | Source-extracted INI, scripting, command, and format manual ([manual/README.md](manual/README.md)). |
 | `docs/` | Build instructions, architecture direction, style guide, and the [OpenTS issue tracker](docs/OPENTS-ISSUES.md). |
-| [`modernization/`](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/modernization/README.md) | Build, package, and graphics tools, plus [Changes from OpenTS](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/modernization/docs/changes_from_opents.md) and the [upstream port log](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/modernization/docs/upstream-port-log.md). |
-| [`game/`](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/game/README.md) | Text and small data sources (`EXPAND99` INI files, captions, cameos manifest, and shell text data). No original game assets are included. |
+| [`modernization/`](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/modernization/README.md) | Engine modernization library, shader build helper, Discord Social SDK bridge, and project documentation including [Changes from OpenTS](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/modernization/docs/changes_from_opents.md) and the [upstream port log](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/modernization/docs/upstream-port-log.md). |
+| [`game/`](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/game/README.md) | Text and small data sources (`EXPAND99` INI files, `Captions/en` VTT/CSV captions, and `Shell` text data). No original game assets are included. |
 
 ## Installing
 

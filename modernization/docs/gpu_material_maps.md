@@ -106,7 +106,7 @@ File format `MATP` version 1 (little endian), one file per group:
             packed size, raw size, canvas w, canvas h, frame count, category, codec, flags
 
 Keyed the way the TC32 registry keys its sidecars: the file name the game retrieves from its
-mixfiles, plus the frame number at draw time. Location: `C:\Westwood\SUN\MatMaps\*.MATP` beside
+mixfiles, plus the frame number at draw time. Location: `<GameDir>\MatMaps\*.MATP` beside
 Game.exe (then `MatMaps\` under the working directory), next to where the TC32 sidecars live.
 Missing folder, pack, entry or frame, a damaged block, an unknown codec, or art whose canvas or
 frame count differs (a mod): no material data, never an error.
@@ -441,7 +441,7 @@ parameters of section 2.
 
 New: code/gpumaterial.h, code/gpumaterial.cpp; modernization/tools/matbake/ (matbake.py,
 ntcompress.py, matlook.py, preview.py, sheetcrop.py, preview/buildings_lit_preview.png,
-review/ crops); C:\Westwood\SUN\MatMaps\STRUCT.MATP, INFANTRY.MATP, OBJECTS.MATP,
+review/ crops); <GameDir>\MatMaps\STRUCT.MATP, INFANTRY.MATP, OBJECTS.MATP,
 bake_report.json; this document.
 Changed: code/gputerrain.cpp, code/gputerrain.h, code/shaders/fs_gputerrain.sc (G-buffer
 target and output, ramp flags, cell code on every diamond, ambient field), code/gpulight.cpp,
@@ -518,8 +518,7 @@ they are shaped in the sprite pass, not through the G-buffer:
 
 `matbake.py --only units,smudges,tiberium` wrote three packs of their own, so the three packs the
 user approved are untouched (a bake of GTPOWR, GAPOWR, GADEPT, NAWEAP, E1 and TREE01 with the
-current tool equals the old packs frame for frame). A backup of the old state is at
-`C:\Westwood\SUN\MatMaps_backup_before_stage1`. `bake_report.json` keeps the old entries and adds
+current tool equals the old packs frame for frame). `bake_report.json` keeps the old entries and adds
 the new. One fix in the tool: `infer_light_maps.py` gained a 2x Lanczos prepass after the first bake,
 which would change every value and break the shapes, so `matbake.py` now passes `lanczos_factor=1`.
 
@@ -647,8 +646,7 @@ changed here). Result: 55,936 flagged pixels (1.10 % of 5,075,723); only animati
 emissive bits. Review sheet: `modernization/exports/emissive_masks/anims_unit_palette_review.png` (ANIM.PAL art,
 unit palette art, old and new flags).
 
-The pack before stage 2 is `C:\Westwood\SUN\MatMaps_backup_before_emissive\STRUCT.MATP`, the first stage 2 pack
-`STRUCT_stage2_first_rule.MATP` beside it. Rebake: `py matbake.py --only buildings,anims` (both groups: they share
+Rebake: `py matbake.py --only buildings,anims` (both groups: they share
 STRUCT.MATP, and a run with only one of them writes a pack without the other).
 
 ### 13.2 What a glowing pixel does (fs_gpusprite.sc, colour pass)
@@ -928,7 +926,7 @@ with the file name.
 
 `modernization/tools/matbake/bake_loose.py` writes each loose SHP in the extraction's layout under
 `modernization/graphics_loose` (gcommon.py's decoder, the extraction's palettes and house masks) and bakes it
-with `matbake.bake_shp`, into `C:\Westwood\SUN\MatMaps\LOOSE.MATP`. The six earlier packs are untouched.
+with `matbake.bake_shp`, into `<GameDir>\MatMaps\LOOSE.MATP`. The six earlier packs are untouched.
 `bake_loose.py --check` proves the path first: re-extracting SLAV.SHP and E1.SHP and baking them gives the
 INFANTRY.MATP entries byte for byte (and GADPSA, TREE01.TEM and TREE05.SNO equal their STRUCT and OBJECTS
 entries). Classes: WEEDGUY infantry (id 3); the sensor arrays structures (id 2; emissive by the stage 2 rule,
@@ -976,7 +974,7 @@ The owner: "Make sure ALL structures were lightmapped using the construction yar
 - Both steps of the installed STRUCT.MATP are applied: matbake's bake, then the lamp pass of `emissive_extra.py` (13.1; the installed pack went through it on 2026-11-27). `emissive_extra.py` exposes the pass as `add_lamp_emissive`; its own command line is unchanged and gives the installed pack back byte for byte. The lamp pass raised 823 pixels in five of the 22 files (CASPIK, CTSPIK, DJUGG_A, OBL1_C, OBL2_C); build-ups never glow.
 - `--check` re-bakes GTCNST.SHP, GAPOWRMK.SHP and DJUGG.SHP (a body the lamp pass changed) and compares them byte for byte with STRUCT.MATP.
 - Left without data by rule: frames of one or two colours (11 lamp-dot animation files and GAPAVE's one pixel placeholder).
-- `matbake.py` and `bake_loose.py` take their folders from `tools/sunpaths.py` (they still named the pre-cleanup `C:/Westwood/SUN/modernization`); `bake_loose.py` reads the project art from `game-src/PCACHE` first and takes `--out`.
+- `matbake.py` and `bake_loose.py` take their folders from `tools/sunpaths.py` (replacing the earlier pre-cleanup layout); `bake_loose.py` reads the project art from `game-src/PCACHE` first and takes `--out`.
 - The loader looks for `MatMaps` beside the exe and then under the working directory, not under `-DATADIR`: a bench run from a scratch copy loads no pack unless the packs are copied to `<GameDir>/MatMaps`.
 
 ## Bridge decks in the G-buffer (decklight-2600, 26.12.14; checked in bench captures)

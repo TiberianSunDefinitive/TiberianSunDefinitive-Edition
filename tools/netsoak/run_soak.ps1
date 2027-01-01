@@ -104,7 +104,7 @@ if (-not $ModDir) {
         if (Test-Path -LiteralPath (Join-Path $c 'paths.ps1')) { $ModDir = (Resolve-Path $c).Path; break }
     }
 }
-if (-not $ModDir) { $ModDir = 'C:\Westwood\SUN\modernization' }
+if (-not $ModDir) { throw 'Cannot find modernization\paths.ps1; set SUN_DEV_DIR.' }
 . (Join-Path $ModDir 'paths.ps1')
 if (-not $GameDir) { $GameDir = $SunGame }
 if (-not $IsolationLib) { $IsolationLib = Join-Path $ModDir 'bench\isolation.ps1' }

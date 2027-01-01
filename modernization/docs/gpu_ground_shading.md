@@ -390,7 +390,7 @@ A clock going back (new game, load) clears the field. Flat blades are a third of
 and are paler (the undersides). The terrain shader has no sampler left (all 16 are bound), so the clump shading does not
 see trails; the blades carry them.
 
-Checks (bench, `mutants.map` view 157:92 and 177:127, 3840 x 2160, `work/_scratch/grass-2901`): simulation checksums
+Checks (bench, `mutants.map` view 157:92 and 177:127, 3840 x 2160): simulation checksums
 equal to the unchanged build at frame 600 in the calm and drive runs; a debug colour run showed the blades rooted on
 grass only, passing the depth test with their real depth, and the trail of a squad across the grass patch at 177:127.
 At 1x the blades read as a finer vertical grain and lighter tips in the grass rather than as separate blades; the
@@ -400,7 +400,7 @@ Switch (wave 3000): `[Video] GrassBlades=` (`OptionsClass::GrassBlades`, default
 World and effects. Off: `Grass_Fill_Params` sends clump size 0 (the shader's own "clumps off" value) and
 `GpuGrass_Prepare` gets on = false, so no clumps, blades or trails; the rest of section 3 stays.
 
-Checks of 2026-12-13 (wave 3000, after the merge of 26.12.14, `work/_scratch/grass-2901/results3000`): `mutants.map` at
+Checks of 2026-12-13 (wave 3000, after the merge of 26.12.14): `mutants.map` at
 3840 x 2160, noon and 01:00, and `springs.map` (snow): blades on 3731 to 4060 grass diamonds by day and night, none on
 snow and none with the row off; FCRC lines of the on and off runs equal on all 620 frames. Frame cost, two warm on/off
 pairs alternated: 93.1 against 98.2 average fps, about +0.5 ms a frame (GPU median 5.98 against 5.42 ms; three bench samples a run, so noisy).

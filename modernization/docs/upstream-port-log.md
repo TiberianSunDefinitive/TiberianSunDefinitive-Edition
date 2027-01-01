@@ -179,7 +179,7 @@ Built (0 errors), ctest 340 of 340 at c89acc84. One isolated 3000-frame skirmish
 
 ## Stage 6: fixes and parity to 2026-12-22 (branch upstream-sync-1224, from modernization e4a8135f4)
 
-Upstream surveyed to 66984722c (2026-12-22). Local `upstream/*` patches and `F:\SUN-DEV\work\opents-upstream-9a34f096` were left untouched (conflict check deferred). Physics files (`code/fly.cpp`, `code/htol.h`, `code/jumpjet.cpp`, `code/drive.cpp`, `code/hover.cpp`, `code/mech.cpp`, `code/ship.cpp`, `code/walk.cpp`) were not edited.
+Upstream surveyed to 66984722c (2026-12-22). Local `upstream/*` patches and upstream reference snapshots were left untouched (conflict check deferred). Physics files (`code/fly.cpp`, `code/htol.h`, `code/jumpjet.cpp`, `code/drive.cpp`, `code/hover.cpp`, `code/mech.cpp`, `code/ship.cpp`, `code/walk.cpp`) were not edited.
 
 | Upstream | Ours | How | Sim change | Save layout | Note |
 | --- | --- | --- | --- | --- | --- |
@@ -191,7 +191,7 @@ Upstream surveyed to 66984722c (2026-12-22). Local `upstream/*` patches and `F:\
 | eb2a2fdc8 Add support for AIRepairBaseNodes (#564) | worktree `upstream-sync-1224` (`code/airepairrules.h`, `code/rules.h/.cpp`, `code/building.h/.cpp`) | adapted | none at default `no`; yes when `yes` in campaign | yes: stamp `0x00026A` | `[AI] AIRepairBaseNodes=` enables `IsToRepair` for non-`ScenarioInit` campaign AI placements outside base plans. |
 | Issue #575 (open) Airborne jumpjet Fog of War sight | worktree `upstream-sync-1224` (`code/airlook.h`, `code/display.cpp`) | ours | yes (fog/sight refresh for non-aircraft airborne objects) | no | `All_To_Look` and `Constrained_Look` always scan `LAYER_AIR`/`LAYER_TOP` for non-aircraft objects even with default `AircraftLookPerCell=no`; aircraft keep their `AircraftLookPerCell=` contract. |
 
-Built Release x64 (exit 0) and CTest passed 560 of 560 (including `ini`, `upstreamsync1224`, `saveident`, `damagekeys`, `htol`, `simlint`, `missionfixes`, `wheelloco`, `turnsmooth`, `shiploco`, `rocketlogic`). Committed on `upstream-sync-1224` as `84f1beeb4`. Merge into `modernization` deferred while `Breakable ice clarity` (`eea6c282-e0e4-40e0-b7ca-b2f080cba17c`) is actively running in `F:\SUN-DEV\OpenTS-src` with uncommitted edits to `code/display.cpp` and `tests/CMakeLists.txt`. Not playtested in game.
+Built Release x64 (exit 0) and CTest passed 560 of 560 (including `ini`, `upstreamsync1224`, `saveident`, `damagekeys`, `htol`, `simlint`, `missionfixes`, `wheelloco`, `turnsmooth`, `shiploco`, `rocketlogic`). Committed on `upstream-sync-1224` as `84f1beeb4`. Merge into `modernization` was initially deferred while breakable-ice edits to `code/display.cpp` and `tests/CMakeLists.txt` were in progress. Not playtested in game.
 
 ## Stage 7: rebased Dec 16-26 upstream sync and audit fixes (branch upstream-sync-1226, from modernization 8da8c4ade)
 
@@ -212,4 +212,4 @@ Upstream surveyed to `b016fcf9e` (2026-12-26). Rebased all Stage 6 items from `u
 | 6204db8d0, 160772a2e, 17207c107, a1116baa1, 042e5eea3, f5810de6a | - | skipped (already covered) | no | no | TEvent 80, double-precision/omitted `Verses`, named armors + per-armor permissions (`Modifier.<armor>`, `ForceFire`, `PassiveAcquire`, `Retaliate`, `Organic`), and warhead object-kind modifiers already match on `modernization`. |
 | 2f5e4cf67..b016fcf9e (2026-12-26 manual commits, 6 total) | - | skipped | no | no | `manual/tools/` and `manual/site/` diverged (114 files); `9f3ae2784` (`KEYBOARD.INI` duplicate-key caution removal) is intentionally not taken because our `Init_Hotkeys` still calls `HotkeyCommands.Add_Index` without deduplicating key IDs. |
 
-Built Release x64 (exit 0) and CTest passed 578 of 578 (including `upstreamsync1226`, `airdeploy`, `salesurvivors`, `ini`, `saveident`, `simlint`, `htol`, `multidock`). Committed on `upstream-sync-1226` as `c7ca959cf`. Merge into `modernization` deferred while uncommitted edits remain active in `F:\SUN-DEV\OpenTS-src` (`code/suprtype.cpp`, `tests/CMakeLists.txt`, etc.); not playtested in game.
+Built Release x64 (exit 0) and CTest passed 578 of 578 (including `upstreamsync1226`, `airdeploy`, `salesurvivors`, `ini`, `saveident`, `simlint`, `htol`, `multidock`). Committed on `upstream-sync-1226` as `c7ca959cf`. Merge into `modernization` was initially deferred while parallel edits to `code/suprtype.cpp` and `tests/CMakeLists.txt` were in progress; not playtested in game.

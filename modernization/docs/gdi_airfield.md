@@ -2,10 +2,10 @@
 
 ## Overview
 
-`GAAIRC` (`Name=GDI Heliport`) recreates the Westwood 1998 4-pad landing complex concept (`modernization/graphics/_refs/cncomm/Renders/GDI_B_OldLandingPad_1.png`) blended with Tiberian Sun's 1-pad GDI Helipad (`GAHPAD`) material and architectural language. Under Definitive rules (`YRPARITY.INI`), GDI players can build `GAAIRC` alongside `GAHPAD` once `GARADR` (GDI Radar) is online.
+`GAAIRC` (`Name=GDI Heliport`) recreates the Westwood 1998 4-pad landing complex concept (`modernization/graphics/_refs/cncomm/Renders/GDI_B_OldLandingPad_1.png`) blended with Tiberian Sun's 1-pad GDI Helipad (`GAHPAD`) material and architectural language. Under Definitive rules (`YRPARITY.INI`), GDI players can build `GAAIRC` alongside `GAHPAD` once `GATECH` (GDI Tech Center) is online.
 
 - **Role**: High-capacity GDI VTOL heliport providing **4 simultaneous aircraft docks** (`NumberOfDocks=4`), contributing 4 slots to the house aircraft pad limit (`Pads_Owned()`) and unlocking `ORCA`, `ORCAB`, `ORCATRAN`, and `TRNSPORT` via `[PrerequisiteGroups] GDIHELIPAD=GAHPAD,GAAIRC` without requiring `GAHPAD`.
-- **Footprint & Stats**: `4×4` (`Cost=1600`, `Strength=1400`, `Armor=concrete`, `Power=-35`, `TechLevel=5`, `Prerequisite=GARADR`, `SuperWeapon=GDIAirRaid`, `Helipad=yes`, `UnitReload=yes`, `Factory=AircraftType`).
+- **Footprint & Stats**: `4×4` (`Cost=1600`, `Strength=1400`, `Armor=concrete`, `Power=-35`, `TechLevel=6`, `Prerequisite=GATECH`, `SuperWeapon=GDIAirRaid`, `Helipad=yes`, `UnitReload=yes`, `Factory=AircraftType`).
 
 ## Multi-Dock Engine Support
 
@@ -52,7 +52,7 @@ All multi-dock logic is additive and **never alters `SaveStamps::Newest` or bina
 
 `NAAIRC` (`Name=Nod Heliport`) pairs with `GAAIRC` under Definitive rules (`[SidebarCounterparts] GAAIRC=NAAIRC`), blending the sunken circular Banshee launch pads and paneled spinal flight corridor from the Tiberian Sun GDI Disruptor cutscene (`HIDESEEK.mkv`, frames 106–127) with gritty, battle-worn 1999 Westwood Nod architecture (`NAHPAD`, `NARADR`, `NAWEAP`, `NAPOWR`, `NATECH`):
 
-- **Role & Stats**: `4×4`, `NumberOfDocks=4` (identical `DockingOffset0..3` to `GAAIRC`), `Prerequisite=NARADR`, `SuperWeapon=NodAirRaid`, `[PrerequisiteGroups] NODHELIPAD=NAHPAD,NAAIRC` (unlocks `SCRIN` Banshee and `APACHE` Harpy without requiring `NAHPAD`; `Dock=` updated on `ORCA`, `ORCAB`, `SCRIN`, `APACHE`).
+- **Role & Stats**: `4×4`, `NumberOfDocks=4` (identical `DockingOffset0..3` to `GAAIRC`), `TechLevel=6`, `Prerequisite=NATECH`, `SuperWeapon=NodAirRaid`, `[PrerequisiteGroups] NODHELIPAD=NAHPAD,NAAIRC` (unlocks `SCRIN` Banshee and `APACHE` Harpy without requiring `NAHPAD`; `Dock=` updated on `ORCA`, `ORCAB`, `SCRIN`, `APACHE`).
 - **3D Art & Layers (`pieces/naairc.py`, `render_naairc_parts.py`)**:
   - `NAAIRCBB` / `NTAIRCBB` (`BibShape`, `panes=False`, `glow_floor=64`): 4 sunken scorched jet-blast tarmac launch wells with recessed iron exhaust grates, **16-segment house-colored glowing ring lights** (`accent=True` + emissive, matching owner house color in HD 4× and Classic 1×), gritty matte house-color outer locking collars separated by dark gunmetal bevel grooves & 16 radial divider ribs, coarse oil-stained concrete ring aprons (`PAD_R_SKIRT=4.46 m`, zero flush-adjacency overlap against `NAWEAP`), riveted oily steel spinal flight corridor with 5 flush `HIDESEEK` strobe housings, sloped weathered concrete front ramp, and `NAHPAD`-matched twin upright house-color fuel tanks + open black steel lattice service trusses.
   - `NAAIRC` / `NTAIRC` (main body, `panes=True`, `glow_floor=96` rejecting pad bounce on walls): Heavily weathered forged gunmetal-pewter stealth ops bunker flanked by twin serrated `HIDESEEK` armored blast-jaw pylons with `NAWEAP` angled house-color armor ribs, official 1999 TS Nod Scorpion Tail emblem (`FieldHUD/insignia.py` `FRAME` + `TAIL` SVG curves), `NAHPAD` vertical cooling fins & generator annex, recessed dark-smoked stealth ATC command visor (warm command glow at midnight), dual brow floodlights, and twin military VHF masts.
