@@ -412,6 +412,10 @@ fixed_exclusions:
   - site: { file: code/keyboard.cpp, function: WWKeyboardClass::Message_Handler, expression: VK_SCROLL }
     reason: Synchronizes the backend Scroll Lock state; it does not dispatch a game command.
   - sites:
+      - { file: code/keyboard.cpp, function: WWKeyboardClass::Message_Handler, expression: VK_PROCESSKEY }
+      - { file: code/shellscreen.cpp, function: Shell_Handle_Input_Message, expression: VK_PROCESSKEY }
+    reason: Lets Windows' IME placeholder pass to DefWindowProcW without entering the game or shell command queue; it is not a control.
+  - sites:
       - { file: code/keyhold.cpp, function: Run_Probe, expression: VK_MASK }
       - { file: code/keyhold.cpp, function: Run_Probe, expression: VK_ESCAPE }
     reason: The [Benchmark] KeyHoldProbe probe feeds the hold rule synthetic key events and names them in its log; it is not a control.
@@ -431,6 +435,23 @@ fixed_exclusions:
       - { file: code/keyholdrule.cpp, function: Is_Media, expression: VK_LAUNCH_APP2 }
       - { file: code/keyholdrule.cpp, function: Is_Function, expression: VK_F1 }
       - { file: code/keyholdrule.cpp, function: Is_Function, expression: VK_F24 }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_KANA }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_IME_ON }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_JUNJA }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_FINAL }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_HANJA }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_IME_OFF }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_CONVERT }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_NONCONVERT }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_ACCEPT }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_MODECHANGE }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_PROCESSKEY }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_OEM_ATTN }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_OEM_FINISH }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_OEM_COPY }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_OEM_AUTO }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_OEM_ENLW }
+      - { file: code/keyholdrule.cpp, function: Is_IME_Key, expression: VK_OEM_BACKTAB }
       - { file: code/keyholdrule.cpp, function: Win_Never_Held, expression: VK_TAB }
       - { file: code/keyholdrule.cpp, function: Win_Never_Held, expression: VK_SPACE }
       - { file: code/keyholdrule.cpp, function: Win_Never_Held, expression: VK_OEM_PLUS }
@@ -444,7 +465,11 @@ fixed_exclusions:
       - { file: code/keyholdrule.cpp, function: KeyHold_Decide, expression: VK_TAB }
       - { file: code/keyholdrule.cpp, function: KeyHold_Decide, expression: VK_ESCAPE }
       - { file: code/keyholdrule.cpp, function: KeyHold_Decide, expression: VK_F4 }
-    reason: Classes of keys the Hold the keyboard option sorts to decide whether a key press stays with the game or passes to Windows (modifiers, Windows, media and function keys, and the system and accessibility shortcuts that always pass); they trigger no game action and are not controls.
+      - { file: code/keyholdrule.cpp, function: KeyHold_Decide, expression: VK_SPACE }
+      - { file: code/keyholdrule.cpp, function: KeyHold_Decide, expression: VK_OEM_3 }
+      - { file: code/keyholdrule.cpp, function: KeyHold_Decide, expression: VK_CAPITAL }
+      - { file: code/keyholdrule.cpp, function: KeyHold_Decide, expression: VK_OEM_PERIOD }
+    reason: Classes of keys the Hold the keyboard option sorts to decide whether a key press stays with the game or passes to Windows (modifiers, Windows, media, IME and function keys, and the IME, system and accessibility shortcuts that always pass); they trigger no game action and are not controls.
   - sites:
       - { file: code/keyholdrule.cpp, function: KeyHold_Describe, expression: VK_F1 }
       - { file: code/keyholdrule.cpp, function: KeyHold_Describe, expression: VK_F24 }

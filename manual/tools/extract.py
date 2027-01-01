@@ -240,10 +240,10 @@ ADAPTER_UNITS = [
     ("wildlight.cpp", "WildLight", [":Look_Of"],
      {"file": "art.ini", "group": "TechnoType",
       "section_vars": {"section": section_selectors.image()}}),
-    ("hud.cpp", "Hud", [":Cameo_Stem_For_House"],
+    ("hud.cpp", "Hud", [":Cameo_Stem_Resolved"],
      {"file": "art.ini", "group": "TechnoType",
       "section_vars": {"obj->Graphic_Name()": section_selectors.image()}}),
-    ("sidebar.cpp", "Sidebar", [":Sidebar_Cameo_For_House"],
+    ("sidebar.cpp", "Sidebar", [":Sidebar_Cameo_Resolved"],
      {"file": "art.ini", "group": "TechnoType",
       "section_vars": {"obj->Graphic_Name()": section_selectors.image()}}),
 ]
