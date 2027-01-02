@@ -36,6 +36,8 @@
 #include "maprules.h"
 #include "mouse.h"
 #include "ovrlight.h"
+#include "railtraffic.h"
+#include "roadtraffic.h"
 #include "rules.h"
 #include "dbgprint.h"
 #include "event.h"
@@ -472,7 +474,10 @@ void BuildingLightClass::AI(void)
 				for (int y = -1; y < 2; y++) {
 					ObjectClass * occupier = Map[cell + Cell(x, y)].Cell_Occupier();
 					while (occupier != NULL) {
-						if ((occupier->RTTI == RTTI_INFANTRY || occupier->RTTI == RTTI_UNIT) && !house->Is_Ally(occupier)) {
+						bool const is_ambient = (occupier->RTTI == RTTI_UNIT
+								&& (RoadTraffic::Is_Managed_Unit(occupier->Fetch_ID()) || RailTraffic::Is_Managed_Unit(occupier->Fetch_ID())))
+							|| (occupier->RTTI == RTTI_INFANTRY && RoadTraffic::Is_Managed_Infantry(occupier->Fetch_ID()));
+						if ((occupier->RTTI == RTTI_INFANTRY || occupier->RTTI == RTTI_UNIT) && !house->Is_Ally(occupier) && !is_ambient) {
 							int dist = occupier->Center_Coord().Distance_To(Get_Coord());
 							if (dist < detection) {
 								found = true;
@@ -665,7 +670,10 @@ void BuildingLightClass::Set_Behavior_Type(LightBehaviorType type)
 				for (int y = -1; y < 2; y++) {
 					ObjectClass * occupier = Map[cell + Cell(x, y)].Cell_Occupier();
 					while (occupier != NULL) {
-						if ((occupier->RTTI == RTTI_INFANTRY || occupier->RTTI == RTTI_UNIT) && !house->Is_Ally(occupier)) {
+						bool const is_ambient = (occupier->RTTI == RTTI_UNIT
+								&& (RoadTraffic::Is_Managed_Unit(occupier->Fetch_ID()) || RailTraffic::Is_Managed_Unit(occupier->Fetch_ID())))
+							|| (occupier->RTTI == RTTI_INFANTRY && RoadTraffic::Is_Managed_Infantry(occupier->Fetch_ID()));
+						if ((occupier->RTTI == RTTI_INFANTRY || occupier->RTTI == RTTI_UNIT) && !house->Is_Ally(occupier) && !is_ambient) {
 							int dist = occupier->Center_Coord().Distance_To(Get_Coord());
 							if (dist < mindist) {
 								closest = occupier;

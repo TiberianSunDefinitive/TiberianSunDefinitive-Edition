@@ -45,3 +45,26 @@ void Net_Latency_Footer(std::vector<std::string> & lines);
 
 // Draws a four-bar signal meter 66 x 40 at x, y in the shape of the waiting-for-players screen.
 void Net_Latency_Draw_Meter(ShellCanvasClass & canvas, float x, float y, LatencyView::Quality quality, unsigned ink);
+
+struct NetLatencyPeerSnapshot {
+	int ConnectionId = -1;
+	std::string Name;
+	bool HasSample = false;
+	int AvgMs = -1;
+	int LiveMs = -1;
+	int PeakMs = -1;
+	int LossPct = 0;
+	int RecentResends = 0;
+	LatencyView::Quality Band = LatencyView::Quality::None;
+};
+
+struct NetLatencySnapshot {
+	bool Active = false;
+	LatencyView::Route Route = LatencyView::Route::Unknown;
+	int MaxAhead = 0;
+	int FrameSendRate = 0;
+	int DesiredFrameRate = 0;
+	std::vector<NetLatencyPeerSnapshot> Peers;
+};
+
+void Net_Latency_Snapshot(NetLatencySnapshot & out);

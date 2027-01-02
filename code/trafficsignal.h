@@ -36,6 +36,7 @@ enum class Mode : unsigned char
 	SPECIAL_XWALK,
 	RAIL_GATE,
 	RAIL_STUCK,
+	RAIL_BLOCK,
 	DEAD,
 	STATIC
 };
@@ -66,6 +67,7 @@ inline Mode Parse_Mode(char const * value)
 	if (Equals_CI(value, "special_xwalk")) return Mode::SPECIAL_XWALK;
 	if (Equals_CI(value, "rail_gate")) return Mode::RAIL_GATE;
 	if (Equals_CI(value, "rail_stuck")) return Mode::RAIL_STUCK;
+	if (Equals_CI(value, "rail_block")) return Mode::RAIL_BLOCK;
 	if (Equals_CI(value, "dead")) return Mode::DEAD;
 	if (Equals_CI(value, "static")) return Mode::STATIC;
 	return Mode::NONE;
@@ -73,7 +75,7 @@ inline Mode Parse_Mode(char const * value)
 
 inline bool Is_Active_Mode(Mode mode)
 {
-	return mode >= Mode::CYCLE_EW && mode <= Mode::RAIL_STUCK;
+	return mode >= Mode::CYCLE_EW && mode <= Mode::RAIL_BLOCK;
 }
 
 inline std::uint32_t Hash_U32(std::uint32_t x)
@@ -140,9 +142,22 @@ constexpr Axis Other_Axis(Axis axis)
 }
 
 
-inline int Cycle_Tick(int origin_x, int origin_y, std::int64_t tick, int cycle)
+// Stateless Tokyo arterial green wave progression: ((origin_x + origin_y) * 6) % cycle.
+// Preserves the PNW 6x6 intersection hash for non-Tokyo theaters.
+inline int Tokyo_Green_Wave_Phase(int origin_x, int origin_y, int cycle = CROSS_CYCLE_TICKS)
 {
-	std::int64_t const phase = (static_cast<std::int64_t>(Intersection_Phase_Bits(origin_x, origin_y)) * cycle) >> 24;
+	if (cycle <= 0) return 0;
+	int const raw = (origin_x + origin_y) * 6;
+	int const p = raw % cycle;
+	return p < 0 ? p + cycle : p;
+}
+
+
+inline int Cycle_Tick(int origin_x, int origin_y, std::int64_t tick, int cycle, bool tokyo_green_wave = false)
+{
+	std::int64_t const phase = tokyo_green_wave
+		? static_cast<std::int64_t>(Tokyo_Green_Wave_Phase(origin_x, origin_y, cycle))
+		: ((static_cast<std::int64_t>(Intersection_Phase_Bits(origin_x, origin_y)) * cycle) >> 24);
 	std::int64_t const at = (tick + phase) % cycle;
 	return static_cast<int>(at < 0 ? at + cycle : at);
 }
@@ -156,14 +171,14 @@ inline int Cycle_Tick(int origin_x, int origin_y, std::int64_t tick, int cycle)
 /// <param name="origin_y">The junction's northwest cell.</param>
 /// <param name="approach">The way the traffic goes.</param>
 /// <param name="tick">The tick of the simulation, or the one the picture shows.</param>
-inline Signal Cross_Signal(int origin_x, int origin_y, Axis approach, std::int64_t tick)
+inline Signal Cross_Signal(int origin_x, int origin_y, Axis approach, std::int64_t tick, bool tokyo_green_wave = false)
 {
 	constexpr int GREEN_ENDS = 78;
 	constexpr int AMBER_ENDS = 98;
 	constexpr int CLEAR = 7;
 	constexpr int HALF = CROSS_CYCLE_TICKS / 2;
 
-	int const both = Cycle_Tick(origin_x, origin_y, tick, CROSS_CYCLE_TICKS);
+	int const both = Cycle_Tick(origin_x, origin_y, tick, CROSS_CYCLE_TICKS, tokyo_green_wave);
 	int const at = approach == Axis::ALONG_X ? both : (both + HALF) % CROSS_CYCLE_TICKS;
 	Signal signal;
 	if (at < GREEN_ENDS) {
@@ -186,14 +201,14 @@ inline Signal Cross_Signal(int origin_x, int origin_y, Axis approach, std::int64
 /// The light of a crossing between junctions. The green flashes until the light is about to change; the people have the walking
 /// man for the first half of the red and the flashing hand for the rest.
 /// </summary>
-inline Signal Walk_Signal(int origin_x, int origin_y, std::int64_t tick)
+inline Signal Walk_Signal(int origin_x, int origin_y, std::int64_t tick, bool tokyo_green_wave = false)
 {
 	constexpr int FLASH_ENDS = 210;
 	constexpr int GREEN_ENDS = 240;
 	constexpr int AMBER_ENDS = 263;
 	constexpr int WALK_ENDS = 315;
 
-	int const at = Cycle_Tick(origin_x, origin_y, tick, WALK_CYCLE_TICKS);
+	int const at = Cycle_Tick(origin_x, origin_y, tick, WALK_CYCLE_TICKS, tokyo_green_wave);
 	Signal signal;
 	if (at < GREEN_ENDS) {
 		signal.Rest = GREEN_ENDS - at;
@@ -230,6 +245,12 @@ inline bool Is_Cross_Mode(Mode mode)
 inline bool Is_Walk_Mode(Mode mode)
 {
 	return mode == Mode::BC_PED_EW || mode == Mode::BC_PED_NS;
+}
+
+inline int Rail_Block_Frame(int aspect, int body_frames)
+{
+	if (body_frames <= 1) return 0;
+	return std::clamp(aspect, 0, body_frames - 1);
 }
 
 inline int Frame_Of(Mode mode, double clock_s, int cell_x, int cell_y, int body_frames, bool rail_approaching, float rail_dist01)
@@ -275,16 +296,18 @@ inline int Frame_Of(Mode mode, double clock_s, int cell_x, int cell_y, int body_
 		} else if (rail_dist01 > 0.72f) {
 			frame = 1;
 		} else {
-			double const t = Wrap_Positive(safe_clock * 1.1, 1.0);
+			// Unified 1.15 Hz twin-lamp crossing cadence matching RailFX::Crossing_Pulse.
+			double const t = Wrap_Positive(safe_clock * 1.15, 1.0);
 			frame = (t < 0.5) ? 2 : 3;
 		}
 		break;
 	}
 	case Mode::RAIL_STUCK: {
-		double const t = Wrap_Positive(safe_clock * 1.1 + phase, 1.0);
+		double const t = Wrap_Positive(safe_clock * 1.15 + phase, 1.0);
 		frame = (t < 0.5) ? 0 : 1;
 		break;
 	}
+	case Mode::RAIL_BLOCK:
 	case Mode::DEAD:
 	case Mode::STATIC:
 	case Mode::NONE:
@@ -354,6 +377,15 @@ inline void Light_Tint(Mode mode, int frame, float & r, float & g, float & b, fl
 	case Mode::RAIL_STUCK:
 		r = 1.00f; g = 0.19f; b = 0.15f; share = 0.85f;
 		break;
+	case Mode::RAIL_BLOCK:
+		if (frame == 0) {
+			r = 0.16f; g = 0.96f; b = 0.53f; share = 0.90f;
+		} else if (frame == 1) {
+			r = 1.00f; g = 0.73f; b = 0.14f; share = 0.95f;
+		} else {
+			r = 1.00f; g = 0.19f; b = 0.15f; share = 0.95f;
+		}
+		break;
 	case Mode::DEAD:
 	case Mode::STATIC:
 	case Mode::NONE:
@@ -394,7 +426,37 @@ inline bool Pedestrian_Indicator(char const * name)
 {
 	int num = 0;
 	return Match_Prefix_Number(name, "PNWPED", 1, 4, num)
-		|| Match_Prefix_Number(name, "PNWSPX", 1, 2, num);
+		|| Match_Prefix_Number(name, "PNWSPX", 1, 2, num)
+		|| Match_Prefix_Number(name, "TKYPED", 1, 4, num);
+}
+
+
+inline bool Is_Stop_Sign_Prop(char const * name)
+{
+	int num = 0;
+	return Match_Prefix_Number(name, "TKYSTOP", 1, 4, num)
+		|| Match_Prefix_Number(name, "TKYSGN", 1, 2, num);
+}
+
+
+// True when the roadside stop sign (placed on driver's LHT left curb) governs an approach along (dx, dy).
+inline bool Stop_Sign_Matches_Approach(char const * name, int dx, int dy)
+{
+	if ((dx == 0) == (dy == 0)) {
+		return false;
+	}
+	int num = 0;
+	if (Match_Prefix_Number(name, "TKYSTOP", 1, 4, num)) {
+		if (dy < 0) return num == 1;		// Northbound (-Y): TKYSTOP01 on West curb
+		if (dx < 0) return num == 2;		// Westbound  (-X): TKYSTOP02 on South curb
+		if (dy > 0) return num == 3;		// Southbound (+Y): TKYSTOP03 on East curb
+		if (dx > 0) return num == 4;		// Eastbound  (+X): TKYSTOP04 on North curb
+		return false;
+	}
+	if (Match_Prefix_Number(name, "TKYSGN", 1, 2, num)) {
+		return (dy != 0 && num == 1) || (dx != 0 && num == 2);
+	}
+	return false;
 }
 
 
@@ -449,7 +511,9 @@ inline Site Site_Of_Pole(Pole const & pole, int x, int y, SiteAt site_at)
 {
 	if (!Is_Cross_Mode(pole.Kind) && !Is_Walk_Mode(pole.Kind)) return Site();
 	int number = 0;
-	bool const numbered = Match_Prefix_Number(pole.Name, "TKYSIGN", 1, 4, number) || Match_Prefix_Number(pole.Name, "PNWTRF", 1, 4, number);
+	bool const numbered = Match_Prefix_Number(pole.Name, "TKYSIGN", 1, 4, number)
+		|| Match_Prefix_Number(pole.Name, "PNWTRF", 1, 4, number)
+		|| Match_Prefix_Number(pole.Name, "TKYPED", 1, 4, number);
 	for (int i = 0; i < 4; ++i) {
 		int const corner = numbered ? (number - 1 + i) % 4 : i;
 		int const out_x = CORNERS[corner][0];
@@ -470,7 +534,7 @@ inline Site Site_Of_Pole(Pole const & pole, int x, int y, SiteAt site_at)
 /// <param name="pole_at">Fetches the Pole in a cell.</param>
 /// <returns>bool; Is there a light?</returns>
 template<typename SiteAt, typename PoleAt>
-inline bool Site_Signal(Site const & site, Axis approach, std::int64_t tick, SiteAt site_at, PoleAt pole_at, Signal & signal)
+inline bool Site_Signal(Site const & site, Axis approach, std::int64_t tick, SiteAt site_at, PoleAt pole_at, Signal & signal, bool tokyo_green_wave = false)
 {
 	if (!site.Is_Any()) return false;
 	for (auto const & corner : CORNERS) {
@@ -479,7 +543,7 @@ inline bool Site_Signal(Site const & site, Axis approach, std::int64_t tick, Sit
 		Pole const pole = pole_at(x, y);
 		if (!(Site_Of_Pole(pole, x, y, site_at) == site)) continue;
 		if (Is_Walk_Mode(pole.Kind)) {
-			signal = Walk_Signal(site.X, site.Y, tick);
+			signal = Walk_Signal(site.X, site.Y, tick, tokyo_green_wave);
 			return true;
 		}
 		int arm_x = 0;
@@ -488,7 +552,7 @@ inline bool Site_Signal(Site const & site, Axis approach, std::int64_t tick, Sit
 		// The arm reaches out over the road whose cars look at it, so it lies across their way.
 		Axis const seen_by = arm_x != 0 ? Axis::ALONG_Y : Axis::ALONG_X;
 		Axis const shows = pole.Kind == Mode::CYCLE_EW ? Axis::ALONG_X : Axis::ALONG_Y;
-		signal = Cross_Signal(site.X, site.Y, seen_by == shows ? approach : Other_Axis(approach), tick);
+		signal = Cross_Signal(site.X, site.Y, seen_by == shows ? approach : Other_Axis(approach), tick, tokyo_green_wave);
 		return true;
 	}
 	return false;
@@ -548,10 +612,10 @@ inline Site Crossed_Site(int x, int y, int dx, int dy, SiteAt site_at, Axis & ac
 /// Must a car wait here for its light? It stops for amber as well: it is asked only while it can still halt in its cell.
 /// </summary>
 template<typename SiteAt, typename PoleAt>
-inline bool Car_Must_Wait(int x, int y, int dx, int dy, std::int64_t tick, SiteAt site_at, PoleAt pole_at)
+inline bool Car_Must_Wait(int x, int y, int dx, int dy, std::int64_t tick, SiteAt site_at, PoleAt pole_at, bool tokyo_green_wave = false)
 {
 	Signal signal;
-	return Site_Signal(Stop_Before(x, y, dx, dy, site_at), dx != 0 ? Axis::ALONG_X : Axis::ALONG_Y, tick, site_at, pole_at, signal)
+	return Site_Signal(Stop_Before(x, y, dx, dy, site_at), dx != 0 ? Axis::ALONG_X : Axis::ALONG_Y, tick, site_at, pole_at, signal, tokyo_green_wave)
 		&& signal.Colour != Light::GREEN;
 }
 
@@ -562,12 +626,12 @@ inline bool Car_Must_Wait(int x, int y, int dx, int dy, std::int64_t tick, SiteA
 /// <param name="ticks_per_cell">How long they take for a cell. Nobody starts who would not reach the other side in time.</param>
 /// <param name="speed">Leptons a tick. Above 0 it tells how long a step across a corner takes, which is longer than one along a side.</param>
 template<typename SiteAt, typename PoleAt>
-inline bool Walker_Must_Wait(int x, int y, int dx, int dy, int ticks_per_cell, std::int64_t tick, SiteAt site_at, PoleAt pole_at, int speed = 0)
+inline bool Walker_Must_Wait(int x, int y, int dx, int dy, int ticks_per_cell, std::int64_t tick, SiteAt site_at, PoleAt pole_at, int speed = 0, bool tokyo_green_wave = false)
 {
 	Axis across = Axis::ALONG_X;
 	Site const site = Crossed_Site(x, y, dx, dy, site_at, across);
 	Signal signal;
-	if (!Site_Signal(site, across, tick, site_at, pole_at, signal)) return false;
+	if (!Site_Signal(site, across, tick, site_at, pole_at, signal, tokyo_green_wave)) return false;
 	constexpr int LONGEST = 90;		// The slowest on the widest road would else never find the time.
 	int const cells = across == Axis::ALONG_X ? site.Height : site.Width;
 	if (speed > 0) {
@@ -589,17 +653,10 @@ inline bool Is_Rail_Crossing_Prop(char const * name)
 	if (name == nullptr) {
 		return false;
 	}
-	auto eq = [](char const * a, char const * b) {
-		while (*a != '\0' && *b != '\0') {
-			if (std::toupper(static_cast<unsigned char>(*a)) != std::toupper(static_cast<unsigned char>(*b))) {
-				return false;
-			}
-			++a;
-			++b;
-		}
-		return *a == '\0' && *b == '\0';
-	};
-	return eq(name, "JPSB61") || eq(name, "JPSB61R") || eq(name, "JPSB62") || eq(name, "JPSB62R");
+	return Equals_CI(name, "JPSB61") || Equals_CI(name, "JPSB61R")
+		|| Equals_CI(name, "JPSB62") || Equals_CI(name, "JPSB62R")
+		|| Equals_CI(name, "TKGATE") || Equals_CI(name, "TKGATE_E")
+		|| Equals_CI(name, "JPGATE") || Equals_CI(name, "JPGATE_E");
 }
 
 // Overhead railway spans and catenary structures (e.g. Kosenkyo pedestrian overpass JPRP10/10B,

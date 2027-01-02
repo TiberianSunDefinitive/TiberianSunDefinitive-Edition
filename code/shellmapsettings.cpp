@@ -209,6 +209,12 @@ protected:
 		ID_SPECIAL_FLAG = 320,
 		ID_INIT_TIME = 340,
 		ID_PERCENT = 341,
+		ID_URBAN_CROWDS = 350,
+		ID_URBAN_DIRECTOR = 351,
+		ID_RAIL_TRAFFIC = 352,
+		ID_RAIL_BRAKE_HEAVY = 353,
+		ID_ROAD_TRAFFIC = 354,
+		ID_ROAD_RESPONDERS = 355,
 
 		// Mission
 		ID_MSN_PLAYER = 400,
@@ -361,6 +367,31 @@ protected:
 			current = Draft.RequiredAddOn;
 			return;
 		}
+		if (id == ID_URBAN_CROWDS) {
+			choices.push_back({int(MapSettings::CrowdsOverride::AUTO), "Auto (theatre default)"});
+			choices.push_back({int(MapSettings::CrowdsOverride::NONE), "Off (None)"});
+			choices.push_back({int(MapSettings::CrowdsOverride::SPARSE), "Sparse (Low)"});
+			choices.push_back({int(MapSettings::CrowdsOverride::RICH), "Rich (High)"});
+			current = int(Draft.Urban.Crowds);
+			return;
+		}
+		if (id == ID_URBAN_DIRECTOR || id == ID_RAIL_TRAFFIC || id == ID_ROAD_TRAFFIC || id == ID_ROAD_RESPONDERS) {
+			choices.push_back({int(MapSettings::OverrideChoice::AUTO), "Auto (theatre default)"});
+			choices.push_back({int(MapSettings::OverrideChoice::YES), "Enabled (yes)"});
+			choices.push_back({int(MapSettings::OverrideChoice::NO), "Disabled (no)"});
+			if (id == ID_URBAN_DIRECTOR) current = int(Draft.Urban.UrbanDirector);
+			else if (id == ID_RAIL_TRAFFIC) current = int(Draft.Urban.RailTraffic);
+			else if (id == ID_ROAD_TRAFFIC) current = int(Draft.Urban.RoadTraffic);
+			else current = int(Draft.Urban.RoadResponders);
+			return;
+		}
+		if (id == ID_RAIL_BRAKE_HEAVY) {
+			choices.push_back({int(MapSettings::OverrideChoice::AUTO), "Auto (theatre default)"});
+			choices.push_back({int(MapSettings::OverrideChoice::YES), "Brake for heavy (yes)"});
+			choices.push_back({int(MapSettings::OverrideChoice::NO), "Crush on track (no)"});
+			current = int(Draft.Urban.BrakeForHeavy);
+			return;
+		}
 		if (id == ID_GEN_GAMEMODE_PRESET) {
 			push("", "Any (leave blank)");
 			char const * const presets[] = {"standard", "SoleSurvivor", "megawealth", "duel", "meatgrind"};
@@ -478,6 +509,30 @@ protected:
 			Draft.MultiplayerOnly = (value != 0);
 		} else if (id == ID_GEN_ADDON) {
 			Draft.RequiredAddOn = value;
+		} else if (id == ID_URBAN_CROWDS) {
+			if (value >= 0 && value <= int(MapSettings::CrowdsOverride::RICH)) {
+				Draft.Urban.Crowds = static_cast<MapSettings::CrowdsOverride>(value);
+			}
+		} else if (id == ID_URBAN_DIRECTOR) {
+			if (value >= 0 && value <= int(MapSettings::OverrideChoice::NO)) {
+				Draft.Urban.UrbanDirector = static_cast<MapSettings::OverrideChoice>(value);
+			}
+		} else if (id == ID_RAIL_TRAFFIC) {
+			if (value >= 0 && value <= int(MapSettings::OverrideChoice::NO)) {
+				Draft.Urban.RailTraffic = static_cast<MapSettings::OverrideChoice>(value);
+			}
+		} else if (id == ID_RAIL_BRAKE_HEAVY) {
+			if (value >= 0 && value <= int(MapSettings::OverrideChoice::NO)) {
+				Draft.Urban.BrakeForHeavy = static_cast<MapSettings::OverrideChoice>(value);
+			}
+		} else if (id == ID_ROAD_TRAFFIC) {
+			if (value >= 0 && value <= int(MapSettings::OverrideChoice::NO)) {
+				Draft.Urban.RoadTraffic = static_cast<MapSettings::OverrideChoice>(value);
+			}
+		} else if (id == ID_ROAD_RESPONDERS) {
+			if (value >= 0 && value <= int(MapSettings::OverrideChoice::NO)) {
+				Draft.Urban.RoadResponders = static_cast<MapSettings::OverrideChoice>(value);
+			}
 		} else if (id == ID_GEN_GAMEMODE_PRESET) {
 			if (value >= 0 && value < (int)OpenChoices.size()) {
 				Draft.GameMode = OpenChoices[(size_t)value];
@@ -1064,6 +1119,54 @@ private:
 		Number_Field(ID_PERCENT, 0, px, py + 568.0f, nw, 60.0f, Draft.Mission.Percent, 0, 100);
 		Tip(px, py + 568.0f, nw, 60.0f, "Scenario completion percentage used by campaign scoring (0 to 100).");
 
+		Shell_Row_Rule(canvas, COL0_X + pad_in, py + 660.0f, COL0_W - pad_in * 2.0f);
+		Fit_Field(canvas, COL0_X + pad_in, py + 686.0f, COL0_W - pad_in * 2.0f, "URBAN & RAIL TRAFFIC", SHELL_FONT_DISPLAY, 26.0f, SHELL_WHITE);
+
+		auto crowds_label = [](MapSettings::CrowdsOverride v) -> char const * {
+			switch (v) {
+			case MapSettings::CrowdsOverride::NONE:   return "Off (None)";
+			case MapSettings::CrowdsOverride::SPARSE: return "Sparse (Low)";
+			case MapSettings::CrowdsOverride::RICH:   return "Rich (High)";
+			case MapSettings::CrowdsOverride::AUTO:
+			default:                                  return "Auto (theatre default)";
+			}
+		};
+		auto override_label = [](MapSettings::OverrideChoice v) -> char const * {
+			switch (v) {
+			case MapSettings::OverrideChoice::YES:  return "Enabled (yes)";
+			case MapSettings::OverrideChoice::NO:   return "Disabled (no)";
+			case MapSettings::OverrideChoice::AUTO:
+			default:                                return "Auto (theatre default)";
+			}
+		};
+		auto brake_label = [](MapSettings::OverrideChoice v) -> char const * {
+			switch (v) {
+			case MapSettings::OverrideChoice::YES:  return "Brake for heavy (yes)";
+			case MapSettings::OverrideChoice::NO:   return "Crush on track (no)";
+			case MapSettings::OverrideChoice::AUTO:
+			default:                                return "Auto (theatre default)";
+			}
+		};
+
+		Fit_Field(canvas, COL0_X + pad_in, py + 738.0f, nw, "Urban crowds ([Weather] Crowds)", SHELL_FONT_MONO, 21.0f, SHELL_MUTED);
+		Pick_Field(ID_URBAN_CROWDS, 0, COL0_X + pad_in, py + 770.0f, nw, 58.0f, crowds_label(Draft.Urban.Crowds));
+		Tip(COL0_X + pad_in, py + 770.0f, nw, 58.0f, "Overrides pedestrian and civic crowd density for this map. Auto uses theatre defaults.");
+
+		Fit_Field(canvas, px, py + 738.0f, nw, "Urban director ([UrbanDirector])", SHELL_FONT_MONO, 21.0f, SHELL_MUTED);
+		Pick_Field(ID_URBAN_DIRECTOR, 0, px, py + 770.0f, nw, 58.0f, override_label(Draft.Urban.UrbanDirector));
+		Tip(px, py + 770.0f, nw, 58.0f, "Enables or disables the urban traffic, geofence, and crowd coordinator for this map.");
+
+		Fit_Field(canvas, COL0_X + pad_in, py + 856.0f, nw, "Ambient trains ([RailTraffic])", SHELL_FONT_MONO, 21.0f, SHELL_MUTED);
+		Pick_Field(ID_RAIL_TRAFFIC, 0, COL0_X + pad_in, py + 888.0f, nw, 58.0f, override_label(Draft.Urban.RailTraffic));
+		Tip(COL0_X + pad_in, py + 888.0f, nw, 58.0f, "Overrides whether ambient trains run on this map's railway corridors.");
+
+		Fit_Field(canvas, px, py + 856.0f, nw, "Train heavy braking (BrakeForHeavy)", SHELL_FONT_MONO, 21.0f, SHELL_MUTED);
+		Pick_Field(ID_RAIL_BRAKE_HEAVY, 0, px, py + 888.0f, nw, 58.0f, brake_label(Draft.Urban.BrakeForHeavy));
+		Tip(px, py + 888.0f, nw, 58.0f, "Controls whether trains brake for heavy vehicles/MCVs on tracks or crush them.");
+
+		Fit_Field(canvas, COL0_X + pad_in, py + 974.0f, COL0_W - pad_in * 2.0f,
+			"Auto omits the override so theatre defaults apply; [UrbanGeofences] stays untouched.", SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
+
 		// Right panel: all 14 [SpecialFlags].
 		Shell_Open_Ground(canvas, COL1_X, py, COL1_W, ph);
 		Fit_Field(canvas, COL1_X + pad_in, py + 24.0f, COL1_W - pad_in * 2.0f, "SPECIAL FLAGS", SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE);
@@ -1093,6 +1196,23 @@ private:
 
 		Fit_Field(canvas, COL1_X + pad_in, py + 596.0f, COL1_W - pad_in * 2.0f,
 			"In skirmish and multiplayer, lobby rules can override these flags.", SHELL_FONT_BODY, 23.0f, SHELL_MUTED);
+
+		Shell_Row_Rule(canvas, COL1_X + pad_in, py + 660.0f, COL1_W - pad_in * 2.0f);
+		Fit_Field(canvas, COL1_X + pad_in, py + 686.0f, COL1_W - pad_in * 2.0f, "ROAD TRAFFIC & RESPONDERS", SHELL_FONT_DISPLAY, 26.0f, SHELL_WHITE);
+
+		float const rw = (COL1_W - pad_in * 2.0f - 36.0f) * 0.5f;
+		float const rpx = COL1_X + pad_in + rw + 36.0f;
+
+		Fit_Field(canvas, COL1_X + pad_in, py + 738.0f, rw, "Ambient cars ([RoadTraffic] Enabled)", SHELL_FONT_MONO, 21.0f, SHELL_MUTED);
+		Pick_Field(ID_ROAD_TRAFFIC, 0, COL1_X + pad_in, py + 770.0f, rw, 58.0f, override_label(Draft.Urban.RoadTraffic));
+		Tip(COL1_X + pad_in, py + 770.0f, rw, 58.0f, "Overrides whether ambient civilian cars drive on this map's paved roads.");
+
+		Fit_Field(canvas, rpx, py + 738.0f, rw, "Responders ([RoadTraffic] Responders)", SHELL_FONT_MONO, 21.0f, SHELL_MUTED);
+		Pick_Field(ID_ROAD_RESPONDERS, 0, rpx, py + 770.0f, rw, 58.0f, override_label(Draft.Urban.RoadResponders));
+		Tip(rpx, py + 770.0f, rw, 58.0f, "Controls whether police, fire rescue, and ambulance responders dispatch on this map.");
+
+		Fit_Field(canvas, COL1_X + pad_in, py + 860.0f, COL1_W - pad_in * 2.0f,
+			"Auto omits the override so theatre and lobby defaults apply.", SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
 	}
 
 	void Render_Mission(ShellCanvasClass & canvas)

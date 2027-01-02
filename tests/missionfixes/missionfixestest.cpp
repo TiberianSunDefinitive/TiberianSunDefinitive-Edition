@@ -153,7 +153,7 @@ int main(void)
 
 	// Engineer capture of allied passive/neutral tech buildings and campaign objectives (17a, 17b).
 	using TechCapture::Engineer_Can_Capture_Ally;
-	Check(Engineer_Can_Capture_Ally(true, true, false, true, false), "an allied neutral tech building (CITY19/CA0008/CAHOSP) is capturable");
+	Check(Engineer_Can_Capture_Ally(true, true, false, true, false), "an allied neutral tech building (CAMACH/CA0008/CAHOSP) is capturable");
 	Check(Engineer_Can_Capture_Ally(true, false, true, true, false), "a capturable campaign objective reverted to Neutral (GDI3B CA0004) stays capturable");
 	Check(!Engineer_Can_Capture_Ally(true, true, false, false, false), "an active allied faction building is repaired instead of captured");
 	Check(!Engineer_Can_Capture_Ally(true, true, true, true, true), "a building already owned by the engineer's own house is never captured");
@@ -178,6 +178,27 @@ int main(void)
 	Check(!Can_ConYard_Redeploy(true, true, false, true), "campaign keeps MCVDeploy=no maps blocked even if skirmish MCVRedeploy is on");
 	Check(Can_ConYard_Redeploy(true, false, false, true) && !Can_ConYard_Redeploy(true, false, true, false), "skirmish/MP uses MCVRedeploy");
 	Check(!Can_ConYard_Redeploy(false, true, true, true), "AI construction yards do not player-redeploy");
+
+	// Name-keyed tech structure classification: CAMACH is the Tech Mech Bay; ABAN16/CITY19 are plain gas stations again.
+	using TechCapture::Tech_Name_Flags_For;
+	Check(Tech_Name_Flags_For("CAMACH") == (TechCapture::TECHNAME_MACHINE_SHOP | TechCapture::TECHNAME_MECH_BAY),
+		"CAMACH carries both machine-shop and mech-bay flags");
+	Check(Tech_Name_Flags_For("camach") == (TechCapture::TECHNAME_MACHINE_SHOP | TechCapture::TECHNAME_MECH_BAY),
+		"CAMACH tech-name lookup is case-insensitive");
+	Check(Tech_Name_Flags_For("ABAN16") == 0 && Tech_Name_Flags_For("aban16") == 0,
+		"ABAN16 no longer carries any tech mech-bay flag");
+	Check(Tech_Name_Flags_For("CITY19") == 0 && Tech_Name_Flags_For("city19") == 0,
+		"CITY19 no longer carries any tech mech-bay flag");
+	Check(Tech_Name_Flags_For("CA0008") == TechCapture::TECHNAME_MUTANT_HOVEL && Tech_Name_Flags_For("CA0009") == 0,
+		"CA0008 is the mutant hovel while CA0009 stays plain civilian");
+	Check(Tech_Name_Flags_For("CASENSOR") == TechCapture::TECHNAME_CIVILIAN_ARRAY && Tech_Name_Flags_For("CAARAY") == 0,
+		"CASENSOR is the threat-sensor array while CAARAY stays plain civilian");
+	Check(Tech_Name_Flags_For("CAHOSP") == TechCapture::TECHNAME_HOSPITAL
+		&& Tech_Name_Flags_For("HOSP") == TechCapture::TECHNAME_HOSP
+		&& Tech_Name_Flags_For("CAOIILD") == TechCapture::TECHNAME_OIL_DERRICK,
+		"hospital and oil-derrick tech name flags stay intact");
+	Check(Tech_Name_Flags_For(nullptr) == 0 && Tech_Name_Flags_For("") == 0 && Tech_Name_Flags_For("CITY01") == 0,
+		"null, empty and plain civilian building names return no tech flags");
 
 	return(Failures == 0 ? 0 : 1);
 }

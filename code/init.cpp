@@ -61,6 +61,9 @@
 #include "menutheme.h"
 #include "msgbox.h"
 #include "replaymeta.h"
+#include "updater/update_config.h"
+#include "cutscenepath.h"
+#include "updater/update_service.h"
 #include "winstub.h"
 
 #include "init.h"
@@ -99,6 +102,7 @@ static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer);
 #include "autosave.h"
 #include "beacon.h"
 #include "flare.h"
+#include "fpscamera.h"
 #include "devsuite.h"
 #include "dropmode.h"
 #include "horde.h"
@@ -118,6 +122,7 @@ static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer);
 #include "cell.h"
 #include "chat.h"
 #include "cliprecorder.h"
+#include "perfmon.h"
 #include "command.h"
 #include "computerlevel.h"
 #include "conquer.h"
@@ -238,6 +243,7 @@ static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer);
 #include "vqoption.h"
 #include "wave.h"
 #include "waypoint.h"
+#include "voxmeta.h"
 #include "winstub.h"
 #include "worlddom.h"
 #include "wsproto.h"
@@ -254,7 +260,6 @@ static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer);
 #include <unordered_set>
 #include <vector>
 
-extern VoxelDataStruct DropPodVoxel;
 
 struct ChooseCampaignStruct {
 	CampaignType ChosenCampaign;
@@ -301,6 +306,7 @@ static void Init_Mouse(void);
 static bool Bootstrap(void);
 static bool Init_Bulk_Data(void);
 static void Init_Keys(void);
+static void Init_VoxMeta(void);
 static bool Init_Rules(void);
 static void Init_Commands(void);
 static CampaignType Choose_Campaign(void);
@@ -473,6 +479,7 @@ int Init_Game(int , char * [])
 	DebugString("Reading Game Settings\n");
 	Options.Load_Settings();
 	SaveManager.Autosave.Set_Interval(Options.AutoSaveInterval);
+	UpdateService::Instance().Start_Background_Startup_Check();
 	// Start building the holotable globe immediately in parallel with bulk data loading.
 	if (!Spawner_Is_Requested() && Shell_Menu_Wanted() && Shell_Holo_Available()) {
 		HoloShellClass::Get().Start_Globe();
@@ -607,6 +614,8 @@ int Init_Game(int , char * [])
 	**	Find and process any rules for this game.
 	*/
 	DebugString("Init Rules\n");
+
+	Init_VoxMeta();
 
 	if (!Init_Rules()) {
 		DebugString("Failed to initialize Rules!\n");
@@ -1113,6 +1122,36 @@ static CampaignType Choose_Campaign(void)
 /// language override files, and seeds the multiplayer defaults from the rules just read.
 /// </summary>
 /// <returns>bool; Were the rules loaded successfully?</returns>
+static void Init_VoxMeta(void)
+{
+	VoxMeta::Global().Clear();
+	CCFileClass file("VOXMETA.INI");
+	if (!file.Is_Available()) {
+		DebugString("VOXMETA.INI not found; voxel-free fallback metadata disabled.\n");
+		return;
+	}
+	CCINIClass ini;
+	if (!ini.Load(file, false)) {
+		DebugString("Failed to load VOXMETA.INI; voxel-free fallback metadata disabled.\n");
+		return;
+	}
+	for (auto const & sec : ini.SectionList) {
+		if (!sec || sec->Section.empty()) {
+			continue;
+		}
+		VoxMeta::Entry entry;
+		for (auto const & ent : sec->EntryList) {
+			if (!ent || ent->Entry.empty()) {
+				continue;
+			}
+			VoxMeta::Apply_Key_Value(entry, ent->Entry, ent->Value);
+		}
+		VoxMeta::Global().Set(sec->Section, entry);
+	}
+	DebugString("Loaded VOXMETA.INI (%zu entries).\n", VoxMeta::Global().Size());
+}
+
+
 static bool Init_Rules(void)
 {
 	DynamicVectorClass<CCINIClass*> Rules;
@@ -1640,6 +1679,11 @@ restart:
 				**	Exit to DOS.
 				*/
 				case SEL_EXIT: {
+						if (UpdateService::Instance().Is_Exit_Requested()) {
+							Theme.Stop();
+							return(false);
+						}
+
 						Theme.Stop(true);
 
 						int timeout = (TickCount + 50 * TIMER_SECOND);
@@ -2017,7 +2061,16 @@ bool Parse_Command_Line(int argc, char * argv[])
 	Debug_Unshroud = false;
 #endif
 
+	UpdateConfig::Global().Capture_Relaunch_Args(argc, argv);
+
 	for (int index = 1; index < argc; index++) {
+		if (UpdateConfig::Global().Try_Parse_Cli_Arg(index, argc, argv)) {
+			continue;
+		}
+		if (CutscenePath::Try_Parse_Cli_Arg(CutscenePath::Global(), index, argc, argv)) {
+			continue;
+		}
+
 		char arg_string[512];
 		char * string = arg_string;		// Pointer to argument.
 
@@ -2588,22 +2641,6 @@ static bool Init_One_Time_Systems(void)
 	SpotLightClass::One_Time();
 	IonBlastClass::One_Time();
 
-	CCFileClass dropvxl("DPOD.VXL");
-	DropPodVoxel.VoxLib = new VoxelLibrary(dropvxl);
-
-	if (DropPodVoxel.VoxLib == NULL) {
-		DebugString("Failed to create VoxLib!\n");
-		return(false);
-	}
-
-	CCFileClass dropmot("DPOD.HVA");
-	DropPodVoxel.MotLib = new MotionLibrary(dropmot);
-
-	if (DropPodVoxel.MotLib == NULL) {
-		DebugString("Failed to create MotLib!\n");
-		return(false);
-	}
-
 	return(true);
 }
 
@@ -3028,6 +3065,7 @@ static bool Init_Secondary_Mixfiles(void)
 					DebugString("Startup failed: corrupt archive %s\n", found);
 					return(false);
 				}
+				CutscenePath::Record_Local_Movie_Mix(found);
 				continue;
 			}
 
@@ -3039,10 +3077,14 @@ static bool Init_Secondary_Mixfiles(void)
 			}
 
 			MoviesMixLocal.Add(mix);
+			CutscenePath::Record_Local_Movie_Mix(found);
 		}
 	}
 
-	if (MoviesMix == NULL) {
+	CutscenePath::Mount_External_Movies();
+	CutscenePath::Refresh_Intro_Aliases();
+
+	if (MoviesMix == NULL && CutscenePath::Active_External_Dir().empty()) {
 		(void)ArchiveStartup::Evaluate(ArchiveStartup::ArchiveRole::MoviesBase, ArchiveStartup::ArchivePresence::Missing, false, audio_active);
 	}
 
@@ -3157,7 +3199,25 @@ static bool Bootstrap(void)
 	 */
 	CCFileClass vplfile("voxels.vpl");
 	int vplres = VoxelDrawSystem::Load_VPL_File(vplfile);
-	assert(vplres == 0);
+	if (vplres != 0) {
+		extern int VPLRemapStart;
+		extern int VPLRemapEnd;
+		extern int VPLLUTCount;
+		DebugString("Warning: VOXELS.VPL failed to load (err=%d); using neutral fallback table.\n", vplres);
+		for (unsigned i = 0; i < VOXEL_PALETTE_SIZE; ++i) {
+			VoxelRGBColors[i].Red = static_cast<unsigned char>(i);
+			VoxelRGBColors[i].Green = static_cast<unsigned char>(i);
+			VoxelRGBColors[i].Blue = static_cast<unsigned char>(i);
+		}
+		for (unsigned row = 0; row < MAX_PALETTE_LOOKUP_ENTRIES; ++row) {
+			for (unsigned i = 0; i < VOXEL_PALETTE_SIZE; ++i) {
+				VoxelPaletteTranslateTable[row][i] = static_cast<unsigned char>(i);
+			}
+		}
+		VPLRemapStart = 16;
+		VPLRemapEnd = 31;
+		VPLLUTCount = MAX_PALETTE_LOOKUP_ENTRIES;
+	}
 
 	for (int i = 0; i < ARRAY_SIZE(VoxelRGBColors); i++) {
 		VoxelPalette[i] = RGBClass(VoxelRGBColors[i].Red, VoxelRGBColors[i].Green, VoxelRGBColors[i].Blue);
@@ -3895,7 +3955,7 @@ int Main_Menu(unsigned int timeout)
 		SetFocus(MainWindow);
 
 		do {
-			if (OwnerDraw::Dialog_Message_Handler() == true) {
+			if (OwnerDraw::Dialog_Message_Handler() == true || UpdateService::Instance().Is_Exit_Requested()) {
 				retval = SEL_EXIT;
 			}
 
@@ -5931,6 +5991,48 @@ class ClipSaveBufferCommandClass : public CommandClass
 };
 
 
+class PerfMonitorCycleCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("PerfMonitorCycle");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Cycle Performance Monitor");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Cycle the performance overlay through Off, Compact, Graphs, and Full.");
+		}
+		virtual void Execute(void) const {
+			PerfMon::Cycle_Mode();
+		}
+};
+
+
+class PerfMonitorLogToggleCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("PerfMonitorLogToggle");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Toggle Performance Logging");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Start or stop writing a CSV and summary JSON telemetry log in Debug\\PerfLogs.");
+		}
+		virtual void Execute(void) const {
+			PerfMon::Toggle_Logging();
+		}
+};
+
+
 /// <summary>
 /// Plays the nearest allowed track in the given direction and names it on screen.
 /// </summary>
@@ -7168,6 +7270,7 @@ static void Apply_Default_Hotkeys(std::unordered_set<std::string> const * unboun
 	claim(KN_KEYPAD_PLUS, "ObserverZoomIn");
 	claim(KN_KEYPAD_MINUS, "ObserverZoomOut");
 	claim(KN_KEYPAD_ASTERISK, "CameraZoomReset");
+	claim(KN_BACKSLASH, "ToggleFpsView");
 	claim(KN_B, "PlaceBeacon");
 	claim(KN_L, "SetDropZone");
 	claim(KN_K, "DropshipBay");
@@ -7191,6 +7294,8 @@ static void Apply_Default_Hotkeys(std::unordered_set<std::string> const * unboun
 	claim((KeyNumType)(KN_F11 | KN_CTRL_BIT | KN_SHIFT_BIT), "ScreenCaptureArea");
 	claim((KeyNumType)(KN_F9 | KN_SHIFT_BIT), "ClipRecordToggle");
 	claim((KeyNumType)(KN_F10 | KN_SHIFT_BIT), "ClipSaveBuffer");
+	claim((KeyNumType)(KN_F12 | KN_SHIFT_BIT), "PerfMonitorCycle");
+	claim((KeyNumType)(KN_F12 | KN_CTRL_BIT | KN_SHIFT_BIT), "PerfMonitorLogToggle");
 
 	claim(KN_Q, "SidebarTab1");
 	claim(KN_W, "SidebarTab2");
@@ -7369,6 +7474,8 @@ static void Init_Commands(void)
 	AllCommands.Add(new ScreenCaptureAreaCommandClass);
 	AllCommands.Add(new ClipRecordToggleCommandClass);
 	AllCommands.Add(new ClipSaveBufferCommandClass);
+	AllCommands.Add(new PerfMonitorCycleCommandClass);
+	AllCommands.Add(new PerfMonitorLogToggleCommandClass);
 
 	AllCommands.Add(new PrevThemeCommandClass);
 	AllCommands.Add(new NextThemeCommandClass);
@@ -7406,6 +7513,7 @@ static void Init_Commands(void)
 	AllCommands.Add(zoomoutcmd);
 	const CommandClass * zoomresetcmd = new CameraZoomResetCommandClass;
 	AllCommands.Add(zoomresetcmd);
+	AllCommands.Add(FpsCamera::Create_Toggle_Command());
 
 	const CommandClass * beaconcmd = Beacon_Create_Command();	// "PlaceBeacon" (beacon.h).
 	AllCommands.Add(beaconcmd);

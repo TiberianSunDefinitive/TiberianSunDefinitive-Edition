@@ -10,6 +10,7 @@
 // Stage 3 of the computer player: spending through team picks, the learning signal, the first-wave deadline, the record.
 
 #include "aiattack.h"
+#include "aibase.h"
 
 #include <cstdio>
 
@@ -205,6 +206,13 @@ int main(void)
 	Record one;
 	Check(Read(one, first) && first.At_End() && one.StartMoney == 25000 && one.LowMoney == 25000 && one.Deadline == 12000 &&
 		one.Teams.size() == 1, "a version 1 record loads with its start money as the minimum");
+
+	// Passive-owner kill credit exclusion (22-urban-ai): skirmish teams never earn Destroyed credit for Neutral traffic/trains.
+	Check(!AIBase::Active_Enemy_Owner(false, true, false), "skirmish: killing passive Neutral unit earns no attack trigger credit");
+	Check(AIBase::Active_Enemy_Owner(false, false, false), "skirmish: killing active enemy earns attack trigger credit");
+	Check(!AIBase::Active_Enemy_Owner(true, false, false), "skirmish: allied kill earns no attack trigger credit");
+	Check(AIBase::Active_Enemy_Owner(false, true, true), "campaign: passive house kill handling stays identical");
+	Check(RECORD_VERSION == 2u, "attack record version unchanged (zero AIMemory change)");
 
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

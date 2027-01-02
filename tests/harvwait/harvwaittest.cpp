@@ -49,6 +49,7 @@ struct World
 	bool Closed[SIZE][SIZE] = {};
 	bool Claim[SIZE][SIZE] = {};
 	bool Busy[SIZE][SIZE] = {};
+	bool Rail[SIZE][SIZE] = {};
 	int MinX = LO;
 
 	World()
@@ -69,10 +70,17 @@ struct World
 	void Open_Box(int x0, int y0, int x1, int y1) { for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) Open_Up(x, y); }
 	void Mark_Claim(Point p) { if (Inside(p.X, p.Y)) Claim[p.X - LO][p.Y - LO] = true; }
 	void Mark_Busy(int x, int y) { if (Inside(x, y)) Busy[x - LO][y - LO] = true; }
+	void Mark_Rail(int x, int y) { if (Inside(x, y)) Rail[x - LO][y - LO] = true; }
 
 	bool Open(int x, int y) const { return(Inside(x, y) && x >= MinX && !Closed[x - LO][y - LO]); }
 	bool Claimed(int x, int y) const { return(Inside(x, y) && Claim[x - LO][y - LO]); }
-	bool Stand(int x, int y) const { return(Inside(x, y) && !Busy[x - LO][y - LO]); }
+	bool Is_Rail(int x, int y) const { return(Inside(x, y) && Rail[x - LO][y - LO]); }
+	bool Is_Rail_Adjacent(int x, int y) const
+	{
+		return(Is_Rail(x + 1, y) || Is_Rail(x - 1, y) || Is_Rail(x, y + 1) || Is_Rail(x, y - 1));
+	}
+	bool Stand(int x, int y) const { return(Inside(x, y) && !Busy[x - LO][y - LO] && !Rail[x - LO][y - LO]); }
+	bool Stand_Rail_Clear(int x, int y) const { return(Stand(x, y) && !Is_Rail_Adjacent(x, y)); }
 };
 
 
@@ -464,6 +472,94 @@ int main()
 		Check(!big && !pad, "oversized footprint or pad outside it: not surveyed");
 		Check(HarvWait::Pick(grid, req, [](int, int) { return(true); }, [](int, int) { return(false); }, p) == Status::Unsupported,
 			"Pick on an invalid grid says Unsupported");
+	}
+
+	{
+		// LAND_RAILROAD / LAND_TUNNEL exclusion (AI-20): a railway runs directly across the bib/mouth approach.
+		// Harvesters may still drive across open tracks to dock, but no queued harvester may wait on a rail cell.
+		World world;
+		for (int y = WY0; y <= WY1; y++) {
+			world.Mark_Rail(4, y);
+		}
+		world.Mark_Rail(3, -1);
+		world.Mark_Rail(3, 3);
+		HarvWait::Grid grid;
+		Survey(world, grid);
+		Check(HarvWait::Reachable(grid, FAR_AWAY), "railway beside dock: dock remains reachable across tracks");
+
+		Point line[16];
+		bool all = true;
+		bool off_rail = true;
+		bool distinct = true;
+		for (int n = 0; n < 16; n++) {
+			if (Pick(world, FAR_AWAY, line[n]) != Status::Ok) {
+				all = false;
+				break;
+			}
+			off_rail &= !world.Is_Rail(line[n].X, line[n].Y);
+			for (int m = 0; m < n; m++) {
+				distinct &= !Same(line[m], line[n]);
+			}
+			world.Mark_Claim(line[n]);
+		}
+		Check(all && distinct, "railway beside dock: sixteen harvesters all find distinct waiting spots");
+		Check(off_rail, "railway beside dock: no waiting harvester is placed on LAND_RAILROAD");
+
+		// A harvester currently standing on a rail cell beside an open dock is moved off the tracks.
+		Point moved;
+		Check(Pick(world, Point{4, -1}, moved) == Status::Ok && !world.Is_Rail(moved.X, moved.Y),
+			"railway beside dock: harvester on tracks is relocated off LAND_RAILROAD");
+	}
+
+	{
+		// Sealed dock ringed by LAND_RAILROAD / LAND_TUNNEL on the nearest outside cells: Park skips tracks.
+		World world;
+		world.Close_Box(2, -1, 4, -1);
+		world.Close_Box(4, 0, 4, 2);
+		world.Close_Box(2, 3, 4, 3);
+		world.Mark_Rail(1, -1);
+		world.Mark_Rail(1, 3);
+		Point p;
+		Check(Park(world, FAR_AWAY, p) && !world.Is_Rail(p.X, p.Y),
+			"sealed dock with tracks outside: Park skips LAND_RAILROAD / LAND_TUNNEL");
+		Check(Park(world, Point{1, -1}, p) && !world.Is_Rail(p.X, p.Y),
+			"sealed dock: harvester standing on tracks parks off LAND_RAILROAD");
+	}
+
+	{
+		// Two-pass rail-crossing-adjacent wait buffer: prefer spots not orthogonally adjacent to LAND_RAILROAD
+		// when clear spots exist, falling back cleanly when boxed in next to tracks.
+		World world;
+		for (int y = WY0; y <= WY1; y++) {
+			world.Mark_Rail(5, y);
+		}
+		HarvWait::Grid grid;
+		Survey(world, grid);
+		auto pick_buffered = [&](World const & w, Point self, Point & out) -> Status {
+			HarvWait::Grid g;
+			Survey(w, g);
+			HarvWait::Request const req = Make_Request(w, self);
+			auto claimed = [&w](int x, int y) { return(w.Claimed(x, y)); };
+			Status const s1 = HarvWait::Pick(g, req, [&w](int x, int y) { return(w.Stand_Rail_Clear(x, y)); }, claimed, out);
+			if (s1 == Status::Ok) {
+				return(s1);
+			}
+			return(HarvWait::Pick(g, req, [&w](int x, int y) { return(w.Stand(x, y)); }, claimed, out));
+		};
+		Point p;
+		Check(pick_buffered(world, FAR_AWAY, p) == Status::Ok && !world.Is_Rail(p.X, p.Y) && !world.Is_Rail_Adjacent(p.X, p.Y),
+			"crossing buffer: skips cells orthogonally adjacent to LAND_RAILROAD when clear spots exist");
+
+		// When only rail-adjacent spots remain open, fallback still picks a non-rail spot rather than stalling.
+		World tight;
+		tight.Close_Box(WX0, WY0, WX1, WY1);
+		tight.Open_Up(2, 1);
+		tight.Open_Box(3, 0, 5, 2);
+		tight.Open_Up(4, -1);
+		tight.Open_Up(5, -1);
+		tight.Mark_Rail(5, -1);
+		Check(pick_buffered(tight, Point{3, 1}, p) == Status::Ok && Same(p, Point{4, -1}) && !tight.Is_Rail(p.X, p.Y),
+			"crossing buffer: falls back to rail-adjacent non-rail spot when boxed in");
 	}
 
 	std::printf("%s\n", Failures == 0 ? "all checks passed" : "CHECKS FAILED");

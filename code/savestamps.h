@@ -337,8 +337,12 @@ inline constexpr unsigned int Building_Level = 0x000278;
 /// stands, the pads are given out by where the aircraft are bound for, and the vents are read from the map's file.
 inline constexpr unsigned int Turns_Posts_Pads = 0x000279;
 
+/// Unified deterministic UrbanDirector blackboard and UrbanGeofence primitives (urbandirector.h, urbangeofence.h).
+/// Older saves load with UrbanDirector inactive/default until initialized.
+inline constexpr unsigned int Urban_Director = 0x00027A;
+
 /// The newest stamp this build writes.
-inline constexpr unsigned int Newest = Turns_Posts_Pads;
+inline constexpr unsigned int Newest = Urban_Director;
 
 /// Reports whether a save carrying this stamp is one this build lists and tries to load.
 inline constexpr bool Is_Known(unsigned int stamp)

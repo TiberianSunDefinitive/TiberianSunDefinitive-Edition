@@ -9,6 +9,7 @@
 
 // Stage 6 of the computer player: learning within a match (evidence, the one formula, sides, crossings, times, the record).
 
+#include "aibase.h"
 #include "ailearn.h"
 
 #include <algorithm>
@@ -333,6 +334,24 @@ int main(void)
 	AIBlock::Reader in_short(out.Bytes.data(), out.Bytes.size() - 4);
 	Record cut;
 	Check(!Read(cut, in_short) && Empty(cut), "a cut record loads empty");
+
+	// Urban Tokyo survivability (22-urban-ai): rail-only ZoneConnection filtering, garrison Known_Defence, passive exclusion.
+	Check(!AIBase::Is_Rail_Only_Endpoint(false, false, false, false, false, false, false, false), "rail filter: road bridge/tunnel endpoint stays passable");
+	Check(AIBase::Is_Rail_Only_Endpoint(true, false, false, false, false, false, false, false), "rail filter: rejects LAND_RAILROAD endpoint");
+	Check(AIBase::Is_Rail_Only_Endpoint(false, true, false, false, false, false, false, false), "rail filter: rejects elevated rail overlay");
+	Check(AIBase::Is_Rail_Only_Endpoint(false, false, true, false, false, false, false, false), "rail filter: rejects rail bridge overlay");
+	Check(AIBase::Is_Rail_Only_Endpoint(false, false, false, true, false, false, false, false), "rail filter: rejects Is_ElevRail_Tunnel");
+	Check(AIBase::Is_Rail_Only_Endpoint(false, false, false, false, true, false, false, false), "rail filter: rejects FURTHER_STONE/LIT_RAIL_TUNNELS");
+	Check(AIBase::Is_Rail_Only_Endpoint(false, false, false, false, false, true, false, false), "rail filter: rejects NarrowHigh::Is_Rail_Deck");
+	Check(AIBase::Is_Rail_Only_Endpoint(false, false, false, false, false, false, true, false), "rail filter: rejects NarrowHigh rail span anchor");
+	Check(AIBase::Is_Rail_Only_Endpoint(false, false, false, false, false, false, false, true), "rail filter: rejects Is_Tile_Train_Bridge");
+	Check(AIBase::Is_Rail_Only_Crossing(false, false, true) && !AIBase::Is_Rail_Only_Crossing(false, false, false),
+		"rail filter: rejects rail deck crossing while preserving road crossings");
+	Check(AIBase::Building_Is_Armed(false, true) && AIBase::Building_Effective_Worth(0, 1200, true) == 1800,
+		"garrison: Known_Defence values garrisoned skyscraper at 1.5x occupant cost");
+	Check(!AIBase::Active_Enemy_Owner(false, true, false) && AIBase::Active_Enemy_Owner(false, true, true),
+		"passive: Note_Kill ignores Neutral passive killers in skirmish, keeps campaign identical");
+	Check(RECORD_VERSION == 2u, "learn record version unchanged (zero AIMemory change)");
 
 	std::printf("\n%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

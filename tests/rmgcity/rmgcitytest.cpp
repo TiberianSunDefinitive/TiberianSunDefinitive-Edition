@@ -823,9 +823,300 @@ static void Verify_Rail_Harbor_And_Airport_Reserves(RMGSymmetry::Mode mode, char
 		label, p.Stats.RailReserveCells, p.Stats.HarborReserveCells, p.Stats.AirportReserveCells, airport_road_contacts, p.Stats.TotalPlacements);
 }
 
+static void Verify_Carve_Corridor_NonSquare()
+{
+	RMGCity::Catalog const cat = Build_Sample_Catalog();
+	RMGCity::PlanInput in;
+	in.Width = 110;
+	in.Height = 76;
+	in.LocalX = 4;
+	in.LocalY = 4;
+	in.LocalW = 102;
+	in.LocalH = 68;
+	in.Symmetry = RMGSymmetry::Mode::None;
+	in.CenterSum = 2 * in.LocalX + in.LocalW - 1;
+	in.StartParkRadius = 7;
+	in.BlockSize = 8;
+	in.MaxPaletteKinds = 24;
+	in.AlikeRoom = 5;
+	size_t const N = size_t(in.Width) * size_t(in.Height);
+	in.WaterMask.assign(N, 0);
+	in.HillMask.assign(N, 0);
+	in.BlockedMask.assign(N, 0);
+	in.Starts.push_back(RMGSymmetry::Point{ 18, 56 });
+	in.Starts.push_back(RMGSymmetry::Point{ 90, 20 });
+
+	std::mt19937 rng(5150);
+	auto roll = [&](int lo, int hi) { return(lo >= hi ? lo : std::uniform_int_distribution<int>(lo, hi)(rng)); };
+	RMGCity::PlanResult const r = RMGCity::Plan_City_With_Palette(in, cat, roll);
+	RMGCity::PlanOutput const & p = r.Plan;
+
+	Check(p.Stats.StartsConnected, "CarveCorridor NonSquare: starts connected across non-square W != H grid");
+	Check(p.Stats.AvenueCells > 0 && p.Stats.WideRoadCells > 0 && p.Stats.NarrowRoadCells > 0,
+		"CarveCorridor NonSquare: builds intact NRD2 + NRD1 network");
+	Verify_Road_Tiles(in, p, "CarveCorridor NonSquare");
+}
+
+static void Verify_Wide_Junction_Rail_Preservation()
+{
+	RMGCity::Catalog const cat = Build_Sample_Catalog();
+	RMGCity::PlanInput in = Build_Map(RMGSymmetry::Mode::Rot180);
+	size_t const N = size_t(in.Width) * size_t(in.Height);
+	in.RailMask.assign(N, 0);
+
+	// cx0 = 49, cx1 = 50 -> wide_axes includes 49 (central 2x2 wide box at 49..50, 49..50) and 31/67 (step=9, wide_mod=2 -> d=18).
+	// 1) Run a straight EW rail right through y=50 across the central 2x2 box (49..50, 49..50) -> NS wide boulevard must stay intact NRD2!
+	for (int x = 14; x <= 44; ++x) {
+		in.RailMask[size_t(50) * size_t(in.Width) + size_t(x)] = 2;
+	}
+	// 2) Place a rail curve (value 1) at (33, 33) so its 2-cell RailReserveMask clips ONLY corner (31, 31) of the 2x2 wide box (30..31, 30..31).
+	in.RailMask[size_t(33) * size_t(in.Width) + size_t(33)] = 1;
+	// 3) Run another straight EW rail across y=32 so it touches the bottom row (31) of the 2x2 wide box (30..31, 30..31) at x=67..68.
+	for (int x = 60; x <= 78; ++x) {
+		in.RailMask[size_t(32) * size_t(in.Width) + size_t(x)] = 2;
+	}
+
+	std::mt19937 rng(6161);
+	auto roll = [&](int lo, int hi) { return(lo >= hi ? lo : std::uniform_int_distribution<int>(lo, hi)(rng)); };
+	RMGCity::PlanResult const r = RMGCity::Plan_City_With_Palette(in, cat, roll);
+	RMGCity::PlanOutput const & p = r.Plan;
+
+	Verify_Road_Tiles(in, p, "WideJuncRail Rot180");
+
+	// Recompute wide_axes identically to Plan_City to verify ZERO 1x1 NRD1 tiles exist inside ANY 2x2 wide junction box.
+	int const cx0 = in.CenterSum / 2;
+	int const cx1 = cx0 + (in.CenterSum & 1);
+	std::vector<int> wide_axes;
+	if ((in.CenterSum & 1) == 1) wide_axes.push_back(cx0);
+	int const step = in.BlockSize + 1;
+	for (int g_idx = 1, d = step; d < std::max(in.LocalW, in.LocalH); d += step, ++g_idx) {
+		if ((g_idx % 2) == 0) {
+			if (cx0 - d - 1 >= 0) wide_axes.push_back(cx0 - d - 1);
+			if (cx1 + d < std::max(in.Width, in.Height) - 1) wide_axes.push_back(cx1 + d);
+		}
+	}
+	bool any_nrd1_in_wide_box = false;
+	bool saw_intact_ns_crossing_box = false;
+	for (int y0 : wide_axes) {
+		if (y0 < 0 || y0 + 1 >= in.Height) continue;
+		for (int x0 : wide_axes) {
+			if (x0 < 0 || x0 + 1 >= in.Width) continue;
+			bool box_touches_rail = false;
+			int nrd2_ns_cells = 0;
+			for (int dy = 0; dy < 2; ++dy) {
+				for (int dx = 0; dx < 2; ++dx) {
+					size_t const k = size_t(y0 + dy) * size_t(in.Width) + size_t(x0 + dx);
+					if (p.RailReserveMask[k]) box_touches_rail = true;
+					if (p.RoadTiles[k].Kind == 1) any_nrd1_in_wide_box = true;
+					if (p.RoadTiles[k].Kind == 2 && p.RoadTiles[k].Piece == 1) ++nrd2_ns_cells;
+				}
+			}
+			if (box_touches_rail && nrd2_ns_cells == 4) saw_intact_ns_crossing_box = true;
+		}
+	}
+	Check(!any_nrd1_in_wide_box, "WideJuncRail: zero 2x2 wide junction boxes collapse into 1x1 NRD1 clumps");
+	Check(saw_intact_ns_crossing_box, "WideJuncRail: 2x2 wide box overlapping straight EW rail preserves intact 2-lane NS NRD2 crossing");
+}
+
+static void Verify_Crossing_Corners_And_Height_Cap_And_Rail_Lots(RMGSymmetry::Mode mode, int rail_y, int expected_yard_apron, char const * label)
+{
+	RMGCity::Catalog cat = Build_Sample_Catalog();
+	// Populate realistic ZHeight values matching YRPARITY.INI (tall skyscrapers >= 6 vs low-rise <= 4).
+	for (RMGCity::Entry & e : cat) {
+		if (e.Kind == "TKCRP1" || e.Kind == "TKCRP2" || e.Kind == "TKDPT1") e.ZHeight = 12;
+		else if (e.Kind == "TKZAK1" || e.Kind == "TKZAK2" || e.Kind == "TKZAK3" || e.Kind == "TKAKI1") e.ZHeight = 9;
+		else if (e.Kind == "TKMNS1" || e.Kind == "TKMNS2" || e.Kind == "TKAPR1" || e.Kind == "TKSHP1" || e.Kind == "TKGDIC" || e.Kind == "TKFIRE") e.ZHeight = 6;
+		else if (e.Kind == "TKPEN1" || e.Kind == "TKPEN2") e.ZHeight = 7;
+		else e.ZHeight = 3; // TKKNB1, TKIZK1, TKHOS1, TKKOBN, TKMIC1/2, TKSHRN, TKSLUC -> low-rise <= 4
+	}
+	// Inject 2-facing-only TKSTN1/TKSTN2 into the [City] catalog to verify M-07 blocks detached [City] station placements.
+	{
+		RMGCity::Entry e;
+		Check(RMGCity::Read_Entry("TKSTN1S,TKSTN1,S,4,2,civic,80,6,14", e), "parse TKSTN1S"); e.ZHeight = 7; cat.push_back(e);
+		Check(RMGCity::Read_Entry("TKSTN1E,TKSTN1,E,2,4,civic,80,6,14", e), "parse TKSTN1E"); e.ZHeight = 7; cat.push_back(e);
+		Check(RMGCity::Read_Entry("TKSTN2S,TKSTN2,S,3,1,civic,80,6,8", e), "parse TKSTN2S"); e.ZHeight = 6; cat.push_back(e);
+		Check(RMGCity::Read_Entry("TKSTN2E,TKSTN2,E,1,3,civic,80,6,8", e), "parse TKSTN2E"); e.ZHeight = 6; cat.push_back(e);
+	}
+
+	RMGCity::PlanInput in;
+	in.Width = 140;
+	in.Height = 140;
+	in.LocalX = 4;
+	in.LocalY = 4;
+	in.LocalW = 132;
+	in.LocalH = 132;
+	in.Symmetry = mode;
+	in.CenterSum = 2 * in.LocalX + in.LocalW - 1;
+	in.StartParkRadius = 8;
+	in.BlockSize = 8;
+	in.MaxPaletteKinds = 40;
+	in.AlikeRoom = 5;
+	size_t const N = size_t(in.Width) * size_t(in.Height);
+	in.WaterMask.assign(N, 0);
+	in.HillMask.assign(N, 0);
+	in.BlockedMask.assign(N, 0);
+	in.RailMask.assign(N, 0);
+
+	in.Starts.push_back(RMGSymmetry::Point{ 18, 18 });
+	in.Starts.push_back(RMGSymmetry::Point{ in.CenterSum - 18, in.CenterSum - 18 });
+	if (mode == RMGSymmetry::Mode::FourWay) {
+		in.Starts.push_back(RMGSymmetry::Point{ 18, in.CenterSum - 18 });
+		in.Starts.push_back(RMGSymmetry::Point{ in.CenterSum - 18, 18 });
+	}
+
+	// Long straight EW rail at rail_y (27..28 cells from start y=18 -> >= 18 start clearance!), spanning multiple NRD2 & NRD1 avenues.
+	for (int x = 10; x <= 78; ++x) {
+		in.RailMask[size_t(rail_y) * size_t(in.Width) + size_t(x)] = 2;
+	}
+
+	std::mt19937 rng1(8080), rng2(8080);
+	auto roll1 = [&](int lo, int hi) { return(lo >= hi ? lo : std::uniform_int_distribution<int>(lo, hi)(rng1)); };
+	auto roll2 = [&](int lo, int hi) { return(lo >= hi ? lo : std::uniform_int_distribution<int>(lo, hi)(rng2)); };
+	RMGCity::PlanResult const r = RMGCity::Plan_City_With_Palette(in, cat, roll1);
+	RMGCity::PlanResult const r2 = RMGCity::Plan_City_With_Palette(in, cat, roll2);
+	RMGCity::PlanOutput const & p = r.Plan;
+
+	Verify_Road_Tiles(in, p, label);
+	Check(p.ReservedRailLots.size() == r2.Plan.ReservedRailLots.size()
+		&& p.CrossingCornerMask == r2.Plan.CrossingCornerMask
+		&& p.RailFrontHeightCapMask == r2.Plan.RailFrontHeightCapMask,
+		(std::string(label) + ": rail lots, crossing corners, and front height cap are deterministic").c_str());
+
+	// 1. Verify all 4 LHT crossing corners around every NRD2 and NRD1 straight crossing are reserved and unobstructed.
+	int crossings_checked = 0;
+	bool all_corners_reserved = true;
+	for (int y = 0; y < in.Height; ++y) {
+		for (int x = 0; x < in.Width; ++x) {
+			size_t const k = size_t(y) * size_t(in.Width) + size_t(x);
+			if (!p.AvenueMask[k]) continue;
+			// Check symmetrically materialized rail cells via CrossingCornerMask around every straight crossing.
+			RMGCity::RoadTileStamp const rt = p.RoadTiles[k];
+			if (in.RailMask[k] == 2) {
+				if (rt.Kind == 2 && rt.SubTile == 0 && rt.Piece == 1) {
+					++crossings_checked;
+					int const cx[4] = { x - 1, x + 2, x - 1, x + 2 };
+					int const cy[4] = { y - 1, y - 1, y + 1, y + 1 };
+					for (int i = 0; i < 4; ++i) {
+						size_t const ck = size_t(cy[i]) * size_t(in.Width) + size_t(cx[i]);
+						if (!p.CrossingCornerMask[ck] || p.AvenueMask[ck] || p.PaveMask[ck] || p.WallMask[ck] || p.PlazaMask[ck]) {
+							all_corners_reserved = false;
+						}
+					}
+				} else if (rt.Kind == 1 && rt.Piece == 1) {
+					++crossings_checked;
+					int const cx[4] = { x - 1, x + 1, x - 1, x + 1 };
+					int const cy[4] = { y - 1, y - 1, y + 1, y + 1 };
+					for (int i = 0; i < 4; ++i) {
+						size_t const ck = size_t(cy[i]) * size_t(in.Width) + size_t(cx[i]);
+						if (!p.CrossingCornerMask[ck] || p.AvenueMask[ck] || p.PaveMask[ck] || p.WallMask[ck] || p.PlazaMask[ck]) {
+							all_corners_reserved = false;
+						}
+					}
+				}
+			}
+		}
+	}
+	Check(crossings_checked >= 2 && p.Stats.CrossingCornerCells >= crossings_checked * 4,
+		(std::string(label) + ": NRD2/NRD1 rail crossings found and corners tallied").c_str());
+	Check(all_corners_reserved,
+		(std::string(label) + ": all 4 LHT crossing corners reserved and free of roads/pavement/walls/plazas").c_str());
+
+	// 2. Verify front-side (+X/+Y) height cap (ZHeight <= 4), zero detached TKSTN1/2, and zero buildings on corners/lots.
+	Check(p.Stats.RailFrontCapCells > 0, (std::string(label) + ": 1..3-cell front-side height-cap band populated").c_str());
+	bool any_tall_in_front_cap = false;
+	bool any_detached_tkstn = false;
+	bool any_bldg_on_corner_or_lot = false;
+	int low_rise_in_front_cap = 0;
+	int tall_behind_rail = 0;
+	for (RMGCity::Placement const & pl : p.Placements) {
+		RMGCity::Entry const & e = r.Palette[size_t(pl.EntryIndex)];
+		if (e.Kind == "TKSTN1" || e.Kind == "TKSTN2") any_detached_tkstn = true;
+		bool touches_cap = false;
+		for (int dy = 0; dy < pl.H; ++dy) {
+			for (int dx = 0; dx < pl.W; ++dx) {
+				size_t const k = size_t(pl.Y + dy) * size_t(in.Width) + size_t(pl.X + dx);
+				if (p.CrossingCornerMask[k] || p.RailLotMask[k]) any_bldg_on_corner_or_lot = true;
+				if (p.RailFrontHeightCapMask[k]) touches_cap = true;
+			}
+		}
+		if (touches_cap) {
+			if (e.ZHeight > RMGCity::RAIL_FRONT_HEIGHT_CAP) any_tall_in_front_cap = true;
+			else ++low_rise_in_front_cap;
+		} else if (e.ZHeight > RMGCity::RAIL_FRONT_HEIGHT_CAP) {
+			++tall_behind_rail;
+		}
+	}
+	Check(!any_tall_in_front_cap, (std::string(label) + ": zero buildings with ZHeight > 4 in 1..3-cell front-side band").c_str());
+	Check(low_rise_in_front_cap > 0, (std::string(label) + ": low-rise buildings (ZHeight <= 4) still populate front-side lots").c_str());
+	Check(tall_behind_rail > 0, (std::string(label) + ": tall skyscrapers still populate outside front-side cap").c_str());
+	Check(!any_detached_tkstn, (std::string(label) + ": zero detached [City] TKSTN1/TKSTN2 placements").c_str());
+	Check(!any_bldg_on_corner_or_lot, (std::string(label) + ": zero buildings placed on crossing corners or reserved rail lots").c_str());
+
+	// 3. Verify Same-Side Paired Mirroring trackside station & yard lots + >= 18-cell start clearance.
+	int const copies = RMGSymmetry::Copy_Count(mode);
+	int station_lots = 0;
+	int yard_lots = 0;
+	bool yard_apron_ok = true;
+	bool same_side_ok = true;
+	bool clearance_ok = true;
+	bool lot_masks_clean = true;
+	for (RMGCity::RailLot const & lot : p.ReservedRailLots) {
+		if (lot.Kind == RMGCity::RailLotKind::STATION) {
+			++station_lots;
+		} else {
+			++yard_lots;
+			if (lot.Apron != expected_yard_apron) yard_apron_ok = false;
+		}
+		if (lot.Facing == RMGCity::Front::S) {
+			if (lot.Y != lot.TrackY + 1 + lot.Apron || lot.X != lot.TrackX || lot.W != lot.TrackLen) same_side_ok = false;
+		} else if (lot.Facing == RMGCity::Front::E) {
+			if (lot.X != lot.TrackX + 1 + lot.Apron || lot.Y != lot.TrackY || lot.H != lot.TrackLen) same_side_ok = false;
+		} else {
+			same_side_ok = false;
+		}
+		int const ex0 = (lot.Facing == RMGCity::Front::S) ? lot.TrackX : (lot.TrackX + 1);
+		int const ey0 = (lot.Facing == RMGCity::Front::S) ? (lot.TrackY + 1) : lot.TrackY;
+		int const ew = (lot.Facing == RMGCity::Front::S) ? lot.TrackLen : (lot.Apron + lot.W);
+		int const eh = (lot.Facing == RMGCity::Front::S) ? (lot.Apron + lot.H) : lot.TrackLen;
+		for (int dy = 0; dy < eh; ++dy) {
+			for (int dx = 0; dx < ew; ++dx) {
+				int const cx = ex0 + dx, cy = ey0 + dy;
+				size_t const ck = size_t(cy) * size_t(in.Width) + size_t(cx);
+				if (!p.RailLotMask[ck] || p.AvenueMask[ck] || p.PaveMask[ck] || p.CrossingCornerMask[ck]) lot_masks_clean = false;
+				for (RMGSymmetry::Point const & st : in.Starts) {
+					if (std::max(std::abs(cx - st.X), std::abs(cy - st.Y)) < RMGCity::RAIL_LOT_START_CLEAR) {
+						clearance_ok = false;
+					}
+				}
+			}
+		}
+	}
+	Check(station_lots >= copies && (station_lots % copies) == 0,
+		(std::string(label) + ": symmetric Same-Side Paired station lots reserved").c_str());
+	Check(yard_lots >= copies && (yard_lots % copies) == 0 && yard_apron_ok,
+		(std::string(label) + ": symmetric Same-Side Paired yard/depot lots reserved with expected apron").c_str());
+	if (mode == RMGSymmetry::Mode::FourWay) {
+		int s_count = 0, e_count = 0;
+		for (RMGCity::RailLot const & lot : p.ReservedRailLots) {
+			if (lot.Facing == RMGCity::Front::S) ++s_count;
+			if (lot.Facing == RMGCity::Front::E) ++e_count;
+		}
+		Check(s_count > 0 && s_count == e_count,
+			(std::string(label) + ": equal S (+Y of E-W) and E (+X of N-S) Same-Side Paired lots").c_str());
+	}
+	Check(same_side_ok, (std::string(label) + ": every E-W copy anchors S on +Y and every N-S copy anchors E on +X").c_str());
+	Check(clearance_ok, (std::string(label) + ": every reserved rail lot cell keeps >= 18-cell clearance from all starts").c_str());
+	Check(lot_masks_clean, (std::string(label) + ": reserved rail lot masks are clear of avenues, pavement, and crossing corners").c_str());
+
+	std::printf("INFO %s: crossings=%d corners=%d front_cap=%d low_in_cap=%d tall_out=%d lots=%d (stn=%d yrd=%d apron=%d)\n",
+		label, crossings_checked, p.Stats.CrossingCornerCells, p.Stats.RailFrontCapCells,
+		low_rise_in_front_cap, tall_behind_rail, p.Stats.ReservedRailLotCount, station_lots, yard_lots, expected_yard_apron);
+}
+
 static void Verify_Partial_Front_Symmetry()
 {
 	// Verify that 2-orientation (S+E) and single-front square (S) TOKYO.INI kinds pair cleanly under Rot180 and FourWay.
+	// TKSTN1 is deliberately excluded from detached [City] placement (M-07), while TKTORI and TKMIC4 still place symmetrically.
 	RMGCity::Catalog cat = Build_Sample_Catalog();
 	auto add_line = [&](char const * line) {
 		RMGCity::Entry e;
@@ -859,12 +1150,133 @@ static void Verify_Partial_Front_Symmetry()
 		auto roll = [&](int lo, int hi) { return(lo >= hi ? lo : std::uniform_int_distribution<int>(lo, hi)(rng)); };
 		RMGCity::PlanResult const r = RMGCity::Plan_City_With_Palette(in, cat, roll);
 		int partial_placed = 0;
+		int detached_tkstn1 = 0;
 		for (RMGCity::Placement const & pl : r.Plan.Placements) {
 			std::string const & k = r.Palette[size_t(pl.EntryIndex)].Kind;
-			if (k == "TKSTN1" || k == "TKTORI" || k == "TKMIC4") ++partial_placed;
+			if (k == "TKTORI" || k == "TKMIC4") ++partial_placed;
+			if (k == "TKSTN1") ++detached_tkstn1;
 		}
 		Check(partial_placed > 0, "Partial-front Tokyo kinds place symmetrically under Rot180/FourWay");
+		Check(detached_tkstn1 == 0, "Detached [City] TKSTN1 remains excluded under M-07");
 	}
+}
+
+static void Verify_Quarantine_Rail_Reserve_Exclusion()
+{
+	// 1. Direct Quarantine::Plan_Quarantine_Pads check: neither municipal/blue pads, curbs, throats,
+	//    nor 2-cell Blue decon shoulders may ever stamp onto RailReserveMask cells.
+	int const W = 64, H = 64;
+	size_t const N = size_t(W) * size_t(H);
+	Quarantine::PadPlanInput qin;
+	qin.Width = W;
+	qin.Height = H;
+	qin.Symmetry = RMGSymmetry::Mode::Rot180;
+	qin.CenterSum = W - 1;
+	qin.ValidMask.assign(N, 1);
+	qin.WaterMask.assign(N, 0);
+	qin.HillMask.assign(N, 0);
+	qin.ParkMask.assign(N, 0);
+	qin.RiverbankMask.assign(N, 0);
+	qin.TiberiumMask.assign(N, 0);
+	qin.RailReserveMask.assign(N, 0);
+
+	// 5-cell wide horizontal RailReserveMask centered on y = 24 (rows 22..26) + its Rot180 twin (rows 37..41).
+	for (int x = 0; x < W; ++x) {
+		for (int dy = -2; dy <= 2; ++dy) {
+			qin.RailReserveMask[size_t(24 + dy) * size_t(W) + size_t(x)] = 1;
+			qin.RailReserveMask[size_t(39 + dy) * size_t(W) + size_t(x)] = 1;
+		}
+	}
+	// Blue Vinifera field immediately south of the top rail reserve (y = 28..32, x = 16..22) and Green Riparius nearby.
+	for (int y = 28; y <= 32; ++y) {
+		for (int x = 16; x <= 22; ++x) {
+			qin.TiberiumMask[size_t(y) * size_t(W) + size_t(x)] = 2;
+		}
+	}
+	for (int y = 14; y <= 19; ++y) {
+		for (int x = 28; x <= 34; ++x) {
+			qin.TiberiumMask[size_t(y) * size_t(W) + size_t(x)] = 1;
+		}
+	}
+
+	Quarantine::PadPlanOutput const qout = Quarantine::Plan_Quarantine_Pads(qin);
+	bool any_pad_on_rail = false;
+	bool any_qzone_on_rail = false;
+	for (size_t k = 0; k < N; ++k) {
+		if (qin.RailReserveMask[k] != 0) {
+			if (qout.PadTile[k] != Quarantine::PAD_NONE) any_pad_on_rail = true;
+			if (qout.QuarantineZone[k] != 0) any_qzone_on_rail = true;
+		}
+	}
+	Check(!any_pad_on_rail, "Quarantine RailReserveMask: zero pad, curb, throat, or shoulder tiles on planned rail reserve");
+	Check(!any_qzone_on_rail, "Quarantine RailReserveMask: zero quarantine/shoulder zone tags on planned rail reserve");
+	Check(qout.PadCells > 0 && qout.ShoulderCells > 0, "Quarantine RailReserveMask: unobstructed sides still stamp pads and blue decon shoulders");
+
+	// 2. End-to-end RMGCity::Plan_City_With_Palette check: dual corridors on a Giant map reserve >= 1 station lot
+	//    per corridor, keep quarantine pads off RailReserveMask, and keep Giant Start Parks off RailReserveMask.
+	RMGCity::Catalog const cat = Build_Sample_Catalog();
+	RMGCity::PlanInput in;
+	in.Width = 200;
+	in.Height = 200;
+	in.LocalX = 4;
+	in.LocalY = 4;
+	in.LocalW = 192;
+	in.LocalH = 192;
+	in.Symmetry = RMGSymmetry::Mode::Rot180;
+	in.CenterSum = 2 * in.LocalX + in.LocalW - 1;
+	in.StartParkRadius = 8;
+	in.BlockSize = 8;
+	in.MaxPaletteKinds = 40;
+	in.AlikeRoom = 5;
+	size_t const CN = size_t(in.Width) * size_t(in.Height);
+	in.WaterMask.assign(CN, 0);
+	in.HillMask.assign(CN, 0);
+	in.BlockedMask.assign(CN, 0);
+	in.TiberiumMask.assign(CN, 0);
+	in.RailMask.assign(CN, 0);
+	in.Starts.push_back(RMGSymmetry::Point{ 24, 28 });
+	in.Starts.push_back(RMGSymmetry::Point{ in.CenterSum - 24, in.CenterSum - 28 });
+
+	// Corridor 1 at y = 46 (exact distance 18 from start y=28: Giant Start Park must not overwrite RailReserveMask!,
+	// and rows 47..49 are clear of the NRD2 avenue at y=44..45 and narrow avenue at y=54).
+	// Corridor 2 at y = 82 (distinct second corridor, rows 83..85 clear of y=80..81 and y=90).
+	for (int x = 10; x <= 140; ++x) {
+		in.RailMask[size_t(46) * size_t(in.Width) + size_t(x)] = 2;
+		in.RailMask[size_t(82) * size_t(in.Width) + size_t(x)] = 2;
+	}
+	// Blue Tiberium field right beside Corridor 1 at y = 50..54, x = 60..66.
+	for (int y = 50; y <= 54; ++y) {
+		for (int x = 60; x <= 66; ++x) {
+			size_t const k = size_t(y) * size_t(in.Width) + size_t(x);
+			in.TiberiumMask[k] = 2;
+			in.BlockedMask[k] = 1;
+		}
+	}
+
+	std::mt19937 rng(7331);
+	auto roll = [&](int lo, int hi) { return(lo >= hi ? lo : std::uniform_int_distribution<int>(lo, hi)(rng)); };
+	RMGCity::PlanResult const res = RMGCity::Plan_City_With_Palette(in, cat, roll);
+	RMGCity::PlanOutput const & p = res.Plan;
+
+	bool city_pad_on_rail = false;
+	bool city_park_on_rail = false;
+	for (size_t k = 0; k < CN; ++k) {
+		if (p.RailReserveMask[k] != 0) {
+			if (p.PadTile[k] != Quarantine::PAD_NONE) city_pad_on_rail = true;
+			if (p.ParkMask[k] != 0) city_park_on_rail = true;
+		}
+	}
+	Check(!city_pad_on_rail, "RMGCity RailReserveMask: zero quarantine pad tiles overlap RailReserveMask");
+	Check(!city_park_on_rail, "RMGCity Giant StartPark: start park growth never overwrites RailReserveMask");
+
+	bool cor1_has_station = false;
+	bool cor2_has_station = false;
+	for (RMGCity::RailLot const & lot : p.ReservedRailLots) {
+		if (lot.Kind != RMGCity::RailLotKind::STATION) continue;
+		if (lot.TrackY == 46 || lot.TrackY == in.CenterSum - 46) cor1_has_station = true;
+		if (lot.TrackY == 82 || lot.TrackY == in.CenterSum - 82) cor2_has_station = true;
+	}
+	Check(cor1_has_station && cor2_has_station, "RMGCity DualCorridor: reserves >= 1 station lot on each distinct corridor");
 }
 
 int main()
@@ -883,6 +1295,13 @@ int main()
 	Verify_Giant_Map_Tier(480, 320, 10, "Colossal");
 	Verify_Rail_Harbor_And_Airport_Reserves(RMGSymmetry::Mode::Rot180, "Reserves Rot180");
 	Verify_Rail_Harbor_And_Airport_Reserves(RMGSymmetry::Mode::FourWay, "Reserves FourWay");
+	Verify_Carve_Corridor_NonSquare();
+	Verify_Wide_Junction_Rail_Preservation();
+	Verify_Crossing_Corners_And_Height_Cap_And_Rail_Lots(RMGSymmetry::Mode::None, 42, 1, "RailProtect None (Apron1)");
+	Verify_Crossing_Corners_And_Height_Cap_And_Rail_Lots(RMGSymmetry::Mode::Rot180, 42, 1, "RailProtect Rot180 (Apron1)");
+	Verify_Crossing_Corners_And_Height_Cap_And_Rail_Lots(RMGSymmetry::Mode::FourWay, 42, 1, "RailProtect FourWay (Apron1)");
+	Verify_Crossing_Corners_And_Height_Cap_And_Rail_Lots(RMGSymmetry::Mode::Rot180, 46, 0, "RailProtect Rot180 (FlushYard)");
+	Verify_Quarantine_Rail_Reserve_Exclusion();
 
 	if (_Failures != 0) {
 		std::printf("RMGCityTest: %d failure(s)\n", _Failures);

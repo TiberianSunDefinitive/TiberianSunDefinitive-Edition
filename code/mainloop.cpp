@@ -18,7 +18,9 @@
 #include "bgfxbackend.h"
 #include "renderinterp.h"
 #include "frameprof.h"
+#include "perfmon.h"
 #include "observerzoom.h"
+#include "fpscamera.h"
 
 #include "_bench.h"
 #include "_command.h"
@@ -82,6 +84,7 @@
 #include "spawner.h"
 #include "themeplan.h"
 #include "viewdiag.h"
+#include "vfxdemo.h"
 #include "benchplay.h"
 #include "wildbench.h"
 #include "menuprobe.h"
@@ -500,12 +503,19 @@ bool Main_Loop(void)
 #endif
 
 	BStart(BENCH_GAME_FRAME);
+	PerfMon::Register_Main_Thread();
+	static int s_last_perf_frame = -1;
+	if (s_last_perf_frame < 0 || Frame < s_last_perf_frame || (Frame == 0 && s_last_perf_frame != 0)) {
+		PerfMon::On_Match_Start(Scen != NULL ? Scen->ScenarioName : "");
+	}
+	s_last_perf_frame = Frame;
+	FrameProf::Set_Live(PerfMon::Wants_Live_Stage_Prof());
 	if (Spawner_Benchmark_Frames() > 0) {
 		FrameProf::Enable("GPU world view profile");
 	}
 	FrameProf::Begin_Iteration(Frame);
 	FrameProf::Clock::time_point const prof_body = FrameProf::Now();
-	unsigned long long const cpu_body = FrameProf::Get().On ? FrameProf::Thread_Cycles() : 0;
+	unsigned long long const cpu_body = FrameProf::Is_Active() ? FrameProf::Thread_Cycles() : 0;
 	FrameProf::Clock::time_point prof_at = prof_body;
 
 	/*
@@ -612,7 +622,14 @@ bool Main_Loop(void)
 				FrameProf::Scope prof_render(FrameProf::S_Map_Render);
 				RenderJobs::Scope jobs;
 				Render_Pace_Mark();
-				Map.Render();
+				if (VfxDemo::FilmSamples > 1) {
+					for (int i = 0; i < VfxDemo::FilmSamples; ++i) {
+						VfxDemo::Film_Sample(i);
+						Map.Render();
+					}
+				} else {
+					Map.Render();
+				}
 			}
 		}
 	}
@@ -639,7 +656,7 @@ bool Main_Loop(void)
 	**	AI logic operations are performed here.
 	*/
 	FrameProf::Clock::time_point const prof_sim = FrameProf::Now();
-	unsigned long long const cpu_sim = FrameProf::Get().On ? FrameProf::Thread_Cycles() : 0;
+	unsigned long long const cpu_sim = FrameProf::Is_Active() ? FrameProf::Thread_Cycles() : 0;
 	Logic.AI();
 	FrameProf::Add_Since(FrameProf::S_Sim_Ai, prof_sim);
 	prof_at = FrameProf::Now();
@@ -690,6 +707,8 @@ bool Main_Loop(void)
 	if (PlayerWins || PlayerLoses || PlayerRestarts || PlayerAborts) {
 		Unlock_Scenario_Input();
 		AI_Log_Match_End();
+		PerfMon::On_Match_End();
+		s_last_perf_frame = -1;
 
 		/*
 		**	Check for player wins or loses according to global event flag.
@@ -823,6 +842,8 @@ bool Main_Loop(void)
 				Benchplay_Log_Memory("end");
 				// A harness match that runs out of frames gets the match summary a decided match gets.
 				AI_Log_Match_End();
+				PerfMon::On_Match_End();
+				s_last_perf_frame = -1;
 				if (Spawner_Frame_Checksum()) {
 					Net_Bundle_Log("end");
 				}
@@ -834,10 +855,27 @@ bool Main_Loop(void)
 	BEnd(BENCH_GAME_FRAME);
 	FrameProf::Add_Since(FrameProf::S_Sim_Total, prof_sim);
 	FrameProf::Add_Since(FrameProf::S_Body, prof_body);
-	if (FrameProf::Get().On) {
+	if (FrameProf::Is_Active()) {
 		unsigned long long const cpu_now = FrameProf::Thread_Cycles();
 		FrameProf::Add(FrameProf::S_Sim_Cpu, FrameProf::Cycles_To_Ms(cpu_now - cpu_sim));
 		FrameProf::Add(FrameProf::S_Body_Cpu, FrameProf::Cycles_To_Ms(cpu_now - cpu_body));
+	}
+	if (PerfMon::Is_Active()) {
+		PerfMon::SimTickInput pm_sim;
+		pm_sim.SimFrame = Frame;
+		pm_sim.TargetTickMs = _TickMs;
+		pm_sim.StageCur = &FrameProf::Get().Cur;
+		pm_sim.InfantryCount = Infantry.Count();
+		pm_sim.UnitCount = Units.Count();
+		pm_sim.BuildingCount = Buildings.Count();
+		pm_sim.AircraftCount = Aircraft.Count();
+		pm_sim.BulletCount = Bullets.Count();
+		pm_sim.AnimCount = Anims.Count();
+		pm_sim.ParticleCount = ParticleSystems.Count();
+		pm_sim.EntitiesTotal = pm_sim.InfantryCount + pm_sim.UnitCount + pm_sim.BuildingCount
+			+ pm_sim.AircraftCount + pm_sim.BulletCount + pm_sim.AnimCount + pm_sim.ParticleCount;
+		pm_sim.ScenarioName = (Scen != NULL) ? Scen->ScenarioName : "";
+		PerfMon::On_Sim_Tick(pm_sim);
 	}
 	FrameProf::End_Iteration();
 
@@ -934,6 +972,14 @@ void Keyboard_Process(KeyNumType & input)
 				Queue_Options();
 			}
 		}
+		input = KN_NONE;
+		return;
+	}
+
+	/*
+	**	FPS perspective view intercepts its modal navigation and exit keys before tactical commands.
+	*/
+	if (FpsCamera::Active() && !Session.Messages.Is_Edit() && FpsCamera::Handle_Key(input)) {
 		input = KN_NONE;
 		return;
 	}

@@ -74,5 +74,16 @@ void Queue_Prepare_Load(void);
 namespace DropCut { struct Progress; }
 bool Drop_Agreement_Progress(DropCut::Progress & progress);
 
+struct QueueNetPerfStats {
+	unsigned int StallCount = 0;
+	unsigned long long TotalStallMs = 0;
+	int LastStallMs = 0;
+	int LastStallFrame = 0;
+	int StallFloorFrames = 0;
+	unsigned int TotalPacketDrops = 0;
+	unsigned int SentCommandCount = 0;
+};
+void Queue_Get_Net_Perf_Stats(QueueNetPerfStats & out);
+
 extern BasicTimerClass<SystemTimerClass> SentFrameSyncTimer;
 extern int SentFrameSyncCount;

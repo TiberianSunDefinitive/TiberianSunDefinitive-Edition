@@ -246,48 +246,66 @@ std::string PsoDiskCache::Sanitize_Scope_Key(std::string const & raw)
 }
 
 
+size_t PsoDiskCache::Stripe_Index(uint64_t id)
+{
+	uint64_t x = id ^ (id >> 33);
+	x *= 0xff51afd7ed558ccdull;
+	return(static_cast<size_t>((x ^ (x >> 33)) & (STRIPE_COUNT - 1u)));
+}
+
+
 bool PsoDiskCache::Initialize(
 	std::string const & root_dir,
 	std::string const & scope_key,
 	uint32_t max_entries,
 	uint64_t max_bytes)
 {
-	std::lock_guard<std::mutex> lock(Mutex);
-	Initialized = false;
-	DirCreated = false;
-	CacheDir.clear();
-	Entries.clear();
-	TotalBytes = 0;
-	AccessSeq = 0;
-	Hits = 0;
-	Misses = 0;
-	Writes = 0;
+	std::vector<EvictedFile> to_delete;
+	{
+		std::unique_lock<std::mutex> lock(Mutex);
+		Initialized = false;
+		++Epoch;
+		DrainCv.wait(lock, [this] { return(ActiveOps == 0u); });
+		DirCreated = false;
+		CacheDir.clear();
+		Entries.clear();
+		TotalBytes = 0;
+		AccessSeq = 0;
+		Hits = 0;
+		Misses = 0;
+		Writes = 0;
 
-	std::string const trimmed_root = Trim_Trailing_Separators(root_dir);
-	if (trimmed_root.empty() || scope_key.empty() || max_entries == 0 || max_bytes <= sizeof(PsoBlobHeader)) {
-		return(false);
+		std::string const trimmed_root = Trim_Trailing_Separators(root_dir);
+		if (trimmed_root.empty() || scope_key.empty() || max_entries == 0 || max_bytes <= sizeof(PsoBlobHeader)) {
+			return(false);
+		}
+
+		MaxEntries = max_entries;
+		MaxBytes = max_bytes;
+		std::string const scope_dir = Sanitize_Scope_Key(scope_key);
+		CacheDir = trimmed_root + "\\" + scope_dir;
+		Prune_Other_Scopes(trimmed_root, scope_dir, KEPT_OTHER_SCOPES);
+
+		if (Directory_Exists(CacheDir)) {
+			DirCreated = true;
+			Scan_Existing_Locked(to_delete);
+		}
+
+		Initialized = true;
 	}
-
-	MaxEntries = max_entries;
-	MaxBytes = max_bytes;
-	std::string const scope_dir = Sanitize_Scope_Key(scope_key);
-	CacheDir = trimmed_root + "\\" + scope_dir;
-	Prune_Other_Scopes(trimmed_root, scope_dir, KEPT_OTHER_SCOPES);
-
-	if (Directory_Exists(CacheDir)) {
-		DirCreated = true;
-		Scan_Existing_Locked();
+	for (EvictedFile const & victim : to_delete) {
+		DeleteFileA(victim.Path.c_str());
 	}
-
-	Initialized = true;
 	return(true);
 }
 
 
 void PsoDiskCache::Shutdown(void)
 {
-	std::lock_guard<std::mutex> lock(Mutex);
+	std::unique_lock<std::mutex> lock(Mutex);
 	Initialized = false;
+	++Epoch;
+	DrainCv.wait(lock, [this] { return(ActiveOps == 0u); });
 	DirCreated = false;
 	CacheDir.clear();
 	Entries.clear();
@@ -345,20 +363,7 @@ uint64_t PsoDiskCache::Write_Count(void) const
 }
 
 
-bool PsoDiskCache::Ensure_Directory_Locked(void)
-{
-	if (DirCreated) {
-		return(true);
-	}
-	if (!Create_Directory_Recursive(CacheDir)) {
-		return(false);
-	}
-	DirCreated = true;
-	return(true);
-}
-
-
-void PsoDiskCache::Remove_Entry_Locked(uint64_t id, bool delete_file)
+void PsoDiskCache::Remove_Entry_Locked(uint64_t id, std::vector<EvictedFile> * to_delete)
 {
 	auto it = Entries.find(id);
 	if (it == Entries.end()) {
@@ -369,15 +374,14 @@ void PsoDiskCache::Remove_Entry_Locked(uint64_t id, bool delete_file)
 	} else {
 		TotalBytes = 0;
 	}
-	if (delete_file && !CacheDir.empty()) {
-		std::string const full_path = CacheDir + "\\" + it->second.Filename;
-		DeleteFileA(full_path.c_str());
+	if (to_delete != nullptr && !CacheDir.empty()) {
+		to_delete->push_back(EvictedFile{id, CacheDir + "\\" + it->second.Filename});
 	}
 	Entries.erase(it);
 }
 
 
-void PsoDiskCache::Evict_For_Size_Locked(uint64_t incoming_bytes, uint64_t keep_id, bool inserting_new)
+void PsoDiskCache::Evict_For_Size_Locked(uint64_t incoming_bytes, uint64_t keep_id, bool inserting_new, std::vector<EvictedFile> & to_delete)
 {
 	while (!Entries.empty()
 		&& ((inserting_new && Entries.size() >= MaxEntries)
@@ -387,7 +391,7 @@ void PsoDiskCache::Evict_For_Size_Locked(uint64_t incoming_bytes, uint64_t keep_
 		uint64_t oldest_seq = UINT64_MAX;
 		bool found = false;
 		for (auto const & kv : Entries) {
-			if (!inserting_new && kv.first == keep_id) {
+			if (kv.second.ActiveIo > 0u || (!inserting_new && kv.first == keep_id)) {
 				continue;
 			}
 			if (!found || kv.second.LastAccess < oldest_seq) {
@@ -399,12 +403,12 @@ void PsoDiskCache::Evict_For_Size_Locked(uint64_t incoming_bytes, uint64_t keep_
 		if (!found) {
 			break;
 		}
-		Remove_Entry_Locked(victim_id, true);
+		Remove_Entry_Locked(victim_id, &to_delete);
 	}
 }
 
 
-void PsoDiskCache::Scan_Existing_Locked(void)
+void PsoDiskCache::Scan_Existing_Locked(std::vector<EvictedFile> & to_delete)
 {
 	struct ScannedEntry
 	{
@@ -474,6 +478,7 @@ void PsoDiskCache::Scan_Existing_Locked(void)
 		se.Info.Filename = fd.cFileName;
 		se.Info.PayloadSize = header.PayloadSize;
 		se.Info.PayloadHash = header.PayloadHash;
+		se.Info.Generation = ++EntryGen;
 		se.FileTimeStamp = ts;
 		found.push_back(std::move(se));
 	} while (FindNextFileA(find, &fd));
@@ -492,7 +497,7 @@ void PsoDiskCache::Scan_Existing_Locked(void)
 		}
 	}
 
-	Evict_For_Size_Locked(0, 0, false);
+	Evict_For_Size_Locked(0, 0, false, to_delete);
 }
 
 
@@ -518,52 +523,88 @@ bool PsoDiskCache::Read(uint64_t id, void * data, uint32_t size)
 		return(false);
 	}
 
-	std::lock_guard<std::mutex> lock(Mutex);
-	if (!Initialized) {
-		return(false);
-	}
-	auto it = Entries.find(id);
-	if (it == Entries.end() || it->second.PayloadSize != size) {
-		++Misses;
-		return(false);
+	std::lock_guard<std::mutex> stripe_lock(StripeLocks[Stripe_Index(id)]);
+	uint64_t epoch = 0;
+	uint64_t expected_gen = 0;
+	std::string full_path;
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		if (!Initialized) {
+			return(false);
+		}
+		auto it = Entries.find(id);
+		if (it == Entries.end() || it->second.PayloadSize != size) {
+			++Misses;
+			return(false);
+		}
+		epoch = Epoch;
+		expected_gen = it->second.Generation;
+		full_path = CacheDir + "\\" + it->second.Filename;
+		++it->second.ActiveIo;
+		++ActiveOps;
 	}
 
-	std::string const full_path = CacheDir + "\\" + it->second.Filename;
 	HANDLE file = CreateFileA(full_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-	if (file == INVALID_HANDLE_VALUE) {
-		Remove_Entry_Locked(id, false);
-		++Misses;
-		return(false);
-	}
-
-	LARGE_INTEGER file_size = {};
-	PsoBlobHeader header = {};
-	bool ok = GetFileSizeEx(file, &file_size)
-		&& static_cast<uint64_t>(file_size.QuadPart) == sizeof(PsoBlobHeader) + static_cast<uint64_t>(size)
-		&& Read_Exact(file, &header, sizeof(header))
-		&& header.Magic == PSO_MAGIC
-		&& header.FormatVer == PSO_FORMAT_VERSION
-		&& header.Id == id
-		&& header.PayloadSize == size
-		&& Read_Exact(file, data, size);
-	CloseHandle(file);
-
-	if (ok) {
-		uint64_t const actual_hash = Fnv1a_64(data, size);
-		if (actual_hash != header.PayloadHash) {
+	bool const opened = (file != INVALID_HANDLE_VALUE);
+	bool ok = false;
+	if (opened) {
+		LARGE_INTEGER file_size = {};
+		PsoBlobHeader header = {};
+		ok = GetFileSizeEx(file, &file_size)
+			&& static_cast<uint64_t>(file_size.QuadPart) == sizeof(PsoBlobHeader) + static_cast<uint64_t>(size)
+			&& Read_Exact(file, &header, sizeof(header))
+			&& header.Magic == PSO_MAGIC
+			&& header.FormatVer == PSO_FORMAT_VERSION
+			&& header.Id == id
+			&& header.PayloadSize == size
+			&& Read_Exact(file, data, size);
+		CloseHandle(file);
+		if (ok && Fnv1a_64(data, size) != header.PayloadHash) {
 			ok = false;
 		}
 	}
 
-	if (!ok) {
-		Remove_Entry_Locked(id, true);
-		++Misses;
-		return(false);
+	std::string delete_path;
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		if (Epoch == epoch) {
+			auto it = Entries.find(id);
+			if (it != Entries.end() && it->second.Generation == expected_gen) {
+				if (it->second.ActiveIo > 0u) {
+					--it->second.ActiveIo;
+				}
+				if (ok) {
+					it->second.LastAccess = ++AccessSeq;
+					++Hits;
+				} else {
+					if (TotalBytes >= it->second.PayloadSize) {
+						TotalBytes -= it->second.PayloadSize;
+					} else {
+						TotalBytes = 0;
+					}
+					if (opened) {
+						delete_path = full_path;
+					}
+					Entries.erase(it);
+					++Misses;
+				}
+			} else if (!ok) {
+				++Misses;
+			}
+		}
 	}
 
-	it->second.LastAccess = ++AccessSeq;
-	++Hits;
-	return(true);
+	if (!delete_path.empty()) {
+		DeleteFileA(delete_path.c_str());
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		if (--ActiveOps == 0u) {
+			DrainCv.notify_all();
+		}
+	}
+	return(ok);
 }
 
 
@@ -574,68 +615,124 @@ void PsoDiskCache::Write(uint64_t id, void const * data, uint32_t size)
 	}
 
 	uint64_t const payload_hash = Fnv1a_64(data, size);
+	std::vector<EvictedFile> to_delete;
+	uint64_t epoch = 0;
+	bool active_tracked = false;
 
-	std::lock_guard<std::mutex> lock(Mutex);
-	if (!Initialized || static_cast<uint64_t>(size) > MaxBytes) {
-		return;
-	}
-
-	auto existing = Entries.find(id);
-	if (existing != Entries.end()) {
-		if (existing->second.PayloadSize == size && existing->second.PayloadHash == payload_hash) {
-			existing->second.LastAccess = ++AccessSeq;
-			return;
+	{
+		std::lock_guard<std::mutex> stripe_lock(StripeLocks[Stripe_Index(id)]);
+		std::string dir;
+		bool need_dir = false;
+		bool pinned_existing = false;
+		uint64_t temp_seq = 0;
+		{
+			std::lock_guard<std::mutex> lock(Mutex);
+			if (!Initialized || static_cast<uint64_t>(size) > MaxBytes) {
+				return;
+			}
+			auto existing = Entries.find(id);
+			if (existing != Entries.end()) {
+				if (existing->second.PayloadSize == size && existing->second.PayloadHash == payload_hash) {
+					existing->second.LastAccess = ++AccessSeq;
+					return;
+				}
+				++existing->second.ActiveIo;
+				pinned_existing = true;
+			}
+			epoch = Epoch;
+			dir = CacheDir;
+			need_dir = !DirCreated;
+			temp_seq = ++TempSeq;
+			++ActiveOps;
+			active_tracked = true;
 		}
-		if (TotalBytes >= existing->second.PayloadSize) {
-			TotalBytes -= existing->second.PayloadSize;
-		} else {
-			TotalBytes = 0;
+
+		bool const dir_ok = !need_dir || Create_Directory_Recursive(dir);
+		std::string const filename = Format_Blob_Filename(id);
+		bool move_ok = false;
+		if (dir_ok) {
+			std::string const final_path = dir + "\\" + filename;
+			char tmp_name[64];
+			std::snprintf(tmp_name, sizeof(tmp_name), "%016llx.%lu.%llu.tmp",
+				static_cast<unsigned long long>(id),
+				static_cast<unsigned long>(GetCurrentProcessId()),
+				static_cast<unsigned long long>(temp_seq));
+			std::string const temp_path = dir + "\\" + tmp_name;
+
+			HANDLE file = CreateFileA(temp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (file != INVALID_HANDLE_VALUE) {
+				PsoBlobHeader header = {};
+				header.Magic = PSO_MAGIC;
+				header.FormatVer = PSO_FORMAT_VERSION;
+				header.Id = id;
+				header.PayloadSize = size;
+				header.Reserved = 0;
+				header.PayloadHash = payload_hash;
+
+				bool const write_ok = Write_Exact(file, &header, sizeof(header))
+					&& Write_Exact(file, data, size);
+				CloseHandle(file);
+
+				if (write_ok && MoveFileExA(temp_path.c_str(), final_path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+					move_ok = true;
+				} else {
+					DeleteFileA(temp_path.c_str());
+				}
+			}
 		}
-		Entries.erase(existing);
+
+		{
+			std::lock_guard<std::mutex> lock(Mutex);
+			if (Epoch == epoch) {
+				if (dir_ok) {
+					DirCreated = true;
+				}
+				auto existing = Entries.find(id);
+				if (pinned_existing && existing != Entries.end() && existing->second.ActiveIo > 0u) {
+					--existing->second.ActiveIo;
+				}
+				if (move_ok && Initialized) {
+					if (existing != Entries.end()) {
+						if (TotalBytes >= existing->second.PayloadSize) {
+							TotalBytes -= existing->second.PayloadSize;
+						} else {
+							TotalBytes = 0;
+						}
+						Entries.erase(existing);
+					}
+					Evict_For_Size_Locked(size, id, true, to_delete);
+
+					Entry entry;
+					entry.Filename = filename;
+					entry.PayloadSize = size;
+					entry.PayloadHash = payload_hash;
+					entry.LastAccess = ++AccessSeq;
+					entry.Generation = ++EntryGen;
+					Entries.emplace(id, std::move(entry));
+					TotalBytes += size;
+					++Writes;
+				}
+			}
+		}
 	}
 
-	if (!Ensure_Directory_Locked()) {
-		return;
+	// Delete evicted blobs under their own stripe lock after checking nobody rewrote the same id.
+	for (EvictedFile const & victim : to_delete) {
+		std::lock_guard<std::mutex> victim_stripe(StripeLocks[Stripe_Index(victim.Id)]);
+		bool should_delete = false;
+		{
+			std::lock_guard<std::mutex> lock(Mutex);
+			should_delete = Initialized && Epoch == epoch && Entries.find(victim.Id) == Entries.end();
+		}
+		if (should_delete) {
+			DeleteFileA(victim.Path.c_str());
+		}
 	}
 
-	Evict_For_Size_Locked(size, id, true);
-
-	std::string const filename = Format_Blob_Filename(id);
-	std::string const final_path = CacheDir + "\\" + filename;
-	char tmp_name[48];
-	std::snprintf(tmp_name, sizeof(tmp_name), "%016llx.%lu.tmp",
-		static_cast<unsigned long long>(id),
-		static_cast<unsigned long>(GetCurrentProcessId()));
-	std::string const temp_path = CacheDir + "\\" + tmp_name;
-
-	HANDLE file = CreateFileA(temp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (file == INVALID_HANDLE_VALUE) {
-		return;
+	if (active_tracked) {
+		std::lock_guard<std::mutex> lock(Mutex);
+		if (--ActiveOps == 0u) {
+			DrainCv.notify_all();
+		}
 	}
-
-	PsoBlobHeader header = {};
-	header.Magic = PSO_MAGIC;
-	header.FormatVer = PSO_FORMAT_VERSION;
-	header.Id = id;
-	header.PayloadSize = size;
-	header.Reserved = 0;
-	header.PayloadHash = payload_hash;
-
-	bool const write_ok = Write_Exact(file, &header, sizeof(header))
-		&& Write_Exact(file, data, size);
-	CloseHandle(file);
-
-	if (!write_ok || !MoveFileExA(temp_path.c_str(), final_path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-		DeleteFileA(temp_path.c_str());
-		return;
-	}
-
-	Entry entry;
-	entry.Filename = filename;
-	entry.PayloadSize = size;
-	entry.PayloadHash = payload_hash;
-	entry.LastAccess = ++AccessSeq;
-	Entries.emplace(id, std::move(entry));
-	TotalBytes += size;
-	++Writes;
 }

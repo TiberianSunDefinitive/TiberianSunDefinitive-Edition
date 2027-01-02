@@ -25,10 +25,13 @@ namespace SignSheet
 	// a sign without a true-colour picture. On success all is filled in but the look (GpuMeshSign: Level to Seed).
 	// When steady is true (or for Tokyo neon files), collapses the loop into a single evenly lit steady cell.
 	bool Find(ShapeSet const * shape, int first, int last, int frame, int next, float mix, GpuMeshSign & sign, bool steady = false);
+	// Standalone .TC32 overloads keyed directly by art filename (no paired .SHP carrier required in TcRegistry).
+	bool Find_By_File(char const * art_filename, int first, int last, int frame, int next, float mix, GpuMeshSign & sign, bool steady = false);
 
 	// Whether SignSheet intends to take this sign loop onto a sheet (so the sprite page need not pre-scale or place it).
 	// Does not start a sheet build, insert into _Sheets, or touch Asked.
 	bool Takes(ShapeSet const * shape, int first, int last);
+	bool Takes_By_File(char const * art_filename, int first, int last);
 
 	// True while a recent Has_Room failure is holding off new sheets (so callers pace sprite stand-ins instead of building synchronously).
 	bool Room_Held(void);
@@ -42,10 +45,12 @@ namespace SignSheet
 	// Match-load preload: raises worker count for loading, queues nearby signs (nearest first), and waits up to budget_ms for in-view signs.
 	void Begin_Match_Load(void);
 	void Preload(ShapeSet const * shape, int first, int last, float away, bool in_view);
+	void Preload_By_File(char const * art_filename, int first, int last, float away, bool in_view);
 	void Wait_Match_Start(int budget_ms);
 
 	// In-play look-ahead: queues a nearby off-screen sign if it fits within Kept_Bytes, behind all in-view signs.
 	void Request_Ahead(ShapeSet const * shape, int first, int last, float away);
+	void Request_Ahead_By_File(char const * art_filename, int first, int last, float away);
 	bool Ahead_Full(void);
 
 	// At the start of a picture: takes in what was made and gives back what no picture has shown for long.

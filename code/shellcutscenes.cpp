@@ -19,6 +19,7 @@
 #include "ccfile.h"
 #include "ccini.h"
 #include "cutscenearchive.h"
+#include "cutscenepath.h"
 #include "dbgprint.h"
 #include "globals.h"
 #include "goptions.h"
@@ -41,10 +42,14 @@
 #include "taction.hh"
 #include "theme.h"
 #include "tmission.hh"
+#include "ownrdraw.h"
+#include "updater/cutscene_pack.h"
+#include "win.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -61,7 +66,168 @@ enum CutscenesHitType {
 	HIT_ROW,
 	HIT_LIST,
 	HIT_PLAY,
-	HIT_SCROLL
+	HIT_SCROLL,
+	HIT_MANAGE
+};
+
+enum ManageHitType {
+	MHIT_CLOSE = 1,
+	MHIT_LOCATE,
+	MHIT_AUTODETECT,
+	MHIT_DOWNLOAD,
+	MHIT_CLEAR
+};
+
+class ManageCutscenesModalClass : public ShellScreenClass
+{
+	public:
+		ManageCutscenesModalClass(void) :
+			PackRevision(CutscenePack::Service::Instance().Revision()),
+			Changed(false)
+		{
+			Use_Backdrop(180);
+		}
+
+		bool Did_Change(void) const { return(Changed); }
+
+	protected:
+		virtual float Box_Width(void) const override { return(1640.0f); }
+		virtual float Box_Height(void) const override { return(820.0f); }
+
+		virtual bool Tick(DWORD) override
+		{
+			uint64_t const rev = CutscenePack::Service::Instance().Revision();
+			if (rev != PackRevision) {
+				PackRevision = rev;
+				CutscenePack::Snapshot const snap = CutscenePack::Service::Instance().Get_Snapshot();
+				if (snap.phase == CutscenePack::Phase::Completed) {
+					Changed = true;
+				}
+				return(true);
+			}
+			return(false);
+		}
+
+		virtual void Render(ShellCanvasClass & canvas) override
+		{
+			float const w = Box_Width();
+			float const h = Box_Height();
+			float const x = (SHELL_DESIGN_WIDTH - w) * 0.5f;
+			float const y = (SHELL_DESIGN_HEIGHT - h) * 0.5f;
+			Shell_Modal_Backing(canvas, x, y, w, h);
+			Panel(canvas, x, y, w, h);
+			float const body_y = Panel_Head(canvas, x, y, w, "MOV", "CUTSCENES", SHELL_AMBER);
+
+			CutscenePath::Resolution const res = CutscenePath::Current_Resolution();
+			CutscenePack::Snapshot const snap = CutscenePack::Service::Instance().Get_Snapshot();
+			bool const busy = snap.Is_Busy();
+			bool const picker_ok = CutscenePath::Is_Folder_Picker_Allowed();
+			bool const has_url = !CutscenePath::Effective_Pack_Url(CutscenePath::Global()).empty();
+			bool const has_ext = !res.external_dir.empty();
+
+			float cy = body_y + 32.0f;
+			float const pad = 48.0f;
+			float const inner_w = w - pad * 2.0f;
+
+			canvas.Text(x + pad, cy, "STATUS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+			std::string const short_status = (res.status == CutscenePath::MovieStatus::External)
+				? ("External: " + CutscenePath::Shorten_Path_For_Display(res.external_dir, 64))
+				: res.status_label;
+			unsigned const status_col = (res.status == CutscenePath::MovieStatus::NotInstalled) ? SHELL_AMBER : SHELL_GREEN;
+			Fit_Line(canvas, x + pad + 180.0f, cy - 4.0f, inner_w - 180.0f, short_status.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, status_col);
+			if (res.status == CutscenePath::MovieStatus::External) {
+				Tip(x + pad, cy - 8.0f, inner_w, 48.0f, res.external_dir.c_str());
+			}
+			cy += 64.0f;
+
+			if (busy || snap.phase == CutscenePack::Phase::Error || snap.phase == CutscenePack::Phase::Completed || snap.phase == CutscenePack::Phase::Cancelled) {
+				std::string msg = snap.stage_label;
+				if (busy && snap.bytes_total > 0) {
+					unsigned long long const pct = static_cast<unsigned long long>((snap.bytes_done * 100ULL) / snap.bytes_total);
+					msg += " (" + std::to_string(pct) + "%)";
+				} else if (snap.phase == CutscenePack::Phase::Error && !snap.error_message.empty()) {
+					msg = snap.error_message;
+				}
+				unsigned const msg_col = (snap.phase == CutscenePack::Phase::Error) ? SHELL_RED
+					: (snap.phase == CutscenePack::Phase::Completed ? SHELL_GREEN : SHELL_WHITE);
+				Fit_Line(canvas, x + pad, cy, inner_w, msg.c_str(), SHELL_FONT_MONO, 22.0f, msg_col);
+				if (busy && snap.bytes_total > 0) {
+					float const frac = std::clamp(static_cast<float>(snap.bytes_done) / static_cast<float>(snap.bytes_total), 0.0f, 1.0f);
+					canvas.Fill(x + pad, cy + 40.0f, inner_w, 12.0f, SHELL_PANEL2);
+					canvas.Fill(x + pad, cy + 40.0f, inner_w * frac, 12.0f, SHELL_AMBER);
+				}
+			}
+			cy += 96.0f;
+
+			float const bw = (inner_w - 24.0f) * 0.5f;
+			float const bh = 88.0f;
+			Button(canvas, x + pad, cy, bw, bh, "LOCATE CUTSCENES FOLDER", MHIT_LOCATE, 0, false, picker_ok && !busy);
+			Tip(x + pad, cy, bw, bh, picker_ok ? "Link a folder containing MOVIES*.MIX or cutscenes\\Rerender." : "Disabled in unattended/background mode.");
+			Button(canvas, x + pad + bw + 24.0f, cy, bw, bh, "AUTO-DETECT", MHIT_AUTODETECT, 0, false, !busy);
+			Tip(x + pad + bw + 24.0f, cy, bw, bh, "Scan standard Tiberian Sun install locations.");
+			cy += bh + 24.0f;
+
+			Button(canvas, x + pad, cy, bw, bh, busy ? "CANCEL DOWNLOAD" : "DOWNLOAD CUTSCENE PACK", MHIT_DOWNLOAD, 0, has_url && !busy, busy || has_url);
+			Tip(x + pad, cy, bw, bh, busy ? "Cancel the active cutscene pack download." : (has_url ? "Download the configured external cutscene pack." : "Set [Movies] PackURL in SUN.INI or -MOVIEPACKURL to enable."));
+			Button(canvas, x + pad + bw + 24.0f, cy, bw, bh, "CLEAR EXTERNAL LINK", MHIT_CLEAR, 0, false, has_ext && !busy);
+			Tip(x + pad + bw + 24.0f, cy, bw, bh, "Unlink the external cutscenes directory.");
+			cy += bh + 56.0f;
+
+			Button(canvas, x + w - pad - 360.0f, y + h - pad - 84.0f, 360.0f, 84.0f, "CLOSE", MHIT_CLOSE, 0, true);
+		}
+
+		virtual int Click(int id, int, int) override
+		{
+			switch (id) {
+				case MHIT_CLOSE:
+					return(0);
+				case MHIT_LOCATE:
+					if (CutscenePath::Is_Folder_Picker_Allowed()) {
+						OwnerDraw::Release_Mouse();
+						std::string const picked = CutscenePath::Pick_Cutscenes_Folder_Dialog(MainWindow);
+						OwnerDraw::Capture_Mouse();
+						Keyboard->Clear();
+						if (!picked.empty()) {
+							CutscenePath::Set_External_Path_And_Reload(picked);
+							Changed = true;
+						}
+						Dirty = true;
+					}
+					return(-1);
+				case MHIT_AUTODETECT:
+					if (CutscenePath::Auto_Detect_And_Link()) {
+						Changed = true;
+					}
+					Dirty = true;
+					return(-1);
+				case MHIT_DOWNLOAD:
+					if (CutscenePack::Service::Instance().Get_Snapshot().Is_Busy()) {
+						CutscenePack::Service::Instance().Cancel();
+					} else {
+						CutscenePack::Service::Instance().Start_Download();
+					}
+					Dirty = true;
+					return(-1);
+				case MHIT_CLEAR:
+					CutscenePath::Clear_External_Link();
+					Changed = true;
+					Dirty = true;
+					return(-1);
+			}
+			return(-1);
+		}
+
+		virtual int Key(int code, int) override
+		{
+			if (code == VK_ESCAPE || code == VK_BACK) {
+				return(0);
+			}
+			return(-1);
+		}
+
+	private:
+		uint64_t PackRevision;
+		bool Changed;
 };
 
 struct CampaignTabType
@@ -500,6 +666,15 @@ int CutscenesScreenClass::Click(int id, int arg, int direction)
 			return(-1);
 		case HIT_PLAY:
 			return(2);
+		case HIT_MANAGE: {
+			ManageCutscenesModalClass modal;
+			modal.Run();
+			if (modal.Did_Change()) {
+				Load();
+			}
+			Dirty = true;
+			return(-1);
+		}
 	}
 	return(-1);
 }
@@ -772,6 +947,19 @@ void CutscenesScreenClass::Render(ShellCanvasClass & canvas)
 
 	float const by = SHELL_FOOT_Y;
 	Button(canvas, SHELL_MARGIN, by, SHELL_BACK_W, SHELL_FOOT_H, "BACK", HIT_BACK, 0, false);
+	CutscenePath::Resolution const movie_res = CutscenePath::Current_Resolution();
+	float const manage_x = SHELL_MARGIN + SHELL_BACK_W + 24.0f;
+	float const manage_w = 500.0f;
+	Button(canvas, manage_x, by, manage_w, SHELL_FOOT_H, "MANAGE CUTSCENES", HIT_MANAGE, 0,
+		movie_res.status == CutscenePath::MovieStatus::NotInstalled);
+	std::string const chip = (movie_res.status == CutscenePath::MovieStatus::External)
+		? ("EXTERNAL: " + CutscenePath::Shorten_Path_For_Display(movie_res.external_dir, 46))
+		: (movie_res.status == CutscenePath::MovieStatus::Local ? "LOCAL" : "NOT INSTALLED");
+	unsigned const chip_col = (movie_res.status == CutscenePath::MovieStatus::NotInstalled) ? SHELL_AMBER : SHELL_MUTED;
+	canvas.Text(manage_x + manage_w + 32.0f, by + (SHELL_FOOT_H - 22.0f) * 0.5f, chip.c_str(), SHELL_FONT_MONO, 22.0f, chip_col, SHELL_ALIGN_LEFT, 0.12f);
+	if (movie_res.status == CutscenePath::MovieStatus::External) {
+		Tip(manage_x + manage_w + 24.0f, by, 1000.0f, SHELL_FOOT_H, movie_res.external_dir.c_str());
+	}
 	if (Selected >= 0) {
 		ArchiveType const & archive = Archives[Tab];
 		int const chosen = archive.Rows[Selected].Entry;
@@ -845,6 +1033,13 @@ void Shell_Cutscenes_Holo_Shoot(char const * folder, char const * scheme, bool n
 	}
 	std::string const after = std::string("cutscenes_after_movie");
 	screen.Holo_Shot_Page(folder, after.c_str(), scheme);
+}
+
+
+void Shell_Cutscenes_Invalidate_Cache(void)
+{
+	_MovieFacts.clear();
+	_Scanned = false;
 }
 
 

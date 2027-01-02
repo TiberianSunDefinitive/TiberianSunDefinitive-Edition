@@ -231,9 +231,6 @@ unsigned SelectionSerial = 0;
 VersionClass VerNum;
 
 
-VoxelDataStruct DropPodVoxel;
-
-
 /***************************************************************************
 **	These are the movie names to use for mission briefing, winning, and losing
 **	sequences. They are read from the INI file.

@@ -50,6 +50,7 @@
 #include "shellscreen.h"
 #include "surface.h"
 #include "tactical.h"
+#include "tc_engine_glue.h"
 #include "terrain.h"
 #include "version.h"
 #include "windlg.h"
@@ -317,6 +318,7 @@ bool MapPreviewClass::Create_Rendered_Preview(int scale)
 	if (PlayerPtr == NULL) {
 		return(false);
 	}
+	Tc32SyncScope const sync_hd;
 
 	PreviewScale::Accumulator average(world.Width, world.Height, scale);
 	ZBuffer scratch_depth(Rect(0, 0, TILE_W, TILE_H));
@@ -389,9 +391,13 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 	CellClass *cptr;
 
 	scale = PreviewScale::Fit_Scale(Map.LocalRect.Width * ISO_TILE_PIXEL_W, Map.LocalRect.Height * ISO_TILE_PIXEL_H, scale);
-	if (rendered && (Create_Rendered_Preview(scale) || ModeMaps::Stop_Requested())) {
+	if (rendered && Create_Rendered_Preview(scale)) {
 		return;
 	}
+	if (rendered && ModeMaps::Stop_Requested()) {
+		return;
+	}
+	// When CPU snapshot rendering cannot draw without 8-bit .SHP files (or GPU isn't initialized), fall back to SHPMETA-backed radar color preview.
 	Scale = scale;
 
 	/*

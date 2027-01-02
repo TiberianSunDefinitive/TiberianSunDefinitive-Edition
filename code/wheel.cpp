@@ -29,11 +29,13 @@
 #include "overlay.h"
 #include "overlay.hh"
 #include "overtype.h"
+#include "railtraffic.h"
 #include "reversemove.h"
 #include "roadtraffic.h"
 #include "rules.h"
 #include "savestamps.h"
 #include "savestream.h"
+#include "scenario.h"
 #include "tag.h"
 #include "tube.hh"
 #include "unit.h"
@@ -139,7 +141,9 @@ namespace
 			return;
 		}
 		CellClass * cellptr = &Map[cell];
-		if (unit->Cloak != CLOAKED) {
+		bool const is_ambient = (unit->RTTI == RTTI_UNIT && (RoadTraffic::Is_Managed_Unit(unit->Fetch_ID()) || RailTraffic::Is_Managed_Unit(unit->Fetch_ID())))
+			|| (unit->RTTI == RTTI_INFANTRY && RoadTraffic::Is_Managed_Infantry(unit->Fetch_ID()));
+		if (unit->Cloak != CLOAKED && !is_ambient) {
 			TagClass * tag = cellptr->Tag;
 			int const x = cell.X;
 			int const y = cell.Y;
@@ -770,7 +774,9 @@ bool WheeledLocomotionClass::Find_U_Turn(FacingType & out, FacingType & cross, b
 	Cell const here = LinkedTo->Get_Cell();
 	Cell const target = Adjacent_Cell(here, back);
 	int const step_side = ((hull8 & 1) == 0) ? 2 : 1;
-	for (int side : { -step_side, step_side }) {
+	bool const tokyo_lht = (Scen != NULL && Scen->Theater == THEATER_TOKYO);
+	int const sides[2] = { tokyo_lht ? step_side : -step_side, tokyo_lht ? -step_side : step_side };
+	for (int side : sides) {
 		out = WheeledTurn::Wrap_Facing_Step(hull8, side);
 		Cell const beside = Adjacent_Cell(here, out);
 		int const dx = target.X - beside.X;
@@ -810,7 +816,9 @@ bool WheeledLocomotionClass::Has_Way_Round(void) const
 	FacingType out;
 	FacingType cross;
 	bool to_right;
-	return(!RoadTraffic::Is_Managed_Unit(LinkedTo->Fetch_ID()) && (Find_U_Turn(out, cross, to_right) || BASECLASS::Has_Room_To_Turn()));
+	int const id = LinkedTo->Fetch_ID();
+	return((!RoadTraffic::Is_Managed_Unit(id) || RoadTraffic::Allow_Turnaround(id))
+		&& (Find_U_Turn(out, cross, to_right) || BASECLASS::Has_Room_To_Turn()));
 }
 
 
@@ -1133,7 +1141,7 @@ bool WheeledLocomotionClass::Move_To_Pose(CarPath::Pose const & pose, bool first
 		LinkedTo->Mark(MARK_UP);
 
 		// The bridge state and height are settled before the unit is marked down, so it books the right deck.
-		if (newcellptr->Height == oldcellptr->Height - BRIDGE_CELL_HEIGHT && newcellptr->IsUnderBridge) {
+		if (newcellptr->Height == oldcellptr->Height - BRIDGE_CELL_HEIGHT && newcellptr->IsUnderBridge && !newcellptr->Is_Overlay_Elevated_Rail()) {
 			LinkedTo->IsOnBridge = true;
 		}
 		if (!newcellptr->IsUnderBridge && oldcellptr->IsUnderBridge) {

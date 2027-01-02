@@ -56,9 +56,10 @@ namespace RoadTraffic {
 	std::function<void()> Keep(void);		// Everything as it is now (keepstate.h).
 	unsigned CRC(void);
 
-	/// Synced combat & incident hooks (called from combat.cpp, simcrowd.cpp, unit.cpp).
+	/// Synced combat, incident, and placement hooks (called from combat.cpp, simcrowd.cpp, unit.cpp, building/builtype).
 	void On_Explosion(Coord const & coord, int strength);
 	void Report_Incident(SimCrowdMath::IncidentKind kind, Coord const & where, int instigator_house, TechnoClass * attacker = nullptr);
+	void Flush_For_Placement(Cell const & anchor, int width, int height);
 
 	/// Presentation-only audio event sink (wired from ambience.cpp).
 	void Set_Event_Sink(void (*sink)(EventKind, Coord const &));
@@ -71,6 +72,9 @@ namespace RoadTraffic {
 	bool Has_Active_Lighting(void);
 	bool Is_Managed_Unit(int unit_id);
 	bool Is_Managed_Ambient_Unit(int unit_id);
+	bool Is_Moving_Ambient(int unit_id);
+	bool Is_Managed_Infantry(int infantry_id);
+	bool Allow_Turnaround(int unit_id);
 	bool Is_Drivable_Road_Cell(Cell const & cell);
 	bool Is_Drivable_Road_Cell(Cell const & cell, bool on_bridge);
 	char const * Hover_Name(int object_id, bool infantry);
@@ -83,7 +87,7 @@ namespace RoadTraffic {
 	bool Last_Station_Loss_Coord(Coord & out);
 	bool Last_Evacuation_Coord(Coord & out);
 
-	/// Render-only responder lighting, on-scene visual effects, and tactical hover labels.
+	/// Render-only responder lighting, additive status lights (brake/hazard), on-scene visual effects, and tactical hover labels.
 	bool Evaluate_Responder_Light(
 		int unit_id,
 		double game_s,
@@ -91,6 +95,15 @@ namespace RoadTraffic {
 		float night_level,
 		float emp_mul,
 		bool calm,
+		TokyoVehLight::Result & out);
+	bool Evaluate_Status_Light(
+		int unit_id,
+		double game_s,
+		uint32_t unit_hash,
+		float night_level,
+		float emp_mul,
+		bool calm,
+		bool has_specialty_lights,
 		TokyoVehLight::Result & out);
 	void Render_FX(void);
 	void Draw_Hover_Hint(Surface & composite);

@@ -284,7 +284,7 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 				LinkedTo->PositionCoord = snapped;
 				LinkedTo->Height = height;
 				CellClass * snapcell = &Map[snapped];
-				if (!LinkedTo->IsOnBridge && snapcell->IsUnderBridge && LinkedTo->HeightAGL >= BRIDGE_LEPTON_HEIGHT) {
+				if (!LinkedTo->IsOnBridge && snapcell->IsUnderBridge && !snapcell->Is_Overlay_Elevated_Rail() && LinkedTo->HeightAGL >= BRIDGE_LEPTON_HEIGHT) {
 					LinkedTo->IsOnBridge = true;
 				}
 				if (LinkedTo->IsOnBridge == true && !snapcell->IsUnderBridge) {
@@ -451,7 +451,7 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 				LinkedTo->PositionCoord = coord;
 				LinkedTo->Height = height;
 				CellClass * cellptr = &Map[coord];
-				if (!LinkedTo->IsOnBridge && cellptr->IsUnderBridge && LinkedTo->HeightAGL >= BRIDGE_LEPTON_HEIGHT) {
+				if (!LinkedTo->IsOnBridge && cellptr->IsUnderBridge && !cellptr->Is_Overlay_Elevated_Rail() && LinkedTo->HeightAGL >= BRIDGE_LEPTON_HEIGHT) {
 					LinkedTo->IsOnBridge = true;
 				}
 				if (LinkedTo->IsOnBridge == true && !cellptr->IsUnderBridge) {
@@ -612,7 +612,7 @@ void STDMETHODCALLTYPE HoverLocomotionClass::Move_To(Coord to)
 	if (to != COORD_NONE) {
 		DestinationCoord.Z = Map.Get_Height_GL(DestinationCoord);
 
-		if (Map[to].IsUnderBridge) {
+		if (Map[to].IsUnderBridge && !Map[to].Is_Overlay_Elevated_Rail()) {
 			DestinationCoord.Z += BRIDGE_LEPTON_HEIGHT;
 		}
 	}
@@ -725,7 +725,8 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 	if (nextface != FACING_NONE) {
 		HeadToCoord = Adjacent_Cell(LinkedTo->PositionCell, nextface).As_Coord();
 		HeadToCoord.Z = Map.Get_Height_GL(HeadToCoord);
-		if (LinkedTo->PositionCoord.Z >= HeadToCoord.Z + 2 * LEVEL_LEPTON_H + LEVEL_LEPTON_H) {
+		CellClass const & head_cell = Map[HeadToCoord];
+		if (!head_cell.Is_Overlay_Elevated_Rail() && LinkedTo->PositionCoord.Z >= HeadToCoord.Z + 2 * LEVEL_LEPTON_H + LEVEL_LEPTON_H) {
 			HeadToCoord.Z += BRIDGE_LEPTON_HEIGHT;
 		}
 
@@ -743,7 +744,8 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 
 		if (!LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(MOVE_NO);
 
-		if (LinkedTo->IsOnBridge != (int)Map[Adjacent_Cell(LinkedTo->PositionCoord, nextface)].IsUnderBridge) {
+		CellClass const & next_adj = Map[Adjacent_Cell(LinkedTo->PositionCoord, nextface)];
+		if (LinkedTo->IsOnBridge != (int)(next_adj.IsUnderBridge && !next_adj.Is_Overlay_Elevated_Rail())) {
 			LinkedTo->IsPlanningToLook = true;
 		}
 
@@ -801,7 +803,7 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 					return(MOVE_NO);
 				}
 				bool bridge;
-				if (!Map[HeadToCoord].IsUnderBridge || abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - Map[HeadToCoord].Height) <= 2) {
+				if (!Map[HeadToCoord].IsUnderBridge || Map[HeadToCoord].Is_Overlay_Elevated_Rail() || abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - Map[HeadToCoord].Height) <= 2) {
 					bridge = false;
 				} else {
 					bridge = true;
@@ -1324,7 +1326,8 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 			MoveType ok = LinkedTo->Can_Enter_Cell(&Map[cell], LinkedTo->Path[0], LinkedTo->Get_Cell_Height());
 			if (ok == MOVE_TEMP) {
 				CellClass * cellptr = &Map[cell];
-				ObjectClass * blockage = cellptr->Cell_Techno(Point2D(0, 0), LinkedTo->PositionCoord.Z > Map.Get_Height_GL(cell) + 3 * LEVEL_LEPTON_H);
+				bool const elev_rail = cellptr->Is_Overlay_Elevated_Rail();
+				ObjectClass * blockage = cellptr->Cell_Techno(Point2D(0, 0), !elev_rail && LinkedTo->PositionCoord.Z > Map.Get_Height_GL(cell) + 3 * LEVEL_LEPTON_H);
 				if (blockage && LinkedTo->House->Is_Ally(blockage)) {
 
 					/*
@@ -1339,7 +1342,7 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 						LinkedTo->Advance_Or_Clear_Destination();
 						return;
 					} else {
-						bool bridge = (cellptr->IsUnderBridge && abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) > 2);
+						bool bridge = (cellptr->IsUnderBridge && !elev_rail && abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) > 2);
 						if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(cell, bridge))) {
 							cellptr->Incoming(COORD_NONE, true, true, bridge);
 						}
@@ -1462,7 +1465,7 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Push(DirType dir)
 				HeadToCoord = cell;
 				HeadToCoord.Z = Map.Get_Height_GL(HeadToCoord);
 
-				if (LinkedTo->PositionCoord.Z >= HeadToCoord.Z + 2 * LEVEL_LEPTON_H + LEVEL_LEPTON_H) {
+				if (!Map[HeadToCoord].Is_Overlay_Elevated_Rail() && LinkedTo->PositionCoord.Z >= HeadToCoord.Z + 2 * LEVEL_LEPTON_H + LEVEL_LEPTON_H) {
 					HeadToCoord.Z += BRIDGE_LEPTON_HEIGHT;
 				}
 

@@ -26,6 +26,7 @@
 #include "globals.h"
 #include "goptions.h"
 #include "gputerrain.h"
+#include "memstats.h"
 #include "tc32/tc_registry.hpp"
 #include "tc_engine_glue.h"
 #include "transientbuf.h"
@@ -247,8 +248,9 @@ bool Ensure(void)
 	if (!bgfx::isValid(_Art)) {
 		bgfx::Stats const * stats = bgfx::getStats();
 		int64_t free_mb = -1;
-		if (stats != nullptr && stats->gpuMemoryMax > 0 && stats->gpuMemoryUsed >= 0) {
-			free_mb = (stats->gpuMemoryMax - stats->gpuMemoryUsed) / (1024 * 1024);
+		int64_t const eff_max = (stats != nullptr) ? MemStats::Effective_Card_Budget_Signed(stats->gpuMemoryMax) : 0;
+		if (stats != nullptr && eff_max > 0 && stats->gpuMemoryUsed >= 0) {
+			free_mb = std::max<int64_t>(0, eff_max - stats->gpuMemoryUsed) / (1024 * 1024);
 		}
 		ZoomDetailMath::Page_Size(free_mb, int(caps->limits.maxTextureSize), _PageW, _PageH);
 		if (_DebugSmallPage && _PageW > 0) {

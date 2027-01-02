@@ -29,7 +29,12 @@ namespace AIBase
 	constexpr int QUADRANTS = 4;		// DirType::As_Dir4()
 	constexpr int MAX_ENG_WATCH = 8;
 	constexpr int MAX_ESCORTS = 4;
-	constexpr int MAX_LANE_CELLS = 8;
+	constexpr int MAX_LANE_LEN = 8;
+	constexpr int MAX_LANE_CELLS = 24;		// Up to 3 rows x MAX_LANE_LEN cols (Refinery dock corridor)
+	constexpr int EXPAND_MIN_BUILDABLE_CELLS = 16;
+	constexpr int EXPAND_BUILDABLE_RADIUS = 6;
+	constexpr int RALLY_OPEN_RADIUS = 6;
+	constexpr int HOP_SNAP_RADIUS = 8;
 
 	enum : int
 	{
@@ -52,8 +57,18 @@ namespace AIBase
 		WEAPONS_FACTORY = 1,
 		GDI_BARRACKS = 2,
 		NOD_BARRACKS = 3,
-		GENERIC_BARRACKS = 4
+		GENERIC_BARRACKS = 4,
+		REFINERY = 5
 	};
+
+	enum class LayoutReject : int
+	{
+		NONE = 0,
+		URBAN_SOFT = 1,			// Road overlap or rail proximity on urban maps
+		EXIT_HARD = 2			// Blocks friendly/own War Factory, Barracks, or Refinery exit lane / alley pinch
+	};
+
+	constexpr int COVER_GARRISON_MAX_OCCUPANTS = 3;
 
 	struct Values
 	{
@@ -466,7 +481,8 @@ namespace AIBase
 	// 5. Base layout care & paving against subterranean units
 	// -------------------------------------------------------------------------
 
-	/// Fills out_x/out_y with the clear exit lane cells directly in front of a War Factory or Barracks door/bib.
+	/// Fills out_x/out_y with the clear exit lane cells directly in front of a War Factory, Barracks, or Refinery door/bib.
+	/// For REFINERY, covers the 3-row East dock corridor [bx+bw .. bx+bw+len-1, by .. by+2] matching HarvWait::Lane_Of.
 	/// Returns the number of lane cells written (up to max_out).
 	inline int Exit_Lane_Cells(
 		ExitKind kind,
@@ -482,7 +498,22 @@ namespace AIBase
 		if (kind == ExitKind::NONE || out_x == nullptr || out_y == nullptr || max_out <= 0 || lane_len <= 0) {
 			return(0);
 		}
-		int const count = std::min({ lane_len, max_out, MAX_LANE_CELLS });
+		int const len = std::min(lane_len, MAX_LANE_LEN);
+		if (kind == ExitKind::REFINERY) {
+			int const start_x = bx + std::max(1, bw);
+			int const cap = std::min(max_out, MAX_LANE_CELLS);
+			int written = 0;
+			for (int dx = 0; dx < len && written < cap; dx++) {
+				for (int dy = 0; dy < 3 && written < cap; dy++) {
+					out_x[written] = start_x + dx;
+					out_y[written] = by + dy;
+					written++;
+				}
+			}
+			return(written);
+		}
+
+		int const count = std::min({ len, max_out, MAX_LANE_CELLS });
 		int start_x = bx;
 		int start_y = by;
 		int step_x = 0;
@@ -529,6 +560,215 @@ namespace AIBase
 			out_y[i] = start_y + step_y * i;
 		}
 		return(count);
+	}
+
+	/// Fills out_x/out_y with the outward orthogonal exit cells just beyond the tip of a factory/barracks/refinery exit
+	/// lane (excluding cells inside the lane itself). Used to detect 1-cell NRD1 alley pinches (< 2 passable exits).
+	inline int Exit_Lane_Tip_Exits(
+		ExitKind kind,
+		int bx,
+		int by,
+		int bw,
+		int bh,
+		int lane_len,
+		int * out_x,
+		int * out_y,
+		int max_out)
+	{
+		if (kind == ExitKind::NONE || out_x == nullptr || out_y == nullptr || max_out <= 0 || lane_len <= 0) {
+			return(0);
+		}
+		int const len = std::min(lane_len, MAX_LANE_LEN);
+		int written = 0;
+		auto emit = [&](int x, int y) {
+			if (written < max_out) {
+				out_x[written] = x;
+				out_y[written] = y;
+				written++;
+			}
+		};
+
+		switch (kind) {
+			case ExitKind::WEAPONS_FACTORY:
+			{
+				int const tx = bx + std::max(1, bw) + len - 1;
+				int const ty = by + (bh >= 3 ? 1 : 0);
+				emit(tx + 1, ty);
+				emit(tx, ty - 1);
+				emit(tx, ty + 1);
+				return(written);
+			}
+
+			case ExitKind::GDI_BARRACKS:
+			case ExitKind::NOD_BARRACKS:
+			case ExitKind::GENERIC_BARRACKS:
+			{
+				int const tx = (kind == ExitKind::GDI_BARRACKS)
+					? bx + std::min(1, std::max(0, bw - 1))
+					: ((kind == ExitKind::NOD_BARRACKS)
+						? bx + std::min(2, std::max(0, bw - 1))
+						: bx + std::max(0, bw / 2));
+				int const ty = by + std::max(1, bh) + len - 1;
+				emit(tx, ty + 1);
+				emit(tx - 1, ty);
+				emit(tx + 1, ty);
+				return(written);
+			}
+
+			case ExitKind::REFINERY:
+			{
+				int const tx = bx + std::max(1, bw) + len - 1;
+				emit(tx + 1, by);
+				emit(tx + 1, by + 1);
+				emit(tx + 1, by + 2);
+				emit(tx, by - 1);
+				emit(tx, by + 3);
+				return(written);
+			}
+
+			default:
+				return(0);
+		}
+	}
+
+	constexpr bool Exit_Lane_Tip_Pinched(int passable_exits)
+	{
+		return(passable_exits < 2);
+	}
+
+	constexpr LayoutReject Combine_Layout_Reject(LayoutReject a, LayoutReject b)
+	{
+		return(static_cast<int>(a) >= static_cast<int>(b) ? a : b);
+	}
+
+	/// True when a candidate rejected placement slot should replace the saved fallback slot:
+	/// any fallback beats none, and URBAN_SOFT always beats EXIT_HARD so crowded urban parks
+	/// prefer soft road overlap over sealing a War Factory, Barracks, or Refinery exit lane.
+	constexpr bool Better_Layout_Fallback(bool has_fallback, LayoutReject current_reject, LayoutReject candidate_reject)
+	{
+		if (candidate_reject == LayoutReject::NONE) {
+			return(false);
+		}
+		if (!has_fallback) {
+			return(true);
+		}
+		return(static_cast<int>(candidate_reject) < static_cast<int>(current_reject));
+	}
+
+	/// True when a cell's bridge deck is a walkable surface for the given mover:
+	/// standard bridges are walkable for non-water units; elevated rail decks/ramps are train-only.
+	constexpr bool Is_Walkable_Bridge_For(bool is_under_bridge, bool is_elev_rail, bool is_train, bool water_only = false)
+	{
+		return(!water_only && is_under_bridge && (!is_elev_rail || is_train));
+	}
+
+	// -------------------------------------------------------------------------
+	// Urban & Tokyo stateless AI helpers (zero AIMemory change, pure integer)
+	// -------------------------------------------------------------------------
+
+	constexpr bool Is_Rail_Only_Endpoint(
+		bool is_land_railroad,
+		bool is_elev_rail_overlay,
+		bool is_rail_bridge_overlay,
+		bool is_elev_rail_tunnel,
+		bool is_further_rail_tunnel,
+		bool is_narrow_rail_deck,
+		bool is_narrow_rail_span,
+		bool is_tile_train_bridge)
+	{
+		return(is_land_railroad || is_elev_rail_overlay || is_rail_bridge_overlay
+			|| is_elev_rail_tunnel || is_further_rail_tunnel
+			|| is_narrow_rail_deck || is_narrow_rail_span || is_tile_train_bridge);
+	}
+
+	constexpr bool Is_Rail_Only_Crossing(bool from_rail, bool to_rail, bool deck_rail)
+	{
+		return(from_rail || to_rail || deck_rail);
+	}
+
+	constexpr bool Rally_Cell_Allowed(
+		bool passable,
+		bool on_railroad,
+		bool on_tunnel,
+		bool under_bridge,
+		bool high_bridge_tile,
+		bool small_bridge_tile,
+		bool canal_bridgehead)
+	{
+		return(passable && !on_railroad && !on_tunnel && !under_bridge
+			&& !high_bridge_tile && !small_bridge_tile && !canal_bridgehead);
+	}
+
+	/// Scores candidate rally/hop cells by 3x3 passable openness (0..9) minus ring distance; prefers NRD2 boulevards
+	/// and open plazas (open 6..9) over 1-cell NRD1 alleys (open <= 3) while avoiding Tiberium when infantry are present.
+	constexpr int Rally_Cell_Score(int open_3x3, int ring, bool tiberium_hazard)
+	{
+		int const open = open_3x3 < 0 ? 0 : (open_3x3 > 9 ? 9 : open_3x3);
+		int const r = ring < 0 ? 0 : ring;
+		return(open * 16 - r * 5 - (tiberium_hazard ? 200 : 0));
+	}
+
+	constexpr bool Building_Is_Armed(bool weapon_equipped, bool garrison_firing)
+	{
+		return(weapon_equipped || garrison_firing);
+	}
+
+	/// Effective combat worth of a building: base structure worth plus 1.5x occupant cost while garrison-firing.
+	constexpr int Building_Effective_Worth(int base_worth, int occupant_cost_sum, bool garrison_firing)
+	{
+		int const base = base_worth > 0 ? base_worth : 0;
+		if (!garrison_firing || occupant_cost_sum <= 0) {
+			return(base);
+		}
+		return(base + static_cast<int>((static_cast<int64_t>(occupant_cost_sum) * 3) / 2));
+	}
+
+	/// Effective AIKnowControl danger risk of a building: base structure risk plus summed occupant risk
+	/// while garrison-firing (clamped to at least 1 when firing with 0-risk occupants so danger is never 0).
+	constexpr int Building_Danger_Risk(int base_risk, int occupant_risk_sum, bool garrison_firing)
+	{
+		int const base = base_risk > 0 ? base_risk : 0;
+		if (!garrison_firing) {
+			return(base);
+		}
+		int const occ = occupant_risk_sum > 0 ? occupant_risk_sum : 1;
+		return(base + occ);
+	}
+
+	/// True when a cover garrison building still has room below the selective cover cap (Cargo < 3).
+	constexpr bool Cover_Garrison_Has_Room(int current_occupants)
+	{
+		return(current_occupants >= 0 && current_occupants < COVER_GARRISON_MAX_OCCUPANTS);
+	}
+
+	/// Returns 2 to breach an enemy-garrisoned structure (IsAssaulter only), 1 to garrison for cover (IsOccupier only,
+	/// healthy, not burning, not rail-adjacent), or 0 for none.
+	constexpr int Garrison_Opportunity_Action(
+		bool is_occupier,
+		bool is_assaulter,
+		int entry_type,
+		bool healthy_for_cover,
+		bool burning,
+		bool rail_adjacent)
+	{
+		if (entry_type == 2) {
+			return(is_assaulter ? 2 : 0);
+		}
+		if (entry_type == 1) {
+			return((is_occupier && healthy_for_cover && !burning && !rail_adjacent) ? 1 : 0);
+		}
+		return(0);
+	}
+
+	/// True when a passive house's objects/attacks are ignored (skirmish/MP: always; campaign: never).
+	constexpr bool Passive_Owner_Ignored(bool passive_owner, bool campaign)
+	{
+		return(passive_owner && !campaign);
+	}
+
+	constexpr bool Active_Enemy_Owner(bool allied, bool passive_owner, bool campaign)
+	{
+		return(!allied && !Passive_Owner_Ignored(passive_owner, campaign));
 	}
 
 	/// True if placing a candidate building [cand_x..cand_x+cand_w-1, cand_y..cand_y+cand_h-1] covers any cell of
@@ -859,4 +1099,14 @@ namespace AIBase
 		}
 		return(digest == 0 ? 1u : digest);
 	}
+}
+
+class BuildingTypeClass;
+class Cell;
+class HouseClass;
+
+namespace AIBaseControl
+{
+	/// Two-tier placement rejection classification (NONE, URBAN_SOFT, EXIT_HARD); defined in code/aibasectl.cpp.
+	AIBase::LayoutReject Layout_Reject_Kind(HouseClass const * house, BuildingTypeClass const * type, Cell const & pos);
 }

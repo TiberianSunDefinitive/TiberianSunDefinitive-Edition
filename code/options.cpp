@@ -73,6 +73,8 @@
 #include "accessoptions.h"
 #include "quickreply.h"
 #include "devoptions.h"
+#include "updater/update_config.h"
+#include "cutscenepath.h"
 
 #include "_command.h"
 #include "_map.h"
@@ -98,6 +100,8 @@
 #include "movieview.h"
 #include "msgbox.h"
 #include "ownrdraw.h"
+#include "perfmon.h"
+#include "perfmonmath.h"
 #include "rules.h"
 #include "savemgr.h"
 #include "session.h"
@@ -122,6 +126,7 @@ char const * const OptionsClass::HotkeyName = "WinHotkeys";
 AA3D::Settings AA3DOptions;
 int ClassicMusicEnhance = AudioDsp::CLASSIC_MUSIC_SUBTLE;
 CaptureOptionsType CaptureOptions;
+PerfMonOptionsType PerfMonOptions;
 
 
 namespace {
@@ -281,6 +286,7 @@ OptionsClass::OptionsClass(void) :
 	CrowdDensity(CrowdMath::DENSITY_STANDARD),
 	TrackQuality(TrackMath::QUALITY_DEFAULT),
 	HdArtwork(true),
+	Cliffs3D(false),
 	GarrisonArt(true),
 	ZoomDetail(true),
 	DamageDetail(true),
@@ -727,6 +733,7 @@ void OptionsClass::Load_Settings(void)
 		TrackQuality = TrackMath::Quality_From_Name(track_buf);
 	}
 	HdArtwork = ConfigINI.Get_Bool("Video", "HdArtwork", HdArtwork);
+	Cliffs3D = ConfigINI.Get_Bool("Video", "Cliffs3D", Cliffs3D);
 	HdArtwork = true;
 	GarrisonArt = ConfigINI.Get_Bool("Video", "GarrisonArt", GarrisonArt);
 	ZoomDetail = ConfigINI.Get_Bool("Video", "ZoomDetail", ZoomDetail);
@@ -882,16 +889,27 @@ void OptionsClass::Load_Settings(void)
 	CaptureOptions.IncludeGameAudio = ConfigINI.Get_Bool("Capture", "IncludeGameAudio", CaptureOptions.IncludeGameAudio);
 	CaptureOptions.ReplayBufferSeconds = ClipRing::Sanitize_Buffer_Seconds(ConfigINI.Get_Int("Capture", "ReplayBufferSeconds", 0));
 
+	PerfMonOptions.Mode = PerfMonMath::Clamp_Mode(ConfigINI.Get_Int("Monitor", "Mode", PerfMonOptions.Mode));
+	PerfMonOptions.Corner = PerfMonMath::Clamp_Corner(ConfigINI.Get_Int("Monitor", "Corner", PerfMonOptions.Corner));
+	PerfMonOptions.Opacity = PerfMonMath::Clamp_Opacity(ConfigINI.Get_Int("Monitor", "Opacity", PerfMonOptions.Opacity));
+	PerfMonOptions.Scale = PerfMonMath::Clamp_Scale(ConfigINI.Get_Int("Monitor", "Scale", PerfMonOptions.Scale));
+	PerfMonOptions.AutoLog = ConfigINI.Get_Bool("Monitor", "AutoLog", PerfMonOptions.AutoLog);
+	PerfMonOptions.SpikeThresholdMs = PerfMonMath::Clamp_Spike_Threshold(ConfigINI.Get_Int("Monitor", "SpikeThresholdMs", PerfMonOptions.SpikeThresholdMs));
+
 	DebugString("--------- Complete -------------------------------\n");
 
 	AccessOptions.Load(ConfigINI);
 	QuickReplies.Load(ConfigINI);
+	UpdateConfig::Load_User_Ini(ConfigINI);
+	CutscenePath::Load_User_Ini(ConfigINI);
+	CutscenePath::Reload_External_Movies();
 	Map.Toggle_Cameo_Text(SidebarCameoText);
 	TechnoClass::Set_Action_Lines(ActionLines);
 	Backend_Set_AA3D(AA3DOptions.AntiAliasMode, AA3DOptions.AnisoMode, AA3DOptions.Sharpen3D);
 	Backend_Set_Scene_Density(AA3DOptions.SceneDensity);
 	GpuMesh_Set_Aniso_Mode(AA3DOptions.AnisoMode);
 	AudioEngine::Set_Classic_Music_Enhance(static_cast<AudioDsp::ClassicMusicMode>(ClassicMusicEnhance));
+	PerfMon::Apply_Options();
 }
 
 
@@ -1068,6 +1086,12 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Int("Capture", "ClipQuality", save_clip_quality);
 	ConfigINI.Put_Bool("Capture", "IncludeGameAudio", CaptureOptions.IncludeGameAudio);
 	ConfigINI.Put_Int("Capture", "ReplayBufferSeconds", ClipRing::Sanitize_Buffer_Seconds(CaptureOptions.ReplayBufferSeconds));
+	ConfigINI.Put_Int("Monitor", "Mode", PerfMonMath::Clamp_Mode(PerfMonOptions.Mode));
+	ConfigINI.Put_Int("Monitor", "Corner", PerfMonMath::Clamp_Corner(PerfMonOptions.Corner));
+	ConfigINI.Put_Int("Monitor", "Opacity", PerfMonMath::Clamp_Opacity(PerfMonOptions.Opacity));
+	ConfigINI.Put_Int("Monitor", "Scale", PerfMonMath::Clamp_Scale(PerfMonOptions.Scale));
+	ConfigINI.Put_Bool("Monitor", "AutoLog", PerfMonOptions.AutoLog);
+	ConfigINI.Put_Int("Monitor", "SpikeThresholdMs", PerfMonMath::Clamp_Spike_Threshold(PerfMonOptions.SpikeThresholdMs));
 
 	ConfigINI.Clear("MusicPlaylist");
 	for (std::string const & name : DisabledThemes) {
@@ -1077,6 +1101,8 @@ void OptionsClass::Save_Settings (void)
 	AccessOptions.Save(ConfigINI);
 	QuickReplies.Save(ConfigINI);
 	DevOptions.Save(ConfigINI);
+	UpdateConfig::Save_User_Ini(ConfigINI);
+	CutscenePath::Save_User_Ini(ConfigINI);
 
 	/*
 	**	Keep the gameplay options with the profile as well. What the shared file holds for

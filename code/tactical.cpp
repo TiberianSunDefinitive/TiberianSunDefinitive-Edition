@@ -31,6 +31,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "_theater.h"
 #include "_uicontrol.h"
 #include "_zbuffer.h"
 #include "alphashp.h"
@@ -63,6 +64,7 @@
 #include "observerview.h"
 #include "builtype.h"
 #include "bsurface.h"
+#include "shpmeta.h"
 #include "cell.h"
 #include "gpucrowds.h"
 #include "suspension.h"
@@ -91,6 +93,8 @@
 #include "inline.h"
 #include "ion.h"
 #include "ioncharge.h"
+#include "fpscamera.h"
+#include "gpufps.h"
 #include "unit.h"
 #include "unittype.h"
 #include "unitactivity.h"
@@ -143,6 +147,7 @@
 #include "cliffcollapse.h"
 #include "damagefx.h"
 #include "icefx.h"
+#include "railtraffic.h"
 #include "roadtraffic.h"
 #include "shaderfx.h"
 #include "simcrowd.h"
@@ -190,10 +195,11 @@
 #include "ownbodylight.h"
 #include "gpumaterial.h"
 #include "gpumesh.h"
-#include "voxtc.h"
+#include "isoviewup.h"
 #include "_voxel.h"
 #include "voxel.h"
 #include "gpupost.h"
+#include "vfxdemo.h"
 #include "tibglow.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
@@ -216,10 +222,12 @@
 #include "turretsink.h"
 #include "drawcull.h"
 #include "stance.h"
+#include "streamsched.h"
 #include "zonemode.h"
 #include "treelift.h"
 #include "tunnel.h"
 #include "tunnel3d.h"
+#include "cliff3d.h"
 #include "tunnelroof.h"
 #include "tunnelroofgpu.h"
 #include "wildlife.h"
@@ -1644,7 +1652,7 @@ static bool Gpu_Sun_State(GpuSunState & sun)
 	}
 	float up_y = 0.866f;
 	float up_z = 0.5f;
-	VoxelTc::View_Up(up_y, up_z);
+	IsoView::View_Up(up_y, up_z);
 	sun.View[0] = l.X / ll;
 	sun.View[1] = l.Y / ll;
 	sun.View[2] = l.Z / ll;
@@ -1797,6 +1805,7 @@ static void Gpu_Light_Add_World(GpuWorldLight const & l, void const * owner)
 {
 	int const index = GpuLight_Add(GPU_LIGHT_WORLD, l);
 	if (l.Kind != GPU_LIGHT_FLARE) {
+		if (VfxDemo::RainSim || VfxDemo::WaterSim) VfxDemo::Record_Rain_Light(l.X, l.Y, l.Z, l.Reach, l.R, l.G, l.B, false);
 		_GpuObjLights.push_back(l);
 		_GpuObjOwners.push_back(owner);
 		_GpuObjIndex.push_back(index);
@@ -2059,6 +2068,7 @@ static void Gpu_Light_Flash(Coord const & at, TacticalGlow const & g, bool shado
 	l.ShadowZ = l.Z + GpuLightLook::SHADOW_FLASH_LIFT;
 	l.Clear = GpuLightLook::SHADOW_FLASH_CLEAR;
 	GpuLight_Add(GPU_LIGHT_FLASH, l);
+	if (VfxDemo::RainSim || VfxDemo::WaterSim) VfxDemo::Record_Rain_Light(l.X, l.Y, l.Z, l.Reach, l.R, l.G, l.B, true);
 }
 
 
@@ -2634,26 +2644,38 @@ static int const GPU_LIGHT_OCC_ROWS = 8;
  */
 static int const WALL_SLOT_STRUCTURES = 1024;
 
-static int Gpu_Light_Wall_Art_Height(int slot, ShapeSet const * shape, int centre_row)
+static int Gpu_Light_Wall_Art_Height(int slot, ShapeSet const * shape, int centre_row,
+	char const * meta_name = nullptr, char const * meta_fallback = nullptr)
 {
 	struct Measured {
 		ShapeSet const * Art = NULL;
+		bool FromMeta = false;
 		int Leptons = 0;
 	};
 	static std::vector<Measured> _measured;
-	if (shape == NULL || slot < 0 || slot >= 8192) return 96;
+	if (slot < 0 || slot >= 8192) return 96;
 	if (static_cast<size_t>(slot) >= _measured.size()) _measured.resize(static_cast<size_t>(slot) + 1);
 	Measured & kept = _measured[static_cast<size_t>(slot)];
-	if (kept.Art == shape) return kept.Leptons;
+	if (shape != NULL && kept.Art == shape) return kept.Leptons;
+	if (shape == NULL && kept.FromMeta) return kept.Leptons;
 	int top = -1;
-	int const count = std::max(shape->Get_Count() / 2, 1);		// The second half are the shadows.
-	for (int i = 0; i < count; i++) {
-		Rect const r = shape->Get_Rect(i);
-		if (r.Width > 0 && r.Height > 0 && (top < 0 || r.Y < top)) top = r.Y;
+	bool from_meta = false;
+	if (shape != NULL) {
+		int const count = std::max(shape->Get_Count() / 2, 1);		// The second half are the shadows.
+		for (int i = 0; i < count; i++) {
+			Rect const r = shape->Get_Rect(i);
+			if (r.Width > 0 && r.Height > 0 && (top < 0 || r.Y < top)) top = r.Y;
+		}
+	} else if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fallback)) {
+		top = meta->HalfTopY;
+		from_meta = true;
+	} else {
+		return 96;
 	}
 	int const rows = LightGrow::Wall_Rows(centre_row, top, ISO_TILE_PIXEL_H / 4, 3, 24, 11);
 	int const leptons = std::min(static_cast<int>(static_cast<float>(rows) / Gpu_Light_ZPix() + 0.5f), static_cast<int>(GpuLightLook::LOW_WALL_MAX));
 	kept.Art = shape;
+	kept.FromMeta = from_meta;
 	kept.Leptons = leptons;
 	return leptons;
 }
@@ -2782,9 +2804,21 @@ static void Gpu_Light_Update_Occluders(void)
 				}
 				if ((outside || !Map.Is_Shrouded_Apparent(cell.Cell_Coord()))
 					&& cell.Overlay != OVERLAY_NONE && OverlayTypes[cell.Overlay]->IsWall) {
-					ShapeSet const * const wall_art = static_cast<ShapeSet const *>(OverlayTypes[cell.Overlay]->Get_Image_Data());
-					int const centre_row = (wall_art != NULL ? wall_art->Get_Height() / 2 : 24) - Overlay_Draw_Offset(cell.Overlay).Y;
-					low = encode(Gpu_Light_Wall_Art_Height(static_cast<int>(cell.Overlay), wall_art, centre_row));
+					OverlayTypeClass const * const wtype = OverlayTypes[cell.Overlay];
+					ShapeSet const * const wall_art = static_cast<ShapeSet const *>(wtype->Get_Image_Data());
+					char meta_name[MAX_PATH] = {};
+					char meta_fb[MAX_PATH] = {};
+					int half_h = 24;
+					if (wall_art != NULL) {
+						half_h = wall_art->Get_Height() / 2;
+					} else if (Scen != NULL) {
+						_makepath(meta_name, NULL, NULL, wtype->Graphic_Name(), ".SHP");
+						if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fb)) {
+							half_h = meta->H / 2;
+						}
+					}
+					int const centre_row = half_h - Overlay_Draw_Offset(cell.Overlay).Y;
+					low = encode(Gpu_Light_Wall_Art_Height(static_cast<int>(cell.Overlay), wall_art, centre_row, meta_name, meta_fb));
 				}
 			}
 			_ground[size_t(idx)] = g;
@@ -2849,7 +2883,29 @@ static void Gpu_Light_Update_Occluders(void)
 		int const body_tall = (body != NULL && body->Tall > 0) ? body->Tall : tall;
 		// A wall-like structure (a Firestorm plate, a laser fence section) is a low wall on its cell; its frames are drawn from the cell's top corner.
 		ShapeSet const * const wall_art = b->Class->IsWall ? static_cast<ShapeSet const *>(b->Class->Get_Image_Data()) : NULL;
-		uint16_t const low_wall = b->Class->IsWall ? encode(Gpu_Light_Wall_Art_Height(WALL_SLOT_STRUCTURES + b->Class->HeapID, wall_art, (wall_art != NULL ? wall_art->Get_Height() / 2 : 24) + ISO_TILE_PIXEL_H / 2)) : 0;
+		uint16_t low_wall = 0;
+		if (b->Class->IsWall) {
+			char meta_name[MAX_PATH] = {};
+			char meta_fb[MAX_PATH] = {};
+			int half_h = 24;
+			if (wall_art != NULL) {
+				half_h = wall_art->Get_Height() / 2;
+			} else if (Scen != NULL) {
+				if (b->Class->IsTheater) {
+					_makepath(meta_name, NULL, NULL, b->Class->Graphic_Name(), Theater_Art_Suffix(b->Class->Graphic_Name(), Scen->Theater));
+					_makepath(meta_fb, NULL, NULL, b->Class->Graphic_Name(), Theater_Art_Suffix(b->Class->Graphic_Name(), THEATER_TEMPERATE));
+				} else {
+					_makepath(meta_name, NULL, NULL, b->Class->Graphic_Name(), ".SHP");
+					b->Class->Theater_Naming_Convention(meta_name, Scen->Theater);
+					_makepath(meta_fb, NULL, NULL, b->Class->Graphic_Name(), ".SHP");
+					b->Class->Theater_Naming_Convention(meta_fb, THEATER_TEMPERATE);
+				}
+				if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fb)) {
+					half_h = meta->H / 2;
+				}
+			}
+			low_wall = encode(Gpu_Light_Wall_Art_Height(WALL_SLOT_STRUCTURES + b->Class->HeapID, wall_art, half_h + ISO_TILE_PIXEL_H / 2, meta_name, meta_fb));
+		}
 		/*
 		 * Side and height shading of the light pass (gpulight.h GpuLight_Add_Building): the same
 		 * visible, uncloaked, unfogged structures, walls left out (each wall piece is its own
@@ -3073,6 +3129,7 @@ static void Gpu_Light_Tib_Finish(float peak, float const (*species_rgb)[3])
 		if (std::max({ l.R, l.G, l.B }) * 255.0f < 4.0f) return;
 		_GpuTibLights.push_back(l);
 		GpuLight_Add(GPU_LIGHT_WORLD, l);
+		if (VfxDemo::RainSim || VfxDemo::WaterSim) VfxDemo::Record_Rain_Light(l.X, l.Y, l.Z, l.Reach, l.R, l.G, l.B, false);
 
 		/*
 		 * Coloured spill (docs/gpu_material_maps.md 5b): a fairly full patch also throws a wide,
@@ -3090,6 +3147,7 @@ static void Gpu_Light_Tib_Finish(float peak, float const (*species_rgb)[3])
 			sl.B = l.B * ML::SPILL_TIB_SHARE;
 			if (std::max({ sl.R, sl.G, sl.B }) * 255.0f >= 3.0f) {
 				GpuLight_Add(GPU_LIGHT_WORLD, sl);
+				if (VfxDemo::RainSim || VfxDemo::WaterSim) VfxDemo::Record_Rain_Light(sl.X, sl.Y, sl.Z, sl.Reach, sl.R, sl.G, sl.B, false);
 				_GpuSpillCount++;
 			}
 		}
@@ -3188,6 +3246,7 @@ static void Gpu_Light_Spill(float night)
 		l.G = rgb[1] * s;
 		l.B = rgb[2] * s;
 		GpuLight_Add(GPU_LIGHT_WORLD, l);
+		if (VfxDemo::RainSim || VfxDemo::WaterSim) VfxDemo::Record_Rain_Light(l.X, l.Y, l.Z, l.Reach, l.R, l.G, l.B, false);
 		_GpuSpillCount++;
 	}
 }
@@ -3238,6 +3297,7 @@ static void Gpu_Light_Silos(float night, uint8_t const * tib_species, int specie
 		l.G = mix[1] * s;
 		l.B = mix[2] * s;
 		GpuLight_Add(GPU_LIGHT_WORLD, l);
+		if (VfxDemo::RainSim || VfxDemo::WaterSim) VfxDemo::Record_Rain_Light(l.X, l.Y, l.Z, l.Reach, l.R, l.G, l.B, false);
 	}
 }
 
@@ -3375,23 +3435,50 @@ bool Gpu_Sun_Shade_Begin(Coord const & at, float lift)
 	if (!GpuTerrain_Sun_Fine(fine)) {
 		return false;
 	}
-	// A building is asked for with its body, its extras and each of its animations: the walk towards the sun is made once in a picture.
+	// Cache sun-shadow marches across frames for static objects per (sun state, fine height map) revision.
+	static uint32_t _sun_shade_rev = 1u;
+	static SunShadow::State _sun_shade_last_state;
+	static uint16_t const * _sun_shade_last_texels = nullptr;
+	static int _sun_shade_last_side = 0;
+	static bool _sun_shade_last_marks = false;
+	static uint32_t _sun_shade_last_height_rev = 0u;
+	uint32_t const height_rev = GpuTerrain_Sun_Height_Revision();
+	if (height_rev != _sun_shade_last_height_rev
+		|| _sun_shade_last_side != fine.Side
+		|| _sun_shade_last_texels != fine.Texels
+		|| _sun_shade_last_marks != fine.Marks
+		|| _sun_shade_last_state.SunX != _SunShadow.SunX
+		|| _sun_shade_last_state.SunY != _SunShadow.SunY
+		|| _sun_shade_last_state.Tan != _SunShadow.Tan
+		|| _sun_shade_last_state.Shelter != _SunShadow.Shelter
+		|| _sun_shade_last_state.Dark != _SunShadow.Dark) {
+		_sun_shade_last_height_rev = height_rev;
+		_sun_shade_last_side = fine.Side;
+		_sun_shade_last_texels = fine.Texels;
+		_sun_shade_last_marks = fine.Marks;
+		_sun_shade_last_state = _SunShadow;
+		if (++_sun_shade_rev == 0u) {
+			_sun_shade_rev = 1u;
+		}
+	}
 	struct Walked
 	{
 		int X = 0;
 		int Y = 0;
 		float Lift = 0.0f;
 		float Deficit = 0.0f;
-		unsigned Picture = 0u;
+		uint32_t Rev = 0u;
 	};
-	static Walked _walked[1024];
-	unsigned const picture = GpuMesh_Picture();
-	Walked & kept = _walked[(static_cast<unsigned>(at.X) * 73856093u ^ static_cast<unsigned>(at.Y) * 19349663u) >> 22];
-	if (picture == 0u || kept.Picture != picture || kept.X != at.X || kept.Y != at.Y || kept.Lift != lift) {
+	static Walked _walked[4096];
+	uint32_t lift_bits = 0u;
+	std::memcpy(&lift_bits, &lift, sizeof(lift_bits));
+	uint32_t const idx = (static_cast<uint32_t>(at.X) * 73856093u ^ static_cast<uint32_t>(at.Y) * 19349663u ^ lift_bits * 83492791u) >> 20;
+	Walked & kept = _walked[idx];
+	if (kept.Rev != _sun_shade_rev || kept.X != at.X || kept.Y != at.Y || kept.Lift != lift) {
 		kept.X = at.X;
 		kept.Y = at.Y;
 		kept.Lift = lift;
-		kept.Picture = picture;
+		kept.Rev = _sun_shade_rev;
 		kept.Deficit = SunShadow::Sprite_Deficit(_SunShadow, fine, static_cast<float>(at.X) / 256.0f, static_cast<float>(at.Y) / 256.0f, lift);
 	}
 	if (kept.Deficit <= 0.002f) {
@@ -3625,7 +3712,7 @@ static void Gpu_Light_Object(ObjectClass * obj, Coord const & drawn)
 		float const ly = dir_sum[1] / dl;
 		float const lz = dir_sum[2] / dl;
 		float up_y = 0.866f, up_z = 0.5f;		// cos and sin of the view's elevation.
-		VoxelTc::View_Up(up_y, up_z);
+		IsoView::View_Up(up_y, up_z);
 		float const right = (lx - ly) * 0.70710678f;
 		float const away = -(lx + ly) * 0.70710678f;		// Along the ground, away from the viewer.
 		float vx = right;
@@ -4312,8 +4399,37 @@ LEPTON Tactical::Pixel_To_Z_Lepton(int pixel)
  *   01/07/1995 JLB : Uses inline functions to extract coord components.                       *
  *   08/09/1995 JLB : Uses new coordinate system.                                              *
  *=============================================================================================*/
-#define	EDGE_ZONE_W (ISO_TILE_PIXEL_W*6)
-#define	EDGE_ZONE_H	(ISO_TILE_PIXEL_H*6)
+static int _CoordExtraEdgeTop = 0;
+static int _CoordExtraEdgeBottom = 0;
+
+struct CoordEdgeZoneScope
+{
+	int PrevTop;
+	int PrevBottom;
+	CoordEdgeZoneScope(int extra_top, int extra_bottom)
+		: PrevTop(_CoordExtraEdgeTop), PrevBottom(_CoordExtraEdgeBottom)
+	{
+		_CoordExtraEdgeTop = std::max(0, extra_top);
+		_CoordExtraEdgeBottom = std::max(0, extra_bottom);
+	}
+	~CoordEdgeZoneScope(void)
+	{
+		_CoordExtraEdgeTop = PrevTop;
+		_CoordExtraEdgeBottom = PrevBottom;
+	}
+};
+
+static bool _FpsGatherActive = false;
+
+void Tactical_Set_Fps_Gather(bool on)
+{
+	_FpsGatherActive = on;
+}
+
+bool Tactical_Is_Fps_Gather(void)
+{
+	return(_FpsGatherActive);
+}
 bool Tactical::Coord_To_Pixel(Coord const & coord, Point2D & pixel)
 {
 	pixel = Coord_To_Pixel_Absolute(coord);
@@ -4322,19 +4438,26 @@ bool Tactical::Coord_To_Pixel(Coord const & coord, Point2D & pixel)
 	// Zero except while the tactical draw loop renders a smoothed mobile object.
 	pixel += RenderInterp::DrawOffset;
 
-	if (pixel.X < -EDGE_ZONE_W) {
+	if (_FpsGatherActive) {
+		return(true);
+	}
+
+	int const edge_w = ISO_TILE_PIXEL_W * 6;
+	int const edge_h = ISO_TILE_PIXEL_H * 6;
+
+	if (pixel.X < -edge_w) {
 		return(false);
 	}
 
-	if (pixel.X > TacticalDimensions.Width + EDGE_ZONE_W) {
+	if (pixel.X > TacticalDimensions.Width + edge_w) {
 		return(false);
 	}
 
-	if (pixel.Y < -EDGE_ZONE_H) {
+	if (pixel.Y < -(edge_h + _CoordExtraEdgeTop)) {
 		return(false);
 	}
 
-	if (pixel.Y > TacticalDimensions.Height + EDGE_ZONE_H) {
+	if (pixel.Y > TacticalDimensions.Height + edge_h + _CoordExtraEdgeBottom) {
 		return(false);
 	}
 
@@ -4645,14 +4768,17 @@ template <class Row> static void Find_Row_Cells(int count, int parts, Row const 
 	if (found.size() < static_cast<size_t>(parts)) {
 		found.resize(static_cast<size_t>(parts));
 	}
-	RenderJobs::Run(parts, [&](int part) {
-		std::vector<Cell> & list = found[static_cast<size_t>(part)].Cells;
-		list.clear();
-		int const end = RenderJobs::Band_Begin(count, parts, part + 1);
-		for (int k = RenderJobs::Band_Begin(count, parts, part); k < end; k++) {
-			row(k, list);
-		}
-	});
+	{
+		FrameProf::Scope prof_rj(FrameProf::S_Render_Jobs);
+		RenderJobs::Run(parts, [&](int part) {
+			std::vector<Cell> & list = found[static_cast<size_t>(part)].Cells;
+			list.clear();
+			int const end = RenderJobs::Band_Begin(count, parts, part + 1);
+			for (int k = RenderJobs::Band_Begin(count, parts, part); k < end; k++) {
+				row(k, list);
+			}
+		});
+	}
 	out.clear();
 	for (int part = 0; part < parts; part++) {
 		std::vector<Cell> const & list = found[static_cast<size_t>(part)].Cells;
@@ -5883,7 +6009,9 @@ static void Gpu_Gather_Unit_Lights(Tactical & tac, Rect const & ground_clip, flo
 			if (!fallback_to_default) return;
 			def = &_DefaultVehicleLight;
 		}
-		if ((def->Flags & VLF_NONE) != 0) return;
+		bool const rail_tail_car = !infantry && obj->RTTI == RTTI_UNIT && RailTraffic::Is_Consist_Tail_Car(obj->Fetch_ID());
+		bool const vlf_none = (def->Flags & VLF_NONE) != 0;
+		if (vlf_none && !rail_tail_car) return;
 
 		if (obj->CurrentTube >= 0) return;	// Riding a tunnel: its lamps are under the hill, not on it.
 		if (!UnitLamps::On_Surface(obj->Techno_Type_Class()->IsSubterranean, obj->In_Which_Layer() == LAYER_UNDERGROUND, obj->HeightAGL, obj->Locomotion->Is_Surfacing())) {
@@ -6015,7 +6143,7 @@ static void Gpu_Gather_Unit_Lights(Tactical & tac, Rect const & ground_clip, flo
 		};
 		// The nodes of a model have the heave in them.
 		lamps_of = Coord(center.X, center.Y, static_cast<int>(std::lround(anchor_z - pose.HeaveVox * GPU_LIGHT_LEPTONS_PER_PX)));
-		bool const head_want = (unit_head_level > 0.0f) && ((def->Flags & VLF_NO_HEAD) == 0);
+		bool const head_want = !vlf_none && (unit_head_level > 0.0f) && ((def->Flags & VLF_NO_HEAD) == 0);
 		if (head_want) {
 			float const on = 0.22f + 0.78f * beam;
 			HeadlampPlace lamp;
@@ -6384,9 +6512,12 @@ static void Gpu_Gather_Unit_Lights(Tactical & tac, Rect const & ground_clip, flo
 			}
 		}
 
-		// A walker and a hovercraft show none, whatever lenses their models have.
-		bool const model_has_tail = on_model != nullptr && on_model->Tail.Z > 0.0f && !legged && !hover;
-		if (unit_tail_level > 0.0f && (model_has_tail || UnitLamps::Has_Taillights((def->Flags & VLF_NO_TAIL) != 0, infantry, legged, sprite_art, non_vehicle, hover))) {
+		// A walker and a hovercraft show none, whatever lenses their models have,
+		// except Tokyo street-hover transit vehicles (TKTAXI/TKSHTL) that ride urban roads.
+		bool const street_hover = hover && TokyoVehLight::Is_Street_Hover(obj->Techno_Type_Class()->Name());
+		bool const military_hover = hover && !street_hover;
+		bool const model_has_tail = on_model != nullptr && on_model->Tail.Z > 0.0f && !legged && !military_hover;
+		if (!vlf_none && unit_tail_level > 0.0f && (model_has_tail || UnitLamps::Has_Taillights((def->Flags & VLF_NO_TAIL) != 0, infantry, legged, sprite_art, non_vehicle, military_hover))) {
 			float const on = held_up ? 1.0f : (0.22f + 0.32f * beam);
 			float const s = unit_tail_level * on * def->Strength * emp_mul;
 			GpuMeshPose::LampSpot const * const tail = (on_model != nullptr && on_model->Tail.Z > 0.0f) ? &on_model->Tail : nullptr;
@@ -6470,22 +6601,18 @@ static void Gpu_Gather_Unit_Lights(Tactical & tac, Rect const & ground_clip, flo
 			}
 		}
 
-		// Tokyo Blue-Zone specialty roof beacons, responder patlites, andon signs & hover/UV underglow
-		// plus active Wave A emergency responder lightbars (Police, Fire, Ambulance, Sweeper).
+		// 2-pass additive lighting:
+		//   Pass 1: Tokyo Blue-Zone specialty beacons, patlites, andon signs & hover/UV underglow (TokyoVehLight::Evaluate).
+		//   Pass 2: Additive traffic status lights (brake/hazard/turn/stock responder lightbars via RoadTraffic::Evaluate_Status_Light),
+		//           which already applies TokyoVehLight::Rear_Facing_Gain to low rear/front status emitters (so Pass 2 does not attenuate them twice),
+		//           plus twin crimson tail-markers on the rear end of RailTraffic consists.
 		if (_GpuLights && !infantry) {
 			char const * const unit_name = obj->Techno_Type_Class()->Name();
-			TokyoVehLight::Result spec;
-			bool has_spec = RoadTraffic::Evaluate_Responder_Light(
-				obj->Fetch_ID(), light_game_sec, unit_hash, std::max(head_level, lamp_dark), emp_mul, calm_ion, spec);
-			if (!has_spec && TokyoVehLight::Has_Specialty_Lights(unit_name)) {
-				spec = TokyoVehLight::Evaluate(
-					unit_name, light_game_sec, unit_hash, std::max(head_level, lamp_dark), emp_mul,
-					under_way || held_up || working, calm_ion);
-				has_spec = (spec.Count > 0);
-			}
-			if (has_spec) {
-				for (int ei = 0; ei < spec.Count; ei++) {
-					TokyoVehLight::Emitter const & em = spec.Emitters[ei];
+			float const spec_night = std::max(head_level, lamp_dark);
+			float const tokyo_rear_gain = TokyoVehLight::Rear_Facing_Gain(static_cast<int>(forward.As_Dir256()));
+			auto emit_tokyo_lights = [&](TokyoVehLight::Result const & res) {
+				for (int ei = 0; ei < res.Count; ei++) {
+					TokyoVehLight::Emitter const & em = res.Emitters[ei];
 					Coord pos = center;
 					if (em.FwdLeptons != 0) {
 						pos = Move_Coord(pos, em.FwdLeptons > 0 ? forward : back, std::abs(em.FwdLeptons));
@@ -6496,7 +6623,8 @@ static void Gpu_Gather_Unit_Lights(Tactical & tac, Rect const & ground_clip, flo
 					if (em.GroundStrength > 0.005f && em.GroundReach > 1.0f) {
 						add_unit_glow(pos, on_bridge, em.GroundReach, em.R, em.G, em.B, em.GroundStrength);
 					}
-					if (em.FlareStrength > 0.025f && em.FlareRadiusPx > 0.1f) {
+					float const flare_str = em.FlareStrength;
+					if (flare_str > 0.025f && em.FlareRadiusPx > 0.1f) {
 						Coord fpos = pos;
 						fpos.Z = lamp_z_at(fpos, em.HeightLeptons);
 						Vehicle3D::LampStand stand;
@@ -6506,8 +6634,51 @@ static void Gpu_Gather_Unit_Lights(Tactical & tac, Rect const & ground_clip, flo
 						if (em_posed) {
 							fpos = stand.Left;
 						}
-						add_unit_flare(fpos, em.R, em.G, em.B, em.FlareStrength, em.FlareRadiusPx, em.Streak ? GPU_LIGHT_STREAK : 0, (em_posed && stand.HasPx) ? stand.LeftPx : nullptr);
+						add_unit_flare(fpos, em.R, em.G, em.B, flare_str, em.FlareRadiusPx, em.Streak ? GPU_LIGHT_STREAK : 0, (em_posed && stand.HasPx) ? stand.LeftPx : nullptr);
 					}
+				}
+			};
+			bool const has_spec_type = !vlf_none && TokyoVehLight::Has_Specialty_Lights(unit_name);
+			if (has_spec_type) {
+				bool const spec_active = under_way || held_up || working || RoadTraffic::Is_Managed_Unit(obj->Fetch_ID());
+				TokyoVehLight::Result const spec = TokyoVehLight::Evaluate(
+					unit_name, light_game_sec, unit_hash, spec_night, emp_mul, spec_active, calm_ion);
+				if (spec.Count > 0) {
+					emit_tokyo_lights(spec);
+				}
+			}
+			if (!vlf_none) {
+				TokyoVehLight::Result status_lights;
+				if (RoadTraffic::Evaluate_Status_Light(
+						obj->Fetch_ID(), light_game_sec, unit_hash, spec_night, emp_mul, calm_ion, has_spec_type, status_lights)) {
+					emit_tokyo_lights(status_lights);
+				}
+			}
+			if (rail_tail_car && tokyo_rear_gain > 0.02f) {
+				int const tail_back_len = (def->TailBack > 0) ? def->TailBack : 150;
+				int const tail_half_w = (def->TailHalf > 0) ? def->TailHalf : 28;
+				float const marker_vis = (0.52f + 0.48f * spec_night) * emp_mul;
+				float const marker_str = std::clamp(0.92f * marker_vis * tokyo_rear_gain, 0.0f, 1.0f);
+				if (marker_str > 0.025f) {
+					TokyoVehLight::Result rail_tail;
+					TokyoVehLight::Emitter & t0 = rail_tail.Emitters[rail_tail.Count++];
+					t0.FwdLeptons = -tail_back_len;
+					t0.SideLeptons = -tail_half_w;
+					t0.HeightLeptons = 40;
+					t0.R = 1.00f; t0.G = 0.07f; t0.B = 0.05f;
+					t0.FlareStrength = marker_str;
+					t0.FlareRadiusPx = 2.05f;
+					t0.GroundStrength = (spec_night > 0.15f) ? std::clamp(0.16f * spec_night * emp_mul, 0.0f, 0.24f) : 0.0f;
+					t0.GroundReach = 110.0f;
+
+					TokyoVehLight::Emitter & t1 = rail_tail.Emitters[rail_tail.Count++];
+					t1.FwdLeptons = -tail_back_len;
+					t1.SideLeptons = tail_half_w;
+					t1.HeightLeptons = 40;
+					t1.R = 1.00f; t1.G = 0.07f; t1.B = 0.05f;
+					t1.FlareStrength = marker_str;
+					t1.FlareRadiusPx = 2.05f;
+					emit_tokyo_lights(rail_tail);
 				}
 			}
 		}
@@ -6663,6 +6834,14 @@ static void Gpu_Gather_Unit_Lights(Tactical & tac, Rect const & ground_clip, flo
 				}
 			}
 		}
+	} else if (_GpuLights) {
+		for (int ui = 0; ui < Units.Count() && ground_count < max_ground_glows - 8; ui++) {
+			UnitClass * u = Units[ui];
+			if (u == NULL || u->IsInLimbo || !u->IsActive || u->Class == NULL || !u->Class->IsTrain) continue;
+			if (u->Cloak != UNCLOAKED || u->Visual_Character() != VISUAL_NORMAL) continue;
+			if (!RailTraffic::Is_Consist_Tail_Car(u->Fetch_ID())) continue;
+			light_object(u, find_def(u->Class, u->Class->Name()), true, false, false);
+		}
 	}
 }
 
@@ -6706,6 +6885,35 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 	Surface * composite = &surface;
 
 	SelectableObjects.clear();
+
+	// Presentation-only FPS perspective view: replace isometric tile/overlay passes with frustum 3D gather.
+	static bool prev_fps_render = false;
+	if (FpsCamera::Active() && GpuSprite_Skip_Cpu && !Debug_Map) {
+		prev_fps_render = true;
+		if (drawpass == DRAW_PASS_FOREGROUND || drawpass == DRAW_PASS_FULL) {
+			int const fw = (VisibleSurface != NULL) ? VisibleSurface->Get_Width() : TacticalRect.Width;
+			int const fh = (VisibleSurface != NULL) ? VisibleSurface->Get_Height() : TacticalRect.Height;
+			GpuFps_Gather_Scene(*this, FpsCamera::State(), fw, fh);
+			Viewdiag_Frame_Drawn();
+			LastTacticalCoord.X = TacticalCoord.X;
+			LastTacticalCoord.Y = TacticalCoord.Y;
+			LastTacPixelX = TacPixelX;
+			LastTacPixelY = TacPixelY;
+			IsFirstRender = false;
+			IsToRedraw = false;
+			light_frame_begun = false;
+			Reset_Dirty_Rectangles();
+			CellRedraw.clear();
+		}
+		BEnd(BENCH_TACTICAL);
+		return;
+	}
+	if (prev_fps_render) {
+		prev_fps_render = false;
+		fullredraw = true;
+		IsFirstRender = true;
+		Skip_Buffers_Forget();
+	}
 
 	if (!GpuSprite_Skip_Cpu && _CpuBuffersSkipped) {
 		fullredraw = true;
@@ -6854,6 +7062,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			light_view.NightHeadroomObject = IonStormClass::Render_Night_Headroom(true);
 			IonStormClass::Render_Night_Tint(light_view.NightTint);
 			GpuLight_Begin_Frame(light_view);
+			if (VfxDemo::RainSim || VfxDemo::WaterSim) VfxDemo::Begin_Rain_Lights();
 			Gpu_Light_Update_Occluders();		// Shadows: ground and structure heights per cell.
 		} else {
 			GpuLight_Clear();
@@ -7129,6 +7338,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			NarrowBridge3D::Update();
 			Suspension3D::Update();
 			Tunnel3D::Update();
+			Cliff3D::Update();
 			{
 				FrameProf::Scope prof_part(FrameProf::S_Bg_Fogged);
 				Render_Fogged_Objects(xpanrect, ypanrect, fullredraw);
@@ -7466,6 +7676,10 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 				if (Gpu_Night_Lamps() && Suspension::Has_Any()) {
 					float const susp_night = static_cast<float>(IonStormClass::Night_Lamp_Level()) / static_cast<float>(TerrainLight::FULL_NIGHT) * Dev_Look(DEVLOOK_LIGHTS);
 					Suspension::Collect_Night_Lights(susp_night, Gpu_Light_ZPix(), Gpu_Light_Add_World);
+				}
+				if (Gpu_Night_Lamps()) {
+					float const tun_night = Building3D::Bridge_Lamps() * Dev_Look(DEVLOOK_LIGHTS);
+					Tunnel3D::Collect_Night_Lights(tun_night, Gpu_Light_ZPix(), Gpu_Light_Add_World);
 				}
 
 				auto update_light_fade = [&](BuildingClass const * b, bool offscreen) -> LightFadeState & {
@@ -9606,6 +9820,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 							l.ShadowZ = l.Z + GpuLightLook::SHADOW_FLASH_LIFT;
 							l.Clear = GpuLightLook::SHADOW_FLASH_CLEAR;
 							GpuLight_Add(GPU_LIGHT_FLASH, l);
+							if (VfxDemo::RainSim || VfxDemo::WaterSim) VfxDemo::Record_Rain_Light(l.X, l.Y, l.Z, l.Reach, l.R, l.G, l.B, true);
 						} else if (has_pt && _GlowCount < MAX_TRANSIENT_GLOWS && Glow_Make(Glow_Next(), spt, rad_px, cr, cg, cb, strength * 0.65f, glow_clip)) {
 							_GlowCount++;
 						}
@@ -10075,6 +10290,31 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			}
 			view.GpuLights = _GpuLights;
 			GpuTerrain_Prepare_Tactical(view);
+			if (VfxDemo::WaterSim && view.Water) {
+				float sea16[16]{};
+				GpuTerrain_Sea_Params(sea16);
+				DaylightLookType water_hour;
+				IonStormClass::Render_Daylight_Look(water_hour);
+				float moon_dir[3] = { view.Glint.Path.Dir[0], view.Glint.Path.Dir[1], view.Glint.Path.Dir[2] };
+				if (water_hour.Hourly) {
+					float const moon_arc = (WaterGlint::Moon_Age(water_hour.Hour, water_hour.MoonPhase) - 6.0f) / WaterGlint::ARC_HOURS;
+					WaterGlint::Arc(moon_arc, moon_dir);
+				}
+				TheaterTraitsType const & tt = Theater_Traits(Scen != NULL ? Scen->Theater : THEATER_TEMPERATE);
+				float const flow_clock = float(std::fmod(RenderInterp::Wall_Seconds() * 15.0, double(GpuWaterLook::FLOW_CYCLE)));
+				VfxDemo::Prepare_Water_Frame(
+					RenderInterp::Game_Seconds(), view.WaterClock, flow_clock,
+					view.WindX, view.WindY, view.Wind,
+					sea16[1], sea16[0],
+					view.PaveWet, view.PaveRain, view.Night, view.Ion, view.Flash, view.LowSun,
+					view.SnowTheatre, view.StormTint, view.SkyRel, view.SunRel,
+					view.Glint.Sparkle.Dir, moon_dir, view.Glint.MoonStrength, view.Glint.SunUp,
+					tt.WaterShallow, tt.WaterDeep, tt.WaterBed,
+					float(view.TacPixelX), float(view.TacPixelY), float(view.TactW), float(view.TactH),
+					view.DepthBias, view.ZPixPerLepton,
+					view.ShownX, view.ShownY, view.ShownW, view.ShownH,
+					GpuField::Side, GpuLight_Get_Occluder_Texture(nullptr));
+			}
 
 			// GPU world view: where the presenter puts the world target (composite pixels).
 			if (GpuTerrain_World_View_Active()) {
@@ -10535,6 +10775,12 @@ void Tactical::Set_View_Dimensions(Rect const & dimensions)
 void Tactical::Set_Tactical_Position(Point2D const & point)
 {
 	Point2D clamped = Clamp_Pixel_To_Tactical(point);
+	int const ref_w = std::max(Tactical_Screen_Rect().Width, std::max(TacticalDimensions.Width, 1));
+	int const ref_h = std::max(Tactical_Screen_Rect().Height, std::max(TacticalDimensions.Height, 1));
+	if (std::abs(clamped.X - TacticalCoord.X) >= (ref_w * 85) / 100
+		|| std::abs(clamped.Y - TacticalCoord.Y) >= (ref_h * 85) / 100) {
+		StreamSched::Global().Notify_Camera_Jump();
+	}
 	TacticalCoord = clamped;
 	DesiredTacticalCoord = clamped;
 	Update_Visible_Cells();
@@ -10697,8 +10943,8 @@ Cell Tactical::Coord_To_Cell(Coord const & coord)
 
 		CellClass *cellptr = &Map[scancell];
 		int heightdiff = cellptr->Height - baseheight;
-		if (isbridge) {
-			heightdiff += BRIDGE_CELL_HEIGHT * cellptr->IsUnderBridge;
+		if (isbridge && cellptr->IsUnderBridge && !cellptr->Is_Overlay_Elevated_Rail()) {
+			heightdiff += cellptr->Bridge_Height_Levels();
 		}
 
 		Cell projected = Coord(scan - Coord(heightdiff * (CELL_LEPTON_H / 2), heightdiff * (CELL_LEPTON_H / 2)));
@@ -10750,7 +10996,7 @@ Cell Tactical::Pixel_To_Cell(Point2D const & pixel)
 		CellClass * cellptr = &Map[cell];
 		int celly = scany - cellptr->Height * (ISO_TILE_PIXEL_H / 2);
 
-		if (cellptr->IsUnderBridge) {
+		if (cellptr->IsUnderBridge && !cellptr->Is_Overlay_Elevated_Rail()) {
 			CellClass & east = cellptr->Adjacent_Cell(FACING_E);
 			CellClass & south = cellptr->Adjacent_Cell(FACING_S);
 
@@ -10935,6 +11181,7 @@ void Tactical::Draw_Overlays(Rect const & area)
 		Bridge3D::Draw_Supports(cliprect, overlay_cell_visible);
 		NarrowBridge3D::Draw_Supports(cliprect, overlay_cell_visible);
 		Tunnel3D::Draw(cliprect, overlay_cell_visible);
+		Cliff3D::Draw(cliprect, overlay_cell_visible);
 	}
 
 	if (RenderPrep::Walks_Shared()) {
@@ -11327,37 +11574,9 @@ void Tactical::Draw_Tiles(Rect const & area, Rect const & cliprect)
 	int xcount = area.Width / ISO_TILE_PIXEL_W + 16;
 
 	// The GPU world view draws the ground itself (Draw_Tile returns at once), so a cell with a drawer and no smudge has nothing to do here.
+	// Sub-50 us band scan runs serially to avoid RenderJobs worker wake/join overhead.
 	bool const tiles_skipped = RenderPrep::Walks_Shared() && GpuSprite_Skip_Cpu && LogicalSurface == TileSurface;
-
 	bool const play_only = IsSnapshotPlayAreaOnly;
-	int const parts = (tiles_skipped && RenderPrep::Scan_Jobs()) ? RenderJobs::Parts_For(ycount, 16) : 1;
-	if (parts > 1) {
-		static std::vector<Cell> todo;
-		Find_Band_Cells(base, xcount, ycount, false, parts, [play_only](Cell const & cell) {
-			if (!Map.Is_Valid(cell)) {
-				return(true);
-			}
-			CellClass const & cc = Map[cell];
-			bool const in_area = play_only ? Map.In_Radar(cell) : (Map.In_Local_Radar(&cc, true) || EdgeScenery::Shows(cell));
-			return((cc.Smudge != SMUDGE_NONE || cc.Drawer == NULL) && in_area);
-		}, todo);
-		for (Cell const & cell : todo) {
-			if (play_only ? Map.In_Radar(cell) : (Map.In_Local_Radar(cell, true) || EdgeScenery::Shows(cell))) {
-				CellClass * cellptr = &Map[cell];
-				if (cellptr->Smudge == SMUDGE_NONE && cellptr->Drawer != NULL) {
-					continue;
-				}
-				Point2D pixel;
-				Coord_To_Pixel(Coord_Whole(Coord(cell)), pixel);
-				pixel.X += ISO_TILE_PIXEL_W / -2;
-				Rect render = cellptr->Cell_Render_Rect();
-				if (render.Is_Valid() && Intersect(area, render).Is_Valid()) {
-					cellptr->Draw_It(pixel, cliprect, 0);
-				}
-			}
-		}
-		return;
-	}
 
 	int ix, iy;
 	for (iy = 0; iy < ycount; iy++) {
@@ -11408,24 +11627,8 @@ void Tactical::Draw_Tile_Shadows(Rect const & area, Rect const & cliprect)
 
 	int ycount = MapBounds::Walk_Rows(area.Height, Cover_Rise());
 	int xcount = area.Width / ISO_TILE_PIXEL_W + 16;
+	// Sub-50 us band scan runs serially to avoid RenderJobs worker wake/join overhead.
 	bool const casters_only = RenderPrep::Walks_Shared();
-
-	int const parts = (casters_only && RenderPrep::Scan_Jobs()) ? RenderJobs::Parts_For(ycount, 16) : 1;
-	if (parts > 1) {
-		static std::vector<Cell> casters;
-		Find_Band_Cells(base, xcount, ycount, false, parts, [](Cell const & cell) {
-			return(Map.In_Radar(cell) && (!Map.Is_Valid(cell) || Map[cell].Casts_Tile_Shadow()));
-		}, casters);
-		for (Cell const & cell : casters) {
-			if (Map.In_Radar(cell) && Map[cell].Casts_Tile_Shadow()) {
-				Point2D pixel;
-				Coord_To_Pixel(Coord_Whole(Coord(cell)), pixel);
-				pixel.X += ISO_TILE_PIXEL_W / -2;
-				Map[cell].Draw_Shadow_Cast(pixel, cliprect);
-			}
-		}
-		return;
-	}
 
 	int ix, iy;
 	for (iy = 0; iy < ycount; iy++) {
@@ -12229,7 +12432,7 @@ static bool Hidden_Outline_Begin(ObjectClass * obj)
 	in.IsBurrowing = is_burrowing;
 	in.BurrowEntitled = burrow_entitled;
 	if (!in_tube && !(is_burrowing && burrow_entitled) && HiddenOutlineLogic::Can_Fade_Out_Surface(in)) {
-		in.CoverNear = Hidden_Cover_Near(tech);
+		in.CoverNear = VfxDemo::Picture.Cover || Hidden_Cover_Near(tech);
 	}
 	HiddenOutlineLogic::SurfaceRevealKind const kind = HiddenOutlineLogic::Classify_Surface(in);
 	bool const target = kind != HiddenOutlineLogic::SurfaceRevealKind::NONE;
@@ -12504,6 +12707,26 @@ static void Hidden_Ground_Mark(ObjectClass * obj, Coord const & drawn)
 /// so the cost follows what is on screen, not how many objects are in view: selected, under
 /// the mouse, speaking, or allied with an insignia or a wounded soldier's health bar.
 /// </summary>
+static bool Is_Quiet_Managed_Ambient_UI(TechnoClass const * techno)
+{
+	if (techno == NULL || Session.Type == GAME_NORMAL || techno->House == NULL || techno->House->Class == NULL
+		|| !techno->House->Class->IsMultiplayPassive) {
+		return(false);
+	}
+	if (techno->TClass != NULL && techno->Strength < (int)techno->TClass->MaxStrength) {
+		return(false);
+	}
+	int const id = techno->Fetch_ID();
+	if (techno->RTTI == RTTI_UNIT) {
+		return(RoadTraffic::Is_Managed_Unit(id) || RailTraffic::Is_Managed_Unit(id));
+	}
+	if (techno->RTTI == RTTI_INFANTRY) {
+		return(RoadTraffic::Is_Managed_Infantry(id) && techno->TarCom == NULL);
+	}
+	return(false);
+}
+
+
 static void Ui_Scope_Object(ObjectClass * object, Point2D const & pixel)
 {
 	if (object == NULL || !object->Is_Techno()) {
@@ -12515,7 +12738,7 @@ static void Ui_Scope_Object(ObjectClass * object, Point2D const & pixel)
 	}
 	bool decorated = object->IsSelected || Map.HoverObject == object || TechnoClass::TalkBubbleOwner == techno;
 	// The Accessibility page's Health bars row: every visible object draws a bar (TechnoClass::Draw_Post_Render).
-	decorated = decorated || (AccessOptions.HealthBars == ACCESS_BARS_ALL && techno->HeightAGL >= -4);
+	decorated = decorated || (AccessOptions.HealthBars == ACCESS_BARS_ALL && techno->HeightAGL >= -4 && !Is_Quiet_Managed_Ambient_UI(techno));
 	if (!decorated && PlayerPtr != NULL && techno->House != NULL && techno->House->Shares_View_With(PlayerPtr)) {
 		decorated = techno->Veterancy.Is_Veteran() || techno->Veterancy.Is_Elite()
 			|| (object->RTTI == RTTI_INFANTRY && (techno->Strength < (int)techno->TClass->MaxStrength || techno->Combat_Damage() < 0))
@@ -12562,7 +12785,7 @@ static bool Techno_Needs_Post_Render(TechnoClass const * techno, int height_agl)
 		return true;
 	}
 	if (AccessOptions.HealthBars == ACCESS_BARS_ALL && techno->Strength > 0
-		&& techno->Class_Of()->IsSelectable && !techno->IsALoaner && height_agl >= -4) {
+		&& techno->Class_Of()->IsSelectable && !techno->IsALoaner && height_agl >= -4 && !Is_Quiet_Managed_Ambient_UI(techno)) {
 		return true;
 	}
 	bool const allied = (PlayerPtr != NULL && techno->House != NULL && techno->House->Shares_View_With(PlayerPtr))
@@ -12759,6 +12982,9 @@ void Tactical::Draw_Objects(bool forced)
 		bool HasSimCoord;
 		bool Smoothed;
 		bool HasHeightAgl;
+		bool OrigEdgeOk;
+		int ExtraEdgeTop;
+		int ExtraEdgeBottom;
 	};
 	struct GroundSortSlot
 	{
@@ -12777,10 +13003,14 @@ void Tactical::Draw_Objects(bool forced)
 
 	// Returns false if the object is provably off-screen (preserving IsToDisplay).
 	// Populates sim_coord / height_agl when computed so the draw path avoids redundant lookups.
-	auto coarse_visible = [&](ObjectClass * obj, Coord & sim_coord, int & height_agl, bool & has_sim_coord, bool & has_height_agl) -> bool {
+	auto coarse_visible = [&](ObjectClass * obj, Coord & sim_coord, int & height_agl, bool & has_sim_coord, bool & has_height_agl,
+		bool & orig_edge_ok, int & extra_edge_top, int & extra_edge_bottom) -> bool {
 		RTTIType const rtti = obj->RTTI;
 		has_sim_coord = false;
 		has_height_agl = false;
+		orig_edge_ok = true;
+		extra_edge_top = 0;
+		extra_edge_bottom = 0;
 
 		if (rtti == RTTI_TERRAIN && !static_cast<TerrainClass *>(obj)->Is_Animating()) {
 			return false;
@@ -12809,9 +13039,24 @@ void Tactical::Draw_Objects(bool forced)
 			sim_coord = anim->Center_Coord();
 			has_sim_coord = true;
 			Point2D const p = Coord_To_Pixel_Absolute(sim_coord) - tac_origin;
-			if (!DrawCull::Overlaps_View(DrawCull::Edge_Zone_Box(p.X, p.Y, lerp_pad_px), view_w, view_h)) {
+			orig_edge_ok = DrawCull::Overlaps_View(DrawCull::Edge_Zone_Box(p.X, p.Y, lerp_pad_px), view_w, view_h);
+			if (orig_edge_ok) {
+				return true;
+			}
+			// Tall animations (beams, nuke clouds, skyscraper fire plumes, drop-pod trails) can reach far upward past EDGE_ZONE_H (-144 px).
+			int shape_w = 0;
+			int shape_h = 0;
+			if (anim->Class != NULL && anim->Class->ImageData != NULL) {
+				ShapeSet const * const img = static_cast<ShapeSet const *>(anim->Class->ImageData);
+				shape_w = img->Get_Width();
+				shape_h = img->Get_Height() + std::abs(anim->Class->YDrawOffset);
+			}
+			DrawCull::ScreenBox const abox = DrawCull::Anim_Box(p.X, p.Y, shape_w, shape_h, lerp_pad_px);
+			if (!DrawCull::Overlaps_View(abox, view_w, view_h)) {
 				return false;
 			}
+			extra_edge_top = std::max(0, (abox.Bottom - p.Y) - DrawCull::EDGE_ZONE_H);
+			extra_edge_bottom = std::max(0, (p.Y - abox.Top) - DrawCull::EDGE_ZONE_H);
 			return true;
 		}
 		if (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY) {
@@ -12819,9 +13064,14 @@ void Tactical::Draw_Objects(bool forced)
 			has_sim_coord = true;
 			int const pad = lerp_pad_px + ((rtti == RTTI_AIRCRAFT) ? DrawCull::DOGFIGHT_PAD_PX : 0);
 			Point2D const p = Coord_To_Pixel_Absolute(sim_coord) - tac_origin;
-			if (!DrawCull::Overlaps_View(DrawCull::Edge_Zone_Box(p.X, p.Y, pad), view_w, view_h)) {
+			DrawCull::ScreenBox const edge = DrawCull::Edge_Zone_Box(p.X, p.Y, pad);
+			// Horizontal reject is exact (HeightAGL shifts Y only). Vertical reject MUST consider HeightAGL so
+			// DropPods (173+ px AGL), high-altitude aircraft water reflections (2*agl + 160 px), and subterranean
+			// units under elevated plateaus are never pre-culled before Mobile_Box checks AGL.
+			if (!DrawCull::Overlaps_View_X(edge, view_w)) {
 				return false;
 			}
+			orig_edge_ok = DrawCull::Overlaps_View(edge, view_w, view_h);
 			bool const has_target_laser = (rtti == RTTI_UNIT && Options.TargetLasers && static_cast<UnitClass const *>(obj)->TargetingLaserTimer != 0 && static_cast<UnitClass const *>(obj)->House != NULL && static_cast<UnitClass const *>(obj)->House->Is_Player_Control());
 			if (!has_target_laser) {
 				DrawCull::MobileKind const kind = (rtti == RTTI_INFANTRY)
@@ -12829,16 +13079,33 @@ void Tactical::Draw_Objects(bool forced)
 					: ((rtti == RTTI_AIRCRAFT) ? DrawCull::MOBILE_AIRCRAFT : DrawCull::MOBILE_UNIT);
 				bool const mirror_possible = GpuSprite_Skip_Cpu && !obj->IsOnBridge;
 				DrawCull::ScreenBox const flat_box = DrawCull::Mobile_Box(p.X, p.Y, kind, 0, mirror_possible, lights_active, pad);
-				bool visible = DrawCull::Overlaps_View(flat_box, view_w, view_h);
-				if (!visible && (p.Y < 0 || p.Y > view_h) && flat_box.Right >= 0 && flat_box.Left <= view_w) {
+				bool visible = orig_edge_ok && DrawCull::Overlaps_View(flat_box, view_w, view_h);
+				if (!visible && (p.Y < 0 || p.Y > view_h) && DrawCull::Overlaps_View_X(flat_box, view_w)) {
 					height_agl = obj->Get_Height_AGL();
 					has_height_agl = true;
 					int const agl_px = height_agl >= 0 ? Z_Lepton_To_Pixel(height_agl) : -Z_Lepton_To_Pixel(-height_agl);
-					visible = DrawCull::Overlaps_View(DrawCull::Mobile_Box(p.X, p.Y, kind, agl_px, mirror_possible, lights_active, pad), view_w, view_h);
+					DrawCull::ScreenBox const agl_box = DrawCull::Mobile_Box(p.X, p.Y, kind, agl_px, mirror_possible, lights_active, pad);
+					visible = DrawCull::Overlaps_View(agl_box, view_w, view_h);
+					if (visible && !orig_edge_ok) {
+						extra_edge_top = std::max(0, (agl_box.Bottom - p.Y) - DrawCull::EDGE_ZONE_H);
+						extra_edge_bottom = std::max(0, (p.Y - agl_box.Top) - DrawCull::EDGE_ZONE_H);
+					}
 				}
-				if (!visible && !obj->IsToDisplay) {
+				if (!visible && (!orig_edge_ok || !obj->IsToDisplay)) {
 					return false;
 				}
+			} else if (!orig_edge_ok) {
+				height_agl = obj->Get_Height_AGL();
+				has_height_agl = true;
+				int const agl_px = height_agl >= 0 ? Z_Lepton_To_Pixel(height_agl) : -Z_Lepton_To_Pixel(-height_agl);
+				DrawCull::ScreenBox agl_edge = edge;
+				if (agl_px > 0) agl_edge.Bottom += agl_px;
+				else if (agl_px < 0) agl_edge.Top += agl_px;
+				if (!DrawCull::Overlaps_View(agl_edge, view_w, view_h)) {
+					return false;
+				}
+				extra_edge_top = std::max(0, agl_px);
+				extra_edge_bottom = std::max(0, -agl_px);
 			}
 			return true;
 		}
@@ -12869,7 +13136,10 @@ void Tactical::Draw_Objects(bool forced)
 				int height_agl = 0;
 				bool has_sim_coord = false;
 				bool has_height_agl = false;
-				if (!coarse_visible(obj, sim_coord, height_agl, has_sim_coord, has_height_agl)) {
+				bool orig_edge_ok = true;
+				int extra_edge_top = 0;
+				int extra_edge_bottom = 0;
+				if (!coarse_visible(obj, sim_coord, height_agl, has_sim_coord, has_height_agl, orig_edge_ok, extra_edge_top, extra_edge_bottom)) {
 					continue;
 				}
 				RTTIType const rtti = obj->RTTI;
@@ -12888,7 +13158,7 @@ void Tactical::Draw_Objects(bool forced)
 					depth_key = Render_Depth_Key(obj);
 				}
 				int const item_idx = static_cast<int>(ground_items.size());
-				ground_items.push_back(GroundSortItem{ obj, sim_coord, draw_coord, height_agl, has_sim_coord, smoothed, has_height_agl });
+				ground_items.push_back(GroundSortItem{ obj, sim_coord, draw_coord, height_agl, has_sim_coord, smoothed, has_height_agl, orig_edge_ok, extra_edge_top, extra_edge_bottom });
 				ground_order.push_back(GroundSortSlot{ depth_key, item_idx });
 			}
 			std::stable_sort(ground_order.begin(), ground_order.end(),
@@ -12905,6 +13175,9 @@ void Tactical::Draw_Objects(bool forced)
 			bool has_sim_coord = false;
 			bool has_height_agl = false;
 			bool pre_smoothed = false;
+			bool orig_edge_ok = true;
+			int extra_edge_top = 0;
+			int extra_edge_bottom = 0;
 			if (sorted) {
 				sim_coord = pre->SimCoord;
 				draw_coord = pre->DrawCoord;
@@ -12912,8 +13185,11 @@ void Tactical::Draw_Objects(bool forced)
 				has_sim_coord = pre->HasSimCoord;
 				has_height_agl = pre->HasHeightAgl;
 				pre_smoothed = pre->Smoothed;
+				orig_edge_ok = pre->OrigEdgeOk;
+				extra_edge_top = pre->ExtraEdgeTop;
+				extra_edge_bottom = pre->ExtraEdgeBottom;
 			} else {
-				if (!coarse_visible(obj, sim_coord, height_agl, has_sim_coord, has_height_agl)) {
+				if (!coarse_visible(obj, sim_coord, height_agl, has_sim_coord, has_height_agl, orig_edge_ok, extra_edge_top, extra_edge_bottom)) {
 					continue;
 				}
 			}
@@ -13018,7 +13294,15 @@ void Tactical::Draw_Objects(bool forced)
 					}
 				}
 				int const vd_before = Viewdiag_Records();
-				bool const vd_ret = anim->Render(TacticalRect, forced, false);
+				bool const saved_anim_display = anim->IsToDisplay;
+				bool vd_ret = false;
+				{
+					CoordEdgeZoneScope const edge_scope(extra_edge_top, extra_edge_bottom);
+					vd_ret = anim->Render(TacticalRect, forced, false);
+				}
+				if (!orig_edge_ok) {
+					anim->IsToDisplay = saved_anim_display;
+				}
 				if (sun_shade) {
 					GpuSprite_Set_Sun_Shade(0.0f);
 				}
@@ -13118,6 +13402,7 @@ void Tactical::Draw_Objects(bool forced)
 					RenderInterp::Set_Draw_Rest(smoothed ? &draw_coord : &sim_coord, rest_lift);
 				}
 
+				CoordEdgeZoneScope const mobile_edge_scope(extra_edge_top, extra_edge_bottom);
 				Point2D pixel;
 				bool const in_edge_zone = TacticalMap->Coord_To_Pixel(sim_coord, pixel);
 				if (Viewdiag_Logging()) {
@@ -13186,7 +13471,20 @@ void Tactical::Draw_Objects(bool forced)
 						bool const waterline = Gpu_Waterline_Begin(obj, smoothed ? draw_coord : sim_coord);
 						int const vd_before = Viewdiag_Records();
 						bool const line = Select_Outline_Begin(obj);
-						bool const vd_ret = obj->Render(TacticalRect, forced, false);
+						bool const saved_obj_display = obj->IsToDisplay;
+						bool vd_ret = false;
+						if (rtti == RTTI_INFANTRY) {
+							FrameProf::Scope prof_pose(FrameProf::S_Pose_Infantry);
+							vd_ret = obj->Render(TacticalRect, forced, false);
+						} else if (rtti == RTTI_UNIT) {
+							FrameProf::Scope prof_pose(FrameProf::S_Pose_Vehicle);
+							vd_ret = obj->Render(TacticalRect, forced, false);
+						} else {
+							vd_ret = obj->Render(TacticalRect, forced, false);
+						}
+						if (!orig_edge_ok) {
+							obj->IsToDisplay = saved_obj_display;
+						}
 						if (line) {
 							GpuSprite_End_Select_Outline();
 						}
@@ -13303,6 +13601,7 @@ void Tactical::Draw_Objects(bool forced)
 			}
 			// Synced interactive urban civilians (Tier 2) + render-only ambient crowds (Tier 1).
 			if (GpuSprite_Active && GpuSprite_Skip_Cpu && GpuSprite_Ui_Depth == 0) {
+				FrameProf::Scope prof_crowds(FrameProf::S_Pose_Crowds);
 				SimCrowd::Draw_Sprites(TacticalRect);
 				GpuCrowds::Draw_Sprites(TacticalRect);
 			}
@@ -13316,6 +13615,133 @@ void Tactical::Draw_Objects(bool forced)
 }
 
 
+extern uint32_t Terrain_Static_Grid_Revision(void);
+
+/// True when every valid cell in the object's footprint, soft-shroud halo, cast-shadow cone, and tall-art upward
+/// overhang is unmapped (deeply shrouded). Callers MUST still clear obj->IsToDisplay = false for rect-overlapping
+/// shrouded objects so solo/skirmish ObjectClass::Compute_CRC remains bit-identical.
+static bool Is_Footprint_Deeply_Shrouded(Cell const & origin, int width, int height, int up_cells)
+{
+	if (Map.Is_Valid(origin) && Map[origin].IsMapped) {
+		return(false);
+	}
+	int const cx = origin.X;
+	int const cy = origin.Y;
+	int const w = std::max(width, 1);
+	int const h = std::max(height, 1);
+	// Isometric diagonal coordinates: a = x + y decreases upward (2 per cell up); b = x - y increases right.
+	int const a_min = (cx + cy) - 2 * up_cells;
+	int const a_max = (cx + w - 1) + (cy + h - 1) + 4;
+	int const b_min = cx - (cy + h - 1) - 4;
+	int const b_max = (cx + w - 1) - cy + 6;
+	for (int a = a_min; a <= a_max; ++a) {
+		int b0 = b_min;
+		if (((a ^ b0) & 1) != 0) {
+			++b0;
+		}
+		for (int b = b0; b <= b_max; b += 2) {
+			Cell const c((a + b) / 2, (a - b) / 2);
+			if (Map.Is_Valid(c) && Map[c].IsMapped) {
+				return(false);
+			}
+		}
+	}
+	return(true);
+}
+
+static bool Is_Building_Deeply_Shrouded(BuildingClass const * b, Rect const & render)
+{
+	if (b == NULL || b->Class == NULL || b->IsSelected) {
+		return(false);
+	}
+	int const up_cells = std::clamp(render.Height / ISO_TILE_PIXEL_H + 4, 6, 14);
+	return(Is_Footprint_Deeply_Shrouded(b->Get_Cell(), b->Class->Width(), b->Class->Height(false), up_cells));
+}
+
+struct StaticTreeEntry
+{
+	TerrainClass * Obj;
+	Rect AbsRect;
+	Cell CellID;
+	uint32_t Order;
+};
+
+struct StaticTreeGrid
+{
+	static constexpr int SHIFT = 4;		// 16 x 16 cell buckets.
+	static constexpr int SIDE = 32;		// Covers cells 0..511.
+	static constexpr int COUNT = SIDE * SIDE;
+
+	uint32_t TerrainRev = 0u;
+	int TerrainCount = -1;
+	ScenarioClass const * ScenPtr = nullptr;
+	unsigned MapDigest = 0u;
+	bool SpriteFxOn = false;
+	bool Valid = false;
+
+	std::vector<StaticTreeEntry> Buckets[COUNT];
+	Rect Bounds[COUNT];
+	std::vector<int> NonEmpty;
+};
+
+static StaticTreeGrid _StaticTreeGrid;
+
+static void Ensure_Static_Tree_Grid(Tactical const & tactical)
+{
+	uint32_t const rev = Terrain_Static_Grid_Revision();
+	int const tcount = Terrains.Count();
+	bool const sfx = SpriteFx_Active();
+	if (_StaticTreeGrid.Valid
+		&& _StaticTreeGrid.TerrainRev == rev
+		&& _StaticTreeGrid.TerrainCount == tcount
+		&& _StaticTreeGrid.ScenPtr == Scen
+		&& _StaticTreeGrid.MapDigest == ScenarioMapDigest
+		&& _StaticTreeGrid.SpriteFxOn == sfx) {
+		return;
+	}
+	for (int b : _StaticTreeGrid.NonEmpty) {
+		_StaticTreeGrid.Buckets[b].clear();
+		_StaticTreeGrid.Bounds[b] = RECT_NONE;
+	}
+	_StaticTreeGrid.NonEmpty.clear();
+
+	Point2D const scroll(tactical.TacPixelX, tactical.TacPixelY);
+	uint32_t order = 0u;
+	for (int i = DisplayClass::Layer[LAYER_GROUND].Count() - 1; i >= 0; i--) {
+		ObjectClass * const obj = DisplayClass::Layer[LAYER_GROUND][i];
+		if (obj->RTTI != RTTI_TERRAIN || obj->Is_Inactive()) {
+			continue;
+		}
+		TerrainClass * const terrain = static_cast<TerrainClass *>(obj);
+		if (terrain->Is_Animating()) {
+			continue;
+		}
+		Rect const rel = terrain->Get_Render_Rect();
+		if (!rel.Is_Valid()) {
+			continue;
+		}
+		Rect const abs_rect = rel + scroll;
+		Cell const cell = terrain->Get_Cell();
+		int const bx = std::clamp(static_cast<int>(cell.X), 0, 511) >> StaticTreeGrid::SHIFT;
+		int const by = std::clamp(static_cast<int>(cell.Y), 0, 511) >> StaticTreeGrid::SHIFT;
+		int const bi = by * StaticTreeGrid::SIDE + bx;
+		if (_StaticTreeGrid.Buckets[bi].empty()) {
+			_StaticTreeGrid.NonEmpty.push_back(bi);
+			_StaticTreeGrid.Bounds[bi] = abs_rect;
+		} else {
+			_StaticTreeGrid.Bounds[bi] = Union(_StaticTreeGrid.Bounds[bi], abs_rect);
+		}
+		_StaticTreeGrid.Buckets[bi].push_back(StaticTreeEntry{ terrain, abs_rect, cell, order++ });
+	}
+	// Capture revision after Get_Render_Rect() warms any uncached rects so the next frame stays valid.
+	_StaticTreeGrid.TerrainRev = Terrain_Static_Grid_Revision();
+	_StaticTreeGrid.TerrainCount = tcount;
+	_StaticTreeGrid.ScenPtr = Scen;
+	_StaticTreeGrid.MapDigest = ScenarioMapDigest;
+	_StaticTreeGrid.SpriteFxOn = sfx;
+	_StaticTreeGrid.Valid = true;
+}
+
 /// <summary>
 /// Draws the terrain objects that fall within the region specified.
 /// This routine is one of the tactical map's render passes. Terrain that is currently
@@ -13327,6 +13753,53 @@ void Tactical::Draw_Objects(bool forced)
 void Tactical::Draw_Terrain(bool forced, Rect const & area, Rect const & cliprect)
 {
 	Rect inter = Intersect(area, cliprect);
+	bool const shroud_cull = GpuSprite_Skip_Cpu && GpuTerrain_World_View_Active()
+		&& MainWindow && !Debug_Map && !Session.ObiWan && !IsSnapshotPlayAreaOnly && !Viewdiag_Logging();
+
+	if (!Debug_Map && !Viewdiag_Logging() && RenderInterp::DrawOffset.X == 0 && RenderInterp::DrawOffset.Y == 0) {
+		Ensure_Static_Tree_Grid(*this);
+		Point2D const scroll(TacPixelX, TacPixelY);
+		Rect const abs_inter = inter - TacticalRect.Top_Left() + scroll;
+		static std::vector<StaticTreeEntry const *> visible;
+		visible.clear();
+		for (int const bi : _StaticTreeGrid.NonEmpty) {
+			if (!_StaticTreeGrid.Bounds[bi].Is_Overlapping(abs_inter)) {
+				continue;
+			}
+			for (StaticTreeEntry const & e : _StaticTreeGrid.Buckets[bi]) {
+				if (e.AbsRect.Is_Overlapping(abs_inter)) {
+					visible.push_back(&e);
+				}
+			}
+		}
+		if (visible.size() > 1u) {
+			std::sort(visible.begin(), visible.end(), [](StaticTreeEntry const * a, StaticTreeEntry const * b) {
+				return(a->Order < b->Order);
+			});
+		}
+		for (StaticTreeEntry const * const e : visible) {
+			TerrainClass * const obj = e->Obj;
+			if (obj->Is_Inactive() || obj->Is_Animating()) {
+				continue;
+			}
+			if (IsSnapshotPlayAreaOnly && !Map.In_Local_Radar(e->CellID, false)) {
+				continue;
+			}
+			if (shroud_cull) {
+				int const up_cells = std::clamp(e->AbsRect.Height / ISO_TILE_PIXEL_H + 3, 4, 10);
+				if (Is_Footprint_Deeply_Shrouded(e->CellID, 1, 1, up_cells)) {
+					// Lockstep guard: ObjectClass::Compute_CRC hashes IsToDisplay in solo/skirmish.
+					obj->IsToDisplay = false;
+					continue;
+				}
+			}
+			Rect clip = cliprect;
+			obj->Render(clip, forced, false);
+			obj->IsToDisplay = false;
+		}
+		return;
+	}
+
 	for (int i = DisplayClass::Layer[LAYER_GROUND].Count() - 1; i >= 0; i--) {
 		ObjectClass * obj = DisplayClass::Layer[LAYER_GROUND][i];
 		if (obj->RTTI == RTTI_TERRAIN && !obj->Is_Inactive() && !((TerrainClass*)obj)->Is_Animating()) {
@@ -13335,6 +13808,13 @@ void Tactical::Draw_Terrain(bool forced, Rect const & area, Rect const & cliprec
 			}
 			Rect render = obj->Get_Render_Rect() + Point2D(TacticalRect.X, TacticalRect.Y);
 			if (render.Is_Overlapping(inter)) {
+				if (shroud_cull) {
+					int const up_cells = std::clamp(render.Height / ISO_TILE_PIXEL_H + 3, 4, 10);
+					if (Is_Footprint_Deeply_Shrouded(obj->Get_Cell(), 1, 1, up_cells)) {
+						obj->IsToDisplay = false;
+						continue;
+					}
+				}
 				Rect clip = cliprect;
 				int const vd_before = Viewdiag_Records();
 				bool const vd_ret = obj->Render(clip, forced, false);
@@ -13372,6 +13852,8 @@ void Tactical::Draw_Fogged_Objects(Rect const & area)
 void Tactical::Draw_Buildings(bool forced, Rect const & area, Rect const & cliprect)
 {
 	Rect inter = Intersect(area, cliprect);
+	bool const shroud_cull = GpuSprite_Skip_Cpu && GpuTerrain_World_View_Active()
+		&& MainWindow && !Debug_Map && !Session.ObiWan && !IsSnapshotPlayAreaOnly && !Viewdiag_Logging();
 	for (int i = 0; i < DisplayClass::Layer[LAYER_GROUND].Count(); i++) {
 		ObjectClass * obj = DisplayClass::Layer[LAYER_GROUND][i];
 		if (obj->RTTI == RTTI_BUILDING && ((BuildingClass*)obj)->IsFogged && !Debug_Map) {
@@ -13384,6 +13866,11 @@ void Tactical::Draw_Buildings(bool forced, Rect const & area, Rect const & clipr
 			}
 			Rect render = obj->Get_Render_Rect() + Point2D(TacticalRect.X, TacticalRect.Y);
 			if (render.Is_Overlapping(inter)) {
+				if (shroud_cull && Is_Building_Deeply_Shrouded(static_cast<BuildingClass const *>(obj), render)) {
+					// Lockstep guard: ObjectClass::Compute_CRC hashes IsToDisplay in solo/skirmish.
+					obj->IsToDisplay = false;
+					continue;
+				}
 				Rect clip = cliprect;
 				bool const weathering = Gpu_Weathering_Begin(obj);	// Temporary weathering (render only).
 				bool const fallout = Gpu_Tiberium_Fallout_Begin(obj);
@@ -14236,8 +14723,8 @@ void Tactical::Draw_Rally_Points(bool inshroud)
 		 */
 		Coord rally = building->ArchiveTarget->Center_Coord();
 		rally.Z = Map.Get_Height_GL(rally);
-		if (Map[rally].IsUnderBridge) {
-			rally.Z += BRIDGE_LEPTON_HEIGHT;
+		if (Map[rally].IsUnderBridge && !Map[rally].Is_Overlay_Elevated_Rail()) {
+			rally.Z += Map[rally].Bridge_Height_Leptons(rally);
 		}
 
 		Point2D end;

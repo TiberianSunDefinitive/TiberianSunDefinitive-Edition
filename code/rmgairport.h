@@ -787,6 +787,85 @@ namespace RMGAirport
 		return(axis == Axis::Y ? Transpose_Blueprint(bp) : bp);
 	}
 
+	// Compact 18x13 Tokyo regional commuter strip fallback for tight Medium/Rot180 maps where 24x17 cannot fit symmetrically.
+	// Uses only verified existing Tokyo airport tiles (Sets 212..214), buildings (TKATWR, TKAHNG, TKATRM, TKAFUL),
+	// and props (TKAAFC*, TKAFLG01, TKACOM1X, TKASAR1X, TKAWND01, TKAARL01..03, TKATXS1X).
+	inline Blueprint Compose_Tokyo_Compact_Strip(Axis axis)
+	{
+		Blueprint bp;
+		bp.Kind = Archetype::BUSH;
+		bp.RunwayAxis = Axis::X;
+		bp.Width = 18;
+		bp.Height = 13;
+		int const rx0 = 1, rx1 = 16, ry = 9;
+		int const tx_a = 5, tx_b = 12;
+
+		for (int ty = 0; ty <= 2; ty++) {
+			Set_Tile_At(bp.Tiles, 9, ty, 2, 18);
+		}
+		bp.ThroatX = 9;
+		bp.ThroatY = 0;
+		bp.ThroatSide = RMGRoads::NORTH;
+
+		Add_Apron_Rect(bp.Tiles, 4, 3, 10, 4, {
+			{2, 1, 2, 3}, {5, 2, 2, 3}, {7, 1, 2, 4},
+			{1, 2, 2, 2}, {4, 1, 2, 2}, {8, 2, 2, 2}
+		});
+		Set_Tile_At(bp.Tiles, 9, 3, 2, 1);
+		Set_Tile_At(bp.Tiles, tx_a, 6, 2, 1);
+		Set_Tile_At(bp.Tiles, tx_b, 6, 2, 1);
+
+		for (int tc : {tx_a, tx_b}) {
+			Set_Tile_At(bp.Tiles, tc, 7, 1, 2);
+			Set_Tile_At(bp.Tiles, tc, 8, 1, 5);
+		}
+
+		Set_Tile_At(bp.Tiles, rx0, ry + 1, 0, 13);
+		Set_Tile_At(bp.Tiles, rx1, ry + 1, 0, 14);
+		for (int x = rx0 + 1; x < rx1; x++) {
+			bool const is_thr = (x == rx0 + 1 || x == rx1 - 1);
+			bool const is_aim = (x == rx0 + 3 || x == rx1 - 3);
+			if (is_thr) {
+				Set_Tile_At(bp.Tiles, x, ry, 0, 4);
+				Set_Tile_At(bp.Tiles, x, ry + 1, 0, 5);
+				Set_Tile_At(bp.Tiles, x, ry + 2, 0, 4);
+			} else {
+				Set_Tile_At(bp.Tiles, x, ry, 0, (x == tx_a || x == tx_b) ? 21 : 1);
+				Set_Tile_At(bp.Tiles, x, ry + 1, 0, is_aim ? 6 : ((x % 2 == 1) ? 19 : 2));
+				Set_Tile_At(bp.Tiles, x, ry + 2, 0, 3);
+			}
+		}
+
+		bp.Buildings.push_back({"TKATWR", 'S', 2, 3, 2, 2});
+		bp.Buildings.push_back({"TKAHNG", 'S', 5, 1, 3, 2});
+		bp.Buildings.push_back({"TKATRM", 'S', 11, 1, 2, 2});
+		bp.Buildings.push_back({"TKAFUL", 'S', 14, 4, 2, 1});
+
+		bp.Props.push_back({"TKAAFC05", 2, 0, 1, 1, 7});
+		for (int fx : {3, 4, 5, 6, 7, 11, 12, 13, 14}) {
+			bp.Props.push_back({"TKAAFC01", fx, 0, 1, 1, 7});
+		}
+		bp.Props.push_back({"TKAAFC03", 8, 0, 1, 1, 4});
+		bp.Props.push_back({"TKAAFC03", 10, 0, 1, 1, 4});
+		bp.Props.push_back({"TKAAFC06", 15, 0, 1, 1, 7});
+
+		bp.Props.push_back({"TKAFLG01", 4, 3, 1, 1, 4});
+		bp.Props.push_back({"TKAFLG01", 13, 3, 1, 1, 4});
+		bp.Props.push_back({"TKACOM1X", 6, 4, 2, 2, 7});
+		bp.Props.push_back({"TKASAR1X", 10, 4, 2, 2, 7});
+
+		bp.Props.push_back({"TKATXS1X", 6, 7, 1, 1, 0});
+		bp.Props.push_back({"TKAWND01", 8, 7, 1, 1, 4});
+		bp.Props.push_back({"TKAARL02", 11, 7, 1, 1, 0});
+		bp.Props.push_back({"TKAARL03", 4, 8, 1, 1, 4});
+		for (int lx : {3, 7, 10, 14}) {
+			bp.Props.push_back({"TKAARL01", lx, 8, 1, 1, 0});
+			bp.Props.push_back({"TKAARL01", lx, 12, 1, 1, 0});
+		}
+
+		return(axis == Axis::Y ? Transpose_Blueprint(bp) : bp);
+	}
+
 	struct PlacedCopy
 	{
 		int X0 = 0;

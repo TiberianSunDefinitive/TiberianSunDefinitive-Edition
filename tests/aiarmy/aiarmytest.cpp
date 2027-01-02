@@ -10,6 +10,7 @@
 // Stage 4 of the computer player: the army record, its points, its leaving rules and the strength check.
 
 #include "aiarmy.h"
+#include "aibase.h"
 
 #include <cstdio>
 
@@ -380,6 +381,91 @@ int main(void)
 	Check(!Home_Due(home, values.JoinWait, (int)home.Units.size(), values), "leaves: 3 of 5 arrived are not enough yet");
 	Check(Drop_Unit(home, 5) && !Drop_Unit(home, 5) && home.Units.size() == 4 && home.Units[3].Id == 4, "drop: the unit is off the list, once");
 	Check(Home_Due(home, values.JoinWait, (int)home.Units.size(), values), "leaves: the smaller army counts by the units it has");
+
+	// Urban Tokyo survivability (22-urban-ai): rally openness, PHASE_HOP snap, garrison defence worth, passive exclusion.
+	Check(!AIBase::Rally_Cell_Allowed(true, true, false, false, false, false, false), "rally: rejects LAND_RAILROAD");
+	Check(!AIBase::Rally_Cell_Allowed(true, false, true, false, false, false, false), "rally: rejects LAND_TUNNEL");
+	Check(!AIBase::Rally_Cell_Allowed(true, false, false, true, false, false, false), "rally: rejects IsUnderBridge");
+	Check(!AIBase::Rally_Cell_Allowed(true, false, false, false, true, false, false), "rally: rejects high bridge tiles");
+	Check(!AIBase::Rally_Cell_Allowed(true, false, false, false, false, true, false), "rally: rejects small canal bridges");
+	Check(!AIBase::Rally_Cell_Allowed(true, false, false, false, false, false, true), "rally: rejects 1-cell canal bridgeheads");
+	Check(AIBase::Rally_Cell_Allowed(true, false, false, false, false, false, false), "rally: accepts open ground/street");
+
+	int const score_nrd1_r0 = AIBase::Rally_Cell_Score(3, 0, false);
+	int const score_nrd2_r4 = AIBase::Rally_Cell_Score(6, 4, false);
+	int const score_plaza_r6 = AIBase::Rally_Cell_Score(9, 6, false);
+	int const score_open_r0 = AIBase::Rally_Cell_Score(9, 0, false);
+	int const score_tib_r0 = AIBase::Rally_Cell_Score(9, 0, true);
+	Check(score_nrd2_r4 > score_nrd1_r0 && score_plaza_r6 > score_nrd2_r4 && score_open_r0 > score_plaza_r6,
+		"rally: 3x3 openness prefers NRD2 boulevards/plazas over 1-cell NRD1 alleys, stays put on open ring 0");
+	Check(score_nrd1_r0 > score_tib_r0, "rally: infantry Tiberium hazard penalizes Tiberium cells below clear cells");
+
+	// PHASE_HOP deterministic snap off an 8x8 skyscraper block [40..47, 40..47] (zero AIMemory change).
+	int hop_x = 0;
+	int hop_y = 0;
+	Hop_Point(20, 44, 70, 44, 10, 1, 2, hop_x, hop_y);
+	Check(hop_x >= 35 && hop_x <= 45, "hop: raw midpoint can fall inside an 8x8 urban skyscraper block");
+	int snap_x = 43;
+	int snap_y = 43;
+	bool snapped = false;
+	int best_snap_score = -1000000;
+	for (int ring = 1; ring <= AIBase::HOP_SNAP_RADIUS; ring++) {
+		for (int dy = -ring; dy <= ring; dy++) {
+			for (int dx = -ring; dx <= ring; dx++) {
+				if ((dx < 0 ? -dx : dx) != ring && (dy < 0 ? -dy : dy) != ring) {
+					continue;
+				}
+				int const cx = 43 + dx;
+				int const cy = 43 + dy;
+				bool const blocked = (cx >= 40 && cx <= 47 && cy >= 40 && cy <= 47);
+				if (blocked) {
+					continue;
+				}
+				int open = 0;
+				for (int oy = -1; oy <= 1; oy++) {
+					for (int ox = -1; ox <= 1; ox++) {
+						int const nx = cx + ox;
+						int const ny = cy + oy;
+						if (!(nx >= 40 && nx <= 47 && ny >= 40 && ny <= 47)) {
+							open++;
+						}
+					}
+				}
+				int const sc = AIBase::Rally_Cell_Score(open, ring, false);
+				if (!snapped || sc > best_snap_score) {
+					snapped = true;
+					best_snap_score = sc;
+					snap_x = cx;
+					snap_y = cy;
+				}
+			}
+		}
+	}
+	Check(snapped && !(snap_x >= 40 && snap_x <= 47 && snap_y >= 40 && snap_y <= 47),
+		"hop: bounded ring search deterministically snaps off 8x8 skyscraper blocks");
+
+	// Garrisoned skyscrapers & JR stations recognized as KIND_DEFENCE with 1.5x occupant worth.
+	Check(!AIBase::Building_Is_Armed(false, false), "garrison: empty civilian skyscraper is unarmed");
+	Check(AIBase::Building_Is_Armed(false, true), "garrison: occupied firing skyscraper counts as armed (KIND_DEFENCE)");
+	Check(AIBase::Building_Effective_Worth(0, 3000, true) == 4500, "garrison: 10 rocket infantry (3000) -> 4500 defence worth");
+	Check(AIBase::Building_Effective_Worth(500, 0, false) == 500, "garrison: normal defence tower keeps base worth unchanged");
+	Check(AIBase::Building_Effective_Worth(0, 1200, false) == 0, "garrison: non-firing building adds 0 occupant worth");
+
+	// Passive-owner exclusion for Took_Damage (Classic/Campaign untouched).
+	Check(!AIBase::Active_Enemy_Owner(false, true, false) && AIBase::Active_Enemy_Owner(false, true, true),
+		"passive: Neutral TKARMD/TKRIOT ignored in skirmish, preserved in campaign");
+	Check(AIBase::Active_Enemy_Owner(false, false, false) && !AIBase::Active_Enemy_Owner(true, false, false),
+		"passive: real enemy active, ally ignored");
+
+	// Garrison-aware AIKnowControl danger risk, cover garrison cap, and elevated-rail bridge walkability.
+	Check(AIBase::Building_Danger_Risk(0, 90, true) == 90 && AIBase::Building_Danger_Risk(0, 0, true) == 1
+		&& AIBase::Building_Danger_Risk(0, 90, false) == 0,
+		"garrison danger: garrisoned skyscraper reports occupant risk (floor 1), empty reports 0");
+	Check(AIBase::Cover_Garrison_Has_Room(0) && AIBase::Cover_Garrison_Has_Room(2) && !AIBase::Cover_Garrison_Has_Room(3),
+		"garrison cover: selective cover garrisoning caps at Cargo < 3");
+	Check(!AIBase::Is_Walkable_Bridge_For(true, true, false) && AIBase::Is_Walkable_Bridge_For(true, true, true)
+		&& AIBase::Is_Walkable_Bridge_For(true, false, false),
+		"viaduct zone: elevated rail deck is train-only; road bridge remains walkable");
 
 	std::printf("\n%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

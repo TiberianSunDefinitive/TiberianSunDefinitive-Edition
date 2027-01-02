@@ -10,10 +10,13 @@
 #include "elevrail.h"
 #include "halfcliff.h"
 #include "meshpose.h"
+#include "railnetwork.h"
 #include "railtraffic.h"
+#include "shiploco_rules.h"
 #include "tunnelroof.h"
 #include "tunnelset.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -211,6 +214,134 @@ int main()
 		GpuMeshPose::Evaluate_Vehicle_Nodes(3, piv3, par3, roles3, in, world);
 		CHECK(std::fabs(world[0].M[3] - 1.0f) < 1.0e-4f && std::fabs(world[1].M[11] - 13.5f) < 1.0e-4f);
 		CHECK(std::fabs(world[2].M[3] - 1.0f) < 1.0e-3f && std::fabs(world[2].M[7] - 5.2f) < 1.0e-3f);
+	}
+
+	// 11. Non-train viaduct ground passability (CellClass::Is_Clear_To_Move + ShipLocoRules).
+	{
+		auto eval_elev_cell = [](bool water_only, OverlayType ov, unsigned char data, int ground_h, int cell_height, bool checkbridge, bool & out_bridge) {
+			bool const is_elev = ElevRail::Is_Elevated_Rail(ov);
+			int const bridge_levels = is_elev ? ElevRail::Deck_Height_Levels(ov, data) : 4;
+			bool const effective_under_bridge = !is_elev || checkbridge || (cell_height != -1 && cell_height == ground_h + bridge_levels);
+			return(ShipLocoRules::Evaluate_Cell_Surface(water_only, effective_under_bridge, ground_h, bridge_levels, cell_height, checkbridge, out_bridge));
+		};
+
+		// Non-train ground vehicle on street under +2 ERAILH (default cell_height = -1): uses ground layer and passes.
+		bool use_bridge = true;
+		CHECK(eval_elev_cell(false, OVERLAY_ELEVRAIL_HALF, 3, 0, -1, false, use_bridge));
+		CHECK(!use_bridge);
+		CHECK(ShipLocoRules::Is_Terrain_Passable_For_Move(false, LAND_ROAD, 1.0f, use_bridge));
+
+		// Non-train ground vehicle querying a canal under +2 ERAILH must NOT treat viaduct as a road bridge.
+		use_bridge = true;
+		CHECK(eval_elev_cell(false, OVERLAY_ELEVRAIL_HALF, 3, 0, -1, false, use_bridge));
+		CHECK(!use_bridge);
+		CHECK(!ShipLocoRules::Is_Terrain_Passable_For_Move(false, LAND_WATER, 0.0f, use_bridge));
+
+		// Non-train ground vehicle stepping at explicit ground height (0) under +2 ERAILH or +4 ERAILM succeeds on ground.
+		CHECK(eval_elev_cell(false, OVERLAY_ELEVRAIL_HALF, 3, 0, 0, false, use_bridge) && !use_bridge);
+		CHECK(eval_elev_cell(false, OVERLAY_ELEVRAIL_MAX, 3, 0, 0, false, use_bridge) && !use_bridge);
+
+		// Train querying +2 ERAILH deck at exact deck height (+2) selects bridge layer; wrong height (+4) is rejected.
+		CHECK(eval_elev_cell(false, OVERLAY_ELEVRAIL_HALF, 3, 0, 2, false, use_bridge) && use_bridge);
+		CHECK(!eval_elev_cell(false, OVERLAY_ELEVRAIL_HALF, 3, 0, 4, false, use_bridge));
+
+		// Naval unit on canal under +2 ERAILH passes on water surface without bridge elevation.
+		CHECK(eval_elev_cell(true, OVERLAY_ELEVRAIL_HALF, 3, 0, -1, false, use_bridge) && !use_bridge);
+		CHECK(ShipLocoRules::Is_Terrain_Passable_For_Move(true, LAND_WATER, 1.0f, use_bridge));
+
+		// Elevated train height handoffs: +2 ERAILH <-> +2 half-cliff, +4 ERAILM <-> +4 stock/NarrowHigh bridge,
+		// while ground 0 cannot jump directly onto +2 or +4 viaduct decks.
+		CHECK(ElevRail::Can_Train_Step_Height(2, 2));
+		CHECK(ElevRail::Can_Train_Step_Height(4, 4));
+		CHECK(ElevRail::Can_Train_Step_Height(0, ElevRail::Deck_Height_Levels(OVERLAY_ELEVRAIL_RAMP, ElevRail::Pack_Ramp_Data(0, 0))));
+		CHECK(!ElevRail::Can_Train_Step_Height(0, ElevRail::Deck_Height_Levels(OVERLAY_ELEVRAIL_HALF, 3)));
+		CHECK(!ElevRail::Can_Train_Step_Height(0, ElevRail::Deck_Height_Levels(OVERLAY_ELEVRAIL_MAX, 3)));
+	}
+
+	// 12. +2 ERAILH / +4 ERAILM / ERAILR splash height threshold (N-01 + step-0 zero-splash fix) and IsBridgeEastWest axis (R-14).
+	{
+		constexpr int GROUND_Z = 2 * L;
+		auto elev_splash_hits_bridge = [](OverlayType ov, unsigned char data, int sub_x, int sub_y, int ground_z, int damage_z) {
+			int const deck_h = ElevRail::Z_Offset_Leptons(ov, data, sub_x, sub_y, L);
+			return(deck_h > 0 && damage_z >= ground_z + std::max(L / 2, deck_h / 2));
+		};
+
+		// +2 ERAILH deck sits at exact +208 leptons above ground (BRIDGE_LEPTON_HEIGHT / 2), which `> 208` missed.
+		int const half_h = ElevRail::Z_Offset_Leptons(OVERLAY_ELEVRAIL_HALF, 3, 128, 128, L);
+		CHECK(half_h == 208);
+		CHECK(elev_splash_hits_bridge(OVERLAY_ELEVRAIL_HALF, 3, 128, 128, GROUND_Z, GROUND_Z + half_h));
+		CHECK(elev_splash_hits_bridge(OVERLAY_ELEVRAIL_HALF, 3, 128, 128, GROUND_Z, GROUND_Z + half_h / 2));
+		CHECK(!elev_splash_hits_bridge(OVERLAY_ELEVRAIL_HALF, 3, 128, 128, GROUND_Z, GROUND_Z + half_h / 2 - 1));
+		CHECK(!elev_splash_hits_bridge(OVERLAY_ELEVRAIL_HALF, 3, 128, 128, GROUND_Z, GROUND_Z));
+
+		// +4 ERAILM deck sits at +416 leptons; ground detonations stay below deck threshold.
+		int const max_h = ElevRail::Z_Offset_Leptons(OVERLAY_ELEVRAIL_MAX, 3, 128, 128, L);
+		CHECK(max_h == 416);
+		CHECK(elev_splash_hits_bridge(OVERLAY_ELEVRAIL_MAX, 3, 128, 128, GROUND_Z, GROUND_Z + max_h));
+		CHECK(!elev_splash_hits_bridge(OVERLAY_ELEVRAIL_MAX, 3, 128, 128, GROUND_Z, GROUND_Z));
+
+		// ERAILR ramp step 0 (bridge_h == 0 at ramp foot sub_x=0 and low parabolic sag mid-cell) MUST NOT
+		// mark ground explosions as hit_bridge == true (zero-splash regression guard).
+		unsigned char const ramp_foot = ElevRail::Pack_Ramp_Data(0, 0);
+		CHECK(ElevRail::Z_Offset_Leptons(OVERLAY_ELEVRAIL_RAMP, ramp_foot, 0, 128, L) == 0);
+		CHECK(!elev_splash_hits_bridge(OVERLAY_ELEVRAIL_RAMP, ramp_foot, 0, 128, GROUND_Z, GROUND_Z));
+		CHECK(!elev_splash_hits_bridge(OVERLAY_ELEVRAIL_RAMP, ramp_foot, 0, 128, GROUND_Z, GROUND_Z + 12));
+		CHECK(!elev_splash_hits_bridge(OVERLAY_ELEVRAIL_RAMP, ramp_foot, 128, 128, GROUND_Z, GROUND_Z));
+		CHECK(!elev_splash_hits_bridge(OVERLAY_ELEVRAIL_RAMP, ramp_foot, 128, 128, GROUND_Z, GROUND_Z + 12));
+		// All 8 ramp directions at step 0 foot keep ground explosions on ground layer.
+		for (int d = 0; d < ElevRail::RAMP_DIRS; ++d) {
+			unsigned char const rf = ElevRail::Pack_Ramp_Data(d, 0);
+			CHECK(!elev_splash_hits_bridge(OVERLAY_ELEVRAIL_RAMP, rf, 0, 0, GROUND_Z, GROUND_Z));
+			CHECK(!elev_splash_hits_bridge(OVERLAY_ELEVRAIL_RAMP, rf, 255, 255, GROUND_Z, GROUND_Z));
+		}
+
+		// ERAILR ramp upper cells (step 4) use local interpolated deck height.
+		unsigned char const ramp_mid = ElevRail::Pack_Ramp_Data(0, 4);
+		int const ramp_h = ElevRail::Z_Offset_Leptons(OVERLAY_ELEVRAIL_RAMP, ramp_mid, 128, 128, L);
+		CHECK(ramp_h > 208);
+		CHECK(elev_splash_hits_bridge(OVERLAY_ELEVRAIL_RAMP, ramp_mid, 128, 128, GROUND_Z, GROUND_Z + ramp_h));
+		CHECK(!elev_splash_hits_bridge(OVERLAY_ELEVRAIL_RAMP, ramp_mid, 128, 128, GROUND_Z, GROUND_Z));
+
+		// IsBridgeEastWest axis extraction from Track_Allowed_Dirs.
+		auto is_ew_axis = [](OverlayType ov, unsigned char data) {
+			std::uint8_t const dirs = ElevRail::Track_Allowed_Dirs(ov, data);
+			bool const has_ew = (dirs & ((1u << 2) | (1u << 6))) != 0u;
+			bool const has_ns = (dirs & ((1u << 0) | (1u << 4))) != 0u;
+			return(has_ew && !has_ns);
+		};
+		CHECK(is_ew_axis(OVERLAY_ELEVRAIL_HALF, 3));
+		CHECK(is_ew_axis(OVERLAY_ELEVRAIL_HALF, 38));
+		CHECK(is_ew_axis(OVERLAY_ELEVRAIL_MAX, 42));
+		CHECK(!is_ew_axis(OVERLAY_ELEVRAIL_HALF, 2));
+		CHECK(!is_ew_axis(OVERLAY_ELEVRAIL_HALF, 40));
+		CHECK(!is_ew_axis(OVERLAY_ELEVRAIL_MAX, 43));
+		CHECK(!is_ew_axis(OVERLAY_ELEVRAIL_MAX, 24));
+		CHECK(is_ew_axis(OVERLAY_ELEVRAIL_RAMP, ElevRail::Pack_Ramp_Data(0, 0)));
+		CHECK(is_ew_axis(OVERLAY_ELEVRAIL_RAMP, ElevRail::Pack_Ramp_Data(1, 3)));
+		CHECK(!is_ew_axis(OVERLAY_ELEVRAIL_RAMP, ElevRail::Pack_Ramp_Data(2, 0)));
+		CHECK(!is_ew_axis(OVERLAY_ELEVRAIL_RAMP, ElevRail::Pack_Ramp_Data(3, 5)));
+	}
+
+	// 13. Stage 2B ElevRail / RailNetwork helpers: N-04 tunnel seeding, N-05 MonorailSlopes, X-crossing/switch/buffer classification.
+	{
+		for (int f = HalfCliff::FURTHER_ERAIL_TUNA_MAX; f <= HalfCliff::FURTHER_ERAIL_TUNC_HALF; ++f) {
+			CHECK(ElevRail::Is_Monorail_Only_Tunnel_Further(f));
+			CHECK(RailNetwork::Is_Monorail_Only_Tunnel_Further(f));
+		}
+		CHECK(!ElevRail::Is_Monorail_Only_Tunnel_Further(HalfCliff::FURTHER_TOKYO_RAIL_TUN_MAX));
+		CHECK(!ElevRail::Is_Monorail_Only_Tunnel_Further(HalfCliff::FURTHER_TOKYO_RAIL_TUN_HALF));
+		CHECK(ElevRail::Is_X_Crossing_Deck_Data(24) && ElevRail::Is_X_Crossing_Deck_Data(25) && !ElevRail::Is_X_Crossing_Deck_Data(23));
+		CHECK(ElevRail::Is_Y_Switch_Deck_Data(26) && ElevRail::Is_Y_Switch_Deck_Data(33) && !ElevRail::Is_Y_Switch_Deck_Data(34));
+		CHECK(ElevRail::Is_Buffer_Deck_Data(34) && ElevRail::Is_Buffer_Deck_Data(37) && !ElevRail::Is_Buffer_Deck_Data(38));
+
+		CHECK(RailNetwork::Monorail_Slope_Allowed_Dirs(0) == ((1u << 2) | (1u << 6)));
+		CHECK(RailNetwork::Monorail_Slope_Allowed_Dirs(1) == ((1u << 0) | (1u << 4)));
+		CHECK(RailNetwork::Monorail_Slope_Allowed_Dirs(2) == ((1u << 2) | (1u << 6)));
+		CHECK(RailNetwork::Monorail_Slope_Allowed_Dirs(3) == ((1u << 0) | (1u << 4)));
+		CHECK(RailNetwork::Layer_For_ElevRail(OVERLAY_ELEVRAIL_HALF, 0) == RailNetwork::Layer::Half);
+		CHECK(RailNetwork::Layer_For_ElevRail(OVERLAY_ELEVRAIL_MAX, 0) == RailNetwork::Layer::Max);
+		CHECK(RailNetwork::Layer_For_ElevRail(OVERLAY_ELEVRAIL_RAMP, ElevRail::Pack_Ramp_Data(0, 2)) == RailNetwork::Layer::Half);
+		CHECK(RailNetwork::Layer_For_ElevRail(OVERLAY_ELEVRAIL_RAMP, ElevRail::Pack_Ramp_Data(0, 5)) == RailNetwork::Layer::Max);
 	}
 
 	if (g_failures != 0) {

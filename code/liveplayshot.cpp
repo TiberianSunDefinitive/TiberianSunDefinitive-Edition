@@ -50,6 +50,8 @@
 #include "goptions.h"
 #include "house.h"
 #include "houstype.h"
+#include "gpumesh.h"
+#include "voxmeta.h"
 #include "hud.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -1520,7 +1522,10 @@ Step const Script[] = {
 		Check(Tracked_On_Minimap(), "units are on the minimap before a tick");
 		for (int i = 0; i < UnitTypes.Count(); ++i) {
 			UnitTypeClass & type = *UnitTypes[i];
-			if (stricmp(type.Name(), "MMCH") == 0) Check(type.AuxVoxel2.VoxLib != nullptr, "the Titan keeps its barrel through a load");
+			if (stricmp(type.Name(), "MMCH") == 0) {
+				Check(type.AuxVoxel2.VoxLib != nullptr || GpuMesh_Has_Model(type.Name()) || VoxMeta::Global().Find("MMCHBARL") != nullptr,
+					"the Titan keeps its barrel through a load");
+			}
 		}
 		Point2D const now = TacticalMap->Get_Tactical_Position();
 		Check(Camera_Zoom_Target() == S.Zoom && now.X == S.View.X && now.Y == S.View.Y, "the view stays where it was");

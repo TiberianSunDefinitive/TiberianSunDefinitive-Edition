@@ -323,13 +323,13 @@ With [symmetry](/keys/symmetry/) a farm has its copy on every side of the map, t
 
 A pass after the settlements places neutral tech structures for engineers to capture, when `UseTechStructures=yes`. Settlements never place them: the building pools for towns and rural settlements skip every tech type and bridge repair hut, so a settlement's buildings are all ordinary civilian ones.
 
-The pool is built from the rules' flags, not from names. A building type qualifies when it is `Capturable=yes` and is a `TechBuilding=yes`, `Hospital=yes`, `Armory=yes`, `GrantsVeterancy=` or income (`ProduceCashAmount=` above 0) type, so a new tech type needs only those keys. The Definitive rules load `TSPIKE.INI` after `YRPARITY.INI`, so the Tiberium Spike is in the pool on every Definitive map, not only in the modes that pay from it. A type whose art the map's theater lacks is also left out, so it never stands invisible: in the stock data the Civilian Armory, the Civilian Array and the `CITY19` mech bay are temperate only, and the `ABAN16` mech bay is snow only. The qualifying types are grouped into roles, and each role has a setting:
+The pool is built from the rules' flags, not from names. A building type qualifies when it is `Capturable=yes` and is a `TechBuilding=yes`, `Hospital=yes`, `Armory=yes`, `GrantsVeterancy=` or income (`ProduceCashAmount=` above 0) type, so a new tech type needs only those keys. The Definitive rules load `TSPIKE.INI` after `YRPARITY.INI`, so the Tiberium Spike is in the pool on every Definitive map, not only in the modes that pay from it. A type whose art the map's theater lacks is also left out, so it never stands invisible: in the stock data the Civilian Armory and the Civilian Array are temperate only. The qualifying types are grouped into roles, and each role has a setting:
 
 | Role | Types | Setting |
 | --- | --- | --- |
 | Hospital | `Hospital=yes` | Civic: at least 2 civilian buildings within 8 cells |
 | Armory | `Armory=yes` or `GrantsVeterancy=` | Standalone: no civilian building within 6 cells |
-| Mech bay | The Tech Mech Bay types (`CAMACH` supersedes `CITY19` and `ABAN16` when its theater art is present) | Industrial: a road or pavement cell within 3 cells beyond half the footprint |
+| Mech bay | The Tech Mech Bay (`CAMACH`, superseding any other mech-bay type when its theater art is present) | Industrial: a road or pavement cell within 3 cells beyond half the footprint |
 | Oil derrick | An oil derrick type | Industrial |
 | Income | `ProduceCashAmount=` above 0 (the Tiberium Spike) | Tiberium: a Tiberium cell within 4 cells beyond half the footprint and no civilian building within 6 cells; Standalone instead on a map with no Tiberium, or when no fair site beside a field passes |
 | Silo | `Storage=` above 0 (the Civilian Silo) | Tiberium |

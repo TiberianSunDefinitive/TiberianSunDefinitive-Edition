@@ -13,6 +13,7 @@
 
 #include "audiodsp.h"
 #include "audioengine.h"
+#include "cutscenepath.h"
 #include "dsaudio.h"
 #include "dsurface.h"
 #include "gamedirs.h"
@@ -144,6 +145,16 @@ std::wstring Mp4Movie_Find_Path(char const * name)
 		std::wstring wide = To_Wide(cand);
 		if (File_Exists_Wide(wide)) {
 			return(wide);
+		}
+	}
+
+	std::string const ext_dir = CutscenePath::Active_External_Dir();
+	if (!ext_dir.empty()) {
+		for (std::string const & cand : CutscenePath::External_Mp4_Candidates(ext_dir, stem)) {
+			std::wstring wide = To_Wide(cand);
+			if (File_Exists_Wide(wide)) {
+				return(wide);
+			}
 		}
 	}
 	return(std::wstring());

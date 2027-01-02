@@ -144,10 +144,11 @@ bool Submit(CellClass const & cell, int species, Point2D point, Rect const & cli
 	}
 	inst.Parts = &root;
 	inst.PartCount = 1;
-	if (ready && GpuMeshBuilding::Lod_Transition_Active(t) && GpuMesh_Remaining_Room() > 514) {
+	if (ready && !monolith && GpuMeshBuilding::Lod_Transition_Active(t) && GpuMesh_Remaining_Room() > 514) {
 		GpuMeshInstance other = inst;
 		Select_Model(other, species, pose.Variant, !low, false);
-		if (GpuMesh_Settled_Key(other.Name) && GpuMesh_Has_Tiberium(other.Name, other.Path)) {
+		// Proactively request the LOD partner as soon as the zoom enters the transition range so it loads ahead of the midpoint.
+		if (GpuMesh_Has_Tiberium(other.Name, other.Path)) {
 			auto & outgoing = low ? inst : other;
 			auto & incoming = low ? other : inst;
 			outgoing.LodDither = -t;

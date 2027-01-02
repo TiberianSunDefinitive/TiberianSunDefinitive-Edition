@@ -2823,6 +2823,9 @@ std::string Normal_Techno_Picture_Key(TechnoTypeClass const * type, HouseClass c
 		snprintf(buf, sizeof(buf), "VXL:%llX", (unsigned long long)(uintptr_t)type->Voxel.VoxLib);
 		return(buf);
 	}
+	if (type->IsVoxel && type->Graphic_Name()[0] != '\0') {
+		return(std::string("TSM:") + type->Graphic_Name());
+	}
 	return(std::string());
 }
 

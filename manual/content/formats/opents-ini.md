@@ -25,7 +25,12 @@ SearchPaths=INI,MIX,Maps,Addons
 [Deployment]
 ProjectName=Tiberian Sun Mod
 ProjectVersion=1.0
+
+[Directories]
+Movies=D:\Games\Tiberian Sun Cutscenes
 ```
+
+`[Directories] Movies=` optionally sets a deployment-wide external cutscenes directory holding `MOVIES*.MIX`, `cutscenes\Rerender\*.mp4`, or `cutscenes\_Upscale\*.mp4`. The command-line `-MOVIEDIR` flag and `SUN.INI` `[Movies] ExternalPath=` take precedence over it.
 
 `[Deployment]` sets optional display branding separate from the engine build identity, save format, and network compatibility checks. `ProjectName` (up to `96` bytes) and `ProjectVersion` (up to `48` bytes) have control characters replaced with spaces and surrounding whitespace trimmed. The window title uses `ProjectName ProjectVersion`, `ProjectName` when version is omitted, or `Tiberian Sun` when `ProjectName` is empty, while the window class name remains `Tiberian Sun`. Diagnostic logs record the label when either field is non-empty.
 

@@ -411,7 +411,7 @@ bool Show(TechnoClass const & animal, int brightness, Motion & state, CreatureCl
 	GpuSprite_Get_Painted_Shadow(inst.ShadowDark, stretch, snow_day);
 	inst.ShadowDark *= std::max(2.0f * pose.Shows - 1.0f, 0.0f);		// Sooner than the body, or it would darken what shines through.
 	StealthEngineClass::Model_Look(animal, inst);
-	inst.CastShadow = !inst.Card;
+	inst.CastShadow = !inst.Ghost && !inst.Card;
 	if (pose.Shows < 0.996f) {
 		(inst.Card ? inst.Share : inst.Gone) = inst.Card ? inst.Share * pose.Shows : 1.0f - pose.Shows;
 	}
@@ -430,7 +430,9 @@ bool Show(TechnoClass const & animal, int brightness, Motion & state, CreatureCl
 	if (!GpuMesh_Add_Instance(inst)) {
 		return(false);
 	}
-	Action_Spot_Note(animal, inst);
+	if (!inst.Ghost) {
+		Action_Spot_Note(animal, inst);
+	}
 	return(true);
 }
 
@@ -566,7 +568,7 @@ bool Creature3D::Has_Resident_Model(InfantryClass const & animal)
 
 bool Creature3D::Is_Coming(InfantryClass const & animal)
 {
-	if (animal.Class == NULL || !Is_Animal(*animal.Class) || !Enabled() || !GpuMesh_Has_Room() || GpuSprite_Ghost_Open()
+	if (animal.Class == NULL || !Is_Animal(*animal.Class) || !Enabled() || !GpuMesh_Has_Room()
 		|| animal.CurrentTube >= 0 || animal.Doing == DO_STRUGGLE || animal.Shown_Class() != animal.Class) {
 		return(false);
 	}
@@ -579,7 +581,8 @@ bool Creature3D::Is_Coming(InfantryClass const & animal)
 
 bool Creature3D::Draw(UnitClass const & animal, Point2D const & point, Rect const & clip, int brightness)
 {
-	if (animal.Class == NULL || !Is_Animal(*animal.Class) || !Enabled() || !GpuMesh_Has_Room() || GpuSprite_Ghost_Open()
+	bool const ghost = GpuSprite_Ghost_Open() || GpuMesh_Ghost_Active();
+	if (animal.Class == NULL || !Is_Animal(*animal.Class) || !Enabled() || !GpuMesh_Has_Room()
 		|| animal.CurrentTube >= 0 || animal.Visual_Character() == VISUAL_HIDDEN) {
 		return(false);
 	}
@@ -601,7 +604,16 @@ bool Creature3D::Draw(UnitClass const & animal, Point2D const & point, Rect cons
 	// A visceroid has no front: its lobes and the ways of its arm are those of the map.
 	float const yaw = is_visceroid ? 0.0f : float(VoxelFacing::Exact_Radian(DirType(int(heading))));
 
-	Motion & state = State(animal);
+	Motion ghost_state;
+	if (ghost) {
+		auto const found = _Motions.find((std::uint64_t(animal.RTTI) << 32) | std::uint32_t(animal.Fetch_ID()));
+		if (found != _Motions.end() && found->second.Owner == &animal) {
+			ghost_state = found->second;
+		} else {
+			ghost_state.Owner = &animal;
+		}
+	}
+	Motion & state = ghost ? ghost_state : State(animal);
 	unsigned const picture = GpuMesh_Picture();
 	if (state.Role != nullptr && type.IsLargeVisceroid && Rule->SmallVisceroid != NULL
 		&& state.Model.compare(0, std::strlen(Rule->SmallVisceroid->Graphic_Name()), Rule->SmallVisceroid->Graphic_Name()) == 0) {
@@ -619,6 +631,7 @@ bool Creature3D::Draw(UnitClass const & animal, Point2D const & point, Rect cons
 	}
 
 	GpuMeshInstance inst;
+	inst.Ghost = ghost;
 	inst.DrawX = float(point.X) + RenderInterp::DrawRestX;
 	inst.DrawY = float(point.Y) + RenderInterp::DrawRestY;
 	Set_Mesh_Clip(inst, clip);
@@ -637,7 +650,8 @@ bool Creature3D::Draw(UnitClass const & animal, Point2D const & point, Rect cons
 
 bool Creature3D::Draw(InfantryClass const & animal, Point2D point, Rect const & clip, int brightness, int height_agl, int glide_height)
 {
-	if (animal.Class == NULL || !Is_Animal(*animal.Class) || !Enabled() || !GpuMesh_Has_Room() || GpuSprite_Ghost_Open()
+	bool const ghost = GpuSprite_Ghost_Open() || GpuMesh_Ghost_Active();
+	if (animal.Class == NULL || !Is_Animal(*animal.Class) || !Enabled() || !GpuMesh_Has_Room()
 		|| animal.CurrentTube >= 0 || animal.Doing == DO_STRUGGLE || animal.Shown_Class() != animal.Class) {
 		return(false);
 	}
@@ -648,13 +662,23 @@ bool Creature3D::Draw(InfantryClass const & animal, Point2D point, Rect const & 
 	}
 	Coord drawn = animal.Center_Coord();
 	RenderInterp::Lerp(&animal, drawn);
-	Motion & state = State(animal);
+	Motion ghost_state;
+	if (ghost) {
+		auto const found = _Motions.find((std::uint64_t(animal.RTTI) << 32) | std::uint32_t(animal.Fetch_ID()));
+		if (found != _Motions.end() && found->second.Owner == &animal) {
+			ghost_state = found->second;
+		} else {
+			ghost_state.Owner = &animal;
+		}
+	}
+	Motion & state = ghost ? ghost_state : State(animal);
 	float const yaw = float(VoxelFacing::Exact_Radian(animal.PrimaryFacing.Current()));
 	if (!Move_On(state, model, *clips, Act_Of(animal), drawn, yaw, TURN_RATE)) {
 		return(false);
 	}
 
 	GpuMeshInstance inst;
+	inst.Ghost = ghost;
 	Rect const viewport(clip.X - TacticalRect.X, clip.Y - TacticalRect.Y, clip.Width, clip.Height);
 	inst.DrawX = float(point.X + viewport.X) + RenderInterp::DrawRestX;
 	inst.DrawY = float(point.Y + viewport.Y) + RenderInterp::DrawRestY;
@@ -667,10 +691,10 @@ bool Creature3D::Draw(InfantryClass const & animal, Point2D point, Rect const & 
 		inst.ShadowDrop = float(Tactical::Z_Lepton_To_Pixel(std::max(height_agl + glide_height, 0)));
 	}
 	Vehicle3D::Stand_On(drawn, animal.IsOnBridge, inst);
-	bool const horde = Horde::Is_Horde(animal.House) && SpriteFx_Tag_Horde(animal);
+	bool const horde = !ghost && Horde::Is_Horde(animal.House) && SpriteFx_Tag_Horde(animal);
 	bool const is_drawn = Show(animal, brightness, state, *clips, inst);
 	SpriteFx_Clear(horde);
-	if (is_drawn && std::strcmp(state.Role, "burn") == 0) {
+	if (!ghost && is_drawn && std::strcmp(state.Role, "burn") == 0) {
 		Draw_Flames(animal, state, *clips, inst);
 	}
 	return(is_drawn);

@@ -13,6 +13,9 @@
 #include "frameprof.h"
 #include "gpugrass.h"
 #include "zoomdetail.h"
+#include "bgpolicy.h"
+#include "cputopo.h"
+#include "mainthread.h"
 #include "renderjobs.h"
 #include "renderprep.h"
 
@@ -109,7 +112,10 @@
 #include "shroudart.h"
 #include "shroudfx.h"
 #include "shroudsync.h"
+#include "streamsched.h"
 #include "terrainlight.h"
+#include "fpsview.h"
+#include "gpufps.h"
 #include "softterrain.h"
 #include "spawner.h"
 #include "surface.h"
@@ -122,6 +128,7 @@
 #include "tiberium3d.h"
 #include "viewdiag.h"
 #include "tunnel3d.h"
+#include "cliff3d.h"
 #include "tunnelroofgpu.h"
 #include "watermask.h"
 #include "zbuffer.h"
@@ -360,6 +367,7 @@ struct TerrainRun
 	bool UseZ = false;
 	bool Water = false;
 	bool ReadOnlyDepth = false;
+	bool Pinned1x = false;
 	uint32_t Start = 0;
 	uint32_t Count = 0;
 };
@@ -443,6 +451,7 @@ struct PassStats
 	uint32_t SkipAtlas = 0;
 	uint32_t ZeroShade = 0;				// Tiles drawn with a tile brightness of zero (black by lighting, not by loss).
 	uint32_t Backfills = 0;				// Cliff-top holes filled from a plateau neighbour (Note_Cliff_Backfill).
+	uint32_t TerrainCoarse = 0;			// Base terrain tiles drawn with coarse fallback (1x pinned while zoomed, or 8-bit LUT).
 	int FirstBackfillX = -1;
 	int FirstBackfillY = -1;
 	int FirstSkipReason = TILE_SKIP_NONE;
@@ -533,6 +542,7 @@ struct alignas(64) TerrainBand
 	uint32_t MarkTiles = 0;
 	uint32_t MarkExtras = 0;
 	uint32_t MarkZeroShade = 0;
+	uint32_t MarkTerrainCoarse = 0;
 	int MarkPuddleCells = 0;
 	int MarkReflectCells = 0;
 	uint32_t MarkReflectMarks = 0;
@@ -587,6 +597,7 @@ struct alignas(64) TerrainBand
 		MarkTiles = Stats.Tiles;
 		MarkExtras = Stats.Extras;
 		MarkZeroShade = Stats.ZeroShade;
+		MarkTerrainCoarse = Stats.TerrainCoarse;
 		MarkPuddleCells = PuddleCells;
 		MarkReflectCells = ReflectCells;
 		MarkReflectMarks = uint32_t(ReflectMarks.size());
@@ -614,6 +625,7 @@ struct alignas(64) TerrainBand
 		Stats.Tiles = MarkTiles;
 		Stats.Extras = MarkExtras;
 		Stats.ZeroShade = MarkZeroShade;
+		Stats.TerrainCoarse = MarkTerrainCoarse;
 		PuddleCells = MarkPuddleCells;
 		ReflectCells = MarkReflectCells;
 		ReflectMarks.resize(MarkReflectMarks);
@@ -780,8 +792,12 @@ static void Soft_Push_Rect(std::vector<SoftRect> & list, int x0, int y0, int x1,
 	list.push_back(SoftRect{ x0, y0, x1, y1 });
 }
 
+static uint32_t _SunHeightRev = 1u;
+static uint32_t _GroundChangeRev = 1u;
+
 static void Soft_Mark_Dirty_Box(int x0, int y0, int x1, int y1)
 {
+	++_GroundChangeRev;
 	Soft_Push_Rect(_SoftDirtyRects, x0, y0, x1, y1);
 }
 
@@ -882,6 +898,10 @@ static std::vector<uint8_t> _SurfWide;		// and how wide their water is.
 static std::vector<uint8_t> _SurfBeach;		// Land cells a wave runs up: drawn with the water's program.
 static bool _SurfStale = true;
 static bool _SurfUpload = false;
+static int _SurfDirtyRow0 = -1;		// Cell rows to rebuild (-1: full build).
+static int _SurfDirtyRow1 = -1;
+static int _SurfUploadRow0 = 0;		// Surf texel rows still to upload, or row0 > row1.
+static int _SurfUploadRow1 = -1;
 static bool _SurfOn = false;
 static bgfx::UniformHandle _SurfParams = BGFX_INVALID_HANDLE;	// u_surf.
 // Mist: how much mist there is now (0..1), smoothed over game frames, and the frame it was stepped.
@@ -1517,6 +1537,11 @@ static void Water_Build_Flow(uint8_t const * kind, int8_t const * height)
 			}
 		}
 	}
+	std::vector<uint8_t> prev_surf_wide;
+	bool const track_surf_diff = (_SurfDirtyRow0 >= 0 && _SurfWide.size() == count);
+	if (track_surf_diff) {
+		prev_surf_wide.swap(_SurfWide);
+	}
 	_SurfWide.assign(count, 0);
 	for (int y = 1; y < n - 1; ++y) {
 		for (int x = 1; x < n - 1; ++x) {
@@ -1526,6 +1551,15 @@ static void Water_Build_Flow(uint8_t const * kind, int8_t const * height)
 				sum += wide[size_t(x + k % 3 - 1) + size_t(y + k / 3 - 1) * size_t(n)];
 			}
 			_SurfWide[i] = uint8_t(std::lround(sum * (255.0f / 9.0f)));
+		}
+	}
+	if (track_surf_diff) {
+		for (int y = 0; y < n; ++y) {
+			size_t const off = size_t(y) * size_t(n);
+			if (std::memcmp(&_SurfWide[off], &prev_surf_wide[off], size_t(n)) != 0) {
+				_SurfDirtyRow0 = std::min(_SurfDirtyRow0, y);
+				_SurfDirtyRow1 = std::max(_SurfDirtyRow1, y);
+			}
 		}
 	}
 	_WaterFlow.assign(count * 4u, 128);
@@ -1620,9 +1654,27 @@ static uint16_t Water_Depth_Tile_Mask(CellClass const & cc, bool snow)
 }
 
 
+template <typename Fn>
+static void Run_Water_Field_Rows(int rows, int min_rows, Fn && fn)
+{
+	int const parts = RenderJobs::Parts_For(rows, min_rows);
+	if (parts <= 1) {
+		if (rows > 0) {
+			fn(0, rows);
+		}
+		return;
+	}
+	FrameProf::Scope prof_rj(FrameProf::S_Render_Jobs);
+	RenderJobs::Run(parts, [&](int part) {
+		fn(RenderJobs::Band_Begin(rows, parts, part), RenderJobs::Band_Begin(rows, parts, part + 1));
+	});
+}
+
+
 // Builds the fine depth from the water field's cell kinds: every row (row0 < 0) or cell rows row0..row1.
 static void Water_Depth_Build(std::vector<uint8_t> const & kind, std::vector<int8_t> const & height, int n, int row0, int row1)
 {
+	FrameProf::Scope prof_water(FrameProf::S_Water_Build);
 	using WaterShore::K_WATER;
 	using WaterShore::K_SHORE;
 	namespace WDF = WaterDepthField;
@@ -1690,7 +1742,13 @@ static void Water_Depth_Build(std::vector<uint8_t> const & kind, std::vector<int
 					}
 				}
 			}
-			WDF::Build(cells.data(), n, x0, by0, x1, by1, _DepthFine.data(), size_t(WD_FN), _DepthWater.data());
+			if (RenderPrep::Water_Field_Jobs()) {
+				RenderJobs::Scope jobs_scope;
+				WDF::Build_Parallel(cells.data(), n, x0, by0, x1, by1, _DepthFine.data(), size_t(WD_FN), _DepthWater.data(),
+					[](int rows, int min_rows, auto && fn) { Run_Water_Field_Rows(rows, min_rows, fn); });
+			} else {
+				WDF::Build(cells.data(), n, x0, by0, x1, by1, _DepthFine.data(), size_t(WD_FN), _DepthWater.data());
+			}
 			built_rows = by1 - by0 + 1;
 			int const r0 = full ? 0 : by0 * WDF::SUB;
 			int const r1 = full ? WD_FN - 1 : (by1 + 1) * WDF::SUB - 1;
@@ -2070,6 +2128,30 @@ static void Water_Build_Field(void)
 		px[1] = uint8_t(g * 255.0f + 0.5f);
 		px[2] = uint8_t(b * 255.0f + 0.5f);
 	}
+	bool const can_partial_surf = _DepthDirtyRow0 >= 0
+		&& _SurfField.size() == size_t(n * WaterSurf::SUB) * size_t(n * WaterSurf::SUB) * 4u
+		&& _SurfKind.size() == count && _SurfHeight.size() == count
+		&& (!_SurfStale || _SurfDirtyRow0 >= 0);
+	if (!can_partial_surf) {
+		_SurfDirtyRow0 = -1;
+		_SurfDirtyRow1 = -1;
+	} else {
+		int d0 = _SurfStale ? std::min(_SurfDirtyRow0, _DepthDirtyRow0) : _DepthDirtyRow0;
+		int d1 = _SurfStale ? std::max(_SurfDirtyRow1, _DepthDirtyRow1) : _DepthDirtyRow1;
+		for (int y = 0; y < n; ++y) {
+			if (y >= d0 && y <= d1) {
+				continue;
+			}
+			size_t const off = size_t(y) * size_t(n);
+			if (std::memcmp(&kind[off], &_SurfKind[off], size_t(n)) != 0
+				|| std::memcmp(&height[off], &_SurfHeight[off], size_t(n)) != 0) {
+				d0 = std::min(d0, y);
+				d1 = std::max(d1, y);
+			}
+		}
+		_SurfDirtyRow0 = d0;
+		_SurfDirtyRow1 = d1;
+	}
 	Water_Build_Flow(kind.data(), height.data());
 	_SurfKind.swap(kind);
 	_SurfHeight.swap(height);
@@ -2083,20 +2165,31 @@ static void Water_Build_Field(void)
 /// </summary>
 static void Surf_Build_Field(void)
 {
+	FrameProf::Scope prof_water(FrameProf::S_Water_Build);
 	int const n = FIELD_N;
 	size_t const count = size_t(n) * size_t(n);
+	int const dirty_y0 = _SurfDirtyRow0;
+	int const dirty_y1 = _SurfDirtyRow1;
+	_SurfDirtyRow0 = _SurfDirtyRow1 = -1;
 	_SurfStale = false;
 	if (_SurfKind.size() != count || _SurfWide.size() != count || _DepthWater.size() != size_t(WD_FN) * size_t(WD_FN)) {
 		return;
 	}
 	FrameProf::Clock::time_point const prof_t0 = FrameProf::Now();
+	int const out_n = n * WaterSurf::SUB;
+	bool const partial = dirty_y0 >= 0 && dirty_y1 >= dirty_y0 && _SurfField.size() == size_t(out_n) * size_t(out_n) * 4u;
 	std::vector<uint8_t> on_map(count, 0);
 	std::vector<uint8_t> steep(count, 0);
-	for (int y = 0; y < n; ++y) {
+	for (size_t i = 0; i < count; ++i) {
+		on_map[i] = (_SurfKind[i] != WaterShore::K_NONE) ? 1 : 0;
+	}
+	// Build_Banded searches up to reach + 3 + 1 + 6 cells from dirty_y0..dirty_y1; compute steep over a +-18 row margin.
+	int const steep_y0 = partial ? std::max(dirty_y0 - 18, 0) : 0;
+	int const steep_y1 = partial ? std::min(dirty_y1 + 18, n - 1) : (n - 1);
+	for (int y = steep_y0; y <= steep_y1; ++y) {
 		for (int x = 0; x < n; ++x) {
 			size_t const i = size_t(x) + size_t(y) * size_t(n);
 			uint8_t const kind = _SurfKind[i];
-			on_map[i] = (kind != WaterShore::K_NONE) ? 1 : 0;
 			if (_SurfWide[i] == 0 || kind == WaterShore::K_NONE || (kind == WaterShore::K_WATER && _WaterRock[i] == 0)) {
 				continue;
 			}
@@ -2116,13 +2209,33 @@ static void Surf_Build_Field(void)
 			steep[i] = flat ? 0 : 255;
 		}
 	}
-	WaterSurf::Build(n, _DepthWater.data(), on_map.data(), _SurfWide.data(), steep.data(), WaterSurf::Look::EDGE, WaterSurf::Look::EDGE_STEEP, _SurfField);
+	int out_cy0 = 0;
+	int out_cy1 = n - 1;
+	bool const use_jobs = RenderPrep::Water_Field_Jobs();
+	if (use_jobs) {
+		RenderJobs::Scope jobs_scope;
+		WaterSurf::Build_Banded(n, _DepthWater.data(), on_map.data(), _SurfWide.data(), steep.data(), WaterSurf::Look::EDGE, WaterSurf::Look::EDGE_STEEP, _SurfField,
+			partial ? dirty_y0 : -1, partial ? dirty_y1 : -1,
+			[](int rows, int min_rows, auto && fn) { Run_Water_Field_Rows(rows, min_rows, fn); },
+			&out_cy0, &out_cy1);
+	} else {
+		WaterSurf::Build_Banded(n, _DepthWater.data(), on_map.data(), _SurfWide.data(), steep.data(), WaterSurf::Look::EDGE, WaterSurf::Look::EDGE_STEEP, _SurfField,
+			partial ? dirty_y0 : -1, partial ? dirty_y1 : -1,
+			[](int rows, int /*min_rows*/, auto && fn) {
+				if (rows > 0) {
+					fn(0, rows);
+				}
+			}, &out_cy0, &out_cy1);
+	}
 	// Mark water immediately bordering engineered docks, quays, piers, pontoons, breakwaters, and seawalls in the
 	// unused alpha channel of _SurfField so water_surf.sh suppresses rhythmic breaker bursts and surging foam against
 	// dock walls while natural beaches and ocean cliffs keep full surf.
-	int const out_n = n * WaterSurf::SUB;
+	int const out_ty0 = out_cy0 * WaterSurf::SUB;
+	int const out_ty1 = (out_cy1 + 1) * WaterSurf::SUB - 1;
 	if (_SurfField.size() == size_t(out_n) * size_t(out_n) * 4u) {
-		for (int y = 0; y < n; ++y) {
+		int const dock_y0 = std::max(0, out_cy0 - 3);
+		int const dock_y1 = std::min(n - 1, out_cy1 + 3);
+		for (int y = dock_y0; y <= dock_y1; ++y) {
 			for (int x = 0; x < n; ++x) {
 				if (_SurfKind[size_t(x) + size_t(y) * size_t(n)] == WaterShore::K_NONE) {
 					continue;
@@ -2133,8 +2246,8 @@ static void Surf_Build_Field(void)
 				}
 				int const tx0 = std::max(0, (x - 3) * WaterSurf::SUB);
 				int const tx1 = std::min(out_n - 1, (x + 4) * WaterSurf::SUB - 1);
-				int const ty0 = std::max(0, (y - 3) * WaterSurf::SUB);
-				int const ty1 = std::min(out_n - 1, (y + 4) * WaterSurf::SUB - 1);
+				int const ty0 = std::max(out_ty0, (y - 3) * WaterSurf::SUB);
+				int const ty1 = std::min(out_ty1, (y + 4) * WaterSurf::SUB - 1);
 				float const cx = float(x) + 0.5f;
 				float const cy = float(y) + 0.5f;
 				for (int ty = ty0; ty <= ty1; ++ty) {
@@ -2157,9 +2270,13 @@ static void Surf_Build_Field(void)
 			}
 		}
 	}
-	_SurfBeach.assign(count, 0);
+	if (!partial || _SurfBeach.size() != count) {
+		_SurfBeach.assign(count, 0);
+	} else {
+		std::fill_n(&_SurfBeach[size_t(out_cy0) * size_t(n)], size_t(out_cy1 - out_cy0 + 1) * size_t(n), uint8_t(0));
+	}
 	int beach_cells = 0;
-	for (int y = 0; y < n; ++y) {
+	for (int y = out_cy0; y <= out_cy1; ++y) {
 		for (int x = 0; x < n; ++x) {
 			size_t const i = size_t(x) + size_t(y) * size_t(n);
 			if (_SurfWide[i] == 0 || steep[i] != 0 || (_SurfKind[i] != WaterShore::K_LAND && _SurfKind[i] != WaterShore::K_SHORE)) {
@@ -2172,8 +2289,11 @@ static void Surf_Build_Field(void)
 			beach_cells += _SurfBeach[i];
 		}
 	}
+	_SurfUploadRow0 = (_SurfUploadRow0 <= _SurfUploadRow1) ? std::min(_SurfUploadRow0, out_ty0) : out_ty0;
+	_SurfUploadRow1 = std::max(_SurfUploadRow1, out_ty1);
 	_SurfUpload = true;
-	DebugString("[SURF] %d cells of land under the waves, %.2f ms (FrameProf clock; -1 unprofiled)\n", beach_cells, FrameProf::Get().On ? FrameProf::Ms_Since(prof_t0) : -1.0);
+	DebugString("[SURF] %s build (%d..%d): %d cells of land under the waves, %.2f ms (FrameProf clock; -1 unprofiled)\n",
+		partial ? "region" : "full", out_cy0, out_cy1, beach_cells, FrameProf::Get().On ? FrameProf::Ms_Since(prof_t0) : -1.0);
 }
 
 
@@ -2387,11 +2507,24 @@ static void Water_Upload_Field(void)
 			BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 		_WaterFieldUpload = _WaterFlowUpload = true;
 		_SurfUpload = !_SurfField.empty();
+		if (_SurfUpload) {
+			_SurfUploadRow0 = 0;
+			_SurfUploadRow1 = FIELD_N * WaterSurf::SUB - 1;
+		}
 	}
 	if (_SurfUpload && bgfx::isValid(_WaterFieldTex)) {
-		bgfx::updateTexture2D(_WaterFieldTex, 0, 0, 0, uint16_t(FIELD_N), uint16_t(FIELD_N * 2), uint16_t(FIELD_N * 2),
-			bgfx::copy(_SurfField.data(), uint32_t(_SurfField.size())));
+		int const out_n = FIELD_N * WaterSurf::SUB;
+		int const r0 = std::clamp(_SurfUploadRow0, 0, out_n - 1);
+		int const r1 = std::clamp(_SurfUploadRow1, 0, out_n - 1);
+		if (r0 <= r1) {
+			int const rows = r1 - r0 + 1;
+			size_t const row_bytes = size_t(out_n) * 4u;
+			bgfx::updateTexture2D(_WaterFieldTex, 0, 0, 0, uint16_t(FIELD_N + r0), uint16_t(out_n), uint16_t(rows),
+				bgfx::copy(_SurfField.data() + size_t(r0) * row_bytes, uint32_t(size_t(rows) * row_bytes)));
+		}
 		_SurfUpload = false;
+		_SurfUploadRow0 = 0;
+		_SurfUploadRow1 = -1;
 	}
 	if (_WaterFlowUpload && bgfx::isValid(_WaterFieldTex)) {
 		bgfx::updateTexture2D(_WaterFieldTex, 0, 0, uint16_t(FIELD_N), 0, uint16_t(FIELD_N), uint16_t(FIELD_N),
@@ -3258,6 +3391,10 @@ static LakeIce::Sample Lake_Picture(Cell const & at, int shown)
 	return { 0, 0, 255, LAND };
 }
 
+static int _FarmDirtyRows[2] = { INT_MAX, INT_MIN };
+static int _FarmActiveDirty[2] = { INT_MAX, INT_MIN };
+static size_t _FarmSweepLeft = 0u;
+
 
 /// Reads one row's bits (bit 0 Tiberium, above it the ground class); true when the row differs from what was last seen.
 static bool Tib_Scan_Row(int y)
@@ -3299,6 +3436,8 @@ static bool Tib_Scan_Row(int y)
 	if (tib_bit_changed) {
 		_TibNearRows[0] = std::min(_TibNearRows[0], y);
 		_TibNearRows[1] = std::max(_TibNearRows[1], y);
+		_FarmDirtyRows[0] = std::min(_FarmDirtyRows[0], y);
+		_FarmDirtyRows[1] = std::max(_FarmDirtyRows[1], y);
 	}
 	if (hv != _VarRowSig[size_t(y)]) {
 		_VarRowSig[size_t(y)] = hv;
@@ -4607,6 +4746,7 @@ static TileKind * Tile_Kind_Of(int tile_index, int subtile, bool snow, bool may_
 		if (!may_create) {
 			return nullptr;
 		}
+		MAIN_THREAD_ASSERT("GpuTerrain::Tile_Kind_Of insert");
 		_TileKinds.clear();
 		_TileKinds.resize(size_t(count) + 1u);
 		_TileKindsSnow = snow;
@@ -4616,6 +4756,7 @@ static TileKind * Tile_Kind_Of(int tile_index, int subtile, bool snow, bool may_
 		if (!may_create) {
 			return nullptr;
 		}
+		MAIN_THREAD_ASSERT("GpuTerrain::Tile_Kind_Of insert");
 		_TileKinds[row] = std::make_unique<TileKind[]>(size_t(TILE_KIND_SUBTILES));
 	}
 	return &_TileKinds[row][size_t(subtile)];
@@ -5271,6 +5412,7 @@ static std::vector<uint32_t> _TrueColourScratch;
 static GpuTerrainView _CurrentView = {};
 static std::vector<TerrainInstance> _TerrainInstances;
 static std::vector<TerrainInstance> _TerrainWaterInstances;
+static std::vector<TerrainInstance> _TerrainWaterPinnedInstances;
 static std::vector<TerrainRun> _TerrainRuns;
 static std::vector<LightInstance> _LightInstances;
 static uint32_t _LightCellCount = 0;
@@ -5786,7 +5928,8 @@ static bool Ensure_Render_Targets(int width, int height)
 
 	// Limit retained attachments on small adapters and after a resolution change.
 	bgfx::Stats const * stats = bgfx::getStats();
-	int64_t const budget = stats && stats->gpuMemoryMax > 0 ? std::min<int64_t>(512ll << 20, stats->gpuMemoryMax / 10) : (384ll << 20);
+	int64_t const eff_max = (stats != nullptr) ? MemStats::Effective_Card_Budget_Signed(stats->gpuMemoryMax) : 0;
+	int64_t const budget = (eff_max > 0) ? std::min<int64_t>(512ll << 20, eff_max / 10) : (384ll << 20);
 	WorldTargetBucket requested;
 	for (auto & spare : _SpareWorlds) {
 		if (spare.Width == width && spare.Height == height && bgfx::isValid(spare.World) && bgfx::isValid(spare.Light)) {
@@ -6412,6 +6555,9 @@ static bgfx::UniformHandle _SunPageParams = BGFX_INVALID_HANDLE;	// u_sunPage: w
 static SunShadow::State _SunShadowState;
 // The sun shadow's maps (sunshadow.h Ground): the fine field and the reach, square, as wide as the map; the texture carries both.
 static bgfx::TextureHandle _SunFineTex = BGFX_INVALID_HANDLE;
+static bool _SunOccReady = false;
+static float _SunOccParams[16] = {};
+static float _SunOccPage[4] = {};
 static SunShadow::Ground _SunGround;
 static std::vector<uint16_t> _SunRelief;		// GpuTerrain_Sun_Relief.
 static bool _SunGroundStale = true;					// The ground heights changed while nothing read the maps.
@@ -7021,6 +7167,8 @@ struct SheetPlace		// A cell's diamond pictures, or its raised image, in the til
 	int Rows = 0;				// The height of all that together (1x pixels).
 	int Loaded = 0;				// The highest density the page holds it at so far.
 	bool ReadFailed = false;
+	int PoolSlot = -1;			// >= 0 when allocated from _BasePool (or _Pinned1xPool when Pinned1x is true).
+	bool Pinned1x = false;		// True when resident in the dedicated pinned 1x base-terrain atlas.
 	int WaterRamp = 0;			// The ramp type (3 or 4) of a raised picture of water that runs down it. A ground map lies below the picture then, made of the diamond's.
 	Point2D WaterRampAt;		// Where that picture begins from the diamond's corner (1x pixels).
 };
@@ -7085,6 +7233,24 @@ static int Sheet_Art_Of(IsometricTileTypeClass const * tile)
 
 static HdTerrain::Joins _SheetJoins;
 static std::unordered_map<uint64_t, SheetPlace> _SheetPlaces;
+static HdTerrain::FixedSlotPool _BasePool;				// O(1) per-tile LRU fixed-slot pool for uniform 48x24 base diamonds (layers 0.._BasePoolLayers-1).
+static int _BasePoolLayers = 0;
+static uint64_t _SheetBaseAreaAll = 0;					// Total 1x area of uniform 48x24 (Rows==48) base diamonds on the map.
+static uint64_t _SheetShelfAreaAll = 0;					// Total 1x area of legacy IsExtra==1 raised tiles, motion/glow diamonds, and plants.
+static bgfx::TextureHandle _Pinned1xAtlas = BGFX_INVALID_HANDLE;		// Dedicated pinned 1x base-diamond RGBA8 array (never wiped by Sheets_Empty_Pages / Sheets_Keep_Room).
+static bgfx::TextureHandle _Pinned1xTileAtlas = BGFX_INVALID_HANDLE;	// Dedicated RG8 companion for _Pinned1xAtlas.
+static int _Pinned1xLayers = 0;
+static int _Pinned1xRg8W = 0;
+static int _Pinned1xRg8H = 0;
+static int _Pinned1xSlotRows = 2 * TILE_H;
+static int64_t _Pinned1xCardBytes = 0;
+static HdTerrain::FixedSlotPool _Pinned1xPool;
+static std::unordered_map<uint64_t, SheetPlace> _Pinned1xPlaces;
+static std::vector<SheetUpload> _Pinned1xUploads;
+static std::vector<uint8_t, SheetRawBytes> _Pinned1xUploadBytes;
+static uint32_t _SheetPoolEvictions = 0;
+static uint32_t _SheetPinnedHits = 0;
+static uint64_t _SheetAheadEpoch = 0;
 static uint32_t _SheetPageUse[HdTerrain::MAX_PAGES];	// The frame (_PrepareSerial) that last drew from a page.
 static uint64_t _SheetPageFilled[HdTerrain::MAX_PAGES];	// What was put on a page since it was blank, and
 static uint64_t _SheetPageDrawn[HdTerrain::MAX_PAGES];		// what of it the last frame drew (1x pixels).
@@ -7095,6 +7261,7 @@ static bool _SheetsNew = false;				// The pages have not been drawn from yet.
 static uint32_t _SheetAheadAt = 0;			// Sheets_Look_Ahead: the cell it goes on with,
 static uint32_t _SheetAheadRound = 1;		// how often it has begun anew,
 static uint64_t _SheetAheadArea = 0;		// and what the pictures take that it has come to since then.
+static uint32_t _SheetAheadBaseCount = 0;	// Base-diamond pool slots touched in the current look-ahead round.
 static std::vector<uint64_t> _SheetCoarse;	// The keys of places whose higher densities are still to be read.
 static HdTerrain::PageDensity _SheetDensity;
 static int _SheetViewDensity = 1;			// The density this frame's view reads.
@@ -7206,18 +7373,28 @@ static void Hd_Destroy_Atlas(void)
 	if (bgfx::isValid(_HdTileAtlas)) {
 		bgfx::Stats const * const stats = bgfx::getStats();
 		bool const counted = stats != nullptr && _PrepareSerial - _HdArrayMadeAt > STATS_LAG;		// One made just now is not in the numbers yet.
-		_HdGivenBack = counted ? int64_t(_HdArrayLayers) * int64_t(HdTerrain::LAYER_BYTES) + _SheetCardBytes : 0;
+		_HdGivenBack = counted ? int64_t(_HdArrayLayers) * int64_t(HdTerrain::LAYER_BYTES) + _SheetCardBytes + _Pinned1xCardBytes : 0;
 		_HdUsedThen = counted ? stats->gpuMemoryUsed : 0;
 		_HdGivenBackAt = _PrepareSerial;
 		bgfx::destroy(_HdTileAtlas);
 		_HdTileAtlas = BGFX_INVALID_HANDLE;
 	}
-	for (bgfx::TextureHandle * const sheets : { &_SheetColourTex, &_SheetHeightTex }) {
-		if (bgfx::isValid(*sheets)) {
-			bgfx::destroy(*sheets);
-			*sheets = BGFX_INVALID_HANDLE;
+	for (bgfx::TextureHandle * const tex : { &_Pinned1xAtlas, &_Pinned1xTileAtlas, &_SheetColourTex, &_SheetHeightTex }) {
+		if (bgfx::isValid(*tex)) {
+			bgfx::destroy(*tex);
+			*tex = BGFX_INVALID_HANDLE;
 		}
 	}
+	_Pinned1xLayers = 0;
+	_Pinned1xRg8W = 0;
+	_Pinned1xRg8H = 0;
+	_Pinned1xCardBytes = 0;
+	_Pinned1xPool.Reset(0, 0, HdTerrain::PAGE_4X, TILE_W, 2 * TILE_H);
+	_Pinned1xPlaces.clear();
+	_Pinned1xUploads.clear();
+	_Pinned1xUploadBytes.clear();
+	_BasePool.Reset(0, 0, HdTerrain::PAGE_1X, TILE_W, 2 * TILE_H);
+	_BasePoolLayers = 0;
 	_SheetCardBytes = 0;
 	_HdArrayLayers = 0;
 	_HdLayerCount = 0;
@@ -7260,6 +7437,12 @@ static void Sheets_Drop(void)
 	_SheetAheadBudget.Reset();
 	_SheetAheadCamX = INT_MIN;
 	_SheetAheadCamY = INT_MIN;
+	_SheetAheadEpoch = 0;
+	_SheetAheadBaseCount = 0;
+	_SheetPoolEvictions = 0;
+	_SheetPinnedHits = 0;
+	_SheetBaseAreaAll = 0;
+	_SheetShelfAreaAll = 0;
 	_SheetRefs.clear();
 	_SheetArts.clear();
 	_SheetArtOf.clear();
@@ -7276,6 +7459,9 @@ static void Sheets_Drop(void)
 	_FarmsRead = 0;
 	_FarmCells.clear();
 	_FarmStage.clear();
+	_FarmDirtyRows[0] = _FarmActiveDirty[0] = INT_MAX;
+	_FarmDirtyRows[1] = _FarmActiveDirty[1] = INT_MIN;
+	_FarmSweepLeft = 0u;
 	_HdSourceItems.clear();
 	_HdPlannedLayers = 0;
 	Hd_Destroy_Atlas();
@@ -7620,6 +7806,10 @@ struct SheetMapScan
 	int WholeMapLayers = 0;
 	int ViewLayers = 0;
 	uint64_t PeakViewArea = 0;
+	int UniqueBaseDiamonds = 0;
+	int MaxBaseRows = 2 * TILE_H;
+	uint64_t BaseArea = 0;
+	uint64_t ShelfArea = 0;
 	double ScanMs = 0.0;
 	double NoiseMs = 0.0;
 	bool HasFields = false;
@@ -7638,7 +7828,7 @@ static SheetMapScan Sheets_Scan_Map_Views(bool keep_all_sheets, GpuTerrainView c
 	auto const t_noise = FrameProf::Now();
 	_GvarSeed = Gvar_Seed();
 	Sheets_Ensure_Noise_Data();
-	out.NoiseMs = FrameProf::Ms_Since(t_noise);
+	out.NoiseMs = FrameProf::Get().On ? FrameProf::Ms_Since(t_noise) : 0.0;
 
 	auto const t0 = FrameProf::Now();
 	int const type_count = std::max(IsometricTileTypes.Count(), 0);
@@ -7703,7 +7893,7 @@ static SheetMapScan Sheets_Scan_Map_Views(bool keep_all_sheets, GpuTerrainView c
 	out.NearItems.assign(_HdSourceItems.size(), 0u);
 	if (active_cells.empty() || _SheetArts.empty()) {
 		out.ViewLayers = out.WholeMapLayers;
-		out.ScanMs = FrameProf::Ms_Since(t0);
+		out.ScanMs = FrameProf::Get().On ? FrameProf::Ms_Since(t0) : 0.0;
 		return out;
 	}
 
@@ -7807,6 +7997,11 @@ static SheetMapScan Sheets_Scan_Map_Views(bool keep_all_sheets, GpuTerrainView c
 
 	bool const is_blue_zone = Theater_Traits(_HdTheater).IsBlueZone;
 	bool const is_snow = Theater_Traits(_HdTheater).IsSnow;
+	std::vector<uint8_t> seen_base(_HdSourceItems.size(), 0u);
+	std::vector<uint8_t> seen_shelf(_HdSourceItems.size(), 0u);
+	if (Options.GrassBlades && !TheaterPlants.empty()) {
+		out.ShelfArea += uint64_t(HdTerrain::PAGE_1X) * 160u;
+	}
 
 	auto const mark_item = [&](int idx, uint8_t near_tier) {
 		if (idx >= 0 && size_t(idx) < out.UsedItems.size()) {
@@ -7838,9 +8033,6 @@ static SheetMapScan Sheets_Scan_Map_Views(bool keep_all_sheets, GpuTerrainView c
 			mark_item(find_item(art, 0, slot, 2), 0u);
 			mark_item(find_item(art, 0, slot, 1), 0u);
 		}
-		if (!to_window) {
-			return;
-		}
 		if (own0 >= 0 || map2 >= 0) {
 			int rows = 2 * TILE_H;
 			if (own0 >= 0 && _SheetMotionOf[size_t(own0)] >= 0) {
@@ -7850,7 +8042,20 @@ static SheetMapScan Sheets_Scan_Map_Views(bool keep_all_sheets, GpuTerrainView c
 				rows += MotionMap::Rows(TILE_H);
 			}
 			uint32_t const area = uint32_t(TILE_W + 2 * HdTerrain::PAD_1X) * uint32_t(rows + 2 * HdTerrain::PAD_1X);
-			scanner.Add(u, v, uint32_t(own0 >= 0 ? own0 : map2), area);
+			uint32_t const id = uint32_t(own0 >= 0 ? own0 : map2);
+			if (id < seen_base.size() && seen_base[id] == 0u) {
+				seen_base[id] = 1u;
+				++out.UniqueBaseDiamonds;
+				out.MaxBaseRows = std::max(out.MaxBaseRows, rows);
+				if (rows == 2 * TILE_H) {
+					out.BaseArea += area;
+				} else {
+					out.ShelfArea += area;
+				}
+			}
+			if (to_window) {
+				scanner.Add(u, v, id, area);
+			}
 		}
 		if (own1 >= 0) {
 			HdSourceItem const & item = _HdSourceItems[size_t(own1)];
@@ -7864,7 +8069,13 @@ static SheetMapScan Sheets_Scan_Map_Views(bool keep_all_sheets, GpuTerrainView c
 				rows += MotionMap::Rows(h);
 			}
 			uint32_t const area = uint32_t(w + 2 * HdTerrain::PAD_1X) * uint32_t(rows + 2 * HdTerrain::PAD_1X);
-			scanner.Add(u, v, uint32_t(own1), area);
+			if (size_t(own1) < seen_shelf.size() && seen_shelf[size_t(own1)] == 0u) {
+				seen_shelf[size_t(own1)] = 1u;
+				out.ShelfArea += area;
+			}
+			if (to_window) {
+				scanner.Add(u, v, uint32_t(own1), area);
+			}
 		}
 	};
 
@@ -8051,7 +8262,7 @@ static SheetMapScan Sheets_Scan_Map_Views(bool keep_all_sheets, GpuTerrainView c
 
 	out.PeakViewArea = keep_all_sheets ? area_all : scanner.Peak_Area();
 	out.ViewLayers = keep_all_sheets ? out.WholeMapLayers : HdTerrain::Choose_View_Layer_Count(out.PeakViewArea, out.WholeMapLayers, HdTerrain::MAX_PAGES);
-	out.ScanMs = FrameProf::Ms_Since(t0);
+	out.ScanMs = FrameProf::Get().On ? FrameProf::Ms_Since(t0) : 0.0;
 	return out;
 }
 
@@ -8109,7 +8320,7 @@ static void Sheets_Read_Ahead(SheetMapScan const & scan, bool keep_all_sheets)
 		part.At = item.DataOffset;
 		part.Id = int(i);
 		part.UnpackNow = packed && !dynamic_only && near_tier >= 2u && !keep_all_sheets;
-		if (packed && item.MipCount == 1u) {
+		if (packed && (item.MipCount == 1u || item.MipCount == 2u)) {
 			part.W4x = uint16_t(item.W1x * HdTerrain::SCALE);
 			part.H4x = uint16_t(item.H1x * HdTerrain::SCALE);
 		}
@@ -8135,9 +8346,17 @@ static void Sheets_Read_Ahead(SheetMapScan const & scan, bool keep_all_sheets)
 	_SheetWorkerLogSerial = _PrepareSerial;
 	_SheetWorkerLogAt = FrameProf::Now();
 	if (!parts[0].empty()) {
+		_SheetReadAhead.Set_Worker_Hooks({
+			[]() { BgThread::Configure_Worker(L"ReadAhead", true); },
+			[](void (*fn)(void *), void * ctx) {
+				BgQuota::Permit const permit(BgQuota::Class::FastBg);
+				fn(ctx);
+			}
+		});
 		if (_SheetPacked) {
+			int const workers = std::max(1, CpuTopo::Current().ReadAheadWorkers);
 			_SheetReadAhead.Start_Tiered(std::move(slices), std::move(parts[0]), packed_limit, unpacked_limit,
-				int(_HdSourceItems.size()), Unpack_Hdp_Stream, ReadAhead::Default_Workers(true), true);
+				int(_HdSourceItems.size()), Unpack_Hdp_Stream, workers, true);
 		} else {
 			_SheetReadAhead.Start(std::move(slices), std::move(parts[0]), 512u * MB, 0, nullptr, 1);
 		}
@@ -8325,7 +8544,10 @@ static bool Sheets_Load(std::string const & dir, char const * ext, std::string c
 		uint16_t version = HdTerrain::HDP_VERSION_OVER;
 		uint8_t codec = 0u;
 		if (file.Open(path) && file.Read(0, lead, sizeof(lead))) {
-			if (HdTerrain::Hdp_Index_Bytes(lead, sizeof(lead), HdTerrain::HDP_VERSION_ZSTD) != 0) {
+			if (HdTerrain::Hdp_Index_Bytes(lead, sizeof(lead), HdTerrain::HDP_VERSION_ZSTD_1X) != 0) {
+				version = HdTerrain::HDP_VERSION_ZSTD_1X;
+				codec = 3u;
+			} else if (HdTerrain::Hdp_Index_Bytes(lead, sizeof(lead), HdTerrain::HDP_VERSION_ZSTD) != 0) {
 				version = HdTerrain::HDP_VERSION_ZSTD;
 				codec = 2u;
 			} else if (HdTerrain::Hdp_Index_Bytes(lead, sizeof(lead), HdTerrain::HDP_VERSION_PACKED) != 0) {
@@ -8350,14 +8572,14 @@ static bool Sheets_Load(std::string const & dir, char const * ext, std::string c
 		return true;
 	};
 	if (!open_pack(pack_paths[0])) {
-		DebugString("[HDTERRAIN] %s\\terrain.hdp is missing, damaged or not of version %u, %u or %u; its sheets are not used\n",
-			dir.c_str(), unsigned(HdTerrain::HDP_VERSION_OVER), unsigned(HdTerrain::HDP_VERSION_PACKED), unsigned(HdTerrain::HDP_VERSION_ZSTD));
+		DebugString("[HDTERRAIN] %s\\terrain.hdp is missing, damaged or not of version %u, %u, %u or %u; its sheets are not used\n",
+			dir.c_str(), unsigned(HdTerrain::HDP_VERSION_OVER), unsigned(HdTerrain::HDP_VERSION_PACKED), unsigned(HdTerrain::HDP_VERSION_ZSTD), unsigned(HdTerrain::HDP_VERSION_ZSTD_1X));
 		return false;
 	}
 	for (size_t i = 1; i < pack_paths.size(); ++i) {
 		if (!open_pack(pack_paths[i])) {
-			DebugString("[HDTERRAIN] %s is damaged or not of version %u, %u or %u; not used\n",
-				pack_paths[i].c_str(), unsigned(HdTerrain::HDP_VERSION_OVER), unsigned(HdTerrain::HDP_VERSION_PACKED), unsigned(HdTerrain::HDP_VERSION_ZSTD));
+			DebugString("[HDTERRAIN] %s is damaged or not of version %u, %u, %u or %u; not used\n",
+				pack_paths[i].c_str(), unsigned(HdTerrain::HDP_VERSION_OVER), unsigned(HdTerrain::HDP_VERSION_PACKED), unsigned(HdTerrain::HDP_VERSION_ZSTD), unsigned(HdTerrain::HDP_VERSION_ZSTD_1X));
 		}
 	}
 	std::unordered_map<std::string, int> art_by_file;
@@ -8392,16 +8614,19 @@ static bool Sheets_Load(std::string const & dir, char const * ext, std::string c
 	});
 
 	bgfx::Stats const * const stats = bgfx::getStats();
-	bool const known = stats != nullptr && stats->gpuMemoryMax > 0 && stats->gpuMemoryUsed >= 0;
+	int64_t const eff_max = (stats != nullptr) ? MemStats::Effective_Card_Budget_Signed(stats->gpuMemoryMax) : 0;
+	bool const known = stats != nullptr && eff_max > 0 && stats->gpuMemoryUsed >= 0;
 	// The last map's array may have gone in this very frame.
 	int64_t const given_back = (_PrepareSerial - _HdGivenBackAt <= STATS_LAG) ? _HdGivenBack : 0;
-	int64_t const free_bytes = known ? HdTerrain::Free_After_Release(stats->gpuMemoryMax, stats->gpuMemoryUsed, _HdUsedThen, given_back) : -1;
+	int64_t const free_bytes = known ? HdTerrain::Free_After_Release(eff_max, stats->gpuMemoryUsed, _HdUsedThen, given_back) : -1;
 	int const free_mb = known ? int(free_bytes >> 20) : -1;
 	bool const keep_all_sheets = LivePlay::Active() || LivePlay::Pending();
 	SheetMapScan const scan = Sheets_Scan_Map_Views(keep_all_sheets, view);
 	int const wanted = scan.WholeMapLayers;
 	int const target_wanted = keep_all_sheets ? wanted : scan.ViewLayers;
 	_SheetAreaViewMax = keep_all_sheets ? _SheetAreaAll : std::min(scan.PeakViewArea, _SheetAreaAll);
+	_SheetBaseAreaAll = scan.BaseArea;
+	_SheetShelfAreaAll = scan.ShelfArea;
 	uint32_t const missing = HdTerrain::Make_Sheet_Table(_SheetRefs).Missing;
 	if (!scan.HasFields && !keep_all_sheets) {
 		HdTerrain::Leave_Out_Fields(_SheetRefs);
@@ -8410,10 +8635,21 @@ static bool Sheets_Load(std::string const & dir, char const * ext, std::string c
 		HdTerrain::Leave_Out_Paths(_SheetRefs);
 	}
 	int const sheets = int(_SheetRefs.size());
-	int const pages = HdTerrain::Plan_Tile_Layers(sheets, target_wanted, free_bytes, HdTerrain::Sheet_Card_Bytes(packed_sheets));
+	int const pinned_slot_rows = std::clamp(scan.MaxBaseRows, 2 * TILE_H, 2 * TILE_H + 2 * MotionMap::Rows(TILE_H));
+	int const pinned_slots_per_layer = (HdTerrain::PAGE_4X / (TILE_W + 2 * HdTerrain::PAD_1X))
+		* (HdTerrain::PAGE_4X / (pinned_slot_rows + 2 * HdTerrain::PAD_1X));
+	int pinned_layers = HdTerrain::Plan_Pinned_1x_Layers(scan.UniqueBaseDiamonds, pinned_slots_per_layer, free_bytes);
+	int64_t pinned_bytes = int64_t(HdTerrain::Pinned_1x_Card_Bytes(pinned_layers));
+	int64_t const free_for_pages = (free_bytes >= 0) ? std::max<int64_t>(0, free_bytes - pinned_bytes) : -1;
+	int pages = HdTerrain::Plan_Tile_Layers(sheets, target_wanted, free_for_pages, HdTerrain::Sheet_Card_Bytes(packed_sheets));
+	if (pages == 0 && pinned_layers > 0) {
+		pinned_layers = 0;
+		pinned_bytes = 0;
+		pages = HdTerrain::Plan_Tile_Layers(sheets, target_wanted, free_bytes, HdTerrain::Sheet_Card_Bytes(packed_sheets));
+	}
 	int64_t const sheet_bytes = int64_t(sheets) * int64_t(HdTerrain::Sheet_Card_Bytes(packed_sheets));
 	int64_t const page_bytes = int64_t(pages) * int64_t(HdTerrain::LAYER_BYTES);
-	int const plan_mb = int((page_bytes + sheet_bytes) >> 20);
+	int const plan_mb = int((page_bytes + sheet_bytes + pinned_bytes) >> 20);
 	if (pages == 0 || !bgfx::isTextureValid(0, false, uint16_t(pages), bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_NONE)) {
 		DebugString("[HDTERRAIN] %s: too little video memory for %d ground sheets (%d MB free); 8-bit tiles\n", ext, sheets, free_mb);
 		return false;
@@ -8427,12 +8663,38 @@ static bool Sheets_Load(std::string const & dir, char const * ext, std::string c
 	if (!bgfx::isValid(_HdTileAtlas) || !bgfx::isValid(_SheetColourTex) || !bgfx::isValid(_SheetHeightTex)) {
 		return false;
 	}
+	if (pinned_layers > 0 && pinned_layers < pages
+		&& bgfx::isTextureValid(0, false, uint16_t(pinned_layers), bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_NONE)) {
+		int const rg8_w = (pinned_layers == 1) ? HdTerrain::PAGE_4X : (HdTerrain::PAGE_4X * 2);
+		int const rg8_h = (pinned_layers <= 2) ? HdTerrain::PAGE_4X : (HdTerrain::PAGE_4X * 2);
+		_Pinned1xAtlas = bgfx::createTexture2D(uint16_t(HdTerrain::PAGE_4X), uint16_t(HdTerrain::PAGE_4X), false, uint16_t(pinned_layers), bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_NONE);
+		_Pinned1xTileAtlas = bgfx::createTexture2D(uint16_t(rg8_w), uint16_t(rg8_h), false, 1, bgfx::TextureFormat::RG8,
+			BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+		if (bgfx::isValid(_Pinned1xAtlas) && bgfx::isValid(_Pinned1xTileAtlas)) {
+			_Pinned1xLayers = pinned_layers;
+			_Pinned1xRg8W = rg8_w;
+			_Pinned1xRg8H = rg8_h;
+			_Pinned1xSlotRows = pinned_slot_rows;
+			_Pinned1xCardBytes = pinned_bytes;
+			_Pinned1xPool.Reset(0, pinned_layers, HdTerrain::PAGE_4X, TILE_W, pinned_slot_rows);
+		} else {
+			if (bgfx::isValid(_Pinned1xAtlas)) bgfx::destroy(_Pinned1xAtlas);
+			if (bgfx::isValid(_Pinned1xTileAtlas)) bgfx::destroy(_Pinned1xTileAtlas);
+			_Pinned1xAtlas = BGFX_INVALID_HANDLE;
+			_Pinned1xTileAtlas = BGFX_INVALID_HANDLE;
+			pinned_layers = 0;
+			pinned_bytes = 0;
+		}
+	} else {
+		pinned_layers = 0;
+		pinned_bytes = 0;
+	}
 	_HdLayerCount = pages;
 	_HdArrayLayers = pages;
 	_SheetCardBytes = sheet_bytes;
 	_HdArrayMadeAt = _PrepareSerial;
 	_SheetsNew = true;
-	MemStats::Card[MemStats::GROUND_PAGES].store(page_bytes, std::memory_order_relaxed);
+	MemStats::Card[MemStats::GROUND_PAGES].store(page_bytes + _Pinned1xCardBytes, std::memory_order_relaxed);
 	MemStats::Card[MemStats::GROUND_SHEETS].store(sheet_bytes, std::memory_order_relaxed);
 	// Start tile read-ahead before uploading ground sheets so workers unpack initial-view tiles while sheets upload.
 	Sheets_Read_Ahead(scan, keep_all_sheets);
@@ -8989,19 +9251,25 @@ static void Make_Tile_Atlas(int rows)
 }
 
 /// Empties the pages of pictures and lays them out for the density now set.
+/// The dedicated pinned 1x base-terrain atlas (_Pinned1xAtlas / _Pinned1xPlaces / _Pinned1xPool) is NEVER wiped here.
 static void Sheets_Empty_Pages(void)
 {
 	_SheetPages = HdTerrain::Page_Count(_HdLayerCount, _SheetDensity.Now());
-	_HdPacker.Reset(_SheetPages, HdTerrain::Page_Side(_SheetDensity.Now()));
+	int const side = HdTerrain::Page_Side(_SheetDensity.Now());
+	_BasePoolLayers = HdTerrain::Plan_Base_Pool_Layers(_SheetPages, _SheetBaseAreaAll, _SheetShelfAreaAll, side);
+	_BasePool.Reset(0, _BasePoolLayers, side, TILE_W, 2 * TILE_H);
+	_HdPacker.Reset(_SheetPages, side, _BasePoolLayers);
 	_SheetPlaces.clear();
 	_SheetUploads.clear();
 	_SheetUploadBytes.clear();
 	_SheetCoarse.clear();
 	_SheetAheadAt = 0;
 	_SheetAheadArea = 0;
+	_SheetAheadBaseCount = 0;
 	_SheetAheadBudget.Reset();
 	_SheetAheadCamX = INT_MIN;
 	_SheetAheadCamY = INT_MIN;
+	_SheetAheadEpoch = 0;
 	_SheetReadAhead.Clear_On_Card();
 	std::fill(std::begin(_SheetPageUse), std::end(_SheetPageUse), 0u);
 	std::fill(std::begin(_SheetPageFilled), std::end(_SheetPageFilled), 0u);
@@ -9187,17 +9455,29 @@ static void Unpack_Tile_Image(bool is_extra, IsoTileRecord const * record, int w
 	}
 }
 
-/// Writes picture `index` of _HdSourceItems, w x h (1x), at a density to `out`. False when there is none, the pack cannot be read, or its stream is not a picture of that size.
-static bool Sheet_Read_Picture(int index, int w, int h, int density, uint8_t * out)
+/// Single-pass reader for any subset of streams (0=4x, 1=2x, 2=1x) of picture `index`.
+/// On HDP v4 mip0_only records, decodes 4x Zstd + PNG-Sub unfilter AT MOST ONCE and derives 2x/1x in place.
+/// On HDP v5 mip0_and_2 records, 1x-only requests read and inflate ONLY the tiny raw 1x stream (8-15x faster).
+static bool Sheet_Read_Picture_Chain(int index, int w, int h, uint8_t * const out_streams[3])
 {
+	FrameProf::Scope prof_read_pic(FrameProf::S_Sheet_Read_Pic);
 	static std::vector<char> packed;
-	if (index < 0) {
+	if (index < 0 || out_streams == nullptr) {
 		return false;
 	}
+	bool const want0 = (out_streams[0] != nullptr);
+	bool const want1 = (out_streams[1] != nullptr);
+	bool const want2 = (out_streams[2] != nullptr);
+	if (!want0 && !want1 && !want2) {
+		return true;
+	}
 	HdSourceItem const * const item = &_HdSourceItems[size_t(index)];
-	int const stream = HdTerrain::Picture_Stream(density);
-	uint32_t const bytes = HdTerrain::Picture_Bytes(w, h, density);
-	ReadAhead::CopyResult const hit = _SheetReadAhead.Copy(index, stream, out, bytes, Unpack_Hdp_Stream);
+	uint32_t const raw_bytes[3] = {
+		HdTerrain::Picture_Bytes(w, h, 4),
+		HdTerrain::Picture_Bytes(w, h, 2),
+		HdTerrain::Picture_Bytes(w, h, 1)
+	};
+	ReadAhead::CopyResult const hit = _SheetReadAhead.Copy_Streams(index, out_streams, raw_bytes, Unpack_Hdp_Stream);
 	if (hit == ReadAhead::CopyResult::HitUnpacked) {
 		++_SheetAheadHits;
 		return true;
@@ -9212,57 +9492,77 @@ static bool Sheet_Read_Picture(int index, int w, int h, int density, uint8_t * o
 	HdPackFile & file = _SheetPictureFiles[item->PackIndex];
 	bool const is_packed = _SheetPackPacked[item->PackIndex] != 0u;
 	bool const mip0_only = is_packed && item->MipCount == 1u && item->MipBytes[0] > 0u && item->MipBytes[1] == 0u && item->MipBytes[2] == 0u;
-	uint64_t const at = uint64_t(item->DataOffset) + (mip0_only ? 0u : uint64_t(HdTerrain::Picture_Offset(item->MipBytes, density)));
+	bool const mip0_and_2 = is_packed && item->MipCount == 2u && item->MipBytes[0] > 0u && item->MipBytes[1] == 0u && item->MipBytes[2] > 0u;
 	bool good = false;
-	if (mip0_only) {
+
+	if (mip0_and_2 && !want0 && !want1 && want2) {
+		// HDP v5 fast 1x disk read: seek straight to comp_1x_raw and inflate directly.
 		++_SheetMainUnpackDisk;
 		if (w == int(item->W1x) && h == int(item->H1x)) {
-			int const w4x = w * HdTerrain::SCALE;
-			int const h4x = h * HdTerrain::SCALE;
-			uint32_t const raw0 = HdTerrain::Picture_Bytes(w, h, HdTerrain::SCALE);
-			packed.resize(item->MipBytes[0]);
-			if (file.Read(at, packed.data(), packed.size())) {
-				if (stream == 0) {
-					good = Unpack_Hdp_Stream(reinterpret_cast<char *>(out), int(bytes), packed.data(), int(packed.size())) == int(bytes);
-					if (good) {
-						HdTerrain::Unfilter_Png_Sub_Rgba8(out, w4x, h4x);
-					}
-				} else {
-					std::vector<uint8_t> s0(raw0);
-					if (Unpack_Hdp_Stream(reinterpret_cast<char *>(s0.data()), int(raw0), packed.data(), int(packed.size())) == int(raw0)) {
-						HdTerrain::Unfilter_Png_Sub_Rgba8(s0.data(), w4x, h4x);
-						if (stream == 1) {
-							HdTerrain::Box_Downsample_2x_Rgba8(s0.data(), w4x, h4x, out);
-						} else {
-							int const w2 = std::max(1, w4x / 2);
-							int const h2 = std::max(1, h4x / 2);
-							std::vector<uint8_t> s1(size_t(w2) * size_t(h2) * 4u);
-							HdTerrain::Box_Downsample_2x_Rgba8(s0.data(), w4x, h4x, s1.data());
-							HdTerrain::Box_Downsample_2x_Rgba8(s1.data(), w2, h2, out);
-						}
-						good = true;
-					}
-				}
+			uint64_t const at = uint64_t(item->DataOffset) + uint64_t(item->MipBytes[0]);
+			packed.resize(item->MipBytes[2]);
+			good = file.Read(at, packed.data(), packed.size())
+				&& Unpack_Hdp_Stream(reinterpret_cast<char *>(out_streams[2]), int(raw_bytes[2]), packed.data(), int(packed.size())) == int(raw_bytes[2]);
+		}
+	} else if (mip0_only || mip0_and_2) {
+		++_SheetMainUnpackDisk;
+		if (w == int(item->W1x) && h == int(item->H1x)) {
+			uint32_t const read_bytes = item->MipBytes[0] + (mip0_and_2 ? item->MipBytes[2] : 0u);
+			packed.resize(read_bytes);
+			if (file.Read(uint64_t(item->DataOffset), packed.data(), packed.size())) {
+				good = HdTerrain::Decode_Hdp_Mip_Chain(
+					packed.data(), item->MipBytes, raw_bytes,
+					uint16_t(w * HdTerrain::SCALE), uint16_t(h * HdTerrain::SCALE),
+					out_streams, Unpack_Hdp_Stream);
 			}
 		}
 	} else if (is_packed) {
 		++_SheetMainUnpackDisk;
-		packed.resize(item->MipBytes[stream]);
-		good = file.Read(at, packed.data(), packed.size())
-			&& Unpack_Hdp_Stream(reinterpret_cast<char *>(out), int(bytes), packed.data(), int(packed.size())) == int(bytes);
+		good = true;
+		uint64_t off = uint64_t(item->DataOffset);
+		for (int s = 0; s < 3 && good; ++s) {
+			if (out_streams[s] != nullptr) {
+				packed.resize(item->MipBytes[s]);
+				good = file.Read(off, packed.data(), packed.size())
+					&& Unpack_Hdp_Stream(reinterpret_cast<char *>(out_streams[s]), int(raw_bytes[s]), packed.data(), int(packed.size())) == int(raw_bytes[s]);
+			}
+			off += uint64_t(item->MipBytes[s]);
+		}
 	} else {
-		good = file.Read(at, out, bytes);
+		good = true;
+		uint64_t off = uint64_t(item->DataOffset);
+		for (int s = 0; s < 3 && good; ++s) {
+			if (out_streams[s] != nullptr) {
+				good = file.Read(off, out_streams[s], raw_bytes[s]);
+			}
+			off += uint64_t(item->MipBytes[s]);
+		}
 	}
 	if (!good && ++_SheetPicturesBad <= 8) {
-		DebugString("[HDTERRAIN] %s slot %u part %u: its picture at %dx cannot be read; not used\n", item->Filename, unsigned(item->Slot), unsigned(item->IsExtra), density);
+		DebugString("[HDTERRAIN] %s slot %u part %u: its picture chain cannot be read; not used\n", item->Filename, unsigned(item->Slot), unsigned(item->IsExtra));
 	}
 	return good;
 }
 
+/// Writes picture `index` of _HdSourceItems, w x h (1x), at a density to `out`. False when there is none, the pack cannot be read, or its stream is not a picture of that size.
+static bool Sheet_Read_Picture(int index, int w, int h, int density, uint8_t * out)
+{
+	if (out == nullptr) {
+		return false;
+	}
+	uint8_t * outs[3] = { nullptr, nullptr, nullptr };
+	outs[HdTerrain::Picture_Stream(density)] = out;
+	return Sheet_Read_Picture_Chain(index, w, h, outs);
+}
+
 static void Sheet_Empty_Page(int page)
 {
+	// Fixed-slot base-diamond pool layers use O(1) single-tile LRU eviction and are never page-wiped.
+	if (page < _BasePoolLayers) {
+		return;
+	}
 	for (auto it = _SheetPlaces.begin(); it != _SheetPlaces.end(); ) {
-		if (it->second.Entry.Width != 0 && it->second.Layer == page) {
+		if (it->second.Entry.Width != 0 && it->second.Layer == page && it->second.PoolSlot < 0) {
 			bool const hot = (_PrepareSerial - it->second.Seen) <= 180u;
 			_SheetReadAhead.Mark_Evicted(it->second.Own, hot);
 			_SheetReadAhead.Mark_Evicted(it->second.Map, hot);
@@ -9280,21 +9580,26 @@ static void Sheet_Empty_Page(int page)
 }
 
 /*
- * Once a frame before anything is drawn, on a map with more pictures than the pages hold: keeps some blank for what comes into view. The page
- * goes that was not drawn from for the longest time. But a picture that stands all over the map keeps the page in use it came to first, until
- * the view draws a little from every page and leaves no room for another picture. So then the page goes that it takes the least from, and those
- * few pictures are read again onto a fresh one.
+ * Once a frame before anything is drawn, on a map with legacy raised/shelf pictures exceeding the shelf pages:
+ * keeps spare blank shelf pages for incoming legacy IsExtra==1 tiles. Fixed-slot base-diamond pool layers
+ * (0.._BasePoolLayers-1) and the dedicated pinned 1x base-terrain atlas are completely exempt and never wiped.
  */
 static void Sheets_Keep_Room(void)
 {
-	if (HdTerrain::Page_Share(_SheetAreaAll, _HdLayerCount, _SheetDensity.Now()) <= HdTerrain::PageDensity::FIT) {
+	int const shelf_pages = _SheetPages - _BasePoolLayers;
+	if (shelf_pages <= 0) {
+		return;
+	}
+	uint64_t const area = (_BasePoolLayers > 0) ? _SheetShelfAreaAll : _SheetAreaAll;
+	int const layers = (_BasePoolLayers > 0) ? shelf_pages : _HdLayerCount;
+	if (HdTerrain::Page_Share(area, layers, _SheetDensity.Now()) <= HdTerrain::PageDensity::FIT) {
 		return;
 	}
 	int blank = 0;
 	int oldest = -1;
 	int least = -1;
 	uint32_t age = 1;
-	for (int i = 0; i < _SheetPages; ++i) {
+	for (int i = _BasePoolLayers; i < _SheetPages; ++i) {
 		uint32_t const unused = _PrepareSerial - _SheetPageUse[i];
 		if (_SheetPageFilled[i] == 0) {
 			++blank;
@@ -9306,12 +9611,13 @@ static void Sheets_Keep_Room(void)
 		}
 	}
 	int const page = (oldest >= 0) ? oldest : least;
-	if (page >= 0 && blank < std::max(_SheetPages / 5, 1)) {
+	if (page >= _BasePoolLayers && blank < std::max(shelf_pages / 5, 1)) {
 		Sheet_Empty_Page(page);
 	}
 }
 
-/// Room for w x h (1x) on a page. When all pages are full, the one unused for the longest time is emptied; false when this frame draws from every page.
+/// Room for w x h (1x) on a legacy shelf page (layers _BasePoolLayers.._SheetPages-1).
+/// When all shelf pages are full, the shelf page unused for the longest time is emptied.
 static bool Sheet_Alloc(int w, int h, int & x, int & y, int & layer)
 {
 	if (_HdPacker.Alloc(w, h, x, y, layer)) {
@@ -9319,14 +9625,14 @@ static bool Sheet_Alloc(int w, int h, int & x, int & y, int & layer)
 	}
 	int oldest = -1;
 	uint32_t age = 0;
-	for (int i = 0; i < _SheetPages; ++i) {
+	for (int i = _BasePoolLayers; i < _SheetPages; ++i) {
 		uint32_t const unused = _PrepareSerial - _SheetPageUse[i];
 		if (unused > age) {
 			age = unused;
 			oldest = i;
 		}
 	}
-	if (oldest < 0) {
+	if (oldest < _BasePoolLayers) {
 		return false;
 	}
 	Sheet_Empty_Page(oldest);
@@ -9346,27 +9652,66 @@ static void Sheets_Upload(void)
 	});
 	int const page_density = _SheetDensity.Now();
 	int const side = HdTerrain::Page_Side(page_density);
+	int prev_layer = -1;
+	int prev_density = -1;
+	int prev_y1 = -1;
 	size_t last = 0;
 	for (size_t first = 0; first < _SheetUploads.size(); first = last) {
 		SheetUpload const & lead = _SheetUploads[first];
 		bool const is_blank = (_SheetPageHolds[lead.Layer] & (1 << lead.Density)) == 0;
+		bool const same_page_as_prev = (lead.Layer == prev_layer && lead.Density == prev_density);
+		// A strip continuing mid-shelf must not expand onto a later shelf whose lower X could overlap the earlier strip.
+		bool const can_merge_shelves = is_blank && !(same_page_as_prev && lead.Y < prev_y1);
+		int const scale = std::max(lead.Density, 1);
+		size_t const texel = (lead.Density > 0) ? 4u : 2u;
 		int x0 = lead.X;
 		int x1 = lead.X + lead.Width;
 		int y1 = lead.Y + lead.Rows;
+		int cur_shelf_y = lead.Y;
+		size_t filled_bytes = size_t(lead.Width * scale) * size_t(lead.Rows * scale) * texel;
 		for (last = first + 1; last < _SheetUploads.size(); ++last) {
 			SheetUpload const & next = _SheetUploads[last];
-			if (next.Layer != lead.Layer || next.Density != lead.Density
-				|| (!is_blank && (next.Y != lead.Y || next.X != x1 + 2 * HdTerrain::PAD_1X))) {
+			if (next.Layer != lead.Layer || next.Density != lead.Density) {
 				break;
+			}
+			bool const same_shelf_contig = (next.Y == cur_shelf_y && next.X == x1 + 2 * HdTerrain::PAD_1X);
+			if (!is_blank) {
+				if (!same_shelf_contig || next.Y != lead.Y) {
+					break;
+				}
+			} else if (!same_shelf_contig) {
+				if (next.Y != cur_shelf_y) {
+					if (!can_merge_shelves || next.Y < y1 || next.Y > y1 + 2 * HdTerrain::PAD_1X) {
+						break;
+					}
+				}
+				int const cand_x0 = std::min(x0, next.X);
+				int const cand_x1 = std::max(x1, next.X + next.Width);
+				int const cand_y1 = std::max(y1, next.Y + next.Rows);
+				size_t const cand_filled = filled_bytes + size_t(next.Width * scale) * size_t(next.Rows * scale) * texel;
+				size_t const cand_bytes = size_t((cand_x1 - cand_x0) * scale) * size_t((cand_y1 - lead.Y) * scale) * texel;
+				if (cand_bytes > size_t(2u * 1024u * 1024u)
+					|| (cand_filled * 2u < cand_bytes && cand_bytes - cand_filled > size_t(128u * 1024u))) {
+					break;
+				}
+			}
+			if (next.Y != cur_shelf_y) {
+				cur_shelf_y = next.Y;
 			}
 			x0 = std::min(x0, next.X);
 			x1 = std::max(x1, next.X + next.Width);
 			y1 = std::max(y1, next.Y + next.Rows);
+			filled_bytes += size_t(next.Width * scale) * size_t(next.Rows * scale) * texel;
 		}
-		_SheetPageHolds[lead.Layer] |= 1 << lead.Density;
+		bool const last_on_page = (last == _SheetUploads.size()
+			|| _SheetUploads[last].Layer != lead.Layer || _SheetUploads[last].Density != lead.Density);
+		if (last_on_page) {
+			_SheetPageHolds[lead.Layer] |= 1 << lead.Density;
+		}
+		prev_layer = lead.Layer;
+		prev_density = lead.Density;
+		prev_y1 = y1;
 
-		int const scale = std::max(lead.Density, 1);
-		size_t const texel = (lead.Density > 0) ? 4u : 2u;
 		int const w = (x1 - x0) * scale;
 		int const h = (y1 - lead.Y) * scale;
 		size_t const pitch = size_t(w) * texel;
@@ -9398,6 +9743,61 @@ static void Sheets_Upload(void)
 	_SheetUploadBytes.clear();
 	if (_SheetUploadBytes.capacity() > size_t(64u * 1024u * 1024u)) {
 		std::vector<uint8_t, SheetRawBytes>().swap(_SheetUploadBytes);
+	}
+	if (!_Pinned1xUploads.empty() && bgfx::isValid(_Pinned1xAtlas) && bgfx::isValid(_Pinned1xTileAtlas)) {
+		std::sort(_Pinned1xUploads.begin(), _Pinned1xUploads.end(), [](SheetUpload const & a, SheetUpload const & b) {
+			return std::tie(a.Layer, a.Density, a.Y, a.X) < std::tie(b.Layer, b.Density, b.Y, b.X);
+		});
+		size_t plast = 0;
+		for (size_t pfirst = 0; pfirst < _Pinned1xUploads.size(); pfirst = plast) {
+			SheetUpload const & lead = _Pinned1xUploads[pfirst];
+			size_t const texel = (lead.Density > 0) ? 4u : 2u;
+			int x1 = lead.X + lead.Width;
+			int max_rows = lead.Rows;
+			for (plast = pfirst + 1; plast < _Pinned1xUploads.size(); ++plast) {
+				SheetUpload const & next = _Pinned1xUploads[plast];
+				if (next.Layer != lead.Layer || next.Density != lead.Density || next.Y != lead.Y
+					|| next.X != x1 + 2 * HdTerrain::PAD_1X || next.Rows != lead.Rows) {
+					break;
+				}
+				x1 = next.X + next.Width;
+				max_rows = std::max(max_rows, next.Rows);
+			}
+			int const w = x1 - lead.X;
+			int const h = max_rows;
+			size_t const pitch = size_t(w) * texel;
+			uint32_t const bytes = uint32_t(pitch * size_t(h));
+			bgfx::Memory const * const mem = bgfx::alloc(bytes);
+			if (plast - pfirst > 1) {
+				std::memset(mem->data, 0, bytes);
+			}
+			for (size_t i = pfirst; i < plast; ++i) {
+				SheetUpload const & up = _Pinned1xUploads[i];
+				size_t const row = size_t(up.Width) * texel;
+				uint8_t const * from = _Pinned1xUploadBytes.data() + up.At;
+				uint8_t * to = mem->data + size_t(up.X - lead.X) * texel;
+				for (int y = 0; y < up.Rows; ++y) {
+					std::memcpy(to + size_t(y) * pitch, from + size_t(y) * row, row);
+				}
+			}
+			if (lead.Density > 0) {
+				bgfx::updateTexture2D(_Pinned1xAtlas, uint16_t(lead.Layer), 0,
+					uint16_t(lead.X % HdTerrain::PAGE_4X), uint16_t(lead.Y % HdTerrain::PAGE_4X),
+					uint16_t(w), uint16_t(h), mem);
+			} else {
+				bgfx::updateTexture2D(_Pinned1xTileAtlas, 0, 0,
+					uint16_t(lead.X), uint16_t(lead.Y),
+					uint16_t(w), uint16_t(h), mem);
+			}
+			_Stats.AtlasUploads++;
+			_Stats.AtlasBytes += bytes;
+			FrameProf::Add(FrameProf::S_V_Sheet_Kb, bytes / 1024.0);
+		}
+		_Pinned1xUploads.clear();
+		_Pinned1xUploadBytes.clear();
+		if (_Pinned1xUploadBytes.capacity() > size_t(16u * 1024u * 1024u)) {
+			std::vector<uint8_t, SheetRawBytes>().swap(_Pinned1xUploadBytes);
+		}
 	}
 }
 
@@ -9462,57 +9862,131 @@ static bool Sheet_Read_Water_Ramp(SheetPlace const & place, int density, uint8_t
 	return true;
 }
 
-/// Reads all of a place at one density, for the next Sheets_Upload. False when the pack gives neither its picture nor its ground map.
-static bool Sheet_Read_Density(SheetPlace & place, int density)
+/// Reads all needed densities (in (place.Loaded, most]) for a place in a SINGLE decode pass.
+/// Eliminates the 3x redundant 4x Zstd + PNG-Sub decode bug on HDP v4 mip0_only misses.
+/// False when the pack fails, and nothing of the place is drawn from then on.
+static bool Sheet_Load(SheetPlace & place, int most)
 {
+	if (place.Loaded >= most) {
+		return true;
+	}
 	FrameProf::Scope prof_read(FrameProf::S_Sheet_Read);
 	int const w = place.Entry.Width;
 	int const h = place.Entry.Height;
 	bool const is_ramp = place.WaterRamp != 0;
 	bool const takes_map = !place.Raised || is_ramp;
-	size_t const bytes = HdTerrain::Picture_Bytes(w, h, density);
-	size_t const pictures = takes_map ? 2u * bytes : bytes;
-	size_t const pitch = size_t(w * density) * 4u;
-	size_t const at = _SheetUploadBytes.size();
-	_SheetUploadBytes.resize(at + HdTerrain::Picture_Bytes(w, place.Rows, density));
-	uint8_t * const own = _SheetUploadBytes.data() + at;
-	uint8_t * const ground = own + bytes;
-	std::memset(own + pictures, 0, _SheetUploadBytes.size() - at - pictures);
-	bool const has_own = Sheet_Read_Picture(place.Own, w, h, density, own);
-	if (!has_own) {
-		std::memset(own, 0, bytes);
+
+	int densities[3] = {};
+	int count = 0;
+	for (int d = std::max(2 * place.Loaded, 1); d <= most; d *= 2) {
+		densities[count++] = d;
 	}
-	bool const has_map = is_ramp ? Sheet_Read_Water_Ramp(place, density, ground) : (takes_map && Sheet_Read_Picture(place.Map, w, h, density, ground));
+	if (count == 0) {
+		return true;
+	}
+
+	size_t const base_at = _SheetUploadBytes.size();
+	size_t slice_at[3] = {};
+	size_t slice_bytes[3] = {};
+	size_t own_pic_bytes[3] = {};
+	size_t total_add = 0u;
+	for (int k = 0; k < count; ++k) {
+		int const d = densities[k];
+		int const s = HdTerrain::Picture_Stream(d);
+		slice_at[s] = base_at + total_add;
+		slice_bytes[s] = HdTerrain::Picture_Bytes(w, place.Rows, d);
+		own_pic_bytes[s] = HdTerrain::Picture_Bytes(w, h, d);
+		total_add += slice_bytes[s];
+	}
+	_SheetUploadBytes.resize(base_at + total_add);
+
+	uint8_t * own_ptrs[3] = { nullptr, nullptr, nullptr };
+	uint8_t * map_ptrs[3] = { nullptr, nullptr, nullptr };
+	uint8_t * bent_ptrs[3] = { nullptr, nullptr, nullptr };
+	for (int k = 0; k < count; ++k) {
+		int const d = densities[k];
+		int const s = HdTerrain::Picture_Stream(d);
+		uint8_t * const own = _SheetUploadBytes.data() + slice_at[s];
+		size_t const pictures = takes_map ? 2u * own_pic_bytes[s] : own_pic_bytes[s];
+		std::memset(own + pictures, 0, slice_bytes[s] - pictures);
+		own_ptrs[s] = own;
+		if (takes_map) {
+			map_ptrs[s] = own + own_pic_bytes[s];
+		}
+		if (place.OwnMotion >= 0 && place.BentMotion >= 0) {
+			size_t const light_bytes = (place.OwnLight >= 0) ? HdTerrain::Picture_Bytes(w, MotionMap::Rows(h), d) : 0u;
+			bent_ptrs[s] = own + pictures + light_bytes;
+		}
+	}
+
+	bool const has_own = Sheet_Read_Picture_Chain(place.Own, w, h, own_ptrs);
+	if (!has_own) {
+		for (int k = 0; k < count; ++k) {
+			int const s = HdTerrain::Picture_Stream(densities[k]);
+			std::memset(own_ptrs[s], 0, own_pic_bytes[s]);
+		}
+	}
+	bool has_map = false;
+	if (is_ramp) {
+		has_map = true;
+		for (int k = 0; k < count; ++k) {
+			int const d = densities[k];
+			int const s = HdTerrain::Picture_Stream(d);
+			if (!Sheet_Read_Water_Ramp(place, d, map_ptrs[s])) {
+				has_map = false;
+				break;
+			}
+		}
+	} else if (takes_map) {
+		has_map = Sheet_Read_Picture_Chain(place.Map, w, h, map_ptrs);
+	}
 	if (!has_own && !has_map) {
-		_SheetUploadBytes.resize(at);
+		_SheetUploadBytes.resize(base_at);
+		place.ReadFailed = true;
+		if (place.Loaded == 0) {
+			place.Entry.Width = 0;
+			place.Area = 0;
+		}
 		return false;
 	}
-	if (!has_map && takes_map) {
-		HdTerrain::Fill_Plain_Map(ground, bytes, place.OnWater ? HdTerrain::MAP_ON_WATER : HdTerrain::MAP_NONE);
-	} else if (has_map && !is_ramp && place.Loaded == 0) {
-		place.Role = Second_Ground(ground, bytes);
-		place.Pool = HdTerrain::Most_Pool(ground, bytes);
-	}
-	if (place.OwnLight >= 0 && has_own) {
-		std::vector<uint8_t> glow;
-		int gw = 0;
-		int gh = 0;
-		place.Lit = _SheetLight.Read(place.OwnLight, density, stbi_zlib_decode_buffer, glow, gw, gh);
-		for (int gy = 0; place.Lit && gy < gh; ++gy) {
-			std::memcpy(own + pictures + size_t(gy) * pitch, glow.data() + size_t(gy) * size_t(gw) * 4u, size_t(gw) * 4u);
+	bool const has_bent = (place.OwnMotion >= 0 && place.BentMotion >= 0 && has_own)
+		&& Sheet_Read_Picture_Chain(place.BentMotion, w, MotionMap::Rows(h), bent_ptrs);
+
+	bool const first_load = (place.Loaded == 0);
+	for (int k = 0; k < count; ++k) {
+		int const d = densities[k];
+		int const s = HdTerrain::Picture_Stream(d);
+		uint8_t * const own = own_ptrs[s];
+		uint8_t * const ground = map_ptrs[s];
+		size_t const bytes = own_pic_bytes[s];
+		size_t const pictures = takes_map ? 2u * bytes : bytes;
+		size_t const pitch = size_t(w * d) * 4u;
+		if (!has_map && takes_map) {
+			HdTerrain::Fill_Plain_Map(ground, bytes, place.OnWater ? HdTerrain::MAP_ON_WATER : HdTerrain::MAP_NONE);
+		} else if (has_map && !is_ramp && first_load && k == 0) {
+			place.Role = Second_Ground(ground, bytes);
+			place.Pool = HdTerrain::Most_Pool(ground, bytes);
 		}
-	}
-	if (place.OwnMotion >= 0 && has_own) {
-		uint8_t * const below = own + pictures + ((place.OwnLight >= 0) ? HdTerrain::Picture_Bytes(w, MotionMap::Rows(h), density) : 0u);
-		if (place.BentMotion >= 0 && Sheet_Read_Picture(place.BentMotion, w, MotionMap::Rows(h), density, below)
-			&& below[2] > MotionMap::KIND_NONE && below[2] < MotionMap::KIND_COUNT) {
-			place.Motion = below[2];
-		} else {
-			place.Motion = _SheetMotion.Unpack(place.OwnMotion, density, stbi_zlib_decode_buffer, below, pitch);
+		if (place.OwnLight >= 0 && has_own) {
+			std::vector<uint8_t> glow;
+			int gw = 0;
+			int gh = 0;
+			place.Lit = _SheetLight.Read(place.OwnLight, d, stbi_zlib_decode_buffer, glow, gw, gh);
+			for (int gy = 0; place.Lit && gy < gh; ++gy) {
+				std::memcpy(own + pictures + size_t(gy) * pitch, glow.data() + size_t(gy) * size_t(gw) * 4u, size_t(gw) * 4u);
+			}
 		}
+		if (place.OwnMotion >= 0 && has_own) {
+			uint8_t * const below = own + pictures + ((place.OwnLight >= 0) ? HdTerrain::Picture_Bytes(w, MotionMap::Rows(h), d) : 0u);
+			if (has_bent && below[2] > MotionMap::KIND_NONE && below[2] < MotionMap::KIND_COUNT) {
+				place.Motion = below[2];
+			} else {
+				place.Motion = _SheetMotion.Unpack(place.OwnMotion, d, stbi_zlib_decode_buffer, below, pitch);
+			}
+		}
+		_SheetUploads.push_back({ place.Layer, d, place.Entry.X, place.Entry.Y, w, place.Rows, slice_at[s] });
 	}
-	_SheetUploads.push_back({ place.Layer, density, place.Entry.X, place.Entry.Y, w, place.Rows, at });
-	place.Loaded = density;
+	place.Loaded = most;
 	if (place.Loaded >= _SheetDensity.Now()) {
 		_SheetReadAhead.Drop_Unpacked(place.Own);
 		_SheetReadAhead.Drop_Unpacked(place.Map);
@@ -9521,28 +9995,166 @@ static bool Sheet_Read_Density(SheetPlace & place, int density)
 	return true;
 }
 
-/// Reads a place at every density up to `most` that its page lacks. False when the pack fails, and nothing of the place is drawn from then on.
-static bool Sheet_Load(SheetPlace & place, int most)
+/// Mirrors an already-decoded 1x base diamond (RGBA8 + RG8) into the dedicated pinned 1x base-terrain atlas with zero extra decode.
+static void Sheet_Mirror_To_Pinned1x(uint64_t key, SheetPlace const & src, uint8_t const * d1_rgba, uint32_t d1_bytes, uint8_t const * rg8_data, uint32_t rg8_bytes)
 {
-	while (place.Loaded < most) {
-		if (!Sheet_Read_Density(place, std::max(2 * place.Loaded, 1))) {
-			place.ReadFailed = true;
-			if (place.Loaded == 0) {
-				place.Entry.Width = 0;
-				place.Area = 0;
+	if (src.Raised || src.WaterRamp != 0 || src.Entry.Width != TILE_W || src.Entry.Height != TILE_H
+		|| !bgfx::isValid(_Pinned1xAtlas) || !bgfx::isValid(_Pinned1xTileAtlas)
+		|| !_Pinned1xPool.Fits(TILE_W, src.Rows) || d1_rgba == nullptr || rg8_data == nullptr) {
+		return;
+	}
+	auto const existing = _Pinned1xPlaces.find(key);
+	if (existing != _Pinned1xPlaces.end()) {
+		_Pinned1xPool.Touch(existing->second.PoolSlot, _PrepareSerial);
+		return;
+	}
+	int slot = -1;
+	uint64_t evicted = HdTerrain::FixedSlotPool::EMPTY_KEY;
+	if (!_Pinned1xPool.Alloc_Or_Evict(key, _PrepareSerial, slot, evicted)) {
+		return;
+	}
+	if (evicted != HdTerrain::FixedSlotPool::EMPTY_KEY) {
+		_Pinned1xPlaces.erase(evicted);
+	}
+	HdTerrain::FixedSlotPool::SlotInfo const & info = _Pinned1xPool.Slot(slot);
+	SheetPlace pinned = src;
+	pinned.Layer = info.Layer;
+	pinned.Entry.X = info.X;
+	pinned.Entry.Y = info.Y;
+	pinned.Loaded = 1;
+	pinned.NoRoom = false;
+	pinned.PoolSlot = slot;
+	pinned.Pinned1x = true;
+	pinned.Seen = _PrepareSerial;
+
+	size_t const rgba_at = _Pinned1xUploadBytes.size();
+	_Pinned1xUploadBytes.resize(rgba_at + d1_bytes);
+	std::memcpy(_Pinned1xUploadBytes.data() + rgba_at, d1_rgba, d1_bytes);
+	_Pinned1xUploads.push_back({ info.Layer, 1, info.X, info.Y, TILE_W, src.Rows, rgba_at });
+
+	size_t const rg8_at = _Pinned1xUploadBytes.size();
+	_Pinned1xUploadBytes.resize(rg8_at + rg8_bytes);
+	std::memcpy(_Pinned1xUploadBytes.data() + rg8_at, rg8_data, rg8_bytes);
+	_Pinned1xUploads.push_back({ info.Layer, 0, info.X, info.Y, TILE_W, TILE_H, rg8_at });
+
+	_Pinned1xPlaces.emplace(key, pinned);
+}
+
+/// Ensures a base diamond is resident in the dedicated pinned 1x base-terrain atlas (decoding only 1x; fast on HDP v5).
+static SheetPlace * Sheet_Ensure_Pinned1x(uint64_t key, SheetPick const & pick, IsoTileRecord const * record, int set_height, bool flat_extra)
+{
+	if (pick.Picture < 0 || !bgfx::isValid(_Pinned1xAtlas) || !bgfx::isValid(_Pinned1xTileAtlas)) {
+		return nullptr;
+	}
+	auto const found = _Pinned1xPlaces.find(key);
+	if (found != _Pinned1xPlaces.end()) {
+		_Pinned1xPool.Touch(found->second.PoolSlot, _PrepareSerial);
+		return &found->second;
+	}
+	SheetArt const & art = _SheetArts[size_t(pick.Art)];
+	auto const item = [&art, &pick](int part) -> int {
+		auto const it = art.Items.find(Sheet_Item_Key(pick.Picture, pick.Slot, part));
+		return (it != art.Items.end()) ? it->second : -1;
+	};
+	int const own_idx = item(0);
+	int const map_idx = item(2);
+	if (own_idx < 0 && map_idx < 0) {
+		return nullptr;
+	}
+	HdSourceItem const * const own_item = (own_idx >= 0) ? &_HdSourceItems[size_t(own_idx)] : nullptr;
+	if (own_item != nullptr && (int(own_item->W1x) != TILE_W || int(own_item->H1x) != TILE_H)) {
+		return nullptr;
+	}
+	SheetPlace place;
+	place.Raised = false;
+	place.OnWater = pick.OnWater;
+	place.Own = own_idx;
+	place.Map = map_idx;
+	place.Rows = 2 * TILE_H;
+	place.OwnMotion = (own_item != nullptr) ? _SheetMotionOf[size_t(own_idx)] : -1;
+	if (place.OwnMotion >= 0 && pick.Slot < 64) {
+		auto const flow = art.Items.find(Sheet_Item_Key(pick.Picture, 256 + pick.Slot, 1));
+		if (flow != art.Items.end()) {
+			auto const & map = _HdSourceItems[size_t(flow->second)];
+			if (map.PackIndex == own_item->PackIndex && map.W1x == TILE_W && map.H1x == MotionMap::Rows(TILE_H)) {
+				place.BentMotion = flow->second;
 			}
-			return false;
 		}
 	}
-	return true;
+	if (place.OwnMotion >= 0 && !_Pinned1xPool.Fits(TILE_W, place.Rows + MotionMap::Rows(TILE_H))) {
+		place.OwnMotion = -1;
+	}
+	place.Rows += (place.OwnMotion >= 0) ? MotionMap::Rows(TILE_H) : 0;
+	place.OwnLight = (own_item != nullptr) ? _SheetLightOf[size_t(own_idx)] : -1;
+	if (place.OwnLight >= 0 && !_Pinned1xPool.Fits(TILE_W, place.Rows + MotionMap::Rows(TILE_H))) {
+		place.OwnLight = -1;
+	}
+	place.Rows += (place.OwnLight >= 0) ? MotionMap::Rows(TILE_H) : 0;
+	if (!_Pinned1xPool.Fits(TILE_W, place.Rows)) {
+		return nullptr;
+	}
+	place.Entry.Width = TILE_W;
+	place.Entry.Height = TILE_H;
+	place.Area = uint32_t(TILE_W + 2 * HdTerrain::PAD_1X) * uint32_t(place.Rows + 2 * HdTerrain::PAD_1X);
+
+	uint32_t const d1_bytes = HdTerrain::Picture_Bytes(TILE_W, place.Rows, 1);
+	uint32_t const pic_bytes = HdTerrain::Picture_Bytes(TILE_W, TILE_H, 1);
+	std::vector<uint8_t> buf(d1_bytes, uint8_t(0));
+	uint8_t * const own_dst = buf.data();
+	uint8_t * const map_dst = own_dst + pic_bytes;
+	uint8_t * own_outs[3] = { nullptr, nullptr, own_dst };
+	uint8_t * map_outs[3] = { nullptr, nullptr, map_dst };
+	bool const has_own = Sheet_Read_Picture_Chain(place.Own, TILE_W, TILE_H, own_outs);
+	if (!has_own) {
+		std::memset(own_dst, 0, pic_bytes);
+	}
+	bool const has_map = Sheet_Read_Picture_Chain(place.Map, TILE_W, TILE_H, map_outs);
+	if (!has_own && !has_map) {
+		return nullptr;
+	}
+	if (!has_map) {
+		HdTerrain::Fill_Plain_Map(map_dst, pic_bytes, place.OnWater ? HdTerrain::MAP_ON_WATER : HdTerrain::MAP_NONE);
+	} else {
+		place.Role = Second_Ground(map_dst, pic_bytes);
+		place.Pool = HdTerrain::Most_Pool(map_dst, pic_bytes);
+	}
+	size_t const pictures = 2u * pic_bytes;
+	size_t const pitch = size_t(TILE_W) * 4u;
+	if (place.OwnLight >= 0 && has_own) {
+		std::vector<uint8_t> glow;
+		int gw = 0;
+		int gh = 0;
+		place.Lit = _SheetLight.Read(place.OwnLight, 1, stbi_zlib_decode_buffer, glow, gw, gh);
+		for (int gy = 0; place.Lit && gy < gh; ++gy) {
+			std::memcpy(own_dst + pictures + size_t(gy) * pitch, glow.data() + size_t(gy) * size_t(gw) * 4u, size_t(gw) * 4u);
+		}
+	}
+	if (place.OwnMotion >= 0 && has_own) {
+		uint8_t * const below = own_dst + pictures + ((place.OwnLight >= 0) ? HdTerrain::Picture_Bytes(TILE_W, MotionMap::Rows(TILE_H), 1) : 0u);
+		uint8_t * bent_outs[3] = { nullptr, nullptr, below };
+		if (place.BentMotion >= 0 && Sheet_Read_Picture_Chain(place.BentMotion, TILE_W, MotionMap::Rows(TILE_H), bent_outs)
+			&& below[2] > MotionMap::KIND_NONE && below[2] < MotionMap::KIND_COUNT) {
+			place.Motion = below[2];
+		} else {
+			place.Motion = _SheetMotion.Unpack(place.OwnMotion, 1, stbi_zlib_decode_buffer, below, pitch);
+		}
+	}
+	Unpack_Tile_Image(false, record, TILE_W, TILE_H, set_height, flat_extra, _UploadScratch);
+	if (flat_extra) {
+		GpuTerrain_Flatten_Extra_Z(_UploadScratch.data(), TILE_W, TILE_H, 0, set_height);
+	}
+	Sheet_Mirror_To_Pinned1x(key, place, buf.data(), d1_bytes, _UploadScratch.data(), uint32_t(_UploadScratch.size()));
+	auto const inserted = _Pinned1xPlaces.find(key);
+	return (inserted != _Pinned1xPlaces.end()) ? &inserted->second : nullptr;
 }
 
 /*
  * Puts the pictures of a cell's diamond (its own picture, and below it in the same place the ground map) or its raised image on a page, below
- * them the light map and the motion map of the picture if it has them, and the 8-bit image's indices and Z bytes at the same place of the tile atlas. `place` stays
- * without a width when the pack has nothing for it that fits the tile, or the pages have no room.
+ * them the light map and the motion map of the picture if it has them, and the 8-bit image's indices and Z bytes at the same place of the tile atlas.
+ * Uniform 48x24 base diamonds use the O(1) fixed-slot LRU pool (_BasePool) and mirror their 1x mip to the pinned 1x atlas with zero extra decode;
+ * legacy IsExtra==1 raised tiles and motion/glow diamonds use the backward-compatible shelf packer.
  */
-static void Sheet_Fill_Place(bool raised, SheetPick const & pick, IsoTileRecord const * record, int set_height, bool flat_extra, SheetPlace & place)
+static void Sheet_Fill_Place(uint64_t key, bool raised, SheetPick const & pick, IsoTileRecord const * record, int set_height, bool flat_extra, SheetPlace & place, int load_density = -1)
 {
 	SheetArt const & art = _SheetArts[size_t(pick.Art)];
 	auto const item = [&art, &pick](int part) -> int {
@@ -9601,20 +10213,58 @@ static void Sheet_Fill_Place(bool raised, SheetPick const & pick, IsoTileRecord 
 	}
 	place.Rows += (place.OwnLight >= 0) ? MotionMap::Rows(h) : 0;
 	place.Area = uint32_t(w + 2 * HdTerrain::PAD_1X) * uint32_t(place.Rows + 2 * HdTerrain::PAD_1X);
-	place.NoRoom = !Sheet_Alloc(w, place.Rows, place.Entry.X, place.Entry.Y, place.Layer);
-	if (place.NoRoom) {
-		return;
+
+	bool const use_base_pool = !raised && place.WaterRamp == 0 && _BasePool.Fits(w, place.Rows);
+	if (use_base_pool) {
+		int slot = -1;
+		uint64_t evicted = HdTerrain::FixedSlotPool::EMPTY_KEY;
+		if (!_BasePool.Alloc_Or_Evict(key, _PrepareSerial, slot, evicted)) {
+			place.NoRoom = true;
+			return;
+		}
+		if (evicted != HdTerrain::FixedSlotPool::EMPTY_KEY) {
+			auto const ev_it = _SheetPlaces.find(evicted);
+			if (ev_it != _SheetPlaces.end()) {
+				bool const hot = (_PrepareSerial - ev_it->second.Seen) <= 180u;
+				_SheetReadAhead.Mark_Evicted(ev_it->second.Own, hot);
+				_SheetReadAhead.Mark_Evicted(ev_it->second.Map, hot);
+				_SheetReadAhead.Mark_Evicted(ev_it->second.BentMotion, hot);
+				_SheetPlaces.erase(ev_it);
+			}
+			++_SheetPoolEvictions;
+		}
+		HdTerrain::FixedSlotPool::SlotInfo const & info = _BasePool.Slot(slot);
+		place.Entry.X = info.X;
+		place.Entry.Y = info.Y;
+		place.Layer = info.Layer;
+		place.PoolSlot = slot;
+		place.NoRoom = false;
+	} else {
+		place.NoRoom = !Sheet_Alloc(w, place.Rows, place.Entry.X, place.Entry.Y, place.Layer);
+		if (place.NoRoom) {
+			return;
+		}
+		_SheetPageFilled[place.Layer] += place.Area;
 	}
-	_SheetPageFilled[place.Layer] += place.Area;
 	place.Entry.Width = w;
 	place.Entry.Height = h;
-	if (!Sheet_Load(place, _SheetViewDensity) && place.Loaded == 0) {
+	int const target_density = (load_density > 0) ? load_density : _SheetViewDensity;
+	size_t const d1_at = _SheetUploadBytes.size();
+	if (!Sheet_Load(place, target_density) && place.Loaded == 0) {
+		if (place.PoolSlot >= 0) {
+			_BasePool.Free_Slot(place.PoolSlot);
+			place.PoolSlot = -1;
+		}
 		return;
 	}
 	Unpack_Tile_Image(raised, record, w, h, set_height, flat_extra, _UploadScratch);
 	if (!raised && flat_extra) {
 		// The road can still have the z rows of a painted wall or a quay.
 		GpuTerrain_Flatten_Extra_Z(_UploadScratch.data(), w, h, 0, set_height);
+	}
+	if (!raised && place.WaterRamp == 0 && d1_at + HdTerrain::Picture_Bytes(w, place.Rows, 1) <= _SheetUploadBytes.size()) {
+		Sheet_Mirror_To_Pinned1x(key, place, _SheetUploadBytes.data() + d1_at, HdTerrain::Picture_Bytes(w, place.Rows, 1),
+			_UploadScratch.data(), uint32_t(_UploadScratch.size()));
 	}
 	_SheetUploads.push_back({ place.Layer, 0, place.Entry.X, place.Entry.Y, w, h, _SheetUploadBytes.size() });
 	_SheetUploadBytes.insert(_SheetUploadBytes.end(), _UploadScratch.begin(), _UploadScratch.end());
@@ -9710,14 +10360,36 @@ static void Farms_Update(void)
 			}
 		}
 		_FarmStage.assign(_FarmCells.empty() ? size_t(0) : count, uint8_t(0));
+		_FarmDirtyRows[0] = _FarmActiveDirty[0] = INT_MAX;
+		_FarmDirtyRows[1] = _FarmActiveDirty[1] = INT_MIN;
+		_FarmSweepLeft = 0u;
+	}
+	if (_FarmCells.empty()) {
+		return;
 	}
 	int const reach = is_blue_zone ? Quarantine::PROX_REACH : HdTerrain::FIELD_REACH;
 	size_t const step_budget = is_blue_zone ? size_t(512) : FARM_CELLS_PER_FRAME;
-	for (size_t k = is_new ? _FarmCells.size() : std::min(step_budget, _FarmCells.size()); k > 0; --k) {
+	if (!is_new) {
+		if (_FarmDirtyRows[1] >= _FarmDirtyRows[0]) {
+			_FarmActiveDirty[0] = std::min(_FarmActiveDirty[0], _FarmDirtyRows[0]);
+			_FarmActiveDirty[1] = std::max(_FarmActiveDirty[1], _FarmDirtyRows[1]);
+			_FarmDirtyRows[0] = INT_MAX;
+			_FarmDirtyRows[1] = INT_MIN;
+			_FarmSweepLeft = _FarmCells.size();
+		}
+		if (_FarmSweepLeft == 0u) {
+			return;
+		}
+	}
+	size_t const steps = is_new ? _FarmCells.size() : std::min(step_budget, _FarmSweepLeft);
+	for (size_t k = steps; k > 0; --k) {
 		uint32_t const cell = _FarmCells[_FarmNext];
 		_FarmNext = (_FarmNext + 1 < _FarmCells.size()) ? _FarmNext + 1 : 0;
 		int const x = int(cell % uint32_t(FIELD_N));
 		int const y = int(cell / uint32_t(FIELD_N));
+		if (!is_new && (y < _FarmActiveDirty[0] - reach || y > _FarmActiveDirty[1] + reach)) {
+			continue;
+		}
 		int nearest = 2 * (reach + 1) * (reach + 1);		// The square of the distance.
 		for (int ny = std::max(y - reach, 0); ny <= std::min(y + reach, FIELD_N - 1); ++ny) {
 			for (int nx = std::max(x - reach, 0); nx <= std::min(x + reach, FIELD_N - 1); ++nx) {
@@ -9729,6 +10401,13 @@ static void Farms_Update(void)
 		float const dist = std::sqrt(float(nearest));
 		uint32_t const h = HdTerrain::Place_Hash(x, y);
 		_FarmStage[cell] = uint8_t(is_blue_zone ? Quarantine::Proximity_Stage(dist, h) : HdTerrain::Field_Stage(dist, h));
+	}
+	if (!is_new) {
+		_FarmSweepLeft = (_FarmSweepLeft > steps) ? (_FarmSweepLeft - steps) : 0u;
+		if (_FarmSweepLeft == 0u) {
+			_FarmActiveDirty[0] = INT_MAX;
+			_FarmActiveDirty[1] = INT_MIN;
+		}
 	}
 }
 
@@ -9819,21 +10498,36 @@ static void Sheets_Choose_Density(int density, int view_size)
 	_SheetViewDensity = std::min(density, _SheetDensity.Now());
 }
 
-/// Sees whether the pages this frame drew from, if it did from all, have room for another picture of a common size.
+/// Sees whether the legacy shelf pages this frame drew from, if it did from all, have room for another raised picture.
 static void Sheets_Count_Pages(void)
 {
-	bool const all = std::count(_SheetPageUse, _SheetPageUse + _SheetPages, _PrepareSerial) == _SheetPages;
+	int const shelf_pages = _SheetPages - _BasePoolLayers;
+	if (shelf_pages <= 0) {
+		return;
+	}
+	bool const all = std::count(_SheetPageUse + _BasePoolLayers, _SheetPageUse + _SheetPages, _PrepareSerial) == shelf_pages;
 	_SheetPagesFull = _SheetPagesFull || (all && !_HdPacker.Has_Room(TILE_W, 160));
 }
 
 /// Notes that this frame draws a picture. Only on the game thread.
 static void Sheet_Note_Seen(SheetPlace & place)
 {
+	MAIN_THREAD_ASSERT("GpuTerrain::Sheet_Note_Seen");
+	if (place.Pinned1x) {
+		if (place.PoolSlot >= 0) {
+			_Pinned1xPool.Touch(place.PoolSlot, _PrepareSerial);
+		}
+		place.Seen = _PrepareSerial;
+		return;
+	}
 	if (place.Seen != _PrepareSerial) {
 		place.Seen = _PrepareSerial;
 		_SheetAreaSeen += place.Area;
 		if (place.NoRoom) {
 			_SheetPagesFull = true;
+		} else if (place.PoolSlot >= 0) {
+			_BasePool.Touch(place.PoolSlot, _PrepareSerial);
+			_SheetPageUse[place.Layer] = _PrepareSerial;
 		} else {
 			_SheetPageUse[place.Layer] = _PrepareSerial;
 			_SheetPageDrawn[place.Layer] += place.Area;
@@ -9983,8 +10677,33 @@ static SheetPlace const * Sheet_Tile(bool raised, SheetPick const & pick, IsoTil
 		if (is_known) {
 			Sheet_Load(it->second, _SheetViewDensity);
 		} else {
+			// During rapid panning/jumping, serve an already-pinned 1x base diamond immediately to avoid a
+			// main-thread 4x decode stall and queue async promotion into the 2x/4x fixed-slot pool.
+			if (!raised && bgfx::isValid(_Pinned1xAtlas)) {
+				auto const pin_it = _Pinned1xPlaces.find(key);
+				if (pin_it != _Pinned1xPlaces.end()) {
+					StreamSched::CameraSnapshot const & cam = StreamSched::Global().Camera();
+					bool const fast_move = cam.JumpedThisFrame || cam.SpeedPxPerSec > 450.0f;
+					SheetPlace & pinned = pin_it->second;
+					if (fast_move && _SheetViewDensity > 1 && !Sheet_Picture_Ready(pinned.Own)) {
+						_SheetReadAhead.Request(pinned.Own, true);
+						_SheetReadAhead.Request(pinned.Map, true);
+						_SheetReadAhead.Request(pinned.BentMotion, true);
+						Sheet_Note_Seen(pinned);
+						++_SheetPinnedHits;
+						return &pinned;
+					}
+				}
+			}
 			SheetPlace place;
-			Sheet_Fill_Place(raised, pick, record, set_height, flat_extra, place);
+			Sheet_Fill_Place(key, raised, pick, record, set_height, flat_extra, place);
+			if (!raised && place.NoRoom && bgfx::isValid(_Pinned1xAtlas)) {
+				if (SheetPlace * const pinned = Sheet_Ensure_Pinned1x(key, pick, record, set_height, flat_extra)) {
+					Sheet_Note_Seen(*pinned);
+					++_SheetPinnedHits;
+					return pinned;
+				}
+			}
 			it = _SheetPlaces.emplace(key, place).first;
 			if (!place.ReadFailed && place.Entry.Width != 0 && place.Loaded < _SheetDensity.Now()) {
 				_SheetCoarse.push_back(key);
@@ -10002,8 +10721,19 @@ static SheetPlace const * Sheet_Tile(bool raised, SheetPick const & pick, IsoTil
 			Sheet_Note_Seen(place);
 		}
 	}
-	if (place.NoRoom && pick.Picture != 0) {
-		return Sheet_Tile(raised, SheetPick{ pick.Art, 0, pick.Slot, pick.OnWater }, record, set_height, flat_extra, band);
+	if (place.NoRoom) {
+		// Base diamonds NEVER fall back to 8-bit LUT when the 2x/4x pool is momentarily full:
+		// serve them from the pinned 1x base-terrain atlas instead!
+		if (!raised && band == nullptr && bgfx::isValid(_Pinned1xAtlas)) {
+			if (SheetPlace * const pinned = Sheet_Ensure_Pinned1x(key, pick, record, set_height, flat_extra)) {
+				Sheet_Note_Seen(*pinned);
+				++_SheetPinnedHits;
+				return pinned;
+			}
+		}
+		if (pick.Picture != 0) {
+			return Sheet_Tile(raised, SheetPick{ pick.Art, 0, pick.Slot, pick.OnWater }, record, set_height, flat_extra, band);
+		}
 	}
 	return (place.Entry.Width != 0 && place.Loaded >= _SheetViewDensity) ? &place : nullptr;
 }
@@ -10428,6 +11158,7 @@ static bool Ensure_Tile_In_Atlas(bool is_extra, IsoTileRecord const * record, Ti
 		band->Bailed = true;
 		return false;
 	}
+	MAIN_THREAD_ASSERT("GpuTerrain::Ensure_Tile_In_Atlas");
 
 	int const w = is_extra ? record->ExtraWidth : TILE_W;
 	int const h = is_extra ? record->ExtraHeight : TILE_H;
@@ -11658,25 +12389,29 @@ static bool Ensure_Light_Shape_In_Atlas(ShapeSet const * shape, int frame, Light
 /// instance: a tile without Z data neither tests nor writes depth on the CPU, which no fragment
 /// depth output can reproduce under one depth state.
 /// </summary>
-static void Append_Terrain_Run(std::vector<TerrainRun> & runs, bool use_z, bool water, uint32_t start, uint32_t count, bool read_only)
+static void Append_Terrain_Run(std::vector<TerrainRun> & runs, bool use_z, bool water, uint32_t start, uint32_t count, bool read_only, bool pinned_1x = false)
 {
-	if (!runs.empty() && runs.back().UseZ == use_z && runs.back().Water == water && runs.back().ReadOnlyDepth == read_only) {
+	if (!runs.empty() && runs.back().UseZ == use_z && runs.back().Water == water && runs.back().ReadOnlyDepth == read_only && runs.back().Pinned1x == pinned_1x) {
 		runs.back().Count += count;
 	} else {
-		runs.push_back(TerrainRun{ use_z, water, read_only, start, count });
+		runs.push_back(TerrainRun{ use_z, water, read_only, pinned_1x, start, count });
 	}
 }
 
-static void Emit_Terrain(TerrainInstance const & inst, bool use_z, bool water = false, TerrainBand * band = nullptr, bool read_only = false)
+static void Emit_Terrain(TerrainInstance const & inst, bool use_z, bool water = false, TerrainBand * band = nullptr, bool read_only = false, bool pinned_1x = false)
 {
 	bool const separate = use_z && water && bgfx::isValid(_CurrentView.SnowTheatre ? _TerrainSnowLandProgram : _TerrainLandProgram);
 	if (band != nullptr) {
-		Append_Terrain_Run(band->Runs, use_z, separate, uint32_t(band->Instances.size()), 1, read_only);
+		Append_Terrain_Run(band->Runs, use_z, separate, uint32_t(band->Instances.size()), 1, read_only, pinned_1x);
 		band->Instances.push_back(inst);
 	} else if (separate) {
-		_TerrainWaterInstances.push_back(inst);
+		if (pinned_1x) {
+			_TerrainWaterPinnedInstances.push_back(inst);
+		} else {
+			_TerrainWaterInstances.push_back(inst);
+		}
 	} else {
-		Append_Terrain_Run(_TerrainRuns, use_z, false, uint32_t(_TerrainInstances.size()), 1, read_only);
+		Append_Terrain_Run(_TerrainRuns, use_z, false, uint32_t(_TerrainInstances.size()), 1, read_only, pinned_1x);
 		_TerrainInstances.push_back(inst);
 	}
 }
@@ -11806,6 +12541,9 @@ static bool Cell_Is_Tunnel_ReadOnly(CellClass const & cc)
 static int Cliff_Backfill_Kind(Cell const & cell)
 {
 	CellClass const & own = Map[cell];
+	if (Cliff3D::Covers(own)) {
+		return BACKFILL_NONE;		// The walls are models there, and closed.
+	}
 	Cell const up[2] = { Cell(cell.X - 1, cell.Y), Cell(cell.X, cell.Y - 1) };
 	bool up_ok[2] = { false, false };
 	int up_diff[2] = { 0, 0 };
@@ -11988,7 +12726,7 @@ static void Splice_Cliff_Backfill(void)
 	for (TerrainRun & run : _TerrainRuns) {
 		run.Start += n;
 	}
-	if (!_TerrainRuns.empty() && !_TerrainRuns.front().UseZ) {
+	if (!_TerrainRuns.empty() && !_TerrainRuns.front().UseZ && !_TerrainRuns.front().Pinned1x) {
 		_TerrainRuns.front().Start = 0;
 		_TerrainRuns.front().Count += n;
 	} else {
@@ -12004,19 +12742,32 @@ static void Splice_Cliff_Backfill(void)
 
 static void Append_Water_Runs(void)
 {
-	if (_TerrainWaterInstances.empty()) {
-		return;
+	if (!_TerrainWaterInstances.empty()) {
+		uint32_t const start = uint32_t(_TerrainInstances.size());
+		uint32_t const count = uint32_t(_TerrainWaterInstances.size());
+		_TerrainInstances.insert(_TerrainInstances.end(), _TerrainWaterInstances.begin(), _TerrainWaterInstances.end());
+		_TerrainWaterInstances.clear();
+		TerrainRun run;
+		run.UseZ = true;
+		run.Water = true;
+		run.Pinned1x = false;
+		run.Start = start;
+		run.Count = count;
+		_TerrainRuns.push_back(run);
 	}
-	uint32_t const start = uint32_t(_TerrainInstances.size());
-	uint32_t const count = uint32_t(_TerrainWaterInstances.size());
-	_TerrainInstances.insert(_TerrainInstances.end(), _TerrainWaterInstances.begin(), _TerrainWaterInstances.end());
-	_TerrainWaterInstances.clear();
-	TerrainRun run;
-	run.UseZ = true;
-	run.Water = true;
-	run.Start = start;
-	run.Count = count;
-	_TerrainRuns.push_back(run);
+	if (!_TerrainWaterPinnedInstances.empty()) {
+		uint32_t const start = uint32_t(_TerrainInstances.size());
+		uint32_t const count = uint32_t(_TerrainWaterPinnedInstances.size());
+		_TerrainInstances.insert(_TerrainInstances.end(), _TerrainWaterPinnedInstances.begin(), _TerrainWaterPinnedInstances.end());
+		_TerrainWaterPinnedInstances.clear();
+		TerrainRun run;
+		run.UseZ = true;
+		run.Water = true;
+		run.Pinned1x = true;
+		run.Start = start;
+		run.Count = count;
+		_TerrainRuns.push_back(run);
+	}
 }
 
 static void Clear_Frame_Lists(void)
@@ -12024,6 +12775,7 @@ static void Clear_Frame_Lists(void)
 	_BackfillInstances.clear();
 	_TerrainInstances.clear();
 	_TerrainWaterInstances.clear();
+	_TerrainWaterPinnedInstances.clear();
 	_TerrainRuns.clear();
 	_SoftMeshVerts.clear();
 	_SoftGrassInstances.clear();
@@ -12923,6 +13675,7 @@ void GpuTerrain_Shutdown(void)
 	release_texture(_SunFineTex);		// The CPU maps stay: they follow the light pass's ground heights, which outlive this.
 	_SunFineTexSide = 0;
 	_SunFineTexSoft = false;
+	_SunOccReady = false;
 	_SoftGradSide = 0;
 	_SoftGradUploadAll = true;
 	_SoftGradNeedsInit = true;
@@ -12955,6 +13708,8 @@ void GpuTerrain_Shutdown(void)
 	release_texture(_ContactTex);
 	release_texture(_GroundRefTex);
 	_GroundRefDirty = true;
+	extern void GpuTerrain_Fps_Reset_Internal(void);
+	GpuTerrain_Fps_Reset_Internal();
 	_Contact = ContactField::Field();
 	_ContactPend[0] = 0;
 	_ContactPend[2] = 0;
@@ -12993,6 +13748,7 @@ void GpuTerrain_Shutdown(void)
 
 	_TerrainInstances.clear();
 	_TerrainWaterInstances.clear();
+	_TerrainWaterPinnedInstances.clear();
 	_TerrainRuns.clear();
 	_LightInstances.clear();
 	_LightCellCount = 0;
@@ -13042,6 +13798,14 @@ void GpuTerrain_Drop_Fields(void)
 	std::vector<int8_t>().swap(_SurfHeight);
 	_SurfStale = true;
 	_SurfUpload = _SurfOn = false;
+	_SurfDirtyRow0 = _SurfDirtyRow1 = -1;
+	_SurfUploadRow0 = 0;
+	_SurfUploadRow1 = -1;
+	_FarmDirtyRows[0] = _FarmActiveDirty[0] = INT_MAX;
+	_FarmDirtyRows[1] = _FarmActiveDirty[1] = INT_MIN;
+	_FarmSweepLeft = 0u;
+	++_SunHeightRev;
+	++_GroundChangeRev;
 	_Growth = GroundGrowth();
 	_Plants = GroundPlants::Field();
 	_PlantsTiberiumSig = 0;
@@ -13136,6 +13900,8 @@ void GpuTerrain_Invalidate_Drawers(void)
 
 void GpuTerrain_Invalidate_Theater(void)
 {
+	++_SunHeightRev;
+	++_GroundChangeRev;
 	_InvalidateTheater = true;
 	_DamFootReset = true;
 	_SoftMapDirtyAll = true;
@@ -13207,9 +13973,10 @@ static void Release_Unused_Resources(void)
 		// Only the world view draws true colour: its 128 MB drawer table (GPU memory) goes with it.
 		Release_True_Colour_Resources();
 	}
-	if (_TerrainInstances.capacity() != 0 || _TerrainWaterInstances.capacity() != 0 || _LightInstances.capacity() != 0 || _TerrainRuns.capacity() != 0 || _UploadScratch.capacity() != 0) {
+	if (_TerrainInstances.capacity() != 0 || _TerrainWaterInstances.capacity() != 0 || _TerrainWaterPinnedInstances.capacity() != 0 || _LightInstances.capacity() != 0 || _TerrainRuns.capacity() != 0 || _UploadScratch.capacity() != 0) {
 		std::vector<TerrainInstance>().swap(_TerrainInstances);
 		std::vector<TerrainInstance>().swap(_TerrainWaterInstances);
+		std::vector<TerrainInstance>().swap(_TerrainWaterPinnedInstances);
 		std::vector<TerrainRun>().swap(_TerrainRuns);
 		std::vector<LightInstance>().swap(_LightInstances);
 		std::vector<uint8_t>().swap(_UploadScratch);
@@ -13221,6 +13988,17 @@ static void Release_Unused_Resources(void)
 /// Is the GPU world view running? It is the only world renderer, so this is false only when the terrain or
 /// sprite pass failed to start, which Video_Init reports as fatal.
 /// </summary>
+// Reuse the red channel of the terrain field for decorative growth. It falls off with distance to Tiberium.
+int GpuTerrain_Cliff_Stage(int x, int y)
+{
+	if (x < 0 || y < 0 || x >= FIELD_N || y >= FIELD_N || _TibField.empty()) {
+		return(0);
+	}
+	int const strength = _TibField[4 * (size_t(y) * FIELD_N + x)];
+	return(strength >= 170 ? 2 : strength >= 85 ? 1 : 0);
+}
+
+
 bool GpuTerrain_World_View_Active(void)
 {
 	return(_Available && GpuSprite_Is_Available());
@@ -14000,6 +14778,7 @@ void GpuTerrain_Note_Ice_Change(int cell_x, int cell_y, bool water_changed)
 	if (cell_x < 0 || cell_y < 0 || cell_x >= FIELD_N || cell_y >= FIELD_N) {
 		return;
 	}
+	++_GroundChangeRev;
 	int const y0 = std::max(0, cell_y - 1);
 	int const y1 = std::min(FIELD_N - 1, cell_y + 1);
 	_IceDirtyRows[0] = std::min(_IceDirtyRows[0], y0);
@@ -14033,6 +14812,7 @@ void GpuTerrain_Note_Ground_Change(int y0, int y1)
 		return;
 	}
 	Note_Ground_Rows(lo, hi);
+	++_GroundChangeRev;
 	Soft_Push_Rect(_SoftSigRects, 0, lo, FIELD_N, hi + 1);
 }
 
@@ -14195,12 +14975,13 @@ static void Emit_Cliff_Ghosts(GpuTerrainView const & view, bool read_only_pass)
 		float const cell_word = GpuField::Code_Cell(diamond_code, motion_bits);
 		float const extra_cell_word = GpuField::Code_Cell(extra_code, motion_bits);
 		SheetPick const pick = _SheetsOn ? Sheet_Pick_Of(tileptr, set, cell, gp.SubTile) : SheetPick();
-		SheetPlace const * place = Sheet_Tile(false, pick, record, set->Pixel_Height(), false, nullptr);
-		TileCacheEntry dentry = (place != nullptr) ? place->Entry : TileCacheEntry();
-		bool const have_diamond = place != nullptr || Ensure_Tile_In_Atlas(false, record, dentry);
-		place = record->IsHasExtraData ? Sheet_Tile(true, pick, record, set->Pixel_Height(), Paved_Road_End_Tile(gp.ITType), nullptr) : nullptr;
-		TileCacheEntry eentry = (place != nullptr) ? place->Entry : TileCacheEntry();
-		bool const have_extra = place != nullptr || (record->IsHasExtraData && Ensure_Tile_In_Atlas(true, record, eentry, nullptr, 0, set->Pixel_Height(), Paved_Road_End_Tile(gp.ITType)));
+		SheetPlace const * const diamond_place = Sheet_Tile(false, pick, record, set->Pixel_Height(), false, nullptr);
+		TileCacheEntry dentry = (diamond_place != nullptr) ? diamond_place->Entry : TileCacheEntry();
+		bool const have_diamond = diamond_place != nullptr || Ensure_Tile_In_Atlas(false, record, dentry);
+		bool const diamond_pinned = diamond_place != nullptr && diamond_place->Pinned1x;
+		SheetPlace const * const extra_place = record->IsHasExtraData ? Sheet_Tile(true, pick, record, set->Pixel_Height(), Paved_Road_End_Tile(gp.ITType), nullptr) : nullptr;
+		TileCacheEntry eentry = (extra_place != nullptr) ? extra_place->Entry : TileCacheEntry();
+		bool const have_extra = extra_place != nullptr || (record->IsHasExtraData && Ensure_Tile_In_Atlas(true, record, eentry, nullptr, 0, set->Pixel_Height(), Paved_Road_End_Tile(gp.ITType)));
 		float const soil_base_depth = std::max(0.0f, float(GpuTerrain_Compute_Base_Depth(drawpoint.Y, set->Pixel_Height(), gp.Height)) - 1.0f);
 		for (int k = 0; k < CliffMath::Look::SLABS; ++k) {
 			float const ghost = gp.Soil ? SoilMath::Soil_Ghost_Flag(k, gp.Q[k]) : CliffMath::Ghost_Flag(k, gp.Q[k]);
@@ -14213,7 +14994,7 @@ static void Emit_Cliff_Ghosts(GpuTerrainView const & view, bool read_only_pass)
 					float(dentry.X), float(dentry.Y), lut_x, lut_y,
 					slab_depth, diamond_shade, (use_z ? TERRAIN_FLAG_USE_Z : 0.0f) + ramp_flags + edge_flags + ghost, cell_word
 				};
-				Emit_Terrain(inst, use_z, false, nullptr, read_only);
+				Emit_Terrain(inst, use_z, false, nullptr, read_only, diamond_pinned);
 			}
 			if (have_extra) {
 				int const ex = record->ExtraX - record->X + drawpoint.X + gp.Dx[k];
@@ -14279,6 +15060,7 @@ static void Sun_Ground_Note(int x0, int y0, int x1, int y1)
 	// MapRect is the square of cells that holds the map (MapClass::Set_Map_Dimensions): maps that wide never have to grow during a game.
 	int const rebuilds = _SunGround.Rebuilds;
 	_SunGround.Note(field, x0, y0, x1, y1, std::max(int(Map.MapRect.X) + int(Map.MapRect.Width), int(Map.MapRect.Y) + int(Map.MapRect.Height)));
+	++_SunHeightRev;
 	if (_SunGround.Rebuilds != rebuilds) {
 		DebugString("[SUNSHADOW] maps built whole: side=%d cells (the map is %d wide), build %d, frame=%d\n", _SunGround.Side, _SunGround.MinSide, _SunGround.Rebuilds, int(Frame));
 	}
@@ -14305,12 +15087,14 @@ void GpuTerrain_Sun_Deck(int x, int y, int top, bool thin)
 {
 	uint16_t const code = SunShadow::Fine_Code(static_cast<float>(std::max(top, 0)));
 	_SunGround.Note_Deck(x, y, SunShadow::Pack_Deck_Code(code, thin));
+	++_SunHeightRev;
 }
 
 
 void GpuTerrain_Sun_Decks_Reset(void)
 {
 	_SunGround.Reset_Decks();
+	++_SunHeightRev;
 }
 
 
@@ -14323,6 +15107,62 @@ bool GpuTerrain_Sun_Fine(SunShadow::Fine & fine)
 	fine.Own = GpuLight_Ground_Occluders();
 	fine.OwnPitch = GPU_LIGHT_OCC_W;
 	return fine.Side > 0;
+}
+
+bool GpuTerrain_Get_Sun_Occ(uint16_t & tex_idx, float (&sun_params)[16], float (&sun_page)[4])
+{
+	if (!_SunOccReady || !bgfx::isValid(_SunFineTex)) {
+		return false;
+	}
+	tex_idx = _SunFineTex.idx;
+	std::copy(_SunOccParams, _SunOccParams + 16, sun_params);
+	std::copy(_SunOccPage, _SunOccPage + 4, sun_page);
+	return true;
+}
+
+void GpuTerrain_Get_Ground_Tone(float (&tone)[4])
+{
+	bool const snow = (Scen != nullptr && Scen->Theater == THEATER_SNOW);
+	int const env = IonStormClass::Render_Env();
+	if (Scen != nullptr && Scen->Theater == THEATER_TEMPERATE) {
+		if (env == Atmosphere::ENV_DESERT) {
+			tone[0] = 0.62f;
+			tone[1] = 0.48f;
+			tone[2] = 0.29f;
+			tone[3] = 1.0f;
+			return;
+		}
+		if (env == Atmosphere::ENV_MUTATED) {
+			tone[0] = 0.32f;
+			tone[1] = 0.26f;
+			tone[2] = 0.20f;
+			tone[3] = 1.0f;
+			return;
+		}
+	}
+	float const * const clear = &_LatTone[LatBlend::CLEAR * 4];
+	if (clear[0] + clear[1] + clear[2] > 0.03f) {
+		tone[0] = clear[0];
+		tone[1] = clear[1];
+		tone[2] = clear[2];
+		if (snow && env == Atmosphere::ENV_TAIGA) {
+			// Taiga's clear snowfield is slightly softer/less cyan-blue than alpine Snow.
+			tone[0] = std::min(1.0f, clear[0] * 0.94f);
+			tone[1] = std::min(1.0f, clear[1] * 1.00f);
+			tone[2] = std::min(1.0f, clear[2] * 0.90f);
+		}
+		tone[3] = snow ? 2.0f : 1.0f;
+	} else if (snow) {
+		tone[0] = (env == Atmosphere::ENV_TAIGA) ? 0.66f : 0.72f;
+		tone[1] = (env == Atmosphere::ENV_TAIGA) ? 0.74f : 0.76f;
+		tone[2] = (env == Atmosphere::ENV_TAIGA) ? 0.74f : 0.80f;
+		tone[3] = 2.0f;
+	} else {
+		tone[0] = 0.48f;
+		tone[1] = 0.39f;
+		tone[2] = 0.24f;
+		tone[3] = 1.0f;
+	}
 }
 
 
@@ -14855,6 +15695,7 @@ static bool Sun_Fine_Upload(bool need_soft)
 		SunShadow::Field const field = Sun_Ground_Field();
 		if (field.Cells != nullptr) {
 			_SunGround.Work(field, SUN_GROUND_BUDGET);
+			++_SunHeightRev;
 		}
 	}
 	int const side = _SunGround.Side;
@@ -14962,6 +15803,63 @@ static void Terrain_Prepare_Finish(GpuTerrainView const & view, bool world_view,
 float GpuTerrain_Pave_Wet(void)
 {
 	return _PaveWet;
+}
+
+uint32_t GpuTerrain_Sun_Height_Revision(void)
+{
+	return _SunHeightRev;
+}
+
+uint32_t GpuTerrain_Ground_Change_Revision(void)
+{
+	return _GroundChangeRev;
+}
+
+static void Apply_Pending_Theater_Reset(bool snow)
+{
+	if (_InvalidateTheater || !_WaterMasksRead || _WaterMasksSnow != snow) {
+		// The snow water masks decide which tiles are water pieces and how their images lie in the atlas.
+		Water_Masks_Read(snow);
+		_TileKinds.clear();
+		std::fill(std::begin(_LatCountsValid), std::end(_LatCountsValid), false);
+		_InvalidateTheater = true;
+	}
+	if (_InvalidateTheater) {
+		Hd_Reset_Theater();
+		_TileAtlasSheetStockRows = TILE_ATLAS_SHEET_STOCK_ROWS;
+		Reset_Tile_Atlas();
+		Lat_Gen_Reset();
+		Reset_Light_Atlas();
+		Reset_Drawer_Slots();
+		Shrink_Palette_Luts_To_First_Band();
+		_BandRemapLevels = 0;
+		_BandSmoothLevels = 0;
+		_InvalidateTheater = false;
+	}
+}
+
+void GpuTerrain_Start_Read_Ahead(void)
+{
+	MAIN_THREAD_ASSERT("GpuTerrain_Start_Read_Ahead");
+	if (!_Available || !GpuTerrain_World_View_Active() || !Options.HdArtwork || Scen == nullptr || Scen->Theater == THEATER_NONE) {
+		return;
+	}
+	GpuField_Follow_Map();
+	bool const snow = Scen->Theater == THEATER_SNOW;
+	Apply_Pending_Theater_Reset(snow);
+	GpuTerrainView pre_view = {};
+	pre_view.SnowTheatre = snow;
+	if (TacticalMap != nullptr && TacticalRect.Width > 0 && TacticalRect.Height > 0
+		&& (TacticalMap->TacPixelX != 0 || TacticalMap->TacPixelY != 0)) {
+		pre_view.TacPixelX = TacticalMap->TacPixelX;
+		pre_view.TacPixelY = TacticalMap->TacPixelY;
+		pre_view.TactW = TacticalRect.Width;
+		pre_view.TactH = TacticalRect.Height;
+	}
+	Hd_Scan_Theater(Scen->Theater, pre_view);
+	if (Hd_Has_Tiles() != (_TileAtlasTop != 0)) {
+		Reset_Tile_Atlas();
+	}
 }
 
 void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view)
@@ -15088,25 +15986,7 @@ void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view)
 	 * Atlases are only reset between frames: on a theater change, or when the previous frame
 	 * ran out of room (then this frame uploads what it needs again, once).
 	 */
-	if (_InvalidateTheater || !_WaterMasksRead || _WaterMasksSnow != view.SnowTheatre) {
-		// The snow water masks decide which tiles are water pieces and how their images lie in the atlas.
-		Water_Masks_Read(view.SnowTheatre);
-		_TileKinds.clear();
-		std::fill(std::begin(_LatCountsValid), std::end(_LatCountsValid), false);
-		_InvalidateTheater = true;
-	}
-	if (_InvalidateTheater) {
-		Hd_Reset_Theater();
-		_TileAtlasSheetStockRows = TILE_ATLAS_SHEET_STOCK_ROWS;
-		Reset_Tile_Atlas();
-		Lat_Gen_Reset();
-		Reset_Light_Atlas();
-		Reset_Drawer_Slots();
-		Shrink_Palette_Luts_To_First_Band();
-		_BandRemapLevels = 0;
-		_BandSmoothLevels = 0;
-		_InvalidateTheater = false;
-	}
+	Apply_Pending_Theater_Reset(view.SnowTheatre);
 	Hd_Frame_Begin(view);
 	bool const tile_atlas_was_full = _TileAtlasFull;
 	if (_TileAtlasFull) {
@@ -15249,6 +16129,528 @@ void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view)
 }
 
 
+namespace {
+std::vector<GpuFpsTerrainVert> _FpsVerts;
+std::vector<uint32_t> _FpsIndices;
+GpuFpsTerrainData _FpsData;
+bool _FpsPrepared = false;
+}
+
+void GpuTerrain_Fps_Reset_Internal(void)
+{
+	_FpsVerts.clear();
+	_FpsIndices.clear();
+	_FpsData = GpuFpsTerrainData();
+	_FpsPrepared = false;
+}
+
+
+static void Fps_Cell_Corner_Levels(int cx, int cy, float out_h[4])
+{
+	Cell const c(cx, cy);
+	if (!Map.In_Radar(c)) {
+		out_h[0] = out_h[1] = out_h[2] = out_h[3] = 0.0f;
+		return;
+	}
+	CellClass const & cc = Map[c];
+	if (GpuTerrain_Cell_Is_Water(cc)) {
+		float const h = float(cc.Height);
+		out_h[0] = out_h[1] = out_h[2] = out_h[3] = h;
+		return;
+	}
+	if (_SoftTerrainOn && GpuTerrain_Soft_Cell_Meshed(cx, cy)) {
+		float lvl[25];
+		GpuTerrain_Soft_Cell_Levels(cx, cy, lvl);
+		out_h[0] = lvl[0];
+		out_h[1] = lvl[4];
+		out_h[2] = lvl[24];
+		out_h[3] = lvl[20];
+		return;
+	}
+	int const r = std::clamp(int(cc.Ramp), 0, RampCorners::COUNT - 1);
+	float const h = float(cc.Height);
+	for (int k = 0; k < 4; ++k) {
+		out_h[k] = h + float(RampCorners::Levels[r][k]);
+	}
+}
+
+
+static void Fps_Level_Pos(double cell_x, double cell_y, float height_levels, float (&out_pos)[3])
+{
+	FpsCoord::Lepton_To_World(
+		cell_x * FpsCoord::CELL_LEPTONS,
+		cell_y * FpsCoord::CELL_LEPTONS,
+		static_cast<double>(height_levels) * FpsCoord::LEVEL_LEPTONS,
+		out_pos);
+}
+
+
+static IsometricTileTypeClass const * Tile_Variation(IsometricTileTypeClass const * tile, int variation);
+
+void GpuTerrain_Prepare_Fps(FpsViewState const & state, FpsFrustum const & frustum, GpuTerrainView const & view)
+{
+	_FpsVerts.clear();
+	_FpsIndices.clear();
+	_FpsData = GpuFpsTerrainData();
+	_FpsPrepared = false;
+	_SubmitPending = false;
+
+	if (!_Available || TacticalMap == nullptr || Scen == nullptr) {
+		return;
+	}
+
+	GpuField_Follow_Map();
+	++_PrepareSerial;
+	_LastDrawer = nullptr;
+	_LastDrawerSlot = -1;
+	_BorrowedSlots.clear();
+	_ColourMode = Ensure_True_Colour_Resources() ? 1 : 0;
+
+	_WaterOn = view.Water && (_ColourMode == 1);
+	_WaterClock = view.WaterClock;
+	_WaterTacX = view.TacPixelX;
+	_WaterTacY = view.TacPixelY;
+	_WaterView = view;
+	_GroundOn = _WaterOn && (_ColourMode == 1);
+	_LatOn = _GroundOn && (Options.BlendGround || _SheetsReady);
+	Lat_Gen_Refresh(view.SnowTheatre);
+
+	if (_InvalidateTheater || !_WaterMasksRead || _WaterMasksSnow != view.SnowTheatre) {
+		Water_Masks_Read(view.SnowTheatre);
+		_TileKinds.clear();
+		std::fill(std::begin(_LatCountsValid), std::end(_LatCountsValid), false);
+		_InvalidateTheater = true;
+	}
+	if (_InvalidateTheater) {
+		Hd_Reset_Theater();
+		_TileAtlasSheetStockRows = TILE_ATLAS_SHEET_STOCK_ROWS;
+		Reset_Tile_Atlas();
+		Lat_Gen_Reset();
+		Reset_Light_Atlas();
+		Reset_Drawer_Slots();
+		Shrink_Palette_Luts_To_First_Band();
+		_BandRemapLevels = 0;
+		_BandSmoothLevels = 0;
+		_InvalidateTheater = false;
+	}
+	Hd_Frame_Begin(view);
+	if (_TileAtlasFull) {
+		if (_SheetsReady && _TileAtlasSheetStockRows < TILE_ATLAS_H / 2) {
+			_TileAtlasSheetStockRows = std::min(_TileAtlasSheetStockRows * 2, TILE_ATLAS_H / 2);
+		}
+		Reset_Tile_Atlas();
+	}
+
+	_CurrentView = view;
+	if (_LatOn && _LatCover.Dimension() > 0 && !bgfx::isValid(_LatWideTex)) {
+		_LatWideTex = bgfx::createTexture2D(uint16_t(_LatCover.Image_Width()), uint16_t(_LatCover.Image_Height()), false, 1,
+			bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+		_LatCoverRows[0] = 0;
+		_LatCoverRows[1] = _LatCover.Dimension() - 1;
+	}
+	if (_LatOn && bgfx::isValid(_LatWideTex)) {
+		Lat_Fill_Plain(view.SnowTheatre, view.ClearGrass);
+		Lat_Upload_Cover();
+	}
+	if (_WaterOn) {
+		Water_Update_Field(view.FrameNumber);
+		Water_Upload_Field();
+	}
+
+	bool const want_sheets = _HdOn && _SheetsReady;
+	_SheetsOn = want_sheets && Sheets_Ensure_Noise() && bgfx::isValid(_SheetColourTex);
+	if (_SheetsOn) {
+		Sheets_Choose_Density(HdTerrain::Sheet_Density(std::max(_WorldSupersample, 2)), std::max(view.FrameW * view.FrameH, 640 * 480));
+	}
+
+	int const soft_override = Viewdiag_Soft_Terrain();
+	bool const soft_want = (soft_override < 0) ? Options.SoftTerrain : (soft_override > 0);
+	_SoftTerrainOn = _GroundOn && (_ColourMode == 1) && soft_want;
+	if (_SoftTerrainOn) {
+		Soft_Update_Visible();
+	}
+	bool const sun_fine_ok = _SunShadowState.On && (_ColourMode == 1) && GpuLight_Get_Occluder_Texture(nullptr) && Sun_Fine_Upload(_SoftTerrainOn);
+
+	float clear_layer = 0.0f;
+	float sand_layer = 0.0f;
+	float rough_layer = 0.0f;
+	float green_layer = 0.0f;
+	float cliff_layer = 0.0f;
+	float crystal_layer = 0.0f;
+	float mold_layer = 0.0f;
+	float pave_layer = 0.0f;
+	float snow_layer = 0.0f;
+	float swamp_layer = 0.0f;
+	if (_SheetsOn && !_SheetRefs.empty()) {
+		HdTerrain::SheetTable const table = HdTerrain::Make_Sheet_Table(_SheetRefs);
+		clear_layer = float(table.At[HdTerrain::ROLE_CLEAR][0]);
+		sand_layer = float(table.At[HdTerrain::ROLE_SAND][0]);
+		rough_layer = float(table.At[HdTerrain::ROLE_ROUGH][0]);
+		green_layer = float(table.At[HdTerrain::ROLE_GREEN][0]);
+		cliff_layer = float(((table.Missing & (1u << HdTerrain::ROLE_SCREE)) == 0u) ? table.At[HdTerrain::ROLE_SCREE][0] : table.At[HdTerrain::ROLE_ROUGH][0]);
+		crystal_layer = float(table.At[HdTerrain::ROLE_CRYSTAL][0]);
+		mold_layer = float(table.At[HdTerrain::ROLE_MOLD][0]);
+		pave_layer = float(table.At[HdTerrain::ROLE_PAVE][0]);
+		snow_layer = float(((table.Missing & (1u << HdTerrain::ROLE_SNOW)) == 0u) ? table.At[HdTerrain::ROLE_SNOW][0] : table.At[HdTerrain::ROLE_CLEAR][0]);
+		swamp_layer = float(table.At[HdTerrain::ROLE_SWAMP][0]);
+	}
+
+	int const map_min_x = std::max(0, Map.MapRect.X);
+	int const map_min_y = std::max(0, Map.MapRect.Y);
+	int const map_max_x = std::max(map_min_x, Map.MapRect.X + Map.MapRect.Width - 1);
+	int const map_max_y = std::max(map_min_y, Map.MapRect.Y + Map.MapRect.Height - 1);
+	int min_cx = map_min_x;
+	int min_cy = map_min_y;
+	int max_cx = map_max_x;
+	int max_cy = map_max_y;
+	frustum.Horizontal_Cell_Bounds(state.FarZ, map_min_x, map_min_y, map_max_x, map_max_y, min_cx, min_cy, max_cx, max_cy);
+
+	_FpsVerts.reserve(65536);
+	_FpsIndices.reserve(131072);
+
+	auto const emit_quad = [&](GpuFpsTerrainVert const & v0, GpuFpsTerrainVert const & v1, GpuFpsTerrainVert const & v2, GpuFpsTerrainVert const & v3) {
+		uint32_t const base = uint32_t(_FpsVerts.size());
+		_FpsVerts.push_back(v0);
+		_FpsVerts.push_back(v1);
+		_FpsVerts.push_back(v2);
+		_FpsVerts.push_back(v3);
+		_FpsIndices.push_back(base + 0u);
+		_FpsIndices.push_back(base + 1u);
+		_FpsIndices.push_back(base + 2u);
+		_FpsIndices.push_back(base + 0u);
+		_FpsIndices.push_back(base + 2u);
+		_FpsIndices.push_back(base + 3u);
+	};
+
+	auto const compute_normal = [](float const p0[3], float const p1[3], float const p3[3], float (&out_n)[3]) {
+		// Tv = p3 - p0, Tu = p1 - p0; Tv x Tu points upward (+Z) in right-handed (East, North, Up).
+		float const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+		float const vx = p3[0] - p0[0], vy = p3[1] - p0[1], vz = p3[2] - p0[2];
+		float nx = vy * uz - vz * uy;
+		float ny = vz * ux - vx * uz;
+		float nz = vx * uy - vy * ux;
+		float const len = std::sqrt(nx * nx + ny * ny + nz * nz);
+		if (len > 1.0e-5f) {
+			nx /= len;
+			ny /= len;
+			nz /= len;
+		} else {
+			nx = 0.0f;
+			ny = 0.0f;
+			nz = 1.0f;
+		}
+		if (nz < 0.0f) {
+			nx = -nx;
+			ny = -ny;
+			nz = -nz;
+		}
+		out_n[0] = nx;
+		out_n[1] = ny;
+		out_n[2] = nz;
+	};
+
+	auto const layer_for_class = [&](int gclass) -> float {
+		switch (gclass) {
+			case GROUND_GREEN:
+			case GROUND_LAT_GREEN:
+				return green_layer;
+			case GROUND_SAND:
+			case GROUND_LAT_SAND:
+				return sand_layer;
+			case GROUND_ROUGH:
+			case GROUND_LAT_ROUGH:
+			case GROUND_ROCK:
+				return rough_layer;
+			case GROUND_CRYSTAL:
+				return crystal_layer;
+			case GROUND_MOLD:
+				return mold_layer;
+			case GROUND_SWAMP:
+				return swamp_layer;
+			case GROUND_LAT_PAVE:
+				return pave_layer;
+			case GROUND_ICE:
+			case GROUND_ICE_CRACKED:
+				return snow_layer;
+			default:
+				return clear_layer;
+		}
+	};
+
+	auto const is_open_sheet_class = [](int gclass) -> bool {
+		return gclass == GROUND_CLEAR || gclass == GROUND_GREEN || gclass == GROUND_PLAIN
+			|| gclass == GROUND_SAND || gclass == GROUND_ROUGH
+			|| gclass == GROUND_LAT_GREEN || gclass == GROUND_LAT_SAND || gclass == GROUND_LAT_ROUGH
+			|| gclass == GROUND_CRYSTAL || gclass == GROUND_MOLD || gclass == GROUND_SWAMP;
+	};
+
+	if (TileDrawers.Count() > 0 && TileDrawers[0] != nullptr) {
+		int const base_slot = Get_Drawer_Slot(TileDrawers[0]);
+		if (base_slot >= 0) {
+			_CellLightSlot = base_slot;
+		}
+		_CellLightMidRow = std::max(0, (std::clamp(TileDrawers[0]->Intensity_Levels(), 1, LUT_ROWS_PER_SLOT) - 1) / 2);
+	}
+	int const fallback_slot = std::max(_CellLightSlot, 0);
+	for (int cy = min_cy; cy <= max_cy; ++cy) {
+		for (int cx = min_cx; cx <= max_cx; ++cx) {
+			Cell const cell(cx, cy);
+			if (!Map.In_Radar(cell)) {
+				continue;
+			}
+			float h[4];
+			Fps_Cell_Corner_Levels(cx, cy, h);
+			float const h_min = std::min({ h[0], h[1], h[2], h[3] });
+			float const h_max = std::max({ h[0], h[1], h[2], h[3] });
+			float const z_min = h_min * float(FpsCoord::LEVEL_LEPTONS * FpsCoord::LEPTON_TO_MESH) - 18.0f;
+			float const z_max = h_max * float(FpsCoord::LEVEL_LEPTONS * FpsCoord::LEPTON_TO_MESH) + 24.0f;
+			if (!frustum.Cell_Visible(cx, cy, z_min, z_max)) {
+				continue;
+			}
+
+			CellClass & cc = Map[cell];
+			bool const revealed = view.ObiWan || cc.IsMapped;
+			float const vis = !revealed ? 0.0f : ((view.FogOfWar && cc.IsFogged) ? 0.55f : 1.0f);
+			float const bright = std::clamp(float(cc.Display_Tile_Brightness()) / 1000.0f, 0.12f, 2.0f);
+			int tr = 1000, tg = 1000, tb = 1000;
+			cc.Display_Tint(tr, tg, tb);
+			float const col_r = std::clamp(bright * float(tr) / 1000.0f, 0.08f, 2.0f);
+			float const col_g = std::clamp(bright * float(tg) / 1000.0f, 0.08f, 2.0f);
+			float const col_b = std::clamp(bright * float(tb) / 1000.0f, 0.08f, 2.0f);
+
+			bool const is_water = GpuTerrain_Cell_Is_Water(cc);
+			int mode = is_water ? 3 : 0;
+			float sheet_layer = clear_layer;
+			float ax = -1.0f;
+			float ay = -1.0f;
+			float lut_slot = float(fallback_slot);
+
+			if (!is_water) {
+				IsometricTileTypeClass * type = nullptr;
+				int subtile = 0;
+				int icon = 0;
+				cc.Fetch_Icon(type, subtile, &icon, true);
+				int gclass = GROUND_CLEAR;
+				if (type != nullptr) {
+					TileKind * const kind = Tile_Kind_Of(int(cc.ITType), subtile, view.SnowTheatre, true, view.ClearGrass);
+					gclass = Kind_Class(kind, nullptr, type, subtile, view.SnowTheatre, int(cc.ITType), view.ClearGrass);
+					sheet_layer = layer_for_class(gclass);
+					bool const want_picture = !_SheetsOn || !is_open_sheet_class(gclass);
+					if (want_picture) {
+						IsometricTileTypeClass const * const tile = Tile_Variation(type, icon);
+						IsoTileSet const * const set = (tile != nullptr) ? static_cast<IsoTileSet const *>(tile->Get_Image_Data()) : nullptr;
+						IsoTileRecord const * const record = (set != nullptr) ? set->Fetch_Record_Pointer(subtile) : nullptr;
+						if (record != nullptr) {
+							bool got_hd = false;
+							if (_SheetsOn) {
+								SheetPick const pick = Sheet_Pick_Of(tile, set, cell, subtile);
+								SheetPlace const * const place = Sheet_Tile(false, pick, record, set->Pixel_Height(), false, nullptr);
+								if (place != nullptr && place->Entry.Width != 0) {
+									ax = float(place->Entry.X);
+									ay = float(place->Entry.Y);
+									mode = 1;
+									got_hd = true;
+								}
+							}
+							if (!got_hd) {
+								TileCacheEntry entry;
+								if (Ensure_Tile_In_Atlas(false, record, entry)) {
+									int const slot = (cc.Drawer != nullptr) ? Get_Drawer_Slot(cc.Drawer) : fallback_slot;
+									if (slot >= 0) {
+										ax = float(entry.X);
+										ay = float(entry.Y);
+										lut_slot = float(slot);
+										mode = 2;
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+
+			float const packed_mode = float(mode) + 16.0f * sheet_layer;
+			bool const use_soft_sub = !is_water && _SoftTerrainOn && GpuTerrain_Soft_Cell_Meshed(cx, cy);
+			if (use_soft_sub) {
+				// Emit a 2x2 sub-cell grid sampling SoftTerrain's 5x5 levels at (0, 2, 4) for smooth slopes.
+				float lvl[25];
+				GpuTerrain_Soft_Cell_Levels(cx, cy, lvl);
+				float gp[3][3][3];
+				for (int j = 0; j < 3; ++j) {
+					for (int i = 0; i < 3; ++i) {
+						Fps_Level_Pos(double(cx) + 0.5 * double(i), double(cy) + 0.5 * double(j), lvl[(j * 2) * 5 + (i * 2)], gp[j][i]);
+					}
+				}
+				for (int j = 0; j < 2; ++j) {
+					for (int i = 0; i < 2; ++i) {
+						float nrm[3];
+						compute_normal(gp[j][i], gp[j][i + 1], gp[j + 1][i], nrm);
+						float const u0 = 0.5f * float(i), u1 = 0.5f * float(i + 1);
+						float const v0 = 0.5f * float(j), v1 = 0.5f * float(j + 1);
+						GpuFpsTerrainVert sv[4];
+						float const * pts[4] = { gp[j][i], gp[j][i + 1], gp[j + 1][i + 1], gp[j + 1][i] };
+						float const uvs[4][2] = { { u0, v0 }, { u1, v0 }, { u1, v1 }, { u0, v1 } };
+						for (int k = 0; k < 4; ++k) {
+							std::copy(pts[k], pts[k] + 3, sv[k].Pos);
+							std::copy(nrm, nrm + 3, sv[k].Normal);
+							sv[k].Tex0[0] = uvs[k][0]; sv[k].Tex0[1] = uvs[k][1]; sv[k].Tex0[2] = ax; sv[k].Tex0[3] = ay;
+							sv[k].Tex1[0] = float(cx) + uvs[k][0]; sv[k].Tex1[1] = float(cy) + uvs[k][1];
+							sv[k].Tex1[2] = packed_mode; sv[k].Tex1[3] = lut_slot;
+							sv[k].Color[0] = col_r; sv[k].Color[1] = col_g; sv[k].Color[2] = col_b; sv[k].Color[3] = vis;
+						}
+						emit_quad(sv[0], sv[1], sv[2], sv[3]);
+					}
+				}
+			} else {
+				float p[4][3];
+				Fps_Level_Pos(double(cx), double(cy), h[0], p[0]);
+				Fps_Level_Pos(double(cx + 1), double(cy), h[1], p[1]);
+				Fps_Level_Pos(double(cx + 1), double(cy + 1), h[2], p[2]);
+				Fps_Level_Pos(double(cx), double(cy + 1), h[3], p[3]);
+				float nrm[3];
+				compute_normal(p[0], p[1], p[3], nrm);
+				static float const uvs[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+				GpuFpsTerrainVert sv[4];
+				for (int k = 0; k < 4; ++k) {
+					std::copy(p[k], p[k] + 3, sv[k].Pos);
+					std::copy(nrm, nrm + 3, sv[k].Normal);
+					sv[k].Tex0[0] = uvs[k][0]; sv[k].Tex0[1] = uvs[k][1]; sv[k].Tex0[2] = ax; sv[k].Tex0[3] = ay;
+					sv[k].Tex1[0] = float(cx) + uvs[k][0]; sv[k].Tex1[1] = float(cy) + uvs[k][1];
+					sv[k].Tex1[2] = packed_mode; sv[k].Tex1[3] = lut_slot;
+					sv[k].Color[0] = col_r; sv[k].Color[1] = col_g; sv[k].Color[2] = col_b; sv[k].Color[3] = vis;
+				}
+				emit_quad(sv[0], sv[1], sv[2], sv[3]);
+			}
+
+			// Watertight vertical cliff skirts wherever this cell stands higher than an adjacent cell edge.
+			struct EdgeDef { int dx, dy, my0, my1, nb0, nb1; float nx, ny; float u0, v0, u1, v1; };
+			static EdgeDef const edges[4] = {
+				{  1,  0, 1, 2, 0, 3,  0.70710678f, -0.70710678f, 1.0f, 0.0f, 1.0f, 1.0f },
+				{ -1,  0, 3, 0, 2, 1, -0.70710678f,  0.70710678f, 0.0f, 1.0f, 0.0f, 0.0f },
+				{  0,  1, 2, 3, 1, 0, -0.70710678f, -0.70710678f, 1.0f, 1.0f, 0.0f, 1.0f },
+				{  0, -1, 0, 1, 3, 2,  0.70710678f,  0.70710678f, 0.0f, 0.0f, 1.0f, 0.0f },
+			};
+			float const cliff_mode = 4.0f + 16.0f * cliff_layer;
+			for (EdgeDef const & ed : edges) {
+				Cell const nb(cx + ed.dx, cy + ed.dy);
+				if (!Map.In_Radar(nb)) {
+					continue;
+				}
+				float nh[4];
+				Fps_Cell_Corner_Levels(nb.X, nb.Y, nh);
+				float const t0 = h[ed.my0];
+				float const t1 = h[ed.my1];
+				float const b0 = std::min(t0, nh[ed.nb0]);
+				float const b1 = std::min(t1, nh[ed.nb1]);
+				if (t0 - b0 <= 0.05f && t1 - b1 <= 0.05f) {
+					continue;
+				}
+				// Extend slightly below the lower neighbor edge so ramp-to-cliff corners seal cleanly.
+				float const sb0 = b0 - 0.08f;
+				float const sb1 = b1 - 0.08f;
+				float const nlen = std::sqrt(ed.nx * ed.nx + ed.ny * ed.ny + 0.28f * 0.28f);
+				float const wn[3] = { ed.nx / nlen, ed.ny / nlen, 0.28f / nlen };
+				GpuFpsTerrainVert cv[4];
+				Fps_Level_Pos(double(cx) + double(ed.u0), double(cy) + double(ed.v0), t0, cv[0].Pos);
+				Fps_Level_Pos(double(cx) + double(ed.u1), double(cy) + double(ed.v1), t1, cv[1].Pos);
+				Fps_Level_Pos(double(cx) + double(ed.u1), double(cy) + double(ed.v1), sb1, cv[2].Pos);
+				Fps_Level_Pos(double(cx) + double(ed.u0), double(cy) + double(ed.v0), sb0, cv[3].Pos);
+				float const wall_u0 = float((cx + cy) & 3) * 0.25f;
+				float const wall_u1 = wall_u0 + 0.25f;
+				float const wuv[4][3] = {
+					{ wall_u0, cv[0].Pos[2] / 96.0f, 1.0f },
+					{ wall_u1, cv[1].Pos[2] / 96.0f, 1.0f },
+					{ wall_u1, cv[2].Pos[2] / 96.0f, 0.0f },
+					{ wall_u0, cv[3].Pos[2] / 96.0f, 0.0f },
+				};
+				for (int k = 0; k < 4; ++k) {
+					std::copy(wn, wn + 3, cv[k].Normal);
+					cv[k].Tex0[0] = wuv[k][0]; cv[k].Tex0[1] = wuv[k][1]; cv[k].Tex0[2] = wuv[k][2]; cv[k].Tex0[3] = -1.0f;
+					cv[k].Tex1[0] = float(cx) + ((k == 0 || k == 3) ? ed.u0 : ed.u1);
+					cv[k].Tex1[1] = float(cy) + ((k == 0 || k == 3) ? ed.v0 : ed.v1);
+					cv[k].Tex1[2] = cliff_mode; cv[k].Tex1[3] = float(fallback_slot);
+					cv[k].Color[0] = col_r; cv[k].Color[1] = col_g; cv[k].Color[2] = col_b; cv[k].Color[3] = vis;
+				}
+				emit_quad(cv[0], cv[1], cv[2], cv[3]);
+			}
+		}
+	}
+
+	if (_SheetsOn) {
+		Sheets_Upload();
+	}
+
+	bool const true_colour = (_ColourMode == 1) && bgfx::isValid(_PaletteLutTcTex);
+	int const lut_mode = true_colour ? 1 : 0;
+	int const lut_h = std::max(HdTerrain::Lut_Rows_For_Bands(_PaletteLutBands[lut_mode]), LUT_ROWS_PER_SLOT);
+	TheaterTraitsType const & traits = Theater_Traits(Scen->Theater);
+
+	_FpsData.Verts = _FpsVerts.empty() ? nullptr : _FpsVerts.data();
+	_FpsData.VertCount = uint32_t(_FpsVerts.size());
+	_FpsData.Indices = _FpsIndices.empty() ? nullptr : _FpsIndices.data();
+	_FpsData.IndexCount = uint32_t(_FpsIndices.size());
+	_FpsData.SheetColourTex = bgfx::isValid(_SheetColourTex) ? _SheetColourTex.idx : 0xFFFFu;
+	_FpsData.HdTileAtlasTex = bgfx::isValid(_HdTileAtlas) ? _HdTileAtlas.idx : 0xFFFFu;
+	_FpsData.TileAtlasTex = bgfx::isValid(_TileAtlas) ? _TileAtlas.idx : 0xFFFFu;
+	_FpsData.PaletteLutTex = true_colour ? _PaletteLutTcTex.idx : (bgfx::isValid(_PaletteLutTex) ? _PaletteLutTex.idx : 0xFFFFu);
+	_FpsData.WaterFieldTex = (_WaterOn && bgfx::isValid(_WaterFieldTex)) ? _WaterFieldTex.idx : 0xFFFFu;
+	_FpsData.SunOccTex = (sun_fine_ok && bgfx::isValid(_SunFineTex)) ? _SunFineTex.idx : 0xFFFFu;
+	_FpsData.LatWideTex = (_LatOn && bgfx::isValid(_LatWideTex)) ? _LatWideTex.idx : 0xFFFFu;
+
+	_FpsData.SheetsOn = _SheetsOn && bgfx::isValid(_SheetColourTex);
+	_FpsData.HdOn = _HdOn && bgfx::isValid(_HdTileAtlas);
+	_FpsData.WaterOn = _WaterOn;
+	_FpsData.WaterFieldOn = _WaterOn && bgfx::isValid(_WaterFieldTex);
+	_FpsData.SunShadowOn = sun_fine_ok && bgfx::isValid(_SunFineTex) && _SunGround.Side == FIELD_N && _SunGround.Side > 0;
+	_FpsData.LatWideOn = _LatOn && bgfx::isValid(_LatWideTex);
+
+	_FpsData.HdLayerCount = _HdLayerCount;
+	_FpsData.SheetDensity = float(std::max(_SheetDensity.Now(), 1));
+	_FpsData.SheetViewDensity = float(std::max(_SheetViewDensity, 1));
+	_FpsData.FieldInvSide = 1.0f / float(std::max(FIELD_N, 1));
+	_FpsData.LutInvW = 1.0f / float(PALETTE_LUT_W);
+	_FpsData.LutInvH = 1.0f / float(lut_h);
+	_FpsData.AtlasInvW = 1.0f / float(TILE_ATLAS_W);
+	_FpsData.AtlasInvH = 1.0f / float(std::max(_TileAtlasRows, 1));
+	_FpsData.LutMidRow = float(_CellLightMidRow > 0 ? _CellLightMidRow : 31);
+	_FpsData.SunTan = std::max(_SunShadowState.Tan, 0.25f);
+	_FpsData.SunPageScale = _FpsData.SunShadowOn
+		? (float(SunShadow::FINE) / float(std::max(Sun_Tex_Rows(_SunGround.Side, _SunFineTexSoft), 1)))
+		: 0.0f;
+
+	_FpsData.WindX = view.WindX;
+	_FpsData.WindY = view.WindY;
+	for (int c = 0; c < 3; ++c) {
+		_FpsData.WaterShallowRgb[c] = traits.WaterShallow[c];
+		_FpsData.WaterDeepRgb[c] = traits.WaterDeep[c];
+	}
+	_FpsData.ClearLayer = clear_layer;
+	_FpsData.SandLayer = sand_layer;
+	_FpsData.RoughLayer = rough_layer;
+	_FpsData.GreenLayer = green_layer;
+	_FpsData.CliffLayer = cliff_layer;
+	_FpsData.CrystalLayer = crystal_layer;
+	_FpsData.MoldLayer = mold_layer;
+
+	_FpsData.TacPixelX = view.TacPixelX;
+	_FpsData.TacPixelY = view.TacPixelY;
+	_FpsData.TactW = view.TactW;
+	_FpsData.TactH = view.TactH;
+	_FpsData.TimeSec = float(RenderInterp::Game_Seconds());
+	_FpsPrepared = true;
+}
+
+
+bool GpuTerrain_Get_Fps_Data(GpuFpsTerrainData & out)
+{
+	if (!_FpsPrepared) {
+		return false;
+	}
+	out = _FpsData;
+	return true;
+}
+
+
 /// Can a band walk this cell? Not one whose walk would start by changing something shared: a cell off the cell
 /// array (the map's scratch cell), without a drawer, with a tile image to load, or that a cliff backfill acts on.
 static bool Band_Cell_Ready(Cell const & cell)
@@ -15349,7 +16751,7 @@ static void Emit_Tunnel_Lid(Cell const & from, int height, Point2D const & pixel
 		(record->IsHasZData ? TERRAIN_FLAG_USE_Z : 0.0f) + TERRAIN_FLAG_LIFT * float(std::clamp(height, 0, 30)) + TERRAIN_FLAG_OWNER_INSIDE,
 		GpuField::Code_Cell(surface)
 	};
-	Emit_Terrain(inst, true);
+	Emit_Terrain(inst, true, false, nullptr, false, sheet != nullptr && sheet->Pinned1x);
 	stats.Tiles++;
 }
 
@@ -15366,22 +16768,22 @@ static IsometricTileTypeClass const * Tile_Variation(IsometricTileTypeClass cons
 }
 
 
-/// Side-effect-free room check for look-ahead: does not empty any page. Sets `out_evict_page` when an idle page must be freed to place.
+/// Side-effect-free room check for legacy shelf look-ahead: does not empty any page. Sets `out_evict_page` when an idle shelf page must be freed to place.
 static bool Sheets_Can_Place_Ahead(int & out_evict_page)
 {
 	return HdTerrain::Can_Place_Ahead(_SheetAheadArea, _HdLayerCount, _SheetDensity.Now(), _SheetPages,
-		_PrepareSerial, _SheetPageUse, _SheetPageFilled, out_evict_page);
+		_PrepareSerial, _SheetPageUse, _SheetPageFilled, out_evict_page, 240u, _BasePoolLayers);
 }
 
 
-/// Is there room for a picture that no frame has asked for? Empties an idle page only when a ready picture is about to be placed.
+/// Is there room for a legacy shelf picture that no frame has asked for? Empties an idle shelf page only when a ready picture is about to be placed.
 static bool Sheets_Have_Room_Ahead(void)
 {
 	int evict = -1;
 	if (!Sheets_Can_Place_Ahead(evict)) {
 		return false;
 	}
-	if (evict >= 0) {
+	if (evict >= _BasePoolLayers) {
 		Sheet_Empty_Page(evict);
 	}
 	return true;
@@ -15401,7 +16803,7 @@ static void Sheet_Request_Ahead(int index)
 
 
 /// Gives a picture a place on the pages before a frame draws it. False: enough was read for now.
-static bool Sheet_Place_Ahead(bool raised, SheetPick const & pick, IsoTileRecord const * record, int set_height, bool flat_extra)
+static bool Sheet_Place_Ahead(bool raised, SheetPick const & pick, IsoTileRecord const * record, int set_height, bool flat_extra, bool requests_only = false)
 {
 	if (pick.Picture < 0) {
 		return true;
@@ -15409,11 +16811,24 @@ static bool Sheet_Place_Ahead(bool raised, SheetPick const & pick, IsoTileRecord
 	uint64_t const key = Sheet_Place_Key(raised, pick, flat_extra);
 	auto it = _SheetPlaces.find(key);
 	if (it == _SheetPlaces.end()) {
-		int evict = -1;
-		if (!Sheets_Can_Place_Ahead(evict)) {
+		auto const & items = _SheetArts[size_t(pick.Art)].Items;
+		bool base_pool_candidate = false;
+		if (!raised && _BasePool.Capacity() > 0) {
+			auto const own_it = items.find(Sheet_Item_Key(pick.Picture, pick.Slot, 0));
+			base_pool_candidate = (own_it == items.end())
+				|| (_SheetMotionOf[size_t(own_it->second)] < 0 && _SheetLightOf[size_t(own_it->second)] < 0);
+		}
+		bool can_place = false;
+		if (base_pool_candidate) {
+			uint32_t const cap_ahead = uint32_t(std::max(1, (_BasePool.Capacity() * 4) / 5));
+			can_place = (_BasePool.Free_Count() > 0) || (_SheetAheadBaseCount < cap_ahead);
+		} else {
+			int evict = -1;
+			can_place = Sheets_Can_Place_Ahead(evict);
+		}
+		if (!can_place) {
 			return true;
 		}
-		auto const & items = _SheetArts[size_t(pick.Art)].Items;
 		bool ready = true;
 		auto const need_unpacked = [&](int part) {
 			auto const item = items.find(Sheet_Item_Key(pick.Picture, pick.Slot, part));
@@ -15432,6 +16847,14 @@ static bool Sheet_Place_Ahead(bool raised, SheetPick const & pick, IsoTileRecord
 					ready = false;
 				}
 			}
+			// Pre-pin HDP v5 base diamonds at tiny 1x cost into _Pinned1xAtlas while workers unpack full 4x.
+			if (!ready && !requests_only && bgfx::isValid(_Pinned1xAtlas) && _Pinned1xPlaces.find(key) == _Pinned1xPlaces.end()) {
+				auto const own_it = items.find(Sheet_Item_Key(pick.Picture, pick.Slot, 0));
+				bool const fast_1x = (own_it != items.end() && _HdSourceItems[size_t(own_it->second)].MipCount == 2u);
+				if (fast_1x && _Pinned1xUploadBytes.size() < SHEET_BYTES_PER_FRAME / 4u) {
+					Sheet_Ensure_Pinned1x(key, pick, record, set_height, flat_extra);
+				}
+			}
 		} else {
 			// Raised pictures read part 1 only; RampType 3 or 4 checks part 2 (already in packed RAM right after the diamond's drop).
 			need_unpacked(1);
@@ -15443,68 +16866,81 @@ static bool Sheet_Place_Ahead(bool raised, SheetPick const & pick, IsoTileRecord
 				}
 			}
 		}
-		if (!ready || !Sheets_Have_Room_Ahead()) {
+		if (requests_only || !ready || (!base_pool_candidate && !Sheets_Have_Room_Ahead())) {
 			return true;
 		}
 		SheetPlace place;
-		Sheet_Fill_Place(raised, pick, record, set_height, flat_extra, place);
+		Sheet_Fill_Place(key, raised, pick, record, set_height, flat_extra, place, _SheetDensity.Now());
 		if (place.NoRoom) {
 			return true;
 		}
 		it = _SheetPlaces.emplace(key, place).first;
-		if (!place.ReadFailed && place.Entry.Width != 0) {
-			Sheet_Load(it->second, _SheetDensity.Now());
-		}
 	}
 	SheetPlace & place = it->second;
 	if (place.AheadRound != _SheetAheadRound && place.Entry.Width != 0) {
 		place.AheadRound = _SheetAheadRound;
-		_SheetAheadArea += place.Area;
-		// Kept like a page the last frame drew from.
-		_SheetPageUse[place.Layer] = std::max(_SheetPageUse[place.Layer], _PrepareSerial - 1u);
+		if (place.PoolSlot < 0) {
+			_SheetAheadArea += place.Area;
+			// Kept like a page the last frame drew from.
+			_SheetPageUse[place.Layer] = std::max(_SheetPageUse[place.Layer], _PrepareSerial - 1u);
+		} else {
+			++_SheetAheadBaseCount;
+			_BasePool.Touch(place.PoolSlot, _PrepareSerial - 1u);
+		}
 	}
 	return _SheetUploadBytes.size() < SHEET_BYTES_PER_FRAME;
 }
 
 
 /*
- * Goes over the cells the farthest zoom would show here, some each frame, and reads the pictures of those the view does not reach yet. A cell
- * that is drawn with another picture than its tile's own (a crossing with a model, ice that breaks) is left to the frame that shows it. False
- * when it has come round.
+ * Goes over the cells the farthest zoom would show here, steered by camera velocity from StreamSched,
+ * some each frame, and reads the pictures of those the view does not reach yet. Keeps running during active
+ * panning and resets only on real CameraEpoch jumps/reversals instead of thrashing every 256 px.
  */
-static bool Sheets_Look_Ahead(GpuTerrainView const & view, int cells)
+static bool Sheets_Look_Ahead(GpuTerrainView const & view, int cells, bool requests_only = false)
 {
-	if (_SheetAheadCamX != INT_MIN && (std::abs(view.TacPixelX - _SheetAheadCamX) + std::abs(view.TacPixelY - _SheetAheadCamY)) > 256) {
-		_SheetAheadAt = 0;
-		_SheetAheadArea = 0;
-		_SheetAheadBudget.Reset();
-		++_SheetAheadRound;
-	}
-	_SheetAheadCamX = view.TacPixelX;
-	_SheetAheadCamY = view.TacPixelY;
+	StreamSched::Scheduler const & sched = StreamSched::Global();
+	StreamSched::CameraSnapshot const & cam = sched.Camera();
+	uint64_t const epoch = sched.Camera_Epoch();
 	Rect part = Camera_Zoom_Part(CAMERA_ZOOM_MIN);
 	part.X -= 64;
 	part.Y -= 64;
 	part.Width += 128;
 	part.Height += 128 + TacticalMap->Cover_Rise();
+
+	int const jump_thresh = std::max(part.Width, part.Height);
+	bool const epoch_jumped = (_SheetAheadEpoch != 0u && epoch != _SheetAheadEpoch);
+	bool const pos_jumped = (_SheetAheadEpoch == 0u && _SheetAheadCamX != INT_MIN
+		&& (std::abs(view.TacPixelX - _SheetAheadCamX) + std::abs(view.TacPixelY - _SheetAheadCamY)) > jump_thresh);
+	if (epoch_jumped || pos_jumped) {
+		_SheetAheadAt = 0;
+		_SheetAheadArea = 0;
+		_SheetAheadBaseCount = 0;
+		_SheetAheadBudget.Reset();
+		++_SheetAheadRound;
+	}
+	_SheetAheadEpoch = epoch;
+	_SheetAheadCamX = view.TacPixelX;
+	_SheetAheadCamY = view.TacPixelY;
+
+	// Lead the look-ahead envelope in the direction of camera velocity during panning.
+	int lead_x = 0;
+	int lead_y = 0;
+	if (cam.SpeedPxPerSec >= 120.0f) {
+		int const max_lx = (part.Width * 3) / 4;
+		int const max_ly = (part.Height * 3) / 4;
+		lead_x = std::clamp(int(std::lround(cam.VelX * StreamSched::DEFAULT_VELOCITY_LEAD_SEC)), -max_lx, max_lx);
+		lead_y = std::clamp(int(std::lround(cam.VelY * StreamSched::DEFAULT_VELOCITY_LEAD_SEC)), -max_ly, max_ly);
+	}
 	int const columns = part.Width / ISO_TILE_PIXEL_W + 1;
 	int const rows = part.Height / (ISO_TILE_PIXEL_H / 2) + 1;
 	uint32_t const count = uint32_t(columns) * uint32_t(rows);
-	for (; cells > 0; --cells, ++_SheetAheadAt) {
-		if (_SheetAheadAt >= count) {
-			_SheetAheadAt = 0;
-			_SheetAheadArea = 0;
-			_SheetAheadBudget.Reset();
-			++_SheetAheadRound;
-			return false;
-		}
-		int const row = int(_SheetAheadAt) / columns;
-		Point2D const at(view.TacPixelX + part.X + int(_SheetAheadAt) % columns * ISO_TILE_PIXEL_W + ((row & 1) ? ISO_TILE_PIXEL_W / 2 : 0),
-			view.TacPixelY + part.Y + row * (ISO_TILE_PIXEL_H / 2));
+
+	auto const visit_point = [&](Point2D const & at) -> bool {
 		Coord const lepton = Coord(TacticalMap->Pixel_To_Lepton(at), 0);
 		Cell const cell(MapBounds::Cell_Of(lepton.X, CELL_LEPTON_W), MapBounds::Cell_Of(lepton.Y, CELL_LEPTON_H));
 		if (!Map.In_Radar(cell) || !Band_Cell_Ready(cell)) {
-			continue;
+			return true;
 		}
 		CellClass & cc = Map[cell];
 		IsometricTileTypeClass * type = nullptr;
@@ -15512,7 +16948,7 @@ static bool Sheets_Look_Ahead(GpuTerrainView const & view, int cells)
 		int icon = 0;
 		cc.Fetch_Icon(type, subtile, &icon, true);
 		if (type == nullptr) {
-			continue;
+			return true;
 		}
 		TileKind * const kind = Tile_Kind_Of(int(cc.ITType), subtile, view.SnowTheatre, true, view.ClearGrass);
 		if (_GvarOn && Kind_Varies(kind, nullptr, type, subtile, view.SnowTheatre, int(cc.ITType))) {
@@ -15522,14 +16958,45 @@ static bool Sheets_Look_Ahead(GpuTerrainView const & view, int cells)
 		IsoTileSet const * const set = static_cast<IsoTileSet const *>(tile->Get_Image_Data());
 		IsoTileRecord const * const record = (set != nullptr) ? set->Fetch_Record_Pointer(subtile) : nullptr;
 		if (record == nullptr) {
-			continue;
+			return true;
 		}
 		SheetPick const pick = Sheet_Pick_Of(tile, set, cell, subtile);
-		bool go_on = Sheet_Place_Ahead(false, pick, record, set->Pixel_Height(), false);
+		bool go_on = Sheet_Place_Ahead(false, pick, record, set->Pixel_Height(), false, requests_only);
 		if (record->IsHasExtraData && !(_SoftTerrainOn && record->RampType != 0) && !Bank_Under_Low_Bridge(cc, *tile)) {
-			go_on = Sheet_Place_Ahead(true, pick, record, set->Pixel_Height(), Paved_Road_End_Tile(int(cc.ITType))) && go_on;
+			go_on = Sheet_Place_Ahead(true, pick, record, set->Pixel_Height(), Paved_Road_End_Tile(int(cc.ITType)), requests_only) && go_on;
 		}
-		if (!go_on) {
+		return go_on;
+	};
+
+	// Pre-warm focus intents (minimap hover, bookmarks, Spacebar, Home) ahead of general ring cells.
+	if (_SheetAheadAt == 0 && !sched.Focus_Intents().empty()) {
+		size_t focus_done = 0;
+		for (StreamSched::FocusIntent const & fi : sched.Focus_Intents()) {
+			if (focus_done >= 4u) {
+				break;
+			}
+			++focus_done;
+			if (!visit_point(Point2D(fi.WorldX, fi.WorldY))) {
+				break;
+			}
+		}
+	}
+
+	for (; cells > 0; --cells, ++_SheetAheadAt) {
+		if (_SheetAheadAt >= count) {
+			_SheetAheadAt = 0;
+			_SheetAheadArea = 0;
+			_SheetAheadBaseCount = 0;
+			_SheetAheadBudget.Reset();
+			++_SheetAheadRound;
+			return false;
+		}
+		int col = 0;
+		int row = 0;
+		HdTerrain::LookAhead_Cell_Index(_SheetAheadAt, columns, rows, cam.VelX, cam.VelY, col, row);
+		Point2D const at(view.TacPixelX + part.X + lead_x + col * ISO_TILE_PIXEL_W + ((row & 1) ? ISO_TILE_PIXEL_W / 2 : 0),
+			view.TacPixelY + part.Y + lead_y + row * (ISO_TILE_PIXEL_H / 2));
+		if (!visit_point(at)) {
 			++_SheetAheadAt;
 			break;
 		}
@@ -15545,13 +17012,20 @@ static void Sheets_Read_For_Zoom(GpuTerrainView const & view)
 {
 	static constexpr double FIRST_MS = 1200.0;
 	static constexpr int CELLS_PER_FRAME = 600;
+	static constexpr int PAN_REQUEST_CELLS = 96;
 	static int last_size = 0;
 	bool const is_zooming = view.TactW * view.TactH != last_size;
 	last_size = view.TactW * view.TactH;
 	if (!_SheetsNew) {
 		Sheets_Refine();
-		if (!is_zooming && _SheetCoarse.empty() && _SheetUploadBytes.empty()) {
-			Sheets_Look_Ahead(view, CELLS_PER_FRAME);
+		if (!is_zooming) {
+			// Decoupled from _SheetUploadBytes.empty(): keep look-ahead active during panning so
+			// workers decode tiles ahead of camera motion and uploads fill remaining frame budget.
+			if (_SheetUploadBytes.size() < SHEET_BYTES_PER_FRAME) {
+				Sheets_Look_Ahead(view, CELLS_PER_FRAME, false);
+			} else {
+				Sheets_Look_Ahead(view, PAN_REQUEST_CELLS, true);
+			}
 		}
 		return;
 	}
@@ -15570,8 +17044,60 @@ static void Sheets_Read_For_Zoom(GpuTerrainView const & view)
 			Sheets_Upload();
 		}
 	}
-	DebugString("[HDTERRAIN] %d pictures ready for a zoom from the first view, %d still to be read, in %.0f ms\n",
-		int(_SheetPlaces.size()), int(_SheetCoarse.size()), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+	DebugString("[HDTERRAIN] %d pictures ready for a zoom from the first view (%d pinned 1x), %d still to be read, in %.0f ms\n",
+		int(_SheetPlaces.size()), int(_Pinned1xPlaces.size()), int(_SheetCoarse.size()), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+}
+
+
+/*
+ * The ground of a cell whose wall is a model (cliff3d.h): the flat tile of a cell beside it at the cell's own place, height and light. The
+ * diamond is whole, so the ground reaches the wall above and below. False when that tile has no picture; band->Bailed when only the game thread can tell.
+ */
+static bool Emit_Wall_Ground(CellClass & cell, Cell const & from, int height, Point2D const & pixel, GpuTerrainView const & view, PassStats & stats, TerrainBand * band)
+{
+	IsometricTileTypeClass const * tile = nullptr;
+	int subtile = 0;
+	IsoTileRecord const * const record = Flat_Tile_Record(&Map[from], &tile, &subtile);
+	int const slot = (cell.Drawer == nullptr) ? -1 : (_CellLightOn ? _CellLightSlot : Get_Drawer_Slot(cell.Drawer));
+	if (record == nullptr || slot < 0) {
+		return false;
+	}
+	int const top = pixel.Y - LEVEL_PIXEL_H_1 * height;
+	if (!In_View(view, pixel.X, top, TILE_W, TILE_H)) {
+		return true;
+	}
+	IsoTileSet const * const set = static_cast<IsoTileSet const *>(tile->Get_Image_Data());
+	SheetPlace const * const sheet = _SheetsOn
+		? Sheet_Tile(false, Sheet_Pick_Of(tile, set, cell.CellID, subtile), record, set->Pixel_Height(), false, band) : nullptr;
+	if (band != nullptr && band->Bailed) {
+		return false;
+	}
+	TileCacheEntry entry = (sheet != nullptr) ? sheet->Entry : TileCacheEntry();
+	if (sheet == nullptr && !Ensure_Tile_In_Atlas(false, record, entry, band)) {
+		return false;
+	}
+	if (_CellLightOn) {
+		Cell_Light_Note(cell, band);
+	}
+	double surface = GpuField::Cell_Code(std::clamp(int(cell.CellID.X), 0, FIELD_N - 1), std::clamp(int(cell.CellID.Y), 0, FIELD_N - 1));
+	if (_GroundOn) {
+		int const gclass = Ground_Cell_Class(std::clamp(int(from.X), 0, FIELD_N - 1), std::clamp(int(from.Y), 0, FIELD_N - 1), view.SnowTheatre, view.ClearGrass);
+		if (gclass != GROUND_NONE) {
+			surface += GpuGroundLook::KIND_FIRST + float(gclass);
+		}
+	}
+	TerrainInstance const inst = {
+		float(pixel.X), float(top), float(TILE_W), float(TILE_H),
+		float(entry.X), float(entry.Y),
+		float((slot % LUT_SLOTS_PER_ROW) * LUT_SLOT_W), float((slot / LUT_SLOTS_PER_ROW) * LUT_ROWS_PER_SLOT),
+		float(GpuTerrain_Compute_Base_Depth(top, set->Pixel_Height(), height)),
+		GpuField::Code_Shade(surface, float(GpuTerrain_Compute_Shade(_CellLightGpu ? Cell_Gpu_Lighting(cell) : cell.TileBrightness))),
+		(record->IsHasZData ? TERRAIN_FLAG_USE_Z : 0.0f) + TERRAIN_FLAG_LIFT * float(std::clamp(height, 0, 30)) + TERRAIN_FLAG_OWNER_INSIDE,
+		GpuField::Code_Cell(surface)
+	};
+	Emit_Terrain(inst, record->IsHasZData != 0, false, band);
+	stats.Tiles++;
+	return true;
 }
 
 
@@ -15773,7 +17299,7 @@ static void Terrain_Walk_Rows(TerrainWalk const & walk, int iy_begin, int iy_end
 							TERRAIN_FLAG_LIFT * float(std::clamp(river_height, 0, 30)) + TERRAIN_FLAG_OWNER_INSIDE,
 							GpuField::Code_Cell(GpuField::Cell_Code(cell.X, cell.Y))
 						};
-						Emit_Terrain(inst, false, _WaterOn);
+						Emit_Terrain(inst, false, _WaterOn, nullptr, false, river_sheet != nullptr && river_sheet->Pinned1x);
 						stats.Tiles++;
 						if (!over_water) {
 							if (_LatOn && _SheetsOn) {
@@ -15796,6 +17322,28 @@ static void Terrain_Walk_Rows(TerrainWalk const & walk, int iy_begin, int iy_end
 						continue;
 					}
 					Emit_Tunnel_Lid(lid_from, lid_height, pixel, view.SnowTheatre, stats);
+				}
+				// A wall that is a model: only the ground under it and on it.
+				Cell wall_from;
+				int wall_height = 0;
+				if (world_view && !compare_frame && Cliff3D::Ground(*cellptr, wall_from, wall_height)) {
+					bool const is_ready = band == nullptr || Band_Cell_Ready(wall_from);
+					bool const is_laid = is_ready && Emit_Wall_Ground(*cellptr, wall_from, wall_height, pixel, view, stats, band);
+					if (!is_ready || (band != nullptr && band->Bailed)) {
+						band->Defer_Cell(iy, ix);
+						cell += Cell(1, -1);
+						continue;
+					}
+					if (is_laid) {
+						has_bridges = has_bridges || cellptr->IsBridgeDeck || cellptr->IsUnderBridge;
+						if (_LatOn && _SheetsOn) {
+							Lat_Set_Rise(cell.X, cell.Y, wall_height, 0, lat_box, view.SnowTheatre ? 0 : 1);
+						} else if (_LatOn) {
+							Lat_Set_Cell(cell.X, cell.Y, 0, 0, 0, false, lat_box);
+						}
+						cell += Cell(1, -1);
+						continue;
+					}
 				}
 				IsometricTileTypeClass * ittype = nullptr;
 				int subtile = 0;
@@ -15879,8 +17427,11 @@ static void Terrain_Walk_Rows(TerrainWalk const & walk, int iy_begin, int iy_end
 					int foot_y = 0;
 					if ((narrow && bank != 0) || tunnel) {
 						if (Has_Model_Picture(pick, MODEL_BANK, 1)) {
-							upright.Slot += MODEL_BANK;
-							setback = 16.0f;
+							// The near return on snow would show through the soil on the roof.
+							if (!tunnel || !Cliff3D::Replaces_Tunnel_Return(cellptr->CellID)) {
+								upright.Slot += MODEL_BANK;
+								setback = 16.0f;
+							}
 						} else if (Has_Model_Picture(pick, MODEL_FOOT, 1)) {
 							// The foot of the quay lies one level past the old picture's lower edge.
 							upright.Slot += MODEL_FOOT;
@@ -16132,12 +17683,20 @@ static void Terrain_Walk_Rows(TerrainWalk const & walk, int iy_begin, int iy_end
 						if (_SheetsOn) {
 							// Also for a cell beside the view: the light on the slopes in it asks for its height.
 							// Type 4 marks engineered harbor docks/quays/seawalls (shore_bank.sh keeps their straight edges calm).
+							bool const over_in_main_atlas = over != nullptr && !over->Pinned1x;
 							int const bank_type = (view.SnowTheatre || !own_tile || record->RampType != 0 || !(diamond_seen || bank_seen)) ? 0
 								: Is_Sheltered_Dock_Tile(*cellptr) ? 4
-								: sheet_water ? 3 : ((over != nullptr && over->OnWater) || (over == nullptr && (tile_water || cellptr->Land_Type() == LAND_WATER))) ? 2 : 1;
+								: (sheet_water && over_in_main_atlas) ? 3 : ((over != nullptr && (over->OnWater || sheet_water)) || (over == nullptr && (tile_water || cellptr->Land_Type() == LAND_WATER))) ? 2 : 1;
 							Lat_Set_Rise(cell.X, cell.Y, int(cellptr->Height), int(record->RampType), lat_box,
 								bank_type, bank_type == 3 ? over->Entry.X : 0, bank_type == 3 ? over->Entry.Y + TILE_H : 0);
 							lat_written = true;
+						}
+						if (_SheetsOn && diamond_seen) {
+							if (over != nullptr && over->Pinned1x && _SheetViewDensity > 1) {
+								stats.TerrainCoarse++;
+							} else if (over == nullptr && pick.Picture >= 0) {
+								stats.TerrainCoarse++;
+							}
 						}
 						TileCacheEntry dentry = (over != nullptr) ? over->Entry : TileCacheEntry();
 						bool drew_soft_mesh = false;
@@ -16219,14 +17778,14 @@ static void Terrain_Walk_Rows(TerrainWalk const & walk, int iy_begin, int iy_end
 									base_depth, GpuField::Code_Shade(diamond_code, shade + rock_face_flag + mountain_flag, (over != nullptr && over->Lit) ? 1 + Light_Ends(pick, *cellptr, set) : 0),
 									(use_z ? TERRAIN_FLAG_USE_Z : 0.0f) + ramp_flags + edge_flags - TERRAIN_FLAG_LIFT * float(drop) + flood, GpuField::Code_Cell(diamond_code, Picture_Motion(over, rel_cell))
 								};
-								if (old_ice != nullptr && over != nullptr && !over->Lit) {
+								if (old_ice != nullptr && over != nullptr && !over->Lit && old_ice->Pinned1x == over->Pinned1x) {
 									// Ice carries no lamps. Its light byte gives the blend, negative slot coordinates carry
 									// the previous diamond in the low twelve bits and the palette slot above them.
 									inst.LutX = -1.0f - float(old_ice->Entry.X + 4096 * (drawer_slot % LUT_SLOTS_PER_ROW));
 									inst.LutY = -1.0f - float(old_ice->Entry.Y + 4096 * (drawer_slot / LUT_SLOTS_PER_ROW));
 									inst.Shade += GpuField::LIGHT_SCALE * std::round(255.0f * ice_share);
 								}
-								Emit_Terrain(inst, use_z, water_diamond, band);
+								Emit_Terrain(inst, use_z, water_diamond, band, false, over != nullptr && over->Pinned1x);
 								stats.Tiles++;
 								if (shade <= 0.0f) {
 									stats.ZeroShade++;
@@ -16237,12 +17796,13 @@ static void Terrain_Walk_Rows(TerrainWalk const & walk, int iy_begin, int iy_end
 						}
 
 						bool const skip_soft_extra = drew_soft_mesh && record->RampType != 0;
+						bool const water_face = world_view && !compare_frame && Cliff3D::Water_Face(*cellptr);
 						int const ex = record->ExtraX - record->X + drawpoint.X;
 						int const ey = record->ExtraY - record->Y + drawpoint.Y + foot_y;
 						if (bridge_model) {
 							has_bridges = true;
 						}
-						if (record->IsHasExtraData && approach == 0 && (!modelled || setback != 0.0f) && !skip_soft_extra && (!_SheetsOn || In_View(view, ex, ey, record->ExtraWidth, record->ExtraHeight))
+						if (record->IsHasExtraData && approach == 0 && (!modelled || setback != 0.0f) && !skip_soft_extra && !water_face && (!_SheetsOn || In_View(view, ex, ey, record->ExtraWidth, record->ExtraHeight))
 							&& (compare_frame || !Bank_Under_Low_Bridge(*cellptr, *tileptr))) {
 							SheetPlace const * const raised = Sheet_Tile(true, upright, record, set->Pixel_Height(), Paved_Road_End_Tile(int(cellptr->ITType)), band);
 							TileCacheEntry eentry = (raised != nullptr) ? raised->Entry : TileCacheEntry();
@@ -16368,9 +17928,9 @@ static void Terrain_Commit_Band(TerrainWalk const & walk, TerrainBand & band)
 			TerrainRun const & run = band.Runs[next];
 			size_t const limit = size_t(run.Start) + run.Count;
 			size_t const stop = std::min(end, limit);
-			auto & dest = run.Water ? _TerrainWaterInstances : _TerrainInstances;
+			auto & dest = run.Water ? (run.Pinned1x ? _TerrainWaterPinnedInstances : _TerrainWaterInstances) : _TerrainInstances;
 			if (!run.Water) {
-				Append_Terrain_Run(_TerrainRuns, run.UseZ, false, uint32_t(dest.size()), uint32_t(stop - at), run.ReadOnlyDepth);
+				Append_Terrain_Run(_TerrainRuns, run.UseZ, false, uint32_t(dest.size()), uint32_t(stop - at), run.ReadOnlyDepth, run.Pinned1x);
 			}
 			dest.insert(dest.end(), band.Instances.begin() + at, band.Instances.begin() + stop);
 			at = stop;
@@ -16394,6 +17954,7 @@ static void Terrain_Commit_Band(TerrainWalk const & walk, TerrainBand & band)
 	_Stats.Tiles += band.Stats.Tiles;
 	_Stats.Extras += band.Stats.Extras;
 	_Stats.ZeroShade += band.Stats.ZeroShade;
+	_Stats.TerrainCoarse += band.Stats.TerrainCoarse;
 	_PuddleCellsInView += band.PuddleCells;
 	_ReflectCellsInView += band.ReflectCells;
 	_ActiveSmudgeCells += band.SmudgeDelta;
@@ -16446,9 +18007,12 @@ static void Terrain_Walk(TerrainWalk const & walk, int ycount)
 	for (int part = 0; part < parts; ++part) {
 		bands[size_t(part)].Reset();
 	}
-	RenderJobs::Run(parts, [&](int part) {
-		Terrain_Walk_Rows(walk, RenderJobs::Band_Begin(ycount, parts, part), RenderJobs::Band_Begin(ycount, parts, part + 1), 0, &bands[size_t(part)]);
-	});
+	{
+		FrameProf::Scope prof_rj(FrameProf::S_Render_Jobs);
+		RenderJobs::Run(parts, [&](int part) {
+			Terrain_Walk_Rows(walk, RenderJobs::Band_Begin(ycount, parts, part), RenderJobs::Band_Begin(ycount, parts, part + 1), 0, &bands[size_t(part)]);
+		});
+	}
 	// Noted before any band's left cells are walked: those may empty a page to make room.
 	for (int part = 0; part < parts; ++part) {
 		for (SheetPlace * const place : bands[size_t(part)].SheetPlaces) {
@@ -16482,6 +18046,9 @@ static void Terrain_Prepare_Finish(GpuTerrainView const & view, bool world_view,
 		Sheets_Read_For_Zoom(view);
 		Sheets_Upload();
 		MemStats::Ram[MemStats::READ_AHEAD].store(int64_t(_SheetReadAhead.Bytes_Held()), std::memory_order_relaxed);
+		if (_Stats.TerrainCoarse > 0u) {
+			FrameProf::Add(FrameProf::S_V_Terrain_Coarse, double(_Stats.TerrainCoarse));
+		}
 	}
 
 	// The water field, after this frame's crater values: uploaded only when something changed.
@@ -16621,9 +18188,10 @@ static void Terrain_Prepare_Finish(GpuTerrainView const & view, bool world_view,
 		for (int i = 0; i < _SheetPages; ++i) {
 			in_view += (_SheetPageUse[i] == _PrepareSerial) ? 1 : 0;
 		}
-		DebugString("[HDTERRAIN] frame=%d %d ground sheets and %d pages of pictures take %d MB; at %dx the view's pictures lie on %d of %d pages and would fill %d%%, %u pictures placed, %d of them coarse, %u pages emptied, %d MB %s ahead (packed=%d MB unpacked=%d MB worker_total=%d MB ahead_req=%u hits=%u main_ram=%u main_disk=%u half=%u)\n",
-			view.FrameNumber, int(_SheetRefs.size()), _HdLayerCount, int((int64_t(_HdLayerCount) * int64_t(HdTerrain::LAYER_BYTES) + _SheetCardBytes) >> 20),
-			_SheetDensity.Now(), in_view, _SheetPages, int(100.0f * HdTerrain::Page_Share(_SheetAreaSeen, _HdLayerCount, _SheetDensity.Now())),
+		DebugString("[HDTERRAIN] frame=%d %d ground sheets and %d pages (+%d pinned1x) of pictures take %d MB; at %dx the view's pictures lie on %d of %d pages (%d pool, %d/%d slots, %u evict, %d pinned, %u pin_hits) and would fill %d%%, %u pictures placed, %d of them coarse, %u pages emptied, %d MB %s ahead (packed=%d MB unpacked=%d MB worker_total=%d MB ahead_req=%u hits=%u main_ram=%u main_disk=%u half=%u)\n",
+			view.FrameNumber, int(_SheetRefs.size()), _HdLayerCount, _Pinned1xLayers, int((int64_t(_HdLayerCount) * int64_t(HdTerrain::LAYER_BYTES) + _SheetCardBytes + _Pinned1xCardBytes) >> 20),
+			_SheetDensity.Now(), in_view, _SheetPages, _BasePoolLayers, _BasePool.Occupied_Count(), _BasePool.Capacity(), _SheetPoolEvictions, int(_Pinned1xPlaces.size()), _SheetPinnedHits,
+			int(100.0f * HdTerrain::Page_Share(_SheetAreaSeen, _HdLayerCount, _SheetDensity.Now())),
 			_HdUploadedTiles, int(_SheetCoarse.size()), _SheetPagesEmptied, int(_SheetReadAhead.Bytes_Held() >> 20), _SheetPacked ? "held" : "read",
 			int(_SheetReadAhead.Bytes_Packed() >> 20), int(_SheetReadAhead.Bytes_Unpacked() >> 20),
 			int(_SheetReadAhead.Bytes_Worker_Unpacked() >> 20), _SheetAheadRequests,
@@ -16775,7 +18343,7 @@ void GpuTerrain_End_Recording(void)
 		static_assert(sizeof(TerrainInstance) == 12 * sizeof(float), "gpugrass.cpp reads terrain instances as 12 floats");
 		FrameProf::Scope prof_grass(FrameProf::S_Grass);
 		GpuGrass_Prepare(reinterpret_cast<float const *>(_TerrainInstances.data()), uint32_t(_TerrainInstances.size()),
-			_GroundOn && Options.GrassBlades && !_PreparedCompareFrame && !_CurrentView.SnowTheatre,
+			_GroundOn && !_SheetsOn && Options.GrassBlades && !_PreparedCompareFrame && !_CurrentView.SnowTheatre,
 			reinterpret_cast<float const *>(_SoftGrassInstances.data()), uint32_t(_SoftGrassInstances.size()));
 	}
 	GpuSprite_End_Recording();
@@ -17141,10 +18709,11 @@ void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t
 		int const tex_rows = Sun_Tex_Rows(side_s, _SunFineTexSoft);
 		float const grad_v = (soft_ok && _SunFineTexSoft) ? (float(2 * side_s * SunShadow::FINE + SUN_GUARD_ROWS) / float(tex_rows)) : 0.0f;
 		float const soft_slope_gain = _CurrentView.SnowTheatre ? 0.22f : 0.26f;
+		bool const cliff_ground_ao = Options.Cliffs3D && (sun_ok || face_ok || soft_ok) && bgfx::isValid(_SunFineTex);
 		float const soft_params[4] = {
 			soft_ok ? 1.0f : 0.0f,
 			soft_ok ? soft_slope_gain : 0.0f,
-			0.0f,
+			cliff_ground_ao ? 1.0f : 0.0f,
 			grad_v
 		};
 		mat_ground[7] = face_ok ? ML::FACE_TILT : 0.0f;
@@ -17152,6 +18721,13 @@ void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t
 		SunShadow::State sun_state = _SunShadowState;
 		sun_state.On = sun_ok;
 		SunShadow::Pack_Uniforms(sun_state, _SunGround.Side, true, sun_params, _SunGround.Marks);
+		float const snow_shade = (Scen != nullptr && Scen->Theater == THEATER_SNOW) ? 1.0f : 0.0f;
+		float const sun_page[4] = { float(SunShadow::FINE) / float(tex_rows), float(side_s * SunShadow::FINE + SUN_GUARD_ROWS) / float(tex_rows), snow_shade, _SunShadowState.Shelter };
+		_SunOccReady = sun_ok && bgfx::isValid(_SunFineTex);
+		if (_SunOccReady) {
+			std::copy(sun_params, sun_params + 16, _SunOccParams);
+			std::copy(sun_page, sun_page + 4, _SunOccPage);
+		}
 		float ramp_params[21 * 4];
 		for (int r = 0; r < 21; ++r) {
 			for (int c = 0; c < 4; ++c) {
@@ -17179,9 +18755,15 @@ void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t
 		float relief_params[HdTerrain::ROLE_COUNT * 4];
 		Sheets_Fill_Relief(cam_zoom, relief_params);
 
-		auto bind_terrain_common = [&]() {
+		auto bind_terrain_common = [&](bool pinned_1x) {
+			bool const use_pinned = pinned_1x && _SheetsOn && bgfx::isValid(_Pinned1xAtlas) && bgfx::isValid(_Pinned1xTileAtlas);
 			bgfx::setUniform(_TerrainParams, terrain_params);
-			bgfx::setUniform(_LutParams, lut_params);
+			if (use_pinned) {
+				float const pinned_lut[4] = { lut_params[0], lut_params[1], 1.0f / float(_Pinned1xRg8W), 1.0f / float(_Pinned1xRg8H) };
+				bgfx::setUniform(_LutParams, pinned_lut);
+			} else {
+				bgfx::setUniform(_LutParams, lut_params);
+			}
 			bgfx::setUniform(_EdgeBoxParams, edge_params);
 			bgfx::setUniform(_EdgeFadeParams, edge_params + 4);
 			bgfx::setUniform(_WaterParams, water_params, 16);
@@ -17201,16 +18783,28 @@ void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t
 				bgfx::setTexture(11, _SheetNoiseSampler, _SheetNoiseTex, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 				bgfx::setUniform(_StillParams, still_params, 2);
 				bgfx::setUniform(_SheetReliefParams, relief_params, HdTerrain::ROLE_COUNT);
-				bgfx::setUniform(_SheetParams, sheet_params, SHEET_PARAMS);
+				if (use_pinned) {
+					float pinned_sheet_params[SHEET_PARAMS * 4];
+					std::copy(std::begin(sheet_params), std::end(sheet_params), pinned_sheet_params);
+					pinned_sheet_params[(HdTerrain::ROLE_COUNT + 4) * 4 + 3] = 1.0f;	// SHEET_LOOK(4).w: page density = 1x (2048px page side)
+					pinned_sheet_params[(HdTerrain::ROLE_COUNT + 12) * 4 + 3] = 1.0f;	// SHEET_LOOK(12).w: view density = 1x (lod 0)
+					bgfx::setUniform(_SheetParams, pinned_sheet_params, SHEET_PARAMS);
+					float plants_off[3 * 4];
+					std::copy(std::begin(_PlantsNow), std::end(_PlantsNow), plants_off);
+					plants_off[7] = 0.0f;
+					bgfx::setUniform(_PlantsParams, plants_off, 3);
+				} else {
+					bgfx::setUniform(_SheetParams, sheet_params, SHEET_PARAMS);
+					bgfx::setUniform(_PlantsParams, _PlantsNow, 3);
+				}
 				bgfx::setUniform(_MotionParams, motion_params, MotionMap::PARAM_ROWS);
 				bgfx::setUniform(_GrowthLightParams, growth_params, GrowthLight::PARAM_ROWS);
 				bgfx::setUniform(_SurfParams, surf_params, WaterSurf::PARAM_ROWS);
-				bgfx::setUniform(_PlantsParams, _PlantsNow, 3);
 			} else {
 				bgfx::setTexture(11, _GvarDetailSampler, bgfx::isValid(_GvarDetailTex) ? _GvarDetailTex : _TileAtlas,
 					bgfx::isValid(_GvarDetailTex) ? BGFX_SAMPLER_NONE : point_clamp);
 			}
-			bgfx::setTexture(0, _TileAtlasSampler, _TileAtlas, point_clamp);
+			bgfx::setTexture(0, _TileAtlasSampler, use_pinned ? _Pinned1xTileAtlas : _TileAtlas, point_clamp);
 			bgfx::setTexture(1, _LightRtSampler, _RtLight, point_clamp);
 			bgfx::setTexture(2, _BandRemapSampler, true_colour ? _BandSmoothTex : _BandRemapTex, point_clamp);
 			bgfx::setTexture(3, _PaletteLutSampler, true_colour ? _PaletteLutTcTex : _PaletteLutTex, point_clamp);
@@ -17246,12 +18840,7 @@ void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t
 			bgfx::setUniform(_LatFringeParams, _LatFringe, 10);
 			bgfx::setUniform(_SunShadowParams, sun_params, 4);
 			bgfx::setUniform(_SoftTerrainParams, soft_params);
-			{
-				// u_sunPage: x the fine page's rows per cell over the texture's rows, y where the deck page begins (0 .. 1), z 1 in the snow theatre (a shadow keeps the sky's blue), w the shade under a deck (SunShadow::State Shelter).
-				float const snow_shade = (Scen != nullptr && Scen->Theater == THEATER_SNOW) ? 1.0f : 0.0f;
-				float const page[4] = { float(SunShadow::FINE) / float(tex_rows), float(side_s * SunShadow::FINE + SUN_GUARD_ROWS) / float(tex_rows), snow_shade, _SunShadowState.Shelter };
-				bgfx::setUniform(_SunPageParams, page);
-			}
+			bgfx::setUniform(_SunPageParams, sun_page);
 			if (sun_ok || face_ok || soft_ok) {
 				bgfx::setTexture(12, _SunOccSampler, _SunFineTex, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 			} else {
@@ -17292,7 +18881,7 @@ void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t
 				if (AA3D::Hardware_Aniso_Enabled(aniso_mode)) {
 					hd_flags |= BGFX_SAMPLER_MIN_ANISOTROPIC | BGFX_SAMPLER_MAG_ANISOTROPIC;
 				}
-				bgfx::setTexture(13, _HdTileAtlasSampler, _HdTileAtlas, hd_flags);
+				bgfx::setTexture(13, _HdTileAtlasSampler, use_pinned ? _Pinned1xAtlas : _HdTileAtlas, hd_flags);
 				if (_SheetsOn) {
 					bgfx::setTexture(5, _SheetColourSampler, _SheetColourTex, hd_flags);
 					bgfx::setTexture(10, _SheetHeightSampler, _SheetHeightTex, hd_flags);
@@ -17324,7 +18913,7 @@ void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t
 			for (uint32_t cell_off = 0; cell_off < total_cells; cell_off += SOFT_MESH_BATCH_CELLS) {
 				uint32_t const batch_cells = std::min(SOFT_MESH_BATCH_CELLS, total_cells - cell_off);
 				bgfx::setState(mstate);
-				bind_terrain_common();
+				bind_terrain_common(false);
 				bgfx::setVertexBuffer(0, _SoftMeshVb, cell_off * uint32_t(SoftTerrain::VERTS_PER_CELL), batch_cells * uint32_t(SoftTerrain::VERTS_PER_CELL));
 				bgfx::setIndexBuffer(_SoftMeshIb, 0, batch_cells * uint32_t(SoftTerrain::INDICES_PER_CELL));
 				bgfx::submit(view_world, mesh_prog);
@@ -17354,7 +18943,7 @@ void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t
 				}
 			}
 			bgfx::setState(state);
-			bind_terrain_common();
+			bind_terrain_common(run.Pinned1x);
 			bgfx::setVertexBuffer(0, _QuadVb);
 			bgfx::setIndexBuffer(_QuadIb);
 			bgfx::setInstanceDataBuffer(_TerrainInstBuffer, run.Start, run.Count);
@@ -17747,6 +19336,29 @@ void GpuTerrain_Prepare_Tactical(GpuTerrainView const &)
 {
 }
 
+void GpuTerrain_Start_Read_Ahead(void)
+{
+}
+
+uint32_t GpuTerrain_Sun_Height_Revision(void)
+{
+	return 0u;
+}
+
+uint32_t GpuTerrain_Ground_Change_Revision(void)
+{
+	return 0u;
+}
+
+void GpuTerrain_Prepare_Fps(FpsViewState const &, FpsFrustum const &, GpuTerrainView const &)
+{
+}
+
+bool GpuTerrain_Get_Fps_Data(GpuFpsTerrainData &)
+{
+	return false;
+}
+
 void GpuTerrain_Drop_Fields(void)
 {
 }
@@ -17810,6 +19422,19 @@ bool GpuTerrain_Sun_Fine(SunShadow::Fine &)
 	return false;
 }
 
+bool GpuTerrain_Get_Sun_Occ(uint16_t &, float (&)[16], float (&)[4])
+{
+	return false;
+}
+
+void GpuTerrain_Get_Ground_Tone(float (&tone)[4])
+{
+	tone[0] = 0.48f;
+	tone[1] = 0.39f;
+	tone[2] = 0.24f;
+	tone[3] = 1.0f;
+}
+
 bool GpuTerrain_Want_Compare(int)
 {
 	return false;
@@ -17830,6 +19455,12 @@ void GpuTerrain_End_Recording(void)
 void GpuTerrain_On_Frame_End(uint32_t)
 {
 }
+
+int GpuTerrain_Cliff_Stage(int, int)
+{
+	return(0);
+}
+
 
 bool GpuTerrain_World_View_Active(void)
 {

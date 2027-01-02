@@ -77,6 +77,7 @@
 #include "scenario.h"
 #include "scheme.h"
 #include "shapeset.h"
+#include "shpmeta.h"
 #include "sun.h"
 #include "tc_engine_glue.h"
 #include "terrain.h"
@@ -88,6 +89,7 @@
 #include "trafficsignal.h"
 #include "unit.h"
 #include "unittype.h"
+#include "urbandirector.h"
 
 #include <algorithm>
 #include <cctype>
@@ -249,6 +251,13 @@ void TerrainTypeClass::Init(TheaterType theater)
 			char fullname[_MAX_FNAME+_MAX_EXT];
 			_makepath(fullname, NULL, NULL, terrain->Name(), Theater_Art_Suffix(terrain->Name(), theater));
 			terrain->ImageData = Terrain_Image(fullname);
+			if (terrain->ImageData == nullptr) {
+				char fallback[_MAX_FNAME+_MAX_EXT];
+				_makepath(fallback, NULL, NULL, terrain->Name(), Theater_Art_Suffix(terrain->Name(), THEATER_TEMPERATE));
+				if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(fullname, fallback)) {
+					terrain->RadarColor = RGBClass(meta->Color0.R, meta->Color0.G, meta->Color0.B);
+				}
+			}
 		}
 	}
 }
@@ -401,6 +410,18 @@ bool TerrainTypeClass::Read_INI(CCINIClass const & ini)
 		ShapeSet const * image = (ShapeSet const *)ImageData;
 		if (image) {
 			RadarColor = image->Get_Color(0);
+		} else if (Scen != NULL) {
+			char meta_name[MAX_PATH] = {};
+			char meta_fallback[MAX_PATH] = {};
+			if (IsTheater) {
+				_makepath(meta_name, NULL, NULL, Graphic_Name(), Theater_Art_Suffix(Graphic_Name(), Scen->Theater));
+				_makepath(meta_fallback, NULL, NULL, Graphic_Name(), Theater_Art_Suffix(Graphic_Name(), THEATER_TEMPERATE));
+			} else {
+				_makepath(meta_name, NULL, NULL, Graphic_Name(), ".SHP");
+			}
+			if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fallback)) {
+				RadarColor = RGBClass(meta->Color0.R, meta->Color0.G, meta->Color0.B);
+			}
 		}
 
 		IsAnimated = ini.Get_Bool(Name(), "IsAnimated", IsAnimated);
@@ -502,6 +523,10 @@ void const * TerrainTypeClass::Get_Image_Data(void) const
 				self->RadarColor = ((ShapeSet const *)ImageData)->Get_Color(0);
 				Tc32_On_Shp_Demand_Loaded(fullname, ImageData);
 			}
+		} else if (Scen != NULL) {
+			if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(fullname)) {
+				const_cast<TerrainTypeClass *>(this)->RadarColor = RGBClass(meta->Color0.R, meta->Color0.G, meta->Color0.B);
+			}
 		}
 	}
 	return(ImageData);
@@ -557,55 +582,87 @@ void TerrainTypeClass::Free_Living_Art(void)
 LivingRound::Moment TerrainTypeClass::Living_Moment(Cell const & cell) const
 {
 	ShapeSet const * const image = (ShapeSet const *)Get_Image_Data();
-	return(LivingRound::At(RenderInterp::Game_Seconds(), LivingSeconds, image != NULL ? image->Get_Count() / 2 : 0, cell.X, cell.Y));
+	int count = (image != NULL) ? image->Get_Count() : 0;
+	if (count == 0 && Scen != NULL) {
+		char meta_name[MAX_PATH] = {};
+		char meta_fallback[MAX_PATH] = {};
+		if (IsTheater) {
+			_makepath(meta_name, NULL, NULL, Graphic_Name(), Theater_Art_Suffix(Graphic_Name(), Scen->Theater));
+			_makepath(meta_fallback, NULL, NULL, Graphic_Name(), Theater_Art_Suffix(Graphic_Name(), THEATER_TEMPERATE));
+		} else {
+			_makepath(meta_name, NULL, NULL, Graphic_Name(), ".SHP");
+		}
+		if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fallback)) {
+			count = meta->Count;
+		}
+	}
+	return(LivingRound::At(RenderInterp::Game_Seconds(), LivingSeconds, count / 2, cell.X, cell.Y));
 }
 
 
 namespace {
 
-bool Query_Rail_Approach_Near(Cell const & cell, float & dist01)
+bool Query_Rail_Approach_Near(Cell const & cell, float & dist01, double & clock_s)
 {
 	dist01 = 1.0f;
-	std::vector<Cell> warned;
-	RailTraffic::Collect_Warning_Crossings(warned);
-	Cell nearest_crossing;
-	bool found_crossing = false;
-	int best_cross_dist = 99;
-	for (Cell const & wc : warned) {
-		int const d = std::max(abs(int(wc.X) - int(cell.X)), abs(int(wc.Y) - int(cell.Y)));
-		if (d <= 2 && d < best_cross_dist) {
-			best_cross_dist = d;
-			nearest_crossing = wc;
-			found_crossing = true;
+	double const shown_tick = static_cast<double>(Frame) - RenderInterp::Behind();
+	clock_s = std::max(0.0, shown_tick / static_cast<double>(TrafficSignal::CLOCK_TICKS));
+
+	UrbanDirectorMath::PresentationSnapshot const & snap = UrbanDirector::Get_Presentation_Snapshot();
+	if (snap.Cap != UrbanDirectorMath::Capability::Disabled) {
+		int const prop_h = Map.In_Radar(cell) ? static_cast<int>(Map[cell].Height) : 0;
+		int best_cross_dist = 99;
+		int best_ci = -1;
+		for (uint8_t ci = 0u; ci < snap.CrossingCount; ++ci) {
+			UrbanDirectorMath::CrossingRuntime const & rt = snap.CrossingStates[ci];
+			if ((rt.Flags & UrbanDirectorMath::XFLAG_ACTIVE) == 0u) {
+				continue;
+			}
+			UrbanDirectorMath::GradeCrossingDef const & def = snap.Crossings[ci];
+			Cell const cross_c(def.CellX, def.CellY);
+			if (Map.In_Radar(cell) && Map.In_Radar(cross_c)) {
+				int const dh = prop_h - static_cast<int>(Map[cross_c].Height);
+				if (dh < -2 || dh > 2) {
+					continue;
+				}
+			}
+			int dx = 0;
+			if (cell.X < def.SpanMinX) dx = def.SpanMinX - cell.X;
+			else if (cell.X > def.SpanMaxX) dx = cell.X - def.SpanMaxX;
+			int dy = 0;
+			if (cell.Y < def.SpanMinY) dy = def.SpanMinY - cell.Y;
+			else if (cell.Y > def.SpanMaxY) dy = cell.Y - def.SpanMaxY;
+			int const d = std::max(dx, dy);
+			if (d <= 3 && d < best_cross_dist) {
+				best_cross_dist = d;
+				best_ci = static_cast<int>(ci);
+			}
 		}
+		if (best_ci < 0) {
+			return(false);
+		}
+		UrbanDirectorMath::CrossingRuntime const & rt = snap.CrossingStates[static_cast<size_t>(best_ci)];
+		int const r = std::max(1, RailFX::CROSSING_APPROACH_CELLS);
+		if (rt.MinDistCells < 255u) {
+			dist01 = std::clamp(static_cast<float>(rt.MinDistCells) / static_cast<float>(r), 0.0f, 1.0f);
+		} else {
+			dist01 = 0.5f;
+		}
+		clock_s = std::max(0.0, (shown_tick - static_cast<double>(rt.WarnStartFrame)) / static_cast<double>(TrafficSignal::CLOCK_TICKS));
+		return(true);
 	}
 
-	int const r = RailFX::CROSSING_APPROACH_CELLS;
-	int best_train_dist = r + 1;
-	bool train_near = false;
-	for (int i = 0; i < Units.Count(); ++i) {
-		UnitClass const * u = Units[i];
-		if (u == nullptr || !u->IsActive || u->IsInLimbo || u->Strength <= 0 || u->Class == nullptr || !u->Class->IsTrain) {
-			continue;
-		}
-		Cell const uc = u->Get_Cell();
-		int const ref_x = found_crossing ? int(nearest_crossing.X) : int(cell.X);
-		int const ref_y = found_crossing ? int(nearest_crossing.Y) : int(cell.Y);
-		int const d = std::max(abs(int(uc.X) - ref_x), abs(int(uc.Y) - ref_y));
-		if (d <= r && d < best_train_dist) {
-			best_train_dist = d;
-			train_near = true;
+	// Fallback when UrbanDirector is disabled (Classic/non-urban map): zero-alloc 5x5 crossing check.
+	for (int dy = -2; dy <= 2; ++dy) {
+		for (int dx = -2; dx <= 2; ++dx) {
+			Cell const probe(static_cast<short>(cell.X + dx), static_cast<short>(cell.Y + dy));
+			if (Map.In_Radar(probe) && RailTraffic::Is_Crossing_Warning_Active(probe)) {
+				dist01 = 0.5f;
+				return(true);
+			}
 		}
 	}
-	if (!found_crossing && !train_near) {
-		return(false);
-	}
-	if (train_near) {
-		dist01 = std::clamp(static_cast<float>(best_train_dist) / static_cast<float>(r), 0.0f, 1.0f);
-	} else {
-		dist01 = 0.5f;
-	}
-	return(true);
+	return(false);
 }
 
 }
@@ -616,16 +673,21 @@ int TerrainTypeClass::Traffic_Signal_Frame(Cell const & cell, int body_frames) c
 	if (TrafficSignalMode == TrafficSignal::Mode::NONE || body_frames <= 1) {
 		return(0);
 	}
+	if (TrafficSignalMode == TrafficSignal::Mode::RAIL_BLOCK) {
+		return(TrafficSignal::Rail_Block_Frame(RailTraffic::Query_Block_Aspect_At(cell), body_frames));
+	}
 	bool rail_near = false;
 	float rail_dist01 = 1.0f;
+	double signal_clock_s = RenderInterp::Game_Seconds();
 	if (TrafficSignalMode == TrafficSignal::Mode::RAIL_GATE) {
-		rail_near = Query_Rail_Approach_Near(cell, rail_dist01);
+		rail_near = Query_Rail_Approach_Near(cell, rail_dist01, signal_clock_s);
+		return(TrafficSignal::Frame_Of(TrafficSignalMode, signal_clock_s, cell.X, cell.Y, body_frames, rail_near, rail_dist01));
 	}
 	int frame = 0;
 	if (RoadSignals::Pole_Frame(*this, cell, RoadSignals::Shown_Tick(), frame)) {
 		return(std::min(frame, body_frames - 1));
 	}
-	return(TrafficSignal::Frame_Of(TrafficSignalMode, RenderInterp::Game_Seconds(), cell.X, cell.Y, body_frames, rail_near, rail_dist01));
+	return(TrafficSignal::Frame_Of(TrafficSignalMode, signal_clock_s, cell.X, cell.Y, body_frames, rail_near, rail_dist01));
 }
 
 

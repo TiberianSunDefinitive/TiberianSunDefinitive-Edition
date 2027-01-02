@@ -15,6 +15,10 @@
 #include "horde.h"
 
 #include "shellsetup.h"
+#include "shellupdate.h"
+#include "cutscenepath.h"
+#include "updater/cutscene_pack.h"
+#include "updater/update_service.h"
 
 #include "accessoptions.h"
 #include "hudicon.h"
@@ -39,6 +43,8 @@
 #include "clipencoder.h"
 #include "clippacing.h"
 #include "cliprecorder.h"
+#include "perfmon.h"
+#include "perfmonmath.h"
 #include "clipring.h"
 #include "computerlevel.h"
 #include "commander.h"
@@ -5701,6 +5707,7 @@ enum OptionHitType {
 	OP_HOTKEYS,
 	OP_CAPTURE_OPEN_FOLDER,
 	OP_CAPTURE_OPEN_CLIPS_FOLDER,
+	OP_PERFMON_OPEN_LOGS,
 	OP_PLAYLIST_OPEN,
 	OP_PLAYLIST_CLOSE,
 	OP_PLAYLIST_TOGGLE,
@@ -5733,6 +5740,13 @@ enum OptionHitType {
 	OP_DEV_BENCH_COPY,
 	OP_DEV_BENCH_CLOSE,
 	OP_DEV_BENCH_SCROLL,
+	OP_UPDATE_AUTO,
+	OP_UPDATE_CHECK,
+	OP_UPDATE_VERIFY,
+	OP_CUTSCENES_LOCATE,
+	OP_CUTSCENES_AUTODETECT,
+	OP_CUTSCENES_DOWNLOAD,
+	OP_CUTSCENES_CLEAR,
 };
 
 enum OptionSettingType {
@@ -5852,6 +5866,7 @@ enum OptionSettingType {
 	OS_DEV_FLIGHT_DYNAMICS,
 	OS_DEV_VEHICLE_DYNAMICS,
 	OS_DEV_CLIFFJUMP,
+	OS_DEV_FPS_VIEW,
 	OS_DEV_BENCH_PROFILE,
 	OS_DEV_BENCH_RUN,
 	OS_DEV_RESET,
@@ -5904,6 +5919,13 @@ enum OptionSettingType {
 	OS_CAPTURE_REPLAY_BUFFER,
 	OS_CLOUD_BACKUP,
 	OS_EPIC_INVITES,
+	OS_PERFMON_MODE,
+	OS_PERFMON_CORNER,
+	OS_PERFMON_OPACITY,
+	OS_PERFMON_SCALE,
+	OS_PERFMON_SPIKE,
+	OS_PERFMON_AUTOLOG,
+	OS_PERFMON_LOG_NOW,
 };
 
 // The Developer page's sliders: what each one scales.
@@ -5972,6 +5994,13 @@ static char const * Option_Tip(int setting)
 		case OS_ANISO_MODE:			return("16x anisotropic filtering with selectable texture sharpness (Soft, Sharp, Crisp) on 3D surfaces and ground.");
 		case OS_WORLD_SSAA:			return("Renders the 3D battlefield at a higher internal resolution and downsamples it. Auto follows camera zoom and draws a little less while the graphics card cannot keep up.");
 		case OS_SHARPEN_3D:			return("Contrast-adaptive sharpening (FidelityFX CAS) on the 3D battlefield only; menus and text stay untouched.");
+		case OS_PERFMON_MODE:		return("Live overlay showing FPS, frame times, CPU/thread load, GPU views, memory, and network latency. Shift+F12 cycles modes.");
+		case OS_PERFMON_CORNER:		return("Which corner of the viewport the performance overlay anchors to.");
+		case OS_PERFMON_OPACITY:	return("Background opacity of the performance overlay card.");
+		case OS_PERFMON_SCALE:		return("Text and graph size of the performance overlay.");
+		case OS_PERFMON_SPIKE:		return("Marks frame intervals above this threshold as stutter spikes on the graph and in session logs.");
+		case OS_PERFMON_AUTOLOG:	return("Writes a CSV telemetry log and JSON summary to Debug\\PerfLogs for every match.");
+		case OS_PERFMON_LOG_NOW:	return("Starts or stops recording telemetry to Debug\\PerfLogs. Ctrl+Shift+F12 toggles logging.");
 		case OS_SHROUD_FEATHER:		return("How gradually explored ground fades into the black of unexplored ground.");
 		case OS_DETAIL:				return("Lower settings leave out some animations and draw fewer sparks, less smoke and simpler lasers.");
 		case OS_REFLECTIONS:		return("Water, wet ground and ice mirror what stands behind them.");
@@ -6106,6 +6135,7 @@ static char const * Option_Tip(int setting)
 		case OS_DEV_FLIGHT_DYNAMICS:return("Aircraft inertia, smooth 3D attitude, terrain look-ahead, separation, wind drift, and ballistic crash arcs. On by default in Definitive skirmish and multiplayer.");
 		case OS_DEV_VEHICLE_DYNAMICS:return("Ground vehicle payload mass, momentum hill torque, traction on mud and ice, hover drift, walker gait, and 3D suspension/recoil. On by default in Definitive skirmish and multiplayer.");
 		case OS_DEV_CLIFFJUMP:		return("Ten clicks in a row on the ground below a cliff send your soldier over its edge to his death. Off: he never jumps.");
+		case OS_DEV_FPS_VIEW:		return("Experimental first-person view. Press \\ to toggle in a match, Tab to switch Free-Roam and Unit POV, Esc to exit.");
 		case OS_DEV_BENCH_PROFILE:	return("The kind of network connection the test below imitates, from a clean one to one that drops out.");
 		case OS_WORLD_SHARPEN:		return("Makes the zoomed-in battlefield crisper, only while the camera zoom magnifies it and in Developer mode. Menus and the sidebar stay as they are.");
 		default:					break;
@@ -6408,6 +6438,7 @@ class OptionsScreenClass : public ShellScreenClass
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual bool Quiet_Tick(int id, int arg) const override;
 		virtual bool Tick(DWORD now) override;
+		virtual int Poll(void) override;
 		virtual void Place_Tip(ShellTipType const & tip, float w, float h, float bw, float bh, float & x, float & y) const override;
 
 	private:
@@ -6436,6 +6467,8 @@ class OptionsScreenClass : public ShellScreenClass
 
 		bool InGame;
 		bool Networked;
+		uint64_t UpdateRevision = 0;
+		uint64_t CutscenePackRevision = 0;
 		int Speed;
 		int InitialSpeed;
 		int LatencyFudge;
@@ -8586,6 +8619,37 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			}
 			Row_Cycler(canvas, cx, y, cw, "Auto-save", buffer, OS_AUTOSAVE);
 
+			if (!InGame) {
+				UpdateSnapshot const upd = UpdateService::Instance().Snapshot();
+				UpdateRevision = upd.revision;
+				y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "UPD", "GAME UPDATES", SHELL_AMBER, 3);
+
+				Row(canvas, cx, y, cw, "Check for updates on startup");
+				Row_Tip(cx, y, cw, "Automatically check for game updates on the main menu.");
+				Toggle(canvas, cx + cw - 32.0f - 96.0f, y + 26.0f, upd.auto_check_enabled, OP_UPDATE_AUTO, 0, true);
+				Row_Rule(canvas, cx + 32.0f, y + 98.0f, cw - 64.0f);
+				y += 100.0f;
+
+				std::string upd_label = "Game updates";
+				if (upd.has_update && !upd.latest_release_id.empty()) {
+					upd_label = "Update " + upd.latest_release_id + " available";
+				} else if (upd.update_checked && upd.phase == UpdatePhase::UpToDate) {
+					upd_label = "Up to date";
+				}
+				Row(canvas, cx, y, cw, upd_label.c_str());
+				Row_Tip(cx, y, cw, "Check for a newer version of the game.");
+				Button(canvas, cx + cw - 32.0f - 440.0f, y + 18.0f, 440.0f, 64.0f,
+					upd.has_update ? "VIEW UPDATE" : "CHECK FOR UPDATES", OP_UPDATE_CHECK, 0, upd.has_update);
+				Row_Rule(canvas, cx + 32.0f, y + 98.0f, cw - 64.0f);
+				y += 100.0f;
+
+				Row(canvas, cx, y, cw, "Game files");
+				Row_Tip(cx, y, cw, "Check installed files and repair any that are missing or damaged.");
+				Button(canvas, cx + cw - 32.0f - 440.0f, y + 18.0f, 440.0f, 64.0f, "VERIFY & REPAIR", OP_UPDATE_VERIFY, 0, false);
+				Row_Rule(canvas, cx + 32.0f, y + 98.0f, cw - 64.0f);
+				y += 100.0f;
+			}
+
 			// Skirmish and the campaign only; a match a cheat was ever on in stays unrated.
 			char const * refusal = Cheat_Rows_Refusal(InGame);
 			float const cheat_y = SHELL_BODY_Y;
@@ -8607,6 +8671,60 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				static char const * const conn_names[4] = {"Normal", "Buffered (+10)", "High (+20)", "Maximum (+30)"};
 				float ny = Group(canvas, c2, GroupEnd + 16.0f + OPTIONS_NEXT_GROUP, cw, "NET", "NETWORK", SHELL_BLUE, 1);
 				Row_Cycler(canvas, c2, ny, cw, "Connection", conn_names[std::clamp(LatencyFudge, 0, 3)], OS_CONNECTION);
+			}
+			if (!InGame) {
+				CutscenePath::Resolution const mv = CutscenePath::Current_Resolution();
+				CutscenePack::Snapshot const pk = CutscenePack::Service::Instance().Get_Snapshot();
+				CutscenePackRevision = pk.revision;
+				bool const pk_busy = pk.Is_Busy();
+				bool const picker_ok = CutscenePath::Is_Folder_Picker_Allowed();
+				bool const has_url = !CutscenePath::Effective_Pack_Url(CutscenePath::Global()).empty();
+				bool const has_ext = !mv.external_dir.empty();
+
+				float cy = Group(canvas, c2, GroupEnd + 16.0f + OPTIONS_NEXT_GROUP, cw, "MOV", "CUTSCENES", SHELL_AMBER, 3);
+				std::string status_text = (mv.status == CutscenePath::MovieStatus::External)
+					? ("External: " + CutscenePath::Shorten_Path_For_Display(mv.external_dir, 32))
+					: mv.status_label;
+				unsigned status_col = (mv.status == CutscenePath::MovieStatus::NotInstalled) ? SHELL_AMBER : SHELL_GREEN;
+				if (pk_busy) {
+					if (pk.bytes_total > 0) {
+						unsigned long long const pct = static_cast<unsigned long long>((pk.bytes_done * 100ULL) / pk.bytes_total);
+						status_text = "Downloading " + std::to_string(pct) + "%";
+					} else {
+						status_text = pk.stage_label.empty() ? "Downloading..." : pk.stage_label;
+					}
+					status_col = SHELL_WHITE;
+				} else if (pk.phase == CutscenePack::Phase::Error) {
+					status_text = "Download failed";
+					status_col = SHELL_RED;
+				}
+				Row(canvas, c2, cy, cw, "Status");
+				if (mv.status == CutscenePath::MovieStatus::External) {
+					Row_Tip(c2, cy, cw, mv.external_dir.c_str());
+				} else if (pk.phase == CutscenePack::Phase::Error && !pk.error_message.empty()) {
+					Row_Tip(c2, cy, cw, pk.error_message.c_str());
+				} else {
+					Row_Tip(c2, cy, cw, "Current cutscene source (local, external, or missing).");
+				}
+				canvas.Text(c2 + cw - 32.0f, cy + 36.0f, status_text.c_str(), SHELL_FONT_MONO, 22.0f, status_col, SHELL_ALIGN_RIGHT, 0.08f);
+				Row_Rule(canvas, c2 + 32.0f, cy + 98.0f, cw - 64.0f);
+				cy += 100.0f;
+
+				float const half_w = (cw - 64.0f - 16.0f) * 0.5f;
+				float const bx1 = c2 + 32.0f;
+				float const bx2 = bx1 + half_w + 16.0f;
+				Button(canvas, bx1, cy + 18.0f, half_w, 64.0f, "LOCATE FOLDER", OP_CUTSCENES_LOCATE, 0, false, picker_ok && !pk_busy);
+				Tip(bx1, cy + 18.0f, half_w, 64.0f, picker_ok ? "Locate cutscenes folder." : "Disabled in unattended/background mode.");
+				Button(canvas, bx2, cy + 18.0f, half_w, 64.0f, "AUTO-DETECT", OP_CUTSCENES_AUTODETECT, 0, false, !pk_busy);
+				Tip(bx2, cy + 18.0f, half_w, 64.0f, "Detect standard Tiberian Sun cutscene folders.");
+				Row_Rule(canvas, c2 + 32.0f, cy + 98.0f, cw - 64.0f);
+				cy += 100.0f;
+
+				Button(canvas, bx1, cy + 18.0f, half_w, 64.0f, pk_busy ? "CANCEL DOWNLOAD" : "DOWNLOAD PACK", OP_CUTSCENES_DOWNLOAD, 0, has_url && !pk_busy, pk_busy || has_url);
+				Tip(bx1, cy + 18.0f, half_w, 64.0f, pk_busy ? "Cancel active cutscene pack download." : (has_url ? "Download configured cutscene pack." : "Set [Movies] PackURL in SUN.INI or -MOVIEPACKURL."));
+				Button(canvas, bx2, cy + 18.0f, half_w, 64.0f, "CLEAR LINK", OP_CUTSCENES_CLEAR, 0, false, has_ext && !pk_busy);
+				Tip(bx2, cy + 18.0f, half_w, 64.0f, "Clear external cutscenes link.");
+				cy += 100.0f;
 			}
 			break;
 		}
@@ -8712,6 +8830,29 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 					snprintf(buffer, sizeof(buffer), "%d%%", sharpen3d);
 				}
 				Row_Slider(canvas, c2, y, cw, "3D sharpening", AA3D::Sharpen_Fraction(sharpen3d), OS_SHARPEN_3D, buffer);
+
+				y = Group(canvas, c2, y + OPTIONS_NEXT_GROUP, cw, "MON", "PERFORMANCE MONITOR", SHELL_BLUE, 8);
+				Row_Cycler(canvas, c2, y, cw, "Performance overlay", PerfMonMath::Mode_Label(PerfMonOptions.Mode), OS_PERFMON_MODE);
+				Row_Cycler(canvas, c2, y, cw, "Overlay corner", PerfMonMath::Corner_Label(PerfMonOptions.Corner), OS_PERFMON_CORNER);
+				int const pm_opacity = PerfMonMath::Clamp_Opacity(PerfMonOptions.Opacity);
+				snprintf(buffer, sizeof(buffer), "%d%%", pm_opacity);
+				Row_Slider(canvas, c2, y, cw, "Overlay opacity", static_cast<float>(pm_opacity - 50) / 50.0f, OS_PERFMON_OPACITY, buffer);
+				snprintf(buffer, sizeof(buffer), "%d%%", PerfMonMath::Clamp_Scale(PerfMonOptions.Scale));
+				Row_Cycler(canvas, c2, y, cw, "Overlay scale", buffer, OS_PERFMON_SCALE);
+				int const pm_spike = PerfMonMath::Clamp_Spike_Threshold(PerfMonOptions.SpikeThresholdMs);
+				if (pm_spike <= 0) {
+					strcpy(buffer, "Off");
+				} else {
+					snprintf(buffer, sizeof(buffer), "%d ms", pm_spike);
+				}
+				Row_Cycler(canvas, c2, y, cw, "Spike threshold", buffer, OS_PERFMON_SPIKE);
+				Row_Toggle(canvas, c2, y, cw, "Auto-log matches", PerfMonOptions.AutoLog, OS_PERFMON_AUTOLOG);
+				bool const pm_logging = PerfMon::Is_Logging();
+				Row_Toggle(canvas, c2, y, cw, "Log performance now", pm_logging, OS_PERFMON_LOG_NOW, pm_logging ? "REC" : nullptr);
+				Row(canvas, c2, y, cw, "Perf logs folder");
+				Row_Tip(c2, y, cw, "Opens Debug\\PerfLogs where CSV logs and JSON summaries are saved.");
+				Button(canvas, c2 + cw - 32.0f - 360.0f, y + 18.0f, 360.0f, 64.0f, "OPEN FOLDER", OP_PERFMON_OPEN_LOGS, 0, false);
+				y += 100.0f;
 			} else if (VideoPage == 1) {
 				float y = Group(canvas, cx, SHELL_BODY_Y, cw, "QLT", "WORLD AND EFFECTS", SHELL_BLUE, 12);
 				char const * const detail[] = {"Low", "Medium", "High"};
@@ -9092,12 +9233,12 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				snprintf(buffer, sizeof(buffer), "%d%%", (int)std::lround(value * 100.0f));
 				Row_Slider(canvas, x, y, cw, Dev_Look_Label(group), value / DEVLOOK_MAX, OS_DEV_LOOK + group, buffer, true, row_height);
 			};
-			float const light_row = 69.0f;
+			float const light_row = 67.0f;
 			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "LGT", "LIGHT AND SHADING", SHELL_AMBER, (int)std::size(light_rows), light_row);
 			for (int group : light_rows) look_row(cx, y, group, light_row);
 
-			float const tools_row = 66.0f;
-			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "DBG", "TOOLS", SHELL_WHITE, 8, tools_row);
+			float const tools_row = 63.0f;
+			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "DBG", "TOOLS", SHELL_WHITE, 9, tools_row);
 			Row_Toggle(canvas, cx, y, cw, "Frame stats overlay", DevOptions.FrameStats, OS_DEV_STATS, nullptr, true, tools_row);
 			Row_Toggle(canvas, cx, y, cw, "Log stuck infantry animations", DevOptions.InfantryAnimLog, OS_DEV_ANIMLOG, "Log", true, tools_row);
 			Row_Toggle(canvas, cx, y, cw, "HTOL demo", DevOptions.HtolDemo, OS_DEV_HTOL, nullptr, true, tools_row);
@@ -9105,6 +9246,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row_Toggle(canvas, cx, y, cw, "Flight dynamics", DevOptions.FlightDynamics, OS_DEV_FLIGHT_DYNAMICS, nullptr, true, tools_row);
 			Row_Toggle(canvas, cx, y, cw, "Ground vehicle dynamics", DevOptions.VehicleDynamics, OS_DEV_VEHICLE_DYNAMICS, nullptr, true, tools_row);
 			Row_Toggle(canvas, cx, y, cw, "Soldiers jump off cliffs", DevOptions.CliffJump, OS_DEV_CLIFFJUMP, nullptr, true, tools_row);
+			Row_Toggle(canvas, cx, y, cw, "First-person view", DevOptions.FpsView, OS_DEV_FPS_VIEW, "Proto", true, tools_row);
 			Row(canvas, cx, y + (tools_row - 100.0f) * 0.5f, cw, "Every scale to 100%");
 			Row_Tip(cx, y, cw, "Puts every slider on this page back to the normal look.", tools_row);
 			Button(canvas, cx + cw - 32.0f - 360.0f, y + (tools_row - 50.0f) * 0.5f, 360.0f, 50.0f, "RESET ALL", OP_SETTING, OS_DEV_RESET, false);
@@ -9714,6 +9856,9 @@ void OptionsScreenClass::Drag(int id, int arg, float fraction)
 			AA3DOptions.Sharpen3D = AA3D::Clamp_Sharpen((int)std::lround(fraction * (100.0f / AA3D::SHARPEN_STEP)) * AA3D::SHARPEN_STEP);
 			Backend_Set_AA3D(AA3DOptions.AntiAliasMode, AA3DOptions.AnisoMode, AA3DOptions.Sharpen3D);
 			break;
+		case OS_PERFMON_OPACITY:
+			PerfMonOptions.Opacity = PerfMonMath::Clamp_Opacity(50 + static_cast<int>(std::lround(fraction * 10.0f)) * 5);
+			break;
 		case OS_MUSIC:
 		case OS_SOUND:
 		case OS_VOICE:
@@ -9832,6 +9977,9 @@ void OptionsScreenClass::Wheel(int id, int arg, int steps)
 			AA3DOptions.Sharpen3D = AA3D::Clamp_Sharpen(AA3DOptions.Sharpen3D + steps * AA3D::SHARPEN_STEP);
 			Backend_Set_AA3D(AA3DOptions.AntiAliasMode, AA3DOptions.AnisoMode, AA3DOptions.Sharpen3D);
 			break;
+		case OS_PERFMON_OPACITY:
+			PerfMonOptions.Opacity = PerfMonMath::Clamp_Opacity(PerfMonOptions.Opacity + steps * 5);
+			break;
 		case OS_MUSIC:
 			Set_Level(arg, (int)std::lround(Options.ScoreVolume * 10.0f) + steps, false);
 			break;
@@ -9893,6 +10041,10 @@ void OptionsScreenClass::Wheel(int id, int arg, int steps)
 		case OS_ANTI_ALIAS:
 		case OS_ANISO_MODE:
 		case OS_WORLD_SSAA:
+		case OS_PERFMON_MODE:
+		case OS_PERFMON_CORNER:
+		case OS_PERFMON_SCALE:
+		case OS_PERFMON_SPIKE:
 		case OS_AUTOSAVE:
 		case OS_CONNECTION:
 		case OS_NET_RELAYMODE:
@@ -9956,6 +10108,11 @@ void OptionsScreenClass::Change(int setting, int direction)
 
 		case OS_DEV_CLIFFJUMP:
 			DevOptions.CliffJump = !DevOptions.CliffJump;
+			break;
+
+		case OS_DEV_FPS_VIEW:
+			DevOptions.FpsView = !DevOptions.FpsView;
+			Dev_Apply_Fps_View();
 			break;
 
 		case OS_DEV_RESET:
@@ -10195,6 +10352,40 @@ void OptionsScreenClass::Change(int setting, int direction)
 		case OS_SHARPEN_3D:
 			AA3DOptions.Sharpen3D = AA3D::Step_Sharpen(AA3DOptions.Sharpen3D, direction);
 			Backend_Set_AA3D(AA3DOptions.AntiAliasMode, AA3DOptions.AnisoMode, AA3DOptions.Sharpen3D);
+			break;
+
+		case OS_PERFMON_MODE:
+			PerfMonOptions.Mode = ((PerfMonMath::Clamp_Mode(PerfMonOptions.Mode) + direction) % static_cast<int>(PerfMonMath::Mode::Count)
+				+ static_cast<int>(PerfMonMath::Mode::Count)) % static_cast<int>(PerfMonMath::Mode::Count);
+			PerfMon::Apply_Options();
+			break;
+
+		case OS_PERFMON_CORNER:
+			PerfMonOptions.Corner = ((PerfMonMath::Clamp_Corner(PerfMonOptions.Corner) + direction) % static_cast<int>(PerfMonMath::Corner::Count)
+				+ static_cast<int>(PerfMonMath::Corner::Count)) % static_cast<int>(PerfMonMath::Corner::Count);
+			PerfMon::Apply_Options();
+			break;
+
+		case OS_PERFMON_OPACITY:
+			PerfMonOptions.Opacity = PerfMonMath::Clamp_Opacity(PerfMonOptions.Opacity + direction * 5);
+			break;
+
+		case OS_PERFMON_SCALE:
+			PerfMonOptions.Scale = PerfMonMath::Step_Scale(PerfMonOptions.Scale, direction);
+			PerfMon::Apply_Options();
+			break;
+
+		case OS_PERFMON_SPIKE:
+			PerfMonOptions.SpikeThresholdMs = PerfMonMath::Step_Spike_Threshold(PerfMonOptions.SpikeThresholdMs, direction);
+			PerfMon::Apply_Options();
+			break;
+
+		case OS_PERFMON_AUTOLOG:
+			PerfMonOptions.AutoLog = !PerfMonOptions.AutoLog;
+			break;
+
+		case OS_PERFMON_LOG_NOW:
+			PerfMon::Toggle_Logging();
 			break;
 
 		case OS_DAMAGE_DETAIL:
@@ -10730,7 +10921,25 @@ bool OptionsScreenClass::Tick(DWORD now)
 			return(true);
 		}
 	}
+	if (!InGame && Section == OPS_GAME) {
+		uint64_t const rev = UpdateService::Instance().Revision();
+		uint64_t const pk_rev = CutscenePack::Service::Instance().Revision();
+		if (rev != UpdateRevision || pk_rev != CutscenePackRevision) {
+			UpdateRevision = rev;
+			CutscenePackRevision = pk_rev;
+			return(true);
+		}
+	}
 	return(false);
+}
+
+
+int OptionsScreenClass::Poll(void)
+{
+	if (!InGame && UpdateService::Instance().Is_Exit_Requested()) {
+		return(0);
+	}
+	return(-1);
 }
 
 
@@ -10836,6 +11045,69 @@ int OptionsScreenClass::Click(int id, int arg, int direction)
 			}
 			break;
 
+		case OP_UPDATE_AUTO:
+			if (!InGame) {
+				UpdateService::Instance().Set_Auto_Check_Enabled(!UpdateService::Instance().Snapshot().auto_check_enabled);
+			}
+			break;
+
+		case OP_UPDATE_CHECK:
+			if (!InGame) {
+				bool const exit_now = UpdateService::Instance().Snapshot().has_update
+					? Shell_Update_Run_Available()
+					: Shell_Update_Run_Check();
+				if (exit_now || UpdateService::Instance().Is_Exit_Requested()) {
+					return(0);
+				}
+			}
+			break;
+
+		case OP_UPDATE_VERIFY:
+			if (!InGame) {
+				if (Shell_Update_Run_Verify() || UpdateService::Instance().Is_Exit_Requested()) {
+					return(0);
+				}
+			}
+			break;
+
+		case OP_CUTSCENES_LOCATE:
+			if (!InGame && CutscenePath::Is_Folder_Picker_Allowed()) {
+				OwnerDraw::Release_Mouse();
+				std::string const picked = CutscenePath::Pick_Cutscenes_Folder_Dialog(MainWindow);
+				OwnerDraw::Capture_Mouse();
+				Keyboard->Clear();
+				if (!picked.empty()) {
+					CutscenePath::Set_External_Path_And_Reload(picked);
+				}
+				Dirty = true;
+			}
+			break;
+
+		case OP_CUTSCENES_AUTODETECT:
+			if (!InGame) {
+				CutscenePath::Auto_Detect_And_Link();
+				Dirty = true;
+			}
+			break;
+
+		case OP_CUTSCENES_DOWNLOAD:
+			if (!InGame) {
+				if (CutscenePack::Service::Instance().Get_Snapshot().Is_Busy()) {
+					CutscenePack::Service::Instance().Cancel();
+				} else {
+					CutscenePack::Service::Instance().Start_Download();
+				}
+				Dirty = true;
+			}
+			break;
+
+		case OP_CUTSCENES_CLEAR:
+			if (!InGame) {
+				CutscenePath::Clear_External_Link();
+				Dirty = true;
+			}
+			break;
+
 		case OP_HOTKEYS:
 			// The key editor is still the dialog. On the front end it is drawn at the size its
 			// art was made for; over a game it keeps the game's display mode.
@@ -10856,6 +11128,10 @@ int OptionsScreenClass::Click(int id, int arg, int direction)
 
 		case OP_CAPTURE_OPEN_CLIPS_FOLDER:
 			ClipCapture_Open_Folder();
+			break;
+
+		case OP_PERFMON_OPEN_LOGS:
+			PerfMon::Open_Logs_Folder();
 			break;
 
 		case OP_REPLIES_OPEN:
@@ -11356,6 +11632,20 @@ void Shell_Options_Holo_Shoot(char const * folder)
 		screen.Commit();
 	}
 	Options.Save_Settings();
+}
+
+
+void Shell_Options_Updater_Holo_Shoot(char const * folder)
+{
+	if (folder == nullptr || folder[0] == '\0') {
+		return;
+	}
+	OptionsScreenClass screen(false);
+	HoloShellClass::Get().Freeze(Holo_Shot_Clock());
+	screen.Begin();
+	screen.Holo_Shot_Passes(48);
+	screen.Holo_Shot_Still(folder, "updater_options_gdi");
+	screen.End();
 }
 
 

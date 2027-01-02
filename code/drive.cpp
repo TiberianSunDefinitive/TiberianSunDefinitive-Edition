@@ -76,6 +76,7 @@
 #include "chasemomentum.h"
 #include "classlist.h"
 #include "drivestop.h"
+#include "elevrail.h"
 #include "rulegate.h"
 #include "reversemove.h"
 #include "foot.h"
@@ -88,6 +89,7 @@
 #include "overtype.h"
 #include "partsys.h"
 #include "railtraffic.h"
+#include "roadtraffic.h"
 #include "renderinterp.h"
 #include "rules.h"
 #include "savestream.h"
@@ -484,7 +486,7 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Move_To(Coord to)
 	if (LinkedTo->StunDuration <= 0) {
 		DestinationCoord = to;
 		if (Coord(to) != COORD_NONE) {
-			if (Map[to].IsUnderBridge) {
+			if (Map[to].IsUnderBridge && (!Map[to].Is_Overlay_Elevated_Rail() || LinkedTo->TClass->IsTrain)) {
 				DestinationCoord.Z += Map[to].Bridge_Height_Leptons(to);
 			}
 
@@ -735,7 +737,7 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 		if (nav != NULL) {
 			Coord target_coord = nav->Destination_Coord();
 			if (target_coord != COORD_NONE) {
-				if (Map[target_coord].IsUnderBridge) {
+				if (Map[target_coord].IsUnderBridge && (!Map[target_coord].Is_Overlay_Elevated_Rail() || LinkedTo->TClass->IsTrain)) {
 					target_coord.Z += Map[target_coord].Bridge_Height_Leptons(target_coord);
 				}
 				if (DestinationCoord != target_coord) {
@@ -1319,6 +1321,10 @@ BackOut::Ground DriveLocomotionClass::Ground_Beside(Cell cell, int height, Facin
 	if (!Is_Plain_Ground(*to) || to->Cell_Building() != NULL) {
 		return(BackOut::Ground::SHUT);
 	}
+	if (LinkedTo->RTTI == RTTI_UNIT && RoadTraffic::Is_Managed_Unit(LinkedTo->Fetch_ID())
+		&& !RoadTraffic::Is_Drivable_Road_Cell(cell)) {
+		return(BackOut::Ground::SHUT);
+	}
 	switch (LinkedTo->Can_Enter_Cell(to, side, height, from)) {
 		case MOVE_OK:
 			return(BackOut::Ground::FREE);
@@ -1412,6 +1418,10 @@ bool DriveLocomotionClass::Is_Room_Beside(Cell cell, int height, FacingType side
 		if (to->IsUnderBridge || to->Tube != TUBE_NONE || (to->Overlay != OVERLAY_NONE && OverlayTypes[to->Overlay]->IsCrushable)
 			|| !to->Is_Clear_To_Move(LinkedTo->TClass->Speed, true, true, -1, MZONE_NORMAL, -1, false)
 			|| LinkedTo->Can_Reach(to, side, level, onto_bridge, from) != MOVE_OK) {
+			return(false);
+		}
+		if (LinkedTo->RTTI == RTTI_UNIT && RoadTraffic::Is_Managed_Unit(LinkedTo->Fetch_ID())
+			&& !RoadTraffic::Is_Drivable_Road_Cell(cell)) {
 			return(false);
 		}
 		bool leaves = false;
@@ -1525,6 +1535,74 @@ void DriveLocomotionClass::Apply_Track_Step_Facing(Dir256 raw_world_dir, int, in
 }
 
 
+static bool Should_Enter_Bridge_Deck(FootClass const * foot, CellClass const * oldcell, CellClass const * newcell)
+{
+	if (foot == NULL || oldcell == NULL || newcell == NULL || !newcell->IsUnderBridge) {
+		return(false);
+	}
+	int const new_bh = newcell->Bridge_Height_Levels();
+	if (newcell->Is_Overlay_Elevated_Rail()) {
+		if (!foot->TClass->IsTrain) {
+			return(false);
+		}
+		int const old_lvl = oldcell->Height + (foot->IsOnBridge ? oldcell->Bridge_Height_Levels() : 0);
+		int const deck_lvl = newcell->Height + new_bh;
+		return(ElevRail::Can_Train_Step_Height(old_lvl, deck_lvl));
+	}
+	return(!foot->IsOnBridge && newcell->Height == oldcell->Height - new_bh);
+}
+
+
+static bool Is_Unit_At_Cell_Bridge_Layer(FootClass const * foot, CellClass const & cell)
+{
+	if (foot == NULL || !cell.IsUnderBridge) {
+		return(false);
+	}
+	if (cell.Is_Overlay_Elevated_Rail() && !foot->TClass->IsTrain) {
+		return(false);
+	}
+	int const bh = cell.Bridge_Height_Levels();
+	if (bh <= 2) {
+		return(foot->IsOnBridge || (foot->PositionCoord.Z >= Map.Get_Height_GL(cell.CellID.As_Coord()) + cell.Bridge_Height_Leptons()));
+	}
+	return(abs(foot->PositionCoord.Z / LEVEL_LEPTON_H - cell.Height) > 2);
+}
+
+
+static int Consist_Head_And_Min_Speed(UnitClass const * unit, UnitClass const * & out_head)
+{
+	out_head = unit;
+	if (unit == NULL) {
+		return(1);
+	}
+	UnitClass const * head = unit;
+	if (head->IsFollowing) {
+		for (int step = 0; step < Units.Count(); ++step) {
+			UnitClass const * prev = NULL;
+			for (int i = 0; i < Units.Count(); ++i) {
+				UnitClass const * cand = Units[i];
+				if (cand != NULL && cand != head && cand->FollowingMe == head) {
+					prev = cand;
+					break;
+				}
+			}
+			if (prev == NULL) break;
+			head = prev;
+			if (!head->IsFollowing) break;
+		}
+	}
+	out_head = head;
+	int min_max = std::max(1, head->Get_Max_Speed());
+	UnitClass const * car = head->FollowingMe;
+	for (int hops = 0; car != NULL && hops < Units.Count(); ++hops) {
+		min_max = std::min(min_max, std::max(1, car->Get_Max_Speed()));
+		if (car == car->FollowingMe) break;
+		car = car->FollowingMe;
+	}
+	return(min_max);
+}
+
+
 void DriveLocomotionClass::Apply_Substep_Motion(TrackType const * ptr, int, int)
 {
 	Point2D const offset = ptr[TrackIndex].Offset;
@@ -1559,20 +1637,27 @@ void DriveLocomotionClass::Apply_Substep_Motion(TrackType const * ptr, int, int)
 		CellClass * newcellptr = &Map[coord];
 
 		if (coord.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
+			bool const was_on_bridge = LinkedTo->IsOnBridge != 0;
 			LinkedTo->Mark(MARK_UP);
 			LinkedTo->PositionCoord = coord;
-			if (newcellptr->IsUnderBridge && (newcellptr->Height == oldcellptr->Height - newcellptr->Bridge_Height_Levels()
-				|| (LinkedTo->TClass->IsTrain && newcellptr->Is_Overlay_Elevated_Rail()))) {
+			if (Should_Enter_Bridge_Deck(LinkedTo, oldcellptr, newcellptr)) {
 				LinkedTo->IsOnBridge = true;
 			}
 			if (!newcellptr->IsUnderBridge && oldcellptr->IsUnderBridge) {
 				LinkedTo->IsOnBridge = false;
+			}
+			if (newcellptr->Is_Overlay_Elevated_Rail() || oldcellptr->Is_Overlay_Elevated_Rail()
+				|| (LinkedTo->IsOnBridge != 0) != was_on_bridge) {
+				LinkedTo->HeightAGL = 0;
 			}
 			LinkedTo->Mark(MARK_DOWN);
 		} else {
 			bool down = LinkedTo->IsDown;
 			LinkedTo->IsDown = false;
 			LinkedTo->PositionCoord = coord;
+			if (newcellptr->Is_Overlay_Elevated_Rail()) {
+				LinkedTo->HeightAGL = 0;
+			}
 			LinkedTo->IsDown = down;
 		}
 	}
@@ -1759,7 +1844,8 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 		bool not_passive = LinkedTo->RTTI != RTTI_UNIT || !((UnitClass *)LinkedTo)->Class->IsPassive;
 		if (!IsOnShortTrack && DestinationCoord != COORD_NONE && TrackNumber < BACKUP_INTO_REFINERY && not_passive) {
 			Coord dest_coord = DestinationCoord;
-			dest_coord.Z = Map.Get_Height_GL(dest_coord) + (Map[dest_coord].IsUnderBridge ? Map[dest_coord].Bridge_Height_Leptons(dest_coord) : 0);
+			bool const dest_on_bridge = Map[dest_coord].IsUnderBridge && (!Map[dest_coord].Is_Overlay_Elevated_Rail() || LinkedTo->TClass->IsTrain);
+			dest_coord.Z = Map.Get_Height_GL(dest_coord) + (dest_on_bridge ? Map[dest_coord].Bridge_Height_Leptons(dest_coord) : 0);
 			int distance = (LinkedTo->PositionCoord - dest_coord).Length();//LinkedTo->PositionCoord.Distance_To(dest_coord);
 
 			bool forced_speed = false;
@@ -1848,33 +1934,72 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 					}
 				}
 			} else {
-				if (distance < tclass->SlowdownDistance && !backs_in && !(RuleGate::Chase_Momentum() && LinkedTo->Is_Chasing_Mover())) {
-					forced_speed = true;
-					speed = std::max(_deaccel, speed - maxspeed * tclass->DeaccelerationFactor);
-				} else if (LinkedTo->IsSinking) {
-					speed = std::max(_sinking, speed - maxspeed * _sinking_scale);
-					forced_speed = true;
+				bool const follow_route = RuleGate::Train_Cars_Follow_Route();
+				bool const is_train_unit = (LinkedTo->RTTI == RTTI_UNIT && LinkedTo->TClass->IsTrain);
+				bool const is_train_follower = (is_train_unit && static_cast<UnitClass const *>(LinkedTo)->IsFollowing);
+				double eff_target = TargetSpeed;
+				bool synced_to_head = false;
+				if (is_train_unit && follow_route) {
+					UnitClass const * const self_unit = static_cast<UnitClass const *>(LinkedTo);
+					UnitClass const * head = self_unit;
+					int const consist_min = Consist_Head_And_Min_Speed(self_unit, head);
+					int const self_max = std::max(1, maxspeed);
+					if (is_train_follower && head != self_unit && head->Locomotion != NULL && head->Locomotion->Is_Moving()) {
+						double const head_lep = std::min(static_cast<double>(consist_min), head->Speed * static_cast<double>(std::max(1, head->Get_Max_Speed())));
+						LinkedTo->Set_Speed(head_lep > 0.0 ? std::clamp((head_lep + 1.0e-4) / static_cast<double>(self_max), 0.0, 1.0) : 0.0);
+						synced_to_head = true;
+					} else if (consist_min < self_max) {
+						eff_target = std::min(eff_target, std::clamp((static_cast<double>(consist_min) + 1.0e-4) / static_cast<double>(self_max), 0.0, 1.0));
+					}
 				}
 
-				if (LinkedTo->IsCrushing) {
-					TargetSpeed = std::min(TargetSpeed, 0.2);
-					LinkedTo->Set_Speed(TargetSpeed);
-				} else if (forced_speed) {
-					LinkedTo->Set_Speed(speed);
-				} else if (LinkedTo->Speed < TargetSpeed) {
-					LinkedTo->Set_Speed(std::min(TargetSpeed, LinkedTo->Speed + tclass->AccelerationFactor));
-				} else if (LinkedTo->Speed > TargetSpeed) {
-					LinkedTo->Set_Speed(std::max(TargetSpeed, LinkedTo->Speed - maxspeed * tclass->DeaccelerationFactor));
+				if (!synced_to_head) {
+					if (!(is_train_follower && follow_route) && distance < tclass->SlowdownDistance && !backs_in && !(RuleGate::Chase_Momentum() && LinkedTo->Is_Chasing_Mover())) {
+						forced_speed = true;
+						speed = std::max(_deaccel, speed - maxspeed * tclass->DeaccelerationFactor);
+					} else if (LinkedTo->IsSinking) {
+						speed = std::max(_sinking, speed - maxspeed * _sinking_scale);
+						forced_speed = true;
+					}
+
+					if (LinkedTo->IsCrushing) {
+						TargetSpeed = std::min(TargetSpeed, 0.2);
+						LinkedTo->Set_Speed(TargetSpeed);
+					} else if (forced_speed) {
+						LinkedTo->Set_Speed(speed);
+					} else if (LinkedTo->Speed < eff_target) {
+						LinkedTo->Set_Speed(std::min(eff_target, LinkedTo->Speed + tclass->AccelerationFactor));
+					} else if (LinkedTo->Speed > eff_target) {
+						LinkedTo->Set_Speed(std::max(eff_target, LinkedTo->Speed - maxspeed * tclass->DeaccelerationFactor));
+					}
 				}
 			}
 
 			if (LinkedTo->RTTI == RTTI_UNIT) {
-				UnitClass * following = ((UnitClass *)LinkedTo)->FollowingMe;
+				UnitClass * const unit = static_cast<UnitClass *>(LinkedTo);
+				UnitClass * following = unit->FollowingMe;
 				if (following != NULL) {
-					do {
-						following->Set_Speed(LinkedTo->Speed);
-						following = following->FollowingMe;
-					} while (following && following != following->FollowingMe);
+					if (unit->Class->IsTrain && !unit->IsFollowing && RuleGate::Train_Cars_Follow_Route()) {
+						UnitClass const * head_unused = unit;
+						int const consist_min = Consist_Head_And_Min_Speed(unit, head_unused);
+						int const loco_max = std::max(1, unit->Get_Max_Speed());
+						double const desired_lep = std::min(static_cast<double>(consist_min), unit->Speed * static_cast<double>(loco_max));
+						if (consist_min < loco_max) {
+							unit->Set_Speed(desired_lep > 0.0 ? std::clamp((desired_lep + 1.0e-4) / static_cast<double>(loco_max), 0.0, 1.0) : 0.0);
+						}
+						UnitClass * car = following;
+						for (int hops = 0; car != NULL && hops < Units.Count(); ++hops) {
+							int const car_max = std::max(1, car->Get_Max_Speed());
+							car->Set_Speed(desired_lep > 0.0 ? std::clamp((desired_lep + 1.0e-4) / static_cast<double>(car_max), 0.0, 1.0) : 0.0);
+							if (car == car->FollowingMe) break;
+							car = car->FollowingMe;
+						}
+					} else {
+						do {
+							following->Set_Speed(LinkedTo->Speed);
+							following = following->FollowingMe;
+						} while (following && following != following->FollowingMe);
+					}
 				}
 			}
 		}
@@ -1911,6 +2036,9 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				return(false);
 			}
 			LinkedTo->Mark(MARK_UP);
+			if (LinkedTo->TClass->IsTrain) {
+				LinkedTo->IsOnBridge = false;
+			}
 			Stop_Driver();
 
 			// A reverse order never outlasts a tube, also when the tube is the first step of a fresh path.
@@ -2016,15 +2144,16 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 					LinkedTo->PositionCoord = newcoord;
 					CellClass * oldcellptr = &Map[oldcell];
 					CellClass * newcellptr = &Map[newcell];
-					if (newcellptr->IsUnderBridge && (newcellptr->Height == oldcellptr->Height - newcellptr->Bridge_Height_Levels()
-						|| (LinkedTo->TClass->IsTrain && newcellptr->Is_Overlay_Elevated_Rail()))) {
+					if (Should_Enter_Bridge_Deck(LinkedTo, oldcellptr, newcellptr)) {
 						LinkedTo->IsOnBridge = true;
 					}
 					if (!newcellptr->IsUnderBridge && oldcellptr->IsUnderBridge) {
 						LinkedTo->IsOnBridge = false;
 					}
+					LinkedTo->HeightAGL = 0;
 					if (LinkedTo->TClass->IsTrain && !((UnitClass *)LinkedTo)->IsFollowing) {
-						bool is_bridge = LinkedTo->IsOnBridge || (LinkedTo->PositionCoord.Z >= (Map.Get_Height_GL(LinkedTo->PositionCoord) + BRIDGE_LEPTON_HEIGHT));
+						bool is_bridge = LinkedTo->IsOnBridge
+							|| (newcellptr->IsUnderBridge && LinkedTo->PositionCoord.Z >= (Map.Get_Height_GL(LinkedTo->PositionCoord) + newcellptr->Bridge_Height_Leptons(LinkedTo->PositionCoord)));
 						if (RailTraffic::Should_Brake_For_Heavy((UnitClass const *)LinkedTo, newcell, is_bridge)) {
 							Stop_Moving();
 						} else {
@@ -2037,6 +2166,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 							while (occupier != NULL) {
 								ObjectClass * next = occupier->Next;
 								bool own_car = false;
+								bool const is_other_train = (occupier->RTTI == RTTI_UNIT && static_cast<UnitClass const *>(occupier)->Class->IsTrain);
 								if (RuleGate::Train_Cars_Follow_Route() && occupier->RTTI == RTTI_UNIT) {
 									UnitClass * car = ((UnitClass *)LinkedTo)->FollowingMe;
 									for (int hops = 0; car != NULL && hops < Units.Count(); hops++) {
@@ -2048,7 +2178,12 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 										car = car->FollowingMe;
 									}
 								}
-								if (!occupier->Class_Of()->IsCrushable && !own_car && !Cheats::Spares(occupier) && !Is_Ground_Cover(occupier)) {
+								if (!occupier->Class_Of()->IsCrushable && !own_car && !(RuleGate::Train_Cars_Follow_Route() && is_other_train) && !Cheats::Spares(occupier) && !Is_Ground_Cover(occupier)) {
+									if (occupier->Is_Techno() && RailTraffic::Should_Avoid_Crush_Damage(
+										static_cast<UnitClass const *>(LinkedTo), static_cast<TechnoClass const *>(occupier))) {
+										Stop_Moving();
+										break;
+									}
 									int strength = 10000;
 									occupier->Take_Damage(strength, 0, Rule->C4Warhead, NULL, true, true);
 									strength = 20;
@@ -2123,10 +2258,10 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 						Coord c = Adjacent_Cell(HeadToCoord, nextface);
 						Cell const head_cell = HeadToCoord.As_Cell();
 						CellClass const * const head_ptr = &Map[head_cell];
+						CellClass const * const cur_ptr = &Map[(Coord const &)LinkedTo->PositionCoord];
 						int head_height = head_ptr->Height;
 						if (head_ptr->IsUnderBridge && (LinkedTo->IsOnBridge
-							|| head_ptr->Height == Map[(Coord const &)LinkedTo->PositionCoord].Height - head_ptr->Bridge_Height_Levels()
-							|| (LinkedTo->TClass->IsTrain && head_ptr->Is_Overlay_Elevated_Rail()))) {
+							|| Should_Enter_Bridge_Deck(LinkedTo, cur_ptr, head_ptr))) {
 							head_height += head_ptr->Bridge_Height_Levels();
 						}
 						MoveType jump_move = LinkedTo->Can_Enter_Cell(&Map[c.As_Cell()], nextface, head_height, head_ptr);
@@ -2174,12 +2309,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 								break;
 
 							case MOVE_TEMP: {
-									bool bridge;
-									if (!Map[c].IsUnderBridge || abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - Map[c].Height) <= 2) {
-										bridge = false;
-									} else {
-										bridge = true;
-									}
+									bool const bridge = Is_Unit_At_Cell_Bridge_Layer(LinkedTo, Map[c]);
 									if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(c.As_Cell(), bridge))) {
 										Map[HeadToCoord].Incoming(COORD_NONE, true, true, bridge);
 									}
@@ -2206,14 +2336,13 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 					CellClass * const newcellptr = &Map[newcell];
 					LinkedTo->Mark(MARK_UP);
 					LinkedTo->PositionCoord = HeadToCoord;
-					LinkedTo->HeightAGL = 0;
-					if (newcellptr->IsUnderBridge && (newcellptr->Height == oldcellptr->Height - newcellptr->Bridge_Height_Levels()
-						|| (LinkedTo->TClass->IsTrain && newcellptr->Is_Overlay_Elevated_Rail()))) {
+					if (Should_Enter_Bridge_Deck(LinkedTo, oldcellptr, newcellptr)) {
 						LinkedTo->IsOnBridge = true;
 					}
 					if (!newcellptr->IsUnderBridge && oldcellptr->IsUnderBridge) {
 						LinkedTo->IsOnBridge = false;
 					}
+					LinkedTo->HeightAGL = 0;
 					LinkedTo->Mark(MARK_DOWN);
 				} else {
 					bool down = LinkedTo->IsDown;
@@ -2479,7 +2608,8 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 								Incoming(cell);
 							} else if (ok == MOVE_TEMP) {
 								CellClass * cellptr = &Map[cell];
-								TechnoClass * blockage = cellptr->Cell_Techno(Point2D(0,0), LinkedTo->PositionCoord.Z > (Map.Get_Height_GL(cell) + (2 * LEVEL_LEPTON_H)));
+								bool const is_bridge = Is_Unit_At_Cell_Bridge_Layer(LinkedTo, *cellptr);
+								TechnoClass * blockage = cellptr->Cell_Techno(Point2D(0,0), is_bridge);
 								if (blockage != NULL && LinkedTo->House->Is_Ally(blockage) && !LinkedTo->TClass->IsTrain) {
 
 									/*
@@ -2496,12 +2626,6 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 										}
 									}
 
-									bool is_bridge;
-									if (!cellptr->IsUnderBridge || abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) <= 2) {
-										is_bridge = false;
-									} else {
-										is_bridge = true;
-									}
 									if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(cell, is_bridge))) {
 										cellptr->Incoming(COORD_NONE, true, true, is_bridge);
 									}
@@ -2577,7 +2701,8 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 				Incoming(cell);
 			} else if (ok == MOVE_TEMP) {
 				CellClass * cellptr = &Map[cell];
-				TechnoClass * blockage = cellptr->Cell_Techno(Point2D(0,0), LinkedTo->PositionCoord.Z > (Map.Get_Height_GL(cell) + (2 * LEVEL_LEPTON_H)));
+				bool const is_bridge = Is_Unit_At_Cell_Bridge_Layer(LinkedTo, *cellptr);
+				TechnoClass * blockage = cellptr->Cell_Techno(Point2D(0,0), is_bridge);
 				if (blockage != NULL && LinkedTo->House->Is_Ally(blockage) && !LinkedTo->TClass->IsTrain) {
 
 					/*
@@ -2594,12 +2719,6 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 						}
 					}
 
-					bool is_bridge;
-					if (!cellptr->IsUnderBridge || abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) <= 2) {
-						is_bridge = false;
-					} else {
-						is_bridge = true;
-					}
 					if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(cell, is_bridge))) {
 						cellptr->Incoming(COORD_NONE, true, true, is_bridge);
 					}
@@ -2761,12 +2880,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 					if (dist >= Rule->CloseEnoughDistance
 						|| abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) >= 2 * LEVEL_LEPTON_H
 						|| Map[(Coord const &)LinkedTo->PositionCoord].Land_Type() == LAND_TUNNEL) {
-						bool is_bridge;
-						if (!Map[destcell].IsUnderBridge || abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - Map[destcell].Height) <= 2) {
-							is_bridge = false;
-						} else {
-							is_bridge = true;
-						}
+						bool const is_bridge = Is_Unit_At_Cell_Bridge_Layer(LinkedTo, Map[destcell]);
 						if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(destcell, is_bridge))) {
 							Map[destcell].Incoming(COORD_NONE, true, true, is_bridge);
 						}
@@ -2810,7 +2924,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 				if (LinkedTo->PathDelay == 0) {
 					bool around_blockage = LinkedTo->IsToPathAroundBlockage && LinkedTo->BlockagePathDelay == 0;
 					int avoidance = (around_blockage != 0) + 1;
-					bool const on_bridge = Map[destcell].IsUnderBridge && abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - Map[destcell].Height) > 2;
+					bool const on_bridge = Is_Unit_At_Cell_Bridge_Layer(LinkedTo, Map[destcell]);
 					if (avoidance == AStarClass::AVOIDANCE_HARD && Search.Is_Same_Heading_Friendly_Blocker(&Map[destcell], on_bridge, LinkedTo, LinkedTo->Path[0])) {
 						avoidance = AStarClass::AVOIDANCE_SOFT;
 					}
@@ -2885,7 +2999,8 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 		 */
 		int height = (abs(cell_height - Map[destcell].Height) < 2) ? Map[destcell].Height : cell_height;
 		CellClass const * const midptr = &Map[destcell];
-		if (LinkedTo->TClass->IsTrain && midptr->Is_Overlay_Elevated_Rail()) {
+		if (LinkedTo->TClass->IsTrain && midptr->Is_Overlay_Elevated_Rail()
+			&& ElevRail::Can_Train_Step_Height(cell_height, midptr->Height + midptr->Bridge_Height_Levels())) {
 			height = midptr->Height + midptr->Bridge_Height_Levels();
 		}
 		double speed = Compute_Move_Target_Speed(dest);
@@ -3012,12 +3127,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 							|| abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) >= 2 * LEVEL_LEPTON_H
 							|| Map[(Coord const &)LinkedTo->PositionCoord].Land_Type() == LAND_TUNNEL) {
 							CellClass * cellptr = &Map[destcell];
-							bool is_bridge;
-							if (!cellptr->IsUnderBridge || abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) <= 2) {
-								is_bridge = false;
-							} else {
-								is_bridge = true;
-							}
+							bool const is_bridge = Is_Unit_At_Cell_Bridge_Layer(LinkedTo, *cellptr);
 							if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(destcell, is_bridge))) {
 								cellptr->Incoming(COORD_NONE, true, true, is_bridge);
 							}
@@ -3085,6 +3195,14 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 		LinkedTo->LastPathingCell = dest.As_Cell();
 		LinkedTo->IsNewNavCom = false;
 		TrackIndex = 0;
+
+		if (LinkedTo->TClass->IsTrain && dest != COORD_NONE) {
+			CellClass const & dcell = Map[dest];
+			if (dcell.Is_Overlay_Elevated_Rail()
+				&& ElevRail::Can_Train_Step_Height(height, dcell.Height + dcell.Bridge_Height_Levels())) {
+				dest.Z = Map.Get_Height_GL(dest) + dcell.Bridge_Height_Leptons(dest);
+			}
+		}
 
 		// The reverse sense belongs to a track under way: set when one starts, never left behind by a start that failed.
 		if (!Start_Driver(dest)) {

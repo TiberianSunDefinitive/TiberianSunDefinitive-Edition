@@ -93,6 +93,7 @@
 #include "engcursor.h"
 #include "gamemode.h"
 #include "icefx.h"
+#include "railtraffic.h"
 #include "roadtraffic.h"
 #include "init.h"
 #include "mapbounds.h"
@@ -1943,6 +1944,20 @@ bool DisplayClass::Click_Mode_Active(void) const
 }
 
 
+static bool Is_Click_Through_Ambient(ObjectClass const * object)
+{
+	if (object == NULL || Session.Type == GAME_NORMAL || Debug_Map || object->RTTI != RTTI_UNIT) {
+		return(false);
+	}
+	HouseClass const * h = object->Owner_HouseClass();
+	if (h == NULL || h->Class == NULL || !h->Class->IsMultiplayPassive) {
+		return(false);
+	}
+	int const id = object->Fetch_ID();
+	return(RoadTraffic::Is_Moving_Ambient(id) || RailTraffic::Is_Managed_Unit(id));
+}
+
+
 /// <summary>
 /// Gives the selection its order from a right click (modern click scheme).
 /// The order is the one a left click on the same spot gives in the classic scheme, modifier
@@ -1951,7 +1966,16 @@ bool DisplayClass::Click_Mode_Active(void) const
 /// </summary>
 void DisplayClass::Mouse_Right_Order(Coord const & coord, Cell const & cell, ObjectClass * object, ActionType action, bool wsmall)
 {
-	if (CurrentObject.Count() == 0 || IsRubberBand || Click_Mode_Active() || Is_Selection_Action(action)) {
+	if (CurrentObject.Count() == 0 || IsRubberBand || Click_Mode_Active()) {
+		return;
+	}
+	bool const ctrl = Keyboard != NULL && (Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2));
+	bool const has_player_sel = CurrentObject[0]->Owner_HouseClass() != NULL && CurrentObject[0]->Owner_HouseClass()->Is_Player_Control();
+	if (!ctrl && !wsmall && has_player_sel && Is_Click_Through_Ambient(object) && (action == ACTION_NONE || action == ACTION_SELECT)) {
+		object = NULL;
+		action = Map.What_Action(cell, NULL, true);
+	}
+	if (Is_Selection_Action(action)) {
 		return;
 	}
 	_ClickIsOrder = true;
@@ -2052,6 +2076,16 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 		return;
 	}
 
+	if (!wsmall && !Click_Mode_Active() && CurrentObject.Count() > 0
+		&& CurrentObject[0]->Owner_HouseClass() != NULL && CurrentObject[0]->Owner_HouseClass()->Is_Player_Control()
+		&& Is_Click_Through_Ambient(object) && (action == ACTION_NONE || action == ACTION_SELECT)) {
+		bool const ctrl = Keyboard != NULL && (Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2));
+		if (!ctrl) {
+			object = NULL;
+			action = Map.What_Action(cell, NULL, true);
+		}
+	}
+
 	AbstractClass * target = NULL;
 	if (object != NULL) {
 		target = object;
@@ -2064,7 +2098,9 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 	if (IsWaypointMode && DraggedWaypoint != NULL) {
 		if (PlayerPtr->Waypoint_At(cell) == NULL && Map.In_Local_Radar(cell)) {
 			DraggedWaypoint->Location = cell.As_Coord();
-			DraggedWaypoint->Location.Z = Map.Get_Height_GL(DraggedWaypoint->Location) + (Map[cell].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+			bool const wp_bridge = Map[cell].IsUnderBridge && !Map[cell].Is_Overlay_Elevated_Rail();
+			DraggedWaypoint->Location.Z = Map.Get_Height_GL(DraggedWaypoint->Location)
+				+ (wp_bridge ? Map[cell].Bridge_Height_Leptons(DraggedWaypoint->Location) : 0);
 		}
 	}
 
@@ -2786,6 +2822,21 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			}
 
 			/*
+			**	Click-through on moving neutral ambient cars and managed trains when player units
+			**	are selected (without Force-Attack) so road clicks move the army instead of
+			**	deselecting onto a passing taxi or railcar.
+			*/
+			if (!editor_select && !wsmall && !Click_Mode_Active() && CurrentObject.Count() > 0
+				&& CurrentObject[0]->Owner_HouseClass() != NULL && CurrentObject[0]->Owner_HouseClass()->Is_Player_Control()
+				&& Is_Click_Through_Ambient(object) && (action == ACTION_NONE || action == ACTION_SELECT)) {
+				bool const ctrl = Keyboard != NULL && (Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2));
+				if (!ctrl) {
+					object = NULL;
+					action = Map.What_Action(cell, NULL, true);
+				}
+			}
+
+			/*
 			**	Selection of other object action.
 			*/
 			bool const editor_plain_pick = editor_select && !_ClickIsOrder && action == ACTION_NONE && object != NULL
@@ -2829,7 +2880,8 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 
 				if (action == ACTION_LOOP_WAYPOINT_PATH) {
 					Coord coord = cell.As_Coord();
-					coord.Z = (Map[cell].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0) + Map.Get_Height_GL(coord);
+					bool const wp_bridge = Map[cell].IsUnderBridge && !Map[cell].Is_Overlay_Elevated_Rail();
+					coord.Z = (wp_bridge ? Map[cell].Bridge_Height_Leptons(coord) : 0) + Map.Get_Height_GL(coord);
 					PlayerPtr->Select_Waypoint(coord);
 				}
 
@@ -2837,7 +2889,8 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 					if (DraggedWaypoint != NULL) {
 						if (!PlayerPtr->Waypoint_At(cell) && Map.In_Local_Radar(cell)) {
 							DraggedWaypoint->Location = cell;
-							DraggedWaypoint->Location.Z = (Map[cell].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0) + Map.Get_Height_GL(DraggedWaypoint->Location);
+							bool const wp_bridge = Map[cell].IsUnderBridge && !Map[cell].Is_Overlay_Elevated_Rail();
+							DraggedWaypoint->Location.Z = (wp_bridge ? Map[cell].Bridge_Height_Leptons(DraggedWaypoint->Location) : 0) + Map.Get_Height_GL(DraggedWaypoint->Location);
 						}
 						DraggedWaypoint = NULL;
 						Show_Mouse();
@@ -2847,7 +2900,8 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 				if (action == ACTION_PLACE_WAYPOINT) {
 					if (PlayerPtr->SelectedPath != PATH_NONE) {
 						Coord coord = cell.As_Coord();
-						coord.Z = (Map[cell].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0) + Map.Get_Height_GL(coord);
+						bool const wp_bridge = Map[cell].IsUnderBridge && !Map[cell].Is_Overlay_Elevated_Rail();
+						coord.Z = (wp_bridge ? Map[cell].Bridge_Height_Leptons(coord) : 0) + Map.Get_Height_GL(coord);
 						PlayerPtr->Place_Waypoint(coord);
 						if (!PlayerPtr->Can_Add_Waypoint_To_Path()) {
 							Waypoint_Mode_Control(0, false);
@@ -3400,7 +3454,8 @@ void DisplayClass::Repair_Mode_Control(int control)
 Coord DisplayClass::Closest_Free_Spot(Coord const & coord, bool any) const
 {
 	CellClass *cellptr = &Map[coord];
-	return(cellptr->Closest_Free_Spot(coord, any, (cellptr->IsUnderBridge && coord.Z >= LEVEL_LEPTON_H * (cellptr->Height + BRIDGE_CELL_HEIGHT))));
+	int const deck_h = (cellptr->IsUnderBridge && !cellptr->Is_Overlay_Elevated_Rail()) ? cellptr->Bridge_Height_Leptons(coord) : 0;
+	return(cellptr->Closest_Free_Spot(coord, any, (deck_h > 0 && coord.Z >= Map.Get_Height_GL(coord) + deck_h)));
 }
 
 

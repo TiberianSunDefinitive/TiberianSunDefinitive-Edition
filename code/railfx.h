@@ -31,6 +31,8 @@ namespace RailFX {
 	static constexpr uint64_t CROSSING_BELL_GLOBAL_COOLDOWN_MS = 1200ULL;
 	static constexpr uint64_t BRAKE_UNIT_COOLDOWN_MS = 5000ULL;
 	static constexpr uint64_t BRAKE_GLOBAL_COOLDOWN_MS = 1500ULL;
+	static constexpr uint64_t STATION_CHIME_CELL_COOLDOWN_MS = 6000ULL;
+	static constexpr uint64_t STATION_CHIME_GLOBAL_COOLDOWN_MS = 1800ULL;
 
 	struct AcousticMix {
 		float Gain = 1.0f;
@@ -40,8 +42,10 @@ namespace RailFX {
 	enum class RailEventKind : uint8_t {
 		Horn = 0,
 		CrossingBell = 1,
-		Brake = 2
+		Brake = 2,
+		StationChime = 3
 	};
+	static constexpr int RAIL_EVENT_KIND_COUNT = 4;
 
 	/// Deterministic 32-bit visual hash mapped to [0, 1).
 	inline float Visual_Hash(uint32_t a, uint32_t b)
@@ -175,6 +179,27 @@ namespace RailFX {
 		lamp_b = envelope(phase >= 0.5 ? (phase - 0.5) : -1.0);
 	}
 
+	/// Alternating twin-lamp 1.15 Hz flash pulse phase-locked to UrbanDirector's WarnStartFrame.
+	inline void Crossing_Pulse_From_Warn_Frame(
+		double game_seconds,
+		uint32_t warn_start_frame,
+		int ticks_per_sec,
+		bool active,
+		float & lamp_a,
+		float & lamp_b)
+	{
+		if (!active) {
+			lamp_a = 0.0f;
+			lamp_b = 0.0f;
+			return;
+		}
+		double const start_s = (ticks_per_sec > 0)
+			? (static_cast<double>(warn_start_frame) / static_cast<double>(ticks_per_sec))
+			: 0.0;
+		double const elapsed_s = std::max(0.0, game_seconds - start_s);
+		Crossing_Pulse(elapsed_s, true, lamp_a, lamp_b);
+	}
+
 	/// True when a moving locomotive at (loco_cx, loco_cy) heading along (dir_x, dir_y) is
 	/// approaching (or occupying) the crossing at (cross_cx, cross_cy) within max_cells cells.
 	inline bool Is_Approaching_Crossing(int loco_cx, int loco_cy, float dir_x, float dir_y, float speed01, int cross_cx, int cross_cy, int max_cells = CROSSING_APPROACH_CELLS)
@@ -231,7 +256,7 @@ namespace RailFX {
 	public:
 		void Reset(void)
 		{
-			for (int i = 0; i < 3; ++i) {
+			for (int i = 0; i < RAIL_EVENT_KIND_COUNT; ++i) {
 				LastGlobal[i] = 0ULL;
 				HasGlobal[i] = false;
 				LastByKey[i].clear();
@@ -241,7 +266,7 @@ namespace RailFX {
 		bool Allow(RailEventKind kind, uint64_t key, uint64_t now_ms)
 		{
 			int const idx = static_cast<int>(kind);
-			if (idx < 0 || idx >= 3) {
+			if (idx < 0 || idx >= RAIL_EVENT_KIND_COUNT) {
 				return false;
 			}
 			uint64_t const key_cd = Key_Cooldown_Ms(kind);
@@ -265,7 +290,7 @@ namespace RailFX {
 
 		void Prune(uint64_t now_ms)
 		{
-			for (int i = 0; i < 3; ++i) {
+			for (int i = 0; i < RAIL_EVENT_KIND_COUNT; ++i) {
 				uint64_t const expire = Key_Cooldown_Ms(static_cast<RailEventKind>(i)) * 2ULL;
 				for (auto it = LastByKey[i].begin(); it != LastByKey[i].end(); ) {
 					if (now_ms < it->second || (now_ms - it->second) > expire) {
@@ -283,6 +308,7 @@ namespace RailFX {
 				case RailEventKind::Horn:			return HORN_UNIT_COOLDOWN_MS;
 				case RailEventKind::CrossingBell:	return CROSSING_BELL_CELL_COOLDOWN_MS;
 				case RailEventKind::Brake:			return BRAKE_UNIT_COOLDOWN_MS;
+				case RailEventKind::StationChime:	return STATION_CHIME_CELL_COOLDOWN_MS;
 			}
 			return HORN_UNIT_COOLDOWN_MS;
 		}
@@ -293,14 +319,15 @@ namespace RailFX {
 				case RailEventKind::Horn:			return HORN_GLOBAL_COOLDOWN_MS;
 				case RailEventKind::CrossingBell:	return CROSSING_BELL_GLOBAL_COOLDOWN_MS;
 				case RailEventKind::Brake:			return BRAKE_GLOBAL_COOLDOWN_MS;
+				case RailEventKind::StationChime:	return STATION_CHIME_GLOBAL_COOLDOWN_MS;
 			}
 			return HORN_GLOBAL_COOLDOWN_MS;
 		}
 
 	private:
-		uint64_t LastGlobal[3] = { 0ULL, 0ULL, 0ULL };
-		bool HasGlobal[3] = { false, false, false };
-		std::unordered_map<uint64_t, uint64_t> LastByKey[3];
+		uint64_t LastGlobal[RAIL_EVENT_KIND_COUNT] = { 0ULL, 0ULL, 0ULL, 0ULL };
+		bool HasGlobal[RAIL_EVENT_KIND_COUNT] = { false, false, false, false };
+		std::unordered_map<uint64_t, uint64_t> LastByKey[RAIL_EVENT_KIND_COUNT];
 	};
 
 }

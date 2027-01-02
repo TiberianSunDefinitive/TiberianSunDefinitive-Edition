@@ -663,7 +663,12 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 	}
 	ObjectClass *impacto;
 	bool isbridge = false;
-	if (cptr->IsUnderBridge && damage_coord.Z > Map.Get_Height_GL(damage_coord) + BRIDGE_LEPTON_HEIGHT / 2) {
+	int const elev_bridge_h = (cptr->IsUnderBridge && cptr->Is_Overlay_Elevated_Rail())
+		? cptr->Bridge_Height_Leptons(damage_coord) : 0;
+	bool const hit_bridge = cptr->IsUnderBridge && (cptr->Is_Overlay_Elevated_Rail()
+		? (elev_bridge_h > 0 && damage_coord.Z >= Map.Get_Height_GL(damage_coord) + std::max(LEVEL_LEPTON_H / 2, elev_bridge_h / 2))
+		: (damage_coord.Z > Map.Get_Height_GL(damage_coord) + BRIDGE_LEPTON_HEIGHT / 2));
+	if (hit_bridge) {
 		impacto = cptr->Cell_Bridge_Occupier();
 		isbridge = true;
 		if (can_damage_bridge) {
@@ -1035,7 +1040,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 	}
 
 	if (near_ground && strength > warhead->DeformThreshhold) {
-		if (Percent_Chance((strength * 0.01) * warhead->Deform * 100.0) && !(Map[coord].IsUnderBridge && coord.Z >= BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(coord))) {
+		if (Percent_Chance((strength * 0.01) * warhead->Deform * 100.0) && !(Map[coord].IsUnderBridge && coord.Z >= Map[coord].Bridge_Height_Leptons(coord) + Map.Get_Height_GL(coord))) {
 			CliffFX::SoilCause const cause((warhead == Rule->IonStormWarhead) ? SoilMath::CAUSE_STORM : SoilMath::CAUSE_EXPLOSION);	// Render only.
 			Map.Deform_Terrain(coord.As_Cell(), false);
 		}
@@ -1060,7 +1065,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		}
 	}
 
-	bool const on_high_bridge = (Map[damage_coord].IsUnderBridge && damage_coord.Z >= BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(damage_coord));
+	bool const on_high_bridge = (Map[damage_coord].IsUnderBridge && damage_coord.Z >= Map[damage_coord].Bridge_Height_Leptons(damage_coord) + Map.Get_Height_GL(damage_coord));
 	if (IceDamage::Can_Explosion_Attempt_Crack(Scen->IsIceDestruction, near_ground, warhead->IsWallDestroyer || warhead->IsFire, on_high_bridge)) {
 		if (!IceDamage::Needs_Strength_Roll(Rule->IceStrength) || IceDamage::Roll_Cracks_Ice(Rule->IceStrength, strength, Random_Pick(0, Rule->IceStrength))) {
 			Map.DirtyIceCells.Clear();
@@ -1109,7 +1114,7 @@ AnimTypeClass const * Combat_Anim(int damage, WarheadTypeClass const * warhead, 
 		return(NULL);
 	}
 
-	if (land == LAND_WATER && warhead->IsConventional && !(Map[coord].IsUnderBridge && coord.Z >= BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(coord))) {
+	if (land == LAND_WATER && warhead->IsConventional && !(Map[coord].IsUnderBridge && coord.Z >= Map[coord].Bridge_Height_Leptons(coord) + Map.Get_Height_GL(coord))) {
 		if (Rule->SplashList.Count()) {
 			int val = std::min(std::max(damage, 0), DAMAGE_PER_SPLASH_ANIM * Rule->SplashList.Count() - 1);
 			return(Rule->SplashList[val / DAMAGE_PER_SPLASH_ANIM]);

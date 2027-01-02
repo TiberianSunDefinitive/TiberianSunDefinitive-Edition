@@ -48,6 +48,7 @@
 #include "latgensets.h"
 #include "halfcliff.h"
 #include "lightcon.h"
+#include "mainthread.h"
 #include "mapgen.h"
 #include "mixfile.h"
 #include "narrowhigh.h"
@@ -482,6 +483,7 @@ void const * IsometricTileTypeClass::Get_Image_Data(void) const
 {
 	void const * data = BASECLASS::Get_Image_Data();
 	if (data == NULL && IsFileLoaded) {
+		MAIN_THREAD_ASSERT("IsometricTileTypeClass::Get_Image_Data load");
 		((IsometricTileTypeClass *)this)->Load_Tile_Data();
 		data = BASECLASS::Get_Image_Data();
 	}

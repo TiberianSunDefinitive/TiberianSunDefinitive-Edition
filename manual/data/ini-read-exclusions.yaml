@@ -569,6 +569,12 @@ site_exclusions:
     classification: excluded
     reason: Display branding fields belong to the deployment file OPENTS.INI and are documented as part of that format rather than as game data.
 
+  - path: code/gamedirs.cpp
+    function: Init_Search_Folders
+    keys: [Movies]
+    classification: excluded
+    reason: Deployment external cutscenes folder belongs to OPENTS.INI and is documented as part of that format rather than as game data.
+
   - path: code/spawnerconfig.cpp
     function: SpawnerConfigClass::Read_Slots
     keys: [Color, Side, Port]
@@ -588,9 +594,9 @@ site_exclusions:
 
   - path: code/renderprep.cpp
     function: Configure
-    keys: [CacheCores, LightJobs, RenderJobThreads, RenderJobs, RenderWalkShare, ScanJobs, TerrainJobs]
+    keys: [BgQuotaLoad, BgQuotaPlay, CacheCores, D3D12AsyncCopy, D3D12BatchKicks, D3D12TiledStreaming, FlipBeforePost, HybridCores, LightJobs, RenderJobThreads, RenderJobs, RenderWalkShare, ScanJobs, TerrainJobs, WaterFieldJobs]
     classification: excluded
-    reason: Hidden diagnostic switches in the Debug section that keep the picture preparation on the game thread, step by step, or turn off the preference for the processor cores with the large cache, for comparison and measuring; they are not authored settings.
+    reason: Hidden diagnostic switches in the Debug section that control picture-preparation worker threads, core-cluster placement, background streaming quotas, water-field rebuild jobs, D3D12 tiled streaming and async copy queues, and D3D12 command submission for comparison and measuring; they are not authored settings.
 
   - path: code/achievements.cpp
     function: Load_Catalog
@@ -2776,3 +2782,34 @@ site_exclusions:
     keys: [PauseScreenCapture, IndDemo, ShotIndStyles, WriteMap, ZoomPlay]
     classification: excluded
     reason: "Benchmark harness switches that take the picture of the open menu with the capture key, stage unit indicators in their looks, write out the generated map and play a turn of the mouse wheel; they are not authored settings."
+
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Get_Draw_Rect
+    keys: [BibShape]
+    classification: duplicate
+    canonical_key: BibShape
+    reason: "Reads the building's existing BibShape art key when computing SHPMETA draw bounds; the art loader is the primary read."
+
+  - path: code/gamedirs.cpp
+    function: Init_Search_Folders
+    keys: [UpdateFeedURL, UpdateChannel, DismissedUpdateVersion, AutoCheckUpdates]
+    classification: excluded
+    reason: "Updater feed and preference fields belong to the deployment file OPENTS.INI and are documented with the updater rather than as game data."
+
+  - path: code/shellmenu.cpp
+    function: ShellMenuClass::Holo_Shoot
+    keys: [HoloShotSet]
+    classification: excluded
+    reason: "A benchmark harness switch that names the page to photograph; it is not an authored setting."
+
+  - path: code/urbandirector.cpp
+    function: UrbanDirector::Read_Map
+    keys: [Enabled, BaseFenceSyncMode, Density, CrowdMode, BrakeForHeavy, ExcludeCorridorWaypoints, Responders]
+    classification: excluded
+    reason: "Scenario-level UrbanDirector, RailTraffic, and RoadTraffic override keys documented in the Tokyo rail, traffic, and director overhaul record rather than the flat game-data key catalog."
+
+  - path: code/viewdiag.cpp
+    function: Configure
+    keys: [VfxMask, VfxWaves, VfxCover, BenchmarkFrames, Background, VfxWeather, VfxRain, VfxWater, VfxPlume, VfxFluid, VfxSamples, VfxDemo]
+    classification: excluded
+    reason: "Benchmark harness switches that configure VFX demo and weather study capture runs; they are not authored settings."

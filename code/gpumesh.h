@@ -20,6 +20,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
+#include <vector>
 
 namespace GpuMeshWreck {
 struct Pieces;
@@ -67,6 +69,20 @@ struct GpuMeshSign
 	float Seed = 0.0f;
 };
 
+enum CliffGeoKind : uint8_t
+{
+	CLIFF_GEO_GRANITE = 0,		// Temperate gray granite (exact approved TEM baseline).
+	CLIFF_GEO_SANDSTONE = 1,	// Desert & Badlands WALL/TERR/COAST/LATT stratified sandstone.
+	CLIFF_GEO_PAINTED_BAD = 2,	// Badlands PALE/BAND painted variegated mudstone.
+	CLIFF_GEO_VITRIFIED = 3,	// Mutated & CRYST vitrified rock + Tiberium crystal fissures.
+	CLIFF_GEO_ALPINE_SNOW = 4,	// Snow alpine dark basalt/gneiss + wind-packed snowdrifts.
+	CLIFF_GEO_TAIGA_SHIELD = 5,	// Taiga shield granite/gneiss + arctic lichen + frost.
+	CLIFF_GEO_PNW_MOSS = 6,		// PNW Cascade granodiorite/basalt + heavy emerald moss/fern.
+	CLIFF_GEO_TKY_KANTO = 7,	// Tokyo BLUFF/GROW: Miura/Kazusa tilted siltstone + pale tephra key-beds + Kanto loam/moss.
+	CLIFF_GEO_TKY_OKUTAMA = 8,	// Tokyo WOODS: Okutama/Chichibu folded dark chert/andesite + heavy humid moss.
+	CLIFF_GEO_COUNT = 9
+};
+
 struct GpuMeshInstance
 {
 	char Name[64] = {};					// Model stem or building mesh key, e.g. "MMCH" or "B3D_CA0001_GA100_N".
@@ -79,6 +95,13 @@ struct GpuMeshInstance
 	 */
 	bool Upright = false;
 	bool Paved = false;
+	bool PaintedLight = false;			// By night it keeps the contrast of the day, as the pictures of the ground do: theirs is painted in.
+	bool RockEdge = false;			// Natural cliff with a band of upper soil in the first rows of the wall atlas.
+	uint8_t CliffGeo = 0;				// CliffGeoKind geological biome shader profile (0 = Temperate granite).
+	bool IsCliff = false;				// Uses dedicated fs_cliff*.sc shaders (world-space macro variation, full detail normals, rock Mode 11 mirror).
+	bool IsRim = false;				// Sculpted natural rear plateau rim (PART_B/BI/BO): brow wrap only, skips dry lower-foot cut.
+	float CliffAnchor[3] = {};			// Map-space anchor (cell X, cell Y, elevation level) for continuous world-space shading across 8x8 chunks.
+	bool Scenery = false;				// Its picture (GpuMesh_Submit_Tiles) is laid after all others and may find no place, without making theirs coarser.
 	/*
 	 * The height of the road, mesh units: what stands on it, a girder or a railing, sorts from there on as a machine on the road does,
 	 * by where it really is. 0: all of it is as near as the ground under it. Only with Upright.
@@ -194,6 +217,7 @@ struct GpuMeshInstance
 	bool Flies = false;					// A flier or its load: it also covers the lights and the vapour of fliers (GpuMesh_Submit_Air).
 	bool RevealOnly = false;			// Tunnel or underground unit: 3D silhouette reveal only (never drawn as a solid world body).
 	bool RevealAlways = false;			// Reveal silhouette shows across the full front-facing mesh without world depth-margin clip.
+	bool Ghost = false;					// Move-preview / placement ghost overlay (drawn only in reveal/overlay pass, never in world/shadow/mirror).
 	bool UndergroundReveal = false;		// Ground-projected underground 3D silhouette (supersedes duplicate SensorOutline when active).
 	float RevealZShift = 0.0f;			// Depth-key shift restored during GpuMesh_Submit_Reveal (digging units whose Card ZAdjust was lifted to the hole).
 	bool SensorOutline = false;			// Underground sensed-enemy silhouette outline only (never drawn as a solid world body).
@@ -242,7 +266,37 @@ bool GpuMesh_Settled(char const * name);
 bool GpuMesh_Has_Building(char const * key, char const * rel_path, char const * night_path = nullptr);
 // A piece of a bridge, HD\Bridges\<rel_path>.
 bool GpuMesh_Has_Bridge(char const * key, char const * rel_path);
+
+bool GpuMesh_Has_Tunnel_Shell(char const * name);
+bool GpuMesh_Add_Tunnel_Roof(GpuMeshInstance const & inst, bool east);
+
+// Keeps the whole original body unless its two rock panels can be exchanged together.
+bool GpuMesh_Add_Joined_Tunnel(GpuMeshInstance const & mouth, GpuMeshInstance const & sides);
+// A part of the walls (cliff3d.h), HD\Terrain\<rel_path>.
+bool GpuMesh_Has_Terrain(char const * key, char const * rel_path);
 bool GpuMesh_Settled_Key(char const * key);
+
+/*
+ * A body put together in the game out of pieces of models (cliff3d.cpp). It has one node and no maps of its own: whoever draws it names the
+ * model whose maps it wears (GpuMeshInstance::Wears). What looks away from the viewer is never drawn, so its pieces have to be shells
+ * with their corners counter-clockwise.
+ */
+struct GpuMeshMade
+{
+	struct Corner
+	{
+		float Pos[3];
+		float Normal[3];
+		float Uv[2];
+		float Near;				// Of two faces in one place the one with more is drawn: 0 up to 0.018.
+	};
+	std::vector<Corner> Corners;
+	std::vector<uint32_t> Indices;
+};
+// make is called once on the loader's thread for every time the body has to be made, and must not touch the game.
+bool GpuMesh_Has_Made(char const * key, std::function<void (GpuMeshMade &)> const & make);
+// The faces of a part of the walls, without its maps. From any thread. data_dir: Data_Directory_Name, asked for by the main thread.
+bool GpuMesh_Read_Terrain(char const * rel_path, std::string const & data_dir, GpuMeshMade & out);
 // Asked for and not there yet, for two seconds at most. What it stands for is left out of the picture until then, so nothing is seen flat first.
 bool GpuMesh_Is_Coming(char const * key);
 bool GpuMesh_Node_List(char const * key, int & count, int (&parents)[GpuMeshPose::RIG_NODES_MAX],
@@ -283,6 +337,9 @@ float GpuMesh_Stride_Limit(char const * name, int gait_style);
 bool GpuMesh_Has_Flames(char const * name);
 
 void GpuMesh_Begin_Frame(void);
+// Move-preview / placement ghost overlay state (hook for Vehicle3D, Building3D, Infantry3D, Creature3D).
+void GpuMesh_Set_Ghost(bool on, float fade, float r, float g, float b);
+bool GpuMesh_Ghost_Active(void);
 void GpuMesh_Evict_Idle(void);
 // How the light throws the shadow of a point, by the hour: screen pixels per unit of its height, right and up (shadowground.h, Light).
 void GpuMesh_Shadow_Fall(float & right, float & up);
@@ -377,6 +434,10 @@ void GpuMesh_Submit_Zoom(uint16_t view_zoom, uint16_t zoom_color_tex, uint16_t s
 
 // Anisotropic filtering mode (aa3d.h AA3D::AnisoMode): controls sampler flags and mip-bias.
 void GpuMesh_Set_Aniso_Mode(int mode);
+
+// Perspective FPS view pass (gpufps.cpp): raises per-frame instance cap and submits all gathered 3D meshes with perspective projection.
+void GpuMesh_Set_Fps_Mode(bool on);
+void GpuMesh_Submit_Fps(uint16_t view_id, float const fps_mesh_u[16], int tactw, int tacth);
 
 // A line in the debug log: the models' pictures on the graphics card, how many models wear them, and what sharing them saves.
 void GpuMesh_Log_Pictures(char const * when);

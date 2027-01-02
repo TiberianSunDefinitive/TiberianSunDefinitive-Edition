@@ -95,9 +95,11 @@
 #include "scenario.h"
 #include "session.h"
 #include "shapeset.h"
+#include "shpmeta.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "tc_engine_glue.h"
+#include "techcapture.h"
 #include "tiberium.h"
 #include "tracker.h"
 #include "unittype.h"
@@ -106,14 +108,32 @@
 #include "weapon.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <unordered_map>
+#include <vector>
 
 void const * BuildingTypeClass::BuildingZShape;
 void const * BuildingTypeClass::PowerOffShapes;
 void const * BuildingTypeClass::WrenchShapes;
 
 BSurface * CloakingSurface;
+
+static std::vector<uint8_t> _BuildupAnimPending;
+static std::vector<uint8_t> _BuildupMissing;
+
+static void Clear_Buildup_Preload_Mark(int heap_id)
+{
+	if (heap_id >= 0) {
+		size_t const idx = static_cast<size_t>(heap_id);
+		if (idx < _BuildupAnimPending.size()) {
+			_BuildupAnimPending[idx] = 0u;
+		}
+		if (idx < _BuildupMissing.size()) {
+			_BuildupMissing[idx] = 0u;
+		}
+	}
+}
 
 /// <summary>
 /// Releases shape data that this type loaded through the file layer.
@@ -275,16 +295,16 @@ int BuildingTypeClass::SizeHeight[BSIZE_COUNT] = {
  */
 unsigned char BuildingTypeClass::Tech_Name_Flags(void) const
 {
+	static_assert(TECHNAME_OIL_DERRICK == TechCapture::TECHNAME_OIL_DERRICK);
+	static_assert(TECHNAME_HOSPITAL == TechCapture::TECHNAME_HOSPITAL);
+	static_assert(TECHNAME_HOSP == TechCapture::TECHNAME_HOSP);
+	static_assert(TECHNAME_MACHINE_SHOP == TechCapture::TECHNAME_MACHINE_SHOP);
+	static_assert(TECHNAME_MECH_BAY == TechCapture::TECHNAME_MECH_BAY);
+	static_assert(TECHNAME_MUTANT_HOVEL == TechCapture::TECHNAME_MUTANT_HOVEL);
+	static_assert(TECHNAME_CIVILIAN_ARRAY == TechCapture::TECHNAME_CIVILIAN_ARRAY);
+
 	if ((TechNameCache & TECHNAME_VALID) == 0) {
-		unsigned char flags = TECHNAME_VALID;
-		if (stricmp(IniName, "CAOIILD") == 0) flags |= TECHNAME_OIL_DERRICK;
-		if (stricmp(IniName, "CAHOSP") == 0) flags |= TECHNAME_HOSPITAL;
-		if (stricmp(IniName, "HOSP") == 0) flags |= TECHNAME_HOSP;
-		if (stricmp(IniName, "CAMACH") == 0) flags |= TECHNAME_MACHINE_SHOP | TECHNAME_MECH_BAY;
-		if (stricmp(IniName, "ABAN16") == 0 || stricmp(IniName, "CITY19") == 0) flags |= TECHNAME_MECH_BAY;
-		if (stricmp(IniName, "CA0008") == 0) flags |= TECHNAME_MUTANT_HOVEL;	// CA0009 (the doorless dwelling) is a stock civilian building again
-		if (stricmp(IniName, "CASENSOR") == 0) flags |= TECHNAME_CIVILIAN_ARRAY;
-		TechNameCache = flags;
+		TechNameCache = static_cast<unsigned char>(TECHNAME_VALID | TechCapture::Tech_Name_Flags_For(IniName));
 	}
 	return TechNameCache;
 }
@@ -603,6 +623,7 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	IsDemandLoadBuildup(false),
 	IsFreeBuildup(false),
 	IsThreatRatingNode(false),
+	ImageLookupMissed(false),
 	CanBeOccupied(false),
 	CanOccupyFire(false),
 	MaxNumberOccupants(0),
@@ -652,9 +673,11 @@ BuildingTypeClass::~BuildingTypeClass(void)
 	if (IsDemandLoad && ImageData != NULL) {
 		Free_Demand_Loaded_Shape(ImageData);
 	}
+	ImageLookupMissed = false;
 	if (IsDemandLoadBuildup && BuildupData != NULL) {
 		Free_Demand_Loaded_Shape(BuildupData);
 	}
+	Clear_Buildup_Preload_Mark(HeapID);
 	Detach_This_From_All(this, true);
 	BuildingTypes.Delete(this);
 }
@@ -894,9 +917,11 @@ void BuildingTypeClass::Init(TheaterType theater)
 	char fullname[_MAX_FNAME+_MAX_EXT];
 
 	int maxcloak = 0;
+	_BuildupMissing.clear();
 
 	for (StructType sindex = STRUCT_FIRST; sindex < BuildingTypes.Count(); sindex++) {
 		BuildingTypeClass * classptr = BuildingTypes[sindex];
+		classptr->ImageLookupMissed = false;
 
 		maxcloak = std::max<int>(maxcloak, classptr->CloakRadiusInCells);
 
@@ -923,6 +948,7 @@ void BuildingTypeClass::Init(TheaterType theater)
 					Free_Demand_Loaded_Shape(classptr->BuildupData);
 				}
 			}
+			Clear_Buildup_Preload_Mark(classptr->HeapID);
 
 			if (classptr->BuildupData) {
 				int timedelay = 1;
@@ -931,6 +957,19 @@ void BuildingTypeClass::Init(TheaterType theater)
 					timedelay = (5 * TICKS_PER_SECOND) / count;
 				}
 				classptr->Init_Anim(BSTATE_CONSTRUCTION, 0, count, timedelay);
+			} else if (!classptr->BuildupFilename.empty()) {
+				char mk_name[MAX_PATH] = {};
+				char mk_fallback[MAX_PATH] = {};
+				_makepath(mk_name, NULL, NULL, classptr->BuildupFilename, Theater_Art_Suffix(classptr->BuildupFilename, theater));
+				_makepath(mk_fallback, NULL, NULL, classptr->BuildupFilename, Theater_Art_Suffix(classptr->BuildupFilename, THEATER_TEMPERATE));
+				if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(mk_name, mk_fallback)) {
+					int timedelay = 1;
+					int const count = meta->Count;
+					if (count != 0) {
+						timedelay = (5 * TICKS_PER_SECOND) / count;
+					}
+					classptr->Init_Anim(BSTATE_CONSTRUCTION, 0, count, timedelay);
+				}
 			}
 		} else if (classptr->IsNewTheater) {
 			if (classptr->IsDemandLoad) {
@@ -942,6 +981,7 @@ void BuildingTypeClass::Init(TheaterType theater)
 				if (classptr->BuildupData != NULL) {
 					Free_Demand_Loaded_Shape(classptr->BuildupData);
 				}
+				Clear_Buildup_Preload_Mark(classptr->HeapID);
 			}
 			classptr->Fetch_Building_Normal_Image(theater);
 		}
@@ -1235,14 +1275,8 @@ int BuildingTypeClass::Flush_For_Placement(Cell const & cell, HouseClass * house
 void const * BuildingTypeClass::Get_Image_Data(void) const
 {
 	if (ImageData == NULL && IsDemandLoad) {
-		if (TheaterImageFile[0] != '\0') {
-			// One that has no picture anywhere is asked for again with every picture of the screen, and each search goes to the disk.
-			static std::unordered_map<BuildingTypeClass const *, ULONGLONG> _none;
-			static constexpr ULONGLONG SEARCH_AGAIN = 5000;		// Milliseconds.
-			auto const none = _none.find(this);
-			if (none != _none.end() && GetTickCount64() - none->second < SEARCH_AGAIN) {
-				return(NULL);
-			}
+		if (TheaterImageFile[0] != '\0' && !ImageLookupMissed) {
+			// A building whose demand-loaded shape is absent in this theater is probed once per theater init.
 			ArtFileClass file(TheaterImageFile);
 			(void *&)ImageData = Load_Alloc_Data(file);
 			if (ImageData != NULL) {
@@ -1260,7 +1294,7 @@ void const * BuildingTypeClass::Get_Image_Data(void) const
 					DebugString("%s: no %s, %s temperate art %s\n", Name(), TheaterImageFile, ImageData != NULL ? "using" : "and no", temperate);
 				}
 				if (ImageData == NULL) {
-					_none[this] = GetTickCount64();
+					ImageLookupMissed = true;
 				}
 			}
 		}
@@ -1301,6 +1335,21 @@ void BuildingTypeClass::Fetch_Building_Normal_Image(TheaterType theater)
 					timedelay = (Rule->BuildupTime * TICKS_PER_MINUTE) / count;
 				}
 				Init_Anim(BSTATE_CONSTRUCTION, 0, count, timedelay);
+			} else {
+				char mk_fallback[MAX_PATH] = {};
+				_makepath(mk_fallback, NULL, NULL, BuildupFilename, ".SHP");
+				Theater_Naming_Convention(mk_fallback, THEATER_TEMPERATE);
+				if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(fullname, mk_fallback)) {
+					int timedelay = 1;
+					int count = meta->Count / 2;
+					if (IsGate) {
+						count = GateStages + 1;
+					}
+					if (count > 0) {
+						timedelay = (Rule->BuildupTime * TICKS_PER_MINUTE) / count;
+					}
+					Init_Anim(BSTATE_CONSTRUCTION, 0, count, timedelay);
+				}
 			}
 		}
 	}
@@ -1362,6 +1411,7 @@ void BuildingTypeClass::Fetch_Building_Normal_Image(TheaterType theater)
 
 	ObjectTypeClass::Theater_Naming_Convention(fullname, theater);
 	strncpy(TheaterImageFile, fullname, sizeof(TheaterImageFile) - 1);
+	ImageLookupMissed = false;
 
 	/*
 	**	Fetch the normal game shape for this building.
@@ -1478,9 +1528,11 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 	if (IsDemandLoad && ImageData != NULL) {
 		Free_Demand_Loaded_Shape(ImageData);
 	}
+	ImageLookupMissed = false;
 	if (IsDemandLoadBuildup && BuildupData != NULL) {
 		Free_Demand_Loaded_Shape(BuildupData);
 	}
+	Clear_Buildup_Preload_Mark(HeapID);
 
 	if (BASECLASS::Read_INI(ini)) {
 
@@ -2250,6 +2302,7 @@ void BuildingTypeClass::Post_Load(void)
 	Fetch_Building_Voxel_Image();
 	if (IsDemandLoad) {
 		ImageData = NULL;
+		ImageLookupMissed = false;
 	} else {
 		Fetch_Normal_Image();
 	}
@@ -2584,6 +2637,48 @@ Rect BuildingTypeClass::Get_Draw_Rect(void)
 
 	ShapeSet const * shape = (ShapeSet const *)Get_Image_Data();
 	if (shape == NULL) {
+		if (Scen != NULL) {
+			TheaterType const th = Scen->Theater;
+			char body_file[MAX_PATH] = {};
+			char body_fb[MAX_PATH] = {};
+			char mk_file[MAX_PATH] = {};
+			char mk_fb[MAX_PATH] = {};
+			char bib_file[MAX_PATH] = {};
+			char bib_fb[MAX_PATH] = {};
+			char bib_buf[64] = {};
+			if (IsTheater) {
+				_makepath(body_file, NULL, NULL, Graphic_Name(), Theater_Art_Suffix(Graphic_Name(), th));
+				_makepath(body_fb, NULL, NULL, Graphic_Name(), Theater_Art_Suffix(Graphic_Name(), THEATER_TEMPERATE));
+				if (!BuildupFilename.empty()) {
+					_makepath(mk_file, NULL, NULL, BuildupFilename, Theater_Art_Suffix(BuildupFilename, th));
+					_makepath(mk_fb, NULL, NULL, BuildupFilename, Theater_Art_Suffix(BuildupFilename, THEATER_TEMPERATE));
+				}
+			} else {
+				_makepath(body_file, NULL, NULL, Graphic_Name(), ".SHP");
+				Theater_Naming_Convention(body_file, th);
+				_makepath(body_fb, NULL, NULL, Graphic_Name(), ".SHP");
+				Theater_Naming_Convention(body_fb, THEATER_TEMPERATE);
+				if (!BuildupFilename.empty()) {
+					_makepath(mk_file, NULL, NULL, BuildupFilename, ".SHP");
+					Theater_Naming_Convention(mk_file, th);
+					_makepath(mk_fb, NULL, NULL, BuildupFilename, ".SHP");
+					Theater_Naming_Convention(mk_fb, THEATER_TEMPERATE);
+				}
+			}
+			ArtINI.Get_String(Graphic_Name(), "BibShape", "", bib_buf, sizeof(bib_buf));
+			if (bib_buf[0] != '\0') {
+				_makepath(bib_file, NULL, NULL, bib_buf, ".SHP");
+				Theater_Naming_Convention(bib_file, th);
+				_makepath(bib_fb, NULL, NULL, bib_buf, ".SHP");
+				Theater_Naming_Convention(bib_fb, THEATER_TEMPERATE);
+			}
+			ShpMeta::Rect4 mr;
+			if (ShpMeta::Global().Compute_Bldg_Draw_Rect(IniName, Theaters[th].Suffix,
+				body_file, body_fb, mk_file, mk_fb, bib_file, bib_fb, mr)) {
+				DrawRect = Rect(mr.X, mr.Y, mr.Width, mr.Height);
+				return(DrawRect);
+			}
+		}
 		return(RECT_NONE);
 	}
 
@@ -2596,16 +2691,12 @@ Rect BuildingTypeClass::Get_Draw_Rect(void)
 		rect = Union(rect, shape->Get_Rect(i));
 	}
 
-	bool free_buildup = (BuildupData == NULL);
 	ShapeSet const * buildup = (ShapeSet const *)Get_Buildup_Data();
 
 	if (buildup != NULL) {
 		frames = buildup->Get_Count();
 		for (i = 0; i < frames; i++) {
 			rect = Union(rect, buildup->Get_Rect(i));
-		}
-		if (free_buildup) {
-			Free_Buildup_Data();
 		}
 	}
 
@@ -2651,7 +2742,32 @@ void const * BuildingTypeClass::Get_Buildup_Data(void) const
 {
 	char fullname[MAX_PATH];
 
-	if (BuildupData == NULL && IsDemandLoadBuildup) {
+	if (IsDemandLoadBuildup) {
+		size_t const idx = (HeapID >= 0) ? static_cast<size_t>(HeapID) : SIZE_MAX;
+		bool const anim_pending = (idx < _BuildupAnimPending.size() && _BuildupAnimPending[idx] != 0u);
+		if (BuildupData != NULL) {
+			if (anim_pending) {
+				_BuildupAnimPending[idx] = 0u;
+				if (!BuildupFilename.empty() && Tc32_Is_Shown()) {
+					_makepath(fullname, NULL, NULL, BuildupFilename, ".SHP");
+					Theater_Naming_Convention(fullname, Scen->Theater);
+					Tc32_Read_Ahead(fullname);
+				}
+				int timedelay = 1;
+				int count = ((ShapeSet const *)BuildupData)->Get_Count() / 2;
+				if (IsGate) {
+					count = GateStages + 1;
+				}
+				if (count > 0) {
+					timedelay = (Rule->BuildupTime * TICKS_PER_MINUTE) / count;
+				}
+				Init_Anim(BSTATE_CONSTRUCTION, 0, count, timedelay);
+			}
+			return(BuildupData);
+		}
+		if (idx < _BuildupMissing.size() && _BuildupMissing[idx] != 0u) {
+			return(NULL);
+		}
 		if (!BuildupFilename.empty()) {
 			_makepath(fullname, NULL, NULL, BuildupFilename, ".SHP");
 			Theater_Naming_Convention(fullname, Scen->Theater);
@@ -2674,11 +2790,68 @@ void const * BuildingTypeClass::Get_Buildup_Data(void) const
 					timedelay = (Rule->BuildupTime * TICKS_PER_MINUTE) / count;
 				}
 				Init_Anim(BSTATE_CONSTRUCTION, 0, count, timedelay);
+			} else {
+				if (idx < _BuildupMissing.size()) {
+					_BuildupMissing[idx] = 1u;
+				}
+				if (Scen != NULL) {
+					char mk_fallback[MAX_PATH] = {};
+					_makepath(mk_fallback, NULL, NULL, BuildupFilename, ".SHP");
+					Theater_Naming_Convention(mk_fallback, THEATER_TEMPERATE);
+					if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(fullname, mk_fallback)) {
+						int timedelay = 1;
+						int count = meta->Count / 2;
+						if (IsGate) {
+							count = GateStages + 1;
+						}
+						if (count > 0) {
+							timedelay = (Rule->BuildupTime * TICKS_PER_MINUTE) / count;
+						}
+						Init_Anim(BSTATE_CONSTRUCTION, 0, count, timedelay);
+					}
+				}
 			}
 		}
 		return(BuildupData);
 	}
 	return(BuildupData);
+}
+
+
+/// <summary>
+/// Synchronously preloads all demand-loaded 8-bit buildup SHP files during scenario load.
+/// Leaves Anims[BSTATE_CONSTRUCTION] untouched until the first Get_Buildup_Data() call so
+/// Object_CRCs() stays bit-identical on every tick across peers and replays.
+/// </summary>
+void BuildingType_Preload_Buildups(void)
+{
+	if (Scen == NULL) {
+		return;
+	}
+	size_t const count = static_cast<size_t>(std::max(BuildingTypes.Count(), 0));
+	_BuildupAnimPending.resize(count, 0u);
+	_BuildupMissing.assign(count, 0u);
+	for (int i = 0; i < BuildingTypes.Count(); ++i) {
+		BuildingTypeClass * const bt = BuildingTypes[i];
+		if (bt == NULL || !bt->IsDemandLoadBuildup || bt->BuildupData != NULL || bt->BuildupFilename.empty()) {
+			continue;
+		}
+		char fullname[MAX_PATH];
+		_makepath(fullname, NULL, NULL, bt->BuildupFilename, ".SHP");
+		bt->Theater_Naming_Convention(fullname, Scen->Theater);
+		ArtFileClass file(fullname);
+		ShapeSet * const data = static_cast<ShapeSet *>(Load_Alloc_Data(file));
+		bt->BuildupData = data;
+		if (bt->HeapID >= 0 && static_cast<size_t>(bt->HeapID) < count) {
+			if (data != NULL) {
+				GpuMaterial_On_Shp_Retrieved(fullname, data);
+				Tc32_On_Shp_Demand_Loaded(fullname, data);
+				_BuildupAnimPending[static_cast<size_t>(bt->HeapID)] = 1u;
+			} else {
+				_BuildupMissing[static_cast<size_t>(bt->HeapID)] = 1u;
+			}
+		}
+	}
 }
 
 
@@ -2693,6 +2866,7 @@ void BuildingTypeClass::Free_Buildup_Data(void)
 		if (BuildupData != NULL) {
 			Free_Demand_Loaded_Shape(BuildupData);
 		}
+		Clear_Buildup_Preload_Mark(HeapID);
 	}
 }
 

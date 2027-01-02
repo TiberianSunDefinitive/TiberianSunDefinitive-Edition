@@ -41,4 +41,9 @@ namespace RoadSignals
 	 * Must somebody going dx, dy wait before stepping on this cell of a road?
 	 */
 	bool Walker_Must_Wait(int x, int y, int dx, int dy, int ticks_per_cell, std::int64_t tick, int speed = 0);
+
+	/*
+	 * True when a Tokyo LHT stop sign (TKYSTOP01..04) stands on the driver's left curb for approach (dx, dy).
+	 */
+	bool Has_Stop_Sign(Cell const & at, int dx, int dy);
 }

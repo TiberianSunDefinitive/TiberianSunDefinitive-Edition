@@ -7,6 +7,7 @@
 #include "_theater.h"
 #include "building3d.h"
 #include "damagefx.h"
+#include "frameprof.h"
 #include "globals.h"
 #include "gpumesh.h"
 #include "gpusprite.h"
@@ -48,7 +49,8 @@ namespace {
 	float const CELL = 33.9411255f;
 	float const ROW = 1.0f / 0.8660254f;
 	float const ROAD = DECK_ROWS * ROW;
-	char const * _Ending = "";
+	char const * _ActiveEnding = "";
+	bool _HasActive = false;
 	bool _Ready = false;
 	int _Room = 0;
 	std::unordered_set<int> _Covered;	// Only real anchors of registered crossings. Ground workers only read this.
@@ -62,10 +64,28 @@ namespace {
 	}
 
 
+	void Name(GpuMeshInstance & inst, Piece piece, char const * ending)
+	{
+		std::snprintf(inst.Name, sizeof(inst.Name), "BR3D_SUSP_%s%s", _Pieces[piece], ending);
+		std::snprintf(inst.Path, sizeof(inst.Path), "SUSP_%s%s.TSM", _Pieces[piece], ending);
+	}
+
+
 	void Name(GpuMeshInstance & inst, Piece piece)
 	{
-		std::snprintf(inst.Name, sizeof(inst.Name), "BR3D_SUSP_%s%s", _Pieces[piece], _Ending);
-		std::snprintf(inst.Path, sizeof(inst.Path), "SUSP_%s%s.TSM", _Pieces[piece], _Ending);
+		Name(inst, piece, _ActiveEnding);
+	}
+
+
+	bool Set_Loaded(char const * ending)
+	{
+		bool loaded = true;
+		GpuMeshInstance inst;
+		for (int piece = 0; piece < COUNT; ++piece) {
+			Name(inst, Piece(piece), ending);
+			loaded = GpuMesh_Has_Bridge(inst.Name, inst.Path) && loaded;
+		}
+		return(loaded);
 	}
 
 
@@ -223,6 +243,8 @@ void Suspension3D::Clear(void)
 	_Covered.clear();
 	_Room = 0;
 	_Ready = false;
+	_ActiveEnding = "";
+	_HasActive = false;
 	_Drawn.clear();
 }
 
@@ -261,17 +283,19 @@ void Suspension3D::Update(void)
 	if (_Room == 0 || Scen == nullptr || !GpuSprite_Skip_Cpu || GpuSprite_Ghost_Open() || !Building3D::Enabled() || !GpuMesh_Has_Room()) {
 		return;
 	}
-	_Ending = Building3D::Bridge_Ending("SUSPBR01");
-	if (std::strcmp(_Ending, "_PNW") != 0 && std::strcmp(_Ending, "_TKY") != 0) {
+	char const * const target = Building3D::Bridge_Ending("SUSPBR01");
+	if (std::strcmp(target, "_PNW") != 0 && std::strcmp(target, "_TKY") != 0) {
 		return;
 	}
-	bool loaded = true;
-	GpuMeshInstance inst;
-	for (int piece = 0; piece < COUNT; ++piece) {
-		Name(inst, Piece(piece));
-		loaded = GpuMesh_Has_Bridge(inst.Name, inst.Path) && loaded;
+	bool const room = GpuMesh_Remaining_Room() >= std::max(256, _Room);
+	if (Set_Loaded(target)) {
+		_ActiveEnding = target;
+		_HasActive = true;
+		_Ready = room;
+	} else if (_HasActive && std::strcmp(_ActiveEnding, target) != 0 && Set_Loaded(_ActiveEnding)) {
+		_Ready = room;
+		FrameProf::Add(FrameProf::S_V_Mesh_Standin_Stage, 1.0);
 	}
-	_Ready = loaded && GpuMesh_Remaining_Room() >= std::max(256, _Room);
 }
 
 

@@ -29,6 +29,7 @@
 #include "builtype.h"
 #include "cell.h"
 #include "dbgprint.h"
+#include "elevrail.h"
 #include "gamemode.h"
 #include "globals.h"
 #include "halfcliff.h"
@@ -40,6 +41,7 @@
 #include "overlay.h"
 #include "overtype.h"
 #include "random.h"
+#include "rmgcity.h"
 #include "rmgplace.h"
 #include "rmgrails.h"
 #include "rmgroadlay.h"
@@ -105,6 +107,72 @@ void Shuffle_Vec(std::vector<T> & vec)
 }
 
 bool Is_Rail_Tunnel_Set_Loaded(int further);
+
+bool Is_Tokyo_Theater(void)
+{
+	return(Scen != NULL && Scen->Theater == THEATER_TOKYO);
+}
+
+int Active_Start_Clearance(void)
+{
+	return(Is_Tokyo_Theater() ? TOKYO_START_CLEARANCE : START_CLEARANCE);
+}
+
+bool Is_Tokyo_Sidewalk_Pavement(CellClass const & cell)
+{
+	return(cell.Is_Tile_Pavement()
+		|| cell.Is_Tile_Misc_Pavement()
+		|| Is_In_Tiles(cell, IsometricTileTypeClass::ClearToPaveLat, LAT_TILES));
+}
+
+bool Has_ElevRail_Overlays(void)
+{
+	return(OverlayTypes.Count() > OVERLAY_ELEVRAIL_RAMP
+		&& OverlayTypes[OVERLAY_ELEVRAIL_HALF] != NULL
+		&& OverlayTypes[OVERLAY_ELEVRAIL_MAX] != NULL
+		&& OverlayTypes[OVERLAY_ELEVRAIL_RAMP] != NULL);
+}
+
+bool Is_ElevRail_Tunnel_Set_Loaded(int further)
+{
+	if (Scen == NULL || !HalfCliff::Is_ElevRail_Tunnel(further)) {
+		return(false);
+	}
+	if (IsometricTileTypeClass::FurtherSetCounts[further] < TunnelSet::FLOORS) {
+		return(false);
+	}
+	for (int floor = 0; floor < TunnelSet::FLOORS; floor++) {
+		int const tile_id = HalfCliff::FURTHER_SETS[further].FirstTile + floor;
+		if (tile_id < 0 || tile_id >= IsometricTileTypes.Count()) {
+			return(false);
+		}
+		IsometricTileTypeClass * type = IsometricTileTypes[tile_id];
+		if (type == NULL || !type->Load_Tile_Image() || type->Width != 3 || type->Height != 3) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+int Edge_Of_Half_Cliff(CellClass const & ground)
+{
+	constexpr struct { int First; int Side; } STRAIGHTS[RMGRoads::SIDES] = {
+		{ 4, RMGRoads::SOUTH }, { 14, RMGRoads::EAST }, { 22, RMGRoads::NORTH }, { 34, RMGRoads::WEST }
+	};
+	if (IsometricTileTypeClass::HalfCliffSet == ISOTILE_INVALID || IsometricTileTypeClass::HalfCliffSetCount <= 0) {
+		return(RMGRoads::NO_SIDE);
+	}
+	int const piece = (int)ground.ITType - (int)IsometricTileTypeClass::HalfCliffSet;
+	if (piece < 0 || piece >= IsometricTileTypeClass::HalfCliffSetCount) {
+		return(RMGRoads::NO_SIDE);
+	}
+	for (auto const & s : STRAIGHTS) {
+		if (piece >= s.First && piece < s.First + RMGRoads::SIDES) {
+			return(s.Side);
+		}
+	}
+	return(RMGRoads::NO_SIDE);
+}
 
 
 bool Is_Rail_Eligible(void)
@@ -396,7 +464,7 @@ bool Is_Open_For_Rail_Bridge(Cell const & c, int height, bool allow_water, std::
 	if (!My_In_Radar(c) || !Map.In_Local_Radar(c)) {
 		return(false);
 	}
-	if (Nearest(c, starts) < START_CLEARANCE) {
+	if (Nearest(c, starts) < Active_Start_Clearance()) {
 		return(false);
 	}
 	CellClass const & cell = Map[c];
@@ -460,13 +528,7 @@ Cell Find_Train_Bridge_Hut_Cell(Cell const & origin, bool is_ew, int gap, int ba
 void Register_Jump_Pair(Grid & grid, ObstacleJump const & fwd)
 {
 	grid.Jumps.push_back(fwd);
-	ObstacleJump rev = fwd;
-	std::swap(rev.Entry, rev.Exit);
-	rev.Heading = Opposite(fwd.Heading);
-	if (rev.Kind == JumpKind::RAIL_TUNNEL) {
-		std::swap(rev.Origin, rev.FarOrigin);
-	}
-	grid.Jumps.push_back(rev);
+	grid.Jumps.push_back(Reverse_Jump(fwd));
 }
 
 void Find_Truss_Bridge_Jumps(Grid & grid, std::vector<Cell> const & starts)
@@ -688,7 +750,231 @@ int Look_At_Rail_Tunnel_Mouth(RMGTunnels::Spot const & spot, std::vector<Cell> c
 			}
 		}
 	}
-	return(Nearest(at(TunnelSet::OUTSIDE, 1), starts) >= START_CLEARANCE ? low : -1);
+	return(Nearest(at(TunnelSet::OUTSIDE, 1), starts) >= Active_Start_Clearance() ? low : -1);
+}
+
+// Validates a 3x3 level-base MouthClass::ELEVRAIL tunnel mouth (Tokyo Style D TKTUND +4 Set 221 / HKTUND +2 Set 222)
+// mirroring plantunnel.cpp:417-540. Returns low base height or -1 if invalid.
+int Look_At_ElevRail_Tunnel_Mouth(RMGTunnels::Spot const & spot, int drop, std::vector<Cell> const & starts, int start_clearance)
+{
+	auto at = [&](int out, int along) {
+		RMGRoads::Offset const off = RMGTunnels::Cell_Of(spot.Side, out, along);
+		return(Cell(spot.X + off.X, spot.Y + off.Y));
+	};
+	auto edge_of = [&](CellClass const & ground) {
+		return(drop == HalfCliff::LEVELS ? Edge_Of_Half_Cliff(ground) : Edge_Of_Cliff(ground));
+	};
+
+	Cell const rim0 = at(0, 0);
+	if (!My_In_Radar(rim0)) {
+		return(-1);
+	}
+	int const high = Map[rim0].Height;
+	int const low = high - drop;
+	if (low < 0) {
+		return(-1);
+	}
+	int const stone = (spot.Side == RMGRoads::EAST || spot.Side == RMGRoads::SOUTH) ? 1 : 0;
+
+	// 1. Straight 3-cell cliff/half-cliff face at out=0 (height=high) and foot out=1 (height=low).
+	for (int along = 0; along < 3; along++) {
+		Cell const cr = at(0, along);
+		Cell const cf = at(1, along);
+		if (!My_In_Radar(cr) || !Map.In_Local_Radar(cr) || !My_In_Radar(cf) || !Map.In_Local_Radar(cf)) {
+			return(-1);
+		}
+		if (edge_of(Map[cr]) != spot.Side || Map[cr].Height != high || !Is_Bare_Cell(Map[cr]) || Is_Wet(Map[cr])) {
+			return(-1);
+		}
+		if (Map[cf].Height != low || !Is_Bare_Cell(Map[cf]) || Is_Wet(Map[cf])) {
+			return(-1);
+		}
+		if (stone > 0 && edge_of(Map[cf]) != spot.Side) {
+			return(-1);
+		}
+	}
+
+	// 2. Solid plateau behind the rim (out = -1, along = 0..2).
+	for (int along = 0; along < 3; along++) {
+		Cell const cb = at(-1, along);
+		if (!My_In_Radar(cb) || Map[cb].Height < high || Is_Wet(Map[cb])) {
+			return(-1);
+		}
+	}
+
+	// 3. Low-side 3x3 mouth footprint (out = 1..2) + clear flat approach (out = 3..4, along = 1).
+	bool const is_tokyo = Is_Tokyo_Theater();
+	for (int along = 0; along < 3; along++) {
+		for (int out = stone + 1; out <= 2; out++) {
+			Cell const cell = at(out, along);
+			if (!My_In_Radar(cell) || !Map.In_Local_Radar(cell)) {
+				return(-1);
+			}
+			CellClass const & ground = Map[cell];
+			bool const open_tile = ground.Is_Tile_Clear() || (is_tokyo && Is_Tokyo_Sidewalk_Pavement(ground));
+			if (!open_tile || ground.Ramp != RAMP_NONE || ground.Height != low || !Is_Bare_Cell(ground)
+				|| Is_Wet(ground) || RMG_Is_In_Town(cell) || Is_Farm_Or_Harbor(cell)
+				|| (is_tokyo && (RMG_Is_Tokyo_Park_Cell(cell.X, cell.Y) || RMG_Is_Tokyo_Plaza_Cell(cell.X, cell.Y)))) {
+				return(-1);
+			}
+		}
+	}
+	for (int out = 3; out <= 4; out++) {
+		Cell const cell = at(out, 1);
+		if (!My_In_Radar(cell) || !Map.In_Local_Radar(cell)) {
+			return(-1);
+		}
+		CellClass const & ground = Map[cell];
+		bool const open_tile = ground.Is_Tile_Clear() || (is_tokyo && Is_Tokyo_Sidewalk_Pavement(ground));
+		if (!open_tile || ground.Ramp != RAMP_NONE || ground.Height != low || !Is_Bare_Cell(ground)
+			|| Is_Wet(ground) || Is_Land_Closed(ground.Land_Type())
+			|| RMG_Is_In_Town(cell) || Is_Farm_Or_Harbor(cell)) {
+			return(-1);
+		}
+	}
+
+	return(Nearest(at(3, 1), starts) >= start_clearance ? low : -1);
+}
+
+// Discovers straight, lateral-offset (|across| <= 12, |across| <= len - 4), and L-bend corner
+// Style D rail tunnels (TKTUND +4 / HKTUND +2) with solid dry hill coverage along every underground step.
+void Discover_ElevRail_Tunnel_Jumps(
+	Grid const & grid,
+	std::vector<Cell> const & starts,
+	int further,
+	int drop,
+	int required_low,
+	int start_clearance,
+	std::vector<ObstacleJump> & out_jumps)
+{
+	if (!Is_ElevRail_Tunnel_Set_Loaded(further)) {
+		return;
+	}
+	struct SeenMouth
+	{
+		RMGTunnels::Spot At;
+		int Low;
+	};
+	std::vector<SeenMouth> mouths;
+	Map.Reset_Iterator();
+	for (CellClass const * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
+		int const side = (drop == HalfCliff::LEVELS) ? Edge_Of_Half_Cliff(*cptr) : Edge_Of_Cliff(*cptr);
+		if (side == RMGRoads::NO_SIDE) {
+			continue;
+		}
+		RMGTunnels::Spot const spot{ side, cptr->CellID.X, cptr->CellID.Y };
+		int const low = Look_At_ElevRail_Tunnel_Mouth(spot, drop, starts, start_clearance);
+		if (low >= 0 && (required_low < 0 || low == required_low)) {
+			mouths.push_back({ spot, low });
+		}
+	}
+
+	for (std::size_t i = 0; i < mouths.size(); ++i) {
+		SeenMouth const & first = mouths[i];
+		RMGRoads::Offset const in0 = RMGTunnels::Cell_Of(first.At.Side, 1, 1);
+		Point const enter0{ first.At.X + in0.X, first.At.Y + in0.Y };
+		RMGRoads::Offset const ap0 = RMGTunnels::Cell_Of(first.At.Side, 3, 1);
+		Cell const entry(first.At.X + ap0.X, first.At.Y + ap0.Y);
+		if (!grid.In_Bounds(entry.X, entry.Y)) {
+			continue;
+		}
+		int const in_h = Opposite(Side_To_Heading(first.At.Side));
+		bool const first_is_x = (in_h == 2 || in_h == 6);
+
+		for (std::size_t j = i + 1; j < mouths.size(); ++j) {
+			SeenMouth const & last = mouths[j];
+			if (last.Low != first.Low) {
+				continue;
+			}
+			RMGRoads::Offset const in1 = RMGTunnels::Cell_Of(last.At.Side, 1, 1);
+			Point const enter1{ last.At.X + in1.X, last.At.Y + in1.Y };
+			RMGRoads::Offset const ap1 = RMGTunnels::Cell_Of(last.At.Side, 3, 1);
+			Cell const exit(last.At.X + ap1.X, last.At.Y + ap1.Y);
+			if (!grid.In_Bounds(exit.X, exit.Y)) {
+				continue;
+			}
+
+			std::vector<int> steps;
+			bool is_corner = false;
+			int extra_cost = 0;
+			if (((first.At.Side & 3) ^ 2) == (last.At.Side & 3)) {
+				if (!Build_ElevRail_Offset_Tube_Steps(enter0, first.At.Side, enter1, last.At.Side, steps)) {
+					continue;
+				}
+				int const across = first_is_x ? std::abs(enter1.Y - enter0.Y) : std::abs(enter1.X - enter0.X);
+				extra_cost = across * 2;
+			} else if ((first.At.Side & 1) != (last.At.Side & 1)) {
+				if (!Build_ElevRail_Corner_Tube_Steps(enter0, first.At.Side, enter1, last.At.Side, steps)) {
+					continue;
+				}
+				is_corner = true;
+				extra_cost = 10;
+			} else {
+				continue;
+			}
+
+			// Verify dry hill cover >= first.Low + drop along every underground step (3x3 roof in interior).
+			bool hill_ok = true;
+			Cell cur(enter0.X, enter0.Y);
+			int const nsteps = (int)steps.size();
+			for (int si = 0; si < nsteps && hill_ok; ++si) {
+				cur = Adjacent_Cell(cur, (FacingType)steps[(std::size_t)si]);
+				int const step_num = si + 1;
+				if (step_num >= nsteps) {
+					break;
+				}
+				if (!My_In_Radar(cur) || Map[cur].Height < first.Low + drop || Is_Wet(Map[cur])) {
+					hill_ok = false;
+					break;
+				}
+				if (step_num >= 2 && step_num <= nsteps - 2) {
+					for (int dy = -1; dy <= 1 && hill_ok; ++dy) {
+						for (int dx = -1; dx <= 1 && hill_ok; ++dx) {
+							Cell const over = cur + Cell(dx, dy);
+							if (!My_In_Radar(over) || Map[over].Height < first.Low + drop || Is_Wet(Map[over])) {
+								hill_ok = false;
+							}
+						}
+					}
+				}
+			}
+			if (!hill_ok || cur.X != enter1.X || cur.Y != enter1.Y) {
+				continue;
+			}
+
+			int const exit_h = Side_To_Heading(last.At.Side);
+			ObstacleJump jump;
+			jump.Kind = JumpKind::ELEVRAIL_TUNNEL;
+			jump.Entry = Point{ entry.X, entry.Y };
+			jump.Exit = Point{ exit.X, exit.Y };
+			jump.Heading = in_h;
+			jump.ExitHeading = (exit_h != in_h) ? exit_h : -1;
+			jump.BankHeight = first.Low;
+			jump.Span = nsteps;
+			jump.Cost = 10 * (nsteps + 4) + 22 + extra_cost;
+			jump.Extra = further;
+			jump.Drop = drop;
+			jump.Origin = Point{ first.At.X, first.At.Y };
+			jump.FarOrigin = Point{ last.At.X, last.At.Y };
+			jump.TubeStepsFwd = std::move(steps);
+			out_jumps.push_back(std::move(jump));
+		}
+	}
+}
+
+void Find_ElevRail_Tunnel_Jumps(
+	Grid & grid,
+	std::vector<Cell> const & starts,
+	int further,
+	int drop,
+	int required_low,
+	int start_clearance)
+{
+	std::vector<ObstacleJump> found;
+	Discover_ElevRail_Tunnel_Jumps(grid, starts, further, drop, required_low, start_clearance, found);
+	for (ObstacleJump const & jump : found) {
+		Register_Jump_Pair(grid, jump);
+	}
 }
 
 void Find_Rail_Tunnel_Jumps(Grid & grid, std::vector<Cell> const & starts, int tunnel_further)
@@ -777,13 +1063,20 @@ struct EdgePortal
 	int Side;			// 0=N, 1=E, 2=S, 3=W (which edge it exits)
 };
 
-void Build_Planning_Grid(Grid & grid, std::vector<Point> & out_starts, std::vector<EdgePortal> & out_portals, int tunnel_further)
+void Build_Planning_Grid(
+	Grid & grid,
+	std::vector<Point> & out_starts,
+	std::vector<EdgePortal> & out_portals,
+	int tunnel_further,
+	std::vector<Point> const * exclude_cells = nullptr)
 {
 	int const side = std::min((int)MapCellStride, Map.PlayRect.Width + Map.PlayRect.Height + 2);
 	grid.Resize(side, side);
 	out_starts.clear();
 	out_portals.clear();
 
+	bool const is_tokyo = Is_Tokyo_Theater();
+	int const start_clearance = Active_Start_Clearance();
 	std::vector<Cell> const start_cells = Start_Cells();
 	for (Cell const & s : start_cells) {
 		out_starts.push_back(Point{ s.X, s.Y });
@@ -805,6 +1098,12 @@ void Build_Planning_Grid(Grid & grid, std::vector<Point> & out_starts, std::vect
 			}
 		}
 	};
+
+	if (exclude_cells != nullptr) {
+		for (Point const & ep : *exclude_cells) {
+			block_box(Cell(ep.X, ep.Y), SELF_GAP_CHEBYSHEV - 1);
+		}
+	}
 
 	for (int i = 0; i < Buildings.Count(); i++) {
 		BuildingClass const * b = Buildings[i];
@@ -837,6 +1136,10 @@ void Build_Planning_Grid(Grid & grid, std::vector<Point> & out_starts, std::vect
 					}
 				}
 			}
+			if (is_tokyo && (RMG_Is_Tokyo_Park_Cell(x, y) || RMG_Is_Tokyo_Plaza_Cell(x, y) || RMG_Is_Tokyo_Silo_Pad_Cell(x, y)
+				|| IsometricTileTypeClass::Further_Set(cell.ITType) == HalfCliff::FURTHER_QUARANTINE_PAD)) {
+				block_box(at, 0);
+			}
 			if (Is_Farm_Or_Harbor(at) || cell.Is_Tile_High_Bridge() || cell.IsUnderBridge || cell.IsBridgeDeck
 				|| Overlay_Is_Any_Low_Bridge(cell.Overlay) || IsometricTileTypeClass::Tunnel_At(cell.ITType).Is_Tunnel()) {
 				block_box(at, 1);
@@ -866,7 +1169,7 @@ void Build_Planning_Grid(Grid & grid, std::vector<Point> & out_starts, std::vect
 				continue;
 			}
 
-			if (Nearest(at, start_cells) < START_CLEARANCE || extra_blocked[(std::size_t)(y * side + x)] != 0) {
+			if (Nearest(at, start_cells) < start_clearance || extra_blocked[(std::size_t)(y * side + x)] != 0) {
 				info.Flags |= FLAG_BLOCKED;
 				continue;
 			}
@@ -892,8 +1195,9 @@ void Build_Planning_Grid(Grid & grid, std::vector<Point> & out_starts, std::vect
 				info.Penalty = (unsigned char)std::min(255, (int)info.Penalty + 4);
 			}
 
-			// Road check: allow only clean straight flat EW or NS road cells for orthogonal crossing.
-			if (Is_Road(at)) {
+			// Road check: allow only clean straight flat EW or NS road cells for orthogonal crossing
+			// (on Tokyo, urban PaveTile sidewalks are open ground, not vehicular roadways).
+			if (Is_Road(at) && !(is_tokyo && Is_Tokyo_Sidewalk_Pavement(cell))) {
 				bool is_ew = false;
 				bool is_ns = false;
 				if (Is_Straight_Crossing_Road(at, is_ew, is_ns)) {
@@ -919,7 +1223,7 @@ void Build_Planning_Grid(Grid & grid, std::vector<Point> & out_starts, std::vect
 			if (!info.Is_Road()) {
 				for (int d = 0; d < HEADING_COUNT; d += 2) {
 					Cell const adj(x + DX[d], y + DY[d]);
-					if (My_In_Radar(adj) && Map[adj].Land_Type() == LAND_ROAD) {
+					if (My_In_Radar(adj) && Map[adj].Land_Type() == LAND_ROAD && !(is_tokyo && Is_Tokyo_Sidewalk_Pavement(Map[adj]))) {
 						info.Penalty = (unsigned char)std::min(255, (int)info.Penalty + 3);
 						break;
 					}
@@ -969,10 +1273,291 @@ void Build_Planning_Grid(Grid & grid, std::vector<Point> & out_starts, std::vect
 		}
 	}
 
-	// Discover cardinal obstacle transitions (bridges and PNW rail tunnels).
+	// Discover cardinal obstacle transitions (bridges and rail tunnels).
 	Find_Truss_Bridge_Jumps(grid, start_cells);
 	Find_Water_Bridge_Jumps(grid, start_cells);
-	Find_Rail_Tunnel_Jumps(grid, start_cells, tunnel_further);
+	if (is_tokyo) {
+		Find_ElevRail_Tunnel_Jumps(grid, start_cells, HalfCliff::FURTHER_TOKYO_RAIL_TUN_MAX, ElevRail::MAX_LEVELS, -1, start_clearance);
+		Find_ElevRail_Tunnel_Jumps(grid, start_cells, HalfCliff::FURTHER_TOKYO_RAIL_TUN_HALF, ElevRail::HALF_LEVELS, -1, start_clearance);
+		if (!Is_ElevRail_Tunnel_Set_Loaded(HalfCliff::FURTHER_TOKYO_RAIL_TUN_MAX)) {
+			Find_Rail_Tunnel_Jumps(grid, start_cells, tunnel_further);
+		}
+	} else {
+		Find_Rail_Tunnel_Jumps(grid, start_cells, tunnel_further);
+	}
+}
+
+// Constant-world-Z (+4 ERAILM over base, +2 ERAILH over base+2, TRACKS over base+4) viaduct planning grid for Tokyo.
+// Spans cleanly over NRD2/NRD1 avenues, flat 0-level canals/rivers, 2-level terrain, and Style D TKTUND/HKTUND ridges.
+void Build_Tokyo_Viaduct_Grid(
+	Grid & grid,
+	std::vector<Point> & out_starts,
+	std::vector<EdgePortal> & out_portals,
+	int & out_deck_z,
+	std::vector<Point> const * exclude_cells = nullptr)
+{
+	int const side = std::min((int)MapCellStride, Map.PlayRect.Width + Map.PlayRect.Height + 2);
+	grid.Resize(side, side);
+	out_starts.clear();
+	out_portals.clear();
+
+	std::vector<Cell> const start_cells = Start_Cells();
+	for (Cell const & s : start_cells) {
+		out_starts.push_back(Point{ s.X, s.Y });
+	}
+
+	// Choose constant world deck Z = base + 4 using the map's primary urban ground height.
+	int const base_h = RandomMapGen.CellHeight;
+	int const deck_z = base_h + ElevRail::MAX_LEVELS;
+	out_deck_z = deck_z;
+
+	std::vector<unsigned char> extra_blocked((std::size_t)side * (std::size_t)side, 0);
+	auto block_box = [&](Cell const & center, int radius) {
+		for (int dy = -radius; dy <= radius; dy++) {
+			for (int dx = -radius; dx <= radius; dx++) {
+				int const px = center.X + dx;
+				int const py = center.Y + dy;
+				if (px >= 0 && py >= 0 && px < side && py < side) {
+					extra_blocked[(std::size_t)(py * side + px)] = 1;
+				}
+			}
+		}
+	};
+
+	if (exclude_cells != nullptr) {
+		for (Point const & ep : *exclude_cells) {
+			block_box(Cell(ep.X, ep.Y), SELF_GAP_CHEBYSHEV - 1);
+		}
+	}
+
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass const * b = Buildings[i];
+		if (b == NULL || b->IsInLimbo || b->Class == NULL) {
+			continue;
+		}
+		for (Cell const * part = b->Class->Occupy_List(true); *part != REFRESH_EOL; part++) {
+			block_box(b->Get_Cell() + *part, 2);
+		}
+	}
+
+	for (int y = 0; y < side; y++) {
+		for (int x = 0; x < side; x++) {
+			Cell const at(x, y);
+			if (!My_In_Radar(at)) {
+				continue;
+			}
+			CellClass const & cell = Map[at];
+			if (cell.Tiberium_Type_Here() != TIBERIUM_NONE || cell.Overlay == OVERLAY_VEINHOLE || cell.Overlay == OVERLAY_VEINHOLE_DUMMY) {
+				block_box(at, 2);
+			}
+			if (RMG_Is_Tokyo_Park_Cell(x, y) || RMG_Is_Tokyo_Plaza_Cell(x, y) || RMG_Is_Tokyo_Silo_Pad_Cell(x, y)
+				|| IsometricTileTypeClass::Further_Set(cell.ITType) == HalfCliff::FURTHER_QUARANTINE_PAD) {
+				block_box(at, 0);
+			}
+			if (Is_Farm_Or_Harbor(at) || cell.Is_Tile_High_Bridge() || cell.IsUnderBridge || cell.IsBridgeDeck
+				|| Overlay_Is_Any_Low_Bridge(cell.Overlay) || IsometricTileTypeClass::Tunnel_At(cell.ITType).Is_Tunnel()) {
+				block_box(at, 1);
+			}
+		}
+	}
+
+	for (int y = 0; y < side; y++) {
+		for (int x = 0; x < side; x++) {
+			Cell const at(x, y);
+			if (!My_In_Radar(at)) {
+				continue;
+			}
+			CellClass const & cell = Map[at];
+			CellInfo & info = grid.At(x, y);
+			info.Flags = FLAG_IN_RADAR;
+			if (Map.In_Local_Radar(at)) {
+				info.Flags |= FLAG_PLAYABLE;
+			}
+			info.Height = (signed char)deck_z;
+			info.Ramp = 0;
+
+			if (Nearest(at, start_cells) < TOKYO_START_CLEARANCE || extra_blocked[(std::size_t)(y * side + x)] != 0) {
+				info.Flags |= FLAG_BLOCKED;
+				continue;
+			}
+			if (cell.IsWaypoint || cell.Ramp != RAMP_NONE || cell.Overlay != OVERLAY_NONE
+				|| cell.IsUnderBridge || cell.IsBridgeDeck || cell.WasUnderBridge
+				|| cell.Land_Type() == LAND_WALL || cell.Land_Type() == LAND_TUNNEL || cell.Land_Type() == LAND_RAILROAD) {
+				info.Flags |= FLAG_BLOCKED;
+				continue;
+			}
+			if (cell.Cell_Occupier() != NULL && !Is_Non_Tiberium_Tree_Only(cell)) {
+				info.Flags |= FLAG_BLOCKED;
+				continue;
+			}
+
+			int const lift = deck_z - (int)cell.Height;
+			if (lift != 0 && lift != ElevRail::HALF_LEVELS && lift != ElevRail::MAX_LEVELS) {
+				info.Flags |= FLAG_BLOCKED;
+				continue;
+			}
+
+			bool const wet = Is_Wet(cell);
+			bool const cliff = cell.Is_Tile_Cliff() || cell.Is_Half_Cliff_Rock() || cell.Is_Tile_Destroyable_Cliff() || cell.Land_Type() == LAND_ROCK;
+			bool const road = Is_Road(at) && !Is_Tokyo_Sidewalk_Pavement(cell);
+
+			if (lift == 0) {
+				// Ground-level section on a base+4 plateau: dry flat non-cliff ground; allow straight orthogonal road crossings.
+				if (wet || cliff || cell.Is_Tile_Creek() || cell.Land_Type() == LAND_BEACH) {
+					info.Flags |= FLAG_BLOCKED;
+					continue;
+				}
+				if (road) {
+					bool is_ew = false;
+					bool is_ns = false;
+					if (Is_Straight_Crossing_Road(at, is_ew, is_ns)) {
+						info.Flags |= is_ew ? FLAG_ROAD_EW : FLAG_ROAD_NS;
+					} else {
+						info.Flags |= FLAG_BLOCKED;
+						continue;
+					}
+				}
+				info.ViaductLift = 0;
+				info.ViaductUnder = VIADUCT_UNDER_GROUND;
+			} else {
+				info.ViaductLift = static_cast<unsigned char>(lift);
+				if (wet) {
+					info.ViaductUnder = VIADUCT_UNDER_WATER;
+				} else if (road) {
+					info.ViaductUnder = VIADUCT_UNDER_ROAD;
+				} else if (cliff) {
+					info.ViaductUnder = VIADUCT_UNDER_CLIFF;
+				} else {
+					info.ViaductUnder = VIADUCT_UNDER_GROUND;
+				}
+			}
+
+			if (cell.Cell_Occupier() != NULL) {
+				info.Penalty = (unsigned char)std::min(255, (int)info.Penalty + 3);
+			}
+		}
+	}
+
+	// Discover edge portals extending EDGE_EXTEND cells past In_Local_Radar on open flat ground.
+	constexpr int CARD_HEADINGS[4] = { 0, 2, 4, 6 };
+	for (int y = 0; y < side; y++) {
+		for (int x = 0; x < side; x++) {
+			CellInfo const & inner = grid.At(x, y);
+			if (!inner.Has(FLAG_PLAYABLE) || !inner.Is_Flat_Open() || inner.ViaductUnder != VIADUCT_UNDER_GROUND) {
+				continue;
+			}
+			for (int s = 0; s < 4; s++) {
+				int const out_h = CARD_HEADINGS[s];
+				int const bx = x + DX[out_h];
+				int const by = y + DY[out_h];
+				if (!grid.In_Bounds(bx, by) || grid.At(bx, by).Has(FLAG_PLAYABLE)) {
+					continue;
+				}
+				bool edge_ok = true;
+				for (int k = 1; k <= EDGE_EXTEND && edge_ok; k++) {
+					int const ex = x + DX[out_h] * k;
+					int const ey = y + DY[out_h] * k;
+					if (!grid.In_Bounds(ex, ey)) {
+						edge_ok = false;
+						break;
+					}
+					CellInfo const & einfo = grid.At(ex, ey);
+					if (einfo.Has(FLAG_PLAYABLE) || !einfo.Is_Flat_Open()
+						|| einfo.ViaductUnder != VIADUCT_UNDER_GROUND || einfo.ViaductLift != inner.ViaductLift) {
+						edge_ok = false;
+						break;
+					}
+				}
+				if (edge_ok) {
+					for (int k = 1; k <= EDGE_EXTEND; k++) {
+						grid.At(x + DX[out_h] * k, y + DY[out_h] * k).Flags |= FLAG_EDGE_OK;
+					}
+					Point const outer{ x + DX[out_h] * EDGE_EXTEND, y + DY[out_h] * EDGE_EXTEND };
+					out_portals.push_back({ outer, Opposite(out_h), s });
+				}
+			}
+		}
+	}
+
+	// Register Style D TKTUND (+4) and HKTUND (+2) tunnel jumps through ridges rising above deck_z.
+	Find_ElevRail_Tunnel_Jumps(grid, start_cells, HalfCliff::FURTHER_TOKYO_RAIL_TUN_MAX, ElevRail::MAX_LEVELS, deck_z, TOKYO_START_CLEARANCE);
+	Find_ElevRail_Tunnel_Jumps(grid, start_cells, HalfCliff::FURTHER_TOKYO_RAIL_TUN_HALF, ElevRail::HALF_LEVELS, deck_z, TOKYO_START_CLEARANCE);
+
+	// Also allow +4 ERAILM viaducts to descend via 8-cell/4-cell parabolic ERAILR ramps to base_h (or base_h+2)
+	// to bore Style D TKTUND (4->8) / HKTUND (4->6, 6->8) hill tunnels and climb back up to deck_z.
+	{
+		std::vector<ObstacleJump> low_tunnels;
+		Discover_ElevRail_Tunnel_Jumps(grid, start_cells, HalfCliff::FURTHER_TOKYO_RAIL_TUN_MAX, ElevRail::MAX_LEVELS, base_h, TOKYO_START_CLEARANCE, low_tunnels);
+		Discover_ElevRail_Tunnel_Jumps(grid, start_cells, HalfCliff::FURTHER_TOKYO_RAIL_TUN_HALF, ElevRail::HALF_LEVELS, base_h, TOKYO_START_CLEARANCE, low_tunnels);
+		Discover_ElevRail_Tunnel_Jumps(grid, start_cells, HalfCliff::FURTHER_TOKYO_RAIL_TUN_HALF, ElevRail::HALF_LEVELS, base_h + ElevRail::HALF_LEVELS, TOKYO_START_CLEARANCE, low_tunnels);
+		std::stable_sort(low_tunnels.begin(), low_tunnels.end(), [](ObstacleJump const & a, ObstacleJump const & b) {
+			return(a.Cost < b.Cost);
+		});
+
+		// Track cells claimed as ramp corridors (so a carved 3-cell vestibule never clobbers another tunnel's ramp).
+		std::vector<unsigned char> ramp_claim(grid.Cells.size(), 0);
+		int added_low = 0;
+		int last_cost = -1;
+		for (ObstacleJump const & tj : low_tunnels) {
+			// Only stop at a cost tier boundary so symmetric tunnel pairs (identical cost) are never split.
+			if (added_low >= 48 && tj.Cost != last_cost) break;
+			int const low_z = tj.BankHeight;
+			int const delta_z = deck_z - low_z;
+			int const ramp_len = (delta_z == ElevRail::MAX_LEVELS) ? 8 : ((delta_z == ElevRail::HALF_LEVELS) ? 4 : 0);
+			if (ramp_len == 0) continue;
+
+			int const side0 = Heading_To_Side(Opposite(tj.Heading));
+			int const side1 = Heading_To_Side(tj.Effective_Exit_Heading());
+			auto mouth_ramp_ok = [&](Point const & origin, int side) -> bool {
+				for (int out = 3; out <= 6 + ramp_len; ++out) {
+					RMGRoads::Offset const off = RMGTunnels::Cell_Of(side, out, 1);
+					int const cx = origin.X + off.X;
+					int const cy = origin.Y + off.Y;
+					if (!grid.In_Bounds(cx, cy)) return(false);
+					CellInfo const & ci = grid.At(cx, cy);
+					if (!ci.Has(FLAG_PLAYABLE) || !ci.Is_Flat_Open() || ci.Is_Road()
+						|| ci.ViaductUnder != VIADUCT_UNDER_GROUND) {
+						return(false);
+					}
+					if (!My_In_Radar(Cell(cx, cy)) || (int)Map[Cell(cx, cy)].Height != low_z) {
+						return(false);
+					}
+					if (out <= 5) {
+						if (ramp_claim[(std::size_t)grid.Index(cx, cy)] != 0) return(false);
+						if ((int)ci.Height != deck_z && (int)ci.Height != low_z) return(false);
+					} else {
+						if ((int)ci.Height != deck_z || (int)ci.ViaductLift != delta_z) return(false);
+					}
+				}
+				return(true);
+			};
+
+			if (!mouth_ramp_ok(tj.Origin, side0) || !mouth_ramp_ok(tj.FarOrigin, side1)) {
+				continue;
+			}
+			auto carve_vestibule = [&](Point const & origin, int side) {
+				for (int out = 3; out <= 5; ++out) {
+					RMGRoads::Offset const off = RMGTunnels::Cell_Of(side, out, 1);
+					CellInfo & ci = grid.At(origin.X + off.X, origin.Y + off.Y);
+					ci.Height = static_cast<signed char>(low_z);
+					ci.ViaductLift = 0;
+					ci.ViaductUnder = VIADUCT_UNDER_GROUND;
+				}
+				for (int out = 6; out <= 6 + ramp_len; ++out) {
+					RMGRoads::Offset const off = RMGTunnels::Cell_Of(side, out, 1);
+					ramp_claim[(std::size_t)grid.Index(origin.X + off.X, origin.Y + off.Y)] = 1;
+				}
+			};
+			carve_vestibule(tj.Origin, side0);
+			carve_vestibule(tj.FarOrigin, side1);
+			Register_Jump_Pair(grid, tj);
+			last_cost = tj.Cost;
+			added_low++;
+		}
+	}
+
+	// Register mid-corridor parabolic ERAILR ramp transitions (8-cell 0<->4 full and 4-cell 2<->4 / 0<->2 half).
+	Add_Viaduct_Ramp_Jumps(grid);
 }
 
 // Subsamples edge portals to well-spaced candidates per side so A* candidate search stays fast.
@@ -998,7 +1583,7 @@ std::vector<EdgePortal> Pick_Spaced_Portals(std::vector<EdgePortal> const & all_
 	return(picked);
 }
 
-bool Try_Plan_Asymmetric(Grid const & grid, std::vector<Point> const & starts, std::vector<EdgePortal> const & portals, PlanResult & out_plan)
+bool Try_Plan_Asymmetric(Grid const & grid, std::vector<Point> const & starts, std::vector<EdgePortal> const & portals, PlanResult & out_plan, int start_clearance = START_CLEARANCE)
 {
 	std::vector<EdgePortal> const spaced = Pick_Spaced_Portals(portals);
 	if (spaced.size() < 2) {
@@ -1045,7 +1630,7 @@ bool Try_Plan_Asymmetric(Grid const & grid, std::vector<Point> const & starts, s
 		}
 		PlanResult candidate;
 		candidate.Corridors.push_back(std::move(cor));
-		if (Validate_Plan(candidate, grid, starts, 1)) {
+		if (Validate_Plan(candidate, grid, starts, 1, start_clearance)) {
 			out_plan = std::move(candidate);
 			return(true);
 		}
@@ -1053,10 +1638,17 @@ bool Try_Plan_Asymmetric(Grid const & grid, std::vector<Point> const & starts, s
 	return(false);
 }
 
-bool Try_Plan_Rot180(Grid const & grid, std::vector<Point> const & starts, std::vector<EdgePortal> const & portals, PlanResult & out_plan)
+bool Try_Plan_Rot180(Grid const & grid, std::vector<Point> const & starts, std::vector<EdgePortal> const & portals, PlanResult & out_plan, int start_clearance = START_CLEARANCE)
 {
 	int const center_sum = Symmetry_Sum();
 	std::vector<EdgePortal> const spaced = Pick_Spaced_Portals(portals);
+	std::vector<int> const parts = Parts_Of(grid);
+	auto same_part = [&](Point const & a, Point const & b) {
+		if (!grid.In_Bounds(a.X, a.Y) || !grid.In_Bounds(b.X, b.Y)) return(false);
+		int const pa = parts[(std::size_t)grid.Index(a.X, a.Y)];
+		return(pa >= 0 && pa == parts[(std::size_t)grid.Index(b.X, b.Y)]);
+	};
+	bool const is_tokyo = Is_Tokyo_Theater();
 
 	// 1. Primary: ONE 180-degree symmetric border-to-border centerline passing through map center.
 	{
@@ -1071,21 +1663,31 @@ bool Try_Plan_Rot180(Grid const & grid, std::vector<Point> const & starts, std::
 		} else {
 			targets.push_back({ Point{ center_sum / 2, center_sum / 2 }, 3 });			// SE into (S/2+1, S/2+1)
 			targets.push_back({ Point{ center_sum / 2 + 1, center_sum / 2 }, 5 });		// SW into (S/2, S/2+1)
+			if (is_tokyo) {
+				targets.push_back({ Point{ center_sum / 2, center_sum / 2 + 1 }, 1 });	// NE into (S/2+1, S/2)
+			}
 		}
 
 		int tries = 0;
+		int const max_center_tries = is_tokyo ? 16 : 12;
 		for (EdgePortal const & p : spaced) {
 			if (p.Outer.X + p.Outer.Y >= center_sum - 6) {
 				continue;
 			}
 			for (CenterTarget const & tgt : targets) {
-				if (tries >= 12) {
+				if (tries >= max_center_tries) {
 					break;
 				}
 				if (!grid.In_Bounds(tgt.At.X, tgt.At.Y) || !grid.At(tgt.At.X, tgt.At.Y).Is_Flat_Open()) {
 					continue;
 				}
+				if (is_tokyo && !same_part(p.Outer, tgt.At)) {
+					continue;
+				}
 				tries++;
+				if (!is_tokyo && !same_part(p.Outer, tgt.At)) {
+					continue;
+				}
 				SearchBounds bounds;
 				bounds.RestrictHalfPlane = true;
 				bounds.KeepLowerSum = true;
@@ -1107,16 +1709,75 @@ bool Try_Plan_Rot180(Grid const & grid, std::vector<Point> const & starts, std::
 				}
 				PlanResult candidate;
 				candidate.Corridors.push_back(std::move(half));
-				if (Validate_Plan(candidate, grid, starts, 2)) {
+				if (Validate_Plan(candidate, grid, starts, 2, start_clearance)) {
 					out_plan = std::move(candidate);
 					return(true);
+				}
+			}
+		}
+
+		// Tokyo: when dead-center (S/2, S/2) is covered by a central hill/river, allow a self-symmetric
+		// tunnel or bridge jump straddling (S/2, S/2), plus a small deterministic spiral of near-center
+		// paired crossings (stitched as a tight symmetric loop or parallel pair if center is blocked).
+		if (is_tokyo) {
+			int jump_tries = 0;
+			for (ObstacleJump const & cj : grid.Jumps) {
+				if (jump_tries >= 8) break;
+				if (cj.Kind == JumpKind::VIADUCT_RAMP || cj.Heading != cj.Effective_Exit_Heading()) continue;
+				if (cj.Entry.X + cj.Entry.Y >= center_sum) continue;
+				if (RMGSymmetry::Transform_Cell(cj.Entry, center_sum, RMGSymmetry::Mode::Rot180, 1) != cj.Exit) continue;
+				for (EdgePortal const & p : spaced) {
+					if (jump_tries >= 8) break;
+					if (p.Outer.X + p.Outer.Y >= center_sum - 6 || !same_part(p.Outer, cj.Entry)) continue;
+					jump_tries++;
+					SearchBounds bounds;
+					bounds.RestrictHalfPlane = true;
+					bounds.KeepLowerSum = true;
+					bounds.CenterSum = center_sum;
+					bounds.SeamMargin = SELF_GAP_CHEBYSHEV;
+					bounds.AllowStart = p.Outer;
+					bounds.AllowGoal = cj.Entry;
+					bounds.ExemptRadius = 3;
+					bounds.MaxTrussJumps = 1;
+					bounds.MaxExpansions = 35000;
+
+					Corridor half;
+					if (!Plan_Path(grid, p.Outer, p.InHeading, cj.Entry, cj.Heading, MIN_STRAIGHT_RUN, bounds, half.Nodes, half.UsedJumps, 0)) {
+						continue;
+					}
+					if (half.Nodes.empty()) {
+						continue;
+					}
+					NodeKind const tail_kind = half.Nodes.back().Kind;
+					if (tail_kind != NodeKind::FLAT && tail_kind != NodeKind::ELEVRAIL_MAX && tail_kind != NodeKind::ELEVRAIL_HALF) {
+						continue;
+					}
+					half.Nodes.back().Kind = NodeKind::OBSTACLE_ENTRY;
+					half.Nodes.back().JumpIndex = (int)half.UsedJumps.size();
+					half.UsedJumps.push_back(cj);
+
+					Corridor second = Reverse_Corridor(Mirror_Corridor(half, center_sum, RMGSymmetry::Mode::Rot180, 1));
+					int const jump_base = (int)half.UsedJumps.size();
+					for (ObstacleJump const & sj : second.UsedJumps) {
+						half.UsedJumps.push_back(sj);
+					}
+					for (TrackNode sn : second.Nodes) {
+						if (sn.JumpIndex >= 0) sn.JumpIndex += jump_base;
+						half.Nodes.push_back(sn);
+					}
+					PlanResult candidate;
+					candidate.Corridors.push_back(std::move(half));
+					if (Validate_Plan(candidate, grid, starts, 2, start_clearance)) {
+						out_plan = std::move(candidate);
+						return(true);
+					}
 				}
 			}
 		}
 	}
 
 	// 2. Secondary: ONE 180-degree symmetric closed loop crossing the seam x + y == center_sum.
-	{
+	if (!is_tokyo) {
 		std::vector<Point> seam_pts;
 		for (int c = center_sum / 2 + 10; c < grid.Width - 6; c += 5) {
 			int const y = center_sum - c;
@@ -1138,6 +1799,9 @@ bool Try_Plan_Rot180(Grid const & grid, std::vector<Point> const & starts, std::
 		for (int t = 0; t < tries; t++) {
 			Point const p = seam_pts[(std::size_t)t];
 			Point const q = RMGSymmetry::Transform_Cell(p, center_sum, RMGSymmetry::Mode::Rot180, 1);
+			if (!same_part(p, q)) {
+				continue;
+			}
 			SearchBounds bounds;
 			bounds.RestrictHalfPlane = true;
 			bounds.KeepLowerSum = false;		// x + y >= center_sum + margin
@@ -1159,9 +1823,68 @@ bool Try_Plan_Rot180(Grid const & grid, std::vector<Point> const & starts, std::
 			}
 			PlanResult candidate;
 			candidate.Corridors.push_back(std::move(half));
-			if (Validate_Plan(candidate, grid, starts, 2)) {
+			if (Validate_Plan(candidate, grid, starts, 2, start_clearance)) {
 				out_plan = std::move(candidate);
 				return(true);
+			}
+		}
+	} else {
+		// Tokyo: deterministic outward scan from near (S/2, S/2) along seam c += 2, up to 16 tries,
+		// headings {3->7, 2->6, 4->0} in upper half-plane + KeepLowerSum fallback {7->3, 6->2, 0->4}.
+		std::vector<Point> seam_pts;
+		for (int c = center_sum / 2 + 4; c < grid.Width - 6; c += 2) {
+			int const y = center_sum - c;
+			if (!grid.In_Bounds(c, y)) {
+				continue;
+			}
+			Point const p{ c, y };
+			Point const q = RMGSymmetry::Transform_Cell(p, center_sum, RMGSymmetry::Mode::Rot180, 1);
+			if (!grid.In_Bounds(q.X, q.Y) || !same_part(p, q)) {
+				continue;
+			}
+			if (grid.At(p.X, p.Y).Has(FLAG_PLAYABLE) && grid.At(p.X, p.Y).Is_Flat_Open() && !grid.At(p.X, p.Y).Is_Road()
+				&& grid.At(q.X, q.Y).Has(FLAG_PLAYABLE) && grid.At(q.X, q.Y).Is_Flat_Open() && !grid.At(q.X, q.Y).Is_Road()) {
+				seam_pts.push_back(p);
+			}
+		}
+		Shuffle_Vec(seam_pts);
+		constexpr int UPPER_HEADS[3][2] = { { 3, 7 }, { 2, 6 }, { 4, 0 } };
+		constexpr int LOWER_HEADS[3][2] = { { 7, 3 }, { 6, 2 }, { 0, 4 } };
+		int tries = 0;
+		for (int pass = 0; pass < 2 && tries < 16; ++pass) {
+			bool const keep_lower = (pass == 1);
+			auto const & heads = keep_lower ? LOWER_HEADS : UPPER_HEADS;
+			for (std::size_t si = 0; si < seam_pts.size() && tries < 16; ++si) {
+				Point const p = seam_pts[si];
+				Point const q = RMGSymmetry::Transform_Cell(p, center_sum, RMGSymmetry::Mode::Rot180, 1);
+				tries++;
+				for (int hi = 0; hi < 3; ++hi) {
+					SearchBounds bounds;
+					bounds.RestrictHalfPlane = true;
+					bounds.KeepLowerSum = keep_lower;
+					bounds.CenterSum = center_sum;
+					bounds.SeamMargin = SELF_GAP_CHEBYSHEV;
+					bounds.AllowStart = p;
+					bounds.AllowGoal = q;
+					bounds.ExemptRadius = 3;
+					bounds.MaxTrussJumps = 1;
+					bounds.MaxExpansions = 35000;
+
+					Corridor half;
+					if (!Plan_Path(grid, p, heads[hi][0], q, heads[hi][1], MIN_STRAIGHT_RUN, bounds, half.Nodes, half.UsedJumps, 0)) {
+						continue;
+					}
+					Corridor mirror = Mirror_Corridor(half, center_sum, RMGSymmetry::Mode::Rot180, 1);
+					if (!Join_Corridors(half, mirror, true)) {
+						continue;
+					}
+					PlanResult candidate;
+					candidate.Corridors.push_back(std::move(half));
+					if (Validate_Plan(candidate, grid, starts, 2, start_clearance)) {
+						out_plan = std::move(candidate);
+						return(true);
+					}
+				}
 			}
 		}
 	}
@@ -1170,51 +1893,78 @@ bool Try_Plan_Rot180(Grid const & grid, std::vector<Point> const & starts, std::
 
 	// 3. Fallback: symmetric pair of edge-to-edge lines (one per half-plane, >= 2-cell gap from seam).
 	{
-		std::vector<EdgePortal> lower;
-		for (EdgePortal const & p : spaced) {
-			if (p.Outer.X + p.Outer.Y <= center_sum - SELF_GAP_CHEBYSHEV - 2) {
-				lower.push_back(p);
-			}
-		}
-		int tries = 0;
-		for (std::size_t i = 0; i < lower.size() && tries < 10; i++) {
-			for (std::size_t j = i + 1; j < lower.size() && tries < 10; j++) {
-				if (lower[i].Side == lower[j].Side || Chebyshev(lower[i].Outer, lower[j].Outer) < MIN_CORRIDOR_LEN) {
-					continue;
+		int const max_pair_tries = is_tokyo ? 24 : 10;
+		auto try_half_plane_pairs = [&](bool keep_lower) -> bool {
+			std::vector<EdgePortal> side_portals;
+			for (EdgePortal const & p : spaced) {
+				bool const in_half = keep_lower
+					? (p.Outer.X + p.Outer.Y <= center_sum - SELF_GAP_CHEBYSHEV - 2)
+					: (p.Outer.X + p.Outer.Y >= center_sum + SELF_GAP_CHEBYSHEV + 2);
+				if (in_half) {
+					side_portals.push_back(p);
 				}
-				tries++;
-				SearchBounds bounds;
-				bounds.RestrictHalfPlane = true;
-				bounds.KeepLowerSum = true;
-				bounds.CenterSum = center_sum;
-				bounds.SeamMargin = SELF_GAP_CHEBYSHEV;
-				bounds.AllowStart = Point{ -100, -100 };
-				bounds.AllowGoal = Point{ -100, -100 };
-				bounds.ExemptRadius = 0;
-				bounds.MaxTrussJumps = 1;
-				bounds.MaxExpansions = 30000;
+			}
+			int tries = 0;
+			for (std::size_t i = 0; i < side_portals.size() && tries < max_pair_tries; i++) {
+				for (std::size_t j = i + 1; j < side_portals.size() && tries < max_pair_tries; j++) {
+					if (side_portals[i].Side == side_portals[j].Side
+						|| Chebyshev(side_portals[i].Outer, side_portals[j].Outer) < MIN_CORRIDOR_LEN) {
+						continue;
+					}
+					if (is_tokyo && !same_part(side_portals[i].Outer, side_portals[j].Outer)) {
+						continue;
+					}
+					tries++;
+					if (!is_tokyo && !same_part(side_portals[i].Outer, side_portals[j].Outer)) {
+						continue;
+					}
+					SearchBounds bounds;
+					bounds.RestrictHalfPlane = true;
+					bounds.KeepLowerSum = keep_lower;
+					bounds.CenterSum = center_sum;
+					bounds.SeamMargin = SELF_GAP_CHEBYSHEV;
+					bounds.AllowStart = Point{ -100, -100 };
+					bounds.AllowGoal = Point{ -100, -100 };
+					bounds.ExemptRadius = 0;
+					bounds.MaxTrussJumps = 1;
+					bounds.MaxExpansions = 30000;
 
-				Corridor c0;
-				if (!Plan_Path(grid, lower[i].Outer, lower[i].InHeading, lower[j].Outer, Opposite(lower[j].InHeading), MIN_STRAIGHT_RUN, bounds, c0.Nodes, c0.UsedJumps, 0)) {
-					continue;
-				}
-				Corridor c1 = Mirror_Corridor(c0, center_sum, RMGSymmetry::Mode::Rot180, 1);
-				PlanResult candidate;
-				candidate.Corridors.push_back(std::move(c0));
-				candidate.Corridors.push_back(std::move(c1));
-				if (Validate_Plan(candidate, grid, starts, 2)) {
-					out_plan = std::move(candidate);
-					return(true);
+					Corridor c0;
+					if (!Plan_Path(grid, side_portals[i].Outer, side_portals[i].InHeading, side_portals[j].Outer, Opposite(side_portals[j].InHeading), MIN_STRAIGHT_RUN, bounds, c0.Nodes, c0.UsedJumps, 0)) {
+						continue;
+					}
+					Corridor c1 = Mirror_Corridor(c0, center_sum, RMGSymmetry::Mode::Rot180, 1);
+					PlanResult candidate;
+					candidate.Corridors.push_back(std::move(c0));
+					candidate.Corridors.push_back(std::move(c1));
+					if (Validate_Plan(candidate, grid, starts, 2, start_clearance)) {
+						out_plan = std::move(candidate);
+						return(true);
+					}
 				}
 			}
+			return(false);
+		};
+		if (try_half_plane_pairs(true)) {
+			return(true);
+		}
+		if (is_tokyo && try_half_plane_pairs(false)) {
+			return(true);
 		}
 	}
 	return(false);
 }
 
-bool Try_Plan_FourWay(Grid const & grid, std::vector<Point> const & starts, std::vector<EdgePortal> const & portals, PlanResult & out_plan)
+bool Try_Plan_FourWay(Grid const & grid, std::vector<Point> const & starts, std::vector<EdgePortal> const & portals, PlanResult & out_plan, int start_clearance = START_CLEARANCE)
 {
 	int const center_sum = Symmetry_Sum();
+	std::vector<int> const parts = Parts_Of(grid);
+	auto same_part = [&](Point const & a, Point const & b) {
+		if (!grid.In_Bounds(a.X, a.Y) || !grid.In_Bounds(b.X, b.Y)) return(false);
+		int const pa = parts[(std::size_t)grid.Index(a.X, a.Y)];
+		return(pa >= 0 && pa == parts[(std::size_t)grid.Index(b.X, b.Y)]);
+	};
+	bool const is_tokyo = Is_Tokyo_Theater();
 
 	// 1. Primary: ONE 4-way symmetric closed loop stitched from a single quarter-arc
 	//    P = (a, a) [heading NE(1)] -> Q = (b, S - b) [heading SE(3)] inside x > y && x + y < S.
@@ -1244,7 +1994,13 @@ bool Try_Plan_FourWay(Grid const & grid, std::vector<Point> const & starts, std:
 				if (Chebyshev(p, q) < 8) {
 					continue;
 				}
+				if (is_tokyo && !same_part(p, q)) {
+					continue;
+				}
 				tries++;
+				if (!is_tokyo && !same_part(p, q)) {
+					continue;
+				}
 				SearchBounds bounds;
 				bounds.RestrictQuadrant = true;
 				bounds.CenterSum = center_sum;
@@ -1269,7 +2025,7 @@ bool Try_Plan_FourWay(Grid const & grid, std::vector<Point> const & starts, std:
 				}
 				PlanResult candidate;
 				candidate.Corridors.push_back(std::move(loop));
-				if (Validate_Plan(candidate, grid, starts, 4)) {
+				if (Validate_Plan(candidate, grid, starts, 4, start_clearance)) {
 					out_plan = std::move(candidate);
 					return(true);
 				}
@@ -1294,7 +2050,13 @@ bool Try_Plan_FourWay(Grid const & grid, std::vector<Point> const & starts, std:
 				if (quad[i].Side == quad[j].Side || Chebyshev(quad[i].Outer, quad[j].Outer) < MIN_CORRIDOR_LEN) {
 					continue;
 				}
+				if (is_tokyo && !same_part(quad[i].Outer, quad[j].Outer)) {
+					continue;
+				}
 				tries++;
+				if (!is_tokyo && !same_part(quad[i].Outer, quad[j].Outer)) {
+					continue;
+				}
 				SearchBounds bounds;
 				bounds.RestrictQuadrant = true;
 				bounds.CenterSum = center_sum;
@@ -1314,7 +2076,7 @@ bool Try_Plan_FourWay(Grid const & grid, std::vector<Point> const & starts, std:
 				for (int copy = 1; copy < 4; copy++) {
 					candidate.Corridors.push_back(Mirror_Corridor(c0, center_sum, RMGSymmetry::Mode::FourWay, copy));
 				}
-				if (Validate_Plan(candidate, grid, starts, 4)) {
+				if (Validate_Plan(candidate, grid, starts, 4, start_clearance)) {
 					out_plan = std::move(candidate);
 					return(true);
 				}
@@ -1324,16 +2086,16 @@ bool Try_Plan_FourWay(Grid const & grid, std::vector<Point> const & starts, std:
 	return(false);
 }
 
-bool Plan_Corridor_For_Current_Map(Grid const & grid, std::vector<Point> const & starts, std::vector<EdgePortal> const & portals, PlanResult & out_plan)
+bool Plan_Corridor_For_Current_Map(Grid const & grid, std::vector<Point> const & starts, std::vector<EdgePortal> const & portals, PlanResult & out_plan, int start_clearance = START_CLEARANCE)
 {
 	RMGSymmetry::Mode const sym = Symmetry();
 	if (sym == RMGSymmetry::Mode::FourWay) {
-		return(Try_Plan_FourWay(grid, starts, portals, out_plan));
+		return(Try_Plan_FourWay(grid, starts, portals, out_plan, start_clearance));
 	}
 	if (sym == RMGSymmetry::Mode::Rot180) {
-		return(Try_Plan_Rot180(grid, starts, portals, out_plan));
+		return(Try_Plan_Rot180(grid, starts, portals, out_plan, start_clearance));
 	}
-	return(Try_Plan_Asymmetric(grid, starts, portals, out_plan));
+	return(Try_Plan_Asymmetric(grid, starts, portals, out_plan, start_clearance));
 }
 
 void Populate_Planned_Mask(PlanResult const & plan)
@@ -1358,7 +2120,9 @@ void Populate_Planned_Mask(PlanResult const & plan)
 				continue;
 			}
 			unsigned char bits = MASK_RESERVED;
-			if (node.Kind == NodeKind::FLAT && node.EnterHeading == node.ExitHeading) {
+			bool const straight_ok = (node.Kind == NodeKind::FLAT || node.Kind == NodeKind::ELEVRAIL_MAX || node.Kind == NodeKind::ELEVRAIL_HALF)
+				&& node.EnterHeading == node.ExitHeading;
+			if (straight_ok) {
 				if (node.EnterHeading == 2 || node.EnterHeading == 6) {
 					bits = MASK_STRAIGHT_EW;
 				} else if (node.EnterHeading == 0 || node.EnterHeading == 4) {
@@ -1368,19 +2132,33 @@ void Populate_Planned_Mask(PlanResult const & plan)
 			PlannedMask[(std::size_t)Index(c)] |= bits;
 		}
 
-		// Reserve a 2-cell straight rail buffer around every curve (TRACKS05..12) and slope/obstacle transition
+		// Reserve a 2-cell straight rail buffer around every curve (TRACKS05..12) and slope/ramp/obstacle transition
 		// so road crossings only occur on straight rail runs >= 2 cells from any curve, and prevent roads from
 		// running adjacent-parallel or bending within 1 cell of a rail curve.
 		for (int i = 0; i < n; i++) {
 			TrackNode const & node = cor.Nodes[(std::size_t)i];
 			bool const is_curve = (node.EnterHeading != node.ExitHeading);
 			bool const is_transition = (node.Kind == NodeKind::MONORAIL_SLOPE
+				|| node.Kind == NodeKind::ELEVRAIL_RAMP
 				|| node.Kind == NodeKind::OBSTACLE_ENTRY || node.Kind == NodeKind::OBSTACLE_EXIT);
 			if (is_curve || is_transition) {
 				for (int k = -MIN_STRAIGHT_RUN; k <= MIN_STRAIGHT_RUN; k++) {
 					int const idx = cor.IsClosedLoop ? (i + k + n) % n : i + k;
 					if (idx >= 0 && idx < n) {
 						mark_box(cor.Nodes[(std::size_t)idx].At, 0, MASK_RESERVED);
+					}
+				}
+			}
+			// On a viaduct corridor, keep a 1-cell non-crossing buffer where ground plateau (FLAT) meets elevated deck.
+			if (cor.IsElevatedViaduct && node.Kind == NodeKind::FLAT) {
+				for (int k : { -1, 1 }) {
+					int const idx = cor.IsClosedLoop ? (i + k + n) % n : i + k;
+					if (idx >= 0 && idx < n) {
+						NodeKind const nk = cor.Nodes[(std::size_t)idx].Kind;
+						if (nk == NodeKind::ELEVRAIL_MAX || nk == NodeKind::ELEVRAIL_HALF) {
+							mark_box(node.At, 0, MASK_RESERVED);
+							break;
+						}
 					}
 				}
 			}
@@ -1408,7 +2186,7 @@ void Populate_Planned_Mask(PlanResult const & plan)
 						mark_box(p, 0, MASK_RESERVED);
 					}
 				}
-			} else if (jump.Kind == JumpKind::RAIL_TUNNEL) {
+			} else if (jump.Kind == JumpKind::RAIL_TUNNEL || jump.Kind == JumpKind::ELEVRAIL_TUNNEL) {
 				mark_box(jump.Origin, 3, MASK_RESERVED);
 				mark_box(jump.FarOrigin, 3, MASK_RESERVED);
 			}
@@ -1434,7 +2212,7 @@ void Clear_Cell_Trees_And_Smudge(Cell const & cell)
 		ObjectClass * const next = obj->Next;
 		if (obj->RTTI == RTTI_TERRAIN) {
 			TerrainClass const * t = (TerrainClass const *)obj;
-			if (t->Class != NULL && !t->Class->IsTiberiumSpawn) {
+			if (t->Class != NULL && !t->Class->IsTiberiumSpawn && !t->Class->IsRailPillar) {
 				delete obj;
 			}
 		}
@@ -1490,6 +2268,32 @@ void Mend_Rail_Tunnel_Cliff(RMGTunnels::Spot const & mouth, int along)
 		return;
 	}
 	int const single = (int)IsometricTileTypeClass::CliffSet + CLIFF_SINGLES[mouth.Side];
+	bool const is_x = RMGRoads::Is_Along_X(mouth.Side);
+	int const width = is_x ? (mouth.Side == RMGRoads::EAST ? 2 : 1) : 2;
+	int const sub = Map[rim].SubTile;
+	bool const is_first = (is_x ? sub / width : sub % width) == 0;
+	if ((int)Map[rim].ITType == single || (along < 0) != is_first) {
+		return;
+	}
+	Set_Tile(rim, single, 0);
+	if (mouth.Side == RMGRoads::EAST || mouth.Side == RMGRoads::SOUTH) {
+		RMGRoads::Offset const off1 = RMGTunnels::Cell_Of(mouth.Side, 1, along);
+		Set_Tile(Cell(mouth.X + off1.X, mouth.Y + off1.Y), single, 1);
+	}
+}
+
+void Mend_ElevRail_Tunnel_Cliff(RMGTunnels::Spot const & mouth, int drop, int along)
+{
+	if (drop != HalfCliff::LEVELS) {
+		Mend_Rail_Tunnel_Cliff(mouth, along);
+		return;
+	}
+	RMGRoads::Offset const off = RMGTunnels::Cell_Of(mouth.Side, 0, along);
+	Cell const rim(mouth.X + off.X, mouth.Y + off.Y);
+	if (!My_In_Radar(rim) || Edge_Of_Half_Cliff(Map[rim]) != mouth.Side) {
+		return;
+	}
+	int const single = (int)IsometricTileTypeClass::HalfCliffSet + CLIFF_SINGLES[mouth.Side];
 	bool const is_x = RMGRoads::Is_Along_X(mouth.Side);
 	int const width = is_x ? (mouth.Side == RMGRoads::EAST ? 2 : 1) : 2;
 	int const sub = Map[rim].SubTile;
@@ -1662,8 +2466,98 @@ void Stamp_Rail_Tunnel_Jump(ObstacleJump const & jump)
 	}
 }
 
+// Stamps a 3x3 level-base MouthClass::ELEVRAIL rail tunnel (Tokyo Style D TKTUND +4 Set 221 / HKTUND +2 Set 222)
+// mirroring plantunnel.cpp:585-595 and populates symmetric opposing TubeClass paths (straight, offset, or L-bend).
+void Stamp_ElevRail_Tunnel_Jump(ObstacleJump const & jump)
+{
+	int const side0 = Heading_To_Side(Opposite(jump.Heading));
+	int const side1 = Heading_To_Side(jump.Effective_Exit_Heading());
+	RMGTunnels::Spot const mouths[2] = {
+		{ side0, jump.Origin.X, jump.Origin.Y },
+		{ side1, jump.FarOrigin.X, jump.FarOrigin.Y }
+	};
+
+	int const first_tile = HalfCliff::FURTHER_SETS[jump.Extra].FirstTile;
+	Cell enter_cells[2];
+	for (int end = 0; end < 2; end++) {
+		RMGTunnels::Spot const & mouth = mouths[end];
+		int const floor = RMGTunnels::Floor_Of(mouth.Side);
+		int const ox = (mouth.Side == RMGRoads::WEST) ? (mouth.X - 2) : mouth.X;
+		int const oy = (mouth.Side == RMGRoads::NORTH) ? (mouth.Y - 2) : mouth.Y;
+
+		for (int sy = 0; sy < 3; sy++) {
+			for (int sx = 0; sx < 3; sx++) {
+				Cell const cell(ox + sx, oy + sy);
+				if (!My_In_Radar(cell)) continue;
+				Clear_Cell_Trees_And_Smudge(cell);
+				Map[cell].Overlay = OVERLAY_NONE;
+				Map[cell].OverlayData = 0;
+				Map[cell].Height = (char)jump.BankHeight;
+				Set_Tile(cell, first_tile + floor, sy * 3 + sx);
+			}
+		}
+
+		RMGRoads::Offset const ap = RMGTunnels::Cell_Of(mouth.Side, 3, 1);
+		Cell const ap_cell(mouth.X + ap.X, mouth.Y + ap.Y);
+		if (My_In_Radar(ap_cell)) {
+			Map[ap_cell].Recalc_Attributes();
+		}
+		Mend_ElevRail_Tunnel_Cliff(mouth, jump.Drop, -1);
+		Mend_ElevRail_Tunnel_Cliff(mouth, jump.Drop, 3);
+
+		for (int out = -2; out <= 5; out++) {
+			for (int along = -2; along <= 4; along++) {
+				RMGRoads::Offset const off = RMGTunnels::Cell_Of(mouth.Side, out, along);
+				Cell const cell(mouth.X + off.X, mouth.Y + off.Y);
+				if (My_In_Radar(cell)) {
+					MapRegionClass::Get_Cell_Data(cell).HillFlat = true;
+					RMG_Clear_Beach(cell);
+					if (out >= 0 && out <= 2 && along >= 0 && along < 3) {
+						MapRegionClass::CellData::Set_Inviolate(cell);
+					}
+				}
+			}
+		}
+
+		RMGRoads::Offset const in_off = RMGTunnels::Cell_Of(mouth.Side, 1, 1);
+		enter_cells[end] = Cell(mouth.X + in_off.X, mouth.Y + in_off.Y);
+	}
+
+	std::vector<int> fwd_steps = jump.TubeStepsFwd;
+	if (fwd_steps.empty()) {
+		// Backwards-compatible fallback for straight jumps built without TubeStepsFwd.
+		Point const e0{ enter_cells[0].X, enter_cells[0].Y };
+		Point const e1{ enter_cells[1].X, enter_cells[1].Y };
+		if (!Build_ElevRail_Offset_Tube_Steps(e0, side0, e1, side1, fwd_steps)) {
+			Build_ElevRail_Corner_Tube_Steps(e0, side0, e1, side1, fwd_steps);
+		}
+	}
+	if (fwd_steps.empty() || fwd_steps.size() >= 99u) {
+		DebugString("[RAILS] ERROR: invalid ElevRail tunnel step count %d\n", (int)fwd_steps.size());
+		return;
+	}
+
+	std::vector<int> rev_steps(fwd_steps.rbegin(), fwd_steps.rend());
+	for (int & s : rev_steps) {
+		s = Opposite(s);
+	}
+	for (int end = 0; end < 2; end++) {
+		Cell const in = enter_cells[end];
+		int const tube = Map[in].Tube;
+		if (tube < 0 || tube >= Tubes.Count() || (Cell)Tubes[tube]->Enter != in) {
+			DebugString("[RAILS] ERROR: no ElevRail tube created at %d,%d\n", in.X, in.Y);
+			continue;
+		}
+		std::vector<int> const & dirs = (end == 0) ? fwd_steps : rev_steps;
+		for (int facing : dirs) {
+			Tubes[tube]->Add_Direction((FacingType)facing);
+		}
+	}
+}
+
 bool Revalidate_Plan_Jumps(PlanResult const & plan, std::vector<Cell> const & starts)
 {
+	int const start_clearance = Active_Start_Clearance();
 	for (Corridor const & cor : plan.Corridors) {
 		for (ObstacleJump const & jump : cor.UsedJumps) {
 			bool const is_ew = (jump.Heading == 2 || jump.Heading == 6);
@@ -1704,6 +2598,13 @@ bool Revalidate_Plan_Jumps(PlanResult const & plan, std::vector<Cell> const & st
 				if (Look_At_Rail_Tunnel_Mouth(m0, starts) != jump.BankHeight || Look_At_Rail_Tunnel_Mouth(m1, starts) != jump.BankHeight) {
 					return(false);
 				}
+			} else if (jump.Kind == JumpKind::ELEVRAIL_TUNNEL) {
+				RMGTunnels::Spot const m0{ Heading_To_Side(Opposite(jump.Heading)), jump.Origin.X, jump.Origin.Y };
+				RMGTunnels::Spot const m1{ Heading_To_Side(jump.Effective_Exit_Heading()), jump.FarOrigin.X, jump.FarOrigin.Y };
+				if (Look_At_ElevRail_Tunnel_Mouth(m0, jump.Drop, starts, start_clearance) != jump.BankHeight
+					|| Look_At_ElevRail_Tunnel_Mouth(m1, jump.Drop, starts, start_clearance) != jump.BankHeight) {
+					return(false);
+				}
 			}
 		}
 	}
@@ -1720,6 +2621,598 @@ int Pick_Tunnel_Set(void)
 	if (has_lit) return(HalfCliff::FURTHER_LIT_RAIL_TUNNELS);
 	if (has_stone) return(HalfCliff::FURTHER_STONE_RAIL_TUNNELS);
 	return(-1);
+}
+
+// Applies parabolic ERAILR ramps symmetrically to a Tokyo elevated viaduct PlanResult when open border approaches exist.
+void Try_Apply_Symmetric_Viaduct_Ramps(PlanResult & plan, Grid const & viaduct_grid, std::vector<Point> const & starts, int max_truss)
+{
+	if (plan.Corridors.empty()) {
+		return;
+	}
+	RMGSymmetry::Mode const sym = Symmetry();
+	int const center_sum = Symmetry_Sum();
+	if (sym == RMGSymmetry::Mode::None) {
+		for (Corridor & cor : plan.Corridors) {
+			Corridor trial = cor;
+			if (Apply_Viaduct_End_Ramps(trial, viaduct_grid, true, true)) {
+				PlanResult check;
+				check.Corridors.push_back(trial);
+				if (Validate_Plan(check, viaduct_grid, starts, max_truss, TOKYO_START_CLEARANCE)) {
+					cor = std::move(trial);
+				}
+			}
+		}
+		return;
+	}
+	if (plan.Corridors.size() == 1 && !plan.Corridors[0].IsClosedLoop && sym == RMGSymmetry::Mode::Rot180) {
+		// Rot180 centerline: apply ramps only if BOTH ends accept the symmetric ramp pair.
+		Corridor trial = plan.Corridors[0];
+		bool const ok_front = Apply_Viaduct_End_Ramps(trial, viaduct_grid, true, false);
+		bool const ok_back = ok_front && Apply_Viaduct_End_Ramps(trial, viaduct_grid, false, true);
+		if (ok_front && ok_back) {
+			PlanResult check;
+			check.Corridors.push_back(trial);
+			if (Validate_Plan(check, viaduct_grid, starts, max_truss, TOKYO_START_CLEARANCE)) {
+				plan.Corridors[0] = std::move(trial);
+			}
+		}
+		return;
+	}
+	int const copies = RMGSymmetry::Copy_Count(sym);
+	if ((int)plan.Corridors.size() == copies && !plan.Corridors[0].IsClosedLoop) {
+		Corridor c0 = plan.Corridors[0];
+		if (Apply_Viaduct_End_Ramps(c0, viaduct_grid, true, true)) {
+			PlanResult check;
+			check.Corridors.push_back(c0);
+			for (int copy = 1; copy < copies; copy++) {
+				check.Corridors.push_back(Mirror_Corridor(c0, center_sum, sym, copy));
+			}
+			if (Validate_Plan(check, viaduct_grid, starts, max_truss, TOKYO_START_CLEARANCE)) {
+				plan = std::move(check);
+			}
+		}
+	}
+}
+
+void Collect_Plan_Points(PlanResult const & plan, std::vector<Point> & out_pts)
+{
+	for (Corridor const & cor : plan.Corridors) {
+		for (TrackNode const & nd : cor.Nodes) {
+			out_pts.push_back(nd.At);
+		}
+		for (ObstacleJump const & jump : cor.UsedJumps) {
+			out_pts.push_back(jump.Origin);
+			if (jump.Kind == JumpKind::RAIL_TUNNEL || jump.Kind == JumpKind::ELEVRAIL_TUNNEL) {
+				out_pts.push_back(jump.FarOrigin);
+			}
+		}
+	}
+}
+
+// Plans 1 corridor on Medium Tokyo maps (rolling +4 ERAILM elevated viaduct vs ground JR with fallback)
+// or attempts 1 +4 ERAILM elevated viaduct + 1 non-crossing ground JR corridor on Large/Giant Tokyo maps (D1).
+bool Plan_Tokyo_Corridors(int tunnel_further, PlanResult & out_plan, Grid & out_ground_grid, Grid & out_viaduct_grid)
+{
+	out_plan.Clear();
+	int const w_step = RMGSize::Clamp_Step(RandomMapGen.SeedData.Width, MAPSIZE_OFFERED);
+	int const h_step = RMGSize::Clamp_Step(RandomMapGen.SeedData.Height, MAPSIZE_OFFERED);
+	bool const is_large_plus = (w_step >= MAPSIZE_LARGE || h_step >= MAPSIZE_LARGE);
+	bool const has_erail = Has_ElevRail_Overlays();
+	int const max_truss = RMGSymmetry::Copy_Count(Symmetry());
+
+	std::vector<Point> v_starts;
+	std::vector<EdgePortal> v_portals;
+	int deck_z = RandomMapGen.CellHeight + ElevRail::MAX_LEVELS;
+	if (has_erail) {
+		Build_Tokyo_Viaduct_Grid(out_viaduct_grid, v_starts, v_portals, deck_z);
+	}
+
+	auto plan_elevated = [&](std::vector<Point> const * exclude, PlanResult & res) -> bool {
+		if (!has_erail) return(false);
+		Grid & g = out_viaduct_grid;
+		if (exclude != nullptr && !exclude->empty()) {
+			Build_Tokyo_Viaduct_Grid(g, v_starts, v_portals, deck_z, exclude);
+		}
+		if (!Plan_Corridor_For_Current_Map(g, v_starts, v_portals, res, TOKYO_START_CLEARANCE)) {
+			return(false);
+		}
+		for (Corridor & cor : res.Corridors) {
+			cor.IsElevatedViaduct = true;
+			cor.DeckZ = deck_z;
+		}
+		Try_Apply_Symmetric_Viaduct_Ramps(res, g, v_starts, max_truss);
+		return(true);
+	};
+
+	auto plan_ground_jr = [&](std::vector<Point> const * exclude, PlanResult & res) -> bool {
+		std::vector<Point> g_starts;
+		std::vector<EdgePortal> g_portals;
+		Build_Planning_Grid(out_ground_grid, g_starts, g_portals, tunnel_further, exclude);
+		if (!Plan_Corridor_For_Current_Map(out_ground_grid, g_starts, g_portals, res, TOKYO_START_CLEARANCE)) {
+			return(false);
+		}
+		for (Corridor & cor : res.Corridors) {
+			cor.IsElevatedViaduct = false;
+			cor.DeckZ = 0;
+		}
+		return(true);
+	};
+
+	if (!is_large_plus) {
+		// Medium Tokyo map: 1 corridor (+4 ERAILM elevated viaduct OR ground JR twin-rail, with automatic fallback).
+		bool const prefer_elev = has_erail && (Roll(0, 99) < 55);
+		PlanResult first_plan;
+		if (prefer_elev) {
+			if (plan_elevated(nullptr, first_plan)) {
+				out_plan = std::move(first_plan);
+			} else if (plan_ground_jr(nullptr, first_plan)) {
+				out_plan = std::move(first_plan);
+			}
+		} else {
+			if (plan_ground_jr(nullptr, first_plan)) {
+				out_plan = std::move(first_plan);
+			} else if (plan_elevated(nullptr, first_plan)) {
+				out_plan = std::move(first_plan);
+			}
+		}
+		return(out_plan.Is_Valid());
+	}
+
+	// Large/Giant Tokyo map: attempt 1 +4 ERAILM elevated viaduct + 1 non-crossing ground JR corridor.
+	PlanResult elev_plan;
+	std::vector<Point> occupied;
+	if (plan_elevated(nullptr, elev_plan)) {
+		Collect_Plan_Points(elev_plan, occupied);
+		for (Corridor & cor : elev_plan.Corridors) {
+			out_plan.Corridors.push_back(std::move(cor));
+		}
+	}
+
+	PlanResult jr_plan;
+	if (plan_ground_jr(occupied.empty() ? nullptr : &occupied, jr_plan)) {
+		PlanResult combined = out_plan;
+		for (Corridor const & cor : jr_plan.Corridors) {
+			combined.Corridors.push_back(cor);
+		}
+		if (Validate_Cross_Corridor_Spacing(combined)) {
+			out_plan = std::move(combined);
+		}
+	}
+
+	return(out_plan.Is_Valid());
+}
+
+bool Is_Tokyo_Rail_Lot_Ground_Clear(Cell const & at, int expected_height, std::vector<Cell> const & start_cells)
+{
+	if (!My_In_Radar(at) || !Map.In_Local_Radar(at)) {
+		return(false);
+	}
+	if (Nearest(at, start_cells) < TOKYO_START_CLEARANCE) {
+		return(false);
+	}
+	if (RMG_Is_Tokyo_Crossing_Corner(at.X, at.Y) || RMG_Is_Tokyo_Park_Cell(at.X, at.Y)
+		|| RMG_Is_Tokyo_Plaza_Cell(at.X, at.Y) || RMG_Is_Tokyo_Silo_Pad_Cell(at.X, at.Y)) {
+		return(false);
+	}
+	CellClass const & cell = Map[at];
+	if (cell.Height != expected_height || cell.Ramp != RAMP_NONE || cell.Overlay != OVERLAY_NONE
+		|| cell.IsUnderBridge || cell.IsBridgeDeck || cell.WasUnderBridge || cell.IsWaypoint
+		|| Is_Wet(cell) || cell.Is_Tile_Cliff() || cell.Is_Half_Cliff_Rock() || cell.Is_Tile_Creek()
+		|| cell.Land_Type() == LAND_ROCK || cell.Land_Type() == LAND_WALL || cell.Land_Type() == LAND_TUNNEL
+		|| cell.Land_Type() == LAND_RAILROAD || cell.Land_Type() == LAND_BEACH
+		|| cell.Tiberium_Type_Here() != TIBERIUM_NONE
+		|| (Is_Road(at) && !Is_Tokyo_Sidewalk_Pavement(cell))
+		|| IsometricTileTypeClass::Further_Set(cell.ITType) == HalfCliff::FURTHER_QUARANTINE_PAD
+		|| cell.Cell_Building() != NULL) {
+		return(false);
+	}
+	for (ObjectClass const * obj = cell.Cell_Occupier(); obj != NULL; obj = obj->Next) {
+		if (obj->RTTI != RTTI_TERRAIN) {
+			return(false);
+		}
+		TerrainClass const * t = (TerrainClass const *)obj;
+		if (t->Class == NULL || t->Class->IsTiberiumSpawn || t->Class->IsRailPillar || RMG_Is_Roadside(t->Class)) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+// Consumes RMG_Tokyo_Reserved_Rail_Lots() atomically ONLY AFTER RMG_Lay_Rails succeeds,
+// strictly enforcing Same-Side Paired Mirroring and <= MAX_TOKYO_RAIL_BUILDING_TSMS (5) unique rail building .TSM families.
+void Stamp_Tokyo_Track_Anchored_Infrastructure(
+	PlanResult const & final_plan,
+	std::vector<Cell> const & start_cells,
+	int & out_buildings,
+	int & out_platform_swaps,
+	int & out_kosenkyos,
+	int & out_unique_tsms)
+{
+	HouseClass * neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+	if (neutral == NULL) {
+		return;
+	}
+
+	// Verify live stamped track + clear flat ground for every reserved lot from RMG_Generate_Tokyo_City.
+	auto validate_lot = [&](RMG_Tokyo_Rail_Lot const & rl, RailLotSpec & out_spec) -> bool {
+		if (rl.TrackLen < 3 || rl.W < 2 || rl.H < 2) return(false);
+		Cell const tc0(rl.TrackX, rl.TrackY);
+		if (!My_In_Radar(tc0) || !Map.In_Local_Radar(tc0)) return(false);
+		int const track_h = Map[tc0].Height;
+		bool all_elev = true;
+		bool all_jr = true;
+		unsigned char const want_elev_data = rl.IsEastWest ? 3u : 2u;
+		OverlayType const want_jr_ov = rl.IsEastWest ? OVERLAY_TRAIN_04 : OVERLAY_TRAIN_03;
+
+		for (int s = 0; s < rl.TrackLen; ++s) {
+			Cell const tc = rl.IsEastWest ? Cell(rl.TrackX + s, rl.TrackY) : Cell(rl.TrackX, rl.TrackY + s);
+			if (!My_In_Radar(tc) || !Map.In_Local_Radar(tc) || Map[tc].Height != track_h) {
+				return(false);
+			}
+			CellClass const & c = Map[tc];
+			bool const is_e = (c.Overlay == OVERLAY_ELEVRAIL_MAX && c.OverlayData == want_elev_data);
+			bool const is_j = (c.Overlay == want_jr_ov && !c.Is_Overlay_Elevated_Rail() && !c.Is_Overlay_Rail_Bridge()
+				&& !(Is_Road(tc) && !Is_Tokyo_Sidewalk_Pavement(c)));
+			if (!is_e) all_elev = false;
+			if (!is_j) all_jr = false;
+		}
+		if (!all_elev && !all_jr) {
+			return(false);
+		}
+
+		// Verify entire lot + apron cells are flat at track_h and unobstructed.
+		int const ex0 = rl.IsEastWest ? rl.TrackX : (rl.TrackX + 1);
+		int const ey0 = rl.IsEastWest ? (rl.TrackY + 1) : rl.TrackY;
+		int const ew = rl.IsEastWest ? rl.W : (rl.Apron + rl.W);
+		int const eh = rl.IsEastWest ? (rl.Apron + rl.H) : rl.H;
+		for (int dy = 0; dy < eh; ++dy) {
+			for (int dx = 0; dx < ew; ++dx) {
+				if (!Is_Tokyo_Rail_Lot_Ground_Clear(Cell(ex0 + dx, ey0 + dy), track_h, start_cells)) {
+					return(false);
+				}
+			}
+		}
+
+		out_spec.X = rl.X;
+		out_spec.Y = rl.Y;
+		out_spec.W = rl.W;
+		out_spec.H = rl.H;
+		out_spec.TrackX = rl.TrackX;
+		out_spec.TrackY = rl.TrackY;
+		out_spec.TrackLen = rl.TrackLen;
+		out_spec.Apron = rl.Apron;
+		out_spec.IsEastWest = rl.IsEastWest;
+		out_spec.IsYard = rl.IsYard;
+		out_spec.IsElevated = all_elev;
+		out_spec.Group = rl.Group;
+		return(true);
+	};
+
+	std::vector<RMG_Tokyo_Rail_Lot> const & reserved = RMG_Tokyo_Reserved_Rail_Lots();
+	std::vector<int> group_ids;
+	for (RMG_Tokyo_Rail_Lot const & rl : reserved) {
+		if (rl.Group > 0 && std::find(group_ids.begin(), group_ids.end(), rl.Group) == group_ids.end()) {
+			group_ids.push_back(rl.Group);
+		}
+	}
+
+	std::vector<RailLotSpec> valid_lots;
+	bool has_elev_station_lot = false;
+	bool has_jr_station_lot = false;
+	for (int gid : group_ids) {
+		std::vector<RailLotSpec> grp_ok;
+		bool all_ok = true;
+		for (RMG_Tokyo_Rail_Lot const & rl : reserved) {
+			if (rl.Group != gid) continue;
+			RailLotSpec spec;
+			if (!validate_lot(rl, spec)) {
+				all_ok = false;
+				break;
+			}
+			grp_ok.push_back(spec);
+		}
+		if (all_ok && !grp_ok.empty()) {
+			for (RailLotSpec const & s : grp_ok) {
+				if (!s.IsYard) {
+					if (s.IsElevated) has_elev_station_lot = true;
+					else has_jr_station_lot = true;
+				}
+				valid_lots.push_back(s);
+			}
+		}
+	}
+	for (RMG_Tokyo_Rail_Lot const & rl : reserved) {
+		if (rl.Group > 0) continue;
+		RailLotSpec spec;
+		if (validate_lot(rl, spec)) {
+			if (!spec.IsYard) {
+				if (spec.IsElevated) has_elev_station_lot = true;
+				else has_jr_station_lot = true;
+			}
+			valid_lots.push_back(spec);
+		}
+	}
+
+	// If a stamped Tokyo corridor class got zero reserved station lots (e.g. dual-corridor Large map or Phase B replan),
+	// scan for one clean symmetric Same-Side Paired trackside station orbit along that corridor.
+	auto try_find_fallback_station = [&](bool want_elev) {
+		int const len = want_elev ? 4 : 3;
+		int const depth = 2;
+		int const copies = RMGSymmetry::Copy_Count(Symmetry());
+		int const center_sum = Symmetry_Sum();
+		int const next_gid = 900 + (want_elev ? 1 : 2);
+
+		for (Corridor const & cor : final_plan.Corridors) {
+			if (cor.IsElevatedViaduct != want_elev) continue;
+			int const n = (int)cor.Nodes.size();
+			for (int i = 4; i + len + 4 <= n; ++i) {
+				TrackNode const & n0 = cor.Nodes[(std::size_t)i];
+				if (n0.EnterHeading != n0.ExitHeading || (n0.Piece != 3 && n0.Piece != 4)) continue;
+				bool const is_ew = (n0.Piece == 4);
+				// Require monotonic increasing TrackX (EW) or TrackY (NS) segment of `len` straight nodes.
+				int sx = n0.At.X;
+				int sy = n0.At.Y;
+				bool straight = true;
+				for (int k = 1; k < len && straight; ++k) {
+					TrackNode const & nk = cor.Nodes[(std::size_t)(i + k)];
+					if (nk.EnterHeading != n0.EnterHeading || nk.ExitHeading != n0.ExitHeading || nk.Piece != n0.Piece) {
+						straight = false;
+					}
+					sx = std::min(sx, nk.At.X);
+					sy = std::min(sy, nk.At.Y);
+				}
+				if (!straight) continue;
+
+				std::vector<RailLotSpec> orbit_lots;
+				bool orbit_ok = true;
+				for (int c = 0; c < copies && orbit_ok; ++c) {
+					int const sw = is_ew ? len : 1;
+					int const sh = is_ew ? 1 : len;
+					Point const tp = RMGSymmetry::Transform_Footprint(Point{ sx, sy }, sw, sh, center_sum, Symmetry(), c);
+					bool const c_ew = (c < 2) ? is_ew : !is_ew;
+					RMG_Tokyo_Rail_Lot rl;
+					rl.TrackX = tp.X;
+					rl.TrackY = tp.Y;
+					rl.TrackLen = len;
+					rl.Apron = 0;
+					rl.IsEastWest = c_ew;
+					rl.IsYard = false;
+					rl.X = c_ew ? tp.X : (tp.X + 1);
+					rl.Y = c_ew ? (tp.Y + 1) : tp.Y;
+					rl.W = c_ew ? len : depth;
+					rl.H = c_ew ? depth : len;
+					rl.Group = next_gid;
+
+					bool dup = false;
+					for (RailLotSpec const & prev : orbit_lots) {
+						if (prev.X == rl.X && prev.Y == rl.Y) {
+							dup = true;
+							break;
+						}
+					}
+					if (dup) continue;
+
+					// Keep well clear of existing validated lots.
+					for (RailLotSpec const & ex : valid_lots) {
+						int const gx = std::max(0, std::max(ex.X - (rl.X + rl.W), rl.X - (ex.X + ex.W)));
+						int const gy = std::max(0, std::max(ex.Y - (rl.Y + rl.H), rl.Y - (ex.Y + ex.H)));
+						if (std::max(gx, gy) < 6) {
+							orbit_ok = false;
+							break;
+						}
+					}
+					if (!orbit_ok) break;
+
+					RailLotSpec spec;
+					if (!validate_lot(rl, spec) || spec.IsElevated != want_elev) {
+						orbit_ok = false;
+						break;
+					}
+					orbit_lots.push_back(spec);
+				}
+				if (orbit_ok && !orbit_lots.empty()) {
+					for (RailLotSpec const & s : orbit_lots) {
+						valid_lots.push_back(s);
+					}
+					return;
+				}
+			}
+		}
+	};
+
+	bool has_elev_corridor = false;
+	bool has_jr_corridor = false;
+	for (Corridor const & cor : final_plan.Corridors) {
+		if (cor.IsElevatedViaduct) has_elev_corridor = true;
+		else has_jr_corridor = true;
+	}
+	if (has_elev_corridor && !has_elev_station_lot) {
+		try_find_fallback_station(true);
+	}
+	if (has_jr_corridor && !has_jr_station_lot) {
+		try_find_fallback_station(false);
+	}
+
+	bool const prefer_terminal = (Roll(0, 99) < 35);
+	bool const prefer_jr_freight = (Roll(0, 99) < 45);
+	TokyoInfraPlan const infra = Plan_Tokyo_Rail_Infrastructure(valid_lots, prefer_terminal, prefer_jr_freight, MAX_TOKYO_RAIL_BUILDING_TSMS);
+
+	std::vector<char const *> actual_tsms;
+	auto try_stamp_building = [&](char const * type_name, char const * family_tsm, Cell const & at, int bw, int bh) -> bool {
+		if (type_name == nullptr || family_tsm == nullptr) return(false);
+		StructType const st = BuildingTypeClass::From_Name(type_name);
+		if (st == STRUCT_NONE || st >= BuildingTypes.Count() || BuildingTypes[st] == NULL) {
+			return(false);
+		}
+		std::vector<char const *> probe = actual_tsms;
+		if (!Try_Register_TSM_Family(probe, family_tsm, MAX_TOKYO_RAIL_BUILDING_TSMS)) {
+			return(false);
+		}
+		for (int dy = 0; dy < bh; ++dy) {
+			for (int dx = 0; dx < bw; ++dx) {
+				Clear_Cell_Trees_And_Smudge(Cell(at.X + dx, at.Y + dy));
+			}
+		}
+		BuildingClass * b = new BuildingClass(BuildingTypes[st], neutral);
+		if (!b->Unlimbo(at)) {
+			delete b;
+			return(false);
+		}
+		actual_tsms = std::move(probe);
+		for (int dy = 0; dy < bh; ++dy) {
+			for (int dx = 0; dx < bw; ++dx) {
+				Protect_Rail_Cell(Cell(at.X + dx, at.Y + dy), 0);
+			}
+		}
+		out_buildings++;
+		return(true);
+	};
+
+	std::vector<Point> stamped_elev_station_tracks;
+	std::vector<Point> stamped_jr_station_tracks;
+	for (RailBuildingStamp const & bs : infra.Buildings) {
+		if (try_stamp_building(bs.TypeName, bs.FamilyTSM, Cell(bs.At.X, bs.At.Y), bs.W, bs.H)) {
+			if (bs.IsElevated && (Same_TSM_Family(bs.FamilyTSM, "TKSTNH") || Same_TSM_Family(bs.FamilyTSM, "TKTERM"))) {
+				for (int s = 0; s < bs.TrackLen; ++s) {
+					stamped_elev_station_tracks.push_back(bs.IsEastWest
+						? Point{ bs.TrackStart.X + s, bs.TrackStart.Y }
+						: Point{ bs.TrackStart.X, bs.TrackStart.Y + s });
+				}
+			} else if (!bs.IsElevated && Same_TSM_Family(bs.FamilyTSM, "JPSTNG")) {
+				stamped_jr_station_tracks.push_back(bs.TrackStart);
+			}
+		}
+	}
+
+	// Swap adjacent elevated viaduct deck cells beside stamped TKSTNH/TKTERM stations to platform frames (39 EW / 41 NS).
+	for (PlatformDeckSwap const & sw : infra.PlatformSwaps) {
+		bool matched = false;
+		for (Point const & stp : stamped_elev_station_tracks) {
+			if (stp == sw.At) {
+				matched = true;
+				break;
+			}
+		}
+		if (!matched) continue;
+		Cell const at(sw.At.X, sw.At.Y);
+		if (My_In_Radar(at) && (Map[at].Overlay == OVERLAY_ELEVRAIL_MAX || Map[at].Overlay == OVERLAY_ELEVRAIL_HALF)) {
+			Map[at].OverlayData = sw.Frame;
+			Map[at].Set_Elevated_Rail(true);
+			WallSight::Sync_Cell(at);
+			out_platform_swaps++;
+		}
+	}
+
+	// Stamp Kosenkyo pedestrian overpass (JPRP10/10B on track + JPRP11/11B opposite JPSTNG).
+	for (KosenkyoStamp const & ks : infra.Kosenkyos) {
+		Cell const sp_c(ks.SpanAt.X, ks.SpanAt.Y);
+		Cell const tw_c(ks.TowerAt.X, ks.TowerAt.Y);
+		if (!My_In_Radar(sp_c) || !Map.In_Local_Radar(sp_c) || !My_In_Radar(tw_c) || !Map.In_Local_Radar(tw_c)) continue;
+		// Only stamp if the adjacent JPSTNG actually unlimboed.
+		bool has_station = false;
+		for (Point const & jp : stamped_jr_station_tracks) {
+			if (Chebyshev(jp, ks.SpanAt) <= 2) {
+				has_station = true;
+				break;
+			}
+		}
+		if (!has_station) continue;
+		TerrainType const sp_tid = TerrainTypeClass::From_Name(ks.SpanType);
+		TerrainType const tw_tid = TerrainTypeClass::From_Name(ks.TowerType);
+		if (sp_tid == TERRAIN_NONE || tw_tid == TERRAIN_NONE || TerrainTypes[sp_tid] == NULL || TerrainTypes[tw_tid] == NULL) continue;
+		if (Map[sp_c].Land_Type() != LAND_RAILROAD || Map[sp_c].Is_Overlay_Elevated_Rail() || Map[sp_c].Cell_Terrain(false) != NULL) continue;
+		if (!Is_Tokyo_Rail_Lot_Ground_Clear(tw_c, Map[sp_c].Height, start_cells)) continue;
+		Clear_Cell_Trees_And_Smudge(tw_c);
+		new TerrainClass(TerrainTypes[sp_tid], sp_c);
+		new TerrainClass(TerrainTypes[tw_tid], tw_c);
+		Protect_Rail_Cell(tw_c, 0);
+		out_kosenkyos++;
+	}
+
+	// Optional wayside JR structures (JPGATE South of crossing; JPSIGT or JPTRAC North of EW track) within <= 5 .TSM cap.
+	if (has_jr_corridor && (int)actual_tsms.size() < MAX_TOKYO_RAIL_BUILDING_TSMS) {
+		bool placed_gate = false;
+		for (Corridor const & cor : final_plan.Corridors) {
+			if (cor.IsElevatedViaduct || placed_gate) continue;
+			for (TrackNode const & nd : cor.Nodes) {
+				if (placed_gate) break;
+				if (nd.Kind != NodeKind::ROAD_CROSSING || nd.Piece != 4) continue;
+				// Place 1x1 JPGATE South (+Y) of EW crossing, 2 cells along track clear of CrossingCorners and road.
+				for (int dx : { -2, 2 }) {
+					Cell const at(nd.At.X + dx, nd.At.Y + 1);
+					if (Is_Tokyo_Rail_Lot_Ground_Clear(at, Map[Cell(nd.At.X, nd.At.Y)].Height, start_cells)) {
+						if (try_stamp_building("JPGATE", "JPGATE", at, 1, 1)) {
+							placed_gate = true;
+							break;
+						}
+					}
+				}
+			}
+		}
+	}
+	if (has_jr_corridor && (int)actual_tsms.size() < MAX_TOKYO_RAIL_BUILDING_TSMS) {
+		bool const want_sigt = (Roll(0, 1) == 0);
+		char const * const wayside_name = want_sigt ? "JPSIGT" : "JPTRAC";
+		int const ww = want_sigt ? 2 : 3;
+		int const wh = 2;
+		bool placed_north = false;
+		for (Corridor const & cor : final_plan.Corridors) {
+			if (cor.IsElevatedViaduct || placed_north) continue;
+			int const n = (int)cor.Nodes.size();
+			for (int i = 5; i + ww + 5 <= n && !placed_north; ++i) {
+				TrackNode const & nd = cor.Nodes[(std::size_t)i];
+				if (nd.Kind != NodeKind::FLAT || nd.EnterHeading != nd.ExitHeading || nd.Piece != 4) continue;
+				int const th = Map[Cell(nd.At.X, nd.At.Y)].Height;
+				Cell const at(nd.At.X, nd.At.Y - wh);
+				bool ok = true;
+				for (int dy = 0; dy < wh && ok; ++dy) {
+					for (int dx = 0; dx < ww && ok; ++dx) {
+						ok = Is_Tokyo_Rail_Lot_Ground_Clear(Cell(at.X + dx, at.Y + dy), th, start_cells);
+					}
+				}
+				if (ok && try_stamp_building(wayside_name, wayside_name, at, ww, wh)) {
+					placed_north = true;
+				}
+			}
+		}
+	}
+
+	out_unique_tsms = (int)actual_tsms.size();
+}
+
+int Stamp_Tokyo_Viaduct_Piers(PlanResult const & final_plan, Grid const & viaduct_grid)
+{
+	std::vector<Point> skip;
+	for (Corridor const & cor : final_plan.Corridors) {
+		if (!cor.IsElevatedViaduct) continue;
+		for (TrackNode const & nd : cor.Nodes) {
+			Cell const at(nd.At.X, nd.At.Y);
+			if (!My_In_Radar(at) || !Map.In_Local_Radar(at)) {
+				skip.push_back(nd.At);
+				continue;
+			}
+			CellClass const & cell = Map[at];
+			if (cell.Cell_Building() != NULL || cell.Cell_Terrain(false) != NULL) {
+				skip.push_back(nd.At);
+			}
+		}
+	}
+
+	std::vector<ViaductPierPlacement> const piers = Plan_Tokyo_Viaduct_Piers(final_plan, viaduct_grid, skip);
+	int stamped = 0;
+	for (ViaductPierPlacement const & p : piers) {
+		if (p.TypeName == nullptr) continue;
+		TerrainType const tid = TerrainTypeClass::From_Name(p.TypeName);
+		if (tid == TERRAIN_NONE || TerrainTypes[tid] == NULL) continue;
+		Cell const at(p.At.X, p.At.Y);
+		if (!My_In_Radar(at) || !Map.In_Local_Radar(at)) continue;
+		CellClass const & cell = Map[at];
+		if (cell.Cell_Building() != NULL || cell.Cell_Terrain(false) != NULL) continue;
+		if (!p.OverRoad && !p.OverWater && (Is_Road(at) && !Is_Tokyo_Sidewalk_Pavement(cell))) continue;
+		new TerrainClass(TerrainTypes[tid], at);
+		stamped++;
+	}
+	return(stamped);
 }
 
 } // namespace
@@ -1820,7 +3313,29 @@ void RMG_Plan_Rail_Corridor(unsigned terrain_seed)
 		return;
 	}
 
+	bool const is_tokyo = Is_Tokyo_Theater();
 	Stream = Random2Class(terrain_seed ^ SEED_SALT);
+	if (is_tokyo) {
+		if (!Should_Generate_Tokyo(Roll(0, 99))) {
+			return;
+		}
+		int const tunnel_further = Pick_Tunnel_Set();
+		Grid ground_grid;
+		Grid viaduct_grid;
+		PlanResult plan;
+		if (!Plan_Tokyo_Corridors(tunnel_further, plan, ground_grid, viaduct_grid)) {
+			DebugString("[RAILS] Phase A (Tokyo): no continuous corridor found, skipping\n");
+			return;
+		}
+		PlannedPlan = std::move(plan);
+		Populate_Planned_Mask(PlannedPlan);
+		PlannedActive = true;
+		DebugString("[RAILS] Phase A (Tokyo): planned %d corridor(s), primary=%d nodes (elev=%d)\n",
+			(int)PlannedPlan.Corridors.size(), (int)PlannedPlan.Corridors[0].Nodes.size(),
+			PlannedPlan.Corridors[0].IsElevatedViaduct ? 1 : 0);
+		return;
+	}
+
 	if (Scen->Theater != THEATER_BADLANDS && !Should_Generate(Roll(0, 99))) {
 		return;
 	}
@@ -1852,39 +3367,191 @@ void RMG_Lay_Rails(unsigned terrain_seed)
 		return;
 	}
 
+	bool const is_tokyo = Is_Tokyo_Theater();
+
 	// Deterministic gate check if Phase A skipped on probability roll.
 	Stream = Random2Class(terrain_seed ^ SEED_SALT);
-	if (Scen->Theater != THEATER_BADLANDS && !Should_Generate(Roll(0, 99))) {
+	if (is_tokyo) {
+		if (!Should_Generate_Tokyo(Roll(0, 99))) {
+			RMG_Clear_Planned_Rails();
+			return;
+		}
+	} else if (Scen->Theater != THEATER_BADLANDS && !Should_Generate(Roll(0, 99))) {
 		RMG_Clear_Planned_Rails();
 		return;
 	}
 
 	int const tunnel_further = Pick_Tunnel_Set();
 	Grid live_grid;
+	Grid live_viaduct_grid;
 	std::vector<Point> starts;
 	std::vector<EdgePortal> portals;
 	Build_Planning_Grid(live_grid, starts, portals, tunnel_further);
+
+	int viaduct_deck_z = RandomMapGen.CellHeight + ElevRail::MAX_LEVELS;
+	if (is_tokyo && Has_ElevRail_Overlays()) {
+		std::vector<Point> v_starts;
+		std::vector<EdgePortal> v_portals;
+		Build_Tokyo_Viaduct_Grid(live_viaduct_grid, v_starts, v_portals, viaduct_deck_z);
+	}
 
 	std::vector<Cell> const start_cells = Start_Cells();
 	int const max_truss = RMGSymmetry::Copy_Count(Symmetry());
 
 	PlanResult final_plan;
-	if (PlannedActive && Validate_Plan(PlannedPlan, live_grid, starts, max_truss) && Revalidate_Plan_Jumps(PlannedPlan, start_cells)) {
-		final_plan = PlannedPlan;
-	} else {
-		Point closed;
-		if (PlannedActive && Find_Closed(PlannedPlan, live_grid, closed) && My_In_Radar(Cell(closed.X, closed.Y))) {
-			CellClass const & cell = Map[Cell(closed.X, closed.Y)];
-			DebugString("[RAILS] Phase B: the planned corridor is closed at %d,%d: tile %d, overlay %d, land %d, slope %d\n", closed.X, closed.Y,
-				(int)cell.ITType, (int)cell.Overlay, (int)cell.Land_Type(), (int)cell.Ramp);
+	if (is_tokyo) {
+		auto log_tokyo_corridor_failure = [&](PlanResult const & planned) {
+			for (std::size_t ci = 0; ci < planned.Corridors.size(); ++ci) {
+				Corridor const & cor = planned.Corridors[ci];
+				PlanResult single;
+				single.Corridors.push_back(cor);
+				Grid const & g = cor.IsElevatedViaduct ? live_viaduct_grid : live_grid;
+				bool const plan_ok = g.Width > 0 && Validate_Plan(single, g, starts, max_truss, TOKYO_START_CLEARANCE);
+				bool const jumps_ok = Revalidate_Plan_Jumps(single, start_cells);
+				if (plan_ok && jumps_ok) continue;
+				Point closed;
+				if (g.Width > 0 && Find_Closed(single, g, closed) && My_In_Radar(Cell(closed.X, closed.Y))) {
+					Cell const cc(closed.X, closed.Y);
+					CellClass const & cell = Map[cc];
+					int const fset = IsometricTileTypeClass::Further_Set(cell.ITType);
+					DebugString("[RAILS] Phase B (Tokyo): corridor[%d] elev=%d nodes=%d invalid (plan_ok=%d jumps_ok=%d) closed at %d,%d: tile=%d fset=%d ov=%d land=%d ramp=%d bldg=%d park=%d plaza=%d silo=%d qpad=%d\n",
+						(int)ci, cor.IsElevatedViaduct ? 1 : 0, (int)cor.Nodes.size(), plan_ok ? 1 : 0, jumps_ok ? 1 : 0,
+						closed.X, closed.Y, (int)cell.ITType, fset, (int)cell.Overlay, (int)cell.Land_Type(), (int)cell.Ramp,
+						cell.Cell_Building() != NULL ? 1 : 0,
+						RMG_Is_Tokyo_Park_Cell(closed.X, closed.Y) ? 1 : 0,
+						RMG_Is_Tokyo_Plaza_Cell(closed.X, closed.Y) ? 1 : 0,
+						RMG_Is_Tokyo_Silo_Pad_Cell(closed.X, closed.Y) ? 1 : 0,
+						fset == HalfCliff::FURTHER_QUARANTINE_PAD ? 1 : 0);
+				} else {
+					DebugString("[RAILS] Phase B (Tokyo): corridor[%d] elev=%d nodes=%d invalid (plan_ok=%d jumps_ok=%d, no single closed cell)\n",
+						(int)ci, cor.IsElevatedViaduct ? 1 : 0, (int)cor.Nodes.size(), plan_ok ? 1 : 0, jumps_ok ? 1 : 0);
+				}
+			}
+		};
+
+		if (PlannedActive) {
+			PlanResult planned_elev;
+			PlanResult planned_jr;
+			for (Corridor const & cor : PlannedPlan.Corridors) {
+				if (cor.IsElevatedViaduct) planned_elev.Corridors.push_back(cor);
+				else planned_jr.Corridors.push_back(cor);
+			}
+			bool const elev_jumps_ok = planned_elev.Corridors.empty() || Revalidate_Plan_Jumps(planned_elev, start_cells);
+			bool const jr_jumps_ok = planned_jr.Corridors.empty() || Revalidate_Plan_Jumps(planned_jr, start_cells);
+			TokyoSalvageResult const salvage = Salvage_Tokyo_Plan(
+				PlannedPlan, live_grid, live_viaduct_grid, starts, max_truss, elev_jumps_ok, jr_jumps_ok);
+
+			bool const full_intact = (!salvage.HadElevated || salvage.KeptElevated)
+				&& (!salvage.HadGroundJR || salvage.KeptGroundJR)
+				&& salvage.Kept.Is_Valid();
+			if (!full_intact) {
+				log_tokyo_corridor_failure(PlannedPlan);
+			}
+
+			if (full_intact) {
+				final_plan = salvage.Kept;
+			} else if (salvage.Kept.Is_Valid()) {
+				// Keep intact corridor(s) and re-plan ONLY the invalidated class excluding salvaged cells.
+				final_plan = salvage.Kept;
+				std::vector<Point> salvaged_pts;
+				Collect_Plan_Points(final_plan, salvaged_pts);
+				Stream = Random2Class(terrain_seed ^ (SEED_SALT ^ 0x1F2E3D4Cu));
+				if (salvage.HadElevated && !salvage.KeptElevated && Has_ElevRail_Overlays()) {
+					Grid re_viaduct;
+					std::vector<Point> v_starts;
+					std::vector<EdgePortal> v_portals;
+					int re_deck_z = viaduct_deck_z;
+					Build_Tokyo_Viaduct_Grid(re_viaduct, v_starts, v_portals, re_deck_z, &salvaged_pts);
+					PlanResult re_elev;
+					if (Plan_Corridor_For_Current_Map(re_viaduct, v_starts, v_portals, re_elev, TOKYO_START_CLEARANCE)) {
+						for (Corridor & cor : re_elev.Corridors) {
+							cor.IsElevatedViaduct = true;
+							cor.DeckZ = re_deck_z;
+						}
+						Try_Apply_Symmetric_Viaduct_Ramps(re_elev, re_viaduct, v_starts, max_truss);
+						PlanResult combined = final_plan;
+						for (Corridor const & cor : re_elev.Corridors) combined.Corridors.push_back(cor);
+						if (Validate_Plan(re_elev, re_viaduct, starts, max_truss, TOKYO_START_CLEARANCE)
+							&& Validate_Cross_Corridor_Spacing(combined)
+							&& Revalidate_Plan_Jumps(re_elev, start_cells)) {
+							final_plan = std::move(combined);
+							live_viaduct_grid = std::move(re_viaduct);
+						}
+					}
+				} else if (salvage.HadGroundJR && !salvage.KeptGroundJR) {
+					Grid re_ground;
+					std::vector<Point> g_starts;
+					std::vector<EdgePortal> g_portals;
+					Build_Planning_Grid(re_ground, g_starts, g_portals, tunnel_further, &salvaged_pts);
+					PlanResult re_jr;
+					if (Plan_Corridor_For_Current_Map(re_ground, g_starts, g_portals, re_jr, TOKYO_START_CLEARANCE)) {
+						for (Corridor & cor : re_jr.Corridors) {
+							cor.IsElevatedViaduct = false;
+							cor.DeckZ = 0;
+						}
+						PlanResult combined = final_plan;
+						for (Corridor const & cor : re_jr.Corridors) combined.Corridors.push_back(cor);
+						if (Validate_Plan(re_jr, re_ground, starts, max_truss, TOKYO_START_CLEARANCE)
+							&& Validate_Cross_Corridor_Spacing(combined)
+							&& Revalidate_Plan_Jumps(re_jr, start_cells)) {
+							final_plan = std::move(combined);
+							live_grid = std::move(re_ground);
+						}
+					}
+				}
+			}
 		}
-		// Re-plan cleanly once against the post-road/post-tunnel terrain; abort with zero partial track if blocked.
-		Stream = Random2Class(terrain_seed ^ (SEED_SALT ^ 0x1F2E3D4Cu));
-		PlanResult replanned;
-		if (Plan_Corridor_For_Current_Map(live_grid, starts, portals, replanned)
-			&& Validate_Plan(replanned, live_grid, starts, max_truss)
-			&& Revalidate_Plan_Jumps(replanned, start_cells)) {
-			final_plan = std::move(replanned);
+
+		if (!final_plan.Is_Valid()) {
+			// Re-plan cleanly once against the post-road/post-city Tokyo terrain; abort with zero partial track if blocked.
+			Stream = Random2Class(terrain_seed ^ (SEED_SALT ^ 0x1F2E3D4Cu));
+			PlanResult replanned;
+			Grid re_ground;
+			Grid re_viaduct;
+			if (Plan_Tokyo_Corridors(tunnel_further, replanned, re_ground, re_viaduct)) {
+				PlanResult re_elev;
+				PlanResult re_jr;
+				for (Corridor const & cor : replanned.Corridors) {
+					if (cor.IsElevatedViaduct) re_elev.Corridors.push_back(cor);
+					else re_jr.Corridors.push_back(cor);
+				}
+				TokyoSalvageResult const re_salvage = Salvage_Tokyo_Plan(
+					replanned,
+					re_ground.Width > 0 ? re_ground : live_grid,
+					re_viaduct.Width > 0 ? re_viaduct : live_viaduct_grid,
+					starts,
+					max_truss,
+					re_elev.Corridors.empty() || Revalidate_Plan_Jumps(re_elev, start_cells),
+					re_jr.Corridors.empty() || Revalidate_Plan_Jumps(re_jr, start_cells));
+				if (re_salvage.Kept.Is_Valid()) {
+					final_plan = std::move(re_salvage.Kept);
+					if (re_ground.Width > 0) {
+						live_grid = std::move(re_ground);
+					}
+					if (re_viaduct.Width > 0) {
+						live_viaduct_grid = std::move(re_viaduct);
+					}
+				}
+			}
+		}
+	} else {
+		if (PlannedActive && Validate_Plan(PlannedPlan, live_grid, starts, max_truss) && Revalidate_Plan_Jumps(PlannedPlan, start_cells)) {
+			final_plan = PlannedPlan;
+		} else {
+			Point closed;
+			if (PlannedActive && Find_Closed(PlannedPlan, live_grid, closed) && My_In_Radar(Cell(closed.X, closed.Y))) {
+				CellClass const & cell = Map[Cell(closed.X, closed.Y)];
+				DebugString("[RAILS] Phase B: the planned corridor is closed at %d,%d: tile %d, overlay %d, land %d, slope %d\n", closed.X, closed.Y,
+					(int)cell.ITType, (int)cell.Overlay, (int)cell.Land_Type(), (int)cell.Ramp);
+			}
+			// Re-plan cleanly once against the post-road/post-tunnel terrain; abort with zero partial track if blocked.
+			Stream = Random2Class(terrain_seed ^ (SEED_SALT ^ 0x1F2E3D4Cu));
+			PlanResult replanned;
+			if (Plan_Corridor_For_Current_Map(live_grid, starts, portals, replanned)
+				&& Validate_Plan(replanned, live_grid, starts, max_truss)
+				&& Revalidate_Plan_Jumps(replanned, start_cells)) {
+				final_plan = std::move(replanned);
+			}
 		}
 	}
 
@@ -1895,29 +3562,35 @@ void RMG_Lay_Rails(unsigned terrain_seed)
 	}
 
 	int stamped_tracks = 0;
+	int stamped_viaduct = 0;
+	int stamped_erail_ramps = 0;
 	int stamped_slopes = 0;
 	int stamped_truss = 0;
 	int stamped_water = 0;
 	int stamped_tunnels = 0;
+	int stamped_elev_tunnels = 0;
 	int stamped_crossings = 0;
 
-	// Deduplicate shared jumps if any mirrored jump occurs only once.
-	for (Corridor const & cor : final_plan.Corridors) {
-		// 1. Stamp obstacle transitions first (bridges & PNW rail tunnels).
-		for (ObstacleJump const & jump : cor.UsedJumps) {
-			if (jump.Kind == JumpKind::TRUSS_BRIDGE) {
-				Stamp_Truss_Bridge_Jump(jump, start_cells);
-				stamped_truss++;
-			} else if (jump.Kind == JumpKind::WATER_BRIDGE) {
-				Stamp_Water_Bridge_Jump(jump, start_cells);
-				stamped_water++;
-			} else if (jump.Kind == JumpKind::RAIL_TUNNEL) {
-				Stamp_Rail_Tunnel_Jump(jump);
-				stamped_tunnels++;
-			}
+	// 1. Stamp deduplicated obstacle transitions first (bridges, PNW rail tunnels, Style D TKTUND/HKTUND tunnels).
+	std::vector<ObstacleJump> const unique_jumps = Deduplicate_Plan_Jumps(final_plan);
+	for (ObstacleJump const & jump : unique_jumps) {
+		if (jump.Kind == JumpKind::TRUSS_BRIDGE) {
+			Stamp_Truss_Bridge_Jump(jump, start_cells);
+			stamped_truss++;
+		} else if (jump.Kind == JumpKind::WATER_BRIDGE) {
+			Stamp_Water_Bridge_Jump(jump, start_cells);
+			stamped_water++;
+		} else if (jump.Kind == JumpKind::RAIL_TUNNEL) {
+			Stamp_Rail_Tunnel_Jump(jump);
+			stamped_tunnels++;
+		} else if (jump.Kind == JumpKind::ELEVRAIL_TUNNEL) {
+			Stamp_ElevRail_Tunnel_Jump(jump);
+			stamped_elev_tunnels++;
 		}
+	}
 
-		// 2. Stamp MonorailSlopes (NO track overlay on top!) and TRACKS01..12 overlays.
+	// 2. Stamp MonorailSlopes, ERAILM/ERAILH/ERAILR elevated viaducts, and ground TRACKS01..12 overlays.
+	for (Corridor const & cor : final_plan.Corridors) {
 		for (TrackNode const & node : cor.Nodes) {
 			Cell const at(node.At.X, node.At.Y);
 			if (!My_In_Radar(at)) {
@@ -1929,6 +3602,25 @@ void RMG_Lay_Rails(unsigned terrain_seed)
 				Set_Tile(at, tile_id, 0);
 				Protect_Rail_Cell(at, 2);
 				stamped_slopes++;
+			} else if (node.Kind == NodeKind::ELEVRAIL_MAX || node.Kind == NodeKind::ELEVRAIL_HALF) {
+				OverlayType const ov = (node.Kind == NodeKind::ELEVRAIL_MAX) ? OVERLAY_ELEVRAIL_MAX : OVERLAY_ELEVRAIL_HALF;
+				CellClass & cell = Map[at];
+				cell.Overlay = ov;
+				cell.OverlayData = static_cast<unsigned char>(node.Piece - 1);
+				cell.Set_Elevated_Rail(true);
+				WallSight::Sync_Cell(at);
+				cell.Recalc_Attributes();
+				Protect_Rail_Cell(at, 1);
+				stamped_viaduct++;
+			} else if (node.Kind == NodeKind::ELEVRAIL_RAMP) {
+				CellClass & cell = Map[at];
+				cell.Overlay = OVERLAY_ELEVRAIL_RAMP;
+				cell.OverlayData = ElevRail::Pack_Ramp_Data(node.RampDir, node.RampStep);
+				cell.Set_Elevated_Rail(true);
+				WallSight::Sync_Cell(at);
+				cell.Recalc_Attributes();
+				Protect_Rail_Cell(at, 1);
+				stamped_erail_ramps++;
 			} else {
 				OverlayType const ov = (OverlayType)((int)OVERLAY_TRAIN_01 + (node.Piece - 1));
 				CellClass & cell = Map[at];
@@ -1938,45 +3630,75 @@ void RMG_Lay_Rails(unsigned terrain_seed)
 				cell.Recalc_Attributes();
 				Protect_Rail_Cell(at, 1);
 				stamped_tracks++;
-				if (node.Kind == NodeKind::ROAD_CROSSING || live_grid.At(node.At.X, node.At.Y).Is_Road()) {
+				if (node.Kind == NodeKind::ROAD_CROSSING
+					|| (live_grid.In_Bounds(node.At.X, node.At.Y) && live_grid.At(node.At.X, node.At.Y).Is_Road())) {
 					stamped_crossings++;
 				}
 			}
 		}
 	}
 
+	int stamped_rail_bldgs = 0;
+	int stamped_platform_swaps = 0;
+	int stamped_kosenkyos = 0;
+	int unique_rail_tsms = 0;
+	int stamped_piers = 0;
 	int stamped_catenary = 0;
 	int stamped_rail_signals = 0;
-	if (Scen != NULL && Scen->Theater == THEATER_TOKYO && TerrainTypeClass::From_Name("JPRC01") != TERRAIN_NONE) {
-		std::vector<RailPropPlacement> const rail_props = Plan_Tokyo_Rail_Electrification(final_plan);
-		for (RailPropPlacement const & rp : rail_props) {
-			if (rp.TypeName == nullptr) continue;
-			TerrainType const tid = TerrainTypeClass::From_Name(rp.TypeName);
-			if (tid == TERRAIN_NONE || TerrainTypes[tid] == NULL) continue;
-			Cell const at(rp.At.X, rp.At.Y);
-			Cell const tc(rp.TrackCell.X, rp.TrackCell.Y);
-			if (!My_In_Radar(at) || !Map.In_Local_Radar(at) || !My_In_Radar(tc)) continue;
-			CellClass & cell = Map[at];
-			if (rp.IsOverheadOnTrack) {
-				if (cell.Land_Type() != LAND_RAILROAD || cell.Is_Overlay_Rail_Bridge() || cell.Cell_Terrain(false) != NULL) {
-					continue;
+
+	if (is_tokyo) {
+		// 3. Atomic track-anchored rail stations, yards, Kosenkyo overpasses, and wayside structures (<= 5 .TSM cap).
+		Stamp_Tokyo_Track_Anchored_Infrastructure(final_plan, start_cells, stamped_rail_bldgs, stamped_platform_swaps, stamped_kosenkyos, unique_rail_tsms);
+
+		// 4. Structural viaduct piers (portal gantries over roads, cutwater piers in canals, urban & ramp piers).
+		if (live_viaduct_grid.Width > 0) {
+			stamped_piers = Stamp_Tokyo_Viaduct_Piers(final_plan, live_viaduct_grid);
+		}
+
+		// 5. Sparse ground-JR catenary (JPRC01..03, NONE over crossings or elevated monorail) & sidewalk-capable JPRC05/05B signals.
+		if (TerrainTypeClass::From_Name("JPRC01") != TERRAIN_NONE) {
+			std::vector<RailPropPlacement> const rail_props = Plan_Tokyo_Rail_Electrification(final_plan);
+			for (RailPropPlacement const & rp : rail_props) {
+				if (rp.TypeName == nullptr) continue;
+				TerrainType const tid = TerrainTypeClass::From_Name(rp.TypeName);
+				if (tid == TERRAIN_NONE || TerrainTypes[tid] == NULL) continue;
+				Cell const at(rp.At.X, rp.At.Y);
+				Cell const tc(rp.TrackCell.X, rp.TrackCell.Y);
+				if (!My_In_Radar(at) || !Map.In_Local_Radar(at) || !My_In_Radar(tc)) continue;
+				CellClass & cell = Map[at];
+				if (rp.IsOverheadOnTrack) {
+					if (cell.Land_Type() != LAND_RAILROAD || cell.Is_Overlay_Rail_Bridge()
+						|| cell.Is_Overlay_Elevated_Rail() || cell.Cell_Terrain(false) != NULL) {
+						continue;
+					}
+					new TerrainClass(TerrainTypes[tid], at);
+					stamped_catenary++;
+				} else {
+					if (RMG_Is_Tokyo_Crossing_Corner(at.X, at.Y)) {
+						continue;
+					}
+					bool const surface_ok = cell.Is_Tile_Clear() || Is_Tokyo_Sidewalk_Pavement(cell);
+					bool const occ_ok = (cell.Cell_Occupier() == NULL) || Is_Non_Tiberium_Tree_Only(cell);
+					if (!surface_ok || cell.Ramp != RAMP_NONE || cell.Overlay != OVERLAY_NONE
+						|| !occ_ok || cell.Height != Map[tc].Height
+						|| cell.IsUnderBridge || cell.IsBridgeDeck
+						|| (Is_Road(at) && !Is_Tokyo_Sidewalk_Pavement(cell))) {
+						continue;
+					}
+					if (cell.Cell_Occupier() != NULL) {
+						Clear_Cell_Trees_And_Smudge(at);
+					}
+					new TerrainClass(TerrainTypes[tid], at);
+					stamped_rail_signals++;
 				}
-				new TerrainClass(TerrainTypes[tid], at);
-				stamped_catenary++;
-			} else {
-				if (!cell.Is_Tile_Clear() || cell.Ramp != RAMP_NONE || cell.Overlay != OVERLAY_NONE
-					|| cell.Cell_Occupier() != NULL || cell.Height != Map[tc].Height
-					|| cell.IsUnderBridge || cell.IsBridgeDeck) {
-					continue;
-				}
-				new TerrainClass(TerrainTypes[tid], at);
-				stamped_rail_signals++;
 			}
 		}
 	}
 
-	DebugString("[RAILS] Phase B: stamped %d corridor(s) (loop=%d), tracks=%d slopes=%d crossings=%d truss=%d water_bridges=%d tunnels=%d catenary=%d signals=%d\n",
+	DebugString("[RAILS] Phase B: stamped %d corridor(s) (loop=%d), tracks=%d viaduct=%d erail_ramps=%d slopes=%d crossings=%d truss=%d water_bridges=%d tunnels=%d elev_tunnels=%d piers=%d rail_bldgs=%d(tsm=%d) plat=%d kosenkyo=%d catenary=%d signals=%d\n",
 		(int)final_plan.Corridors.size(), final_plan.Corridors[0].IsClosedLoop ? 1 : 0,
-		stamped_tracks, stamped_slopes, stamped_crossings, stamped_truss, stamped_water, stamped_tunnels,
+		stamped_tracks, stamped_viaduct, stamped_erail_ramps, stamped_slopes, stamped_crossings,
+		stamped_truss, stamped_water, stamped_tunnels, stamped_elev_tunnels,
+		stamped_piers, stamped_rail_bldgs, unique_rail_tsms, stamped_platform_swaps, stamped_kosenkyos,
 		stamped_catenary, stamped_rail_signals);
 }

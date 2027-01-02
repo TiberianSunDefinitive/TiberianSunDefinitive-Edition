@@ -11,6 +11,7 @@
 
 #include "signsheetbc7.h"
 #include "signsheetmath.h"
+#include "zstdfile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -273,9 +274,14 @@ int main(void)
 		Check(!Has_Room(m10, m10, m10, room, gpu8, gpu8 - reserve8 - int64_t(2 * m10)), "Has_Room counts pending + next against GPU spare memory");
 		Check(Has_Room(m10, m10, m10, room, gpu8, gpu8 - reserve8 - int64_t(2 * m10) - 1), "Has_Room admits when GPU spare memory exceeds reserve + pending + next");
 		Check(!Has_Room(m10, SIZE_MAX - 10u, m10, room, gpu24, 0), "Has_Room resists size_t overflow");
-		Check(Kept_Bytes(0) == size_t(64) << 20 && Kept_Bytes(int64_t(3500) << 20) == size_t(64) << 20, "Kept_Bytes: the least");
-		Check(Kept_Bytes(int64_t(7168) << 20) == size_t(112) << 20, "Kept_Bytes: a share of an 8 GB card");
-		Check(Kept_Bytes(int64_t(21840) << 20) == size_t(224) << 20, "Kept_Bytes: the most");
+		Check(Kept_Bytes(0) == size_t(128) << 20 && Kept_Bytes(int64_t(7168) << 20) == size_t(128) << 20, "Kept_Bytes: 8 GB tier is 128 MiB");
+		Check(Kept_Bytes(int64_t(11264) << 20) == size_t(192) << 20 && Kept_Bytes(int64_t(15360) << 20) == size_t(256) << 20, "Kept_Bytes: 12 GB and 16 GB tiers are 192 and 256 MiB");
+		Check(Kept_Bytes(int64_t(21840) << 20) == size_t(384) << 20, "Kept_Bytes: 24 GB tier is 384 MiB");
+		Check(Idle_Evict_Seconds(int64_t(7168) << 20) == 6.0
+			&& Idle_Evict_Seconds(int64_t(11264) << 20) == 10.0
+			&& Idle_Evict_Seconds(int64_t(15360) << 20) == 20.0
+			&& Idle_Evict_Seconds(int64_t(21840) << 20) == 60.0,
+			"Idle_Evict_Seconds scales 6 / 10 / 20 / 60 s by card tier");
 		Check(Loop_Range_Valid(0, 1) && Loop_Range_Valid(0, 256) && !Loop_Range_Valid(0, 257) && !Loop_Range_Valid(-1, 4) && !Loop_Range_Valid(4, 4),
 			"Loop_Range_Valid accepts 1..256 frames only");
 		Check(!Room_Hold_Active(false, 100u, 100u) && Room_Hold_Active(true, 100u, 100u) && Room_Hold_Active(true, 699u, 100u) && !Room_Hold_Active(true, 700u, 100u),
@@ -461,6 +467,99 @@ int main(void)
 	Check(half_distinct.Valid() && half_distinct.Scale < 4 && size_t(half_distinct.Width) * size_t(half_distinct.Height) <= TEXELS_MAX,
 		"a large loop of distinct pictures loses texels, not pictures");
 	Check(!Plan({}, 4).Valid() && !Plan(std::vector<Picture>(3), 4).Valid(), "an empty loop has none");
+
+	// .BCS persistent SignSheet disk cache: 128px BC7 tail prefix, Zstd round-trip, corruption/key checks, and 512 MB LRU planner.
+	{
+		// 1024x1024 BC7 sheet: tail starts at mip 3 (128x128) and measures 21,872 bytes (~21.4 KB).
+		int const tm3 = Tail_Start_Mip(1024, 1024, TAIL_MAX_DIM);
+		size_t const tail_1024 = Tail_Chain_Bytes(1024, 1024, tm3, true);
+		Check(tm3 == 3 && tail_1024 == 21872u, "1024x1024 BC7 sheet has mip-3 128px tail of 21,872 bytes (~21.4 KB)");
+		Check(Tail_Start_Mip(512, 256, TAIL_MAX_DIM) == 2 && Tail_Start_Mip(128, 128, TAIL_MAX_DIM) == 0,
+			"Tail_Start_Mip selects first mip with max(w, h) <= 128");
+
+		// Content-addressed key sensitivity and path/case normalization.
+		BcsKey k1{ "C:\\Game\\HD\\Sprites\\TKAKI1E_AN.TKY.TC32", 0, 12, 0xCAFEBABEu, true, true, TBCS_VERSION };
+		BcsKey k1_same{ "D:/GameData/HD/Sprites/tkaki1e_an.tky.tc32", 0, 12, 0xCAFEBABEu, true, true, TBCS_VERSION };
+		BcsKey k_diff_crc = k1; k_diff_crc.PayloadCrc = 0xDEADBEEFu;
+		BcsKey k_diff_last = k1; k_diff_last.Last = 13;
+		BcsKey k_diff_bc7 = k1; k_diff_bc7.UseBc7 = false;
+		BcsKey k_diff_ver = k1; k_diff_ver.Version = TBCS_VERSION + 1u;
+		Check(Bcs_Key_Hash(k1) == Bcs_Key_Hash(k1_same)
+			&& Bcs_Key_Hash(k1) != Bcs_Key_Hash(k_diff_crc)
+			&& Bcs_Key_Hash(k1) != Bcs_Key_Hash(k_diff_last)
+			&& Bcs_Key_Hash(k1) != Bcs_Key_Hash(k_diff_bc7)
+			&& Bcs_Key_Hash(k1) != Bcs_Key_Hash(k_diff_ver),
+			"Bcs_Key_Hash normalizes paths and distinguishes crc/range/bc7/version");
+
+		// Build a realistic multi-mip BC7 chain (512x256 -> tail starts at mip 2, 128x64) and round-trip via Zstd .BCS record.
+		Layout bcs_lay = lay;
+		bcs_lay.Width = 512;
+		bcs_lay.Height = 256;
+		size_t const chain_bytes = Bc7_Chain_Bytes(bcs_lay.Width, bcs_lay.Height);
+		std::vector<uint8_t> bc7_chain(chain_bytes);
+		for (size_t i = 0u; i < chain_bytes; ++i) {
+			bc7_chain[i] = uint8_t((i * 73u + (i >> 5) * 19u) & 255u);
+		}
+		BcsKey const rec_key{ "TKTEST_AN.TKY.TC32", 0, 3, 0x11223344u, true, false, TBCS_VERSION };
+		std::vector<uint8_t> record;
+		bool const built = Bcs_Build_Record(rec_key, bcs_lay, bc7_chain, true, 46.5, 48.2,
+			[](uint8_t const * src, size_t sz, std::vector<uint8_t> & out) { return ZstdFile::Compress(src, sz, out, 3); },
+			record);
+		Check(built && record.size() > sizeof(BcsHeader), "Bcs_Build_Record builds a valid Zstd-compressed .BCS record");
+
+		// Prefix-only decode: reads ONLY [Header][CellTable][128px Tail] without touching or decompressing the body!
+		BcsHeader hdr_peek{};
+		std::memcpy(&hdr_peek, record.data(), sizeof(BcsHeader));
+		size_t const prefix_only_bytes = sizeof(BcsHeader) + size_t(hdr_peek.CellTableBytes) + size_t(hdr_peek.TailRawBytes);
+		BcsDecodedPrefix prefix{};
+		bool const pref_ok = Bcs_Decode_Prefix(record.data(), prefix_only_bytes, rec_key, prefix);
+		size_t const expected_tail_off = Mip_Offset_Bytes(bcs_lay.Width, bcs_lay.Height, int(hdr_peek.TailStartMip), true);
+		Check(pref_ok && prefix.Compressed && prefix.Header.TailStartMip == 2u
+			&& prefix.TailTexels.size() == chain_bytes - expected_tail_off
+			&& std::memcmp(prefix.TailTexels.data(), bc7_chain.data() + expected_tail_off, prefix.TailTexels.size()) == 0,
+			"Bcs_Decode_Prefix recovers standalone 128px BC7 tail from front of record without decompression");
+
+		// Full round-trip decode: bit-exact Layout + bit-exact full BC7 mip chain + PSNR.
+		Layout dec_lay;
+		std::vector<uint8_t> dec_chain;
+		bool dec_bc7 = false;
+		double dec_col = 0.0, dec_light = 0.0;
+		bool const full_ok = Bcs_Decode_Full(record.data(), record.size(), rec_key,
+			[](uint8_t const * src, size_t src_sz, uint8_t * dst, size_t dst_sz) {
+				return ZstdFile::Decompress_Exact(src, src_sz, dst, dst_sz);
+			},
+			dec_lay, dec_chain, dec_bc7, dec_col, dec_light);
+		Check(full_ok && dec_bc7 && dec_lay.Width == 512 && dec_lay.Height == 256 && dec_lay.Cell == bcs_lay.Cell
+			&& dec_chain == bc7_chain && std::abs(dec_col - 46.5) < 0.01 && std::abs(dec_light - 48.2) < 0.01,
+			"Bcs_Decode_Full round-trips layout, full BC7 chain, and PSNRs bit-identically");
+
+		// Key mismatch and corruption rejection.
+		BcsKey bad_key = rec_key; bad_key.PayloadCrc ^= 1u;
+		std::vector<uint8_t> corrupt_tail = record;
+		corrupt_tail[sizeof(BcsHeader) + size_t(hdr_peek.CellTableBytes) + 4u] ^= 0xFFu;
+		std::vector<uint8_t> corrupt_body = record;
+		corrupt_body.back() ^= 0x55u;
+		auto const decomp = [](uint8_t const * src, size_t src_sz, uint8_t * dst, size_t dst_sz) {
+			return ZstdFile::Decompress_Exact(src, src_sz, dst, dst_sz);
+		};
+		Check(!Bcs_Decode_Full(record.data(), record.size(), bad_key, decomp, dec_lay, dec_chain, dec_bc7, dec_col, dec_light)
+			&& !Bcs_Decode_Full(corrupt_tail.data(), corrupt_tail.size(), rec_key, decomp, dec_lay, dec_chain, dec_bc7, dec_col, dec_light)
+			&& !Bcs_Decode_Full(corrupt_body.data(), corrupt_body.size(), rec_key, decomp, dec_lay, dec_chain, dec_bc7, dec_col, dec_light),
+			"Bcs_Decode_Full rejects payload_crc mismatch and corrupted tail or body bytes");
+
+		// BcsLruPlanner enforces 512 MB cap (tested with 100-byte cap for deterministic eviction order).
+		BcsLruPlanner lru(100u);
+		Check(lru.Put(1u, 40u).empty() && lru.Put(2u, 40u).empty() && lru.Total_Bytes() == 80u,
+			"BcsLruPlanner tracks entries within disk cap");
+		lru.Touch(1u);	// Now 2 is oldest.
+		std::vector<uint64_t> const ev1 = lru.Put(3u, 40u);
+		Check(ev1.size() == 1u && ev1[0] == 2u && lru.Total_Bytes() == 80u,
+			"BcsLruPlanner evicts least-recently-used entry when cap is exceeded");
+		lru.Set_Pinned(1u, true);
+		std::vector<uint64_t> const ev2 = lru.Put(4u, 40u);
+		Check(ev2.size() == 1u && ev2[0] == 3u && lru.Total_Bytes() == 80u,
+			"BcsLruPlanner skips pinned entries undergoing active I/O during eviction");
+	}
 
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return Failures == 0 ? 0 : 1;

@@ -19,7 +19,9 @@
 class AircraftClass;
 class AnimClass;
 class BuildingClass;
+class BuildingTypeClass;
 class Coord;
+class HouseClass;
 class InfantryClass;
 class ObjectClass;
 class ShapeSet;
@@ -74,6 +76,8 @@ namespace Building3D
 	bool Takes_Over(BuildingClass const & building);
 	// Adds the building (plus optional garrison overlay and upgrade plugs) to the frame.
 	bool Draw(BuildingClass const & building, Point2D const & xy, Rect const & clip);
+	// Renders a remembered building under Fog of War without a live BuildingClass instance.
+	bool Draw_Fogged(BuildingTypeClass const & type, HouseClass const * house, Coord const & position, int frame, Point2D const & xy, Rect const & clip);
 	// Records a 2D building body drawn via GpuSprite so fires/explosions on it also get front cover.
 	void Note_2D_Cover(BuildingClass const & building, int body_key, int zox, int zoy,
 		Rect const & frame_rect, Point2D const & draw_point, int shape_w, int shape_h, ShapeSet const * zshape);

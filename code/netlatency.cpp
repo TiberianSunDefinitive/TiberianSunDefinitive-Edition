@@ -17,6 +17,8 @@
 #include "session.h"
 #include "shelldraw.h"
 
+#include <mmsystem.h>
+
 namespace {
 
 constexpr int MAX_LINKS = 32;
@@ -166,5 +168,53 @@ void Net_Latency_Draw_Meter(ShellCanvasClass & canvas, float x, float y, Latency
 	for (int bar = 0; bar < 4; bar++) {
 		float const h = 12.0f + bar * 9.0f;
 		canvas.Fill(x + bar * 18.0f, y + 40.0f - h, 12.0f, h, bar < bars ? ink : SHELL_RULE);
+	}
+}
+
+
+void Net_Latency_Snapshot(NetLatencySnapshot & out)
+{
+	out = NetLatencySnapshot();
+	if (!Is_Network_Match()) {
+		return;
+	}
+	Net_Latency_Update(timeGetTime());
+	out.Active = true;
+	out.Route = Current_Route();
+	out.MaxAhead = static_cast<int>(Session.MaxAhead);
+	out.FrameSendRate = static_cast<int>(Session.FrameSendRate);
+	out.DesiredFrameRate = Session.DesiredFrameRate;
+
+	int const count = Ipx.Num_Connections();
+	out.Peers.reserve(static_cast<std::size_t>(std::max(0, count)));
+	for (int index = 0; index < count; ++index) {
+		int const id = Ipx.Connection_ID(index);
+		if (id < 0 || id >= MAX_LINKS) {
+			continue;
+		}
+		NetLatencyPeerSnapshot peer;
+		peer.ConnectionId = id;
+		char const * cname = Ipx.Connection_Name(id);
+		peer.Name = cname != nullptr ? cname : "";
+		IPXManagerClass::LinkCountersType counters = {};
+		bool const have_counters = Ipx.Link_Counters(index, counters);
+		if (have_counters && counters.Samples > 0) {
+			peer.HasSample = true;
+			peer.LiveMs = LatencyView::Ticks_To_Ms(counters.AvgTicks);
+			peer.LossPct = counters.PercentLost;
+		}
+		if (_Linked[id] && _Links[id].Has_Value()) {
+			peer.HasSample = true;
+			peer.AvgMs = _Links[id].Average_Ms();
+			peer.PeakMs = _Links[id].Peak_Ms();
+			peer.LossPct = std::max(peer.LossPct, _Links[id].Percent_Lost());
+			peer.RecentResends = _Links[id].Recent_Resends();
+			peer.Band = _Links[id].Band_Of();
+		} else if (peer.HasSample) {
+			peer.AvgMs = peer.LiveMs;
+			peer.PeakMs = peer.LiveMs;
+			peer.Band = LatencyView::Quality_For(peer.LiveMs);
+		}
+		out.Peers.push_back(std::move(peer));
 	}
 }

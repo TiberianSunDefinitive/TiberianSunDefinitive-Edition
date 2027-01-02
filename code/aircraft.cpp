@@ -140,7 +140,6 @@
 #include "fog.h"
 #include "gamemode.h"
 #include "gpupost.h"
-#include "gpuvoxel.h"
 #include "house.h"
 #include "hdpictures.h"
 #include "horde.h"
@@ -182,7 +181,9 @@
 #include "team.h"
 #include "terrain.h"
 #include "tracker.h"
+#include "tube.hh"
 #include "unit.h"
+#include "unittype.h"
 #include "unitchatter.h"
 #include "vehicle3d.h"
 #include "gpusprite.h"
@@ -199,6 +200,7 @@
 #include "voxel.h"
 #include "viewdiag.h"
 
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -554,6 +556,8 @@ struct MainRotorRigStruct
 	int StrippedColumns = 0;
 	float RadiusPx = 17.0f;
 	int HubHeightPx = 8;
+	VoxelLibrary const * Lib = nullptr;
+	std::string IniName;
 };
 
 struct MainRotorSpinStruct
@@ -563,7 +567,7 @@ struct MainRotorSpinStruct
 	float Speed = 0.0f;			// Degrees per game tick.
 };
 
-static std::unordered_map<AircraftTypeClass const *, MainRotorRigStruct> _MainRotorRigs;
+static std::unordered_map<int, MainRotorRigStruct> _MainRotorRigs;
 static std::unordered_map<int, MainRotorSpinStruct> _MainRotorSpins;
 
 static float const MAIN_ROTOR_FLIGHT_SPEED = 32.0f;	// Degrees per tick at full power (4 blades => < 45 deg, no wagon-wheel reversal).
@@ -597,12 +601,21 @@ static bool Is_Single_Main_Rotor_Type(AircraftTypeClass const * type)
 */
 static MainRotorRigStruct const & Main_Rotor_Rig(AircraftTypeClass const * type)
 {
-	MainRotorRigStruct & rig = _MainRotorRigs[type];
-	if (rig.Analyzed) return rig;
-	rig.Analyzed = true;
+	if (type == NULL) {
+		static MainRotorRigStruct const empty{};
+		return empty;
+	}
+	VoxelLibrary * lib = type->IsVoxel ? type->Voxel.VoxLib : NULL;
+	char const * raw_name = (char const *)type->IniName;
+	std::string const ini_name = (raw_name != NULL) ? raw_name : "";
 
-	if (type == NULL || !type->IsVoxel) return rig;
-	VoxelLibrary * lib = type->Voxel.VoxLib;
+	MainRotorRigStruct & rig = _MainRotorRigs[static_cast<int>(type->HeapID)];
+	if (rig.Analyzed && rig.Lib == lib && rig.IniName == ini_name) return rig;
+	rig = MainRotorRigStruct{};
+	rig.Analyzed = true;
+	rig.Lib = lib;
+	rig.IniName = ini_name;
+
 	if (lib == NULL || lib->Load_Failed() || lib->Get_Layer_Count() != 1) return rig;
 
 	VoxelLibrary::LayerInfoStruct const & info = lib->Get_Layer_Info(0, 0);
@@ -1196,12 +1209,16 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 	Coord coord = RenderInterp::Drawn_Place(*this);
 	coord.Z = Map.Get_Height_GL(coord);
 	CellClass * cellptr = &Map[coord];
-	bool const on_deck = !((IsOnBridge || HeightAGL < BRIDGE_LEPTON_HEIGHT) && (!IsOnBridge || HeightAGL < 0))
+	int const deck_lepton_h = cellptr->IsUnderBridge ? cellptr->Bridge_Height_Leptons(coord) : 0;
+	bool const single_cell_rail_deck = cellptr->Is_Overlay_Elevated_Rail();
+	bool const on_deck = deck_lepton_h > 0
+		&& !((IsOnBridge || HeightAGL < deck_lepton_h) && (!IsOnBridge || HeightAGL < 0))
 		&& cellptr->IsUnderBridge
-		&& (cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_N).IsUnderBridge ||
-			!cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_W).IsUnderBridge);
+		&& (single_cell_rail_deck
+			|| (cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_N).IsUnderBridge)
+			|| (!cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_W).IsUnderBridge));
 	if (on_deck) {
-		coord.Z += BRIDGE_LEPTON_HEIGHT;
+		coord.Z += deck_lepton_h;
 	}
 	float shadow_rest_x = 0.0f;
 	float shadow_rest_y = 0.0f;
@@ -1217,7 +1234,7 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		_LoadShadow = {};
 	}
 
-	if (Class->IsVoxel && Class->Voxel.VoxLib != NULL) {
+	if (Class->IsVoxel && (Class->Voxel.VoxLib != NULL || Vehicle3D::Has_Candidate(*Class))) {
 		/*
 		**	Single main rotor helicopters (Harpy): replace the static baked rotor of the voxel
 		**	with a spinning procedural one. The one-time analysis strips the baked blades from
@@ -1265,7 +1282,7 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			place.ShadowRestX = shadow_rest_x;
 			place.ShadowRestY = shadow_rest_y;
 			place.ShadowZAdjust = Get_Z_Adjust();
-		} else {
+		} else if (Class->Voxel.VoxLib != NULL) {
 			Draw_Voxel_Shadow(Class->Voxel, 0, key, &Class->ShadowVoxelIndex, cliprect, shadow, Get_Isometric_View_Matrix() * matrix, true);
 		}
 
@@ -1305,11 +1322,6 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			key = -1; // The bank and dive change continuously even at a fixed heading.
 			CollapseFX::Update_Aircraft_Crash(*this, RenderInterp::Drawn_Place(*this), matrix);
 		}
-		/*
-		 * GPU voxels (gpuvoxel.h, docs/gpu_voxels.md): on true-colour frames of the GPU world view
-		 * the body's image is made on the GPU when it can be (same matrix, same blit); otherwise,
-		 * or if the job is refused, it is drawn on the CPU exactly as before. Render-only.
-		 */
 		// GPU world view: a Horde Defence raider's contaminated look (spritefx.cpp).
 		bool const horde_fx = Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this);
 		AirClear::Scope scope(clear);
@@ -1320,28 +1332,12 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			place.Hull = matrix;
 			as_model = Vehicle3D::Draw(*this, place);
 		}
-		bool body_on_gpu = as_model;
 		// Its image also covers what comes out of it (gpusprite.h): the voxel stands about the locomotor's own draw point once more (FootClass::Draw_Voxel).
 		Point2D const drawn = as_model ? point : point + Locomotion->Draw_Point();
 		GpuSprite_Set_Air_Cover(!as_model, drawn.Y, Get_Z_Adjust());
-		// Over water the voxel goes on to be recorded beside its model, for its picture upside down (gpusprite.h GpuSprite_Set_Mirror): what the water shows of a flier is that copy.
-		bool const copy_only = as_model && GpuSprite_Mirror_Open();
-		bool copied = false;
-		if ((!as_model || copy_only) && Gpu_Voxel_Eligible()) {
-			int const gpu_job = GpuVoxel_Open_Job(nullptr);
-			if (gpu_job >= 0) {
-				GpuSprite_Set_Copy_Only(copy_only);
-				Draw_Voxel(Class->Voxel, 0, key, &Class->VoxelIndex, cliprect, point, Get_Isometric_View_Matrix() * matrix, newbrightness, SHAPE_NORMAL);
-				bool const taken = GpuVoxel_Close_Job(gpu_job);
-				GpuSprite_Set_Copy_Only(false);
-				copied = taken;
-				body_on_gpu = taken || as_model;
-			}
-		}
-		if (!body_on_gpu || (copy_only && !copied && Cloak != UNCLOAKED)) {
-			GpuSprite_Set_Copy_Only(copy_only);
+		// 3D fliers emit their own water mirror in GpuMesh_Submit_Mirror (e.Inst.Flies).
+		if (!as_model && Class->Voxel.VoxLib != NULL) {
 			Draw_Voxel(Class->Voxel, 0, key, &Class->VoxelIndex, cliprect, point, Get_Isometric_View_Matrix() * matrix, newbrightness, SHAPE_NORMAL);
-			GpuSprite_Set_Copy_Only(false);
 		}
 		GpuSprite_Set_Air_Cover(false);
 		ShaderFX::Note_Aircraft(*this, matrix, drawn, Get_Z_Adjust(), clear.Lift, as_model);
@@ -1693,8 +1689,9 @@ void AircraftClass::Process_Rotor_Wash(void)
 	if (!Map.In_Radar(cell)) return;
 
 	CellClass const * cellptr = &Map[cell];
-	bool on_bridge = cellptr->IsUnderBridge && (PositionCoord.Z >= ground_z + BRIDGE_LEPTON_HEIGHT);
-	ground_coord.Z = on_bridge ? (ground_z + BRIDGE_LEPTON_HEIGHT) : ground_z;
+	int const deck_h = cellptr->IsUnderBridge ? cellptr->Bridge_Height_Leptons(PositionCoord) : 0;
+	bool on_bridge = deck_h > 0 && (PositionCoord.Z >= ground_z + deck_h);
+	ground_coord.Z = on_bridge ? (ground_z + deck_h) : ground_z;
 
 	int max_wash_alt = 3 * LEVEL_LEPTON_H;
 	int strength_pct = 100 - ((HeightAGL * 65) / max_wash_alt);
@@ -2950,6 +2947,55 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 /// its destination. Should the unit prove impossible to place, it stays aboard and the
 /// carryall goes looking for somewhere else to put it.
 /// </summary>
+static bool Carryall_Drop_Cell_Terrain_OK(UnitClass const * toted, CellClass const & cell)
+{
+	if (toted == NULL || toted->Class == NULL) {
+		return(true);
+	}
+	bool const water_only = toted->Class->Is_Naval_Water_Only();
+	if (water_only && cell.Land_Type() != LAND_WATER) {
+		return(false);
+	}
+	bool const on_bridge = cell.IsUnderBridge && !cell.Is_Overlay_Elevated_Rail() && !water_only;
+	if (BadlandsFlood::Is_Closed(cell.CellID) && !(on_bridge && cell.IsBridgeTraversable)) {
+		return(false);
+	}
+	int const drop_h = on_bridge ? cell.Height + cell.Bridge_Height_Levels() : cell.Height;
+	return(cell.Is_Clear_To_Move(toted->Class->Speed, false, false, -1, toted->Class->MZone, drop_h, !water_only));
+}
+
+
+bool AircraftClass::Is_LZ_Clear(AbstractClass * target) const
+{
+	if (Class == NULL || !Class->IsCarryall || !Has_Toted_Vehicle()) {
+		return(BASECLASS::Is_LZ_Clear(target));
+	}
+	if (target == NULL) {
+		return(false);
+	}
+	Cell const cell = target->Center_Coord().As_Cell();
+	if (!Map.In_Playable_Radar(cell)) {
+		return(false);
+	}
+	UnitClass const * toted = Toted_Vehicle();
+	CellClass const & c = Map[cell];
+	if (!Carryall_Drop_Cell_Terrain_OK(toted, c)) {
+		return(false);
+	}
+	ObjectClass const * object = c.Cell_Object();
+	if (object != NULL && object != this && object != Contact_With_Whom()) {
+		return(false);
+	}
+	for (int i = 0; i < Aircraft.Count(); i++) {
+		AircraftClass * aptr = Aircraft[i];
+		if (aptr->IsActive && !aptr->IsInLimbo && aptr->NavCom == target && aptr != this) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+
 void AircraftClass::Drop_Off_Cargo(void)
 {
 	UnitClass * unit = Toted_Vehicle();
@@ -2963,8 +3009,9 @@ void AircraftClass::Drop_Off_Cargo(void)
 
 	Coord coord = PositionCoord;
 	coord.Z = Map.Get_Height_GL(coord);
-	if (Map[coord].IsUnderBridge) {
-		coord.Z += BRIDGE_LEPTON_HEIGHT;
+	CellClass const & drop_cell = Map[coord];
+	if (drop_cell.IsUnderBridge && !drop_cell.Is_Overlay_Elevated_Rail() && !unit->Class->Is_Naval_Water_Only()) {
+		coord.Z += drop_cell.Bridge_Height_Leptons(coord);
 		unit->IsOnBridge = true;
 	} else {
 		unit->IsOnBridge = false;
@@ -3027,6 +3074,7 @@ int AircraftClass::Do_MISSION_MOVE_Carryall(void)
 				Enter_Idle_Mode();
 				break;
 			}
+			WaterHoverTicks = 0;
 
 			target = Dynamic_Cast<TechnoClass *>(NavCom);
 			if (target != NULL &&
@@ -3164,8 +3212,21 @@ int AircraftClass::Do_MISSION_MOVE_Carryall(void)
 			} else {
 				DebugString("Do_MISSION_MOVE_Carryall - LAND - Picking up cargo\n");
 				Mark(MARK_UP);
-				UnitClass * unit = Map[(Coord const &)PositionCoord].Cell_Unit(Map[(Coord const &)PositionCoord].IsUnderBridge);
-				if (unit != NULL && unit == Contact_With_Whom()) {
+				TechnoClass * contact = In_Radio_Contact() ? Contact_With_Whom() : NULL;
+				CellClass const & pick_cell = Map[(Coord const &)PositionCoord];
+				bool const contact_on_bridge = contact != NULL && contact->RTTI == RTTI_UNIT && contact->IsOnBridge != 0;
+				UnitClass * unit = pick_cell.Cell_Unit(contact_on_bridge);
+				if (unit != NULL && unit == contact) {
+					int const pick_bh = pick_cell.IsUnderBridge ? pick_cell.Bridge_Height_Leptons(PositionCoord) : 0;
+					int const eff_agl = (pick_cell.IsUnderBridge && !pick_cell.Is_Overlay_Elevated_Rail() && HeightAGL >= pick_bh)
+						? (HeightAGL - pick_bh)
+						: HeightAGL;
+					if (eff_agl > Landing_Altitude() + 32) {
+						// Still above pickup altitude: re-approach and descend instead of teleport-latching from cruise height.
+						Mark(MARK_DOWN);
+						Status = VALIDATE_LZ;
+						return(1);
+					}
 					DebugString("Do_MISSION_MOVE_Carryall - LAND - Got Cell_Unit\n");
 					if (Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER) {
 						DebugString("Do_MISSION_MOVE_Carryall - LAND - RADIO_NEED_TO_MOVE got RADIO_ROGER\n");
@@ -3177,6 +3238,13 @@ int AircraftClass::Do_MISSION_MOVE_Carryall(void)
 					} else {
 						Status = VALIDATE_LZ;
 					}
+				} else if (contact != NULL && contact->RTTI == RTTI_UNIT && contact->IsActive && !contact->IsInLimbo
+					&& !static_cast<UnitClass *>(contact)->IsSinking && NavCom == contact
+					&& contact->PositionCoord.As_Cell() != PositionCoord.As_Cell()) {
+					// A moving/coasting unit finished its cell step after RADIO_HOLD_STILL: re-track it instead of aborting.
+					Mark(MARK_DOWN);
+					Status = VALIDATE_LZ;
+					return(1);
 				} else {
 					Status = VALIDATE_LZ;
 				}
@@ -3416,7 +3484,27 @@ bool AircraftClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 	MissionType mission = (House->Is_Human_Player() || Team || !Is_Weapon_Equipped()) ? MISSION_GUARD : MISSION_GUARD_AREA;
 
 	int landingalt = Landing_Altitude();
-	if (In_Which_Layer() == LAYER_GROUND || HeightAGL <= landingalt) {
+	bool const carryall_docking = Mission == MISSION_ENTER || MissionQueue == MISSION_ENTER || In_Radio_Contact() != NULL
+		|| (NavCom != NULL && NavCom->What_Am_I() == RTTI_BUILDING);
+	if (CarryallRules::Holds_Loaded_Water_Hover(
+		Class->IsCarryall,
+		Has_Toted_Vehicle(),
+		Is_Over_Open_Water(),
+		true,
+		Team != NULL,
+		IsALoaner,
+		carryall_docking,
+		RuleGate::Aircraft_Water_Hover())) {
+		WaterHoverTicks = 0;
+		Assign_Destination(NULL);
+		if (HeightAGL < Class->Flight_Level()) {
+			Locomotion->Move_To(PositionCoord);
+			if (FlyLocomotionClass * fly = dynamic_cast<FlyLocomotionClass *>(Locomotion.GetInterfacePtr())) {
+				fly->Take_Off();
+			}
+		}
+		mission = MISSION_GUARD;
+	} else if (In_Which_Layer() == LAYER_GROUND || HeightAGL <= landingalt) {
 		if (IsALoaner) {
 			if (Cargo.Is_Something_Attached()) {
 
@@ -3832,8 +3920,23 @@ ActionType AircraftClass::What_Action(ObjectClass const * target, bool disallow_
 		if (action == ACTION_SELECT || action == ACTION_NONE) {
 			if (House->Is_Ally(target)) {
 				if (!target->Is_Techno() || target->Owner_HouseClass()->Is_Ally(this)) {
-					if (!Has_Toted_Vehicle() && target->RTTI == RTTI_UNIT && !((TechnoClass const *)target)->TClass->HabitatTerms.IsLocked) {
-						action = ACTION_TOTE;
+					if (!Has_Toted_Vehicle() && target->RTTI == RTTI_UNIT) {
+						UnitClass const * u = static_cast<UnitClass const *>(target);
+						Cell const ucell = u->PositionCell;
+						CellClass const * cptr = (ucell != CELL_NONE && Map.In_Radar(ucell)) ? &Map[ucell] : NULL;
+						bool const under_bridge_not_on_bridge = (cptr != NULL) && cptr->IsUnderBridge && !u->IsOnBridge;
+						if (CarryallRules::Can_Tote_Unit(
+							true,
+							u->TClass->HabitatTerms.IsLocked,
+							u->IsSinking,
+							u->IsFalling,
+							u->CurrentTube != TUBE_NONE,
+							false,
+							under_bridge_not_on_bridge,
+							true,
+							u->TClass->Is_Naval_Water_Only())) {
+							action = ACTION_TOTE;
+						}
 					}
 				}
 			}
@@ -5023,6 +5126,13 @@ MoveType AircraftClass::Can_Enter_Cell(CellClass const * cell, FacingType, int c
 {
 	if (BadlandsFlood::Is_Closed(cell->CellID) && !(cell->IsUnderBridge && cell->IsBridgeTraversable)) return MOVE_NO;
 	if (Team && Team->Is_Leaving_Map() && !Map.In_Local_Radar(cell)) return(MOVE_OK);
+	if (cell->Is_Overlay_Elevated_Rail()) {
+		bool const carryall_pickup = Class->IsCarryall && !Has_Toted_Vehicle()
+			&& NavCom != NULL && NavCom->RTTI == RTTI_UNIT && NavCom->Center_Coord().As_Cell() == cell->CellID;
+		if (!carryall_pickup) {
+			return(MOVE_NO);
+		}
+	}
 
 	ObjectClass const * occupier = cell->Cell_Occupier();
 
@@ -5177,6 +5287,9 @@ bool AircraftClass::Cell_Seems_Ok(Cell const & cell, bool strict) const
 	}
 
 	bool is_toting = (Class->IsCarryall && NavCom != NULL && NavCom->RTTI == RTTI_UNIT);
+	if (Map[cell].Is_Overlay_Elevated_Rail() && (!is_toting || NavCom->Center_Coord().As_Cell() != cell)) {
+		return(false);
+	}
 
 	/*
 	**	Make sure that no other aircraft are heading to the selected location. If they
@@ -5995,6 +6108,19 @@ int AircraftClass::Do_MISSION_GUARD_AREA(void)
 /// </summary>
 bool AircraftClass::Holds_Hover(void) const
 {
+	bool const docking = Mission == MISSION_ENTER || MissionQueue == MISSION_ENTER || In_Radio_Contact() != NULL
+		|| (NavCom != NULL && NavCom->What_Am_I() == RTTI_BUILDING);
+	if (CarryallRules::Holds_Loaded_Water_Hover(
+		Class->IsCarryall,
+		Has_Toted_Vehicle(),
+		Is_Over_Open_Water(),
+		HeightAGL >= LEVEL_LEPTON_H,	// not In_Air(): that also asks IsDown, which a flying aircraft is not
+		Team != NULL,
+		IsALoaner,
+		docking,
+		RuleGate::Aircraft_Water_Hover())) {
+		return(true);
+	}
 	int const water = RuleGate::Aircraft_Water_Hover() ? WaterHoverTicks : 0;
 	if (!Class->IsHoverInPlace && water <= 0) {
 		return(false);
@@ -6006,8 +6132,7 @@ bool AircraftClass::Holds_Hover(void) const
 	state.Ammo = Ammo;
 	state.Loaner = IsALoaner;
 	state.InTeam = Team != NULL;
-	state.Docking = Mission == MISSION_ENTER || MissionQueue == MISSION_ENTER || In_Radio_Contact() != NULL
-		|| (NavCom != NULL && NavCom->What_Am_I() == RTTI_BUILDING);
+	state.Docking = docking;
 	state.InAir = HeightAGL >= LEVEL_LEPTON_H;	// not In_Air(): that also asks IsDown, which a flying aircraft is not
 	return(HoverHold::Holds(state));
 }
@@ -6022,20 +6147,41 @@ bool AircraftClass::Is_Over_Open_Water(void) const
 	if (cell.Land_Type() != LAND_WATER) {
 		return(false);
 	}
-	return(!cell.IsUnderBridge || PositionCoord.Z < Map.Get_Height_GL(PositionCoord) + BRIDGE_LEPTON_HEIGHT);
+	if (!cell.IsUnderBridge || cell.Is_Overlay_Elevated_Rail()) {
+		return(true);
+	}
+	int const deck_h = cell.Bridge_Height_Leptons(PositionCoord);
+	return(deck_h <= 0 || PositionCoord.Z < Map.Get_Height_GL(PositionCoord) + deck_h);
+}
+
+
+/// <summary>
+/// Is this an empty carryall currently in radio contact to pick up its unit NavCom target?
+/// </summary>
+bool AircraftClass::Is_Picking_Up_Unit(void) const
+{
+	if (Class == NULL || !Class->IsCarryall || Has_Toted_Vehicle()) {
+		return(false);
+	}
+	if (Mission != MISSION_MOVE || NavCom == NULL || NavCom->RTTI != RTTI_UNIT) {
+		return(false);
+	}
+	return(In_Radio_Contact() && Contact_With_Whom() == NavCom);
 }
 
 
 /// <summary>
 /// Must the aircraft stay up instead of setting down where it is? Under the Definitive rules nothing lands on open
-/// water, except a carryall setting its load down.
+/// water, except a carryall picking up or setting down its vehicle.
 /// </summary>
 bool AircraftClass::Refuses_Landing_Here(void) const
 {
-	if (!RuleGate::Aircraft_Water_Hover() || Has_Toted_Vehicle()) {
-		return(false);
-	}
-	return(Is_Over_Open_Water());
+	return(CarryallRules::Refuses_Water_Landing(
+		RuleGate::Aircraft_Water_Hover(),
+		Is_Over_Open_Water(),
+		Class != NULL && Class->IsCarryall,
+		Has_Toted_Vehicle(),
+		Is_Picking_Up_Unit()));
 }
 
 
@@ -6924,13 +7070,17 @@ LONG STDMETHODCALLTYPE AircraftClass::Landing_Altitude(void)
 		 ((BuildingClass *)contact)->Class->IsHelipad ||
 		 ((BuildingClass *)contact)->Class->IsAirstrip);
 
+	int const target_height_agl = (contact != NULL && !contact_is_building) ? contact->HeightAGL : 0;
+
 	return(CarryallRules::Landing_Altitude(
 		Class->IsCarryall,
 		Has_Toted_Vehicle(),
 		In_Radio_Contact(),
 		Mission == MISSION_ENTER,
 		contact_is_building,
-		building_accepts_pad));
+		building_accepts_pad,
+		target_height_agl,
+		Class->Flight_Level()));
 }
 
 
@@ -7081,12 +7231,17 @@ bool AircraftClass::Can_Deploy_Now(void) const
 		}
 	}
 	bool const has_building = (Map[(Coord const &)PositionCoord].Cell_Building() != NULL);
+	bool drop_cell_passable = true;
+	if (Class != NULL && Class->IsCarryall && Has_Toted_Vehicle()) {
+		drop_cell_passable = Carryall_Drop_Cell_Terrain_OK(Toted_Vehicle(), Map[(Coord const &)PositionCoord]);
+	}
 	return(AirDeploy::Allows_Aircraft_Can_Deploy_Now(
 		Class != NULL && Class->IsCarryall,
 		TClass->Max_Passengers(),
 		Cargo.How_Many(),
 		On_Ground(),
-		has_building));
+		has_building,
+		drop_cell_passable));
 }
 
 

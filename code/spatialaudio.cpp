@@ -18,6 +18,8 @@
 #include "ccini.h"
 #include "audiolog.h"
 #include "audioengine.h"
+#include "bgpolicy.h"
+#include "cputopo.h"
 #include "spawner.h"
 #include "unitchatter.h"
 #include "theme.h"
@@ -38,6 +40,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <list>
 #include <memory>
 #include <string>
@@ -205,6 +208,67 @@ struct Echo {
 	float Pitch;
 };
 
+struct PrewarmInput {
+	std::string Key;
+	std::vector<unsigned char> Bytes;
+};
+
+struct PrewarmDecoded {
+	std::string Key;
+	std::vector<short> Pcm;
+	std::vector<unsigned char> Encoded;
+	ma_uint32 Channels = 1;
+	ma_uint32 Rate = 22050;
+	bool Decoded = false;
+};
+
+static std::vector<PrewarmDecoded> Decode_Prewarm_Batch(std::vector<PrewarmInput> inputs)
+{
+	std::vector<PrewarmDecoded> results;
+	results.reserve(inputs.size());
+	for (PrewarmInput & in : inputs) {
+		PrewarmDecoded out;
+		out.Key = std::move(in.Key);
+		ma_decoder_config config = ma_decoder_config_init(ma_format_s16, 0, 0);
+		ma_decoder decoder;
+		if (ma_decoder_init_memory(in.Bytes.data(), in.Bytes.size(), &config, &decoder) == MA_SUCCESS) {
+			ma_uint32 const ch = decoder.outputChannels;
+			ma_uint32 const rate = decoder.outputSampleRate;
+			if ((ch == 1 || ch == 2) && rate >= 4000 && rate <= 96000) {
+				// Decode short combat/UI effects directly to PCM; leave long ambient beds encoded to bound RAM.
+				ma_uint64 const max_frames = static_cast<ma_uint64>(rate) * 12ull;
+				std::vector<short> pcm;
+				short chunk[4096];
+				ma_uint64 total_frames = 0;
+				bool overflow = false;
+				for (;;) {
+					ma_uint64 got = 0;
+					ma_decoder_read_pcm_frames(&decoder, chunk, 4096 / ch, &got);
+					if (got == 0) break;
+					total_frames += got;
+					if (total_frames > max_frames) {
+						overflow = true;
+						break;
+					}
+					pcm.insert(pcm.end(), chunk, chunk + got * ch);
+				}
+				if (!overflow && total_frames > 16) {
+					out.Pcm = std::move(pcm);
+					out.Channels = ch;
+					out.Rate = rate;
+					out.Decoded = true;
+				}
+			}
+			ma_decoder_uninit(&decoder);
+		}
+		if (!out.Decoded) {
+			out.Encoded = std::move(in.Bytes);
+		}
+		results.push_back(std::move(out));
+	}
+	return(results);
+}
+
 unsigned _seed = 0x2545F491u;
 float Rand01(void)
 {
@@ -295,6 +359,10 @@ struct SpatialAudio::Impl {
 	void Vary_Report(int index);
 	std::list<std::vector<short>> AudData;		// Decoded effects; must outlive the engine.
 	bool Load_Aud(std::string const & key, void const * data);
+	bool Prewarmed = false;
+	std::vector<std::future<std::vector<PrewarmDecoded>>> PrewarmJobs;
+	void Prewarm_Scenario(void);
+	void Finish_Prewarm(void);
 
 	/*
 	**	The listener ([Listener] in SPATIAL.INI). Distances are in half-widths of the view.
@@ -1177,6 +1245,133 @@ void SpatialAudio::Impl::Make_Virtual(Emitter & e)
 }
 
 
+static void * _ActiveSpatialImpl = nullptr;
+static void (*_SpatialPrewarmFn)(void *) = nullptr;
+static void (*_SpatialFinishPrewarmFn)(void *) = nullptr;
+
+void SpatialAudio::Impl::Prewarm_Scenario(void)
+{
+	if (Engine == NULL || Prewarmed) {
+		return;
+	}
+	Prewarmed = true;
+
+	std::unordered_set<std::string> seen;
+	std::vector<std::string> keys;
+	auto const collect = [&](std::string const & raw) {
+		if (raw.empty()) return;
+		std::string key = Upper(raw);
+		if (Samples.find(key) != Samples.end()) return;
+		if (seen.insert(key).second) {
+			keys.push_back(std::move(key));
+		}
+	};
+
+	for (auto const & swap : WorldSwap) {
+		for (std::string const & sample : swap.second.second) collect(sample);
+	}
+	for (auto const & loop : WorldLoop) {
+		collect(loop.second.Sample);
+		collect(loop.second.Shot);
+	}
+	for (Profile const & prof : Profiles) {
+		collect(prof.Sample);
+		for (std::string const & sample : prof.Samples) collect(sample);
+	}
+
+	// Read raw bytes strictly on Main (CCFileClass/MixFileClass are not thread-safe); decode PCM on AsyncDecode.
+	constexpr size_t MAX_FILE_BYTES = 4u * 1024u * 1024u;
+	constexpr size_t MAX_BATCH_BYTES = 32u * 1024u * 1024u;
+	std::vector<PrewarmInput> inputs;
+	size_t total_raw = 0u;
+	for (std::string const & key : keys) {
+		if (total_raw >= MAX_BATCH_BYTES) break;
+		std::string const file_name = Sample_File(key);
+		CCFileClass file(file_name.c_str());
+		if (!file.Is_Available()) {
+			Samples[key] = false;
+			continue;
+		}
+		int const size = file.Size();
+		if (size <= 0 || static_cast<size_t>(size) > MAX_FILE_BYTES || total_raw + static_cast<size_t>(size) > MAX_BATCH_BYTES) {
+			file.Close();
+			continue;
+		}
+		std::vector<unsigned char> data(static_cast<size_t>(size));
+		bool const ok = (file.Read(data.data(), size) == size);
+		file.Close();
+		if (!ok) {
+			continue;
+		}
+		total_raw += data.size();
+		inputs.push_back(PrewarmInput{ key, std::move(data) });
+	}
+	if (inputs.empty()) {
+		return;
+	}
+
+	size_t const workers = static_cast<size_t>(std::clamp(CpuTopo::Current().AsyncDecodeWorkers, 1, 4));
+	size_t const chunks = std::min(workers, inputs.size());
+	size_t const per_chunk = (inputs.size() + chunks - 1u) / chunks;
+	for (size_t start = 0u; start < inputs.size(); start += per_chunk) {
+		size_t const end = std::min(inputs.size(), start + per_chunk);
+		std::vector<PrewarmInput> batch;
+		batch.reserve(end - start);
+		for (size_t i = start; i < end; ++i) {
+			batch.push_back(std::move(inputs[i]));
+		}
+		PrewarmJobs.push_back(AsyncDecode::Submit_Future(AsyncDecode::Priority::Normal, Decode_Prewarm_Batch, std::move(batch)));
+	}
+}
+
+void SpatialAudio::Impl::Finish_Prewarm(void)
+{
+	if (PrewarmJobs.empty()) {
+		return;
+	}
+	ma_resource_manager * const rm = (Engine != NULL) ? ma_engine_get_resource_manager(Engine) : nullptr;
+	for (auto & job : PrewarmJobs) {
+		if (!job.valid()) continue;
+		std::vector<PrewarmDecoded> decoded;
+		try {
+			decoded = job.get();
+		} catch (...) {
+			continue;
+		}
+		if (rm == nullptr) continue;
+		for (PrewarmDecoded & item : decoded) {
+			if (Samples.find(item.Key) != Samples.end()) continue;
+			bool ok = false;
+			if (item.Decoded && !item.Pcm.empty() && item.Channels > 0) {
+				AudData.push_back(std::move(item.Pcm));
+				std::vector<short> const & stored = AudData.back();
+				ma_uint64 const frames = static_cast<ma_uint64>(stored.size() / item.Channels);
+				ok = (ma_resource_manager_register_decoded_data(rm, item.Key.c_str(), stored.data(), frames, ma_format_s16, item.Channels, item.Rate) == MA_SUCCESS);
+			} else if (!item.Encoded.empty()) {
+				SampleData.push_back(std::move(item.Encoded));
+				std::vector<unsigned char> const & stored = SampleData.back();
+				ok = (ma_resource_manager_register_encoded_data(rm, item.Key.c_str(), stored.data(), stored.size()) == MA_SUCCESS);
+			}
+			Samples[item.Key] = ok;
+		}
+	}
+	PrewarmJobs.clear();
+}
+
+void SpatialAudio_Prewarm_Scenario(void)
+{
+	if (_ActiveSpatialImpl != nullptr && _SpatialPrewarmFn != nullptr) {
+		_SpatialPrewarmFn(_ActiveSpatialImpl);
+	}
+}
+
+void SpatialAudio_Finish_Prewarm(void)
+{
+	if (_ActiveSpatialImpl != nullptr && _SpatialFinishPrewarmFn != nullptr) {
+		_SpatialFinishPrewarmFn(_ActiveSpatialImpl);
+	}
+}
+
 bool SpatialAudio::Init(bool no_device)
 {
 	if (Ready) return(true);
@@ -1190,8 +1385,11 @@ bool SpatialAudio::Init(bool no_device)
 
 	P = new Impl;
 	P->Engine = AudioEngine::Engine();
-	P->LastUpdate = std::chrono::steady_clock::now();
+	_ActiveSpatialImpl = P;
+	_SpatialPrewarmFn = [](void * p) { static_cast<Impl *>(p)->Prewarm_Scenario(); };
+	_SpatialFinishPrewarmFn = [](void * p) { static_cast<Impl *>(p)->Finish_Prewarm(); };
 	Ready = true;
+	P->LastUpdate = std::chrono::steady_clock::now();
 	Apply_Mix_Preset();
 	Load_Profiles();
 	DebugString("SPATIAL: attached to AudioEngine, %d profiles\n", (int)P->Profiles.size());
@@ -1203,6 +1401,13 @@ void SpatialAudio::Shutdown(void)
 {
 	if (!Ready || P == NULL) return;
 	Ready = false;
+	for (auto & job : P->PrewarmJobs) {
+		if (job.valid()) job.wait();
+	}
+	P->PrewarmJobs.clear();
+	_ActiveSpatialImpl = nullptr;
+	_SpatialPrewarmFn = nullptr;
+	_SpatialFinishPrewarmFn = nullptr;
 	for (int i = 0; i < MAX_EMITTERS; i++) {
 		if (P->Emitters[i].Used) P->Free_Emitter(i);
 	}

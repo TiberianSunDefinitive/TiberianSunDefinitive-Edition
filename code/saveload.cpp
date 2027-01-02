@@ -95,6 +95,7 @@
 #include "gputerrain.h"
 #include "roadtraffic.h"
 #include "simcrowd.h"
+#include "urbandirector.h"
 #include "shaderfx.h"
 #include "spritefx.h"
 #include "cmdstats.h"
@@ -212,6 +213,7 @@
 #include "waypoint.h"
 #include "weapon.h"
 #include "railtraffic.h"
+#include "streamsched.h"
 #include "wildlife.h"
 #include "worlddom.h"
 #include "wdtchallengectl.h"
@@ -778,7 +780,10 @@ static unsigned int const SaveFormat_TileAllowBuilding = 0x000276;
 static unsigned int const SaveFormat_BadlandsFlood = 0x000277;
 static unsigned int const SaveFormat_BuildingLevel = 0x000278;
 static unsigned int const SaveFormat_TurnsPostsPads = 0x000279;
-static_assert(SaveFormat_TurnsPostsPads == SaveStamps::Newest && SaveFormat_TurnsPostsPads == SaveStamps::Turns_Posts_Pads);
+static unsigned int const SaveFormat_UrbanDirector = 0x00027A;
+static_assert(SaveFormat_UrbanDirector == SaveStamps::Newest && SaveFormat_UrbanDirector == SaveStamps::Urban_Director);
+static_assert(SaveFormat_TurnsPostsPads + 1 == SaveFormat_UrbanDirector, "stamps are consecutive");
+static_assert(SaveFormat_TurnsPostsPads == SaveStamps::Turns_Posts_Pads, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_BuildingLevel + 1 == SaveFormat_TurnsPostsPads, "stamps are consecutive");
 static_assert(SaveFormat_BuildingLevel == SaveStamps::Building_Level, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_BadlandsFlood + 1 == SaveFormat_BuildingLevel, "stamps are consecutive");
@@ -2821,26 +2826,9 @@ static bool Read_Game(char const * file_name, IStorage * memory)
 	RunIdentity::Id const next_run_id = RunIdentity::Next_Run_Id(previous_run_id, run_decision, parsed_run_id, Generate_Fresh_Run_Id());
 	ActiveRunId = next_run_id;
 	Scen->RunId = next_run_id;
-	if (GpuTerrain_World_View_Active() && GpuMesh_Available()) {
-		Building3D::Preload_Scenario();
-		Vehicle3D::Preload_Scenario();
-		Infantry3D::Preload_Scenario();
-		Creature3D::Preload_Scenario();
-		Sign3D::Preload_Scenario();
-		Tiberium3D::Preload_Scenario();
-		TreeMesh::Preload_Scenario();
-		Bridge3D::Preload_Scenario();
-		LowBridge3D::Preload_Scenario();
-		NarrowBridge3D::Preload_Scenario();
-		Tunnel3D::Preload_Scenario();
-		// Alone the map opens when its models are in, so none stands as a voxel or a sprite at first; other players are not kept waiting.
-		GpuMesh_Preload_Flush((Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) ? 10000 : 2500);
-		PsoAhead::Finish(3000);
-		HdPictures::Read_Structures();
-		GpuSprite_Match_Begins();
-		Tactical_Match_Begins();
-		Video_Match_Begins();
-	}
+	extern void Preload_Match_Visuals(bool call_read_ahead);
+	StreamSched::Global().Notify_Camera_Jump();
+	Preload_Match_Visuals(!memory);
 
 	if (!memory) SaveManager.Restore_Thumbnail(file_name);
 	DebugString("LOADING GAME [%s] - Complete\n\n", file_name);
@@ -3099,6 +3087,7 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 	}
 	Habitat::Serialize(stream);
 	Wildlife::Serialize(stream);
+	UrbanDirector::Serialize(stream);
 	RailTraffic::Serialize(stream);
 	SimCrowd::Serialize(stream);
 	RoadTraffic::Serialize(stream);

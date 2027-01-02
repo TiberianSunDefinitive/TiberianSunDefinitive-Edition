@@ -62,6 +62,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "_theater.h"
 #include "anim.h"
 #include "builtype.h"
 #include "ccrand.h"
@@ -77,6 +78,9 @@
 #include "gpusprite.h"
 #include "gputerrain.h"
 #include "hdpictures.h"
+#include "scenario.h"
+#include "shapeset.h"
+#include "shpmeta.h"
 #include "treemesh.h"
 #include "groundblock.h"
 #include "incdec.h"
@@ -89,6 +93,8 @@
 #include "trafficsignal.h"
 #include "weathersurface.h"
 #include "lightcon.h"
+#include "modelahead.h"
+#include "observerzoom.h"
 #include "picturerow.h"
 #include "plantfall.h"
 #include "raindouse.h"
@@ -101,6 +107,7 @@
 #include "shaderfx.h"
 #include "shapeset.h"
 #include "spritefx.h"
+#include "streamsched.h"
 #include "damagefx.h"
 #include "sun.h"
 #include "tactical.h"
@@ -117,6 +124,36 @@
 #include "treeburn.h"
 #include "treelift.h"
 #include "warhead.h"
+
+
+static uint32_t _TerrainStaticGridRev = 1u;
+static int _TerrainRectEpoch = 1;
+static int _TerrainRectLastLoadCount = -1;
+static int _TerrainRectLastFloraRev = -1;
+static uint32_t _TerrainRectLastGroundRev = 0u;
+
+static int Current_Terrain_Rect_Epoch(void)
+{
+	int const load_count = IsometricTileTypeClass::LoadCount;
+	int const flora_rev = TiberiumFlora::Revision();
+	uint32_t const ground_rev = GpuTerrain_Ground_Change_Revision();
+	if (load_count != _TerrainRectLastLoadCount || flora_rev != _TerrainRectLastFloraRev || ground_rev != _TerrainRectLastGroundRev) {
+		_TerrainRectLastLoadCount = load_count;
+		_TerrainRectLastFloraRev = flora_rev;
+		_TerrainRectLastGroundRev = ground_rev;
+		if (++_TerrainRectEpoch == 0) {
+			_TerrainRectEpoch = 1;
+		}
+		++_TerrainStaticGridRev;
+	}
+	return(_TerrainRectEpoch);
+}
+
+uint32_t Terrain_Static_Grid_Revision(void)
+{
+	Current_Terrain_Rect_Epoch();
+	return(_TerrainStaticGridRev);
+}
 
 #include "draw.hh"
 #include "ramp.hh"
@@ -153,6 +190,7 @@ char const * const TerrainClass::INI_NAME = "Terrain";
  *=============================================================================================*/
 TerrainClass::~TerrainClass(void)
 {
+	++_TerrainStaticGridRev;
 	Destroy_Light_Source();
 	Detach_This_From_All(this);
 	Terrains.Delete(this);
@@ -181,6 +219,7 @@ void TerrainClass::Destroy_Light_Source(void)
 /// </summary>
 void TerrainClass::Renew_Light_Source(void)
 {
+	++_TerrainStaticGridRev;
 	Destroy_Light_Source();
 	if (Class != NULL && TerrainLight::Should_Emit_Light(Class->IsLightEnabled, Class->LightIntensity, Class->LightVisibility)) {
 		LightSource = new LightSourceClass(Center_Coord(), Class->LightVisibility, Class->LightIntensity, Class->LightRedTint, Class->LightGreenTint, Class->LightBlueTint);
@@ -406,7 +445,10 @@ bool TerrainClass::Mark(MarkType mark)
 /// <returns>bool; May everything pass and be built as if the object were not there?</returns>
 bool Is_Ground_Cover(ObjectClass const * object)
 {
-	return(object != NULL && object->RTTI == RTTI_TERRAIN && ((TerrainClass const *)object)->Class->Occupation_Bits(Scen->Theater) == 0);
+	return(object != NULL && object->RTTI == RTTI_TERRAIN
+		&& ((TerrainClass const *)object)->Class != NULL
+		&& !((TerrainClass const *)object)->Class->IsRailPillar
+		&& ((TerrainClass const *)object)->Class->Occupation_Bits(Scen->Theater) == 0);
 }
 
 
@@ -583,7 +625,22 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	CellClass & cellptr = Map[cell];
 
 	shapedata = (ShapeSet const *)Get_Image_Data();
-	if (shapedata) {
+	int const frame = (shapedata != NULL) ? shapedata->Get_Count() : 0;
+	(void)frame;
+	char meta_name[MAX_PATH] = {};
+	char meta_fallback[MAX_PATH] = {};
+	ShpMeta::Entry const * meta = nullptr;
+	if (shapedata == NULL && Class != NULL && Scen != NULL) {
+		if (Class->IsTheater) {
+			_makepath(meta_name, NULL, NULL, Class->Graphic_Name(), Theater_Art_Suffix(Class->Graphic_Name(), Scen->Theater));
+			_makepath(meta_fallback, NULL, NULL, Class->Graphic_Name(), Theater_Art_Suffix(Class->Graphic_Name(), THEATER_TEMPERATE));
+		} else {
+			_makepath(meta_name, NULL, NULL, Class->Graphic_Name(), ".SHP");
+		}
+		meta = ShpMeta::Find_Loaded(meta_name, meta_fallback);
+	}
+	int const shape_count = (shapedata != NULL) ? shapedata->Get_Count() : (meta != nullptr ? meta->Count : 0);
+	if (shapedata != NULL || shape_count > 0 || Class != NULL) {
 		int	shapenum = 0;
 		bool const is_signal = Class->Has_Traffic_Signal();
 		bool const is_living = !is_signal && Class->Is_Living();
@@ -594,7 +651,7 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		**	it will display the crumbling animation.
 		*/
 		if (is_signal) {
-			shapenum = Class->Traffic_Signal_Frame(cell, std::max(1, shapedata->Get_Count() / 2));
+			shapenum = Class->Traffic_Signal_Frame(cell, std::max(1, shape_count / 2));
 		} else if (is_living) {
 			// All its body frames belong to its round, so it has none for being hurt or crumbling.
 			moment = Class->Living_Moment(cell);
@@ -689,7 +746,7 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			plant.ClipY1 = plant.ClipY0 + cliprect.Height;
 			plant.ZAdjust = zadjust - Class->Draw_Fudge() / 3 - 1;
 			plant.SteppedDepthKey = float(0x8000 - place.Y + plant.ZAdjust);
-			plant.CastShadow = false; // Keep the moving, leaf-cut shadow below. Projected building shadows overlap in groves.
+			plant.CastShadow = true; // 3D trees cast mesh shadows directly (with wind sway in vs_gpumesh.sc).
 			float light = std::clamp(float(tint) / 1000.0f, 0.0f, 2.0f);
 			if (Class->IsTheater) {
 				float day[4];		// The theatre gives its own art more light by day (daylift.h).
@@ -726,9 +783,9 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			}
 
 			if (is_living) {
-				plant.Round = (float(moment.Frame) + moment.Share) / float(std::max(shapedata->Get_Count() / 2, 1));
+				plant.Round = (float(moment.Frame) + moment.Share) / float(std::max(shape_count / 2, 1));
 			} else if (Class->IsAnimated) {
-				plant.Round = 0.5f * float(shapenum) / float(std::max(shapedata->Get_Count() / 2 - 1, 1));		// A puff opens and closes it once.
+				plant.Round = 0.5f * float(shapenum) / float(std::max(shape_count / 2 - 1, 1));		// A puff opens and closes it once.
 			}
 			GpuMeshPose::Mat34 root = GpuMeshPose::Mat34::Identity();
 			root.M[10] = 1.0f - TRODDEN_DOWN * Trodden_Share(cell, is_flat);
@@ -741,32 +798,25 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				return;
 			}
 			if (mesh_drawn && IsOnFire) {
-				float wider = 1.0f, taller = 1.0f;
-				TreeMesh::Breath(*Class, int(cell.X), int(cell.Y), wider, taller);
-				GpuMeshPose::Mat34 posed = root;
-				for (int r = 0; r < 3; ++r) {
-					posed.M[r * 4 + 0] *= wider;
-					posed.M[r * 4 + 1] *= wider;
-					posed.M[r * 4 + 2] *= taller;
-				}
-				GpuMesh_Outline(plant.Name, [&](int node, float const (&pt)[3]) {
-					if (node != 0) {
-						return;
-					}
-					float wx = 0.0f, wy = 0.0f, wz = 0.0f;
-					posed.Transform_Point(pt[0], pt[1], pt[2], wx, wy, wz);
-					mesh_horiz_rows = std::max(mesh_horiz_rows, 0.5f * GpuMeshPose::INV_SQRT2 * (wx - wy));
-				});
-				mesh_foot_x = plant.DrawX;
-				mesh_foot_y = plant.DrawY;
-				mesh_zadjust = plant.ZAdjust;
+				// Burning-tree flames, embers, smoke, and char are driven in ShaderFX (no GpuSprite_Set_Flames_Only 2D fallback).
+				(void)mesh_horiz_rows;
+				(void)mesh_foot_x;
+				(void)mesh_foot_y;
+				(void)mesh_zadjust;
+				(void)has_mesh_burn;
 			}
 		} else if (Tiberium3D::Is_Large_Crystal(*Class) && !IsCrumbling && !IsOnFire && Strength >= 2
 			&& Tiberium3D::Draw_Monolith(cellptr, point - Point2D(0, lift), cliprect, zadjust - Class->Draw_Fudge() / 3 - 1)) {
 			return;
 		}
 
-		bool const flames_only = mesh_drawn && IsOnFire;		// They come from the picture, whose body is not drawn.
+		if (mesh_drawn) {
+			return;
+		}
+		if (shapedata == NULL) {
+			return;
+		}
+		bool const flames_only = false;
 		ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA);
 		if (!Is_Animating() || (is_living && GpuSprite_Skip_Cpu) || flames_only || (IsOnFire && GpuSprite_Skip_Cpu)) {
 			flags = ShapeFlags_Type(flags | SHAPE_ZWRITE);
@@ -1111,7 +1161,21 @@ void TerrainClass::AI(void)
 		**	last stage of the crumbling animation, delete the terrain object.
 		*/
 		ShapeSet const * const shape = (ShapeSet const *)Class->Get_Image_Data();
-		if (IsCrumbling && (shape == NULL || Fetch_Stage() == shape->Get_Count()-1)) {
+		int total_frames = (shape != NULL) ? shape->Get_Count() : 0;
+		if (total_frames == 0 && Scen != NULL) {
+			char meta_name[MAX_PATH] = {};
+			char meta_fallback[MAX_PATH] = {};
+			if (Class->IsTheater) {
+				_makepath(meta_name, NULL, NULL, Class->Graphic_Name(), Theater_Art_Suffix(Class->Graphic_Name(), Scen->Theater));
+				_makepath(meta_fallback, NULL, NULL, Class->Graphic_Name(), Theater_Art_Suffix(Class->Graphic_Name(), THEATER_TEMPERATE));
+			} else {
+				_makepath(meta_name, NULL, NULL, Class->Graphic_Name(), ".SHP");
+			}
+			if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fallback)) {
+				total_frames = meta->Count;
+			}
+		}
+		if (IsCrumbling && (total_frames <= 0 || Fetch_Stage() == total_frames - 1)) {
 			Delete_Me();
 			return;
 		}
@@ -1119,15 +1183,15 @@ void TerrainClass::AI(void)
 		/*
 		**	Animated terrain that spawns no Tiberium starts its pictures again, at once unless its rules leave that to chance.
 		*/
-		if (Class->IsAnimated && !Class->IsTiberiumSpawn && !IsCrumbling && shape != NULL
-			&& TerrainAnim::Is_Cycle_Over(Fetch_Stage(), shape->Get_Count())) {
+		if (Class->IsAnimated && !Class->IsTiberiumSpawn && !IsCrumbling && total_frames > 0
+			&& TerrainAnim::Is_Cycle_Over(Fetch_Stage(), total_frames)) {
 			Set_Stage(0);
 			if (Class->AnimationProbability < 1.0) {
 				Set_Rate(0);
 			}
 		}
 
-		if (Class->IsTiberiumSpawn && Class->IsAnimated && shape != NULL && Fetch_Stage() == (shape->Get_Count() / 2)) {
+		if (Class->IsTiberiumSpawn && Class->IsAnimated && total_frames > 0 && Fetch_Stage() == (total_frames / 2)) {
 			Set_Stage(0);
 			Set_Rate(0);
 			TerrainSpreader::Config const cfg = TerrainSpreader::Sanitize(TerrainSpreader::Config{
@@ -1291,6 +1355,7 @@ void TerrainClass::Start_To_Crumble(void)
 {
 	if (!IsCrumbling) {
 		IsCrumbling = true;
+		++_TerrainStaticGridRev;
 		Set_Rate(2);
 		Set_Stage(0);
 		HdPictures::Prepare_Plant_Body(*this);
@@ -1315,6 +1380,7 @@ void TerrainClass::Start_To_Crumble(void)
  *=============================================================================================*/
 bool TerrainClass::Limbo(void)
 {
+	++_TerrainStaticGridRev;
 	Destroy_Light_Source();
 	if (!IsInLimbo) {
 		Count_Next_To(-1);
@@ -1526,6 +1592,7 @@ void TerrainClass::Post_Load(void)
 	BASECLASS::Post_Load();
 
 	CachedRectValid = false;
+	++_TerrainStaticGridRev;
 	TargetTracker.Add_Index(Fetch_ID(), this);
 }
 
@@ -1639,6 +1706,7 @@ bool TerrainClass::Unlimbo(Coord const & coord, Dir256 dir)
 		RenderPixelPos += Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
 		RenderPixelPos.Y += Class->Draw_Fudge();
 		CachedRectValid = false;
+		++_TerrainStaticGridRev;
 
 		if (Class->IsTiberiumSpawn) {
 			Map[coord].Overlay = OVERLAY_NONE;
@@ -1676,35 +1744,69 @@ bool TerrainClass::Ensure_Cached_Render_Rect(void) const
 		return(false);
 	}
 	Coord const rc = Render_Coord();
+	int const epoch = Current_Terrain_Rect_Epoch();
+	if (!Debug_Map && CachedRectValid && CachedRectClass == Class && CachedRectLoadCount == epoch
+		&& CachedRectCoord.X == rc.X && CachedRectCoord.Y == rc.Y && CachedRectCoord.Z == rc.Z) {
+		return(true);
+	}
 	ShapeSet const * const sdata = static_cast<ShapeSet const *>(Class->Get_Image_Data());
 	CellClass const & cell = Map[Get_Cell()];
-	int const load_count = IsometricTileTypeClass::LoadCount;
 	if (!CachedRectValid || CachedRectClass != Class || CachedRectShape != sdata
 		|| CachedRectCoord.X != rc.X || CachedRectCoord.Y != rc.Y || CachedRectCoord.Z != rc.Z
-		|| CachedRectLoadCount != load_count
 		|| CachedRectTile != static_cast<int>(cell.ITType) || CachedRectSubTile != cell.SubTile) {
 		if (sdata == NULL) {
-			CachedRectValid = false;
-			return(false);
+			ShpMeta::Entry const * meta = nullptr;
+			if (Scen != NULL) {
+				char meta_name[MAX_PATH] = {};
+				char meta_fallback[MAX_PATH] = {};
+				if (Class->IsTheater) {
+					_makepath(meta_name, NULL, NULL, Class->Graphic_Name(), Theater_Art_Suffix(Class->Graphic_Name(), Scen->Theater));
+					_makepath(meta_fallback, NULL, NULL, Class->Graphic_Name(), Theater_Art_Suffix(Class->Graphic_Name(), THEATER_TEMPERATE));
+				} else {
+					_makepath(meta_name, NULL, NULL, Class->Graphic_Name(), ".SHP");
+				}
+				meta = ShpMeta::Find_Loaded(meta_name, meta_fallback);
+			}
+			Point2D const abs_point = TacticalMap->Coord_To_Pixel_Absolute(rc);
+			Point2D drawpoint = abs_point;
+			drawpoint.Y += Class->Draw_Fudge() - TreeLift_Pixels(cell);
+			if (meta != nullptr && meta->UnionRect.Is_Valid()) {
+				CachedAbsPoint = abs_point;
+				CachedAbsRect = Rect(drawpoint.X + meta->UnionRect.X - meta->W / 2, drawpoint.Y + meta->UnionRect.Y - meta->H / 2,
+					meta->UnionRect.Width, meta->UnionRect.Height);
+			} else if (Tiberium3D::Is_Large_Crystal(*Class)) {
+				CachedAbsPoint = abs_point;
+				CachedAbsRect = Rect(drawpoint.X - 64, drawpoint.Y - 96, 128, 128);
+			} else {
+				TreeMesh::Model model;
+				if (!TreeMesh::Find(*Class, 0, model)) {
+					CachedRectValid = false;
+					return(false);
+				}
+				CachedAbsPoint = abs_point;
+				CachedAbsRect = Rect(drawpoint.X - 96, drawpoint.Y - 144, 192, 192);
+			}
+		} else {
+			Point2D const abs_point = TacticalMap->Coord_To_Pixel_Absolute(rc);
+			Point2D drawpoint = abs_point;
+			drawpoint.Y += Class->Draw_Fudge() - TreeLift_Pixels(cell);
+			Rect const rect1 = sdata->Get_Rect(0);
+			Rect const rect2 = sdata->Get_Rect(sdata->Get_Count() / 2);
+			int const width = sdata->Get_Width();
+			int const height = sdata->Get_Height();
+			Rect const a = Union(rect1, rect2);
+			CachedAbsPoint = abs_point;
+			CachedAbsRect = Rect(drawpoint.X + a.X - width / 2, drawpoint.Y + a.Y - height / 2, a.Width, a.Height);
 		}
-		Point2D const abs_point = TacticalMap->Coord_To_Pixel_Absolute(rc);
-		Point2D drawpoint = abs_point;
-		drawpoint.Y += Class->Draw_Fudge() - TreeLift_Pixels(cell);
-		Rect const rect1 = sdata->Get_Rect(0);
-		Rect const rect2 = sdata->Get_Rect(sdata->Get_Count() / 2);
-		int const width = sdata->Get_Width();
-		int const height = sdata->Get_Height();
-		Rect const a = Union(rect1, rect2);
-		CachedAbsPoint = abs_point;
-		CachedAbsRect = Rect(drawpoint.X + a.X - width / 2, drawpoint.Y + a.Y - height / 2, a.Width, a.Height);
 		CachedRectClass = Class;
 		CachedRectShape = sdata;
 		CachedRectCoord = rc;
-		CachedRectLoadCount = load_count;
 		CachedRectTile = static_cast<int>(cell.ITType);
 		CachedRectSubTile = cell.SubTile;
 		CachedRectValid = true;
+		++_TerrainStaticGridRev;
 	}
+	CachedRectLoadCount = epoch;
 	return(true);
 }
 
@@ -1740,4 +1842,141 @@ HRESULT STDMETHODCALLTYPE TerrainClass::GetClassID(CLSID * retval)
 	if (retval == NULL) return(E_POINTER);
 	*retval = CLSID_TerrainClass;
 	return(S_OK);
+}
+
+
+/// <summary>
+/// Runtime look-ahead for 3D terrain meshes (TreeMesh) using the unzoomed 1x world rect,
+/// velocity bias, active predictive focus intents, and spare-budget Blossom/TiberiumFlora variants.
+/// Presentation only; strictly read-only on simulation state.
+/// </summary>
+void Terrain_Look_Ahead_Trees(void)
+{
+	if (!GpuMesh_Available() || !GpuTerrain_World_View_Active() || TacticalMap == NULL
+		|| TacticalRect.Width <= 0 || TacticalRect.Height <= 0 || Terrains.Count() <= 0) {
+		return;
+	}
+	static ModelAhead::Round round;
+	static bool hurry = false;
+	static uint64_t last_epoch = 0u;
+	static int last_terrain_count = -1;
+	static int last_scan_x = 0;
+	static int last_scan_y = 0;
+	static int last_scan_w = 0;
+	static int last_scan_h = 0;
+	static double last_scan_sec = -1.0;
+	static std::vector<uint64_t> seen_models;
+
+	StreamSched::Scheduler const & sched = StreamSched::Global();
+	StreamSched::CameraSnapshot cam = sched.Camera();
+	if (!cam.Unzoomed1xView.Valid()) {
+		Rect const & scr = Tactical_Screen_Rect();
+		cam.Unzoomed1xView = StreamSched::Compute_Unzoomed_1x_Rect(
+			int(TacticalMap->TacPixelX), int(TacticalMap->TacPixelY),
+			TacticalRect.Width, TacticalRect.Height,
+			scr.Width > 0 ? scr.Width : TacticalRect.Width,
+			scr.Height > 0 ? scr.Height : TacticalRect.Height);
+	}
+	StreamSched::ViewRect const env1x = cam.Unzoomed1xView;
+	double const now = cam.NowSec;
+	bool const epoch_jumped = (cam.Epoch != last_epoch);
+	if (epoch_jumped) {
+		last_epoch = cam.Epoch;
+	}
+
+	GpuMeshAsking const ahead(GpuMeshAsking::AHEAD);
+	hurry = GpuMeshAsking::Take_Left_Out() || hurry;
+	// Trees are stationary: when the view has not jumped, moved > JUMP, or changed terrain count,
+	// avoid re-sorting thousands of static TerrainClass objects 4x/sec; re-scan at 1 Hz when idle.
+	float const dx_scr = float(std::abs(env1x.X - last_scan_x)) / float(std::max(env1x.Width, 1));
+	float const dy_scr = float(std::abs(env1x.Y - last_scan_y)) / float(std::max(env1x.Height, 1));
+	bool const view_shifted = (last_scan_sec < 0.0 || now < last_scan_sec
+		|| env1x.Width != last_scan_w || env1x.Height != last_scan_h
+		|| std::max(dx_scr, dy_scr) > ModelAhead::JUMP
+		|| Terrains.Count() != last_terrain_count);
+	bool const scan_due = epoch_jumped
+		|| (view_shifted && round.Is_Due(now, env1x.X, env1x.Y, env1x.Width, env1x.Height, hurry))
+		|| (hurry && round.Is_Due(now, env1x.X, env1x.Y, env1x.Width, env1x.Height, true))
+		|| ((now - last_scan_sec) >= 1.0 && round.Is_Due(now, env1x.X, env1x.Y, env1x.Width, env1x.Height, false));
+	if (scan_due) {
+		hurry = false;
+		last_scan_sec = now;
+		last_scan_x = env1x.X;
+		last_scan_y = env1x.Y;
+		last_scan_w = env1x.Width;
+		last_scan_h = env1x.Height;
+		last_terrain_count = Terrains.Count();
+		seen_models.clear();
+		round.Begin(now, env1x.X, env1x.Y, env1x.Width, env1x.Height);
+		std::vector<StreamSched::FocusIntent> const & foci = sched.Focus_Intents();
+		bool const has_spare = GpuMeshAsking::Has_Spare();
+		for (int i = 0; i < Terrains.Count(); ++i) {
+			TerrainClass const * const t = Terrains[i];
+			if (t == NULL || !t->IsActive || t->IsInLimbo || t->Class == NULL) {
+				continue;
+			}
+			Point2D const abs_pt = TacticalMap->Coord_To_Pixel_Absolute(t->PositionCoord);
+			float away = StreamSched::Velocity_Biased_Screens_Away(abs_pt.X, abs_pt.Y, cam);
+			for (StreamSched::FocusIntent const & f : foci) {
+				StreamSched::ViewRect const focus_rect{
+					f.WorldX - env1x.Width / 2, f.WorldY - env1x.Height / 2, env1x.Width, env1x.Height
+				};
+				float const f_away = StreamSched::Screens_Away(abs_pt.X, abs_pt.Y, focus_rect);
+				float const bonus = (f.Priority <= StreamSched::Band::P1_Imminent) ? 0.15f : 0.45f;
+				away = std::min(away, f_away + bonus);
+			}
+			if (!has_spare && away > ModelAhead::REACH) {
+				continue;
+			}
+			round.Add(i, t->Fetch_ID(), away, false, false);
+		}
+		round.Arrange();
+	}
+
+	auto const mark_seen = [](TerrainTypeClass const * cls, int form) -> bool {
+		uint64_t const key = (static_cast<uint64_t>(static_cast<uint32_t>(cls->Fetch_Heap_ID())) << 32)
+			| static_cast<uint64_t>(static_cast<uint32_t>(form));
+		for (uint64_t existing : seen_models) {
+			if (existing == key) {
+				return false;
+			}
+		}
+		seen_models.push_back(key);
+		return true;
+	};
+
+	round.Go_On([&mark_seen](ModelAhead::Spot const & spot) {
+		bool const is_far = spot.Away > ModelAhead::REACH;
+		if (is_far && !GpuMeshAsking::Has_Spare()) {
+			return false;
+		}
+		TerrainClass const * const t = (spot.Index >= 0 && spot.Index < Terrains.Count()) ? Terrains[spot.Index] : NULL;
+		if (t == NULL || t->Fetch_ID() != spot.Id || !t->IsActive || t->IsInLimbo || t->Class == NULL) {
+			return true;
+		}
+		Cell const cell = t->PositionCoord.As_Cell();
+		if (!Map.Is_Valid(cell)) {
+			return true;
+		}
+		int const form = Picture_Form(*t->Class, cell);
+		if (mark_seen(t->Class, form)) {
+			GpuMeshAsking const asking(is_far ? GpuMeshAsking::SPARE : GpuMeshAsking::AHEAD);
+			TreeMesh::Model model;
+			if (TreeMesh::Find(*t->Class, form, model)) {
+				TreeMesh::Request(model);
+			}
+		}
+		// P4 variant pre-warm: next TiberiumFlora / Blossom mutation stage when spare room exists.
+		if (!is_far && GpuMeshAsking::Has_Spare()) {
+			TerrainTypeClass const * const next_type = TiberiumFlora::Next(t->Class);
+			if (next_type != NULL && mark_seen(next_type, form)) {
+				GpuMeshAsking const spare(GpuMeshAsking::SPARE);
+				TreeMesh::Model next_model;
+				if (TreeMesh::Find(*next_type, form, next_model)) {
+					TreeMesh::Request(next_model);
+				}
+			}
+		}
+		return true;
+	});
 }

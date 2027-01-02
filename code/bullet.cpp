@@ -729,11 +729,15 @@ void BulletClass::AI(void)
 		 * from either side, strikes the bridge instead of passing through it.
 		 */
 		if (impact == IMPACT_NONE && (cellptr->IsUnderBridge || Map[old_coord].IsUnderBridge)) {
-			int bridge_height = Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT;
-			if (coord.Z > bridge_height && old_coord.Z < bridge_height || coord.Z < bridge_height && old_coord.Z > bridge_height) {
-				impact = IMPACT_NORMAL;
-				coord.Z = bridge_height;
-				forced = true;
+			CellClass const * bridge_cell = cellptr->IsUnderBridge ? cellptr : &Map[old_coord];
+			int const deck_h = bridge_cell->Bridge_Height_Leptons(cellptr->IsUnderBridge ? coord : old_coord);
+			if (deck_h > 0) {
+				int bridge_height = Map.Get_Height_GL(coord) + deck_h;
+				if (coord.Z > bridge_height && old_coord.Z < bridge_height || coord.Z < bridge_height && old_coord.Z > bridge_height) {
+					impact = IMPACT_NORMAL;
+					coord.Z = bridge_height;
+					forced = true;
+				}
 			}
 		}
 	} else {
@@ -780,9 +784,10 @@ void BulletClass::AI(void)
 
 		Coord new_coord(position.X, position.Y, position.Z);
 		int height = Map.Get_Height_GL(new_coord);
-		int bridge_height = height + BRIDGE_LEPTON_HEIGHT;
-
 		CellClass * cellptr = &Map[new_coord];
+		CellClass const * bridge_cell = cellptr->IsUnderBridge ? cellptr : (Map[old_coord].IsUnderBridge ? &Map[old_coord] : NULL);
+		int const deck_h = (bridge_cell != NULL) ? bridge_cell->Bridge_Height_Leptons(cellptr->IsUnderBridge ? new_coord : old_coord) : 0;
+		int bridge_height = height + deck_h;
 
 		/*
 		 * See if the arc carried the projectile through the deck of a bridge,
@@ -790,7 +795,7 @@ void BulletClass::AI(void)
 		 */
 		bool fell_through_bridge = false;
 		bool rose_through_bridge = false;
-		if (cellptr->IsUnderBridge || Map[old_coord].IsUnderBridge) {
+		if (deck_h > 0) {
 			if (new_coord.Z >= bridge_height) {
 				if (old_coord.Z < bridge_height) {
 					rose_through_bridge = true;
@@ -878,7 +883,8 @@ void BulletClass::AI(void)
 			 * when the projectile is riding above the deck. Neither the firer
 			 * nor an ally of the firer counts as a victim.
 			 */
-			bool on_bridge = Map[coord].IsUnderBridge && Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT <= position.Z;
+			int const coord_deck_h = Map[coord].IsUnderBridge ? Map[coord].Bridge_Height_Leptons(coord) : 0;
+			bool on_bridge = coord_deck_h > 0 && Map.Get_Height_GL(coord) + coord_deck_h <= position.Z;
 			TechnoClass * techno = Map[coord].Cell_Techno(Point2D(0, 0), on_bridge);
 			if (Payback != NULL && coord.As_Cell() == Payback->Center_Coord().As_Cell() || techno != NULL && Payback != NULL && Payback->House->Is_Ally(techno)) {
 				techno = NULL;
@@ -1170,9 +1176,11 @@ void BulletClass::Draw_It(Point2D const & true_point, Rect const & cliprect) con
 		int height_agl = HeightAGL;
 		int height_gl = Map.Get_Height_GL(PositionCoord);
 
-		if (!IsOnBridge && Map[(Coord const &)PositionCoord].IsUnderBridge && height_agl >= BRIDGE_LEPTON_HEIGHT) {
-			height_agl -= BRIDGE_LEPTON_HEIGHT;
-			height_gl += BRIDGE_LEPTON_HEIGHT;
+		CellClass const & bcell = Map[(Coord const &)PositionCoord];
+		int const bdeck_h = bcell.IsUnderBridge ? bcell.Bridge_Height_Leptons(PositionCoord) : 0;
+		if (!IsOnBridge && bdeck_h > 0 && height_agl >= bdeck_h) {
+			height_agl -= bdeck_h;
+			height_gl += bdeck_h;
 		}
 
 		/*

@@ -23,7 +23,6 @@ class BSurface;
 class FileClass;
 class VoxelLibrary;
 struct SurfaceRegion;
-struct VoxelGpuRender;
 class Vector3i16;
 template<class T> class TRect;
 typedef TRect<int> Rect;
@@ -63,18 +62,6 @@ namespace VoxelDrawSystem
 	void Render(Rect & rect, int & x, int & y);
 	SurfaceRegion Render(void);
 
-	/*
-	 * GPU voxels (gpuvoxel.h, docs/gpu_voxels.md). Reset_Gpu: as Reset for the prepared lists
-	 * only; the CPU draw buffer and the true-colour plane are left alone (no CPU render follows).
-	 * Render_Gpu: everything Render does except walking the voxels: the same section sort, the
-	 * same centre and region, and per section the drawer's own 8.8 projection, walk orientation
-	 * and shading tables. Returns false when any section would need a drawer the GPU path does
-	 * not reproduce (depth buffer, unlit, NormalType 0, more than 8 sections); nothing is drawn
-	 * either way. Render-only.
-	 */
-	void Reset_Gpu(void);
-	bool Render_Gpu(VoxelGpuRender & out);
-
 	void Clear_Buffer(void);
 
 	void Clear_Z_Buffer(void);
@@ -102,47 +89,6 @@ struct VoxelRenderStruct {
 	Vector3 Light;
 	Vector3 Up;
 	bool HasLight;
-
-	/*
-	 * Render-only, GPU world view true colour only (voxtc.h NormalViewCode): the section's
-	 * rotation into the voxel view's screen frame (x right, y up, z toward the viewer),
-	 * column-major (images of the section's x, y and z axes). Set when HasNormalRot.
-	 */
-	float NormalRot[9];
-	bool HasNormalRot;
-};
-
-
-/*
- * GPU voxels (gpuvoxel.h): one section as the CPU drawer would walk it, without walking it.
- * T: the drawer's TransformMatrix I/J (origin, step per x, y and z of the walk, 8.8 fixed point,
- * wrapping at 16 bits). Orientation: the VoxelRenderOrientations entry (walk direction and
- * whether the columns are parsed backwards). Shade: per normal index, the row the drawer looks
- * up (bits 0..7), the true-colour shade scale of voxtc.h (3.13; high byte bits 8..15, low byte
- * 16..23) and the view-space normal code (24..31), exactly as the true-colour plane and
- * gpusprite.cpp's voxel page encode them.
- * Lift: the depth key a voxel stands nearer than the ground row of its own screen row, in
- * z-buffer units (4/3 of its height in screen pixels over the object's origin: one unit per row
- * to its ground row, a third per row as ZGRAD_90DEG steps); at the walk origin, then per x, y
- * and z step of the walk.
- */
-struct VoxelGpuSection {
-	VoxelLibrary * VoxLib;
-	int Layer;
-	int Info;
-	int Orientation;
-	unsigned short T[4][2];
-	float Lift[4];
-	unsigned int Shade[256];
-};
-
-struct VoxelGpuRender {
-	enum { MAX_SECTIONS = 8 };
-	// The region Render() returns: Point (screen offset) and Bounds (rectangle of the 256 x 256 draw buffer).
-	int PointX, PointY;
-	int BoundsX, BoundsY, Width, Height;
-	int Count;								// Sections, in the order the CPU draws them.
-	VoxelGpuSection Sections[MAX_SECTIONS];
 };
 
 

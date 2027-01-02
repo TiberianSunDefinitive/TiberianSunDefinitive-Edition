@@ -59,13 +59,25 @@ public:
 		uint32_t Raw[STREAMS] = {};		// Their sizes unpacked; 0 for a plain record.
 		int Id = 0;						// The record's number for Find / Copy.
 		uint16_t File = 0;				// Index into the slices passed to Start.
-		uint16_t W4x = 0;				// Non-zero when stream 0 is PNG-Sub-filtered RGBA8 mip 0 only (Size[1]==Size[2]==0).
+		uint16_t W4x = 0;				// Non-zero when stream 0 is PNG-Sub-filtered RGBA8 mip 0 (HDP v4 mip0_only or HDP v5 mip0_and_2).
 		uint16_t H4x = 0;
 		bool UnpackNow = false;			// Tiered mode: unpack immediately when read from disk (near initial view).
 	};
 
 	// Unpacks `from` into exactly `size` bytes at `to`; any other result than `size` refuses the stream.
 	typedef int (*UnpackFunction)(char * to, int size, char const * from, int from_size);
+
+	// Optional worker policy hooks registered by engine code (keeps ReadAhead standalone for unit tests).
+	struct WorkerHooks
+	{
+		void (*OnStart)(void) = nullptr;
+		void (*RunWork)(void (*fn)(void *), void * ctx) = nullptr;
+	};
+
+	void Set_Worker_Hooks(WorkerHooks hooks)
+	{
+		Hooks = hooks;
+	}
 
 	static int Default_Workers(bool packed)
 	{
@@ -241,15 +253,42 @@ public:
 	/// Copies one stream into `out`. In tiered mode hits unpacked RAM first (zero inflate), then packed RAM (single-stream inflate, zero disk), else Miss.
 	CopyResult Copy(int id, int stream, uint8_t * out, uint32_t out_bytes, UnpackFunction unpack = nullptr)
 	{
-		if (id < 0 || size_t(id) >= Kept.size() || stream < 0 || stream >= STREAMS || out == nullptr) {
+		if (stream < 0 || stream >= STREAMS || out == nullptr) {
+			return CopyResult::Miss;
+		}
+		uint8_t * outs[STREAMS] = {};
+		uint32_t bytes[STREAMS] = {};
+		outs[stream] = out;
+		bytes[stream] = out_bytes;
+		return Copy_Streams(id, outs, bytes, unpack);
+	}
+
+	/// Single-pass copy of any subset of streams (0=4x, 1=2x, 2=1x).
+	/// On HDP v4 mip0_only packed hits, decodes stream 0 AT MOST ONCE and derives 2x/1x in place (fixing 3x redundant 4x decode).
+	/// On HDP v5 mip0_and_2 packed hits, 1x-only requests inflate ONLY the tiny 1x raw stream directly with zero 4x decode.
+	CopyResult Copy_Streams(int id, uint8_t * const out_streams[STREAMS], uint32_t const out_bytes[STREAMS], UnpackFunction unpack = nullptr)
+	{
+		if (id < 0 || size_t(id) >= Kept.size() || out_streams == nullptr || out_bytes == nullptr) {
+			return CopyResult::Miss;
+		}
+		bool any_wanted = false;
+		for (int s = 0; s < STREAMS; ++s) {
+			any_wanted = any_wanted || (out_streams[s] != nullptr);
+		}
+		if (!any_wanted) {
 			return CopyResult::Miss;
 		}
 		if (!Tiered) {
-			uint8_t const * const ptr = Find(id, stream);
-			if (ptr == nullptr) {
-				return CopyResult::Miss;
+			for (int s = 0; s < STREAMS; ++s) {
+				if (out_streams[s] == nullptr) {
+					continue;
+				}
+				uint8_t const * const ptr = Find(id, s);
+				if (ptr == nullptr) {
+					return CopyResult::Miss;
+				}
+				std::memcpy(out_streams[s], ptr, out_bytes[s]);
 			}
-			std::memcpy(out, ptr, out_bytes);
 			return CopyResult::HitUnpacked;
 		}
 		uint8_t const st = Kept[size_t(id)].State.load(std::memory_order_acquire);
@@ -258,73 +297,108 @@ public:
 		}
 
 		std::shared_ptr<char[]> unpacked_hold;
-		uint32_t unpacked_begin = 0u;
+		uint32_t unpacked_begin[STREAMS] = {};
 		char const * packed_ptr = nullptr;
-		uint32_t packed_size = 0u;
-		bool mip0_only = false;
+		uint32_t packed_size[STREAMS] = {};
+		uint32_t raw_size[STREAMS] = {};
 		uint16_t w4x = 0u;
 		uint16_t h4x = 0u;
-		uint32_t raw0 = 0u;
 		{
 			std::lock_guard<std::mutex> lock(Mutex);
 			Record & rec = Kept[size_t(id)];
-			if (rec.Unpacked != nullptr && rec.RawSize[stream] == out_bytes) {
+			bool sizes_match = true;
+			for (int s = 0; s < STREAMS; ++s) {
+				if (out_streams[s] != nullptr && rec.RawSize[s] != out_bytes[s]) {
+					sizes_match = false;
+					break;
+				}
+			}
+			if (!sizes_match) {
+				return CopyResult::Miss;
+			}
+			if (rec.Unpacked != nullptr) {
 				unpacked_hold = rec.Unpacked;
-				unpacked_begin = rec.Begin[stream];
+				for (int s = 0; s < STREAMS; ++s) {
+					unpacked_begin[s] = rec.Begin[s];
+				}
 				if (rec.InLru) {
 					LruList.splice(LruList.begin(), LruList, rec.LruPos);
 				}
-			} else if (rec.Packed != nullptr && rec.RawSize[stream] == out_bytes) {
-				if (Is_Mip0_Only(rec.PackedSize, rec.RawSize, rec.W4x, rec.H4x)) {
-					mip0_only = true;
-					w4x = rec.W4x;
-					h4x = rec.H4x;
-					raw0 = rec.RawSize[0];
-					packed_ptr = rec.Packed.get();
-					packed_size = rec.PackedSize[0];
-				} else if (rec.PackedSize[stream] > 0u) {
-					uint32_t off = 0u;
-					for (int s = 0; s < stream; ++s) {
-						off += rec.PackedSize[s];
-					}
-					packed_ptr = rec.Packed.get() + off;
-					packed_size = rec.PackedSize[stream];
+			} else if (rec.Packed != nullptr) {
+				packed_ptr = rec.Packed.get();
+				for (int s = 0; s < STREAMS; ++s) {
+					packed_size[s] = rec.PackedSize[s];
+					raw_size[s] = rec.RawSize[s];
 				}
+				w4x = rec.W4x;
+				h4x = rec.H4x;
 			}
 		}
 		if (unpacked_hold != nullptr) {
-			std::memcpy(out, unpacked_hold.get() + unpacked_begin, out_bytes);
+			for (int s = 0; s < STREAMS; ++s) {
+				if (out_streams[s] != nullptr) {
+					std::memcpy(out_streams[s], unpacked_hold.get() + unpacked_begin[s], out_bytes[s]);
+				}
+			}
 			return CopyResult::HitUnpacked;
 		}
 		UnpackFunction const fn = (unpack != nullptr) ? unpack : UnpackFn;
-		if (packed_ptr != nullptr && fn != nullptr) {
-			if (mip0_only) {
-				if (stream == 0) {
-					if (fn(reinterpret_cast<char *>(out), int(out_bytes), packed_ptr, int(packed_size)) == int(out_bytes)) {
-						Unfilter_Png_Sub_Rgba8(out, int(w4x), int(h4x));
-						return CopyResult::HitPacked;
-					}
-				} else {
-					std::vector<uint8_t> s0(raw0);
-					if (fn(reinterpret_cast<char *>(s0.data()), int(raw0), packed_ptr, int(packed_size)) == int(raw0)) {
-						Unfilter_Png_Sub_Rgba8(s0.data(), int(w4x), int(h4x));
-						if (stream == 1) {
-							Box_Downsample_2x_Rgba8(s0.data(), int(w4x), int(h4x), out);
-						} else {
-							int const w2 = std::max(1, int(w4x) / 2);
-							int const h2 = std::max(1, int(h4x) / 2);
-							std::vector<uint8_t> s1(size_t(w2) * size_t(h2) * 4u);
-							Box_Downsample_2x_Rgba8(s0.data(), int(w4x), int(h4x), s1.data());
-							Box_Downsample_2x_Rgba8(s1.data(), w2, h2, out);
-						}
-						return CopyResult::HitPacked;
-					}
-				}
-			} else if (fn(reinterpret_cast<char *>(out), int(out_bytes), packed_ptr, int(packed_size)) == int(out_bytes)) {
+		if (packed_ptr == nullptr || fn == nullptr) {
+			return CopyResult::Miss;
+		}
+		bool const mip0_only = Is_Mip0_Only(packed_size, raw_size, w4x, h4x);
+		bool const mip0_and_2 = Is_Mip0_And_2(packed_size, raw_size, w4x, h4x);
+		bool const want0 = (out_streams[0] != nullptr);
+		bool const want1 = (out_streams[1] != nullptr);
+		bool const want2 = (out_streams[2] != nullptr);
+
+		if (mip0_and_2 && !want0 && !want1 && want2) {
+			// HDP v5 fast 1x pan-in: direct inflate of tiny raw 1x stream (zero 4x decode).
+			if (fn(reinterpret_cast<char *>(out_streams[2]), int(raw_size[2]), packed_ptr + packed_size[0], int(packed_size[2])) == int(raw_size[2])) {
 				return CopyResult::HitPacked;
 			}
+			return CopyResult::Miss;
 		}
-		return CopyResult::Miss;
+		if (mip0_only || mip0_and_2) {
+			std::vector<uint8_t> tmp0;
+			uint8_t * s0 = out_streams[0];
+			if (s0 == nullptr) {
+				tmp0.resize(raw_size[0]);
+				s0 = tmp0.data();
+			}
+			if (fn(reinterpret_cast<char *>(s0), int(raw_size[0]), packed_ptr, int(packed_size[0])) != int(raw_size[0])) {
+				return CopyResult::Miss;
+			}
+			Unfilter_Png_Sub_Rgba8(s0, int(w4x), int(h4x));
+			if (want1 || (want2 && mip0_only)) {
+				std::vector<uint8_t> tmp1;
+				uint8_t * s1 = out_streams[1];
+				if (s1 == nullptr) {
+					tmp1.resize(raw_size[1]);
+					s1 = tmp1.data();
+				}
+				Box_Downsample_2x_Rgba8(s0, int(w4x), int(h4x), s1);
+				if (want2 && mip0_only) {
+					Box_Downsample_2x_Rgba8(s1, std::max(1, int(w4x) / 2), std::max(1, int(h4x) / 2), out_streams[2]);
+				}
+			}
+			if (want2 && mip0_and_2) {
+				if (fn(reinterpret_cast<char *>(out_streams[2]), int(raw_size[2]), packed_ptr + packed_size[0], int(packed_size[2])) != int(raw_size[2])) {
+					return CopyResult::Miss;
+				}
+			}
+			return CopyResult::HitPacked;
+		}
+		uint32_t off = 0u;
+		for (int s = 0; s < STREAMS; ++s) {
+			if (out_streams[s] != nullptr) {
+				if (packed_size[s] == 0u || fn(reinterpret_cast<char *>(out_streams[s]), int(out_bytes[s]), packed_ptr + off, int(packed_size[s])) != int(out_bytes[s])) {
+					return CopyResult::Miss;
+				}
+			}
+			off += packed_size[s];
+		}
+		return CopyResult::HitPacked;
 	}
 
 	/// Frees a record's unpacked RAM copy once uploaded to GPU pages at full density, keeping its packed bytes in Tier 1.
@@ -594,6 +668,26 @@ private:
 			&& uint64_t(raw_size[2]) == exp2;
 	}
 
+	static bool Is_Mip0_And_2(uint32_t const packed_size[STREAMS], uint32_t const raw_size[STREAMS], uint16_t w4x, uint16_t h4x)
+	{
+		if (w4x == 0u || h4x == 0u || packed_size[0] == 0u || packed_size[1] != 0u || packed_size[2] == 0u) {
+			return false;
+		}
+		uint64_t const w2 = uint64_t(std::max(1, int(w4x) / 2));
+		uint64_t const h2 = uint64_t(std::max(1, int(h4x) / 2));
+		uint64_t const w1 = uint64_t(std::max(1, int(w2) / 2));
+		uint64_t const h1 = uint64_t(std::max(1, int(h2) / 2));
+		uint64_t const exp0 = uint64_t(w4x) * uint64_t(h4x) * 4ull;
+		uint64_t const exp1 = w2 * h2 * 4ull;
+		uint64_t const exp2 = w1 * h1 * 4ull;
+		return exp0 <= uint64_t(INT_MAX)
+			&& packed_size[0] <= uint32_t(INT_MAX)
+			&& packed_size[2] <= uint32_t(INT_MAX)
+			&& uint64_t(raw_size[0]) == exp0
+			&& uint64_t(raw_size[1]) == exp1
+			&& uint64_t(raw_size[2]) == exp2;
+	}
+
 	static std::shared_ptr<char[]> Unpack_All(char const * packed, uint32_t const packed_size[STREAMS], uint32_t const raw_size[STREAMS], uint64_t raw_total, uint16_t w4x, uint16_t h4x, UnpackFunction unpack)
 	{
 		if (unpack == nullptr || raw_total == 0u) {
@@ -607,7 +701,9 @@ private:
 		if (out == nullptr) {
 			return nullptr;
 		}
-		if (Is_Mip0_Only(packed_size, raw_size, w4x, h4x)) {
+		bool const mip0_only = Is_Mip0_Only(packed_size, raw_size, w4x, h4x);
+		bool const mip0_and_2 = Is_Mip0_And_2(packed_size, raw_size, w4x, h4x);
+		if (mip0_only || mip0_and_2) {
 			if (unpack(out.get(), int(raw_size[0]), packed, int(packed_size[0])) != int(raw_size[0])) {
 				return nullptr;
 			}
@@ -616,7 +712,13 @@ private:
 			auto * const s2 = s1 + raw_size[1];
 			Unfilter_Png_Sub_Rgba8(s0, int(w4x), int(h4x));
 			Box_Downsample_2x_Rgba8(s0, int(w4x), int(h4x), s1);
-			Box_Downsample_2x_Rgba8(s1, std::max(1, int(w4x) / 2), std::max(1, int(h4x) / 2), s2);
+			if (mip0_and_2) {
+				if (unpack(reinterpret_cast<char *>(s2), int(raw_size[2]), packed + packed_size[0], int(packed_size[2])) != int(raw_size[2])) {
+					return nullptr;
+				}
+			} else {
+				Box_Downsample_2x_Rgba8(s1, std::max(1, int(w4x) / 2), std::max(1, int(h4x) / 2), s2);
+			}
 			return out;
 		}
 		char const * from = packed;
@@ -647,8 +749,22 @@ private:
 		return true;
 	}
 
+	template <typename Fn>
+	void Invoke_Work(Fn && fn) const
+	{
+		if (Hooks.RunWork != nullptr) {
+			auto * const ptr = &fn;
+			Hooks.RunWork([](void * ctx) { (*static_cast<decltype(ptr)>(ctx))(); }, ptr);
+		} else {
+			fn();
+		}
+	}
+
 	void Run_Legacy(std::vector<FileSlice> const & slices, std::vector<Part> const & parts, uint64_t limit, UnpackFunction unpack)
 	{
+		if (Hooks.OnStart != nullptr) {
+			Hooks.OnStart();
+		}
 		static constexpr uint64_t CHUNK = 512u * 1024u;
 		std::vector<std::ifstream> files(slices.size());
 		std::vector<uint8_t> tried(slices.size(), 0u);
@@ -676,7 +792,12 @@ private:
 				if ((Kept[size_t(part.Id)].State.fetch_or(STATE_CLAIMED, std::memory_order_relaxed) & STATE_CLAIMED) != 0u) {
 					continue;
 				}
-				if (Stopping.load(std::memory_order_relaxed) || !Reserve_Legacy(raw, limit) || !Keep_Legacy(file, base, part, size, raw, unpack, chunk)) {
+				bool kept = false;
+				Invoke_Work([&]() {
+					kept = !Stopping.load(std::memory_order_relaxed) && Reserve_Legacy(raw, limit)
+						&& Keep_Legacy(file, base, part, size, raw, unpack, chunk);
+				});
+				if (!kept) {
 					return;
 				}
 				Bytes.fetch_add(raw, std::memory_order_release);
@@ -684,7 +805,12 @@ private:
 			}
 			for (uint64_t done = 0; done < size; done += CHUNK) {
 				uint64_t const now = std::min(CHUNK, size - done);
-				if (Stopping.load(std::memory_order_relaxed) || !Reserve_Legacy(now, limit) || !Read(file, base + part.At + done, chunk.data(), now)) {
+				bool read_ok = false;
+				Invoke_Work([&]() {
+					read_ok = !Stopping.load(std::memory_order_relaxed) && Reserve_Legacy(now, limit)
+						&& Read(file, base + part.At + done, chunk.data(), now);
+				});
+				if (!read_ok) {
 					return;
 				}
 				Bytes.fetch_add(now, std::memory_order_release);
@@ -702,7 +828,9 @@ private:
 			return false;
 		}
 		bool good = true;
-		if (Is_Mip0_Only(part.Size, part.Raw, part.W4x, part.H4x)) {
+		bool const mip0_only = Is_Mip0_Only(part.Size, part.Raw, part.W4x, part.H4x);
+		bool const mip0_and_2 = Is_Mip0_And_2(part.Size, part.Raw, part.W4x, part.H4x);
+		if (mip0_only || mip0_and_2) {
 			record.Begin[0] = 0u;
 			record.Begin[1] = part.Raw[0];
 			record.Begin[2] = part.Raw[0] + part.Raw[1];
@@ -713,7 +841,11 @@ private:
 				auto * const s2 = s1 + part.Raw[1];
 				Unfilter_Png_Sub_Rgba8(s0, int(part.W4x), int(part.H4x));
 				Box_Downsample_2x_Rgba8(s0, int(part.W4x), int(part.H4x), s1);
-				Box_Downsample_2x_Rgba8(s1, std::max(1, int(part.W4x) / 2), std::max(1, int(part.H4x) / 2), s2);
+				if (mip0_and_2) {
+					good = unpack(reinterpret_cast<char *>(s2), int(part.Raw[2]), chunk.data() + part.Size[0], int(part.Size[2])) == int(part.Raw[2]);
+				} else {
+					Box_Downsample_2x_Rgba8(s1, std::max(1, int(part.W4x) / 2), std::max(1, int(part.H4x) / 2), s2);
+				}
 			}
 		} else {
 			char const * from = chunk.data();
@@ -742,6 +874,9 @@ private:
 
 	void Run_Tiered(void)
 	{
+		if (Hooks.OnStart != nullptr) {
+			Hooks.OnStart();
+		}
 		static constexpr uint64_t CHUNK = 512u * 1024u;
 		std::vector<std::ifstream> files(Slices.size());
 		std::vector<uint8_t> tried(Slices.size(), 0u);
@@ -882,20 +1017,23 @@ private:
 			if (urgent_id >= 0) {
 				std::unique_ptr<char[]> new_packed;
 				uint64_t new_packed_size = 0u;
-				bool read_ok = has_packed;
-				if (!has_packed && part_idx >= 0 && size_t(part_idx) < Parts.size()) {
-					Part const & part = Parts[size_t(part_idx)];
-					uint64_t const size = uint64_t(part.Size[0]) + part.Size[1] + part.Size[2];
-					if (size > 0u && Open_Slice(Slices, part.File, files, tried)) {
-						new_packed.reset(new (std::nothrow) char[size_t(size)]);
-						if (new_packed != nullptr && Read(files[part.File], Slices[part.File].BaseOffset + part.At, new_packed.get(), size)) {
-							packed_ptr = new_packed.get();
-							new_packed_size = size;
-							read_ok = true;
+				std::shared_ptr<char[]> unpacked;
+				Invoke_Work([&]() {
+					bool read_ok = has_packed;
+					if (!has_packed && part_idx >= 0 && size_t(part_idx) < Parts.size()) {
+						Part const & part = Parts[size_t(part_idx)];
+						uint64_t const size = uint64_t(part.Size[0]) + part.Size[1] + part.Size[2];
+						if (size > 0u && Open_Slice(Slices, part.File, files, tried)) {
+							new_packed.reset(new (std::nothrow) char[size_t(size)]);
+							if (new_packed != nullptr && Read(files[part.File], Slices[part.File].BaseOffset + part.At, new_packed.get(), size)) {
+								packed_ptr = new_packed.get();
+								new_packed_size = size;
+								read_ok = true;
+							}
 						}
 					}
-				}
-				std::shared_ptr<char[]> unpacked = read_ok ? Unpack_All(packed_ptr, packed_size, raw_size, raw_total, w4x, h4x, UnpackFn) : nullptr;
+					unpacked = read_ok ? Unpack_All(packed_ptr, packed_size, raw_size, raw_total, w4x, h4x, UnpackFn) : nullptr;
+				});
 				std::lock_guard<std::mutex> lock(Mutex);
 				Record & rec = Kept[size_t(urgent_id)];
 				rec.Working = false;
@@ -930,7 +1068,11 @@ private:
 						chunk.resize(std::max(chunk.size(), size_t(std::min(CHUNK, size))));
 						for (uint64_t done = 0u; done < size && !Stopping.load(std::memory_order_relaxed); done += CHUNK) {
 							uint64_t const now = std::min(CHUNK, size - done);
-							if (!Read(files[part.File], Slices[part.File].BaseOffset + part.At + done, chunk.data(), now)) {
+							bool ok = false;
+							Invoke_Work([&]() {
+								ok = Read(files[part.File], Slices[part.File].BaseOffset + part.At + done, chunk.data(), now);
+							});
+							if (!ok) {
 								break;
 							}
 							Bytes.fetch_add(now, std::memory_order_release);
@@ -950,16 +1092,18 @@ private:
 				}
 				std::unique_ptr<char[]> packed_buf;
 				bool read_ok = false;
-				if (size > 0u && Open_Slice(Slices, part.File, files, tried)) {
-					packed_buf.reset(new (std::nothrow) char[size_t(size)]);
-					if (packed_buf != nullptr && Read(files[part.File], Slices[part.File].BaseOffset + part.At, packed_buf.get(), size)) {
-						read_ok = true;
-					}
-				}
 				std::shared_ptr<char[]> unpacked;
-				if (read_ok && unpack_now) {
-					unpacked = Unpack_All(packed_buf.get(), packed_size, raw_size, raw_total, w4x, h4x, UnpackFn);
-				}
+				Invoke_Work([&]() {
+					if (size > 0u && Open_Slice(Slices, part.File, files, tried)) {
+						packed_buf.reset(new (std::nothrow) char[size_t(size)]);
+						if (packed_buf != nullptr && Read(files[part.File], Slices[part.File].BaseOffset + part.At, packed_buf.get(), size)) {
+							read_ok = true;
+						}
+					}
+					if (read_ok && unpack_now) {
+						unpacked = Unpack_All(packed_buf.get(), packed_size, raw_size, raw_total, w4x, h4x, UnpackFn);
+					}
+				});
 				bool notify_pre = false;
 				{
 					std::lock_guard<std::mutex> lock(Mutex);
@@ -988,6 +1132,7 @@ private:
 		}
 	}
 
+	WorkerHooks Hooks;
 	bool Tiered = false;
 	bool PreUnpackIdle = false;
 	uint64_t PackedLimit = 0u;

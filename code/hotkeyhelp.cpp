@@ -138,6 +138,13 @@ AvailabilityResult Evaluate_Availability(std::string const & unique_name, std::s
 		return {Availability::Available, ""};
 	}
 
+	if (Equals_ICase(unique_name, "ToggleFpsView")) {
+		if (!ctx.FpsViewAllowed) {
+			return {Availability::Hidden, ""};
+		}
+		return {Availability::Available, ""};
+	}
+
 	return {Availability::Available, ""};
 }
 

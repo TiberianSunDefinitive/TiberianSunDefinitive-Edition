@@ -19,6 +19,7 @@
 #include "devoptions.h"
 #include "globals.h"
 #include "gpucfx.h"
+#include "gpumesh.h"
 #include "gputerrain.h"
 #include "idleanim.h"
 #include "ion.h"
@@ -31,6 +32,8 @@
 #include "tactical.h"
 #include "unit.h"
 #include "unittype.h"
+#include "vehicle3d.h"
+#include "voxelalt.h"
 #include "voxlib.h"
 #include "waterline.h"
 
@@ -133,7 +136,17 @@ namespace {
 		if (std::strcmp(unit.Class->IniName, "APC") != 0) {
 			return(false);
 		}
-		return(unit.Class->AuxVoxel.VoxLib != nullptr && !unit.Class->AuxVoxel.VoxLib->Load_Failed());
+		if (unit.Class->AuxVoxel.VoxLib != nullptr && !unit.Class->AuxVoxel.VoxLib->Load_Failed()) {
+			return(true);
+		}
+		if (unit.Class->IsWaterAlt && Vehicle3D::Has_Candidate(*unit.Class)) {
+			char water_name[32];
+			if (VoxelAlt::Format_Part_Name(unit.Class->Graphic_Name(), "W", water_name, sizeof(water_name))
+				&& GpuMesh_Has_Model(water_name)) {
+				return(true);
+			}
+		}
+		return(false);
 	}
 
 
@@ -178,6 +191,18 @@ namespace {
 			float const water_top = Measure_Voxel_Top_Z(cls.AuxVoxel);
 			if (land_top > -1.0e5f && water_top > -1.0e5f) {
 				float const diff = land_top - water_top;
+				if (diff >= 1.5f && diff <= 12.0f) {
+					draft = diff;
+				}
+			}
+		} else if (!cls.IsTurretEquipped && cls.IsWaterAlt && Vehicle3D::Has_Candidate(cls)) {
+			char water_name[32];
+			float land_lo[3] = {}, land_hi[3] = {};
+			float water_lo[3] = {}, water_hi[3] = {};
+			if (VoxelAlt::Format_Part_Name(cls.Graphic_Name(), "W", water_name, sizeof(water_name))
+				&& GpuMesh_Bounds(cls.Graphic_Name(), land_lo, land_hi)
+				&& GpuMesh_Bounds(water_name, water_lo, water_hi)) {
+				float const diff = land_hi[2] - water_hi[2];
 				if (diff >= 1.5f && diff <= 12.0f) {
 					draft = diff;
 				}
@@ -776,6 +801,8 @@ void AmphibFX::Pose(UnitClass const & unit, IdleAnim::DrawPose & pose, float & o
 	offset_z_vox = 0.0f;
 	bool const has_water = Has_Water_Hull(unit);
 	bool const classic_water = has_water
+		&& !unit.IsInTransport
+		&& !unit.IsInLimbo
 		&& Map[unit.Get_Coord()].Land_Type() == LAND_WATER
 		&& !unit.IsOnBridge
 		&& unit.HeightAGL < LEVEL_LEPTON_H;

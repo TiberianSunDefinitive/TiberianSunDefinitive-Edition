@@ -115,17 +115,38 @@ inline float Distance_Of(uint8_t value)
 /// MASK_SUB x MASK_SUB texels a cell, 1 on water; a cell with 0 in on_map is neither land nor water, so the sea runs on past
 /// the map's rim. wide (0..255) is a value of the water cells and those round them; steep (0..255) one of the cells with
 /// land. The edge lies shift cells further inland than the mask has it, at a steep bank steep_shift.
+/// When dirty_y0 >= 0 and out already holds an n * SUB square field, only cell rows within the reach of dirty_y0..dirty_y1
+/// are recomputed; run_rows(count, min_per_part, fn) runs fn(begin, end) over contiguous row bands (serial or parallel).
 /// </summary>
-inline void Build(int n, uint8_t const * mask, uint8_t const * on_map, uint8_t const * wide, uint8_t const * steep, float shift, float steep_shift, std::vector<uint8_t> & out)
+template <typename RunRows>
+inline void Build_Banded(int n, uint8_t const * mask, uint8_t const * on_map, uint8_t const * wide, uint8_t const * steep, float shift, float steep_shift, std::vector<uint8_t> & out, int dirty_y0, int dirty_y1, RunRows && run_rows, int * out_row0 = nullptr, int * out_row1 = nullptr)
 {
 	int const mask_n = n * MASK_SUB;
 	int const out_n = n * SUB;
 	int const reach = (WINDOW + MASK_SUB - 1) / MASK_SUB;		// Cells round an edge that lie within the window.
 	auto const cell_at = [n](int x, int y) { return size_t(x) + size_t(y) * size_t(n); };
 
+	bool const partial = (dirty_y0 >= 0 && dirty_y1 >= dirty_y0 && out.size() == size_t(out_n) * size_t(out_n) * 4u);
+	// Partial rebuild: expand by reach (WINDOW) + 2 (steep neighbor check) + 1 (3x3 smooth) for bit-identical rows.
+	int const out_cy0 = partial ? std::max(dirty_y0 - reach - 3, 0) : 0;
+	int const out_cy1 = partial ? std::min(dirty_y1 + reach + 3, n - 1) : (n - 1);
+	int const dist_cy0 = partial ? std::max(out_cy0 - 1, 0) : 0;
+	int const dist_cy1 = partial ? std::min(out_cy1 + 1, n - 1) : (n - 1);
+	if (out_row0 != nullptr) {
+		*out_row0 = out_cy0;
+	}
+	if (out_row1 != nullptr) {
+		*out_row1 = out_cy1;
+	}
+
+	int const edge_y0 = partial ? std::max(dist_cy0 - reach - 1, 0) : 0;
+	int const edge_y1 = partial ? std::min(dist_cy1 + reach, n - 1) : (n - 1);
+	int const wet_y0 = edge_y0;
+	int const wet_y1 = std::min(edge_y1 + 1, n - 1);
+
 	// Per cell: 0 no water, 16 nothing but water; then which cells lie near an edge.
 	std::vector<uint8_t> wet(size_t(n) * size_t(n), 0);
-	for (int y = 0; y < mask_n; ++y) {
+	for (int y = wet_y0 * MASK_SUB; y < (wet_y1 + 1) * MASK_SUB; ++y) {
 		uint8_t const * const row = mask + size_t(y) * size_t(mask_n);
 		uint8_t * const cells = &wet[cell_at(0, y / MASK_SUB)];
 		for (int x = 0; x < mask_n; ++x) {
@@ -134,7 +155,7 @@ inline void Build(int n, uint8_t const * mask, uint8_t const * on_map, uint8_t c
 	}
 	std::vector<uint8_t> close(size_t(n) * size_t(n), 0);
 	int x0 = n, y0 = n, x1 = -1, y1 = -1;
-	for (int y = 0; y < n; ++y) {
+	for (int y = edge_y0; y <= edge_y1; ++y) {
 		for (int x = 0; x < n; ++x) {
 			uint8_t const here = wet[cell_at(x, y)];
 			if (on_map[cell_at(x, y)] == 0) {
@@ -155,28 +176,33 @@ inline void Build(int n, uint8_t const * mask, uint8_t const * on_map, uint8_t c
 		}
 	}
 	std::vector<uint8_t> along(close);
-	for (int y = 0; y < n && x1 >= 0; ++y) {
-		for (int k = std::max(y - reach - 1, 0); k <= std::min(y + reach, n - 1); ++k) {
+	for (int y = dist_cy0; y <= dist_cy1 && x1 >= 0; ++y) {
+		for (int k = std::max(y - reach - 1, edge_y0); k <= std::min(y + reach, edge_y1); ++k) {
 			for (int x = std::max(x0 - reach, 0); k != y && x <= std::min(x1 + reach + 1, n - 1); ++x) {
 				close[cell_at(x, y)] |= along[cell_at(x, k)];
 			}
 		}
 	}
 
-	std::vector<float> distance(size_t(out_n) * size_t(out_n), 0.0f);
-	std::vector<float> bank(size_t(out_n) * size_t(out_n), 0.0f);
-	for (int y = 0; y < out_n; ++y) {
+	int const dist_ty0 = dist_cy0 * SUB;
+	int const dist_ty1 = (dist_cy1 + 1) * SUB;
+	int const dist_rows = dist_ty1 - dist_ty0;
+	std::vector<float> distance(size_t(out_n) * size_t(dist_rows), 0.0f);
+	std::vector<float> bank(size_t(out_n) * size_t(dist_rows), 0.0f);
+	for (int y = dist_ty0; y < dist_ty1; ++y) {
+		float * const drow = &distance[size_t(y - dist_ty0) * size_t(out_n)];
 		for (int x = 0; x < out_n; ++x) {
 			size_t const cell = cell_at(x / SUB, y / SUB);
-			distance[size_t(x) + size_t(y) * size_t(out_n)] = (wet[cell] != 0 || on_map[cell] == 0) ? SEA : -LAND;
+			drow[x] = (wet[cell] != 0 || on_map[cell] == 0) ? SEA : -LAND;
 		}
 	}
 	if (x1 >= 0) {
 		x0 = std::max(x0 - reach, 0);
-		y0 = std::max(y0 - reach, 0);
+		y0 = std::max(y0 - reach, dist_cy0);
 		x1 = std::min(x1 + reach + 1, n - 1);
-		y1 = std::min(y1 + reach + 1, n - 1);
-
+		y1 = std::min(y1 + reach + 1, dist_cy1);
+	}
+	if (x1 >= 0 && y1 >= y0) {
 		/*
 		 * Along each row of the mask: how many texels right of a column's middle (which lies between two texels) the nearest land
 		 * and the nearest water lie, -1 the one to the left of it. NONE: none within the window.
@@ -191,99 +217,125 @@ inline void Build(int n, uint8_t const * mask, uint8_t const * on_map, uint8_t c
 		for (std::vector<int8_t> & side : to_other) {
 			side.assign(size_t(columns) * size_t(row1 - row0), NONE);
 		}
-		std::vector<int> after(size_t(right_end - left_end) * 2u);
-		for (int y = row0; y < row1; ++y) {
-			uint8_t const * const row = mask + size_t(y) * size_t(mask_n);
-			uint8_t const * const valid = on_map + cell_at(0, y / MASK_SUB);
-			int last[2] = { mask_n + WINDOW * 2, mask_n + WINDOW * 2 };
-			for (int x = right_end - 1; x >= left_end; --x) {
-				if (valid[x / MASK_SUB] != 0) {
-					last[row[x] != 0 ? 1 : 0] = x;
+		run_rows(row1 - row0, 32, [&](int r_begin, int r_end) {
+			std::vector<int> after(size_t(right_end - left_end) * 2u);
+			for (int y = row0 + r_begin; y < row0 + r_end; ++y) {
+				uint8_t const * const row = mask + size_t(y) * size_t(mask_n);
+				uint8_t const * const valid = on_map + cell_at(0, y / MASK_SUB);
+				int last[2] = { mask_n + WINDOW * 2, mask_n + WINDOW * 2 };
+				for (int x = right_end - 1; x >= left_end; --x) {
+					if (valid[x / MASK_SUB] != 0) {
+						last[row[x] != 0 ? 1 : 0] = x;
+					}
+					after[size_t(x - left_end) * 2u] = last[0];
+					after[size_t(x - left_end) * 2u + 1u] = last[1];
 				}
-				after[size_t(x - left_end) * 2u] = last[0];
-				after[size_t(x - left_end) * 2u + 1u] = last[1];
-			}
-			last[0] = last[1] = -WINDOW * 2;
-			for (int x = left_end; x < (x1 + 1) * MASK_SUB; ++x) {
-				if ((x & 1) != 0 && x >= x0 * MASK_SUB) {
-					for (int k = 0; k < 2; ++k) {
-						int const right = after[size_t(x - left_end) * 2u + size_t(k)] - x;
-						int const left = last[k] - x;
-						int const offset = (right <= -1 - left) ? right : left;
-						to_other[k][size_t(x / 2 - x0 * SUB) + size_t(y - row0) * size_t(columns)] = (offset >= -WINDOW && offset < WINDOW) ? int8_t(offset) : NONE;
+				last[0] = last[1] = -WINDOW * 2;
+				for (int x = left_end; x < (x1 + 1) * MASK_SUB; ++x) {
+					if ((x & 1) != 0 && x >= x0 * MASK_SUB) {
+						for (int k = 0; k < 2; ++k) {
+							int const right = after[size_t(x - left_end) * 2u + size_t(k)] - x;
+							int const left = last[k] - x;
+							int const offset = (right <= -1 - left) ? right : left;
+							to_other[k][size_t(x / 2 - x0 * SUB) + size_t(y - row0) * size_t(columns)] = (offset >= -WINDOW && offset < WINDOW) ? int8_t(offset) : NONE;
+						}
+					}
+					if (valid[x / MASK_SUB] != 0) {
+						last[row[x] != 0 ? 1 : 0] = x;
 					}
 				}
-				if (valid[x / MASK_SUB] != 0) {
-					last[row[x] != 0 ? 1 : 0] = x;
-				}
 			}
-		}
+		});
 
-		for (int y = y0 * SUB; y < (y1 + 1) * SUB; ++y) {
-			for (int x = x0 * SUB; x < (x1 + 1) * SUB; ++x) {
-				size_t const cell = cell_at(x / SUB, y / SUB);
-				if (close[cell] == 0 || on_map[cell] == 0) {
-					continue;
-				}
-				int const mx = x * 2;		// The texel's middle is the corner between the mask's texels mx, mx + 1 and my, my + 1.
-				int const my = y * 2;
-				int parts = 0;
-				for (int k = 0; k < 4; ++k) {
-					parts += mask[size_t(mx + k % 2) + size_t(my + k / 2) * size_t(mask_n)] != 0 ? 1 : 0;
-				}
-				bool const water = parts >= 2;
-				std::vector<int8_t> const & other = to_other[water ? 0 : 1];
-				int best = 4 * WINDOW * WINDOW;		// Twice the distance in the mask's texels, squared.
-				int best_x = -1;
-				int best_y = -1;
-				for (int k = 0; k < WINDOW && (2 * k + 1) * (2 * k + 1) < best; ++k) {
-					for (int side = 0; side < 2; ++side) {
-						int const ry = (side == 0) ? my + 1 + k : my - k;
-						if (ry < row0 || ry >= row1) {
-							continue;
-						}
-						int const offset = other[size_t(x - x0 * SUB) + size_t(ry - row0) * size_t(columns)];
-						int const d = (2 * offset + 1) * (2 * offset + 1) + (2 * k + 1) * (2 * k + 1);
-						if (offset != NONE && d < best) {
-							best = d;
-							best_x = mx + 1 + offset;
-							best_y = ry;
+		int const search_y0 = y0 * SUB;
+		int const search_rows = (y1 - y0 + 1) * SUB;
+		run_rows(search_rows, 16, [&](int r_begin, int r_end) {
+			for (int y = search_y0 + r_begin; y < search_y0 + r_end; ++y) {
+				for (int x = x0 * SUB; x < (x1 + 1) * SUB; ++x) {
+					size_t const cell = cell_at(x / SUB, y / SUB);
+					if (close[cell] == 0 || on_map[cell] == 0) {
+						continue;
+					}
+					int const mx = x * 2;		// The texel's middle is the corner between the mask's texels mx, mx + 1 and my, my + 1.
+					int const my = y * 2;
+					int parts = 0;
+					for (int k = 0; k < 4; ++k) {
+						parts += mask[size_t(mx + k % 2) + size_t(my + k / 2) * size_t(mask_n)] != 0 ? 1 : 0;
+					}
+					bool const water = parts >= 2;
+					std::vector<int8_t> const & other = to_other[water ? 0 : 1];
+					int best = 4 * WINDOW * WINDOW;		// Twice the distance in the mask's texels, squared.
+					int best_x = -1;
+					int best_y = -1;
+					for (int k = 0; k < WINDOW && (2 * k + 1) * (2 * k + 1) < best; ++k) {
+						for (int side = 0; side < 2; ++side) {
+							int const ry = (side == 0) ? my + 1 + k : my - k;
+							if (ry < row0 || ry >= row1) {
+								continue;
+							}
+							int const offset = other[size_t(x - x0 * SUB) + size_t(ry - row0) * size_t(columns)];
+							int const d = (2 * offset + 1) * (2 * offset + 1) + (2 * k + 1) * (2 * k + 1);
+							if (offset != NONE && d < best) {
+								best = d;
+								best_x = mx + 1 + offset;
+								best_y = ry;
+							}
 						}
 					}
+					size_t const at = size_t(x) + size_t(y - dist_ty0) * size_t(out_n);
+					float const away = (best_x >= 0) ? std::max((std::sqrt(float(best)) - 1.0f) * (0.5f / float(MASK_SUB)), 0.0f) : float(WINDOW) / float(MASK_SUB);
+					bank[at] = !water ? float(steep[cell]) : ((best_x >= 0) ? float(steep[cell_at(best_x / MASK_SUB, best_y / MASK_SUB)]) : 0.0f);
+					distance[at] = (water ? away : -away) + shift + (steep_shift - shift) * bank[at] * (1.0f / 255.0f);
 				}
-				size_t const at = size_t(x) + size_t(y) * size_t(out_n);
-				float const away = (best_x >= 0) ? std::max((std::sqrt(float(best)) - 1.0f) * (0.5f / float(MASK_SUB)), 0.0f) : float(WINDOW) / float(MASK_SUB);
-				bank[at] = !water ? float(steep[cell]) : ((best_x >= 0) ? float(steep[cell_at(best_x / MASK_SUB, best_y / MASK_SUB)]) : 0.0f);
-				distance[at] = (water ? away : -away) + shift + (steep_shift - shift) * bank[at] * (1.0f / 255.0f);
 			}
-		}
+		});
 	}
 
 	// The mask's steps are a quarter of a cell: a soft mean over a cell rounds them off.
-	out.assign(size_t(out_n) * size_t(out_n) * 4u, 0);
-	for (int y = 0; y < out_n; ++y) {
-		for (int x = 0; x < out_n; ++x) {
-			size_t const at = size_t(x) + size_t(y) * size_t(out_n);
-			size_t const cell = cell_at(x / SUB, y / SUB);
-			float sum = distance[at];
-			float hard = bank[at];
-			if (close[cell] != 0) {
-				sum = 0.0f;
-				hard = 0.0f;
-				for (int k = 0; k < 9; ++k) {
-					int const dx = k % 3 - 1;
-					int const dy = k / 3 - 1;
-					size_t const j = size_t(std::clamp(x + dx, 0, out_n - 1)) + size_t(std::clamp(y + dy, 0, out_n - 1)) * size_t(out_n);
-					float const w = float((2 - std::abs(dx)) * (2 - std::abs(dy))) * (1.0f / 16.0f);
-					sum += distance[j] * w;
-					hard += bank[j] * w;
-				}
-			}
-			out[at * 4u] = Distance_Byte(sum);
-			out[at * 4u + 1u] = wide[cell];
-			out[at * 4u + 2u] = uint8_t(std::clamp(hard + 0.5f, 0.0f, 255.0f));
-		}
+	if (!partial) {
+		out.assign(size_t(out_n) * size_t(out_n) * 4u, 0);
 	}
+	int const out_ty0 = out_cy0 * SUB;
+	int const out_ty1 = (out_cy1 + 1) * SUB;
+	run_rows(out_ty1 - out_ty0, 32, [&](int r_begin, int r_end) {
+		for (int y = out_ty0 + r_begin; y < out_ty0 + r_end; ++y) {
+			for (int x = 0; x < out_n; ++x) {
+				size_t const at_out = size_t(x) + size_t(y) * size_t(out_n);
+				size_t const at_d = size_t(x) + size_t(y - dist_ty0) * size_t(out_n);
+				size_t const cell = cell_at(x / SUB, y / SUB);
+				float sum = distance[at_d];
+				float hard = bank[at_d];
+				if (close[cell] != 0) {
+					sum = 0.0f;
+					hard = 0.0f;
+					for (int k = 0; k < 9; ++k) {
+						int const dx = k % 3 - 1;
+						int const dy = k / 3 - 1;
+						int const ny = std::clamp(y + dy, 0, out_n - 1);
+						size_t const j = size_t(std::clamp(x + dx, 0, out_n - 1)) + size_t(ny - dist_ty0) * size_t(out_n);
+						float const w = float((2 - std::abs(dx)) * (2 - std::abs(dy))) * (1.0f / 16.0f);
+						sum += distance[j] * w;
+						hard += bank[j] * w;
+					}
+				}
+				out[at_out * 4u] = Distance_Byte(sum);
+				out[at_out * 4u + 1u] = wide[cell];
+				out[at_out * 4u + 2u] = uint8_t(std::clamp(hard + 0.5f, 0.0f, 255.0f));
+				out[at_out * 4u + 3u] = 0;
+			}
+		}
+	});
+}
+
+
+inline void Build(int n, uint8_t const * mask, uint8_t const * on_map, uint8_t const * wide, uint8_t const * steep, float shift, float steep_shift, std::vector<uint8_t> & out)
+{
+	Build_Banded(n, mask, on_map, wide, steep, shift, steep_shift, out, -1, -1,
+		[](int rows, int /*min_rows*/, auto && fn) {
+			if (rows > 0) {
+				fn(0, rows);
+			}
+		});
 }
 
 

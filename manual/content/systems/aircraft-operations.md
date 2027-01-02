@@ -31,6 +31,12 @@ A move order given with the queue-move key held adds a point to the route of an 
 
 A carryall sent to pick up a vehicle lifts it before flying on to the points queued after it.
 
+## Carryall water pickup and drop-off
+
+Under the Definitive rules, a carryall ordered to pick up a friendly vehicle on open water descends to a hover-safe pickup altitude (raised above hovering units such as `HVR` and `LIMPET` and capped below `FlightLevel`) instead of refusing the landing. Habitat-locked wildlife, sinking or falling units, units in tunnels or weapons factories, and units underneath a bridge cannot be picked up; units resting on top of a bridge deck can. After latching a vehicle over open water with no queued destination, the carryall climbs to cruise altitude and holds hover indefinitely until ordered elsewhere. Empty carryalls ordered onto empty open water still refuse to land.
+
+Carryall landing-zone checks and self-deploy legality evaluate the carried vehicle's own movement type and zone. Amphibious, hover, and non-locked naval (`SPEED_FLOAT`) units can be dropped directly onto open water, land-only vehicles redirect to the nearest legal shore cell and show `ACTION_NO_DEPLOY` over water, and water-only naval units cannot be dropped onto land or bridge decks.
+
 ## Ordering an aircraft to a busy dock
 
 A helipad, airstrip or depot that is serving another aircraft still accepts an order to dock. The aircraft goes to another free dock that takes its type. When there is none, it lands beside the one it was sent to and docks once that is free. The aircraft already there is not moved, and nothing orders several that wait.

@@ -32,6 +32,12 @@
 
 namespace tc32 {
 
+// Optional worker policy hooks registered by engine code (keeps tc32 standalone for unit tests).
+struct WorkerHooks {
+    void (*OnStart)(void) = nullptr;
+    void (*RunWork)(void (*fn)(void*), void* ctx) = nullptr;
+};
+
 struct TcSpriteFile : Tc32File {
     std::string path;
     std::vector<uint32_t> offsets;
@@ -148,6 +154,8 @@ public:
     static size_t SignStandInBytes();
     // Ends the side threads (at exit); Ask starts them again.
     static void StopBuilding();
+    // Registers worker configuration / quota hooks and optional worker cap (0 keeps default).
+    static void SetWorkerHooks(WorkerHooks hooks, unsigned max_workers = 0);
     // Records that a frame's texels were uploaded to the GPU page (eligible to be evicted from RAM first).
     void NoteUploaded(int i, int scale) const;
     // Marks all cached 2x/4x frames as no longer on the GPU page (when the page is emptied or resized).
@@ -243,6 +251,7 @@ public:
     // disk. With one, FindForDraw reads HD art on a background thread; without one (tests, no HD folder) everything is read at once.
     typedef bool (*LocateFn)(const char* hd_name, std::string& path);
     void SetLocator(LocateFn fn) { std::lock_guard lock(mutex_); locate_ = fn; }
+    void SetWorkerHooks(WorkerHooks hooks) { std::lock_guard queue(async_mutex_); async_hooks_ = hooks; }
     // For each theatre the file extension of its art, then those of the theatres it builds on.
     void SetTheaters(std::vector<std::vector<std::string>> chains) { theaters_ = std::move(chains); }
     struct Reading {
@@ -263,9 +272,15 @@ public:
     // The same for a frame being drawn (Draw_Shape), frame_hint the frame wanted. HD art not read yet that a locator (SetLocator)
     // finds on disk is read on a background thread instead: null until it is ready (IsPending), and the 8-bit frame is drawn meanwhile.
     const TcSprite* FindForDraw(const void* shp_mem, bool hd, int theater, int form, int frame_hint);
+    // Standalone .TC32 lookup by art filename (e.g. "NEON01.SHP", "NEON01.TKY", or "SPRITES\\NEON01.TC32") without a paired .SHP carrier.
+    const TcSprite* FindByName(const char* art_filename, bool hd, int theater, int form = 0);
+    // Synthesizes a persistent 0-pixel 8-byte ShapeSet header stub ({Flags=0, W, H, Count}) backed by a standalone .TC32 when no .SHP is on disk.
+    const void* SynthesizeStub(const char* shp_filename, bool hd, int theater);
     // Whether the art of this SHP is being read in the background now (FindForDraw): a null from it is no answer yet. That is its HD
     // art, or its plain sidecar when it was asked for early (ReadAhead).
     bool IsPending(const void* shp_mem) const;
+    // Prioritizes and waits (without spinning) until shp_mem's pending background read completes or max_ms elapses.
+    bool WaitPending(const void* shp_mem, int max_ms = 2000);
     // Reads the plain sidecar of this SHP, a file at this path, in the background, so that the first draw need not wait for it.
     void ReadAhead(const std::string& shp, const std::string& path);
     // The same for the HD art of an SHP that need not be loaded yet, found with the locator. False when it has none: its plain one counts.
@@ -454,6 +469,10 @@ private:
     std::unordered_set<std::string> refused_;           // Likewise, without a folder.
     std::unordered_map<std::string, int> hd_files_;     // HD files read so far -> index in sprites_, or -1.
     std::vector<std::unique_ptr<TcSprite>> sprites_;    // The HD art read. Null where the art was given back.
+    struct StubHeader {
+        short header[4] = {};
+    };
+    std::unordered_map<std::string, std::unique_ptr<StubHeader>> stubs_; // 0-pixel ShapeSet header stubs for standalone .TC32 sprites.
     int kept_theater_ = NOT_YET;                        // What ReleaseHd last left the HD art for.
     bool kept_hd_ = true;
 
@@ -467,10 +486,12 @@ private:
     // Shared with the background reader; it takes no other lock of the registry.
     std::mutex async_mutex_;
     std::condition_variable async_wake_;
+    std::condition_variable async_done_cv_;
     std::deque<std::unique_ptr<AsyncJob>> async_todo_;
     std::vector<std::unique_ptr<AsyncJob>> async_done_;
     std::atomic<bool> has_completed_async_{false};      // !async_done_.empty(), for PollAsyncIfDone without the lock.
     bool async_stop_ = false;
+    WorkerHooks async_hooks_;
     std::thread async_worker_;
 };
 

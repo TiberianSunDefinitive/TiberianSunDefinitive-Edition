@@ -12,17 +12,14 @@
 #include "renderprep.h"
 
 #include "_rules.h"
+#include "bgpolicy.h"
 #include "ccini.h"
+#include "cputopo.h"
 #include "dbgprint.h"
 #include "renderjobs.h"
 
 #include <algorithm>
-#include <vector>
-
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include <cwchar>
 
 
 namespace RenderPrep {
@@ -36,85 +33,24 @@ bool _WalksShared = true;
 bool _TerrainJobs = true;
 bool _LightJobs = true;
 bool _ScanJobs = true;
+bool _WaterFieldJobs = true;
+bool _FlipBeforePost = true;
+bool _D3D12BatchKicks = true;
+bool _D3D12TiledStreaming = true;
+bool _D3D12AsyncCopy = true;
 bool _CacheCoresWanted = true;
-std::vector<ULONG> _CacheCores;		// CPU set ids; empty = no preference. Filled before the other threads start.
-
-
-// The CPU sets that share a third level cache at least twice as large as another group's, on one kind of core only.
-std::vector<ULONG> Find_Cache_Cores(void)
-{
-	typedef BOOL (WINAPI * GetCpuSetsFn)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
-	HMODULE const kernel = GetModuleHandleA("kernel32.dll");
-	GetCpuSetsFn const get_sets = kernel != NULL ? (GetCpuSetsFn)GetProcAddress(kernel, "GetSystemCpuSetInformation") : NULL;
-	DWORD size = 0;
-	GetLogicalProcessorInformationEx(RelationCache, NULL, &size);
-	if (get_sets == NULL || size == 0) {
-		return(std::vector<ULONG>());
-	}
-	std::vector<BYTE> caches(size);
-	if (!GetLogicalProcessorInformationEx(RelationCache, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)caches.data(), &size)) {
-		return(std::vector<ULONG>());
-	}
-
-	DWORD largest = 0;
-	DWORD smallest = MAXDWORD;
-	GROUP_AFFINITY where = {};
-	for (DWORD at = 0; at < size; ) {
-		SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX const & entry = *(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX const *)&caches[at];
-		if (entry.Cache.Level == 3) {
-			smallest = std::min(smallest, entry.Cache.CacheSize);
-			if (entry.Cache.CacheSize > largest) {
-				largest = entry.Cache.CacheSize;
-				where = entry.Cache.GroupMask;
-			}
-		}
-		at += entry.Size;
-	}
-	if (largest == 0 || largest / 2 < smallest) {
-		return(std::vector<ULONG>());
-	}
-
-	ULONG length = 0;
-	get_sets(NULL, 0, &length, GetCurrentProcess(), 0);
-	std::vector<BYTE> sets(length);
-	if (length == 0 || !get_sets((PSYSTEM_CPU_SET_INFORMATION)sets.data(), length, &length, GetCurrentProcess(), 0)) {
-		return(std::vector<ULONG>());
-	}
-	std::vector<ULONG> found;
-	int kind = -1;
-	for (ULONG at = 0; at < length; ) {
-		SYSTEM_CPU_SET_INFORMATION const & entry = *(SYSTEM_CPU_SET_INFORMATION const *)&sets[at];
-		if (entry.Type == CpuSetInformation) {
-			if (kind >= 0 && kind != entry.CpuSet.EfficiencyClass) {
-				return(std::vector<ULONG>());
-			}
-			kind = entry.CpuSet.EfficiencyClass;
-			if (entry.CpuSet.Group == where.Group && ((where.Mask >> entry.CpuSet.LogicalProcessorIndex) & 1) != 0) {
-				found.push_back(entry.CpuSet.Id);
-			}
-		}
-		at += entry.Size;
-	}
-	// Too few for the game, the renderer and the workers together: the scheduler does better alone.
-	return(found.size() >= 12 ? found : std::vector<ULONG>());
-}
+bool _HybridCoresWanted = true;
+int _BgQuotaPlay = -1;
+int _BgQuotaLoad = -1;
 
 
 void Worker_Start_Up(int index)
 {
-	// Naming is optional (Windows 10 and later); the stack guarantee lets the exception report run
-	// after a stack overflow on this thread.
-	typedef HRESULT (WINAPI * SetThreadDescriptionFn)(HANDLE, PCWSTR);
-	HMODULE const kernel = GetModuleHandleA("kernel32.dll");
-	SetThreadDescriptionFn const set_name = kernel != NULL ? (SetThreadDescriptionFn)GetProcAddress(kernel, "SetThreadDescription") : NULL;
-	if (set_name != NULL) {
-		wchar_t name[48];
-		wsprintfW(name, L"OpenTS render job %d", index);
-		set_name(GetCurrentThread(), name);
-	}
-	ULONG guarantee = 64 * 1024;
-	SetThreadStackGuarantee(&guarantee);
-	Prefer_Cache_Cores();
+	wchar_t name[48];
+	std::swprintf(name, 48, L"OpenTS render job %d", index);
+	CpuTopo::Set_Thread_Name(name);
+	CpuTopo::Set_Thread_Stack_Guarantee(64u * 1024u);
+	Prefer_Primary_Cores();
 }
 
 }	// namespace
@@ -130,44 +66,73 @@ void Configure(void)
 		_TerrainJobs = ConfigINI.Get_Bool("Debug", "TerrainJobs", true);
 		_LightJobs = ConfigINI.Get_Bool("Debug", "LightJobs", true);
 		_ScanJobs = ConfigINI.Get_Bool("Debug", "ScanJobs", true);
+		_WaterFieldJobs = ConfigINI.Get_Bool("Debug", "WaterFieldJobs", true);
+		_FlipBeforePost = ConfigINI.Get_Bool("Debug", "FlipBeforePost", true);
+		_D3D12BatchKicks = ConfigINI.Get_Bool("Debug", "D3D12BatchKicks", true);
+		_D3D12TiledStreaming = ConfigINI.Get_Bool("Debug", "D3D12TiledStreaming", true);
+		_D3D12AsyncCopy = ConfigINI.Get_Bool("Debug", "D3D12AsyncCopy", true);
 		_CacheCoresWanted = ConfigINI.Get_Bool("Debug", "CacheCores", true);
-		if (_CacheCoresWanted) {
-			_CacheCores = Find_Cache_Cores();
-		}
-		Prefer_Cache_Cores();
+		_HybridCoresWanted = ConfigINI.Get_Bool("Debug", "HybridCores", true);
+		_BgQuotaPlay = ConfigINI.Get_Int("Debug", "BgQuotaPlay", -1);
+		_BgQuotaLoad = ConfigINI.Get_Int("Debug", "BgQuotaLoad", -1);
+
+		CpuTopo::PlanOptions options;
+		options.UseCacheCores = _CacheCoresWanted;
+		options.UseHybridCores = _HybridCoresWanted;
+		CpuTopo::Set_Options(options);
+		BgQuota::Configure_From_Topology(_BgQuotaPlay, _BgQuotaLoad);
+		Prefer_Primary_Cores();
+	}
+
+	CpuTopo::Plan const topo = CpuTopo::Current();
+
+	if (!AsyncDecode::Running()) {
+		AsyncDecode::Start(topo.AsyncDecodeWorkers);
 	}
 
 	if (RenderJobs::Worker_Count() == 0) {
 		RenderJobs::Config config;
-		config.Workers = _JobsWanted ? RenderJobs::Pool_Size(RenderJobs::Hardware_Threads()) : 0;
+		config.Workers = _JobsWanted ? topo.RenderJobsWorkers : 0;
 		if (_ThreadCap >= 0) {
 			config.Workers = std::min(config.Workers, _ThreadCap);
 		}
 		config.On_Start = Worker_Start_Up;
 		RenderJobs::Start(config);
 	}
-	DebugString("RenderJobs: %d worker thread(s), walk share %d, terrain jobs %d, light jobs %d, scan jobs %d, cache cores %d\n",
-		RenderJobs::Worker_Count(), _WalksShared ? 1 : 0, _TerrainJobs ? 1 : 0, _LightJobs ? 1 : 0, _ScanJobs ? 1 : 0, (int)_CacheCores.size());
+
+	BgQuota::Limits const active = BgQuota::Active_Limits();
+	DebugString(
+		"RenderJobs: %d worker(s), topo P=%dp/%dt B=%dp/%dt total=%dp/%dt pinP=%d pinB=%d eco=%d, "
+		"walk share %d, terrain %d, light %d, scan %d, water %d, flipBeforePost %d, d3d12BatchKicks %d, "
+		"d3d12Tiled %d, d3d12AsyncCopy %d, bgQuota(fast=%d heavy=%d) asyncDecode=%d\n",
+		RenderJobs::Worker_Count(),
+		topo.PrimaryPhysicalCores, topo.PrimaryLogicalThreads,
+		topo.BackgroundPhysicalCores, topo.BackgroundLogicalThreads,
+		topo.TotalPhysicalCores, topo.TotalLogicalThreads,
+		topo.PinPrimaryToCluster ? 1 : 0, topo.PinBackgroundToCluster ? 1 : 0, topo.AllowPlayEcoQos ? 1 : 0,
+		_WalksShared ? 1 : 0, _TerrainJobs ? 1 : 0, _LightJobs ? 1 : 0, _ScanJobs ? 1 : 0,
+		_WaterFieldJobs ? 1 : 0, _FlipBeforePost ? 1 : 0, _D3D12BatchKicks ? 1 : 0,
+		_D3D12TiledStreaming ? 1 : 0, _D3D12AsyncCopy ? 1 : 0,
+		active.FastBg, active.HeavyCpu, AsyncDecode::Worker_Count());
+}
+
+
+void Prefer_Primary_Cores(void)
+{
+	CpuTopo::Apply_Primary_Cpu_Sets();
 }
 
 
 void Prefer_Cache_Cores(void)
 {
-	typedef BOOL (WINAPI * SetThreadCpuSetsFn)(HANDLE, ULONG const *, ULONG);
-	if (_CacheCores.empty()) {
-		return;
-	}
-	HMODULE const kernel = GetModuleHandleA("kernel32.dll");
-	SetThreadCpuSetsFn const set_sets = kernel != NULL ? (SetThreadCpuSetsFn)GetProcAddress(kernel, "SetThreadSelectedCpuSets") : NULL;
-	if (set_sets != NULL) {
-		set_sets(GetCurrentThread(), _CacheCores.data(), (ULONG)_CacheCores.size());
-	}
+	Prefer_Primary_Cores();
 }
 
 
 void Shutdown(void)
 {
 	RenderJobs::Stop();
+	AsyncDecode::Stop();
 }
 
 
@@ -192,6 +157,36 @@ bool Light_Jobs(void)
 bool Scan_Jobs(void)
 {
 	return(_ScanJobs);
+}
+
+
+bool Water_Field_Jobs(void)
+{
+	return(_WaterFieldJobs);
+}
+
+
+bool Flip_Before_Post(void)
+{
+	return(_FlipBeforePost);
+}
+
+
+bool D3D12_Batch_Kicks(void)
+{
+	return(_D3D12BatchKicks);
+}
+
+
+bool D3D12_Tiled_Streaming(void)
+{
+	return(_D3D12TiledStreaming);
+}
+
+
+bool D3D12_Async_Copy(void)
+{
+	return(_D3D12AsyncCopy);
 }
 
 }	// namespace RenderPrep

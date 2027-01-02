@@ -166,9 +166,12 @@ void Test_Stamp_List()
 	Check(SaveStamps::Urban_Civilians_WaveE + 1 == SaveStamps::Tile_Allow_Building, "0x000275 and 0x000276 are consecutive");
 	Check(SaveStamps::Tile_Allow_Building + 1 == SaveStamps::Badlands_Flood, "0x000276 and 0x000277 are consecutive");
 	Check(SaveStamps::Badlands_Flood + 1 == SaveStamps::Building_Level, "0x000277 and 0x000278 are consecutive");
-	Check(SaveStamps::Turns_Posts_Pads == 0x000279 && SaveStamps::Newest == SaveStamps::Turns_Posts_Pads
+	Check(SaveStamps::Turns_Posts_Pads == 0x000279 && SaveStamps::Newest > SaveStamps::Turns_Posts_Pads
 		&& SaveStamps::Is_Known(SaveStamps::Turns_Posts_Pads), "turns, guard posts and pads take stamp 0x000279");
 	Check(SaveStamps::Building_Level + 1 == SaveStamps::Turns_Posts_Pads, "0x000278 and 0x000279 are consecutive");
+	Check(SaveStamps::Urban_Director == 0x00027A && SaveStamps::Newest == SaveStamps::Urban_Director
+		&& SaveStamps::Is_Known(SaveStamps::Urban_Director), "urban director and geofencing take stamp 0x00027A");
+	Check(SaveStamps::Turns_Posts_Pads + 1 == SaveStamps::Urban_Director, "0x000279 and 0x00027A are consecutive");
 	Check(SaveStamps::Audit_State_And_CRC + 1 == SaveStamps::Tertiary_Contact && SaveStamps::Is_Known(SaveStamps::Tertiary_Contact), "saves of 0x000266 load");
 	Check(SaveStamps::Modern_Queues_And_Start_Options + 1 == SaveStamps::Audit_State_And_CRC && SaveStamps::Is_Known(SaveStamps::Audit_State_And_CRC), "saves of 0x000265 load");
 	Check(SaveStamps::Wide_Tube_Sight + 1 == SaveStamps::Passenger_Size && SaveStamps::Is_Known(SaveStamps::Passenger_Size), "saves of 0x000254 load");

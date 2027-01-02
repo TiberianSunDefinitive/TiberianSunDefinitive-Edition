@@ -244,6 +244,74 @@ namespace
 		EXPECT(AIBase::Footprint_Blocks_Exit_Lane(12, 12, 1, 1, AIBase::ExitKind::NOD_BARRACKS, 10, 10, 3, 2, 3));
 		EXPECT(!AIBase::Footprint_Blocks_Exit_Lane(10, 12, 2, 2, AIBase::ExitKind::NOD_BARRACKS, 10, 10, 3, 2, 3));
 
+		// Refinery (4x3 at 20,30): 3-row East dock corridor [24..26, 30..32] matching HarvWait::Lane_Of (9 cells).
+		int rx[AIBase::MAX_LANE_CELLS] = {};
+		int ry[AIBase::MAX_LANE_CELLS] = {};
+		int const n_ref = AIBase::Exit_Lane_Cells(AIBase::ExitKind::REFINERY, 20, 30, 4, 3, 3, rx, ry, AIBase::MAX_LANE_CELLS);
+		EXPECT(n_ref == 9);
+		EXPECT(rx[0] == 24 && ry[0] == 30);
+		EXPECT(rx[1] == 24 && ry[1] == 31);
+		EXPECT(rx[2] == 24 && ry[2] == 32);
+		EXPECT(rx[8] == 26 && ry[8] == 32);
+		// Candidate structure overlapping any cell in [24..26, 30..32] blocks Refinery dock corridor.
+		EXPECT(AIBase::Footprint_Blocks_Exit_Lane(24, 32, 2, 2, AIBase::ExitKind::REFINERY, 20, 30, 4, 3, 3));
+		EXPECT(AIBase::Footprint_Blocks_Exit_Lane(26, 30, 2, 2, AIBase::ExitKind::REFINERY, 20, 30, 4, 3, 3));
+		// Candidate structure north or west of Refinery does not block East dock corridor.
+		EXPECT(!AIBase::Footprint_Blocks_Exit_Lane(20, 27, 3, 3, AIBase::ExitKind::REFINERY, 20, 30, 4, 3, 3));
+		EXPECT(!AIBase::Footprint_Blocks_Exit_Lane(27, 30, 2, 3, AIBase::ExitKind::REFINERY, 20, 30, 4, 3, 3));
+
+		// Lane-tip 1-cell NRD1 pinch detection (< 2 passable orthogonal exits from lane tip).
+		int ex[8] = {};
+		int ey[8] = {};
+		int const n_wf_ex = AIBase::Exit_Lane_Tip_Exits(AIBase::ExitKind::WEAPONS_FACTORY, 20, 30, 4, 3, 3, ex, ey, 8);
+		EXPECT(n_wf_ex == 3);
+		EXPECT(ex[0] == 27 && ey[0] == 31);
+		EXPECT(ex[1] == 26 && ey[1] == 30);
+		EXPECT(ex[2] == 26 && ey[2] == 32);
+		int const n_ref_ex = AIBase::Exit_Lane_Tip_Exits(AIBase::ExitKind::REFINERY, 20, 30, 4, 3, 3, ex, ey, 8);
+		EXPECT(n_ref_ex == 5);
+		EXPECT(ex[0] == 27 && ey[0] == 30);
+		EXPECT(ex[3] == 26 && ey[3] == 29);
+		EXPECT(ex[4] == 26 && ey[4] == 33);
+		EXPECT(AIBase::Exit_Lane_Tip_Pinched(0));
+		EXPECT(AIBase::Exit_Lane_Tip_Pinched(1));		// 1-cell NRD1 alley pinch
+		EXPECT(!AIBase::Exit_Lane_Tip_Pinched(2));		// NRD2 boulevard / T-junction
+		EXPECT(!AIBase::Exit_Lane_Tip_Pinched(3));		// Open ground
+		EXPECT(AIBase::EXPAND_MIN_BUILDABLE_CELLS == 16 && AIBase::EXPAND_BUILDABLE_RADIUS == 6);
+		EXPECT(AIBase::RECORD_VERSION == 1u);
+
+		// Two-tier LayoutReject: URBAN_SOFT (road overlap/rail proximity) always beats EXIT_HARD (factory exit block).
+		EXPECT(AIBase::Combine_Layout_Reject(AIBase::LayoutReject::NONE, AIBase::LayoutReject::URBAN_SOFT) == AIBase::LayoutReject::URBAN_SOFT);
+		EXPECT(AIBase::Combine_Layout_Reject(AIBase::LayoutReject::URBAN_SOFT, AIBase::LayoutReject::EXIT_HARD) == AIBase::LayoutReject::EXIT_HARD);
+		EXPECT(!AIBase::Better_Layout_Fallback(false, AIBase::LayoutReject::NONE, AIBase::LayoutReject::NONE));
+		EXPECT(AIBase::Better_Layout_Fallback(false, AIBase::LayoutReject::NONE, AIBase::LayoutReject::EXIT_HARD));
+		EXPECT(AIBase::Better_Layout_Fallback(true, AIBase::LayoutReject::EXIT_HARD, AIBase::LayoutReject::URBAN_SOFT));
+		EXPECT(!AIBase::Better_Layout_Fallback(true, AIBase::LayoutReject::URBAN_SOFT, AIBase::LayoutReject::EXIT_HARD));
+		EXPECT(!AIBase::Better_Layout_Fallback(true, AIBase::LayoutReject::URBAN_SOFT, AIBase::LayoutReject::URBAN_SOFT));
+		EXPECT(!AIBase::Better_Layout_Fallback(true, AIBase::LayoutReject::EXIT_HARD, AIBase::LayoutReject::EXIT_HARD));
+
+		// Centralized Is_Walkable_Bridge_For: standard bridges allow ground/train (not ships); elevated rail is train-only.
+		EXPECT(!AIBase::Is_Walkable_Bridge_For(false, false, false, false));
+		EXPECT(!AIBase::Is_Walkable_Bridge_For(false, true, true, false));
+		EXPECT(AIBase::Is_Walkable_Bridge_For(true, false, false, false));
+		EXPECT(AIBase::Is_Walkable_Bridge_For(true, false, true, false));
+		EXPECT(!AIBase::Is_Walkable_Bridge_For(true, false, false, true));
+		EXPECT(!AIBase::Is_Walkable_Bridge_For(true, true, false, false));
+		EXPECT(AIBase::Is_Walkable_Bridge_For(true, true, true, false));
+		EXPECT(!AIBase::Is_Walkable_Bridge_For(true, true, true, true));
+
+		// Garrison-aware AIKnowControl danger risk & selective cover garrison cap (Cargo < 3).
+		EXPECT(AIBase::Building_Danger_Risk(0, 120, false) == 0);
+		EXPECT(AIBase::Building_Danger_Risk(0, 120, true) == 120);
+		EXPECT(AIBase::Building_Danger_Risk(0, 0, true) == 1);
+		EXPECT(AIBase::Building_Danger_Risk(45, 0, false) == 45);
+		EXPECT(AIBase::Building_Danger_Risk(45, 60, true) == 105);
+		EXPECT(AIBase::Cover_Garrison_Has_Room(0));
+		EXPECT(AIBase::Cover_Garrison_Has_Room(2));
+		EXPECT(!AIBase::Cover_Garrison_Has_Room(3));
+		EXPECT(!AIBase::Cover_Garrison_Has_Room(5));
+		EXPECT(!AIBase::Cover_Garrison_Has_Room(-1));
+
 		// AA quadrant spread picks the allowed quadrant with fewest AA structures, tie-breaking by AA value.
 		int const aa_count[4] = { 2, 1, 0, 1 };
 		int const aa_val[4] = { 70, 35, 0, 20 };

@@ -71,6 +71,23 @@ class Tc32FormScope
 		int Before;
 };
 
+// While it lives on the calling thread, Tc32_Draw_Sprite resolves HD sidecars synchronously instead of queuing
+// background disk reads and falling back to 8-bit SHPs (used by MapPreviewClass::Create_Rendered_Preview).
+class Tc32SyncScope
+{
+	public:
+		Tc32SyncScope(void);
+		~Tc32SyncScope(void);
+
+		Tc32SyncScope(Tc32SyncScope const &) = delete;
+		Tc32SyncScope & operator=(Tc32SyncScope const &) = delete;
+
+		static bool Active(void);
+
+	private:
+		bool Before;
+};
+
 // Gives back the HD art of theatres the map in play does not build on, and every sidecar while [Video] HdArtwork is off; the Classic 1999
 // mode alone keeps them. For the start of a frame.
 // True when art went: whoever knows its frames by their address must forget them.

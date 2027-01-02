@@ -43,7 +43,7 @@ std::vector<Rule> const & Rules(void)
 		{"wallclock", std::regex(R"(\b(timeGetTime|GetTickCount|GetTickCount64|QueryPerformanceCounter|steady_clock|system_clock|high_resolution_clock|GetSystemTime|GetLocalTime|GetSystemTimeAsFileTime)\b|\btime\s*\(\s*(NULL|0|nullptr)\s*\)|\bclock\s*\(\s*\))")},
 		{"clibrandom", std::regex(R"(\b(rand|srand)\s*\()")},
 		{"pointerkey", std::regex(R"(\b(unordered_)?(multi)?(map|set)\s*<\s*(const\s+)?[A-Za-z_][A-Za-z0-9_:]*\s*(const\s*)?\*)")},
-		{"threads", std::regex(R"(\b(std::thread|std::jthread|std::async|std::atomic\w*|CreateThread|_beginthread|_beginthreadex|thread_local)\b)")},
+		{"threads", std::regex(R"(\b(std::thread|std::jthread|std::async|std::atomic\w*|CreateThread|_beginthread|_beginthreadex|thread_local|RenderJobs::Run)\b)")},
 	};
 	return(rules);
 }
@@ -100,7 +100,7 @@ Counts Scan(fs::path const & root)
 			continue;
 		}
 		std::string const extension = entry.path().extension().string();
-		if (extension != ".cpp" && extension != ".h" && extension != ".hh") {
+		if (extension != ".cpp" && extension != ".h" && extension != ".hh" && extension != ".hpp") {
 			continue;
 		}
 		std::string const relative = fs::relative(entry.path(), root).generic_string();

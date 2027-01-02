@@ -439,7 +439,7 @@ GpuMeshPose::Mat34 To_Mat34(Matrix3D const & m)
 
 bool Enabled(void)
 {
-	return(GpuSprite_Skip_Cpu && GpuTerrain_True_Colour_Frame());
+	return(Vehicle3D::Enabled());
 }
 
 struct VoxelAnimModelCache
@@ -771,8 +771,9 @@ void Resolve_Transport_Model_Name(UnitClass const & unit, char (&out_name)[32])
 	char water_name[32];
 	bool const on_water = !unit.IsOnBridge && unit.HeightAGL == 0
 		&& Map.Is_Valid(unit.Get_Coord().As_Cell()) && Map[unit.Get_Coord().As_Cell()].Land_Type() == LAND_WATER;
-	if (on_water && unit.Class->IsWaterAlt && unit.Class->WaterVoxel.VoxLib != NULL
-		&& VoxelAlt::Format_Part_Name(base, "W", water_name, sizeof(water_name))) {
+	if (on_water && unit.Class->IsWaterAlt
+		&& VoxelAlt::Format_Part_Name(base, "W", water_name, sizeof(water_name))
+		&& (unit.Class->WaterVoxel.VoxLib != NULL || GpuMesh_Has_Model(water_name))) {
 		base = water_name;
 	}
 	char const * const looked = Vehicle3D::Look(unit, base);
@@ -1770,6 +1771,25 @@ char const * Resolve_Look(TechnoClass const & object, char const * model)
 }	// namespace
 
 
+bool Vehicle3D::Enabled(void)
+{
+	return(GpuSprite_Skip_Cpu && GpuTerrain_True_Colour_Frame());
+}
+
+
+bool Vehicle3D::Has_Candidate(TechnoTypeClass const & type)
+{
+	if (!Enabled() || !type.IsVoxel || !GpuMesh_Available()) {
+		return(false);
+	}
+	char const * const name = type.Graphic_Name();
+	if (name == nullptr || name[0] == '\0') {
+		return(false);
+	}
+	return(GpuMesh_Has_Model(name) || GpuMesh_Is_Coming(name));
+}
+
+
 char const * Vehicle3D::Look(TechnoClass const & object, char const * model)
 {
 	if (!Enabled()) {
@@ -1792,7 +1812,7 @@ bool Vehicle3D::Stands_In(FootClass const & object, char const * model)
 
 bool Vehicle3D::Takes_Over(FootClass const & object, char const * model)
 {
-	return(!GpuSprite_Ghost_Open() && GpuMesh_Has_Room() && Stands_In(object, model));
+	return(GpuMesh_Has_Room() && Stands_In(object, model));
 }
 
 
@@ -1902,7 +1922,7 @@ ShapeSet const * Vehicle3D::Buildup_Shape(BuildingClass const & building, ShapeS
 bool Vehicle3D::Takes_Over(BuildingClass const & building)
 {
 	// Not whether the picture has room for another one: that may change between the building's body and its extras.
-	return(!GpuSprite_Ghost_Open() && GpuTerrain_True_Colour_Frame() && Stands_In(building));
+	return(GpuTerrain_True_Colour_Frame() && Stands_In(building));
 }
 
 
@@ -1915,6 +1935,7 @@ void Vehicle3D::Forget(int id)
 void Vehicle3D::Clear(void)
 {
 	_Machines.clear();
+	_VoxelAnimModels.clear();
 	_BeamShifts.clear();
 	_ShotShifts.clear();
 	_FlashShifts.clear();
@@ -1946,10 +1967,25 @@ bool Vehicle3D::Is_Defender(char const * model)
 }
 
 
+bool Vehicle3D::Is_Walker(char const * model)
+{
+	return(GpuMeshPose::Is_Walker(GpuMesh_Rig(model)));
+}
+
+
 bool Vehicle3D::Has_Cradle(char const * model)
 {
 	GpuMeshPose::VehicleParts const * const parts = GpuMesh_Vehicle_Parts(model);
 	return(parts != nullptr && parts->HasCradle);
+}
+
+
+bool Vehicle3D::Has_Turret(char const * model)
+{
+	if (model == nullptr || model[0] == '\0') {
+		return(false);
+	}
+	return(GpuMesh_Node(model, "turret") >= 0 || Has_Barrel(model));
 }
 
 
@@ -2027,7 +2063,19 @@ bool Vehicle3D::Draw(FootClass const & object, Placement const & at)
 		return(false);
 	}
 
-	MachineState & state = Advance(object, at, parts, (mammoth || reaper || defender) ? GpuMesh_Pivots(at.Model) : nullptr);
+	bool const ghost = GpuSprite_Ghost_Open();
+	MachineState ghost_copy;
+	if (ghost) {
+		if (MachineState const * const prev = Shown_Lately(object, 2)) {
+			ghost_copy = *prev;
+		} else {
+			ghost_copy.Owner = &object;
+			ghost_copy.Last = object.Center_Coord();
+			ghost_copy.LastYaw = float(VoxelFacing::Exact_Radian(object.PrimaryFacing.Current()));
+			ghost_copy.FlightPose = at.FlightPose;
+		}
+	}
+	MachineState & state = ghost ? ghost_copy : Advance(object, at, parts, (mammoth || reaper || defender) ? GpuMesh_Pivots(at.Model) : nullptr);
 	state.RestX = RenderInterp::DrawRestX;
 	state.RestY = RenderInterp::DrawRestY;
 	GpuMeshPose::Mat34 hull = To_Mat34(at.Hull);
@@ -2178,7 +2226,7 @@ bool Vehicle3D::Draw(FootClass const & object, Placement const & at)
 		inst.Parts = special_shown.Nodes;
 		std::copy(special_shown.Belts, special_shown.Belts + 2, inst.PartBelts);
 	}
-	bool const dying = reaper && at.Dying >= 0.0f;
+	bool const dying = !ghost && reaper && at.Dying >= 0.0f;
 	if (dying) {
 		// Its legs fold under it and it lies there until its count is over, from the pose it was hit in (walkerwreck.h).
 		if (!state.Falls) {
@@ -2222,12 +2270,13 @@ bool Vehicle3D::Draw(FootClass const & object, Placement const & at)
 			inst.ZAdjust -= 44;
 		}
 	}
-	if (!in_tube) {
+	if (!ghost && !in_tube) {
 		Stack(object, inst);
 	}
 	inst.SteppedDepthKey = float(0x8000 - at.DrawPoint.Y + inst.ZAdjust);
 	inst.Flies = object.RTTI == RTTI_AIRCRAFT || (object.IsInTransport && object.IsInLimbo);
-	inst.CastShadow = at.CastShadow && elevator_drop <= 0.5f;
+	inst.Ghost = ghost;
+	inst.CastShadow = !ghost && at.CastShadow && elevator_drop <= 0.5f;
 	if (elevator_drop > 0.0f) {
 		// What the lift has taken below the runway is out of sight.
 		inst.Floor[0] = 0.0f;
@@ -2235,13 +2284,13 @@ bool Vehicle3D::Draw(FootClass const & object, Placement const & at)
 		inst.Floor[2] = 1.0f;
 		inst.Floor[3] = 0.02f;
 	}
-	inst.GroundShadow = true;
+	inst.GroundShadow = !ghost;
 	inst.ShadowX = float(at.ShadowPoint.X) + (at.ShadowLaid ? at.ShadowRestX : state.RestX);
 	inst.ShadowY = float(at.ShadowPoint.Y) + (at.ShadowLaid ? at.ShadowRestY : state.RestY);
 	inst.ShadowZAdjust = at.ShadowZAdjust;
 	bool const on_water = object.RTTI == RTTI_UNIT && Map.In_Radar(state.Last.As_Cell()) && Map[state.Last.As_Cell()].Land_Type() == LAND_WATER;
 	bool const over_deck = object.IsOnBridge || at.OverDeck;
-	if (inst.CastShadow) {
+	if (!ghost && inst.CastShadow) {
 		Stand_On(state.Last, over_deck, inst);
 		if (!over_deck && object.RTTI == RTTI_UNIT) {
 			UnitClass const & unit = static_cast<UnitClass const &>(object);
@@ -2291,14 +2340,16 @@ bool Vehicle3D::Draw(FootClass const & object, Placement const & at)
 		inst.Ground[2] = std::sqrt(std::max(1.0f - inst.Ground[0] * inst.Ground[0] - inst.Ground[1] * inst.Ground[1], 0.0f));
 	}
 	Set_Light(object, object.Apparent_Brightness(at.Brightness), inst);
-	StealthEngineClass::Model_Look(object, inst);
+	if (!ghost) {
+		StealthEngineClass::Model_Look(object, inst);
+	}
 	if (reaper && inst.Share <= 0.7f) {
 		inst.CastShadow = false;		// The sprite's shadow goes with the second step of the fade (Draw_Object).
 	}
-	inst.Card = !in_tube && (inst.Card || at.Digging);
-	inst.CardDug = !in_tube && at.Digging;
+	inst.Card = !ghost && !in_tube && (inst.Card || at.Digging);
+	inst.CardDug = !ghost && !in_tube && at.Digging;
 	inst.CardBottom = at.PictureBottom;
-	if (!in_tube && at.Digging && at.Stand != nullptr) {
+	if (!ghost && !in_tube && at.Digging && at.Stand != nullptr) {
 		GpuMeshPose::Floor_Plane(inst.Ground, -at.Stand->GroundRise, 0.5f, inst.Floor);
 	}
 	if (in_tube) {
@@ -2306,13 +2357,13 @@ bool Vehicle3D::Draw(FootClass const & object, Placement const & at)
 		inst.RevealAlways = true;
 		inst.CastShadow = false;
 	}
-	if (!in_tube && (mammoth || reaper || defender) && !at.Leaps) {
+	if (!ghost && !in_tube && (mammoth || reaper || defender) && !at.Leaps) {
 		HullGround::Lay_Shadow(object, inst);
 	}
-	if (!GpuMesh_Add_Instance(inst, &state.Shown)) {
+	if (!GpuMesh_Add_Instance(inst, ghost ? nullptr : &state.Shown)) {
 		return(false);
 	}
-	if (in_tube) {
+	if (ghost || in_tube) {
 		return(true);
 	}
 	Action_Spot_Note(object, inst);
@@ -2420,33 +2471,43 @@ int Vehicle3D::Repair_Spark(AbstractClass const * source, Coord const & raw_pos,
 bool Vehicle3D::Draw_Limpet(UnitClass const & unit, Point2D const & xy, Rect const & clip, int brightness)
 {
 	bool const in_tube = unit.CurrentTube >= 0;
-	if (!Enabled() || GpuSprite_Ghost_Open() || !GpuMesh_Has_Room() || unit.Visual_Character() == VISUAL_HIDDEN
+	bool const ghost = GpuSprite_Ghost_Open();
+	if (!Enabled() || !GpuMesh_Has_Room() || unit.Visual_Character() == VISUAL_HIDDEN
 		|| !HiddenOutlineLogic::Allows_Tunnel_3D(in_tube, GpuSprite_Hidden_Outline_Open()) || !GpuMesh_Has_Model("LIMPED")) {
 		return(false);
 	}
-	if (_Machines.size() > 4096) {
+	MachineState ghost_copy;
+	if (ghost) {
+		if (MachineState const * const prev = Shown_Lately(unit, 2)) {
+			ghost_copy = *prev;
+		}
+	} else if (_Machines.size() > 4096) {
 		_Machines.clear();
 	}
-	MachineState & state = _Machines[unit.ID];
+	MachineState & state = ghost ? ghost_copy : _Machines[unit.ID];
 	unsigned const clock = Spawner_Render_Clock_Ms();
-	double const dt = (state.Owner == &unit) ? double(clock - state.Clock) : 0.0;
-	if (state.Owner != &unit || Frame < state.LastFrame || Frame - state.LastFrame > 2 * TICKS_PER_SECOND) {
-		state = MachineState();
-		state.Owner = &unit;
-		state.Last = unit.Center_Coord();
+	if (!ghost) {
+		double const dt = (state.Owner == &unit) ? double(clock - state.Clock) : 0.0;
+		if (state.Owner != &unit || Frame < state.LastFrame || Frame - state.LastFrame > 2 * TICKS_PER_SECOND) {
+			state = MachineState();
+			state.Owner = &unit;
+			state.Last = unit.Center_Coord();
+			state.LastFrame = Frame;
+		}
+		state.Clock = clock;
+		state.SinceTick = (Frame != state.LastFrame) ? 0.0 : state.SinceTick + dt;
 		state.LastFrame = Frame;
+		double const ms = (state.SinceTick > PAUSE_MS) ? 0.0 : std::min(dt, 200.0);
+		state.SpecialTime += float(ms / 1000.0);
 	}
-	state.Clock = clock;
-	state.SinceTick = (Frame != state.LastFrame) ? 0.0 : state.SinceTick + dt;
-	state.LastFrame = Frame;
-	double const ms = (state.SinceTick > PAUSE_MS) ? 0.0 : std::min(dt, 200.0);
-	state.SpecialTime += float(ms / 1000.0);
 	Coord drawn = unit.PositionCoord;
 	unsigned short heading = static_cast<unsigned short>(unit.PrimaryFacing.Current().As_Int());
 	RenderInterp::Lerp(&unit, drawn, &heading);
 	float const yaw = float(VoxelFacing::Exact_Radian(DirType(int(heading))));
-	state.Last = unit.PositionCoord;
-	state.LastYaw = yaw;
+	if (!ghost) {
+		state.Last = unit.PositionCoord;
+		state.LastYaw = yaw;
+	}
 
 	GpuMeshInstance inst;
 	std::strncpy(inst.Name, "LIMPED", sizeof(inst.Name) - 1);
@@ -2460,24 +2521,27 @@ bool Vehicle3D::Draw_Limpet(UnitClass const & unit, Point2D const & xy, Rect con
 	Set_Mesh_Clip(inst, clip);
 	inst.ZAdjust = unit.Get_Z_Adjust() + (in_tube ? GPU_OUTLINE_ONLY_TUNNEL : 0);
 	inst.SteppedDepthKey = float(0x8000 - xy.Y + inst.ZAdjust);
-	inst.CastShadow = !in_tube;
+	inst.Ghost = ghost;
+	inst.CastShadow = !in_tube && !ghost;
 	inst.GroundShadow = false;
 	inst.ShadowDrop = float(Tactical::Z_Lepton_To_Pixel(unit.HeightAGL));
-	if (!in_tube) {
+	if (!in_tube && !ghost) {
 		Stand_On(drawn, unit.IsOnBridge, inst);
 	}
 	Set_Light(unit, unit.Apparent_Brightness(brightness), inst);
-	StealthEngineClass::Model_Look(unit, inst);
+	if (!ghost) {
+		StealthEngineClass::Model_Look(unit, inst);
+	}
 	if (in_tube) {
 		inst.RevealOnly = true;
 		inst.RevealAlways = true;
 		inst.Card = false;
 		inst.CardDug = false;
 	}
-	if (!GpuMesh_Add_Instance(inst, &state.Shown)) {
+	if (!GpuMesh_Add_Instance(inst, ghost ? nullptr : &state.Shown)) {
 		return(false);
 	}
-	if (in_tube) {
+	if (ghost || in_tube) {
 		return(true);
 	}
 	Action_Spot_Note(unit, inst);
@@ -2496,45 +2560,57 @@ bool Vehicle3D::Draw_Limpet(UnitClass const & unit, Point2D const & xy, Rect con
 bool Vehicle3D::Draw_Hunter_Seeker(UnitClass const & unit, Point2D const & xy, Rect const & clip, int brightness)
 {
 	bool const in_tube = unit.CurrentTube >= 0;
-	if (!Enabled() || GpuSprite_Ghost_Open() || !GpuMesh_Has_Room() || unit.Visual_Character() == VISUAL_HIDDEN
+	bool const ghost = GpuSprite_Ghost_Open();
+	if (!Enabled() || !GpuMesh_Has_Room() || unit.Visual_Character() == VISUAL_HIDDEN
 		|| !HiddenOutlineLogic::Allows_Tunnel_3D(in_tube, GpuSprite_Hidden_Outline_Open()) || !GpuMesh_Has_Model("GGHUNT")) {
 		return(false);
 	}
-	if (_Machines.size() > 4096) {
-		_Machines.clear();
-	}
-	MachineState & state = _Machines[unit.ID];
-	unsigned const clock = Spawner_Render_Clock_Ms();
+	MachineState ghost_copy;
 	Coord drawn = unit.Center_Coord();
 	RenderInterp::Lerp(&unit, drawn);
 	float const target_yaw = float(VoxelFacing::Exact_Radian(unit.PrimaryFacing.Current()));
-	double const dt = (state.Owner == &unit) ? double(clock - state.Clock) : 0.0;
-	if (state.Owner != &unit || !state.HsInit || Frame < state.LastFrame || Frame - state.LastFrame > 2 * TICKS_PER_SECOND) {
-		state = MachineState();
-		state.Owner = &unit;
-		state.Last = drawn;
-		state.LastFrame = Frame;
-		state.HsYaw = target_yaw;
-		state.HsSeed = float((unsigned(unit.ID) * 2654435761u) >> 16) / 65536.0f;
-		state.HsInit = true;
+	float speed = 0.0f;
+	if (ghost) {
+		if (MachineState const * const prev = Shown_Lately(unit, 2)) {
+			ghost_copy = *prev;
+		} else {
+			ghost_copy.HsYaw = target_yaw;
+			ghost_copy.HsInit = true;
+		}
+	} else if (_Machines.size() > 4096) {
+		_Machines.clear();
 	}
-	state.Clock = clock;
-	state.SinceTick = (Frame != state.LastFrame) ? 0.0 : state.SinceTick + dt;
-	state.LastFrame = Frame;
-	double const ms = (state.SinceTick > PAUSE_MS) ? 0.0 : std::min(dt, 200.0);
-	float const dt_s = float(ms / 1000.0);
-	state.HsTime += dt_s;
-	float const diff = float(std::remainder(double(target_yaw - state.HsYaw), 2.0 * M_PI));
-	float const max_turn = float(M_PI) * dt_s;		// 180 deg/s smoothing.
-	float const turned = std::clamp(diff, -max_turn, max_turn);
-	state.HsYaw += turned;
-	float const turn_deg_s = (dt_s > 1.0e-4f) ? float((turned * 180.0 / M_PI) / dt_s) : 0.0f;
-	double const flat = std::hypot(double(drawn.X - state.Last.X), double(drawn.Y - state.Last.Y)) * LEPTON_TO_MESH;
-	double const max_speed_px_s = std::max(double(int(unit.Class->MaxSpeed)) * LEPTON_TO_MESH * double(TICKS_PER_SECOND), 20.0);
-	float const speed = (dt_s > 1.0e-4f && unit.HeightAGL > 40) ? std::clamp(float((flat / dt_s) / max_speed_px_s), 0.0f, 1.0f) : 0.0f;
-	state.Last = drawn;
-	state.LastYaw = state.HsYaw;
-	state.HsSway.Step(dt_s, speed, turn_deg_s);
+	MachineState & state = ghost ? ghost_copy : _Machines[unit.ID];
+	if (!ghost) {
+		unsigned const clock = Spawner_Render_Clock_Ms();
+		double const dt = (state.Owner == &unit) ? double(clock - state.Clock) : 0.0;
+		if (state.Owner != &unit || !state.HsInit || Frame < state.LastFrame || Frame - state.LastFrame > 2 * TICKS_PER_SECOND) {
+			state = MachineState();
+			state.Owner = &unit;
+			state.Last = drawn;
+			state.LastFrame = Frame;
+			state.HsYaw = target_yaw;
+			state.HsSeed = float((unsigned(unit.ID) * 2654435761u) >> 16) / 65536.0f;
+			state.HsInit = true;
+		}
+		state.Clock = clock;
+		state.SinceTick = (Frame != state.LastFrame) ? 0.0 : state.SinceTick + dt;
+		state.LastFrame = Frame;
+		double const ms = (state.SinceTick > PAUSE_MS) ? 0.0 : std::min(dt, 200.0);
+		float const dt_s = float(ms / 1000.0);
+		state.HsTime += dt_s;
+		float const diff = float(std::remainder(double(target_yaw - state.HsYaw), 2.0 * M_PI));
+		float const max_turn = float(M_PI) * dt_s;		// 180 deg/s smoothing.
+		float const turned = std::clamp(diff, -max_turn, max_turn);
+		state.HsYaw += turned;
+		float const turn_deg_s = (dt_s > 1.0e-4f) ? float((turned * 180.0 / M_PI) / dt_s) : 0.0f;
+		double const flat = std::hypot(double(drawn.X - state.Last.X), double(drawn.Y - state.Last.Y)) * LEPTON_TO_MESH;
+		double const max_speed_px_s = std::max(double(int(unit.Class->MaxSpeed)) * LEPTON_TO_MESH * double(TICKS_PER_SECOND), 20.0);
+		speed = (dt_s > 1.0e-4f && unit.HeightAGL > 40) ? std::clamp(float((flat / dt_s) / max_speed_px_s), 0.0f, 1.0f) : 0.0f;
+		state.Last = drawn;
+		state.LastYaw = state.HsYaw;
+		state.HsSway.Step(dt_s, speed, turn_deg_s);
+	}
 
 	GpuMeshPose::Mat34 mats[GpuMeshPose::HunterSeeker::N_COUNT];
 	GpuMeshPose::HunterSeeker::Pose(state.HsTime, speed, state.HsSway, state.HsSeed, false, mats);
@@ -2551,10 +2627,11 @@ bool Vehicle3D::Draw_Hunter_Seeker(UnitClass const & unit, Point2D const & xy, R
 	Set_Mesh_Clip(inst, clip);
 	inst.ZAdjust = unit.Get_Z_Adjust() + (in_tube ? GPU_OUTLINE_ONLY_TUNNEL : 0);
 	inst.SteppedDepthKey = float(0x8000 - xy.Y + inst.ZAdjust);
-	inst.Flies = !in_tube;
-	inst.CastShadow = !in_tube;
-	inst.GroundShadow = !in_tube;
-	if (!in_tube) {
+	inst.Flies = !in_tube && !ghost;
+	inst.Ghost = ghost;
+	inst.CastShadow = !in_tube && !ghost;
+	inst.GroundShadow = !in_tube && !ghost;
+	if (!in_tube && !ghost) {
 		Coord g = RenderInterp::Drawn_Place(unit);
 		g.Z = Map.Get_Height_GL(g);
 		Point2D const sp = RenderInterp::Pixel_Under(unit, g, inst.ShadowX, inst.ShadowY);
@@ -2564,17 +2641,19 @@ bool Vehicle3D::Draw_Hunter_Seeker(UnitClass const & unit, Point2D const & xy, R
 		Stand_On(drawn, false, inst);
 	}
 	Set_Light(unit, unit.Apparent_Brightness(brightness), inst);
-	StealthEngineClass::Model_Look(unit, inst);
+	if (!ghost) {
+		StealthEngineClass::Model_Look(unit, inst);
+	}
 	if (in_tube) {
 		inst.RevealOnly = true;
 		inst.RevealAlways = true;
 		inst.Card = false;
 		inst.CardDug = false;
 	}
-	if (!GpuMesh_Add_Instance(inst, &state.Shown)) {
+	if (!GpuMesh_Add_Instance(inst, ghost ? nullptr : &state.Shown)) {
 		return(false);
 	}
-	if (in_tube) {
+	if (ghost || in_tube) {
 		return(true);
 	}
 	Action_Spot_Note(unit, inst);
@@ -2825,6 +2904,7 @@ bool Vehicle3D::Draw_Voxel_Anim(VoxelAnimClass const & anim, Point2D const & xy,
 
 bool Vehicle3D::Draw(BuildingClass const & building, Point2D const & xy, Rect const & clip)
 {
+	bool const ghost = GpuSprite_Ghost_Open();
 	if (Is_Landmine(building)) {
 		if (!GpuMesh_Has_Model("LANDMINE")) {
 			return(false);
@@ -2842,12 +2922,15 @@ bool Vehicle3D::Draw(BuildingClass const & building, Point2D const & xy, Rect co
 		Cell const cell = building.PositionCell;
 		int const brightness = Map[cell].Display_Object_Brightness() + (Map[cell].IsOvershadowed ? -500 : 0) + Rule->ExtraUnitLight;
 		Set_Light(building, building.TechnoClass::Apparent_Brightness(brightness), inst);
-		inst.GroundShadow = true;
-		inst.CastShadow = true;
+		inst.Ghost = ghost;
+		inst.GroundShadow = !ghost;
+		inst.CastShadow = !ghost;
 		inst.ShadowX = inst.DrawX;
 		inst.ShadowY = inst.DrawY;
 		inst.ShadowZAdjust = inst.ZAdjust;
-		Stand_On(building.PositionCoord, false, inst);
+		if (!ghost) {
+			Stand_On(building.PositionCoord, false, inst);
+		}
 		return(GpuMesh_Add_Instance(inst));
 	}
 	UnitTypeClass const * const type = Machine_Type(building);
@@ -2860,7 +2943,16 @@ bool Vehicle3D::Draw(BuildingClass const & building, Point2D const & xy, Rect co
 		return(false);
 	}
 
-	MachineState & state = Advance(building, *type, model, *row);
+	MachineState ghost_copy;
+	if (ghost) {
+		if (MachineState const * const prev = Shown_Lately(building, 2)) {
+			ghost_copy = *prev;
+		} else {
+			ghost_copy.Deployed.Now.Share = 1.0f;
+			ghost_copy.Deployed.Before.Share = 1.0f;
+		}
+	}
+	MachineState & state = ghost ? ghost_copy : Advance(building, *type, model, *row);
 	DeployedState const & deployed = state.Deployed;
 	double const behind = RenderInterp::Behind() / double(std::max(deployed.Between, 1));
 	GpuMeshPose::DeployStep const step = GpuMeshPose::Step_Between(deployed.Before, deployed.Now, float(std::clamp(1.0 - behind, 0.0, 1.0)));
@@ -2908,22 +3000,30 @@ bool Vehicle3D::Draw(BuildingClass const & building, Point2D const & xy, Rect co
 	Cell const cell = building.PositionCell;
 	int const brightness = Map[cell].Display_Object_Brightness() + (Map[cell].IsOvershadowed ? -500 : 0) + Rule->ExtraUnitLight;
 	Set_Light(building, building.TechnoClass::Apparent_Brightness(brightness), inst);
-	StealthEngineClass::Model_Look(building, inst);
-	inst.GroundShadow = !GpuMeshPose::Is_Walker(row->Rig);
-	inst.CastShadow = inst.GroundShadow ? building.Cloak == UNCLOAKED : (type->IsTurretEquipped || inst.Share > 0.7f);
+	if (!ghost) {
+		StealthEngineClass::Model_Look(building, inst);
+	}
+	inst.Ghost = ghost;
+	inst.GroundShadow = !ghost && !GpuMeshPose::Is_Walker(row->Rig);
+	inst.CastShadow = !ghost && (inst.GroundShadow ? building.Cloak == UNCLOAKED : (type->IsTurretEquipped || inst.Share > 0.7f));
 	inst.ShadowX = inst.DrawX;
 	inst.ShadowY = inst.DrawY;
 	inst.ShadowZAdjust = inst.ZAdjust;
-	Stand_On(building.PositionCoord, false, inst);
-	if (!inst.GroundShadow) {
-		HullGround::Lay_Shadow(building, inst);
+	if (!ghost) {
+		Stand_On(building.PositionCoord, false, inst);
+		if (!inst.GroundShadow) {
+			HullGround::Lay_Shadow(building, inst);
+		}
 	}
 
-	bool const horde = Horde::Is_Horde(building.House) && SpriteFx_Tag_Horde(building);
-	bool const drawn = GpuMesh_Add_Instance(inst, &state.Shown);
+	bool const horde = !ghost && Horde::Is_Horde(building.House) && SpriteFx_Tag_Horde(building);
+	bool const drawn = GpuMesh_Add_Instance(inst, ghost ? nullptr : &state.Shown);
 	SpriteFx_Clear(horde);
 	if (!drawn) {
 		return(false);
+	}
+	if (ghost) {
+		return(true);
 	}
 
 	std::memcpy(state.Model, inst.Name, sizeof(state.Model) - 1);
@@ -3914,7 +4014,7 @@ void Preload_Vehicles(bool scenario)
 		ask(*unit, type.Graphic_Name());
 		char water[32];
 		bool const water_hull = scenario && type.AuxVoxel.VoxLib && !std::strcmp(type.IniName, "APC");
-		if ((type.WaterVoxel.VoxLib || water_hull) && VoxelAlt::Format_Part_Name(type.Graphic_Name(), "W", water, sizeof(water))) {
+		if ((type.IsWaterAlt || type.WaterVoxel.VoxLib || water_hull) && VoxelAlt::Format_Part_Name(type.Graphic_Name(), "W", water, sizeof(water))) {
 			ask(*unit, water);
 		}
 		if (type.IsToHarvest && Rule && Rule->UnloadingHarvester) {
@@ -3966,7 +4066,7 @@ void Preload_TaskForce_Vehicles(void)
 				auto const * const utype = static_cast<UnitTypeClass const *>(tech);
 				char water[32];
 				bool const water_hull = utype->AuxVoxel.VoxLib && !std::strcmp(utype->IniName, "APC");
-				if ((utype->WaterVoxel.VoxLib || water_hull) && VoxelAlt::Format_Part_Name(gname, "W", water, sizeof(water))) {
+				if ((utype->IsWaterAlt || utype->WaterVoxel.VoxLib || water_hull) && VoxelAlt::Format_Part_Name(gname, "W", water, sizeof(water))) {
 					GpuMesh_Has_Model(water);
 					GpuMesh_Has_Model(Second_Name(water));
 				}

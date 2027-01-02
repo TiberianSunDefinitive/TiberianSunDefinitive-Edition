@@ -93,6 +93,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		bool Near_Friendly_Structure(void) const;
 		bool Holds_Hover(void) const;
 		bool Is_Over_Open_Water(void) const;
+		bool Is_Picking_Up_Unit(void) const;
 		bool Refuses_Landing_Here(void) const;
 		void Start_Water_Hover(void);
 		int Water_Hover_Ticks(void) const { return(WaterHoverTicks); }
@@ -147,6 +148,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		/*
 		**	Landing zone support functionality.
 		*/
+		virtual bool Is_LZ_Clear(AbstractClass * target) const override;
 		AbstractClass * New_LZ(AbstractClass * oldlz) const;
 		BuildingClass * Find_Free_Airstrip(void) const;
 		bool HTOL_Return_To_Base(Coord const & fallback_anchor = COORD_NONE);

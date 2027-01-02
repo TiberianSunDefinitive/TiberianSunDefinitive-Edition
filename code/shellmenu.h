@@ -21,6 +21,8 @@ bool Shell_Menu_Available(void);
 int Shell_Menu_Run(int & gamemode, bool play_intro);
 // Whether the next menu opens on the campaign page, as after a cancelled load from that page.
 void Shell_Menu_Return_To_Campaign(bool on);
+// Clears cached upscaled/tour video feed lists so newly mounted external cutscenes appear without restart.
+void Shell_Menu_Reset_Video_Feeds(void);
 bool Shell_Draw_Backdrop(Surface & surface);
 
 // Shared header pieces for the shell screens.

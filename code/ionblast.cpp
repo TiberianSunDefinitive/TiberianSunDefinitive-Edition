@@ -232,9 +232,7 @@ void IonBlastClass::AI(void)
 							occupier->IonBlastYDrawOffset = 2 * draw_offset;
 						}
 
-						if (occupier->Techno_Type_Class()->Voxel.VoxLib != NULL
-							&& !occupier->Techno_Type_Class()->Voxel.VoxLib->Load_Failed()
-							&& *displacement >= 0) {
+						if (occupier->Is_Voxel_Loaded() && *displacement >= 0) {
 
 							/*
 							 * Rock the voxel unit away from the blast: build the vector

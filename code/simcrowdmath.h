@@ -10,6 +10,8 @@
 #pragma once
 
 #include "crowdmath.h"
+#include "crowdschedule.h"
+#include "crowdsteer.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -23,7 +25,8 @@
 namespace SimCrowdMath {
 
 	constexpr int MAX_SIM_ACTORS = 96;
-	constexpr int MAX_SIM_SHELTERS = 128;
+	constexpr int MAX_SIM_SHELTERS = 384;
+	constexpr int LEGACY_MAX_SIM_SHELTERS = 128;
 	constexpr int MAX_INCIDENTS = 24;
 	constexpr uint8_t INCIDENT_ANSWERED_BIT = 0x40u;	// In SimIncident::Severity: a police car has set out for it.
 	constexpr int MAX_HOUSES = 32;
@@ -66,7 +69,8 @@ namespace SimCrowdMath {
 		SIM_CREW_DEPLOY = 8,
 		SIM_CREW_WORK = 9,
 		SIM_CREW_REBOARD = 10,
-		SIM_WOUNDED = 11
+		SIM_WOUNDED = 11,
+		SIM_STARTLED = 12
 	};
 
 	constexpr bool Civilian_Run(uint8_t state, bool civilian)
@@ -96,7 +100,12 @@ namespace SimCrowdMath {
 		AFLAG_NONE = 0x00u,
 		AFLAG_UMBRELLA = 0x01u,
 		AFLAG_VISCEROID_PENDING = 0x02u,
-		AFLAG_ASSAULT_COUNTED = 0x04u
+		AFLAG_ASSAULT_COUNTED = 0x04u,
+		AFLAG_CURIOUS = 0x08u,
+		AFLAG_EGRESSING_BASE = 0x10u,
+		AFLAG_POI_DWELL = 0x20u,
+		AFLAG_SHISA_KANKO = 0x40u,
+		AFLAG_RAIL_WAIT = 0x80u
 	};
 
 	enum ShelterFlags : uint8_t {
@@ -149,22 +158,35 @@ namespace SimCrowdMath {
 		int32_t ShelterBuildingID = -1;
 		int32_t OwnerVehicleID = -1;
 		uint32_t SeedU = 1u;
+		// UrbanDirector / Stage 2B fields (serialized under SaveStamps::Urban_Director):
+		CrowdSteer::WaypointRing Waypoints{};	// 4-waypoint lookahead ring (16 B coords, zero heap alloc).
+		uint8_t PoiKind = CrowdSchedule::POI_NONE;
+		uint8_t BoxedTicks = 0u;				// Blocked ticks inside GF_BASE_CORE (smooth fade at 60 ticks).
+		uint8_t CrewEmphasis = 0u;				// 1 = active fire/patient triage DO_IDLE1 emphasis.
+		int16_t GlanceCellX = -1;				// Directional glance target cell X (-1 = none).
+		int16_t GlanceCellY = -1;				// Directional glance target cell Y (-1 = none).
 	};
 
 	struct SimShelter {
 		int32_t BuildingID = -1;
-		int32_t DoorX = 0;			// Leptons.
-		int32_t DoorY = 0;			// Leptons.
+		int32_t DoorX = 0;			// Sidewalk/curb arrival leptons.
+		int32_t DoorY = 0;			// Sidewalk/curb arrival leptons.
+		int32_t DoorOutX = 0;		// Facing-aware doorway threshold flush with wall (leptons).
+		int32_t DoorOutY = 0;		// Facing-aware doorway threshold flush with wall (leptons).
 		uint16_t HubWeight = 0;
 		uint16_t Sheltered = 0;
 		uint8_t Flags = SFLAG_NONE;
 		uint8_t Zone = CrowdMath::UZONE_GENERAL;	// Derived from BuildingID (not serialized separately).
+		uint8_t WardID = 0u;						// Derived from UrbanDirector::Query_Geofence (not serialized).
 	};
 
 	struct SimIncident {
 		uint8_t Kind = INC_NONE;
 		uint8_t Severity = 0;
+		uint8_t Flags = 0u;			// UrbanDirectorMath::UrbanIncidentFlags (incl. UINC_AI_ACCIDENTAL, UINC_FATAL).
 		int16_t InstigatorHouse = -1;
+		int16_t AttackerRTTI = 0;	// Real RTTIType (C-06; serialized under SaveStamps::Urban_Director).
+		int32_t AttackerID = -1;	// Real Fetch_ID() (C-06; serialized under SaveStamps::Urban_Director).
 		int32_t X = 0;				// Leptons.
 		int32_t Y = 0;				// Leptons.
 		uint32_t Frame = 0;
@@ -469,8 +491,51 @@ namespace SimCrowdMath {
 	}
 
 	/// <summary>
-	/// How good is a door for the next pedestrian? Those near a player's soldiers and vehicles come first, for that is where the
-	/// player looks, until enough people are about there. Among equals a door somebody shelters behind is the better one.
+	/// Lockstep diurnal + ScenarioOverrides DensityPercent scaled target cap.
+	/// Strictly bounded to MAX_SIM_ACTORS = 96.
+	/// </summary>
+	inline int Compute_Sim_Target_Cap_Urban(
+		int urban_hub_count,
+		bool is_urban_theater,
+		int hour_minutes,
+		int darkness_1024,
+		int rain_1024,
+		int dust_1024,
+		bool ion_danger,
+		CrowdMath::ModeOverride mode,
+		int density_percent_override = -1)
+	{
+		int base = Compute_Sim_Target_Cap(urban_hub_count, is_urban_theater, darkness_1024, rain_1024, dust_1024, ion_danger, mode);
+		if (base <= 0) {
+			return 0;
+		}
+		int const diurnal_pct = CrowdSchedule::Diurnal_Density_Percent(hour_minutes, is_urban_theater, true);
+		base = (base * std::clamp(diurnal_pct, 60, 125)) / 100;
+		if (density_percent_override >= 0) {
+			base = (base * std::clamp(density_percent_override, 0, 127)) / 100;
+		}
+		return std::clamp(base, 0, MAX_SIM_ACTORS);
+	}
+
+	/// <summary>
+	/// Ward-fair door ranking with ZERO player-unit proximity bias (Rule S3, replaces Is_Near_Players).
+	/// Prefers doors with sheltered residents returning outdoors, higher hub weights, calmer local districts,
+	/// and uncrowded surrounding sidewalks.
+	/// </summary>
+	constexpr int Door_Rank_Urban(bool has_sheltered, int people_about, uint16_t hub_weight, uint8_t district_alert_level)
+	{
+		if (district_alert_level >= 3u) {
+			return -1000;
+		}
+		int const shelter_bonus = has_sheltered ? 40 : 0;
+		int const hub_bonus = static_cast<int>(hub_weight) * 4;
+		int const crowd_penalty = people_about * 12;
+		int const alert_penalty = static_cast<int>(district_alert_level) * 35;
+		return 100 + shelter_bonus + hub_bonus - crowd_penalty - alert_penalty;
+	}
+
+	/// <summary>
+	/// Legacy pure formula retained only for backward unit-test compatibility; SimCrowd never calls Is_Near_Players.
 	/// </summary>
 	constexpr int Door_Rank(bool is_near_players, int people_about, bool is_sheltering)
 	{

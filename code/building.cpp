@@ -109,7 +109,10 @@
 #include "aifix.h"
 #include "maprules.h"
 #include "savestamps.h"
+#include "_theater.h"
+#include "shpmeta.h"
 #include "simcrowd.h"
+#include "urbandirector.h"
 #include "ailog.h"
 #include "aipersonality.h"
 #include "urbanplan.h"
@@ -763,9 +766,6 @@ BuildingClass::~BuildingClass(void)
 	}
 	Buildings.Delete(this);
 	End_Anim(BANIM_ALL);
-	if (linked) {
-		Class->Free_Buildup_Data();
-	}
 
 	if (GameActive && linked && Class->IsCloakGenerator) {
 		Disable_Cloak_Generator();
@@ -2632,9 +2632,14 @@ static ShapeSet const * Garrison_Sandbag_Shape(void)
 /// </summary>
 static std::vector<GarrisonBagStruct> const & Garrison_Ring(BuildingClass const * building)
 {
-	static std::unordered_map<BuildingClass const *, GarrisonRingCacheStruct> _cache;
+	static std::unordered_map<int, GarrisonRingCacheStruct> _cache;
+	static int _cache_frame = -1;
+	if (Frame != _cache_frame) {
+		if (Frame != _cache_frame + 1 || _cache.size() > 4096) _cache.clear();
+		_cache_frame = Frame;
+	}
 
-	GarrisonRingCacheStruct & entry = _cache[building];
+	GarrisonRingCacheStruct & entry = _cache[building->ID];
 	if (entry.ID == building->ID && entry.Frame == Frame && entry.X == building->PositionCell.X && entry.Y == building->PositionCell.Y) {
 		return(entry.Bags);
 	}
@@ -2782,9 +2787,9 @@ static void Garrison_Sound_AI(BuildingClass const * building)
 	{
 		int ID;
 		int Count;
-		HouseClass const * House;
+		int HouseID;
 	};
-	static std::unordered_map<BuildingClass const *, StateStruct> _state;
+	static std::unordered_map<int, StateStruct> _state;
 	static int _frame = -1;
 
 	// A break in the frame count is a new or loaded game, whose structures must not be compared with the last one's.
@@ -2793,17 +2798,18 @@ static void Garrison_Sound_AI(BuildingClass const * building)
 
 	if (building->Class == NULL || !building->Class->CanBeOccupied) return;
 	int const count = building->Cargo.How_Many();
-	auto found = _state.find(building);
+	int const house_id = (building->House != NULL ? building->House->ID : -1);
+	auto found = _state.find(building->ID);
 	if (found == _state.end() || found->second.ID != building->ID) {
-		_state[building] = StateStruct{ building->ID, count, building->House };
+		_state[building->ID] = StateStruct{ building->ID, count, house_id };
 		return;
 	}
 	StateStruct & state = found->second;
-	if (count == state.Count && (count == 0 || building->House == state.House)) return;
+	if (count == state.Count && (count == 0 || house_id == state.HouseID)) return;
 
 	char const * key = NULL;
 	char const * context = NULL;
-	if (count > 0 && (state.Count == 0 || building->House != state.House)) {
+	if (count > 0 && (state.Count == 0 || house_id != state.HouseID)) {
 		key = "GarrisonEnterSound";
 		context = "GarrisonEnter";
 	} else if (count > state.Count) {
@@ -2814,7 +2820,7 @@ static void Garrison_Sound_AI(BuildingClass const * building)
 		context = "GarrisonLeave";
 	}
 	state.Count = count;
-	state.House = building->House;
+	state.HouseID = house_id;
 
 	if (RuleINI == NULL || Map.Is_Shrouded_Apparent(building->Center_Coord())) return;
 	if (Scen->Special.IsFogOfWar && building->IsFogged) return;
@@ -2944,7 +2950,10 @@ static void Garrison_Sandbag_Change_Check(BuildingClass const * building)
 		int Signature;
 		Point2D Art;		// The size of the garrison drawing it was last drawn from, 0 none.
 	};
-	static std::unordered_map<BuildingClass const *, StateStruct> _state;
+	static std::unordered_map<int, StateStruct> _state;
+	static int _frame = -1;
+	if (Frame != _frame && Frame != _frame + 1) _state.clear();
+	_frame = Frame;
 
 	/*
 	**	The window barricades show which slots are manned and whether the art is damaged, so
@@ -2971,10 +2980,10 @@ static void Garrison_Sandbag_Change_Check(BuildingClass const * building)
 	Point2D const art_size(art.Width, art.Height);
 	Point2D old_size(0, 0);
 	bool changed;
-	auto found = _state.find(building);
+	auto found = _state.find(building->ID);
 	if (found == _state.end() || found->second.ID != building->ID) {
 		changed = (signature != 0);
-		_state[building] = StateStruct{ building->ID, signature, art_size };
+		_state[building->ID] = StateStruct{ building->ID, signature, art_size };
 	} else {
 		changed = (found->second.Signature != signature);
 		found->second.Signature = signature;
@@ -5178,13 +5187,16 @@ static void Draw_Garrison_Effects(BuildingClass const * building, Point2D const 
 		int DustFrame;
 		unsigned Serial;
 	};
-	static std::unordered_map<BuildingClass const *, StateStruct> _state;
+	static std::unordered_map<int, StateStruct> _state;
+	static int _frame = -1;
+	if (Frame != _frame && Frame != _frame + 1) _state.clear();
+	_frame = Frame;
 
 	unsigned const serial = GpuPost_Fx_Serial();
 	int const count = building->Cargo.How_Many();
-	auto found = _state.find(building);
+	auto found = _state.find(building->ID);
 	if (found == _state.end() || found->second.ID != building->ID) {
-		found = _state.insert_or_assign(building, StateStruct{ building->ID, count, Frame, -1, serial - 1u }).first;
+		found = _state.insert_or_assign(building->ID, StateStruct{ building->ID, count, Frame, -1, serial - 1u }).first;
 	}
 	StateStruct & state = found->second;
 	if (state.Serial == serial) return;
@@ -6318,6 +6330,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 				if (!renewed) {
 					WallRise::Start(coord.As_Cell(), true);
 				}
+				UrbanDirector::Mark_Base_Dirty(House, coord.As_Cell(), false);
 				Delete_Me();
 				return(true);
 			}
@@ -6480,6 +6493,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 		**	Recalculate the center point of the house's base.
 		*/
 		House->Recalc_Center();
+		UrbanDirector::Mark_Base_Dirty(House, coord.As_Cell(), false);
 
 		if (Class->IsConstructionYard && !House->Is_Human_Player() && House->Base.PlacementCenter == Cell(0, 0)) {
 			House->Base.PlacementCenter = (House->Center != COORD_NONE) ? House->Center.As_Cell() : Center_Coord().As_Cell();
@@ -7105,10 +7119,24 @@ void BuildingClass::Init(void)
 		**	If the building could never be built, then it can never be sold either. This
 		**	is due to the lack of buildup animation.
 		*/
-		if (Class->Get_Buildup_Data() == NULL) {
+		bool has_buildup = (Class->Get_Buildup_Data() != NULL);
+		if (!has_buildup && !Class->BuildupFilename.empty() && Scen != NULL) {
+			char mk_name[MAX_PATH] = {};
+			char mk_fallback[MAX_PATH] = {};
+			if (Class->IsTheater) {
+				_makepath(mk_name, NULL, NULL, Class->BuildupFilename, Theater_Art_Suffix(Class->BuildupFilename, Scen->Theater));
+				_makepath(mk_fallback, NULL, NULL, Class->BuildupFilename, Theater_Art_Suffix(Class->BuildupFilename, THEATER_TEMPERATE));
+			} else {
+				_makepath(mk_name, NULL, NULL, Class->BuildupFilename, ".SHP");
+				Class->Theater_Naming_Convention(mk_name, Scen->Theater);
+				_makepath(mk_fallback, NULL, NULL, Class->BuildupFilename, ".SHP");
+				Class->Theater_Naming_Convention(mk_fallback, THEATER_TEMPERATE);
+			}
+			has_buildup = (ShpMeta::Find_Loaded(mk_name, mk_fallback) != nullptr);
+		}
+		if (!has_buildup) {
 			IsAllowedToSell = false;
 		} else {
-			Class->Free_Buildup_Data();
 			HasBuildupData  = true;
 		}
 	}
@@ -8326,6 +8354,7 @@ bool BuildingClass::Limbo(void)
 				House->Active_Remove(this);
 				House->IsRecalcNeeded = true;
 				House->Recalc_Center();
+				UrbanDirector::Mark_Base_Dirty(House, PositionCell, Strength > 0 && Class != NULL && Class->UndeploysInto != NULL);
 			}
 
 			/*
@@ -9717,6 +9746,8 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		}
 
 		BASECLASS::Captured(newowner);
+		UrbanDirector::Mark_Base_Dirty(oldowner, PositionCell, false);
+		UrbanDirector::Mark_Base_Dirty(newowner, PositionCell, false);
 
 		if (Class->IsCloakGenerator && Is_Powered_On()) {
 			Enable_Cloak_Generator();
@@ -10297,7 +10328,6 @@ int BuildingClass::Do_MISSION_CONSTRUCTION(void)
 				if (!Class->IsLaserFence) {
 					PrimaryFacing.Set(Class->StartFace);
 				}
-				Class->Free_Buildup_Data();
 			}
 			break;
 
@@ -14874,6 +14904,7 @@ void BuildingClass::Turn_Into_Rubble(void)
 		House->RecalcPower = true;
 		House->RecalcRadar = true;
 		House->Recalc_Center();
+		UrbanDirector::Mark_Base_Dirty(House, PositionCell, false);
 		House->Invalidate_Base_Node_Position(this);
 		House->Update_Present_Super_Weapons();
 		if (Rule != NULL && Rule->SpyEffects && Class != NULL && Class->IsRadar && SpiedBy != 0) {
@@ -18247,11 +18278,11 @@ Coord BuildingClass::Render_Coord(void) const
 **	  Tech Hospital  -- any Hospital=yes type (CAHOSP). While a house owns one, all of its
 **	                    infantry anywhere on the map heal gradually (YR Tech Hospital).
 **	                    Injured infantry may still be ordered inside for a full heal.
-**	  Tech Mech Bay  -- the gas stations ABAN16 / CITY19 (and an RA2-named CAMACH, if a mod
-**	                    adds one). While a house owns one, all of its ground/naval vehicles
-**	                    repair gradually anywhere on the map (YR Tech Machine Shop). Aircraft
+**	  Tech Mech Bay  -- CAMACH (OLL Tech Mech Bay / Machine Shop). While a house owns one,
+**	                    all of its ground/naval vehicles repair gradually anywhere on the map
+**	                    (YR Tech Machine Shop), in addition to drive-on pad repair. Aircraft
 **	                    and infantry (cyborgs included) are not repaired by it.
-**	  Mutant Hovel   -- the subterranean dwellings CA0008 / CA0009. A Prerequisite= naming
+**	  Mutant Hovel   -- the subterranean dwelling CA0008. A Prerequisite= naming
 **	                    either is met by owning any hovel; it gates the mutant infantry for
 **	                    human and computer houses alike (see HouseClass::Can_Build).
 **
@@ -18270,7 +18301,7 @@ static bool Tech_Kind_Match(BuildingTypeClass const * btype, int kind)
 		case TECHKIND_HOSPITAL:
 			return(Hospital_Heals_Map_Wide() && btype->IsHospital);
 		case TECHKIND_MECH_BAY:
-			// The gas stations are plain civilian buildings in the other rulesets, whoever a map gives them to.
+			// Passive map-wide vehicle repair applies only under Definitive rules.
 			return(Rulesets::Is_Definitive() && (btype->Tech_Name_Flags() & BuildingTypeClass::TECHNAME_MECH_BAY) != 0);
 		case TECHKIND_MUTANT_HOVEL:
 			return((btype->Tech_Name_Flags() & BuildingTypeClass::TECHNAME_MUTANT_HOVEL) != 0);

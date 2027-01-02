@@ -26,11 +26,24 @@ inline constexpr uint32_t MAGIC = 0x314D5354u;	// "TSM1" little-endian.
 inline constexpr uint32_t VERSION_1 = 1u;
 inline constexpr uint32_t VERSION_2 = 2u;
 inline constexpr uint32_t VERSION_3 = 3u;
+inline constexpr uint32_t VERSION_4 = 4u;
 inline constexpr uint32_t VERSION = VERSION_1;
 inline constexpr uint32_t MAX_NODES = 32u;
 inline constexpr uint32_t MAX_VERTS = 65536u;
 inline constexpr uint32_t MAX_INDICES = 196608u;
 inline constexpr uint32_t MAX_TEX_DIM = 2048u;
+inline constexpr uint32_t TSM4_TIER_COUNT = 3u;		// 0: 512px, 1: 1024px, 2: 2048px.
+inline constexpr uint32_t TSM4_TAIL_MAX_DIM = 256u;	// Always-resident standalone mip tail <= 256px.
+inline constexpr uint32_t TSM4_META_MAGIC = 0x344D5354u;	// "TSM4" little-endian.
+inline constexpr uint32_t TSM4_META_VERSION = 1u;
+inline constexpr uint32_t TSM4_WRECK_MAGIC = 0x574D5354u;	// "TSMW" little-endian.
+inline constexpr uint32_t TSM4_WRECK_VERSION = 1u;
+inline constexpr uint32_t TSM4_FLAG_HAS_META = 1u << 0;
+inline constexpr uint32_t TSM4_FLAG_HAS_WRECK = 1u << 1;
+inline constexpr uint32_t TSM4_FLAGS_KNOWN = TSM4_FLAG_HAS_META | TSM4_FLAG_HAS_WRECK;
+inline constexpr uint32_t TSM4_SHADOW_PARTS_MAX = 24u;
+inline constexpr uint32_t TSM4_SUPPORT_POINTS = 26u;
+inline constexpr uint32_t TSM4_SURFACE_DIM = 24u;
 
 /*
  * A vertex's node stands in the low byte of its last word. The byte above it is the number, from 1 on, of the light of a building that
@@ -67,9 +80,12 @@ inline constexpr uint32_t FLAGS_KNOWN = FLAG_DETAIL | FLAG_TRACK | FLAG_SKIN;
 inline constexpr uint32_t FLAGS_V1_KNOWN = FLAG_DETAIL | FLAG_TRACK | FLAG_SKIN;
 inline constexpr uint32_t FLAGS_V2_KNOWN = FLAG_DETAIL | FLAG_TRACK | FLAG_PREMIPPED | FLAG_NIGHT | TEXFMT_MASK | FLAG_SKIN | FLAG_NO_TEX | FLAG_HALF_AUX;
 inline constexpr uint32_t FLAGS_V3_KNOWN = FLAGS_V2_KNOWN;
+inline constexpr uint32_t FLAGS_V4_KNOWN = FLAGS_V2_KNOWN;
 
 inline constexpr size_t HEADER_BYTES = 32u;
 inline constexpr size_t TSM3_DESC_BYTES = 64u;
+inline constexpr size_t TSM4_TIER_DESC_BYTES = 56u;
+inline constexpr size_t TSM4_DESC_BYTES = 344u;
 inline constexpr size_t NODE_BYTES = 32u;		// char name[16], int32 parent, float pivot[3].
 inline constexpr size_t VERTEX_BYTES = 36u;		// float pos[3], normal[3], uv[2], uint32 node.
 inline constexpr size_t WAY_BYTES = 12u;		// float way[3], only with FLAG_TRACK.
@@ -203,6 +219,125 @@ struct Tsm3Desc
 	char RefName[32] = {};
 };
 
+struct Tsm4TierDesc
+{
+	uint64_t FileOffset = 0;		// Byte offset from start of file (0 when tier has 0 bytes).
+	uint32_t CompBytes = 0;			// Compressed chunk size on disk.
+	uint32_t UncompBytes = 0;		// Expected uncompressed tier bytes (matches Compute_Tsm4_Tier_Layout).
+	uint64_t RefTierHash = 0;		// FNV-1a-64 of parent's uncompressed tier payload (0 if standalone).
+	char RefName[32] = {};			// Parent filename in same directory for this tier (empty if standalone).
+};
+
+struct Tsm4Desc
+{
+	uint32_t Flags4 = 0;
+	uint32_t Reserved4 = 0;
+	// Contiguous fast-load prefix immediately following Header + Tsm4Desc: [CompMeta][CompGeom][CompTail].
+	uint32_t UncompMetaBytes = 0;
+	uint32_t CompMetaBytes = 0;
+	uint32_t UncompGeomBytes = 0;
+	uint32_t CompGeomBytes = 0;
+	uint32_t UncompTailBytes = 0;	// <=256px mip tails of all present maps + Track/Skin sidecar.
+	uint32_t CompTailBytes = 0;		// Always standalone Zstd (zero RefName cascade on first sight).
+	// 128-bit content hashes (Hash_Texture_128) for pre-decompress texture deduplication: 0=Albedo, 1=Mask, 2=Detail, 3=Night.
+	uint64_t MapTailHash[4][2] = {};
+	uint64_t MapFullHash[4][2] = {};
+	// Seekable high-mip streaming chunks: [0]=512px, [1]=1024px, [2]=2048px.
+	Tsm4TierDesc Tiers[TSM4_TIER_COUNT];
+	// Optional EOF pre-cut wreck chunk (0 if absent).
+	uint64_t WreckFileOffset = 0;
+	uint32_t CompWreckBytes = 0;
+	uint32_t UncompWreckBytes = 0;
+};
+
+struct Tsm4MapSlice
+{
+	size_t OffsetInFullMap = 0;		// Byte offset within this map's full mip chain.
+	size_t OffsetInChunk = 0;		// Byte offset within the uncompressed tail or tier chunk.
+	size_t Bytes = 0;				// Byte length of the levels belonging to this bucket.
+	uint16_t TopW = 0;				// Dimensions of FirstMip.
+	uint16_t TopH = 0;
+	uint8_t FirstMip = 0;			// 0-based mip index within this map (0 = largest).
+	uint8_t MipCount = 0;			// Number of mip levels in this bucket.
+};
+
+struct Tsm4TierLayout
+{
+	bool HasMap[4] = {};			// 0=Albedo, 1=Mask, 2=Detail, 3=Night.
+	uint16_t MapFullW[4] = {};
+	uint16_t MapFullH[4] = {};
+	uint8_t MapMipCount[4] = {};
+	Tsm4MapSlice TailMaps[4] = {};
+	size_t TrackOffsetInTail = 0;	// Offset in uncompressed TailPayload (0 if absent).
+	size_t TrackBytes = 0;
+	size_t SkinOffsetInTail = 0;	// Offset in uncompressed TailPayload (0 if absent).
+	size_t SkinBytes = 0;
+	size_t TailTotalBytes = 0;
+	Tsm4MapSlice TierMaps[TSM4_TIER_COUNT][4] = {};
+	size_t TierTotalBytes[TSM4_TIER_COUNT] = {};
+};
+
+inline constexpr uint32_t META_FLAG_HAS_CULL_BACKFACES = 1u << 0;
+inline constexpr uint32_t META_FLAG_CULL_BACKFACES = 1u << 1;
+inline constexpr uint32_t META_FLAG_HAS_COPLANAR = 1u << 2;
+inline constexpr uint32_t META_FLAG_HAS_SHADOW_PARTS = 1u << 3;
+inline constexpr uint32_t META_FLAG_HAS_FRONT_PARTS = 1u << 4;
+inline constexpr uint32_t META_FLAG_HAS_BOUNDS = 1u << 5;
+inline constexpr uint32_t META_FLAG_HAS_SURFACE_GRID = 1u << 6;
+inline constexpr uint32_t META_FLAG_HAS_TEXEL_DENSITY = 1u << 7;
+
+struct Tsm4ShadowPart
+{
+	int32_t Node = 0;
+	float Support[TSM4_SUPPORT_POINTS][3] = {};
+};
+
+struct Tsm4Meta
+{
+	uint32_t MetaFlags = 0;
+	uint32_t BakedNodeCount = 0;
+	float BoundsLo[3] = {};
+	float BoundsHi[3] = {};
+	float ShadowTop = 0.0f;
+	float Reach = 0.0f;
+	float MinRho1x = 0.0f;
+	float MedianRho1x = 0.0f;
+	float P95DetailRho1x = 0.0f;
+	float P95Rho1x = 0.0f;
+	uint8_t SkipLevels8x = 0;
+	uint8_t SkipLevels4x = 0;
+	bool SurfaceValid = false;
+	float SurfaceLo[2] = {};
+	float SurfaceHi[2] = {};
+	float SurfaceZ[TSM4_SURFACE_DIM * TSM4_SURFACE_DIM] = {};
+	std::vector<Tsm4ShadowPart> ShadowParts;
+	std::vector<Tsm4ShadowPart> FrontParts;
+	std::vector<uint8_t> CoplanarTriTier;	// Empty when all zero or not baked; else size == tri_count.
+};
+
+struct Tsm4WreckPiece
+{
+	int32_t Node = 0;
+	float Share = 0.0f;
+	float Centre[3] = {};
+	float Points[TSM4_SUPPORT_POINTS][3] = {};
+};
+
+struct Tsm4WreckVert
+{
+	float Pos[3] = {};
+	float Normal[3] = {};
+	float UvNode[3] = {};
+	float Way[4] = {};
+};
+
+struct Tsm4WreckBlob
+{
+	std::vector<Tsm4WreckPiece> Pieces;
+	std::vector<Tsm4WreckVert> Verts;
+	std::vector<uint32_t> Indices;
+};
+
 struct Layout
 {
 	Header Hdr;
@@ -227,6 +362,8 @@ struct Layout
 
 static_assert(sizeof(Header) == HEADER_BYTES, "TSM1 header must be 32 bytes");
 static_assert(sizeof(Tsm3Desc) == TSM3_DESC_BYTES, "TSM3 desc must be 64 bytes");
+static_assert(sizeof(Tsm4TierDesc) == TSM4_TIER_DESC_BYTES, "TSM4 tier desc must be 56 bytes");
+static_assert(sizeof(Tsm4Desc) == TSM4_DESC_BYTES, "TSM4 desc must be 344 bytes");
 static_assert(sizeof(NodeDesc) == NODE_BYTES, "TSM1 node must be 32 bytes");
 static_assert(sizeof(Vertex) == VERTEX_BYTES, "TSM1 vertex must be 36 bytes");
 static_assert(sizeof(SkinWeights) == SKIN_BYTES, "TSM1 skin weights must be 8 bytes");
@@ -234,6 +371,157 @@ static_assert(sizeof(SkinWeights) == SKIN_BYTES, "TSM1 skin weights must be 8 by
 inline bool Is_Finite_F32(float v)
 {
 	return std::isfinite(v) && std::fabs(v) <= 1024.0f;
+}
+
+// Fast pure-header 128-bit texture content hash shared by TSM4 headers and GpuMeshPictures deduplication.
+inline void Hash_Texture_128(uint8_t const * data, size_t size, uint64_t (&out)[2])
+{
+	if (data == nullptr || size == 0u) {
+		out[0] = 0ull;
+		out[1] = 0ull;
+		return;
+	}
+	auto const mix64 = [](uint64_t x) -> uint64_t {
+		x ^= x >> 33;
+		x *= 0xFF51AFD7ED558CCDull;
+		x ^= x >> 33;
+		x *= 0xC4CEB9FE1A85EC53ull;
+		x ^= x >> 33;
+		return x;
+	};
+	uint64_t h0 = 0x9E3779B97F4A7C15ull ^ uint64_t(size);
+	uint64_t h1 = 0xBF58476D1CE4E5B9ull ^ (uint64_t(size) * 0x94D049BB133111EBull);
+	size_t i = 0u;
+	while (i + 8u <= size) {
+		uint64_t w = 0ull;
+		std::memcpy(&w, data + i, sizeof(w));
+		h0 ^= w * 0x9E3779B185EBCA87ull;
+		h0 = ((h0 << 27) | (h0 >> 37)) * 0x94D049BB133111EBull + 0x52DCE729ull;
+		h1 ^= (w + 0x9E3779B97F4A7C15ull) * 0xC2B2AE3D27D4EB4Full;
+		h1 = ((h1 << 31) | (h1 >> 33)) * 0x2545F4914F6CDD1Dull + 0x38495AB5ull;
+		i += 8u;
+	}
+	if (i < size) {
+		uint64_t tail = 0ull;
+		std::memcpy(&tail, data + i, size - i);
+		h0 ^= tail * 0x9E3779B185EBCA87ull;
+		h1 ^= (tail ^ 0xA5A5A5A5A5A5A5A5ull) * 0xC2B2AE3D27D4EB4Full;
+	}
+	h0 ^= uint64_t(size);
+	h1 ^= uint64_t(size) * 0x9E3779B97F4A7C15ull;
+	h0 += h1;
+	h1 += h0;
+	out[0] = mix64(h0);
+	out[1] = mix64(h1);
+	if (out[0] == 0ull && out[1] == 0ull) {
+		out[0] = 1ull;
+	}
+}
+
+inline bool Validate_Safe_Ref_Name(char const (&ref_name)[32])
+{
+	size_t len = 0u;
+	while (len < sizeof(ref_name) && ref_name[len] != '\0') {
+		char const c = ref_name[len];
+		if (static_cast<unsigned char>(c) < 0x20u || c == '/' || c == '\\' || c == ':') {
+			return false;
+		}
+		++len;
+	}
+	if (len == 0u || len >= sizeof(ref_name) || (len == 1u && ref_name[0] == '.')) {
+		return false;
+	}
+	for (size_t i = 0u; i + 1u < len; ++i) {
+		if (ref_name[i] == '.' && ref_name[i + 1u] == '.') {
+			return false;
+		}
+	}
+	return true;
+}
+
+inline int Tsm4_Mip_Tier_For_Dim(int w, int h)
+{
+	int const d = std::max(w, h);
+	if (d <= int(TSM4_TAIL_MAX_DIM)) return -1;	// Tail (<=256px)
+	if (d <= 512) return 0;						// Tier 0: 512px
+	if (d <= 1024) return 1;					// Tier 1: 1024px
+	return 2;									// Tier 2: 2048px
+}
+
+inline bool Compute_Tsm4_Tier_Layout(Layout const & lay, Tsm4TierLayout & out)
+{
+	out = Tsm4TierLayout();
+	if (lay.Hdr.Version != VERSION_2) {
+		return false;
+	}
+	bool const no_tex = (lay.Hdr.Flags & FLAG_NO_TEX) != 0u;
+	if (!no_tex) {
+		out.HasMap[0] = true;
+		out.HasMap[1] = true;
+		out.HasMap[2] = (lay.DetailOffset != 0u);
+		out.HasMap[3] = (lay.NightOffset != 0u);
+		for (int k = 0; k < 4; ++k) {
+			if (!out.HasMap[k]) continue;
+			int w = (k == 0) ? int(lay.Hdr.TexW) : int(lay.AuxW);
+			int h = (k == 0) ? int(lay.Hdr.TexH) : int(lay.AuxH);
+			out.MapFullW[k] = uint16_t(w);
+			out.MapFullH[k] = uint16_t(h);
+			size_t map_off = 0u;
+			uint8_t mip = 0u;
+			for (;;) {
+				size_t const lb = Level_Bytes(w, h, lay.TexFmt);
+				int const tier = Tsm4_Mip_Tier_For_Dim(w, h);
+				Tsm4MapSlice & slice = (tier < 0) ? out.TailMaps[k] : out.TierMaps[size_t(tier)][k];
+				if (slice.MipCount == 0u) {
+					slice.OffsetInFullMap = map_off;
+					slice.TopW = uint16_t(w);
+					slice.TopH = uint16_t(h);
+					slice.FirstMip = mip;
+				}
+				slice.Bytes += lb;
+				slice.MipCount++;
+				map_off += lb;
+				++mip;
+				if (w == 1 && h == 1) {
+					break;
+				}
+				w = std::max(1, w / 2);
+				h = std::max(1, h / 2);
+			}
+			out.MapMipCount[k] = mip;
+		}
+	}
+
+	size_t tail_cursor = 0u;
+	for (int k = 0; k < 4; ++k) {
+		if (out.TailMaps[k].Bytes > 0u) {
+			out.TailMaps[k].OffsetInChunk = tail_cursor;
+			tail_cursor += out.TailMaps[k].Bytes;
+		}
+	}
+	if (lay.TrackOffset != 0u) {
+		out.TrackOffsetInTail = tail_cursor;
+		out.TrackBytes = size_t(lay.Hdr.VertexCount) * WAY_BYTES;
+		tail_cursor += out.TrackBytes;
+	}
+	if (lay.SkinOffset != 0u) {
+		out.SkinOffsetInTail = tail_cursor;
+		out.SkinBytes = size_t(lay.Hdr.VertexCount) * SKIN_BYTES;
+		tail_cursor += out.SkinBytes;
+	}
+	out.TailTotalBytes = tail_cursor;
+
+	for (uint32_t t = 0; t < TSM4_TIER_COUNT; ++t) {
+		size_t tier_cursor = 0u;
+		for (int k = 0; k < 4; ++k) {
+			if (out.TierMaps[t][k].Bytes > 0u) {
+				out.TierMaps[t][k].OffsetInChunk = tier_cursor;
+				tier_cursor += out.TierMaps[t][k].Bytes;
+			}
+		}
+		out.TierTotalBytes[t] = tier_cursor;
+	}
+	return true;
 }
 
 inline Header Build_Uncompressed_Tsm_Header(Header h)
@@ -434,23 +722,7 @@ inline bool Parse_Tsm3_Header(uint8_t const * data, size_t data_size, size_t ful
 			return false;
 		}
 		if (desc.RefName[0] != '\0') {
-			size_t len = 0u;
-			while (len < sizeof(desc.RefName) && desc.RefName[len] != '\0') {
-				char const c = desc.RefName[len];
-				if (static_cast<unsigned char>(c) < 0x20u || c == '/' || c == '\\' || c == ':') {
-					return false;
-				}
-				++len;
-			}
-			if (len == 0u || len >= sizeof(desc.RefName) || (len == 1u && desc.RefName[0] == '.')) {
-				return false;
-			}
-			for (size_t i = 0u; i + 1u < len; ++i) {
-				if (desc.RefName[i] == '.' && desc.RefName[i + 1u] == '.') {
-					return false;
-				}
-			}
-			if (desc.RefPayloadHash == 0ull) {
+			if (!Validate_Safe_Ref_Name(desc.RefName) || desc.RefPayloadHash == 0ull) {
 				return false;
 			}
 		} else if (desc.RefPayloadHash != 0ull) {
@@ -459,6 +731,419 @@ inline bool Parse_Tsm3_Header(uint8_t const * data, size_t data_size, size_t ful
 	}
 	out_uncomp_lay = tmp_lay;
 	out_desc = desc;
+	return true;
+}
+
+inline bool Parse_Tsm4_Header(uint8_t const * data, size_t data_size, size_t full_file_size,
+	Layout & out_uncomp_lay, Tsm4Desc & out_desc, Tsm4TierLayout & out_tier_lay)
+{
+	if (data == nullptr || data_size < HEADER_BYTES + TSM4_DESC_BYTES
+		|| full_file_size < HEADER_BYTES + TSM4_DESC_BYTES || full_file_size > FILE_BYTES_MAX) {
+		return false;
+	}
+	Header h;
+	std::memcpy(&h, data, sizeof(h));
+	if (h.Magic != MAGIC || h.Version != VERSION_4 || (h.Flags & ~FLAGS_V4_KNOWN) != 0u) {
+		return false;
+	}
+	Layout tmp_lay;
+	if (!Compute_Uncompressed_Layout(Build_Uncompressed_Tsm_Header(h), tmp_lay)) {
+		return false;
+	}
+	Tsm4TierLayout tmp_tiers;
+	if (!Compute_Tsm4_Tier_Layout(tmp_lay, tmp_tiers)) {
+		return false;
+	}
+	Tsm4Desc desc;
+	std::memcpy(&desc, data + HEADER_BYTES, sizeof(desc));
+	if ((desc.Flags4 & ~TSM4_FLAGS_KNOWN) != 0u || desc.Reserved4 != 0u) {
+		return false;
+	}
+	bool const has_meta = (desc.Flags4 & TSM4_FLAG_HAS_META) != 0u;
+	bool const has_wreck = (desc.Flags4 & TSM4_FLAG_HAS_WRECK) != 0u;
+	if (has_meta) {
+		if (desc.CompMetaBytes == 0u || desc.UncompMetaBytes == 0u || desc.UncompMetaBytes > (16u << 20)) {
+			return false;
+		}
+	} else if (desc.CompMetaBytes != 0u || desc.UncompMetaBytes != 0u) {
+		return false;
+	}
+	size_t const expected_geom = Geometry_Prefix_Bytes(tmp_lay) - HEADER_BYTES;
+	if (size_t(desc.UncompGeomBytes) != expected_geom || desc.CompGeomBytes == 0u) {
+		return false;
+	}
+	if (size_t(desc.UncompTailBytes) != tmp_tiers.TailTotalBytes) {
+		return false;
+	}
+	if ((desc.UncompTailBytes == 0u) != (desc.CompTailBytes == 0u)) {
+		return false;
+	}
+	uint64_t cursor = uint64_t(HEADER_BYTES) + uint64_t(TSM4_DESC_BYTES)
+		+ uint64_t(desc.CompMetaBytes) + uint64_t(desc.CompGeomBytes) + uint64_t(desc.CompTailBytes);
+	if (cursor > uint64_t(full_file_size)) {
+		return false;
+	}
+	for (uint32_t t = 0u; t < TSM4_TIER_COUNT; ++t) {
+		Tsm4TierDesc const & td = desc.Tiers[t];
+		if (size_t(td.UncompBytes) != tmp_tiers.TierTotalBytes[t]) {
+			return false;
+		}
+		if (td.UncompBytes == 0u) {
+			if (td.CompBytes != 0u || td.FileOffset != 0u || td.RefName[0] != '\0' || td.RefTierHash != 0ull) {
+				return false;
+			}
+		} else {
+			if (td.CompBytes == 0u || td.FileOffset < cursor || td.FileOffset > uint64_t(full_file_size)
+				|| uint64_t(td.CompBytes) > uint64_t(full_file_size) - td.FileOffset) {
+				return false;
+			}
+			if (td.RefName[0] != '\0') {
+				if (!Validate_Safe_Ref_Name(td.RefName) || td.RefTierHash == 0ull) {
+					return false;
+				}
+			} else if (td.RefTierHash != 0ull) {
+				return false;
+			}
+			cursor = td.FileOffset + uint64_t(td.CompBytes);
+		}
+	}
+	if (has_wreck) {
+		if (desc.CompWreckBytes == 0u || desc.UncompWreckBytes == 0u || desc.UncompWreckBytes > FILE_BYTES_MAX
+			|| desc.WreckFileOffset < cursor || desc.WreckFileOffset > uint64_t(full_file_size)
+			|| uint64_t(desc.CompWreckBytes) > uint64_t(full_file_size) - desc.WreckFileOffset) {
+			return false;
+		}
+		cursor = desc.WreckFileOffset + uint64_t(desc.CompWreckBytes);
+	} else if (desc.WreckFileOffset != 0u || desc.CompWreckBytes != 0u || desc.UncompWreckBytes != 0u) {
+		return false;
+	}
+	if (cursor != uint64_t(full_file_size)) {
+		return false;
+	}
+	out_uncomp_lay = tmp_lay;
+	out_desc = desc;
+	out_tier_lay = tmp_tiers;
+	return true;
+}
+
+inline void Serialize_Tsm4_Meta(Tsm4Meta const & meta, std::vector<uint8_t> & out)
+{
+	out.clear();
+	auto append = [&out](void const * p, size_t n) {
+		auto const * b = static_cast<uint8_t const *>(p);
+		out.insert(out.end(), b, b + n);
+	};
+	struct WireHead
+	{
+		uint32_t Magic = TSM4_META_MAGIC;
+		uint32_t Version = TSM4_META_VERSION;
+		uint32_t MetaFlags = 0;
+		uint32_t BakedNodeCount = 0;
+		float BoundsLo[3] = {};
+		float BoundsHi[3] = {};
+		float ShadowTop = 0.0f;
+		float Reach = 0.0f;
+		float MinRho1x = 0.0f;
+		float MedianRho1x = 0.0f;
+		float P95DetailRho1x = 0.0f;
+		float P95Rho1x = 0.0f;
+		uint8_t SkipLevels8x = 0;
+		uint8_t SkipLevels4x = 0;
+		uint8_t SurfaceValid = 0;
+		uint8_t Reserved = 0;
+		uint32_t ShadowPartCount = 0;
+		uint32_t FrontPartCount = 0;
+		uint32_t CoplanarTriCount = 0;
+	};
+	WireHead wh;
+	wh.MetaFlags = meta.MetaFlags;
+	wh.BakedNodeCount = meta.BakedNodeCount;
+	std::memcpy(wh.BoundsLo, meta.BoundsLo, sizeof(wh.BoundsLo));
+	std::memcpy(wh.BoundsHi, meta.BoundsHi, sizeof(wh.BoundsHi));
+	wh.ShadowTop = meta.ShadowTop;
+	wh.Reach = meta.Reach;
+	wh.MinRho1x = meta.MinRho1x;
+	wh.MedianRho1x = meta.MedianRho1x;
+	wh.P95DetailRho1x = meta.P95DetailRho1x;
+	wh.P95Rho1x = meta.P95Rho1x;
+	wh.SkipLevels8x = meta.SkipLevels8x;
+	wh.SkipLevels4x = meta.SkipLevels4x;
+	wh.SurfaceValid = meta.SurfaceValid ? 1u : 0u;
+	wh.ShadowPartCount = uint32_t(std::min<size_t>(meta.ShadowParts.size(), TSM4_SHADOW_PARTS_MAX));
+	wh.FrontPartCount = uint32_t(std::min<size_t>(meta.FrontParts.size(), TSM4_SHADOW_PARTS_MAX));
+	wh.CoplanarTriCount = uint32_t(meta.CoplanarTriTier.size());
+	append(&wh, sizeof(wh));
+	if ((meta.MetaFlags & META_FLAG_HAS_SURFACE_GRID) != 0u && meta.SurfaceValid) {
+		append(meta.SurfaceLo, sizeof(meta.SurfaceLo));
+		append(meta.SurfaceHi, sizeof(meta.SurfaceHi));
+		append(meta.SurfaceZ, sizeof(meta.SurfaceZ));
+	}
+	if (wh.ShadowPartCount > 0u) {
+		append(meta.ShadowParts.data(), size_t(wh.ShadowPartCount) * sizeof(Tsm4ShadowPart));
+	}
+	if (wh.FrontPartCount > 0u) {
+		append(meta.FrontParts.data(), size_t(wh.FrontPartCount) * sizeof(Tsm4ShadowPart));
+	}
+	if (wh.CoplanarTriCount > 0u) {
+		append(meta.CoplanarTriTier.data(), size_t(wh.CoplanarTriCount));
+	}
+}
+
+inline bool Parse_Tsm4_Meta(uint8_t const * data, size_t size, uint32_t expected_tri_count, uint32_t expected_node_count, Tsm4Meta & out)
+{
+	out = Tsm4Meta();
+	struct WireHead
+	{
+		uint32_t Magic;
+		uint32_t Version;
+		uint32_t MetaFlags;
+		uint32_t BakedNodeCount;
+		float BoundsLo[3];
+		float BoundsHi[3];
+		float ShadowTop;
+		float Reach;
+		float MinRho1x;
+		float MedianRho1x;
+		float P95DetailRho1x;
+		float P95Rho1x;
+		uint8_t SkipLevels8x;
+		uint8_t SkipLevels4x;
+		uint8_t SurfaceValid;
+		uint8_t Reserved;
+		uint32_t ShadowPartCount;
+		uint32_t FrontPartCount;
+		uint32_t CoplanarTriCount;
+	};
+	if (data == nullptr || size < sizeof(WireHead)) {
+		return false;
+	}
+	WireHead wh;
+	std::memcpy(&wh, data, sizeof(wh));
+	if (wh.Magic != TSM4_META_MAGIC || wh.Version != TSM4_META_VERSION || wh.Reserved != 0u
+		|| wh.ShadowPartCount > TSM4_SHADOW_PARTS_MAX || wh.FrontPartCount > TSM4_SHADOW_PARTS_MAX
+		|| (wh.CoplanarTriCount != 0u && wh.CoplanarTriCount != expected_tri_count)
+		|| wh.BakedNodeCount == 0u || wh.BakedNodeCount > MAX_NODES
+		|| !std::isfinite(wh.ShadowTop) || !std::isfinite(wh.Reach) || !std::isfinite(wh.MinRho1x)) {
+		return false;
+	}
+	size_t off = sizeof(WireHead);
+	bool const read_surf = ((wh.MetaFlags & META_FLAG_HAS_SURFACE_GRID) != 0u) && (wh.SurfaceValid != 0u);
+	size_t const surf_bytes = read_surf ? (sizeof(out.SurfaceLo) + sizeof(out.SurfaceHi) + sizeof(out.SurfaceZ)) : 0u;
+	size_t const sp_bytes = size_t(wh.ShadowPartCount) * sizeof(Tsm4ShadowPart);
+	size_t const fp_bytes = size_t(wh.FrontPartCount) * sizeof(Tsm4ShadowPart);
+	size_t const cop_bytes = size_t(wh.CoplanarTriCount);
+	if (size != off + surf_bytes + sp_bytes + fp_bytes + cop_bytes) {
+		return false;
+	}
+	out.MetaFlags = wh.MetaFlags;
+	out.BakedNodeCount = wh.BakedNodeCount;
+	std::memcpy(out.BoundsLo, wh.BoundsLo, sizeof(out.BoundsLo));
+	std::memcpy(out.BoundsHi, wh.BoundsHi, sizeof(out.BoundsHi));
+	out.ShadowTop = wh.ShadowTop;
+	out.Reach = wh.Reach;
+	out.MinRho1x = wh.MinRho1x;
+	out.MedianRho1x = wh.MedianRho1x;
+	out.P95DetailRho1x = wh.P95DetailRho1x;
+	out.P95Rho1x = wh.P95Rho1x;
+	out.SkipLevels8x = wh.SkipLevels8x;
+	out.SkipLevels4x = wh.SkipLevels4x;
+	out.SurfaceValid = read_surf;
+	if (read_surf) {
+		std::memcpy(out.SurfaceLo, data + off, sizeof(out.SurfaceLo));
+		off += sizeof(out.SurfaceLo);
+		std::memcpy(out.SurfaceHi, data + off, sizeof(out.SurfaceHi));
+		off += sizeof(out.SurfaceHi);
+		std::memcpy(out.SurfaceZ, data + off, sizeof(out.SurfaceZ));
+		off += sizeof(out.SurfaceZ);
+	}
+	if (wh.ShadowPartCount > 0u) {
+		out.ShadowParts.resize(wh.ShadowPartCount);
+		std::memcpy(out.ShadowParts.data(), data + off, sp_bytes);
+		off += sp_bytes;
+		for (Tsm4ShadowPart const & sp : out.ShadowParts) {
+			if (sp.Node < 0 || uint32_t(sp.Node) >= std::max(expected_node_count, wh.BakedNodeCount)) {
+				return false;
+			}
+		}
+	}
+	if (wh.FrontPartCount > 0u) {
+		out.FrontParts.resize(wh.FrontPartCount);
+		std::memcpy(out.FrontParts.data(), data + off, fp_bytes);
+		off += fp_bytes;
+		for (Tsm4ShadowPart const & fp : out.FrontParts) {
+			if (fp.Node < 0 || uint32_t(fp.Node) >= std::max(expected_node_count, wh.BakedNodeCount)) {
+				return false;
+			}
+		}
+	}
+	if (wh.CoplanarTriCount > 0u) {
+		out.CoplanarTriTier.assign(data + off, data + off + cop_bytes);
+		for (uint8_t const t : out.CoplanarTriTier) {
+			if (t >= 5u) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+inline void Serialize_Tsm4_Wreck(Tsm4WreckBlob const & blob, std::vector<uint8_t> & out)
+{
+	out.clear();
+	struct WireWreckHead
+	{
+		uint32_t Magic = TSM4_WRECK_MAGIC;
+		uint32_t Version = TSM4_WRECK_VERSION;
+		uint32_t PieceCount = 0;
+		uint32_t VertCount = 0;
+		uint32_t IndexCount = 0;
+		uint32_t Reserved = 0;
+	};
+	WireWreckHead wh;
+	wh.PieceCount = uint32_t(blob.Pieces.size());
+	wh.VertCount = uint32_t(blob.Verts.size());
+	wh.IndexCount = uint32_t(blob.Indices.size());
+	auto append = [&out](void const * p, size_t n) {
+		auto const * b = static_cast<uint8_t const *>(p);
+		out.insert(out.end(), b, b + n);
+	};
+	append(&wh, sizeof(wh));
+	if (!blob.Pieces.empty()) append(blob.Pieces.data(), blob.Pieces.size() * sizeof(Tsm4WreckPiece));
+	if (!blob.Verts.empty()) append(blob.Verts.data(), blob.Verts.size() * sizeof(Tsm4WreckVert));
+	if (!blob.Indices.empty()) append(blob.Indices.data(), blob.Indices.size() * sizeof(uint32_t));
+}
+
+inline bool Parse_Tsm4_Wreck(uint8_t const * data, size_t size, Tsm4WreckBlob & out)
+{
+	out = Tsm4WreckBlob();
+	struct WireWreckHead
+	{
+		uint32_t Magic;
+		uint32_t Version;
+		uint32_t PieceCount;
+		uint32_t VertCount;
+		uint32_t IndexCount;
+		uint32_t Reserved;
+	};
+	if (data == nullptr || size < sizeof(WireWreckHead)) {
+		return false;
+	}
+	WireWreckHead wh;
+	std::memcpy(&wh, data, sizeof(wh));
+	if (wh.Magic != TSM4_WRECK_MAGIC || wh.Version != TSM4_WRECK_VERSION || wh.Reserved != 0u
+		|| wh.PieceCount == 0u || wh.PieceCount > TSM4_SHADOW_PARTS_MAX
+		|| wh.VertCount == 0u || wh.VertCount > MAX_VERTS * 4u
+		|| wh.IndexCount < 3u || wh.IndexCount > MAX_INDICES * 4u || (wh.IndexCount % 3u) != 0u) {
+		return false;
+	}
+	size_t const pb = size_t(wh.PieceCount) * sizeof(Tsm4WreckPiece);
+	size_t const vb = size_t(wh.VertCount) * sizeof(Tsm4WreckVert);
+	size_t const ib = size_t(wh.IndexCount) * sizeof(uint32_t);
+	if (size != sizeof(WireWreckHead) + pb + vb + ib) {
+		return false;
+	}
+	size_t off = sizeof(WireWreckHead);
+	out.Pieces.resize(wh.PieceCount);
+	std::memcpy(out.Pieces.data(), data + off, pb);
+	off += pb;
+	out.Verts.resize(wh.VertCount);
+	std::memcpy(out.Verts.data(), data + off, vb);
+	off += vb;
+	out.Indices.resize(wh.IndexCount);
+	std::memcpy(out.Indices.data(), data + off, ib);
+	for (uint32_t const idx : out.Indices) {
+		if (idx >= wh.VertCount) {
+			out = Tsm4WreckBlob();
+			return false;
+		}
+	}
+	return true;
+}
+
+// Losslessly splits a validated uncompressed TSM2 buffer into TSM4 tail + 512/1024/2048 tier chunks + 128-bit hashes.
+inline bool Split_Tsm2_To_Tsm4_Payloads(uint8_t const * tsm2, size_t tsm2_size, Layout const & lay,
+	Tsm4TierLayout & out_tier_lay, std::vector<uint8_t> & out_tail,
+	std::vector<uint8_t> (&out_tiers)[TSM4_TIER_COUNT],
+	uint64_t (&out_tail_hashes)[4][2], uint64_t (&out_full_hashes)[4][2])
+{
+	if (tsm2 == nullptr || tsm2_size != lay.TotalBytes || lay.Hdr.Version != VERSION_2) {
+		return false;
+	}
+	if (!Compute_Tsm4_Tier_Layout(lay, out_tier_lay)) {
+		return false;
+	}
+	out_tail.assign(out_tier_lay.TailTotalBytes, 0u);
+	for (uint32_t t = 0u; t < TSM4_TIER_COUNT; ++t) {
+		out_tiers[t].assign(out_tier_lay.TierTotalBytes[t], 0u);
+	}
+	std::memset(out_tail_hashes, 0, sizeof(out_tail_hashes));
+	std::memset(out_full_hashes, 0, sizeof(out_full_hashes));
+
+	size_t const map_offs[4] = { lay.AlbedoOffset, lay.MaskOffset, lay.DetailOffset, lay.NightOffset };
+	size_t const map_sizes[4] = { lay.MapBytes, lay.AuxMapBytes, lay.AuxMapBytes, lay.AuxMapBytes };
+	for (int k = 0; k < 4; ++k) {
+		if (!out_tier_lay.HasMap[k]) continue;
+		uint8_t const * const map_base = tsm2 + map_offs[k];
+		Hash_Texture_128(map_base, map_sizes[k], out_full_hashes[k]);
+		Tsm4MapSlice const & ts = out_tier_lay.TailMaps[k];
+		if (ts.Bytes > 0u) {
+			std::memcpy(out_tail.data() + ts.OffsetInChunk, map_base + ts.OffsetInFullMap, ts.Bytes);
+			Hash_Texture_128(map_base + ts.OffsetInFullMap, ts.Bytes, out_tail_hashes[k]);
+		}
+		for (uint32_t t = 0u; t < TSM4_TIER_COUNT; ++t) {
+			Tsm4MapSlice const & s = out_tier_lay.TierMaps[t][k];
+			if (s.Bytes > 0u) {
+				std::memcpy(out_tiers[t].data() + s.OffsetInChunk, map_base + s.OffsetInFullMap, s.Bytes);
+			}
+		}
+	}
+	if (out_tier_lay.TrackBytes > 0u) {
+		std::memcpy(out_tail.data() + out_tier_lay.TrackOffsetInTail, tsm2 + lay.TrackOffset, out_tier_lay.TrackBytes);
+	}
+	if (out_tier_lay.SkinBytes > 0u) {
+		std::memcpy(out_tail.data() + out_tier_lay.SkinOffsetInTail, tsm2 + lay.SkinOffset, out_tier_lay.SkinBytes);
+	}
+	return true;
+}
+
+// Reassembles TSM4 geometry prefix + tail + all present tier chunks back into a bit-exact uncompressed TSM2 buffer.
+inline bool Reassemble_Tsm4_To_Tsm2(Layout const & lay, Tsm4TierLayout const & tier_lay,
+	uint8_t const * geom_prefix, size_t geom_prefix_size,
+	uint8_t const * tail, size_t tail_size,
+	std::vector<uint8_t> const (&tiers)[TSM4_TIER_COUNT], std::vector<uint8_t> & out_tsm2)
+{
+	size_t const geom_end = Geometry_Prefix_Bytes(lay);
+	if (geom_prefix == nullptr || geom_prefix_size != geom_end || tail_size != tier_lay.TailTotalBytes) {
+		return false;
+	}
+	for (uint32_t t = 0u; t < TSM4_TIER_COUNT; ++t) {
+		if (tiers[t].size() != tier_lay.TierTotalBytes[t]) {
+			return false;
+		}
+	}
+	out_tsm2.assign(lay.TotalBytes, 0u);
+	std::memcpy(out_tsm2.data(), geom_prefix, geom_end);
+	size_t const map_offs[4] = { lay.AlbedoOffset, lay.MaskOffset, lay.DetailOffset, lay.NightOffset };
+	for (int k = 0; k < 4; ++k) {
+		if (!tier_lay.HasMap[k]) continue;
+		uint8_t * const map_dst = out_tsm2.data() + map_offs[k];
+		Tsm4MapSlice const & ts = tier_lay.TailMaps[k];
+		if (ts.Bytes > 0u) {
+			std::memcpy(map_dst + ts.OffsetInFullMap, tail + ts.OffsetInChunk, ts.Bytes);
+		}
+		for (uint32_t t = 0u; t < TSM4_TIER_COUNT; ++t) {
+			Tsm4MapSlice const & s = tier_lay.TierMaps[t][k];
+			if (s.Bytes > 0u) {
+				std::memcpy(map_dst + s.OffsetInFullMap, tiers[t].data() + s.OffsetInChunk, s.Bytes);
+			}
+		}
+	}
+	if (tier_lay.TrackBytes > 0u) {
+		std::memcpy(out_tsm2.data() + lay.TrackOffset, tail + tier_lay.TrackOffsetInTail, tier_lay.TrackBytes);
+	}
+	if (tier_lay.SkinBytes > 0u) {
+		std::memcpy(out_tsm2.data() + lay.SkinOffset, tail + tier_lay.SkinOffsetInTail, tier_lay.SkinBytes);
+	}
 	return true;
 }
 

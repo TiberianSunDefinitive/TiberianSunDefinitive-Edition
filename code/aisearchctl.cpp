@@ -15,6 +15,7 @@
 
 #include "_map.h"
 #include "_rules.h"
+#include "aibase.h"
 #include "aifix.h"
 #include "aiknowctl.h"	// know-2430
 #include "airctype.h"
@@ -29,9 +30,12 @@
 #include "cell.h"
 #include "foot.h"
 #include "globals.h"
+#include "halfcliff.h"
 #include "house.h"
 #include "houstype.h"
+#include "isotype.h"
 #include "map.h"
+#include "narrowhigh.h"
 #include "overtype.h"
 #include "rules.h"
 #include "scenario.h"
@@ -54,6 +58,73 @@
 
 namespace
 {
+	bool Is_Rail_Only_Cell(Cell const & cell)
+	{
+		if (!Map.In_Radar(cell)) {
+			return(false);
+		}
+		CellClass const & c = Map[cell];
+		int const further = IsometricTileTypeClass::Further_Set(c.ITType);
+		NarrowHigh::SpanStruct span;
+		bool const narrow_rail_span = NarrowHigh::Span_From(c, span) && span.IsRail;
+		return(AIBase::Is_Rail_Only_Endpoint(
+			c.Land_Type() == LAND_RAILROAD,
+			c.Is_Overlay_Elevated_Rail(),
+			c.Is_Overlay_Rail_Bridge(),
+			HalfCliff::Is_ElevRail_Tunnel(further) || c.Is_Tile_Rail_Tunnel(),
+			further == HalfCliff::FURTHER_STONE_RAIL_TUNNELS || further == HalfCliff::FURTHER_LIT_RAIL_TUNNELS,
+			NarrowHigh::Is_Rail_Deck(c),
+			narrow_rail_span,
+			c.Is_Tile_Train_Bridge()));
+	}
+
+	bool Is_Rail_Only_Connection(ZoneConnectionClass const & conn)
+	{
+		bool const from_rail = Is_Rail_Only_Cell(conn.From);
+		bool const to_rail = Is_Rail_Only_Cell(conn.To);
+		bool deck_rail = false;
+		if (!from_rail && !to_rail && conn.Type == 0) {
+			int const dx = conn.To.X - conn.From.X;
+			int const dy = conn.To.Y - conn.From.Y;
+			if ((dx == 0 && std::abs(dy) >= 2) || (dy == 0 && std::abs(dx) >= 2)) {
+				Cell const deck(
+					(short)(conn.From.X + (dx > 0 ? 1 : (dx < 0 ? -1 : 0))),
+					(short)(conn.From.Y + (dy > 0 ? 1 : (dy < 0 ? -1 : 0))));
+				if (Map.In_Radar(deck)) {
+					CellClass const & dc = Map[deck];
+					deck_rail = NarrowHigh::Is_Rail_Deck(dc) || dc.Is_Overlay_Rail_Bridge() || dc.Is_Overlay_Elevated_Rail();
+				}
+			}
+		}
+		return(AIBase::Is_Rail_Only_Crossing(from_rail, to_rail, deck_rail));
+	}
+
+	/// Elevated-rail-safe movement zone lookup for ground units (mirrors aiarmyctl / ailearnctl / aiscoutctl).
+	int Foot_Movement_Zone(FootClass const * foot)
+	{
+		if (foot == NULL || foot->TClass == NULL) {
+			return(-1);
+		}
+		bool const is_train = foot->TClass->IsTrain;
+		bool const water_only = foot->Uses_Water_Surface_Only();
+		Cell const dest = foot->Destination_Coord().As_Cell();
+		if (Map.In_Radar(dest)) {
+			bool const dest_bridge = foot->Is_Moving_Onto_Bridge()
+				&& AIBase::Is_Walkable_Bridge_For(Map[dest].IsUnderBridge, Map[dest].Is_Overlay_Elevated_Rail(), is_train, water_only);
+			int const zone = Map.Get_Cell_Zone(dest, foot->TClass->MZone, dest_bridge);
+			if (zone >= 0) {
+				return(zone);
+			}
+		}
+		Cell const here = foot->Center_Coord().As_Cell();
+		if (!Map.In_Radar(here)) {
+			return(-1);
+		}
+		bool const here_bridge = foot->IsOnBridge
+			&& AIBase::Is_Walkable_Bridge_For(Map[here].IsUnderBridge, Map[here].Is_Overlay_Elevated_Rail(), is_train, water_only);
+		return(Map.Get_Cell_Zone(here, foot->TClass->MZone, here_bridge));
+	}
+
 	// The cloak frame at this match's build speed (aisearch.h Cloak_Frame), whole thousandths of the rules' build speed.
 	int Cloak_Frame_Now(void)
 	{
@@ -1022,7 +1093,7 @@ bool AISearchControl::Pick_Look(FootClass const * scout, Cell & result)
 	bool const clear_scout = !WallSight::Applies(scout);
 	int zone = -1;
 	if (!flying) {
-		zone = Map.Get_Cell_Zone(mine, scout->TClass->MZone, scout->IsOnBridge);
+		zone = Foot_Movement_Zone(scout);
 	}
 
 	// Only the house's own scouts (aiscoutctl.h) look at starts; they are in the list with their role.
@@ -1188,7 +1259,7 @@ bool AISearchControl::Leg_Ended(FootClass const * scout, bool standing)
 	Start const & start = record.Starts[index];
 	Cell const mine = scout->Center_Coord().As_Cell();
 	int const sight = scout->Look_Range();
-	int const zone = Map.Get_Cell_Zone(mine, scout->TClass->MZone, scout->IsOnBridge);
+	int const zone = Foot_Movement_Zone(scout);
 	if (does != 0) {
 		// A seer that stands as near as it got to a start it cannot stand on (walls closed it off) and still wants what
 		// it was sent for: from there it settles the walls with its whole sight if it sees over them, else it leaves that
@@ -1418,7 +1489,7 @@ bool AISearchControl::Follow_Goal(FootClass const * unit, TeamClass const * team
 	Record const & record = Records[slot];
 	Cell const mine = unit->Center_Coord().As_Cell();
 	// A ground unit only takes a goal in its own movement zone (as Pick_Look does for the scout's starts).
-	int const zone = unit->RTTI == RTTI_AIRCRAFT ? -1 : Map.Get_Cell_Zone(mine, unit->TClass->MZone, unit->IsOnBridge);
+	int const zone = unit->RTTI == RTTI_AIRCRAFT ? -1 : Foot_Movement_Zone(unit);
 	auto reaches = [&](int cx, int cy) {
 		return(zone == -1 || Map.Get_Cell_Zone(Cell(cx, cy), unit->TClass->MZone, false) == zone);
 	};
@@ -1498,8 +1569,7 @@ bool AISearchControl::Follow_Goal(FootClass const * unit, TeamClass const * team
 	// Ground units go to a free cell of their own zone next to the goal (a base's middle or a start is often built over).
 	Cell goal(x, y);
 	if (unit->RTTI != RTTI_AIRCRAFT) {
-		goal = Map.Nearby_Location(goal, unit->TClass->Speed, Map.Get_Cell_Zone(mine, unit->TClass->MZone, unit->IsOnBridge),
-			unit->TClass->MZone);
+		goal = Map.Nearby_Location(goal, unit->TClass->Speed, zone, unit->TClass->MZone);
 		if (goal == CELL_NONE) {
 			return(false);
 		}
@@ -1575,7 +1645,7 @@ bool AISearchControl::Pick_Secondary(FootClass const * scout, Cell & result, boo
 	Record const & record = Records[slot];
 	Cell const mine = scout->Center_Coord().As_Cell();
 	bool const flying = scout->RTTI == RTTI_AIRCRAFT;
-	int const zone = flying ? -1 : Map.Get_Cell_Zone(mine, scout->TClass->MZone, scout->IsOnBridge);
+	int const zone = flying ? -1 : Foot_Movement_Zone(scout);
 
 	constexpr int CLAIM_WINDOW = 900;
 	constexpr int REVISIT_WINDOW = 1800;
@@ -1695,7 +1765,7 @@ bool AISearchControl::Pick_Secondary(FootClass const * scout, Cell & result, boo
 	}
 	for (int index = 0; index < Map.ZoneConnections.Count(); index++) {
 		ZoneConnectionClass const & conn = Map.ZoneConnections[index];
-		if (!conn.IsPassable) {
+		if (!conn.IsPassable || Is_Rail_Only_Connection(conn)) {
 			continue;
 		}
 		add_landmark(AISearch::LANDMARK_CROSSING, conn.From.X, conn.From.Y);

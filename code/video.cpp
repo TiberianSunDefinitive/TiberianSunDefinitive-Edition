@@ -40,6 +40,7 @@
 #include "liveplay.h"
 #include "misc.h"
 #include "movies.h"
+#include "perfmon.h"
 #include "presentpolicy.h"
 #include "previewfilm.h"
 #include "renderprep.h"
@@ -107,9 +108,7 @@ static void Maybe_Enable_Benchmark_Profiler(void)
 {
 	if (!_SpawnerProfilerChecked) {
 		_SpawnerProfilerChecked = true;
-		if (!_GpuProfilerSetting && Spawner_Benchmark_Frames() > 0) {
-			Backend_Set_Gpu_Profiler(true);
-		}
+		Video_Refresh_Gpu_Profiler();
 	}
 }
 
@@ -219,7 +218,7 @@ bool Video_Init(NativeWindow const & window, int drawablewidth, int drawableheig
 	(void)ConfigINI.Get_Int("Debug", "CompareInterval", 0);
 	int const compare_interval = 0;
 
-	Backend_Set_Gpu_Profiler(_GpuProfilerSetting || Spawner_Benchmark_Frames() > 0);
+	Backend_Set_Gpu_Profiler(_GpuProfilerSetting || Spawner_Benchmark_Frames() > 0 || PerfMon::Wants_Gpu_Profiler());
 	GpuPost_Set_Enabled(true);
 	Backend_Set_Hdr(Options.HdrOutput, Options.HdrPaperWhite, Options.HdrPeakBrightness);
 	Backend_Set_Hdr_Probe_Dump(ConfigINI.Get_Bool("Debug", "HdrProbeDump", false), ConfigINI.Get_Bool("Debug", "HdrFlashShowCopy", false));
@@ -268,6 +267,7 @@ void Video_Shutdown(void)
 	}
 
 	Win_Cursor_Shutdown();
+	PerfMon::Shutdown();
 	Backend_Shutdown();
 	RenderPrep::Shutdown();
 	_Initialized = false;
@@ -1607,6 +1607,12 @@ void Video_Present_Keepalive(void)
 VideoScaleInfo const & Video_Get_Scale_Info(void)
 {
 	return(_ScaleInfo);
+}
+
+
+void Video_Refresh_Gpu_Profiler(void)
+{
+	Backend_Set_Gpu_Profiler(_GpuProfilerSetting || Spawner_Benchmark_Frames() > 0 || PerfMon::Wants_Gpu_Profiler());
 }
 
 

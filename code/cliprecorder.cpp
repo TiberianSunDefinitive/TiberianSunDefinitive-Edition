@@ -10,6 +10,7 @@
 #include "always.h"
 
 #include "cliprecorder.h"
+#include "perfmon.h"
 
 #include "_map.h"
 #include "_rules.h"
@@ -239,6 +240,7 @@ void Update_Pause_Locked(std::int64_t now_ns)
 
 void Clip_Worker_Main(void)
 {
+	PerfMon::Name_Current_Thread(L"OpenTS Clip");
 	ClipEncoderConfig cfg;
 	std::string short_name;
 	int fps = 30;
@@ -434,6 +436,7 @@ void Clip_Worker_Main(void)
 
 void Buffer_Worker_Main(void)
 {
+	PerfMon::Name_Current_Thread(L"OpenTS Clip");
 	ClipRing::RingEncoderConfig cfg;
 	int fps = 30;
 	{

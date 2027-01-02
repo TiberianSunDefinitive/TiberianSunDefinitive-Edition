@@ -54,6 +54,9 @@ namespace RMGCity
 
 	constexpr int ALIKE_ROOM_DEFAULT = 5;
 	constexpr int MIN_START_PARK_CELLS = 110;
+	constexpr int RAIL_FRONT_HEIGHT_CAP = 4;
+	constexpr int RAIL_FRONT_CAP_DEPTH = 3;
+	constexpr int RAIL_LOT_START_CLEAR = 18;
 
 	// Giant-map scaling helpers (pure integer math matching RMGSize::REFERENCE_CELLS = 175 * 175 = 30625).
 	// Gives Classic maps full metropolitan density across every block while keeping Huge (230),
@@ -198,6 +201,7 @@ namespace RMGCity
 		int Weight = 10;
 		int Most = 8;			// Max instances per map (before symmetry copies)
 		int Garrison = 0;
+		int ZHeight = 0;		// Elevation levels from ART/YRPARITY Height= (0 = uncapped)
 	};
 
 	using Catalog = std::vector<Entry>;
@@ -396,6 +400,27 @@ namespace RMGCity
 		uint8_t SubTile = 0;	// 0 for NRD1; dy (1x2 EW), dx (2x1 NS), or dy*2+dx (2x2) for NRD2
 	};
 
+	enum class RailLotKind : uint8_t
+	{
+		STATION = 0,		// Flush trackside station lot (4x3 covers TKSTNH 4x2, TKTERM 4x3, JPSTNG 3x2)
+		YARD    = 1			// Outer depot/freight yard lot behind 1-cell apron (TKDEPO, JPDEPO, JPFRGT)
+	};
+
+	struct RailLot
+	{
+		int X = 0;
+		int Y = 0;
+		int W = 0;
+		int H = 0;
+		int TrackX = 0;
+		int TrackY = 0;
+		int TrackLen = 0;
+		int Apron = 0;
+		Front Facing = Front::S;
+		RailLotKind Kind = RailLotKind::STATION;
+		int Group = 0;
+	};
+
 	struct PlanInput
 	{
 		int Width = 0;
@@ -453,6 +478,10 @@ namespace RMGCity
 		int QuarantineThroatCells = 0;
 		int QuarantineShoulderCells = 0;
 		int QuarantinePlacements = 0;
+		int CrossingCornerCells = 0;
+		int RailFrontCapCells = 0;
+		int RailLotCells = 0;
+		int ReservedRailLotCount = 0;
 	};
 
 	struct PlanOutput
@@ -474,6 +503,10 @@ namespace RMGCity
 		std::vector<uint8_t> WallMask;			// 1 = GAWALL concrete containment perimeter segment
 		std::vector<uint8_t> GateMask;			// 1 = wide open harvester access gate & approach throat
 		std::vector<uint8_t> SiloApronMask;		// 1 = clear building-free tech pad for CASILO* / CAOSLO* silos
+		std::vector<uint8_t> CrossingCornerMask;	// 1 = reserved LHT crossing gate corner (all 4 corners around NRD2/NRD1 x RailMask)
+		std::vector<uint8_t> RailFrontHeightCapMask;	// 1 = 1..3-cell front-side (+X/+Y) height-cap band (ZHeight <= 4) along RailReserveMask
+		std::vector<uint8_t> RailLotMask;			// 1 = reserved trackside station/yard building + apron footprint
+		std::vector<RailLot> ReservedRailLots;		// Deterministic Same-Side Paired Mirroring trackside lots for Wave 2
 		std::vector<Placement> Placements;
 		Metrics Stats;
 	};
@@ -647,6 +680,9 @@ namespace RMGCity
 		out.WallMask.assign(N, 0);
 		out.GateMask.assign(N, 0);
 		out.SiloApronMask.assign(N, 0);
+		out.CrossingCornerMask.assign(N, 0);
+		out.RailFrontHeightCapMask.assign(N, 0);
+		out.RailLotMask.assign(N, 0);
 
 		auto in_grid = [&](int x, int y) { return(x >= 0 && y >= 0 && x < W && y < H); };
 		auto idx = [&](int x, int y) { return(size_t(y) * size_t(W) + size_t(x)); };
@@ -797,7 +833,7 @@ namespace RMGCity
 			int r = base_r;
 			int const max_r = is_giant ? 22 : 16;
 			while (r <= max_r) {
-				mark_park_disk(s.X, s.Y, r, false);
+				mark_park_disk(s.X, s.Y, r, true);
 				int cnt = 0;
 				for (int y = s.Y - r; y <= s.Y + r; ++y) {
 					for (int x = s.X - r; x <= s.X + r; ++x) {
@@ -1071,6 +1107,7 @@ namespace RMGCity
 			qin.ParkMask = out.ParkMask;
 			qin.RiverbankMask = out.RiverbankMask;
 			qin.TiberiumMask = in.TiberiumMask;
+			qin.RailReserveMask = out.RailReserveMask;
 			Quarantine::PadPlanOutput const qout = Quarantine::Plan_Quarantine_Pads(qin);
 			out.PadTile = qout.PadTile;
 			out.QuarantineZone = qout.QuarantineZone;
@@ -1333,10 +1370,6 @@ namespace RMGCity
 			if (!out.RailReserveMask[k]) {
 				return(true);
 			}
-			// Do not place road crossings inside wide 2x2 boulevard intersection boxes.
-			if (is_in_wide_band[size_t(x)] && is_in_wide_band[size_t(y)]) {
-				return(false);
-			}
 			if (axis_ew) {
 				// EW road across RailReserveMask: must cross a straight NS rail cell (rail_mask == 3) within +/-2 in X,
 				// with zero non-NS rail cells along that 5-cell horizontal span.
@@ -1504,13 +1537,52 @@ namespace RMGCity
 			}
 		}
 
+		// Pre-mark LHT crossing corners of grid NRD2/NRD1 rail crossings so carve_corridor never blocks TKYXNG gates.
+		std::vector<uint8_t> pre_xing_corners(N, 0);
+		if (any_rail) {
+			auto mark_pre_corner = [&](int cx, int cy) {
+				if (in_grid(cx, cy)) pre_xing_corners[idx(cx, cy)] = 1;
+			};
+			for (int y = 0; y < H; ++y) {
+				for (int x = 0; x < W; ++x) {
+					size_t const k = idx(x, y);
+					if (rail_mask[k] == 3 && wide_ew_pair[k] && y + 1 < H && rail_mask[idx(x, y + 1)] == 3) {
+						mark_pre_corner(x - 1, y - 1);
+						mark_pre_corner(x + 1, y - 1);
+						mark_pre_corner(x - 1, y + 2);
+						mark_pre_corner(x + 1, y + 2);
+					} else if (rail_mask[k] == 2 && wide_ns_pair[k] && x + 1 < W && rail_mask[idx(x + 1, y)] == 2) {
+						mark_pre_corner(x - 1, y - 1);
+						mark_pre_corner(x + 2, y - 1);
+						mark_pre_corner(x - 1, y + 1);
+						mark_pre_corner(x + 2, y + 1);
+					} else if (out.AvenueMask[k] && rail_mask[k] >= 2
+						&& !wide_ew_pair[k] && !(y > 0 && wide_ew_pair[idx(x, y - 1)])
+						&& !wide_ns_pair[k] && !(x > 0 && wide_ns_pair[idx(x - 1, y)])) {
+						mark_pre_corner(x - 1, y - 1);
+						mark_pre_corner(x + 1, y - 1);
+						mark_pre_corner(x - 1, y + 1);
+						mark_pre_corner(x + 1, y + 1);
+					}
+				}
+			}
+		}
+
 		// Guarantee an arterial connector from every Start Park rim, Containment Gate, and Airport Reserve pad to the avenue network.
+		auto stamp_corridor_ave = [&](int x, int y, bool axis_ew) {
+			if (!in_grid(x, y) || pre_xing_corners[idx(x, y)]) return;
+			for (int c = 1; c < copies; ++c) {
+				RMGSymmetry::Point const tp = RMGSymmetry::Transform_Cell(RMGSymmetry::Point{ x, y }, center_sum, in.Symmetry, c);
+				if (!in_grid(tp.X, tp.Y) || pre_xing_corners[idx(tp.X, tp.Y)]) return;
+			}
+			stamp_narrow_ave(x, y, axis_ew);
+		};
 		auto carve_corridor = [&](RMGSymmetry::Point a, RMGSymmetry::Point b, bool stop_on_ave) {
 			int x = a.X, y = a.Y;
 			while (x != b.X) {
 				bool const already = in_grid(x, y) && out.AvenueMask[idx(x, y)] != 0;
-				if (!already && (!in_grid(y, y) || !is_in_wide_band[size_t(y)])) {
-					stamp_narrow_ave(x, y, true);
+				if (!already && (!in_grid(x, y) || !is_in_wide_band[size_t(y)])) {
+					stamp_corridor_ave(x, y, true);
 				}
 				if (stop_on_ave && !(x == a.X && y == a.Y) && already) {
 					return;
@@ -1519,8 +1591,8 @@ namespace RMGCity
 			}
 			while (y != b.Y) {
 				bool const already = in_grid(x, y) && out.AvenueMask[idx(x, y)] != 0;
-				if (!already && !is_in_wide_band[size_t(x)]) {
-					stamp_narrow_ave(x, y, false);
+				if (!already && (!in_grid(x, y) || !is_in_wide_band[size_t(x)])) {
+					stamp_corridor_ave(x, y, false);
 				}
 				if (stop_on_ave && already) {
 					return;
@@ -1528,7 +1600,7 @@ namespace RMGCity
 				y += (b.Y > y) ? 1 : -1;
 			}
 			if (in_grid(x, y) && !out.AvenueMask[idx(x, y)] && !is_in_wide_band[size_t(x)] && !is_in_wide_band[size_t(y)]) {
-				stamp_narrow_ave(x, y, true);
+				stamp_corridor_ave(x, y, true);
 			}
 		};
 		for (RMGSymmetry::Point const & s : in.Starts) {
@@ -1605,6 +1677,8 @@ namespace RMGCity
 		// Compose AvenueMask into exact multi-cell NRD2 (Kind=2) and 1x1 NRD1 (Kind=1) tiles.
 		// Step 3a: 2x2 wide intersection boxes (x0 in wide_axes, y0 in wide_axes) are pairwise disjoint from each other
 		// and are the ONLY places where EW wide bands and NS wide bands intersect.
+		// When a 2x2 box touches RailReserveMask or lacks all 4 cells, preserve an intact 2-lane NRD2 straight
+		// corridor/approach or step back cleanly instead of collapsing into four glitched 1x1 NRD1 tiles.
 		std::vector<uint8_t> in_wide_junction_box(N, 0);
 		for (int y0 : wide_axes) {
 			if (y0 < 0 || y0 + 1 >= H) continue;
@@ -1615,47 +1689,118 @@ namespace RMGCity
 						in_wide_junction_box[idx(x0 + dx, y0 + dy)] = 1;
 					}
 				}
+				auto clear_box_cell = [&](int cx, int cy) {
+					size_t const ck = idx(cx, cy);
+					out.AvenueMask[ck] = 0;
+					wide_ew_pair[ck] = 0;
+					wide_ns_pair[ck] = 0;
+				};
+				auto clear_whole_box = [&]() {
+					for (int dy = 0; dy < 2; ++dy) {
+						for (int dx = 0; dx < 2; ++dx) {
+							clear_box_cell(x0 + dx, y0 + dy);
+						}
+					}
+				};
+				bool const touches_rail = out.RailReserveMask[idx(x0, y0)] || out.RailReserveMask[idx(x0 + 1, y0)]
+					|| out.RailReserveMask[idx(x0, y0 + 1)] || out.RailReserveMask[idx(x0 + 1, y0 + 1)];
 				bool const all4 = out.AvenueMask[idx(x0, y0)] && out.AvenueMask[idx(x0 + 1, y0)]
-					&& out.AvenueMask[idx(x0, y0 + 1)] && out.AvenueMask[idx(x0 + 1, y0 + 1)]
-					&& !out.RailReserveMask[idx(x0, y0)] && !out.RailReserveMask[idx(x0 + 1, y0)]
-					&& !out.RailReserveMask[idx(x0, y0 + 1)] && !out.RailReserveMask[idx(x0 + 1, y0 + 1)];
-				if (!all4) continue;
+					&& out.AvenueMask[idx(x0, y0 + 1)] && out.AvenueMask[idx(x0 + 1, y0 + 1)];
 
-				auto has_ew_arm = [&](int ax) {
-					return(ax >= 0 && ax < W && out.AvenueMask[idx(ax, y0)] && out.AvenueMask[idx(ax, y0 + 1)]);
-				};
-				auto has_ns_arm = [&](int ay) {
-					return(ay >= 0 && ay < H && out.AvenueMask[idx(x0, ay)] && out.AvenueMask[idx(x0 + 1, ay)]);
-				};
-				unsigned open = 0;
-				if (has_ns_arm(y0 - 1)) open |= RoadDetail::BIT_N;
-				if (has_ew_arm(x0 + 2)) open |= RoadDetail::BIT_E;
-				if (has_ns_arm(y0 + 2)) open |= RoadDetail::BIT_S;
-				if (has_ew_arm(x0 - 1)) open |= RoadDetail::BIT_W;
-				if (open == 0) continue;
+				if (all4 && !touches_rail) {
+					auto has_ew_arm = [&](int ax) {
+						return(ax >= 0 && ax < W && out.AvenueMask[idx(ax, y0)] && out.AvenueMask[idx(ax, y0 + 1)]);
+					};
+					auto has_ns_arm = [&](int ay) {
+						return(ay >= 0 && ay < H && out.AvenueMask[idx(x0, ay)] && out.AvenueMask[idx(x0 + 1, ay)]);
+					};
+					unsigned open = 0;
+					if (has_ns_arm(y0 - 1)) open |= RoadDetail::BIT_N;
+					if (has_ew_arm(x0 + 2)) open |= RoadDetail::BIT_E;
+					if (has_ns_arm(y0 + 2)) open |= RoadDetail::BIT_S;
+					if (has_ew_arm(x0 - 1)) open |= RoadDetail::BIT_W;
+					if (open == 0) {
+						clear_whole_box();
+						continue;
+					}
 
-				int const piece = RoadDetail::Piece_For(open);
-				if (piece == 0) {
-					// Pure EW straight through the 2x2 box -> two 1x2 EW straight pieces.
+					int const piece = RoadDetail::Piece_For(open);
+					if (piece == 0) {
+						// Pure EW straight through the 2x2 box -> two 1x2 EW straight pieces.
+						for (int dx = 0; dx < 2; ++dx) {
+							out.RoadTiles[idx(x0 + dx, y0)]     = RoadTileStamp{ 2, 0, 0 };
+							out.RoadTiles[idx(x0 + dx, y0 + 1)] = RoadTileStamp{ 2, 0, 1 };
+						}
+					} else if (piece == 1) {
+						// Pure NS straight through the 2x2 box -> two 2x1 NS straight pieces.
+						for (int dy = 0; dy < 2; ++dy) {
+							out.RoadTiles[idx(x0, y0 + dy)]     = RoadTileStamp{ 2, 1, 0 };
+							out.RoadTiles[idx(x0 + 1, y0 + dy)] = RoadTileStamp{ 2, 1, 1 };
+						}
+					} else if (piece >= 2 && piece <= 14) {
+						for (int dy = 0; dy < 2; ++dy) {
+							for (int dx = 0; dx < 2; ++dx) {
+								out.RoadTiles[idx(x0 + dx, y0 + dy)] = RoadTileStamp{ 2, uint8_t(piece), uint8_t(dy * 2 + dx) };
+							}
+						}
+						if (piece >= 6 && piece <= 10) {
+							++out.Stats.RoadJunctionPieces;
+						}
+					}
+					continue;
+				}
+
+				bool const ew0 = wide_ew_pair[idx(x0, y0)] && out.AvenueMask[idx(x0, y0)] && out.AvenueMask[idx(x0, y0 + 1)];
+				bool const ew1 = wide_ew_pair[idx(x0 + 1, y0)] && out.AvenueMask[idx(x0 + 1, y0)] && out.AvenueMask[idx(x0 + 1, y0 + 1)];
+				bool const ns0 = wide_ns_pair[idx(x0, y0)] && out.AvenueMask[idx(x0, y0)] && out.AvenueMask[idx(x0 + 1, y0)];
+				bool const ns1 = wide_ns_pair[idx(x0, y0 + 1)] && out.AvenueMask[idx(x0, y0 + 1)] && out.AvenueMask[idx(x0 + 1, y0 + 1)];
+
+				bool const full_ew = ew0 && ew1;
+				bool const full_ns = ns0 && ns1;
+				if (full_ew && !full_ns) {
+					wide_ns_pair[idx(x0, y0)] = 0;
+					wide_ns_pair[idx(x0, y0 + 1)] = 0;
 					for (int dx = 0; dx < 2; ++dx) {
 						out.RoadTiles[idx(x0 + dx, y0)]     = RoadTileStamp{ 2, 0, 0 };
 						out.RoadTiles[idx(x0 + dx, y0 + 1)] = RoadTileStamp{ 2, 0, 1 };
 					}
-				} else if (piece == 1) {
-					// Pure NS straight through the 2x2 box -> two 2x1 NS straight pieces.
+				} else if (full_ns && !full_ew) {
+					wide_ew_pair[idx(x0, y0)] = 0;
+					wide_ew_pair[idx(x0 + 1, y0)] = 0;
 					for (int dy = 0; dy < 2; ++dy) {
 						out.RoadTiles[idx(x0, y0 + dy)]     = RoadTileStamp{ 2, 1, 0 };
 						out.RoadTiles[idx(x0 + 1, y0 + dy)] = RoadTileStamp{ 2, 1, 1 };
 					}
-				} else if (piece >= 2 && piece <= 14) {
-					for (int dy = 0; dy < 2; ++dy) {
-						for (int dx = 0; dx < 2; ++dx) {
-							out.RoadTiles[idx(x0 + dx, y0 + dy)] = RoadTileStamp{ 2, uint8_t(piece), uint8_t(dy * 2 + dx) };
-						}
+				} else if (!ns0 && !ns1 && (ew0 != ew1)) {
+					int const keep_dx = ew0 ? 0 : 1;
+					int const drop_dx = 1 - keep_dx;
+					int const adj_x = ew0 ? (x0 - 1) : (x0 + 2);
+					bool const connected = adj_x >= 0 && adj_x < W && wide_ew_pair[idx(adj_x, y0)]
+						&& out.AvenueMask[idx(adj_x, y0)] && out.AvenueMask[idx(adj_x, y0 + 1)];
+					if (connected) {
+						clear_box_cell(x0 + drop_dx, y0);
+						clear_box_cell(x0 + drop_dx, y0 + 1);
+						out.RoadTiles[idx(x0 + keep_dx, y0)]     = RoadTileStamp{ 2, 0, 0 };
+						out.RoadTiles[idx(x0 + keep_dx, y0 + 1)] = RoadTileStamp{ 2, 0, 1 };
+					} else {
+						clear_whole_box();
 					}
-					if (piece >= 6 && piece <= 10) {
-						++out.Stats.RoadJunctionPieces;
+				} else if (!ew0 && !ew1 && (ns0 != ns1)) {
+					int const keep_dy = ns0 ? 0 : 1;
+					int const drop_dy = 1 - keep_dy;
+					int const adj_y = ns0 ? (y0 - 1) : (y0 + 2);
+					bool const connected = adj_y >= 0 && adj_y < H && wide_ns_pair[idx(x0, adj_y)]
+						&& out.AvenueMask[idx(x0, adj_y)] && out.AvenueMask[idx(x0 + 1, adj_y)];
+					if (connected) {
+						clear_box_cell(x0, y0 + drop_dy);
+						clear_box_cell(x0 + 1, y0 + drop_dy);
+						out.RoadTiles[idx(x0, y0 + keep_dy)]     = RoadTileStamp{ 2, 1, 0 };
+						out.RoadTiles[idx(x0 + 1, y0 + keep_dy)] = RoadTileStamp{ 2, 1, 1 };
+					} else {
+						clear_whole_box();
 					}
+				} else {
+					clear_whole_box();
 				}
 			}
 		}
@@ -1730,6 +1875,46 @@ namespace RMGCity
 			}
 		}
 
+		// Step 3e: Reserve all 4 LHT crossing corners where NRD2/NRD1 crosses straight planned rail
+		// so Wave 2 rmgroadside.cpp achieves 100% clean two-sided TKYXNG gates.
+		if (any_rail) {
+			auto mark_corner = [&](int cx, int cy) {
+				if (!in_grid(cx, cy)) return;
+				size_t const ck = idx(cx, cy);
+				if (out.AvenueMask[ck] || rail_mask[ck] != 0) return;
+				out.CrossingCornerMask[ck] = 1;
+				out.RailReserveMask[ck] = 1;
+				out.WallMask[ck] = 0;
+			};
+			for (int y = 0; y < H; ++y) {
+				for (int x = 0; x < W; ++x) {
+					size_t const k = idx(x, y);
+					if (!out.AvenueMask[k] || rail_mask[k] < 2) continue;
+					RoadTileStamp const rt = out.RoadTiles[k];
+					if (rt.Kind == 2 && rt.SubTile == 0) {
+						if (rt.Piece == 0 && rail_mask[k] == 3) {
+							mark_corner(x - 1, y - 1);
+							mark_corner(x + 1, y - 1);
+							mark_corner(x - 1, y + 2);
+							mark_corner(x + 1, y + 2);
+						} else if (rt.Piece == 1 && rail_mask[k] == 2) {
+							mark_corner(x - 1, y - 1);
+							mark_corner(x + 2, y - 1);
+							mark_corner(x - 1, y + 1);
+							mark_corner(x + 2, y + 1);
+						}
+					} else if (rt.Kind == 1) {
+						if ((rt.Piece == 0 && rail_mask[k] == 3) || (rt.Piece == 1 && rail_mask[k] == 2)) {
+							mark_corner(x - 1, y - 1);
+							mark_corner(x + 1, y - 1);
+							mark_corner(x - 1, y + 1);
+							mark_corner(x + 1, y + 1);
+						}
+					}
+				}
+			}
+		}
+
 		// Carve symmetric building-free Civic / Industrial Tech Plazas (5x5 roadside squares) at ward intersections
 		// so GAOLLW (4x4 + rollout), CAMACH (3x3), and CAHOSP (4x4) have dedicated urban plazas outside Park lawns.
 		for (int d = step * 2; d < std::min(in.LocalW, in.LocalH) / 2; d += step * 2) {
@@ -1798,6 +1983,327 @@ namespace RMGCity
 			}
 		}
 
+		// Step 3f: Reserve deterministic trackside station and yard/depot lots using Same-Side Paired Mirroring
+		// (S on +Y of every E-W copy, E on +X of every N-S copy) with >= RAIL_LOT_START_CLEAR clearance from starts.
+		if (any_rail) {
+			// Group connected rail cells (and their symmetric orbit copies) into corridor components
+			// so dual-corridor Large/Giant maps reserve >= 1 station lot per corridor.
+			std::vector<int> rail_comp(N, -1);
+			int comp_count = 0;
+			for (int y = 0; y < H; ++y) {
+				for (int x = 0; x < W; ++x) {
+					size_t const k0 = idx(x, y);
+					if (rail_mask[k0] == 0 || rail_comp[k0] >= 0) continue;
+					int const cid = comp_count++;
+					std::queue<RMGSymmetry::Point> rq;
+					auto enqueue_orbit = [&](int px, int py) {
+						for (int c = 0; c < copies; ++c) {
+							RMGSymmetry::Point const tp = RMGSymmetry::Transform_Cell(RMGSymmetry::Point{ px, py }, center_sum, in.Symmetry, c);
+							if (!in_grid(tp.X, tp.Y)) continue;
+							size_t const tk = idx(tp.X, tp.Y);
+							if (rail_mask[tk] != 0 && rail_comp[tk] < 0) {
+								rail_comp[tk] = cid;
+								rq.push(tp);
+							}
+						}
+					};
+					enqueue_orbit(x, y);
+					while (!rq.empty()) {
+						RMGSymmetry::Point const cur = rq.front();
+						rq.pop();
+						for (int dy = -2; dy <= 2; ++dy) {
+							for (int dx = -2; dx <= 2; ++dx) {
+								if (dx == 0 && dy == 0) continue;
+								int const nx = cur.X + dx, ny = cur.Y + dy;
+								if (!in_grid(nx, ny)) continue;
+								size_t const nk = idx(nx, ny);
+								if (rail_mask[nk] != 0 && rail_comp[nk] < 0) {
+									enqueue_orbit(nx, ny);
+								}
+							}
+						}
+					}
+				}
+			}
+
+			struct LotOrbitCand
+			{
+				int TrackX = 0;
+				int TrackY = 0;
+				bool IsEW = true;
+				int CompId = 0;
+				int Score = 0;
+				std::array<RailLot, 4> Lots;
+				int LotCount = 0;
+			};
+			auto seg_less = [](int ax, int ay, bool aew, int bx, int by, bool bew) {
+				if (ay != by) return ay < by;
+				if (ax != bx) return ax < bx;
+				return aew && !bew;
+			};
+
+			auto collect_lot_cands = [&](RailLotKind kind, int len, int depth, int apron) -> std::vector<LotOrbitCand> {
+				std::vector<LotOrbitCand> cands;
+				for (int y = in.LocalY; y < in.LocalY + in.LocalH; ++y) {
+					for (int x = in.LocalX; x < in.LocalX + in.LocalW; ++x) {
+						for (int orient = 0; orient < 2; ++orient) {
+							bool const is_ew = (orient == 0);
+							int const seg_w = is_ew ? len : 1;
+							int const seg_h = is_ew ? 1 : len;
+							if (!in_grid(x + seg_w - 1, y + seg_h - 1)) continue;
+
+							uint8_t const want_rm = is_ew ? 2 : 3;
+							bool seg_ok = true;
+							for (int s = 0; s < len; ++s) {
+								int const sx = x + (is_ew ? s : 0);
+								int const sy = y + (is_ew ? 0 : s);
+								size_t const sk = idx(sx, sy);
+								if (rail_mask[sk] != want_rm || out.AvenueMask[sk]) {
+									seg_ok = false;
+									break;
+								}
+							}
+							if (!seg_ok) continue;
+
+							bool is_canon = true;
+							LotOrbitCand cand;
+							cand.TrackX = x;
+							cand.TrackY = y;
+							cand.IsEW = is_ew;
+							cand.CompId = rail_comp[idx(x, y)];
+							bool orbit_ok = true;
+							int total_score = 0;
+
+							for (int c = 0; c < copies && orbit_ok; ++c) {
+								int trw = 0, trh = 0;
+								RMGSymmetry::Point const tp = Transform_Rect_Anchor(x, y, seg_w, seg_h, center_sum, in.Symmetry, c, trw, trh);
+								bool const copy_ew = (trw == len && trh == 1);
+								if (c > 0 && seg_less(tp.X, tp.Y, copy_ew, x, y, is_ew)) {
+									is_canon = false;
+									break;
+								}
+								if (!in_grid(tp.X, tp.Y) || !in_grid(tp.X + trw - 1, tp.Y + trh - 1)) {
+									orbit_ok = false;
+									break;
+								}
+								uint8_t const copy_rm = copy_ew ? 2 : 3;
+								int const track_h = in.GroundHeight ? in.GroundHeight[idx(tp.X, tp.Y)] : 0;
+								for (int s = 0; s < len && orbit_ok; ++s) {
+									int const sx = tp.X + (copy_ew ? s : 0);
+									int const sy = tp.Y + (copy_ew ? 0 : s);
+									size_t const sk = idx(sx, sy);
+									if (rail_mask[sk] != copy_rm || out.AvenueMask[sk]
+										|| min_start_chebyshev(sx, sy) < RAIL_LOT_START_CLEAR
+										|| (in.GroundHeight && in.GroundHeight[sk] != track_h)) {
+										orbit_ok = false;
+									}
+								}
+								if (!orbit_ok) break;
+
+								int const bx = copy_ew ? tp.X : (tp.X + 1 + apron);
+								int const by = copy_ew ? (tp.Y + 1 + apron) : tp.Y;
+								int const bw = copy_ew ? len : depth;
+								int const bh = copy_ew ? depth : len;
+								int const ex0 = copy_ew ? tp.X : (tp.X + 1);
+								int const ey0 = copy_ew ? (tp.Y + 1) : tp.Y;
+								int const ew = copy_ew ? len : (apron + depth);
+								int const eh = copy_ew ? (apron + depth) : len;
+
+								bool dup = false;
+								for (int prev = 0; prev < cand.LotCount; ++prev) {
+									if (cand.Lots[size_t(prev)].X == bx && cand.Lots[size_t(prev)].Y == by
+										&& cand.Lots[size_t(prev)].W == bw && cand.Lots[size_t(prev)].H == bh) {
+										dup = true;
+										break;
+									}
+								}
+								if (dup) continue;
+
+								if (!in_grid(ex0, ey0) || !in_grid(ex0 + ew - 1, ey0 + eh - 1)) {
+									orbit_ok = false;
+									break;
+								}
+								for (int dy = 0; dy < eh && orbit_ok; ++dy) {
+									for (int dx = 0; dx < ew && orbit_ok; ++dx) {
+										int const cx = ex0 + dx;
+										int const cy = ey0 + dy;
+										size_t const ck = idx(cx, cy);
+										if (!is_usable(cx, cy) || is_blocked(cx, cy) || is_tiberium(cx, cy)
+											|| tib_mask[ck] != 0 || rail_mask[ck] != 0
+											|| out.AvenueMask[ck] || out.CrossingCornerMask[ck] || out.RailLotMask[ck]
+											|| out.ParkMask[ck] || out.PlazaMask[ck] || out.RiverbankMask[ck] || out.HarborReserveMask[ck]
+											|| out.ContainmentMask[ck] || out.WallMask[ck] || out.GateMask[ck] || out.SiloApronMask[ck]
+											|| out.AirportMask[ck] || out.FarmMask[ck]
+											|| out.PadTile[ck] != Quarantine::PAD_NONE || out.QuarantineZone[ck] == 3
+											|| min_start_chebyshev(cx, cy) < RAIL_LOT_START_CLEAR
+											|| (in.GroundHeight && in.GroundHeight[ck] != track_h)) {
+											orbit_ok = false;
+										}
+									}
+								}
+								if (!orbit_ok) break;
+
+								for (int prev = 0; prev < cand.LotCount && orbit_ok; ++prev) {
+									RailLot const & pl = cand.Lots[size_t(prev)];
+									int const pex0 = (pl.Facing == Front::S) ? pl.TrackX : (pl.TrackX + 1);
+									int const pey0 = (pl.Facing == Front::S) ? (pl.TrackY + 1) : pl.TrackY;
+									int const pew = (pl.Facing == Front::S) ? pl.TrackLen : (pl.Apron + pl.W);
+									int const peh = (pl.Facing == Front::S) ? (pl.Apron + pl.H) : pl.TrackLen;
+									int const gx = std::max(0, std::max(pex0 - (ex0 + ew), ex0 - (pex0 + pew)));
+									int const gy = std::max(0, std::max(pey0 - (ey0 + eh), ey0 - (pey0 + peh)));
+									if (std::max(gx, gy) < 4) {
+										orbit_ok = false;
+									}
+								}
+								if (!orbit_ok) break;
+
+								RailLot lot;
+								lot.X = bx;
+								lot.Y = by;
+								lot.W = bw;
+								lot.H = bh;
+								lot.TrackX = tp.X;
+								lot.TrackY = tp.Y;
+								lot.TrackLen = len;
+								lot.Apron = apron;
+								lot.Facing = copy_ew ? Front::S : Front::E;
+								lot.Kind = kind;
+								cand.Lots[size_t(cand.LotCount++)] = lot;
+
+								int const dcenter = std::max(std::abs(bx + bw / 2 - cx0), std::abs(by + bh / 2 - cx0));
+								int sc = (kind == RailLotKind::STATION) ? (2000 - dcenter * 4) : (1000 + dcenter * 3);
+								int const pre_x = tp.X - (copy_ew ? 1 : 0), pre_y = tp.Y - (copy_ew ? 0 : 1);
+								int const post_x = tp.X + (copy_ew ? len : 0), post_y = tp.Y + (copy_ew ? 0 : len);
+								if (in_grid(pre_x, pre_y) && rail_mask[idx(pre_x, pre_y)] == copy_rm
+									&& in_grid(post_x, post_y) && rail_mask[idx(post_x, post_y)] == copy_rm) {
+									sc += 150;
+								}
+								bool ave_near = false;
+								for (int dy = -2; dy <= eh + 1 && !ave_near; ++dy) {
+									for (int dx = -2; dx <= ew + 1 && !ave_near; ++dx) {
+										if (in_grid(ex0 + dx, ey0 + dy) && out.AvenueMask[idx(ex0 + dx, ey0 + dy)]) {
+											ave_near = true;
+										}
+									}
+								}
+								if (ave_near) sc += (kind == RailLotKind::STATION) ? 300 : 150;
+								total_score += sc;
+							}
+
+							if (is_canon && orbit_ok && cand.LotCount > 0) {
+								cand.Score = total_score / cand.LotCount;
+								cands.push_back(cand);
+							}
+						}
+					}
+				}
+
+				std::sort(cands.begin(), cands.end(), [](LotOrbitCand const & a, LotOrbitCand const & b) {
+					if (a.Score != b.Score) return a.Score > b.Score;
+					if (a.TrackY != b.TrackY) return a.TrackY < b.TrackY;
+					if (a.TrackX != b.TrackX) return a.TrackX < b.TrackX;
+					return a.IsEW && !b.IsEW;
+				});
+				return(cands);
+			};
+
+			int next_lot_group = 1;
+			std::vector<uint8_t> station_comp_covered(size_t(std::max(1, comp_count)), 0);
+			auto commit_lot_orbits = [&](std::vector<LotOrbitCand> const & cands, int max_orbits, int min_gap, bool prefer_new_comp) -> int {
+				int committed = 0;
+				int const passes = (prefer_new_comp && comp_count > 1) ? 2 : 1;
+				for (int pass = 0; pass < passes && committed < max_orbits; ++pass) {
+					bool const only_uncovered = (passes == 2 && pass == 0);
+					for (LotOrbitCand const & cand : cands) {
+						if (committed >= max_orbits) break;
+						if (only_uncovered && cand.CompId >= 0 && cand.CompId < int(station_comp_covered.size())
+							&& station_comp_covered[size_t(cand.CompId)] != 0) {
+							continue;
+						}
+						bool clear = true;
+						for (int i = 0; i < cand.LotCount && clear; ++i) {
+							RailLot const & l = cand.Lots[size_t(i)];
+							int const ex0 = (l.Facing == Front::S) ? l.TrackX : (l.TrackX + 1);
+							int const ey0 = (l.Facing == Front::S) ? (l.TrackY + 1) : l.TrackY;
+							int const ew = (l.Facing == Front::S) ? l.TrackLen : (l.Apron + l.W);
+							int const eh = (l.Facing == Front::S) ? (l.Apron + l.H) : l.TrackLen;
+							for (int dy = 0; dy < eh && clear; ++dy) {
+								for (int dx = 0; dx < ew && clear; ++dx) {
+									if (out.RailLotMask[idx(ex0 + dx, ey0 + dy)]) clear = false;
+								}
+							}
+							for (RailLot const & prev : out.ReservedRailLots) {
+								int const gx = std::max(0, std::max(prev.X - (l.X + l.W), l.X - (prev.X + prev.W)));
+								int const gy = std::max(0, std::max(prev.Y - (l.Y + l.H), l.Y - (prev.Y + prev.H)));
+								if (std::max(gx, gy) < min_gap) {
+									clear = false;
+									break;
+								}
+							}
+						}
+						if (!clear) continue;
+						int const grp = next_lot_group++;
+						for (int i = 0; i < cand.LotCount; ++i) {
+							RailLot l = cand.Lots[size_t(i)];
+							l.Group = grp;
+							int const ex0 = (l.Facing == Front::S) ? l.TrackX : (l.TrackX + 1);
+							int const ey0 = (l.Facing == Front::S) ? (l.TrackY + 1) : l.TrackY;
+							int const ew = (l.Facing == Front::S) ? l.TrackLen : (l.Apron + l.W);
+							int const eh = (l.Facing == Front::S) ? (l.Apron + l.H) : l.TrackLen;
+							for (int dy = 0; dy < eh; ++dy) {
+								for (int dx = 0; dx < ew; ++dx) {
+									out.RailLotMask[idx(ex0 + dx, ey0 + dy)] = 1;
+								}
+							}
+							out.ReservedRailLots.push_back(l);
+						}
+						if (prefer_new_comp && cand.CompId >= 0 && cand.CompId < int(station_comp_covered.size())) {
+							station_comp_covered[size_t(cand.CompId)] = 1;
+						}
+						++committed;
+					}
+				}
+				return(committed);
+			};
+
+			bool const is_large = (playable_cells >= 12000);
+			int const want_stations = std::max(comp_count, is_giant ? 3 : (is_large ? 2 : 1));
+			int stations_made = commit_lot_orbits(collect_lot_cands(RailLotKind::STATION, 4, 3, 0), want_stations, 14, true);
+			if (stations_made < want_stations) {
+				stations_made += commit_lot_orbits(collect_lot_cands(RailLotKind::STATION, 3, 2, 0), want_stations - stations_made, 14, true);
+			}
+			int yards_made = commit_lot_orbits(collect_lot_cands(RailLotKind::YARD, 4, 3, 1), 1, 14, false);
+			if (yards_made == 0) {
+				yards_made = commit_lot_orbits(collect_lot_cands(RailLotKind::YARD, 4, 3, 1), 1, 10, false);
+			}
+			if (yards_made == 0) {
+				yards_made = commit_lot_orbits(collect_lot_cands(RailLotKind::YARD, 4, 3, 0), 1, 14, false);
+			}
+			if (yards_made == 0) {
+				commit_lot_orbits(collect_lot_cands(RailLotKind::YARD, 4, 3, 0), 1, 10, false);
+			}
+
+			// Step 3g: Mark 1..3-cell front-side (+X/+Y) height-cap band along RailReserveMask corridors
+			// so elevated +4 ERAILM and ground JR trains remain readable above foreground blocks (M-11).
+			for (int y = 0; y < H; ++y) {
+				for (int x = 0; x < W; ++x) {
+					if (!out.RailReserveMask[idx(x, y)]) continue;
+					for (int dy = 0; dy <= RAIL_FRONT_CAP_DEPTH; ++dy) {
+						for (int dx = 0; dx <= RAIL_FRONT_CAP_DEPTH; ++dx) {
+							if (dx == 0 && dy == 0) continue;
+							int const fx = x + dx;
+							int const fy = y + dy;
+							if (!in_grid(fx, fy)) continue;
+							size_t const fk = idx(fx, fy);
+							if (!out.RailReserveMask[fk]) {
+								out.RailFrontHeightCapMask[fk] = 1;
+							}
+						}
+					}
+				}
+			}
+		}
+
 		// 4. Mark remaining urban cells as pavement (AllowBuilding=no), leaving Parks, Riverbanks/HarborReserves,
 		// RailReserve right-of-way, Airport pads, Containment interiors, and SiloAprons clear of PaveMask.
 		for (int y = in.LocalY; y < in.LocalY + in.LocalH; ++y) {
@@ -1805,7 +2311,8 @@ namespace RMGCity
 				size_t const k = idx(x, y);
 				if (is_usable(x, y) && !is_blocked(x, y) && tib_mask[k] == 0
 					&& !out.ParkMask[k] && !out.RiverbankMask[k] && !out.HarborReserveMask[k]
-					&& !out.RailReserveMask[k] && !out.AirportMask[k] && !out.FarmMask[k] && !out.ContainmentMask[k] && !out.SiloApronMask[k]
+					&& !out.RailReserveMask[k] && !out.CrossingCornerMask[k] && !out.RailLotMask[k]
+					&& !out.AirportMask[k] && !out.FarmMask[k] && !out.ContainmentMask[k] && !out.SiloApronMask[k]
 					&& out.PadTile[k] == Quarantine::PAD_NONE && out.QuarantineZone[k] != 3) {
 					out.PaveMask[k] = 1;
 				}
@@ -1879,7 +2386,7 @@ namespace RMGCity
 			if (tib_mask[k] != 0 || out.AvenueMask[k] || occupied[k] || signal_corner[k]) return(false);
 			if (out.PadTile[k] != Quarantine::PAD_NONE || out.QuarantineZone[k] == 3) return(false);
 			if (out.ParkMask[k] || out.PlazaMask[k] || out.ContainmentMask[k] || out.WallMask[k] || out.GateMask[k] || out.SiloApronMask[k]) return(false);
-			if (out.RailReserveMask[k] || out.AirportMask[k] || out.FarmMask[k] || out.HarborReserveMask[k]) return(false);
+			if (out.RailReserveMask[k] || out.CrossingCornerMask[k] || out.RailLotMask[k] || out.AirportMask[k] || out.FarmMask[k] || out.HarborReserveMask[k]) return(false);
 			if (out.RiverbankMask[k] && !allow_park_rim) return(false);
 			return(true);
 		};
@@ -2154,6 +2661,9 @@ namespace RMGCity
 						if (!cell_can_host(tp.X + dx, tp.Y + dy, ward == WARD_RIVER)) {
 							return(false);
 						}
+						if (cat[size_t(teidx)].ZHeight > RAIL_FRONT_HEIGHT_CAP && out.RailFrontHeightCapMask[idx(tp.X + dx, tp.Y + dy)]) {
+							return(false);
+						}
 					}
 				}
 				// Reject overlap or alike-room violation with earlier copies in the same orbit.
@@ -2333,6 +2843,15 @@ namespace RMGCity
 			bool const is_qzone = (ward & (WARD_QUARANTINE | WARD_BREACH)) != 0;
 			bool const allow_river = (ward == WARD_RIVER);
 			bool const want_corner = is_corner_lot(x, y, 2, 2);
+			bool anchor_height_capped = false;
+			if (any_rail) {
+				for (int c = 0; c < copies && !anchor_height_capped; ++c) {
+					RMGSymmetry::Point const tp = RMGSymmetry::Transform_Cell(RMGSymmetry::Point{ x, y }, center_sum, in.Symmetry, c);
+					if (in_grid(tp.X, tp.Y) && out.RailFrontHeightCapMask[idx(tp.X, tp.Y)]) {
+						anchor_height_capped = true;
+					}
+				}
+			}
 			unsigned const fallback_ward = (ward == WARD_MID) ? (WARD_CORE | WARD_CIVIC) : (WARD_MID | WARD_CIVIC);
 			// Give thematic Park & Quarantine wards first claim on strip/medium lots before falling back to generic urban infill.
 			int const max_tier = (ward == WARD_RIVER || wave == 4 || ((ward == WARD_PARK || is_qzone) && wave < 2)) ? 0 : 1;
@@ -2344,14 +2863,17 @@ namespace RMGCity
 				for (size_t i = 0; i < cat.size(); ++i) {
 					if (!twin_ok[i] || kind_used[i] >= kind_cap[i]) continue;
 					Entry const & e = cat[i];
+					// Prevent detached [City] TKSTN1/TKSTN2 placements; track-anchored stations stamp via ReservedRailLots (M-07).
+					if (Detail::Equals_NoCase(e.Kind, "TKSTN1") || Detail::Equals_NoCase(e.Kind, "TKSTN2")) continue;
+					if (anchor_height_capped && e.ZHeight > RAIL_FRONT_HEIGHT_CAP) continue;
 					int const area = e.FootW * e.FootH;
 					if (wave <= 2) {
 						// Waves 0-2: Major urban massing (>= 4 cells); thematic park/quarantine/river strips allowed in wave 2 tier 0.
 						int const min_area = (tier == 0 && wave == 2 && (ward == WARD_PARK || ward == WARD_RIVER || is_qzone)) ? 2 : 4;
-						if (area < min_area) continue;
+						if (area < min_area && !(anchor_height_capped && area >= 1)) continue;
 					} else if (wave == 3) {
 						// Wave 3: Medium & narrow streetfront infill (2x1, 1x2, 3x1, 2x2, etc.)
-						if (area < 2) continue;
+						if (area < 2 && !anchor_height_capped) continue;
 					} else {
 						// Wave 4: 1x1 Shibuya/Shinjuku pencil towers, koban boxes, vending kiosks, quarantine pylons
 						if (area != 1) continue;
@@ -2363,8 +2885,9 @@ namespace RMGCity
 					}
 
 					if (tier == 0) {
+						bool const rail_front_low_ok = anchor_height_capped && ((e.Wards & (WARD_MID | WARD_CIVIC | WARD_MICRO)) != 0);
 						if (wave < 4) {
-							if ((e.Wards & ward) == 0 && (ward != WARD_MID || (e.Wards & WARD_CIVIC) == 0)) {
+							if (!rail_front_low_ok && (e.Wards & ward) == 0 && (ward != WARD_MID || (e.Wards & WARD_CIVIC) == 0)) {
 								continue;
 							}
 						} else if (ward == WARD_CORE && (e.Wards & (WARD_CORE | WARD_MICRO)) == 0) {
@@ -2531,7 +3054,11 @@ namespace RMGCity
 			if (out.WallMask[k]) ++out.Stats.WallCells;
 			if (out.GateMask[k]) ++out.Stats.GateCells;
 			if (out.SiloApronMask[k]) ++out.Stats.SiloApronCells;
+			if (out.CrossingCornerMask[k]) ++out.Stats.CrossingCornerCells;
+			if (out.RailFrontHeightCapMask[k]) ++out.Stats.RailFrontCapCells;
+			if (out.RailLotMask[k]) ++out.Stats.RailLotCells;
 		}
+		out.Stats.ReservedRailLotCount = int(out.ReservedRailLots.size());
 		out.Stats.TotalPlacements = int(out.Placements.size());
 		std::vector<std::string> used_kinds;
 		for (Placement const & p : out.Placements) {
@@ -2575,3 +3102,7 @@ bool RMG_Is_Tokyo_Park_Cell(int x, int y);
 bool RMG_Is_Tokyo_Silo_Pad_Cell(int x, int y);
 bool RMG_Is_Tokyo_Plaza_Cell(int x, int y);
 bool RMG_Is_Tokyo_Reserved_Cell(int x, int y);
+bool RMG_Is_Tokyo_Crossing_Corner(int x, int y);
+bool RMG_Is_Tokyo_Rail_Lot_Cell(int x, int y);
+struct RMG_Tokyo_Rail_Lot;
+std::vector<RMG_Tokyo_Rail_Lot> const & RMG_Tokyo_Reserved_Rail_Lots(void);

@@ -17,6 +17,7 @@
 #include "_rules.h"
 #include "aiarmy.h"
 #include "aiattackctl.h"
+#include "aibase.h"
 #include "aidefend.h"
 #include "aifix.h"
 #include "aiknowctl.h"	// tactics-2441
@@ -36,10 +37,12 @@
 #include "cell.h"
 #include "ccrand.h"
 #include "globals.h"
+#include "halfcliff.h"
 #include "house.h"
 #include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
+#include "isotype.h"
 #include "map.h"
 #include "rules.h"
 #include "scenario.h"
@@ -211,10 +214,64 @@ namespace
 		return((int)((int64_t)cost * std::clamp(techno->Strength, 0, most) / most));
 	}
 
+	bool AI_Building_Is_Armed(BuildingClass const * b)
+	{
+		return(b != NULL && AIBase::Building_Is_Armed(b->Is_Weapon_Equipped(), b->Is_Garrison_Firing()));
+	}
+
+	int AI_Building_Effective_Worth(BuildingClass const * b)
+	{
+		if (b == NULL) {
+			return(0);
+		}
+		int const base_worth = Worth(b);
+		if (!b->Is_Garrison_Firing()) {
+			return(base_worth);
+		}
+		int occ_sum = 0;
+		for (ObjectClass const * o = b->Cargo.Attached_Object(); o != NULL; o = o->Next) {
+			if (o->RTTI == RTTI_INFANTRY) {
+				InfantryClass const * inf = static_cast<InfantryClass const *>(o);
+				if (inf->TClass != NULL) {
+					HouseClass * owner = inf->House != NULL ? inf->House : b->House;
+					if (owner != NULL) {
+						occ_sum += std::max(0, inf->TClass->Cost_Of(owner));
+					}
+				}
+			}
+		}
+		return(AIBase::Building_Effective_Worth(base_worth, occ_sum, true));
+	}
+
+	int Foot_Movement_Zone(FootClass const * foot)
+	{
+		if (foot == NULL || foot->TClass == NULL) {
+			return(-1);
+		}
+		bool const is_train = (foot->RTTI == RTTI_UNIT && static_cast<UnitClass const *>(foot)->Class->IsTrain);
+		Cell const dest = foot->Destination_Coord().As_Cell();
+		if (Map.In_Radar(dest)) {
+			bool const dest_bridge = foot->Is_Moving_Onto_Bridge() && Map[dest].IsUnderBridge
+				&& (!Map[dest].Is_Overlay_Elevated_Rail() || is_train);
+			int const zone = Map.Get_Cell_Zone(dest, foot->TClass->MZone, dest_bridge);
+			if (zone >= 0) {
+				return(zone);
+			}
+		}
+		Cell const here = Cell_Of(foot);
+		if (!Map.In_Radar(here)) {
+			return(-1);
+		}
+		bool const here_bridge = foot->IsOnBridge && Map[here].IsUnderBridge
+			&& (!Map[here].Is_Overlay_Elevated_Rail() || is_train);
+		int const zone = Map.Get_Cell_Zone(here, foot->TClass->MZone, here_bridge);
+		return(zone >= 0 ? zone : Map.Get_Cell_Zone(here, foot->TClass->MZone, false));
+	}
+
 	bool Known_Enemy(HouseClass const * house, TechnoClass const * techno)
 	{
 		return(techno != NULL && techno->IsActive && !techno->IsInLimbo && techno->Strength > 0 && techno->House != NULL
-			&& AIArmy::Enemy_Owner(house->Is_Ally(techno->House), techno->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)
+			&& AIArmy::Enemy_Owner(house->Is_Ally(techno->House), techno->House->Class != NULL && techno->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)
 			&& AIVision::Is_Known(techno, house));
 	}
 
@@ -232,8 +289,13 @@ namespace
 			if (AISearch::Cell_Distance(cell.X, cell.Y, x, y) > radius) {
 				return;
 			}
-			if (techno->Is_Weapon_Equipped()) {
-				defence += Worth(techno);
+			bool const armed = building
+				? AI_Building_Is_Armed(static_cast<BuildingClass const *>(techno))
+				: techno->Is_Weapon_Equipped();
+			if (armed) {
+				defence += building
+					? AI_Building_Effective_Worth(static_cast<BuildingClass const *>(techno))
+					: Worth(techno);
 			}
 			if (building) {
 				BuildingTypeClass const * type = static_cast<BuildingClass const *>(techno)->Class;
@@ -318,23 +380,31 @@ namespace
 	int Defence_Near(HouseClass const * house, int tx, int ty, int radius)
 	{
 		int total = 0;
-		auto count = [&](TechnoClass const * techno) {
-			if (!Known_Enemy(house, techno) || !techno->Is_Weapon_Equipped()) {
+		auto count = [&](TechnoClass const * techno, bool building) {
+			if (!Known_Enemy(house, techno)) {
+				return;
+			}
+			bool const armed = building
+				? AI_Building_Is_Armed(static_cast<BuildingClass const *>(techno))
+				: techno->Is_Weapon_Equipped();
+			if (!armed) {
 				return;
 			}
 			Cell const cell = Cell_Of(techno);
 			if (AISearch::Cell_Distance(cell.X, cell.Y, tx, ty) <= radius) {
-				total += Worth(techno);
+				total += building
+					? AI_Building_Effective_Worth(static_cast<BuildingClass const *>(techno))
+					: Worth(techno);
 			}
 		};
 		for (int index = 0; index < Buildings.Count(); index++) {
-			count(Buildings[index]);
+			count(Buildings[index], true);
 		}
 		for (int index = 0; index < Units.Count(); index++) {
-			count(Units[index]);
+			count(Units[index], false);
 		}
 		for (int index = 0; index < Infantry.Count(); index++) {
-			count(Infantry[index]);
+			count(Infantry[index], false);
 		}
 		return(total);
 	}
@@ -344,8 +414,119 @@ namespace
 		return(foot->RTTI == RTTI_INFANTRY && static_cast<InfantryClass const *>(foot)->Is_Hurt_By_Tiberium());
 	}
 
-	// A cell for the army near (x,y) in the leader's movement zone; off Tiberium when soldiers that Tiberium hurts are
-	// with it (the nearest such cell within 5 cells, in a fixed order).
+	bool Is_Small_Bridge_Cell(CellClass const & cell)
+	{
+		return(IsometricTileTypeClass::Further_Set(cell.ITType) == HalfCliff::FURTHER_SMALL_BRIDGES);
+	}
+
+	bool Rally_Ground_Passable(Cell const & cell, SpeedType speed, int zone, MZoneType mzone)
+	{
+		if (!Map.In_Local_Radar(cell)) {
+			return(false);
+		}
+		if (zone >= 0 && Map.Get_Cell_Zone(cell, mzone, false) != zone) {
+			return(false);
+		}
+		CellClass const & c = Map[cell];
+		if (c.Cell_Building() != NULL || c.Cell_Solid_Terrain() != NULL) {
+			return(false);
+		}
+		LandType const land = c.Land_Type();
+		if (land == LAND_RAILROAD || land == LAND_TUNNEL || c.IsUnderBridge || c.Is_Bridge_Here()
+			|| c.Is_Tile_High_Bridge() || Is_Small_Bridge_Cell(c)) {
+			return(false);
+		}
+		return(c.Is_Clear_To_Move(speed, true, true, zone, mzone));
+	}
+
+	int Open_3x3_Count(Cell const & center, SpeedType speed, int zone, MZoneType mzone)
+	{
+		int open = 0;
+		for (int oy = -1; oy <= 1; oy++) {
+			for (int ox = -1; ox <= 1; ox++) {
+				if (Rally_Ground_Passable(Cell((short)(center.X + ox), (short)(center.Y + oy)), speed, zone, mzone)) {
+					open++;
+				}
+			}
+		}
+		return(open);
+	}
+
+	bool Is_Canal_Bridgehead(Cell const & cell, int open_3x3)
+	{
+		static int const dx4[4] = { 1, -1, 0, 0 };
+		static int const dy4[4] = { 0, 0, 1, -1 };
+		bool adj_bridge = false;
+		bool adj_water = false;
+		for (int d = 0; d < 4; d++) {
+			Cell const nb((short)(cell.X + dx4[d]), (short)(cell.Y + dy4[d]));
+			if (!Map.In_Radar(nb)) {
+				continue;
+			}
+			CellClass const & nc = Map[nb];
+			if (nc.IsUnderBridge || nc.Is_Tile_High_Bridge() || Is_Small_Bridge_Cell(nc)) {
+				adj_bridge = true;
+			}
+			if (nc.Land_Type() == LAND_WATER) {
+				adj_water = true;
+			}
+		}
+		return(adj_bridge && (adj_water || open_3x3 < 6));
+	}
+
+	// Searches rings 0..RALLY_OPEN_RADIUS around origin for the highest-openness safe rally cell in zone.
+	bool Find_Open_Rally_Cell(Cell const & origin, SpeedType speed, int zone, MZoneType mzone, bool soldiers, Cell & out_cell)
+	{
+		bool found = false;
+		int best_score = INT32_MIN;
+		Cell best = origin;
+		for (int ring = 0; ring <= AIBase::RALLY_OPEN_RADIUS; ring++) {
+			if (found && AIBase::Rally_Cell_Score(9, ring, false) <= best_score) {
+				break;
+			}
+			for (int dy = -ring; dy <= ring; dy++) {
+				for (int dx = -ring; dx <= ring; dx++) {
+					if (std::max(std::abs(dx), std::abs(dy)) != ring) {
+						continue;
+					}
+					Cell const cand((short)(origin.X + dx), (short)(origin.Y + dy));
+					if (!Map.In_Local_Radar(cand)) {
+						continue;
+					}
+					CellClass const & c = Map[cand];
+					bool const passable = Rally_Ground_Passable(cand, speed, zone, mzone);
+					int const open_3x3 = passable ? Open_3x3_Count(cand, speed, zone, mzone) : 0;
+					LandType const land = c.Land_Type();
+					bool const allowed = AIBase::Rally_Cell_Allowed(
+						passable,
+						land == LAND_RAILROAD,
+						land == LAND_TUNNEL,
+						c.IsUnderBridge || c.Is_Bridge_Here(),
+						c.Is_Tile_High_Bridge(),
+						Is_Small_Bridge_Cell(c),
+						passable && Is_Canal_Bridgehead(cand, open_3x3));
+					if (!allowed) {
+						continue;
+					}
+					bool const tib_hazard = soldiers && c.Tiberium_Type_Here() != TIBERIUM_NONE;
+					int const score = AIBase::Rally_Cell_Score(open_3x3, ring, tib_hazard);
+					if (!found || score > best_score) {
+						found = true;
+						best_score = score;
+						best = cand;
+					}
+				}
+			}
+		}
+		if (found) {
+			out_cell = best;
+		}
+		return(found);
+	}
+
+	// A cell for the army near (x,y) in the leader's movement zone; avoids rail/tunnels/viaducts/canal bridgeheads,
+	// scores candidate cells in rings 0..6 by 3x3 passable openness (preferring NRD2 boulevards/plazas over 1-cell
+	// NRD1 alleys), and keeps off Tiberium when soldiers that Tiberium hurts are with it.
 	Cell Pick_Point(FootClass const * leader, int x, int y, bool soldiers)
 	{
 		x = std::clamp(x, 1, Map.Table_Side() - 2);
@@ -354,10 +535,21 @@ namespace
 		if (leader == NULL) {
 			return(want);
 		}
-		int const zone = Map.Get_Cell_Zone(Cell_Of(leader), leader->TClass->MZone, leader->IsOnBridge);
-		Cell cell = Map.Nearby_Location(want, leader->TClass->Speed, zone, leader->TClass->MZone);
+		int const zone = Foot_Movement_Zone(leader);
+		SpeedType const speed = leader->TClass->Speed;
+		MZoneType const mzone = leader->TClass->MZone;
+
+		Cell picked = want;
+		if (Find_Open_Rally_Cell(want, speed, zone, mzone, soldiers, picked)) {
+			return(picked);
+		}
+
+		Cell cell = Map.Nearby_Location(want, speed, zone, mzone);
 		if (cell == CELL_NONE) {
 			cell = want;
+		}
+		if (Find_Open_Rally_Cell(cell, speed, zone, mzone, soldiers, picked)) {
+			return(picked);
 		}
 		if (!soldiers || Map[cell].Tiberium_Type_Here() == TIBERIUM_NONE) {
 			return(cell);
@@ -370,7 +562,7 @@ namespace
 					}
 					Cell const other(cell.X + dx, cell.Y + dy);
 					if (!Map.In_Local_Radar(other) || Map[other].Tiberium_Type_Here() != TIBERIUM_NONE
-						|| Map.Get_Cell_Zone(other, leader->TClass->MZone, false) != zone) {
+						|| Map.Get_Cell_Zone(other, mzone, false) != zone) {
 						continue;
 					}
 					return(other);
@@ -383,7 +575,7 @@ namespace
 	void Order(FootClass * foot, int x, int y)
 	{
 		Cell const want(std::clamp(x, 1, Map.Table_Side() - 2), std::clamp(y, 1, Map.Table_Side() - 2));
-		int const zone = Map.Get_Cell_Zone(Cell_Of(foot), foot->TClass->MZone, foot->IsOnBridge);
+		int const zone = Foot_Movement_Zone(foot);
 		Cell dest = Map.Nearby_Location(want, foot->TClass->Speed, zone, foot->TClass->MZone);
 		if (dest == CELL_NONE) {
 			dest = want;
@@ -399,6 +591,59 @@ namespace
 		foot->Assign_Destination(&Map[dest]);
 	}
 
+	// Deterministically snaps a PHASE_HOP point off skyscraper blocks / rail / viaducts via bounded ring search,
+	// requiring zero extra AIMemory fields so Order_All and Note_Arrivals agree on the exact street cell.
+	void Snap_Hop_Point(AIArmy::Army const & army, int route, int & x, int & y)
+	{
+		x = std::clamp(x, 1, Map.Table_Side() - 2);
+		y = std::clamp(y, 1, Map.Table_Side() - 2);
+		Cell const raw((short)x, (short)y);
+		Cell const stage((short)std::clamp(army.StageX[route], 1, Map.Table_Side() - 2),
+			(short)std::clamp(army.StageY[route], 1, Map.Table_Side() - 2));
+		int const stage_zone = Map.In_Local_Radar(stage) ? Map.Get_Cell_Zone(stage, MZONE_NORMAL, false) : -1;
+
+		if (Rally_Ground_Passable(raw, SPEED_TRACK, stage_zone, MZONE_NORMAL)) {
+			return;
+		}
+		for (int pass = 0; pass < 2; pass++) {
+			int const req_zone = (pass == 0) ? stage_zone : -1;
+			if (pass == 1 && stage_zone < 0) {
+				break;
+			}
+			bool found = false;
+			int best_score = INT32_MIN;
+			Cell best = raw;
+			for (int ring = 1; ring <= AIBase::HOP_SNAP_RADIUS; ring++) {
+				if (found && AIBase::Rally_Cell_Score(9, ring, false) <= best_score) {
+					break;
+				}
+				for (int dy = -ring; dy <= ring; dy++) {
+					for (int dx = -ring; dx <= ring; dx++) {
+						if (std::max(std::abs(dx), std::abs(dy)) != ring) {
+							continue;
+						}
+						Cell const cand((short)(raw.X + dx), (short)(raw.Y + dy));
+						if (!Rally_Ground_Passable(cand, SPEED_TRACK, req_zone, MZONE_NORMAL)) {
+							continue;
+						}
+						int const open_3x3 = Open_3x3_Count(cand, SPEED_TRACK, req_zone, MZONE_NORMAL);
+						int const score = AIBase::Rally_Cell_Score(open_3x3, ring, false);
+						if (!found || score > best_score) {
+							found = true;
+							best_score = score;
+							best = cand;
+						}
+					}
+				}
+			}
+			if (found) {
+				x = best.X;
+				y = best.Y;
+				return;
+			}
+		}
+	}
+
 	// The point a unit of the army heads for in the current phase.
 	void Point_Of(AIArmy::Army const & army, AIArmy::Unit const & unit, AIArmy::Values const & values, int & x, int & y)
 	{
@@ -411,6 +656,7 @@ namespace
 				return;
 			case AIArmy::PHASE_HOP:
 				AIArmy::Hop_Point(army.StageX[route], army.StageY[route], army.TargetX, army.TargetY, values.StrikeCells, army.Hop, army.Hops, x, y);
+				Snap_Hop_Point(army, route, x, y);
 				return;
 			case AIArmy::PHASE_FIGHT:
 				x = army.AnchorX;
@@ -888,7 +1134,18 @@ namespace
 	// The reach of a shooter's weapon in cells (0 unarmed).
 	int Reach(TechnoClass const * shooter)
 	{
-		if (shooter == NULL || !shooter->Is_Weapon_Equipped()) {
+		if (shooter == NULL) {
+			return(0);
+		}
+		if (shooter->RTTI == RTTI_BUILDING) {
+			BuildingClass const * b = static_cast<BuildingClass const *>(shooter);
+			if (!AI_Building_Is_Armed(b)) {
+				return(0);
+			}
+			if (b->Is_Garrison_Firing()) {
+				return(b->Weapon_Range(0) / 256);
+			}
+		} else if (!shooter->Is_Weapon_Equipped()) {
 			return(0);
 		}
 		WeaponDataStruct const * data = shooter->Get_Class_Weapon_Data(0);
@@ -901,7 +1158,7 @@ namespace
 		if (type->IsConstructionYard) {
 			return(AIArmy::KIND_YARD);
 		}
-		if (building->Is_Weapon_Equipped()) {
+		if (AI_Building_Is_Armed(building)) {
 			return(AIArmy::KIND_DEFENCE);
 		}
 		if (type->IsRefinery || type->Power > 0) {
@@ -1110,9 +1367,10 @@ namespace
 			verses = armed > 0 ? verses / armed : 0;
 			int defence = 0;
 			for (Seen const & other : buildings) {
-				if (other.Object != seen.Object && other.Object->Is_Weapon_Equipped()
+				BuildingClass const * ob = static_cast<BuildingClass const *>(other.Object);
+				if (other.Object != seen.Object && AI_Building_Is_Armed(ob)
 					&& AISearch::Cell_Distance(other.X, other.Y, seen.X, seen.Y) <= values.DefenceRadius / 2) {
-					defence += Worth(other.Object);
+					defence += AI_Building_Effective_Worth(ob);
 				}
 			}
 			int const value = AIArmy::Kind_Value(Kind_Of(static_cast<BuildingClass const *>(seen.Object)), steamroller, values);
@@ -1379,7 +1637,7 @@ namespace
 				break;
 			}
 		}
-		int const zone = leader != NULL ? Map.Get_Cell_Zone(Cell_Of(leader), leader->TClass->MZone, leader->IsOnBridge) : -1;
+		int const zone = leader != NULL ? Foot_Movement_Zone(leader) : -1;
 		auto reaches = [&](Cell const & c) {
 			if (leader == NULL || zone < 0) {
 				return(true);
@@ -1614,7 +1872,8 @@ namespace
 			}
 			bool safe = true;
 			for (Seen const & seen : buildings) {
-				if (seen.Object->Is_Weapon_Equipped() && AISearch::Cell_Distance(seen.X, seen.Y, x, y) <= Reach(seen.Object) + values.SensorSafe) {
+				BuildingClass const * b = static_cast<BuildingClass const *>(seen.Object);
+				if (AI_Building_Is_Armed(b) && AISearch::Cell_Distance(seen.X, seen.Y, x, y) <= Reach(seen.Object) + values.SensorSafe) {
 					safe = false;
 					break;
 				}
@@ -2213,7 +2472,8 @@ bool AIArmyControl::Took_Damage(TeamClass * team, FootClass * unit, TechnoClass 
 		return(false);
 	}
 	HouseClass * house = team->House;
-	if (source == NULL || source->House == NULL || house->Is_Ally(source->House) || unit == NULL) {
+	if (source == NULL || source->House == NULL || unit == NULL
+		|| !AIBase::Active_Enemy_Owner(house->Is_Ally(source->House), source->House->Class != NULL && source->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)) {
 		return(true);
 	}
 	HouseState & state = *State_Of(house);

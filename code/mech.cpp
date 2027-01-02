@@ -125,7 +125,7 @@ void STDMETHODCALLTYPE MechLocomotionClass::Move_To(Coord to)
 	if (LinkedTo->StunDuration <= 0) {
 		Coord coord = to;
 		DestinationCoord = coord;
-		if (Map[(Coord)coord].IsUnderBridge) {
+		if (Map[(Coord)coord].IsUnderBridge && !Map[(Coord)coord].Is_Overlay_Elevated_Rail()) {
 			DestinationCoord.Z += Tactical::Pixel_To_Z_Lepton(4 * ISO_TILE_PIXEL_H / 2);
 		}
 		IsMoving = true;
@@ -299,7 +299,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 							if (LinkedTo->IsActive && LinkedTo->TarCom != NULL && LinkedTo->IsLocked) {
 								Cell const tar_cell = LinkedTo->TarCom->Destination_Coord().As_Cell();
 								Cell const src_cell = attempt_dest.As_Cell();
-								if (!Map.Is_Same_Cell_Zone(src_cell, tar_cell, LinkedTo->TClass->MZone, LinkedTo->Is_Moving_Onto_Bridge(), Map[tar_cell].IsUnderBridge, LinkedTo->Is_Allowed_To_Leave_Map())) {
+								if (!Map.Is_Same_Cell_Zone(src_cell, tar_cell, LinkedTo->TClass->MZone, LinkedTo->Is_Moving_Onto_Bridge(), Map[tar_cell].IsUnderBridge && !Map[tar_cell].Is_Overlay_Elevated_Rail(), LinkedTo->Is_Allowed_To_Leave_Map())) {
 									LinkedTo->Assign_Target(NULL);
 								}
 							}
@@ -442,16 +442,8 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 						LinkedTo->Advance_Or_Clear_Destination();
 					} else {
 
-						bool bridge;
-						if (cellptr->IsUnderBridge) {
-							int z = LinkedTo->Get_Coord().Z;
-							bridge = true;
-							if (abs(z / LEVEL_LEPTON_H - cellptr->Height) <= 2) {
-								bridge = false;
-							}
-						} else {
-							bridge = false;
-						}
+						bool bridge = cellptr->IsUnderBridge && !cellptr->Is_Overlay_Elevated_Rail()
+							&& abs(LinkedTo->Get_Coord().Z / LEVEL_LEPTON_H - cellptr->Height) > 2;
 						if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(what, bridge))) {
 							cellptr->Incoming(COORD_NONE, true, true, bridge);
 						}
@@ -746,7 +738,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 			CellClass * old_cellptr = &Map[old_cell];
 			CellClass * new_cellptr = &Map[new_cell];
 
-			if (new_cellptr->Height == old_cellptr->Height - BRIDGE_CELL_HEIGHT && new_cellptr->IsUnderBridge) {
+			if (new_cellptr->Height == old_cellptr->Height - BRIDGE_CELL_HEIGHT && new_cellptr->IsUnderBridge && !new_cellptr->Is_Overlay_Elevated_Rail()) {
 				LinkedTo->IsOnBridge = true;
 			}
 			if (!new_cellptr->IsUnderBridge && old_cellptr->IsUnderBridge) {
@@ -788,7 +780,7 @@ bool MechLocomotionClass::Mark_Head_To(Coord const & coord)
 
 	if (crd != COORD_NONE) {
 		crd.Z = Map.Get_Height_GL(crd);
-		if (Map[coord].IsUnderBridge && LinkedTo->Get_Coord().Z > crd.Z + 2 * LEVEL_LEPTON_H + LEVEL_LEPTON_H) {
+		if (Map[coord].IsUnderBridge && !Map[coord].Is_Overlay_Elevated_Rail() && LinkedTo->Get_Coord().Z > crd.Z + 2 * LEVEL_LEPTON_H + LEVEL_LEPTON_H) {
 			crd.Z += BRIDGE_LEPTON_HEIGHT;
 		}
 	}

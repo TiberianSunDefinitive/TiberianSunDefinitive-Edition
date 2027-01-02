@@ -43,7 +43,7 @@
  *  [25] weather meta: x ambient light level, y clock (game frames), z ion arc level, w ion seed
  *  [26] weather tint: xyz scene weather tint rgb, w ion rim edge level
  *  [27] ion sheen: xyz spark/rim sheen rgb, w ion clock (game seconds)
- *  [28] xyz: 1 / the world's grade (gpupost.h GpuPost_World_Grade)
+ *  [28] xyz: 1 / the world's grade (gpupost.h GpuPost_World_Grade), w: east roof (+1), south roof (-1), dry cliff (2), coast (3), or none
  *
  * Mode 11 draws a bridge upside down, as the water under it shows it (gpumesh.cpp, GpuMesh_Submit_Mirror): [2].w is then the height
  * level its ground lies at, and the alpha is MESH_MIRROR_ALPHA. Mode 12 is a model's outline, taken from its picture (fs_gpumesh.sc),

@@ -82,6 +82,7 @@ bool Phase2_Optimisations = true;
 #include "roadtraffic.h"
 #include "session.h"
 #include "simcrowd.h"
+#include "urbandirector.h"
 #include "gamemode.h"
 #include "flare.h"
 #include "tactical.h"
@@ -320,7 +321,6 @@ void LogicClass::AI(void)
 	}
 
 	Scen->IsGlobalChanged = false;
-	Scen->IsBridgeChanged = false;
 	Scen->IsAmbientLightChanged = false;
 	Scen->IsCrateBeenPickedUp = false;
 
@@ -410,9 +410,12 @@ void LogicClass::AI(void)
 	KamikazeTracker::AI();
 	IonStormClass::AI();
 	Wildlife::Tick();
+	UrbanDirector::Tick();
 	RailTraffic::Tick();
-	SimCrowd::Tick();
+	UrbanDirector::Finalize_Crossings();
 	RoadTraffic::Tick();
+	SimCrowd::Tick();
+	Scen->IsBridgeChanged = false;
 	StealthEngineClass::AI();
 	if (Frame <= 1) {
 		GroundMarkSystem::Clear();

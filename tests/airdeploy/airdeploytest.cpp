@@ -38,6 +38,9 @@ int main()
 	Check(AirDeploy::Allows_Aircraft_Can_Deploy_Now(false, 5, 1, false, true), "loaded passenger aircraft flying over a structure can deploy");
 	Check(!AirDeploy::Allows_Aircraft_Can_Deploy_Now(true, 0, 1, true, true), "loaded carryall landed on a structure cannot deploy");
 	Check(AirDeploy::Allows_Aircraft_Can_Deploy_Now(true, 0, 1, false, true), "loaded carryall flying over a structure can deploy");
+	Check(!AirDeploy::Allows_Aircraft_Can_Deploy_Now(true, 0, 1, false, false, false), "loaded carryall over impassable cell (e.g. tank over water) cannot deploy");
+	Check(AirDeploy::Allows_Aircraft_Can_Deploy_Now(true, 0, 1, false, false, true), "loaded carryall over passable water cell (e.g. APC/HVR) can deploy");
+	Check(AirDeploy::Allows_Aircraft_Can_Deploy_Now(false, 5, 1, false, false, false), "passenger aircraft ignores carryall drop_cell_passable flag");
 
 	Check(AirDeploy::Allows_Deploy_Event(false, false, false, 0), "non-aircraft bypasses aircraft deploy gate");
 	Check(!AirDeploy::Allows_Deploy_Event(true, false, false, 0), "empty combat aircraft rejected");
@@ -49,6 +52,9 @@ int main()
 	Check(!AirDeploy::Allows_Deploy_Event(true, true, true, -1), "negative cargo count rejected");
 	Check(!AirDeploy::Allows_Deploy_Event(true, true, false, 1, true, true), "deploy event rejects aircraft landed on a structure");
 	Check(AirDeploy::Allows_Deploy_Event(true, true, false, 1, false, true), "deploy event accepts airborne aircraft over a structure");
+	Check(!AirDeploy::Allows_Deploy_Event(true, false, true, 1, false, false, false), "deploy event rejects carryall over impassable cell");
+	Check(AirDeploy::Allows_Deploy_Event(true, false, true, 1, false, false, true), "deploy event accepts carryall over passable water cell");
+	Check(AirDeploy::Allows_Deploy_Event(false, false, true, 1, false, false, false), "non-aircraft bypasses drop_cell_passable gate");
 
 	std::printf("%s\n", Failures == 0 ? "PASS" : "FAIL");
 	return(Failures == 0 ? 0 : 1);

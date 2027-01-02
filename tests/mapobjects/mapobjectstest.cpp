@@ -8,6 +8,10 @@
 #include "mapsettings.h"
 #include "overlay.hh"
 
+#define LIVEPLAY_OBJECTS_RULES_ONLY
+#include "liveplayobjects.cpp"
+#undef LIVEPLAY_OBJECTS_RULES_ONLY
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -505,6 +509,52 @@ void Test_Overlay_Planners()
 }
 
 
+void Test_LivePlay_Overlay_Filter_And_RailPillar_Rules()
+{
+	using namespace LivePlay::Objects::Rules;
+
+	// E-02: Raw JPRAIL overlay (254) and DUMMY* overlays are hidden from FeatureKind::OVERLAYS;
+	// TRACKS01..12 and normal overlays stay visible.
+	Check(Is_Hidden_Overlay_Name("JPRAIL"), "JPRAIL hidden from FeatureKind::OVERLAYS");
+	Check(Is_Hidden_Overlay_Name("jprail"), "jprail (lowercase) hidden from FeatureKind::OVERLAYS");
+	Check(Is_Hidden_Overlay_Name("JpRail"), "JpRail (mixed case) hidden from FeatureKind::OVERLAYS");
+	Check(Is_Hidden_Overlay_Name("DUMMY"), "DUMMY hidden from FeatureKind::OVERLAYS");
+	Check(Is_Hidden_Overlay_Name("DUMMY01"), "DUMMY01 hidden from FeatureKind::OVERLAYS");
+	Check(!Is_Hidden_Overlay_Name("TRACKS01"), "TRACKS01 remains visible in FeatureKind::OVERLAYS");
+	Check(!Is_Hidden_Overlay_Name("TRACKS12"), "TRACKS12 remains visible in FeatureKind::OVERLAYS");
+	Check(!Is_Hidden_Overlay_Name("CRATE"), "CRATE remains visible in FeatureKind::OVERLAYS");
+
+	// E-01: IsRailPillar placement beneath elevated viaduct spans (Is_Overlay_Elevated_Rail) and on water (TKPIWM/TKPIWH).
+	// Args: (is_rail_pillar, is_water_based, is_under_bridge, is_elevated_rail, is_other_bridge, has_blocker, is_water, is_rock, is_wall)
+	Check(Terrain_Cell_Block_Reason(true, false, true, true, false, false, false, false, false) == nullptr,
+		"IsRailPillar allowed beneath elevated viaduct on land");
+	Check(Terrain_Cell_Block_Reason(true, false, true, true, false, false, true, false, false) == nullptr,
+		"IsRailPillar (TKPIWM/TKPIWH) allowed beneath elevated viaduct on water");
+	Check(Terrain_Cell_Block_Reason(true, false, false, false, false, false, true, false, false) == nullptr,
+		"IsRailPillar allowed on open water");
+	Check(Terrain_Cell_Block_Reason(true, false, true, false, false, false, false, false, false) != nullptr,
+		"IsRailPillar still blocked under non-elevated-rail stock bridge");
+	Check(Terrain_Cell_Block_Reason(true, false, false, false, true, false, false, false, false) != nullptr,
+		"IsRailPillar still blocked on stock bridge overlay");
+	Check(Terrain_Cell_Block_Reason(true, false, true, true, false, true, false, false, false) != nullptr,
+		"IsRailPillar still blocked when building/terrain/occupier occupies cell");
+	Check(Terrain_Cell_Block_Reason(true, false, false, false, false, false, false, true, false) != nullptr,
+		"IsRailPillar blocked on cliff rock");
+	Check(Terrain_Cell_Block_Reason(true, false, false, false, false, false, false, false, true) != nullptr,
+		"IsRailPillar blocked on wall");
+
+	// Non-pillar terrain keeps exact existing restrictions.
+	Check(Terrain_Cell_Block_Reason(false, false, true, true, false, false, false, false, false) != nullptr,
+		"Ordinary tree still blocked beneath elevated viaduct");
+	Check(Terrain_Cell_Block_Reason(false, false, false, false, false, false, true, false, false) != nullptr,
+		"Ordinary tree still blocked on water");
+	Check(Terrain_Cell_Block_Reason(false, true, false, false, false, false, true, false, false) == nullptr,
+		"Water-based terrain allowed on water");
+	Check(Terrain_Cell_Block_Reason(false, true, false, false, false, false, false, false, false) != nullptr,
+		"Water-based terrain refused on dry land");
+}
+
+
 bool Find_Free_Ground_Cell(MapLand::Land const & land, MapText::Document const & doc, MapObjects::Place & out)
 {
 	std::vector<MapObjects::Place> starts;
@@ -563,8 +613,8 @@ void Test_Corpus_100_Maps()
 	using namespace MapObjects;
 
 	std::string const env = Get_Env("MAP_CORPUS");
-	std::filesystem::path root = !env.empty() ? std::filesystem::path(env) : std::filesystem::path("F:/SUN-DEV/work/mapeditor/corpus");
-	if (!std::filesystem::exists(root)) {
+	std::filesystem::path root = env;
+	if (root.empty() || !std::filesystem::exists(root)) {
 		std::printf("Corpus skipped: folder not found (%s).\n", root.string().c_str());
 		return;
 	}
@@ -799,6 +849,7 @@ int main()
 	Test_Upgrades_And_Property_Patch();
 	Test_Starts_And_Base_Nodes();
 	Test_Overlay_Planners();
+	Test_LivePlay_Overlay_Filter_And_RailPillar_Rules();
 	Test_Corpus_100_Maps();
 
 	std::printf("MapObjects: %d checks passed, %d failed.\n", Passed, Failed);

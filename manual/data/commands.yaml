@@ -1541,6 +1541,36 @@ registered_commands:
     source: code/init.cpp
     class: ClipSaveBufferCommandClass
     guard: null
+- id: PerfMonitorCycle
+  route_id: perfmonitorcycle
+  kind: registered
+  title: Cycle Performance Monitor
+  description: Cycle the performance overlay through Off, Compact, Graphs, and Full.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: PerfMonitorCycleCommandClass
+    guard: null
+- id: PerfMonitorLogToggle
+  route_id: perfmonitorlogtoggle
+  kind: registered
+  title: Toggle Performance Logging
+  description: Start or stop writing a CSV and summary JSON telemetry log in Debug\PerfLogs.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: PerfMonitorLogToggleCommandClass
+    guard: null
 - id: PrevTheme
   route_id: prevtheme
   kind: registered
@@ -1859,6 +1889,22 @@ registered_commands:
   _provenance:
     source: code/init.cpp
     class: CameraZoomResetCommandClass
+    guard: null
+- id: ToggleFpsView
+  route_id: togglefpsview
+  kind: registered
+  title: Toggle FPS View
+  description: Switches between isometric view and experimental first-person perspective view (Developer
+    option).
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/fpscamera.cpp
+    class: ToggleFpsViewCommandClass
     guard: null
 - id: PlaceBeacon
   route_id: placebeacon

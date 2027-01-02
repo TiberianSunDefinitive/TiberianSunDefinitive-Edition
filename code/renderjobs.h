@@ -39,6 +39,17 @@ void Stop(void);
 int Worker_Count(void);
 bool On_Worker_Thread(void);
 
+struct Stats {
+	unsigned Jobs = 0;
+	unsigned Parts = 0;
+	double BusyMs = 0.0;
+	int ActiveWorkers = 0;
+	int TotalWorkers = 0;
+};
+
+// Returns jobs, parts, and summed worker busy time since the previous call, then resets them.
+void Take_Stats(Stats & out);
+
 // The stretch of the game thread in which Run may hand parts to the workers. Outside it every Run is serial.
 struct Scope {
 	Scope(void);

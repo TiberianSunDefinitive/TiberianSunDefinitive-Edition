@@ -606,6 +606,10 @@ void GpuSprite_Set_Ghost(float fade, float r, float g, float b);
 bool GpuSprite_Ghost_Open(void);		// Are the records being made now a ghost's?
 // Is an outline set (fade > 0) for the records being made now? A unit riding a map tunnel draws its body only then.
 bool GpuSprite_Hidden_Outline_Open(void);
+// True when the last 3D mesh submission inside the open outline scope took the outline reveal.
+bool GpuSprite_Mesh_Took_Outline(void);
+// True when the current true-colour world frame can bake 3D mesh reveal outlines (skipping throwaway CPU fallbacks).
+bool GpuSprite_Baked_Mesh_Reveal(void);
 // While on, the records made show nothing in the world and give only their outline: the 1999 art of a unit whose 3D model is drawn.
 void GpuSprite_Set_Outline_Only(bool on, int key_bias = GPU_OUTLINE_ONLY_NEARER);
 void GpuSprite_Add_Ground_Mark(float x, float y, float rx, float r, float g, float b, float fade, float clock);
@@ -729,34 +733,6 @@ bool GpuSprite_Record_Bit_Blit(Surface const & dest, ConvertClass const & conver
 // One RLE_Blit of a cached voxel image (Techno_Blit_Voxel). rle_data holds width x height
 // pixels in the shape RLE row format; flags are the ones RLEBlitter_From_Flags was given.
 bool GpuSprite_Record_Rle(Surface const & dest, ConvertClass const & convert, unsigned int flags, void const * rle_data, int width, int height, Rect const & dcliprect, Rect const & ddrect, int zdepth, int zgrad, int intensity);
-
-/*
- * True-colour voxel images (modernization/docs/true_32bit_colour.md, section 2; voxtc.h). The
- * next GpuSprite_Record_Rle takes the true-colour twin (width x height pixels of colour index |
- * shade code << 8, 0 transparent) kept on the GPU's voxel page under key. pixels may be NULL:
- * then the call only tells whether that key is on the page (true) and the caller must hand the
- * pixels in a second call. key 0 forgets the pending image. Voxel blocks recorded through
- * Bit_Blit (uncached voxels, the turret compositor) find theirs by themselves (voxtc.h
- * Build_Image). Only used on true-colour frames of the world view; compare frames and parity
- * frames draw the 8-bit images as before.
- */
-// normals (optional, with pixels): each pixel's view-space normal code (voxtc.h NormalViewCode),
-// kept in the page's alpha for the direction-aware light of the light pass (0 = none).
-bool GpuSprite_Voxel_Tc_Next(uint64_t key, uint16_t const * pixels, int width, int height, uint8_t const * normals = nullptr);
-
-/*
- * GPU voxels (gpuvoxel.h, modernization/docs/gpu_voxels.md). True-colour frames of the world
- * view only. GpuSprite_Gpu_Voxel_Page: the true-colour voxel page (as a bgfx texture index) and
- * the quadrant kept for the images the GPU makes; false when compute cannot write it.
- * GpuSprite_Casters_Active: unit shadows from lights are being recorded for the object drawn now.
- * The two record makers are GpuSprite_Record_Rle and GpuSprite_Record_Bit_Blit with the pixels
- * taken from the job's image instead (source rectangles in the job's source space). They return
- * false when the GPU will not show the draw; the caller then draws the object on the CPU.
- */
-bool GpuSprite_Gpu_Voxel_Page(uint16_t * tex_idx, int * x0, int * y0, int * size);
-bool GpuSprite_Casters_Active(void);
-bool GpuSprite_Record_Gpu_Voxel_Rle(int job, Surface const & dest, ConvertClass const & convert, unsigned int flags, int width, int height, Rect const & dcliprect, Rect const & ddrect, int zdepth, int zgrad, int intensity);
-bool GpuSprite_Record_Gpu_Voxel_Blit(int job, Surface const & dest, ConvertClass const & convert, Blitter const * blitter, Rect const & dcliprect, Rect const & ddrect, Rect const & scliprect, Rect const & ssrect, int zdepth, int zgrad, int intensity);
 
 // Keeps the CPU composite of a compare frame as the reference.
 void GpuSprite_Capture_Cpu_Compare(int frame, Surface & composite);

@@ -773,6 +773,8 @@ fixed_exclusions:
       - { file: code/shellcutscenes.cpp, function: CutscenesScreenClass::Key, expression: VK_RIGHT }
       - { file: code/shellcutscenes.cpp, function: CutscenesScreenClass::Key, expression: VK_TAB }
       - { file: code/shellcutscenes.cpp, function: CutscenesScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellcutscenes.cpp, function: '<file-scope>', expression: VK_ESCAPE }
+      - { file: code/shellcutscenes.cpp, function: '<file-scope>', expression: VK_BACK }
     reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
   - sites:
       - { file: code/shelldebrief.cpp, function: DebriefScreenClass::Key, expression: VK_RETURN }
@@ -1200,23 +1202,83 @@ fixed_exclusions:
       - { file: code/liveplayground.cpp, function: Process_Key, expression: KN_PGDN }
     reason: "Keys and mouse buttons read while the map editor is open; they act only there and are not gameplay controls."
   - sites:
-      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_F8 }
-      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_R }
-      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_B }
-      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_LBRACKET }
-      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_RBRACKET }
-      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_D }
-      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_1 }
-      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_8 }
-      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_F8 }
-      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_R }
-      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_B }
-      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_LBRACKET }
-      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_RBRACKET }
-      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_D }
-      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_1 }
-      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_8 }
+      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_F8, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_R, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_B, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_LBRACKET, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_RBRACKET, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_D, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_1, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Wants_Key, expression: KN_8, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_F8, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_R, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_B, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_LBRACKET, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_RBRACKET, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_D, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_1, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
+      - { file: code/liveplayobjects.cpp, function: Process_Key, expression: KN_8, guard: '!LIVEPLAY_OBJECTS_RULES_ONLY' }
     reason: "Keys and mouse buttons read while the map editor is open; they act only there and are not gameplay controls."
+  - sites:
+      - { file: code/fpscamera.cpp, function: Update_Unit_Pov, expression: KN_E }
+      - { file: code/fpscamera.cpp, function: Update_Unit_Pov, expression: KN_RIGHT }
+      - { file: code/fpscamera.cpp, function: Update_Unit_Pov, expression: KN_RIGHT+KN_E }
+      - { file: code/fpscamera.cpp, function: Update_Unit_Pov, expression: KN_LEFT }
+      - { file: code/fpscamera.cpp, function: Update_Unit_Pov, expression: KN_LEFT+KN_Q }
+      - { file: code/fpscamera.cpp, function: Update_Unit_Pov, expression: KN_Q }
+      - { file: code/fpscamera.cpp, function: Update_Unit_Pov, expression: KN_UP }
+      - { file: code/fpscamera.cpp, function: Update_Unit_Pov, expression: KN_DOWN }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_W }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_S }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_D }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_A }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_PGUP }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_SPACE }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_SPACE+KN_PGUP }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_C }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_C+KN_PGDN }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_PGDN }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_E }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_RIGHT }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_RIGHT+KN_E }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_LEFT }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_LEFT+KN_Q }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_Q }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_UP }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_DOWN }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_LSHIFT }
+      - { file: code/fpscamera.cpp, function: Update_Free_Roam, expression: KN_LCTRL }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_NONE }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_RLSE_BIT }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_BACKSLASH }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_ESC }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_TAB }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_LBRACKET }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_RBRACKET }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_R }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_EQUAL }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_KEYPAD_PLUS }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_KEYPAD_MINUS }
+      - { file: code/fpscamera.cpp, function: Handle_Key, expression: KN_MINUS }
+    reason: "Experimental first-person camera movement and view keys gated behind Developer mode and FpsView; not normal gameplay controls."
+  - sites:
+      - { file: code/shellupdate.cpp, function: UpdateAvailableDialogClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellupdate.cpp, function: UpdateAvailableDialogClass::Key, expression: VK_RETURN }
+      - { file: code/shellupdate.cpp, function: PatchNotesDialogClass::Key, expression: VK_UP }
+      - { file: code/shellupdate.cpp, function: PatchNotesDialogClass::Key, expression: VK_DOWN }
+      - { file: code/shellupdate.cpp, function: PatchNotesDialogClass::Key, expression: VK_PRIOR }
+      - { file: code/shellupdate.cpp, function: PatchNotesDialogClass::Key, expression: VK_NEXT }
+      - { file: code/shellupdate.cpp, function: PatchNotesDialogClass::Key, expression: VK_HOME }
+      - { file: code/shellupdate.cpp, function: PatchNotesDialogClass::Key, expression: VK_END }
+      - { file: code/shellupdate.cpp, function: PatchNotesDialogClass::Key, expression: VK_BACK }
+      - { file: code/shellupdate.cpp, function: PatchNotesDialogClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellupdate.cpp, function: UpdateProgressDialogClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellupdate.cpp, function: UpdateProgressDialogClass::Key, expression: VK_RETURN }
+      - { file: code/shellupdate.cpp, function: VerifyResultDialogClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellupdate.cpp, function: VerifyResultDialogClass::Key, expression: VK_RETURN }
+      - { file: code/shellupdate.cpp, function: VerifyResultDialogClass::Key, expression: VK_UP }
+      - { file: code/shellupdate.cpp, function: VerifyResultDialogClass::Key, expression: VK_DOWN }
+    reason: "Navigation, confirm, and close keys of the in-game updater dialogs; they act only while those dialogs are open and are not gameplay controls."
   - sites:
       - { file: code/liveplayshot.cpp, function: Press, expression: KN_RLSE_BIT }
     reason: "Flag bits that filter key releases, buttons or modifiers of an input event; not a physical binding."

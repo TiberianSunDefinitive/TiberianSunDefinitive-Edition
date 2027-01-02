@@ -15,6 +15,7 @@
 #include "_map.h"
 #include "_rules.h"
 #include "astar.h"
+#include "aibase.h"
 #include "aiblock.h"
 #include "aiarmyctl.h"
 #include "aidefend.h"
@@ -25,6 +26,8 @@
 #include "aitacticsctl.h"
 #include "aiveinthreat.h"
 #include "aivision.h"
+#include "anim.h"
+#include "animtype.h"
 #include "building.h"
 #include "ccrand.h"
 #include "builtype.h"
@@ -32,10 +35,12 @@
 #include "cheats.h"
 #include "foot.h"
 #include "globals.h"
+#include "halfcliff.h"
 #include "house.h"
 #include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
+#include "isotype.h"
 #include "map.h"
 #include "rules.h"
 #include "scenario.h"
@@ -225,6 +230,32 @@ namespace
 		return(lowest != INT_MAX && highest - lowest >= 2);
 	}
 
+	/// Elevated-rail-safe movement zone lookup for a foot unit (mirrors aiarmyctl / ailearnctl / aiscoutctl).
+	int Foot_Movement_Zone(FootClass const * foot)
+	{
+		if (foot == NULL || foot->TClass == NULL) {
+			return(-1);
+		}
+		bool const is_train = foot->TClass->IsTrain;
+		bool const water_only = foot->Uses_Water_Surface_Only();
+		Cell const dest = foot->Destination_Coord().As_Cell();
+		if (Map.In_Radar(dest)) {
+			bool const dest_bridge = foot->Is_Moving_Onto_Bridge()
+				&& AIBase::Is_Walkable_Bridge_For(Map[dest].IsUnderBridge, Map[dest].Is_Overlay_Elevated_Rail(), is_train, water_only);
+			int const zone = Map.Get_Cell_Zone(dest, foot->TClass->MZone, dest_bridge);
+			if (zone >= 0) {
+				return(zone);
+			}
+		}
+		Cell const here = foot->Center_Coord().As_Cell();
+		if (!Map.In_Radar(here)) {
+			return(-1);
+		}
+		bool const here_bridge = foot->IsOnBridge
+			&& AIBase::Is_Walkable_Bridge_For(Map[here].IsUnderBridge, Map[here].Is_Overlay_Elevated_Rail(), is_train, water_only);
+		return(Map.Get_Cell_Zone(here, foot->TClass->MZone, here_bridge));
+	}
+
 	/// A unit that could bring the cliff down from the side it can reach. Prefers the
 	/// longest reach, so artillery does the job from safety.
 	FootClass * Cliff_Breaker(HouseClass * house, int zone, Cell const & spot, std::vector<FootClass *> const & exclude)
@@ -242,7 +273,7 @@ namespace
 			if (std::find(exclude.begin(), exclude.end(), unit) != exclude.end()) {
 				continue;
 			}
-			if (Map.Get_Cell_Zone(unit->Center_Coord().As_Cell(), unit->Class->MZone, unit->IsOnBridge) != zone) {
+			if (Foot_Movement_Zone(unit) != zone) {
 				continue;
 			}
 			int score = unit->Weapon_Range(0) - Cell_Distance(unit->Center_Coord().As_Cell(), spot) * 16;
@@ -508,7 +539,7 @@ namespace
 	bool Reaches_Hole(FootClass const * foot, Cell const & hole)
 	{
 		MZoneType const mzone = foot->TClass->MZone;
-		int const zone = Map.Get_Cell_Zone(foot->Center_Coord().As_Cell(), mzone, foot->IsOnBridge);
+		int const zone = Foot_Movement_Zone(foot);
 		if (zone < 0) {
 			return(false);
 		}
@@ -760,6 +791,55 @@ namespace
 		return(building->House != NULL && building->House->Class != NULL && building->House->Class->IsMultiplayPassive);
 	}
 
+	bool Building_Has_Active_Fire(BuildingClass const * b)
+	{
+		if (b == NULL) {
+			return(false);
+		}
+		for (int i = 0; i < Anims.Count(); i++) {
+			AnimClass const * anim = Anims[i];
+			if (anim == NULL || !anim->IsActive || anim->IsInLimbo || anim->Class == NULL) {
+				continue;
+			}
+			if (anim->Class->Damage <= 0.0) {
+				continue;
+			}
+			if (anim->xObject == b || anim->BuildingOwner == b) {
+				return(true);
+			}
+		}
+		return(false);
+	}
+
+	bool Building_Is_Rail_Adjacent(BuildingClass const * b)
+	{
+		if (b == NULL || b->Class == NULL) {
+			return(false);
+		}
+		Cell const origin = b->Get_Cell();
+		int const bw = std::max(1, (int)b->Class->Width());
+		int const bh = std::max(1, (int)b->Class->Height(false));
+		for (int dy = -1; dy <= bh; dy++) {
+			for (int dx = -1; dx <= bw; dx++) {
+				Cell const c((short)(origin.X + dx), (short)(origin.Y + dy));
+				if (!Map.In_Radar(c)) {
+					continue;
+				}
+				CellClass const & cell = Map[c];
+				if (cell.Land_Type() == LAND_RAILROAD || cell.Is_Overlay_Elevated_Rail() || cell.Is_Tile_Rail_Tunnel()) {
+					return(true);
+				}
+				int const further = IsometricTileTypeClass::Further_Set(cell.ITType);
+				if (HalfCliff::Is_ElevRail_Tunnel(further)
+					|| further == HalfCliff::FURTHER_STONE_RAIL_TUNNELS
+					|| further == HalfCliff::FURTHER_LIT_RAIL_TUNNELS) {
+					return(true);
+				}
+			}
+		}
+		return(false);
+	}
+
 	/// A structure standing on one of the cells within the given reach of a soldier.
 	template<typename Test>
 	BuildingClass * Building_Within(InfantryClass const * soldier, int reach, Test test)
@@ -990,7 +1070,7 @@ bool AIOpportunity::Infantry_Ability(InfantryClass * soldier)
 	if (soldier == NULL || Session.Type == GAME_NORMAL || !AIFix::Seize_Opportunities() || !AIVision::Governs(soldier->House)) {
 		return(false);
 	}
-	if (soldier->IsInLimbo || soldier->Team != NULL || soldier->MissionQueue != MISSION_NONE || soldier->Strength <= 0) {
+	if (soldier->IsInLimbo || soldier->MissionQueue != MISSION_NONE || soldier->Strength <= 0) {
 		return(false);
 	}
 
@@ -1006,14 +1086,14 @@ bool AIOpportunity::Infantry_Ability(InfantryClass * soldier)
 	InfantryTypeClass const * type = soldier->Class;
 
 	/*
-	**	An engineer with nothing to do that finds itself by a tech structure nobody holds
-	**	takes it.
+	**	An unteamed engineer with nothing to do that finds itself by a tech structure nobody
+	**	holds takes it.
 	*/
 	if (type->IsEngineer) {
-		if (soldier->NavCom != NULL || soldier->TarCom != NULL) {
+		if (soldier->Team != NULL || soldier->NavCom != NULL || soldier->TarCom != NULL) {
 			return(false);
 		}
-		int zone = Map.Get_Cell_Zone(soldier->Center_Coord().As_Cell(), type->MZone, soldier->IsOnBridge);
+		int zone = Foot_Movement_Zone(soldier);
 		BuildingClass * tech = Building_Within(soldier, 8, [house, zone](BuildingClass * building) {
 			return(Is_Tech(building->Class) && Is_Neutral(building) && !Cheats::Spares(building) && AIVision::Is_Known(building, house) &&
 				Map.Get_Cell_Zone(building->Center_Coord().As_Cell(), MZONE_NORMAL, false) == zone);
@@ -1028,25 +1108,76 @@ bool AIOpportunity::Infantry_Ability(InfantryClass * soldier)
 	}
 
 	/*
-	**	A soldier caught in a fight next to a structure it could occupy may take cover in it.
+	**	A soldier caught in a fight next to a garrisonable structure (including teamed combat/defense
+	**	infantry in non-suicide teams that have already left the home rally):
+	**	  - Assaulters (E2, GHOST) detach if teamed and breach nearby enemy-garrisoned buildings (Entry_Type == 2).
+	**	  - Occupiers (E1, E2, E3; never Assaulter-only GHOST) may take selective cover in a healthy,
+	**	    non-burning, non-rail-adjacent neutral or friendly structure (Entry_Type == 1) capped at Cargo < 3.
 	**	It is a choice, not a rule: not every soldier, and not every time.
 	*/
 	if ((type->IsOccupier || type->IsAssaulter) && soldier->TarCom != NULL) {
+		if (soldier->Team != NULL) {
+			TeamClass const * team = soldier->Team;
+			if (team->Class == NULL || team->Class->IsSuicide || AIArmyControl::Gathers_Home(team)
+				|| AITacticsControl::Holds_Unit(house, soldier) || soldier->In_Radio_Contact()) {
+				return(false);
+			}
+		}
 		if (Random_Pick(0, 2) != 0) {
 			return(false);
 		}
-		BuildingClass * cover = Building_Within(soldier, 3, [house](BuildingClass * building) {
-			return(building->Class->CanBeOccupied && (Is_Neutral(building) || building->House == house) &&
-				building->Cargo.How_Many() < building->Class->MaxNumberOccupants &&
-				building->HealthRatio > Rule->ConditionYellow);
-		});
-		if (cover == NULL) {
-			return(false);
+		Cell const soldier_from = soldier->Destination_Coord().As_Cell();
+		bool const soldier_bridge = soldier->Is_Moving_Onto_Bridge() && Map.In_Radar(soldier_from)
+			&& AIBase::Is_Walkable_Bridge_For(Map[soldier_from].IsUnderBridge, Map[soldier_from].Is_Overlay_Elevated_Rail(), false);
+
+		if (type->IsAssaulter) {
+			BuildingClass * breach = Building_Within(soldier, 4, [&](BuildingClass * building) {
+				if (Cheats::Spares(building) || !AIVision::Is_Known(building, house)) {
+					return(false);
+				}
+				int const entry = building->Garrison_Entry_Type(soldier);
+				if (AIBase::Garrison_Opportunity_Action(type->IsOccupier, type->IsAssaulter, entry, true, false, false) != 2) {
+					return(false);
+				}
+				return(Map.Is_Same_Cell_Zone(soldier_from, building->Center_Coord().As_Cell(), type->MZone, soldier_bridge, false, false));
+			});
+			if (breach != NULL) {
+				if (soldier->Team != NULL) {
+					soldier->Team->Remove(soldier);
+				}
+				soldier->Assign_Target(NULL);
+				soldier->Assign_Mission(MISSION_ENTER);
+				soldier->Assign_Destination(breach);
+				return(true);
+			}
 		}
-		soldier->Assign_Target(NULL);
-		soldier->Assign_Mission(MISSION_ENTER);
-		soldier->Assign_Destination(cover);
-		return(true);
+
+		if (type->IsOccupier) {
+			BuildingClass * cover = Building_Within(soldier, 3, [&](BuildingClass * building) {
+				if (!(Is_Neutral(building) || building->House == house)) {
+					return(false);
+				}
+				if (!AIBase::Cover_Garrison_Has_Room(building->Cargo.How_Many())) {
+					return(false);
+				}
+				int const entry = building->Garrison_Entry_Type(soldier);
+				bool const healthy = building->HealthRatio > Rule->ConditionYellow;
+				if (AIBase::Garrison_Opportunity_Action(type->IsOccupier, type->IsAssaulter, entry, healthy,
+					Building_Has_Active_Fire(building), Building_Is_Rail_Adjacent(building)) != 1) {
+					return(false);
+				}
+				return(Map.Is_Same_Cell_Zone(soldier_from, building->Center_Coord().As_Cell(), type->MZone, soldier_bridge, false, false));
+			});
+			if (cover != NULL) {
+				if (soldier->Team != NULL) {
+					soldier->Team->Remove(soldier);
+				}
+				soldier->Assign_Target(NULL);
+				soldier->Assign_Mission(MISSION_ENTER);
+				soldier->Assign_Destination(cover);
+				return(true);
+			}
+		}
 	}
 
 	return(false);

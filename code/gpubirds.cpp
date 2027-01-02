@@ -12,6 +12,7 @@
 #include "_map.h"
 #include "_rect.h"
 #include "_tactica.h"
+#include "_theater.h"
 #include "_voxel.h"
 #include "accessoptions.h"
 #include "airclear.h"
@@ -34,13 +35,14 @@
 #include "renderinterp.h"
 #include "scenario.h"
 #include "shapeset.h"
+#include "shpmeta.h"
 #include "suspension.h"
 #include "tactical.h"
 #include "terrain.h"
 #include "terrtype.h"
 #include "tiberium.h"
 #include "treelift.h"
-#include "voxtc.h"
+#include "isoviewup.h"
 
 #include <algorithm>
 #include <array>
@@ -789,14 +791,37 @@ namespace {
 					continue;
 				}
 				ShapeSet const * const picture = static_cast<ShapeSet const *>(tree->Class->Get_Image_Data());
-				if (picture == nullptr) {
+				int art_w = 0;
+				int art_y = 0;
+				int pic_h = 0;
+				if (picture != nullptr) {
+					Rect const art = picture->Get_Rect(0);
+					art_w = art.Width;
+					art_y = art.Y;
+					pic_h = picture->Get_Height();
+				} else if (Scen != nullptr) {
+					char meta_name[MAX_PATH] = {};
+					char meta_fb[MAX_PATH] = {};
+					if (tree->Class->IsTheater) {
+						_makepath(meta_name, NULL, NULL, tree->Class->Graphic_Name(), Theater_Art_Suffix(tree->Class->Graphic_Name(), Scen->Theater));
+						_makepath(meta_fb, NULL, NULL, tree->Class->Graphic_Name(), Theater_Art_Suffix(tree->Class->Graphic_Name(), THEATER_TEMPERATE));
+					} else {
+						_makepath(meta_name, NULL, NULL, tree->Class->Graphic_Name(), ".SHP");
+					}
+					ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fb);
+					if (meta == nullptr) {
+						continue;
+					}
+					art_w = meta->Rect0.Width;
+					art_y = meta->Rect0.Y;
+					pic_h = meta->H;
+				} else {
 					continue;
 				}
-				Rect const art = picture->Get_Rect(0);
 				Coord const trunk = tree->Render_Coord();
-				if ((x == 0 && y == 0) || BirdMath::Is_Under_Crown(at.X - trunk.X, at.Y - trunk.Y, art.Width)) {
+				if ((x == 0 && y == 0) || BirdMath::Is_Under_Crown(at.X - trunk.X, at.Y - trunk.Y, art_w)) {
 					int const step = Tactical::Z_Lepton_To_Pixel(trunk.Z - at.Z) + TreeLift_Pixels(Map[cell]);
-					rise = std::max(rise, step + BirdMath::Plant_Rise(picture->Get_Height(), art.Y, tree->Class->Draw_Fudge()));
+					rise = std::max(rise, step + BirdMath::Plant_Rise(pic_h, art_y, tree->Class->Draw_Fudge()));
 				}
 			}
 		}
@@ -968,7 +993,7 @@ namespace {
 		if (ll >= 1.0e-4f) {
 			float up_y = 0.866f;
 			float up_z = 0.5f;
-			VoxelTc::View_Up(up_y, up_z);
+			IsoView::View_Up(up_y, up_z);
 			float const vx = static_cast<float>(l.X) / ll;
 			float const vy = static_cast<float>(l.Y) / ll;
 			float const vz = static_cast<float>(l.Z) / ll;
@@ -1056,9 +1081,8 @@ namespace {
 			return;
 		}
 		Coord const ground = Cell_Float_To_Coord(b.X, b.Y, 0.0f);
-		if (!Is_Bird_Visible(ground)) {
-			return;
-		}
+		// Do not hard-return on !Is_Bird_Visible(ground): Update_Bird smoothly ramps b.ShroudFade to 0
+		// and deactivates the bird once <= 0.02 so birds entering fog/shroud fade out instead of popping off.
 		if (b.FlightZ < 0.0f) {
 			return;
 		}
@@ -1105,8 +1129,12 @@ namespace {
 		float const flap = BirdMath::Flap_Value(b.Kind, now_s, b.Seed, b.Flushing, env.ReduceFlashes);
 		float const box_r = b.SpanPx * 1.35f;
 
-		// Soft ground shadow projected along the sun vector.
-		if (look.ShadowDark > 0.05f && look.Cover < 0.85f && look.Moon < 0.70f) {
+		// Soft ground shadow projected along the sun vector with smooth cloud/moon/darkness fade ramps (no threshold snap).
+		float const dark_fade = BirdMath::Smoothstep(0.02f, 0.12f, look.ShadowDark);
+		float const cover_fade = 1.0f - BirdMath::Smoothstep(0.65f, 0.90f, look.Cover);
+		float const moon_fade = 1.0f - BirdMath::Smoothstep(0.45f, 0.75f, look.Moon);
+		float const sh_vis = dark_fade * cover_fade * moon_fade;
+		if (sh_vis > 0.005f) {
 			float sh_x = 0.0f;
 			float sh_y = 0.0f;
 			Sun_Shadow_Vector(sh_x, sh_y);
@@ -1114,8 +1142,8 @@ namespace {
 			float const sx = static_cast<float>(gp.X) + sh_x * alt_px * 0.65f * look.ShadowStretch;
 			float const sy = static_cast<float>(gp.Y) + sh_y * alt_px * 0.35f * look.ShadowStretch;
 			float const alt_fade = 1.0f - 0.62f * BirdMath::Smoothstep(350.0f, 1500.0f, agl);
-			float const sh_alpha = alpha * look.ShadowDark * (1.0f - look.Cover) * (1.0f - look.Moon) * 0.52f * alt_fade;
-			if (sh_alpha > 0.015f) {
+			float const sh_alpha = alpha * look.ShadowDark * sh_vis * 0.52f * alt_fade;
+			if (sh_alpha > 0.004f) {
 				GpuCfxShape sh;
 				sh.List = GPU_CFX_GROUND;
 				sh.Blend = GPU_CFX_ALPHA;

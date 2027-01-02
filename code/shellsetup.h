@@ -42,6 +42,7 @@ bool Shell_Options_Setup(void);
 void Shell_Options_Shoot(char const * folder);
 // Test only (HoloShot, HoloShotSet=options): every page of Options on the holotable, then the options saved.
 void Shell_Options_Holo_Shoot(char const * folder);
+void Shell_Options_Updater_Holo_Shoot(char const * folder);
 // Test only (HoloShot, HoloShotSet=optprev): the Options pages with their preview pictures and the key editor, used as a
 // player would, and a run of one film. Nothing is saved.
 void Shell_Options_Preview_Shoot(char const * folder);

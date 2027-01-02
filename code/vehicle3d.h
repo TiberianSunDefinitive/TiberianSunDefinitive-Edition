@@ -25,6 +25,7 @@ class FootClass;
 class InfantryClass;
 class ShapeSet;
 class TechnoClass;
+class TechnoTypeClass;
 class UnitClass;
 class VoxelAnimClass;
 class VoxelAnimTypeClass;
@@ -100,14 +101,18 @@ namespace Vehicle3D
 	 */
 	char const * Look(TechnoClass const & object, char const * model);
 
+	bool Enabled(void);
+	bool Has_Candidate(TechnoTypeClass const & type);
 	// The object is seen as the 3D models are drawn, and the model of that name is loaded and none of the walkers' (Unit_Draw_Shape draws those).
 	bool Stands_In(FootClass const & object, char const * model);
-	// And this draw of it is to be the model: not a move preview's ghost, and the picture takes another one. Asked before anything of the voxel is left out.
+	// And this draw of it is to be the model (including move-preview ghosts while GpuSprite_Ghost_Open()). Asked before anything of the voxel is left out.
 	bool Takes_Over(FootClass const & object, char const * model);
 	bool Is_Mammoth(char const * model);
 	bool Is_Reaper(char const * model);
 	bool Is_Defender(char const * model);
+	bool Is_Walker(char const * model);
 	bool Has_Cradle(char const * model);
+	bool Has_Turret(char const * model);
 	bool Has_Barrel(char const * model);
 	bool Has_Fans(char const * model);
 	bool Has_Drums(char const * model);

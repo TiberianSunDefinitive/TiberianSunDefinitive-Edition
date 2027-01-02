@@ -9,6 +9,7 @@
 
 #include "always.h"
 
+#include "gpumaterial.h"
 #include "gpumesh.h"
 #include "aa3d.h"
 #include "treemesh.h"
@@ -16,6 +17,8 @@
 
 #include "bgfxbackend.h"
 #include "bgfxhooks.h"
+#include "bgpolicy.h"
+#include "cputopo.h"
 #include "dbgprint.h"
 #include "digpose.h"
 #include "frameprof.h"
@@ -24,6 +27,7 @@
 #include "gpumuzzle.h"
 #include "gpupost.h"
 #include "gpusprite.h"
+#include "mainthread.h"
 #include "renderjobs.h"
 #include "gputerrain.h"
 #include "memstats.h"
@@ -38,6 +42,7 @@
 #include "projshadowmath.h"
 #include "signsheet.h"
 #include "soldieract.h"
+#include "streamsched.h"
 #include "targetheap.h"
 #include "tc32/tc_read_policy.hpp"
 #include "tibmodels.h"
@@ -76,6 +81,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -113,9 +119,36 @@
 #else
 #define OPENTS_GPU_MESH_SHADOW_SHADERS 0
 #endif
+#if __has_include(<dxil/fs_cliff.sc.bin.h>) && __has_include(<dxil/fs_cliff_zoom.sc.bin.h>) && __has_include(<dxil/fs_cliff_tile.sc.bin.h>)
+#include <dxbc/fs_cliff.sc.bin.h>
+#include <dxil/fs_cliff.sc.bin.h>
+#include <spirv/fs_cliff.sc.bin.h>
+#include <dxbc/fs_cliff_zoom.sc.bin.h>
+#include <dxil/fs_cliff_zoom.sc.bin.h>
+#include <spirv/fs_cliff_zoom.sc.bin.h>
+#include <dxbc/fs_cliff_tile.sc.bin.h>
+#include <dxil/fs_cliff_tile.sc.bin.h>
+#include <spirv/fs_cliff_tile.sc.bin.h>
+#define OPENTS_GPU_CLIFF_SHADERS 1
+#else
+#define OPENTS_GPU_CLIFF_SHADERS 0
+#endif
+#if __has_include(<dxil/vs_fps_mesh.sc.bin.h>) && __has_include(<dxil/fs_fps_mesh.sc.bin.h>)
+#include <dxbc/vs_fps_mesh.sc.bin.h>
+#include <dxil/vs_fps_mesh.sc.bin.h>
+#include <spirv/vs_fps_mesh.sc.bin.h>
+#include <dxbc/fs_fps_mesh.sc.bin.h>
+#include <dxil/fs_fps_mesh.sc.bin.h>
+#include <spirv/fs_fps_mesh.sc.bin.h>
+#define OPENTS_GPU_FPS_MESH_SHADERS 1
+#else
+#define OPENTS_GPU_FPS_MESH_SHADERS 0
+#endif
 #else
 #define OPENTS_GPU_MESH_SHADERS 0
 #define OPENTS_GPU_MESH_SHADOW_SHADERS 0
+#define OPENTS_GPU_CLIFF_SHADERS 0
+#define OPENTS_GPU_FPS_MESH_SHADERS 0
 #endif
 
 extern float GpuSprite_Mesh_Outline(void);
@@ -130,6 +163,8 @@ int const RAMP_UNIFORM_VECS = 16;
 int const LAMPS_MAX = 96;			// The Nod heliport has 77. gpumesh_common.sh u_meshLamps.
 int const LIGHT_UNIFORM_VECS = int(GpuMeshFormat::LIGHTS_MAX) / 4;
 size_t const VRAM_BUDGET_BYTES = size_t(2048) << 20;
+size_t const PLAY_UPLOAD_BUDGET_BYTES = size_t(4) << 20;	// Active-play GPU upload byte pacing per frame (higher during preload).
+size_t const P0_RESERVED_LANES = 2u;						// Worker lanes reserved exclusively for P0 visible/wreck loads.
 unsigned const EVICT_IDLE_FRAMES = 600u;
 // Until it has not been drawn for so long, a plant's model goes after every idle one of the others: it is small, and a forest without it is pictures again.
 unsigned const PLANT_IDLE_FRAMES = 18000u;
@@ -205,6 +240,7 @@ TileKind const TILE_KINDS[4] = { { 2, 2, 26, 6144 }, { 2, 1, 10, 8192 }, { 1, 4,
 int const TILE_LARGEST = 1;			// What does not fit the first goes here: as many pixels, one sample each, more room.
 int const TILE_COARSE = 2;			// The first with only as many pixels as the world.
 int const TILE_PLAIN = 3;
+char const * const TERRAIN_ROOTS[2] = { "HD\\Terrain\\", "Data\\HD\\Terrain\\" };
 int const TILE_SIDES[6] = { 1024, 2048, 3072, 4096, 6144, 8192 };
 int const TILE_BETTER = 60;			// For so many presents a better kind has to fit before it is taken.
 int const TILE_IDLE = 900;			// After so many without a picture the texture is given back.
@@ -284,6 +320,8 @@ struct PartKept
 	Kept<PartReach> Reach;
 };
 
+using LoadClock = std::chrono::steady_clock;
+
 enum WreckState : uint8_t
 {
 	WRECK_NONE = 0,
@@ -301,6 +339,7 @@ struct LoadedMesh
 	bool IsTree = false;
 	bool Valid = false;
 	unsigned RetryPicture = 0u;
+	unsigned LastMissReportPicture = 0u;
 	bool IsAhead = false;			// Not there yet, and nothing in the picture has asked for it (GpuMeshAsking).
 	bool IsSpare = false;			// Queued only as low-priority SPARE speculation.
 	bool IsSpeculative = false;		// Loaded on suspicion (AHEAD/SPARE); counts toward the unseen speculative cap until drawn.
@@ -312,12 +351,14 @@ struct LoadedMesh
 	WreckState WreckStatus = WRECK_NONE;
 	std::string DiskPath;			// Resolved .TSM path for lazy geometry-prefix wreck cutting.
 	unsigned LastWreckPicture = 0u;
-	std::chrono::steady_clock::time_point Asked = std::chrono::steady_clock::now();		// When the picture first wanted it.
+	LoadClock::time_point Asked = LoadClock::now();		// When the picture first wanted it.
 	GpuMeshPose::RigKind Rig = GpuMeshPose::RIG_NONE;
 	float SoleToe = 0.0f;			// TitanPoseInput::SoleToe and SoleHeel.
 	float SoleHeel = 0.0f;
 	uint32_t NodeCount = 0;
 	uint32_t IndexCount = 0;
+	uint32_t TunnelShellEnd = 0;
+	uint32_t TunnelRoofEnd = 0;
 	int Parents[GpuMeshFormat::MAX_NODES];
 	float Pivots[GpuMeshFormat::MAX_NODES][3];
 	float RestPos[GpuMeshFormat::MAX_NODES][3] = {};
@@ -380,6 +421,7 @@ struct DrawEntry
 	int Body = -1;							// An animal's, in _FrameBodies.
 	uint32_t FacesFrom = 0u;				// The indices from the first to the last part that is shown; the same twice when there is none.
 	uint32_t FacesTo = 0u;
+	float RoofDirection = 0.0f;
 	size_t FirstLamp = 0u;					// In _FrameLamps.
 	int LampCount = 0;
 	float Lights[LIGHT_UNIFORM_VECS][4] = {};	// u_meshLights.
@@ -424,6 +466,7 @@ struct LoadRequest
 	bool IsAnimal = false;
 	bool IsWreckOnly = false;
 	bool CompactAux2048 = false;	// On cards with <= 12 GB budget, drop mip 0 of mask/detail/night on 2048 pictures.
+	bool UseTiledStreaming = false;	// True when D3D12 tiled streaming is available for TSM4 fast-tail prefix loading.
 	bool WreckCullBackfaces = false;
 	bool WreckHasBuildUp = false;
 	std::string Key;
@@ -431,6 +474,8 @@ struct LoadRequest
 	std::string NightPath;
 	std::string DiskPath;
 	bool IsBuilding = false;
+	bool IsTerrain = false;
+	std::function<void (GpuMeshMade &)> Make;
 	bool IsBridge = false;			// With IsBuilding: from HD\Bridges\.
 	GpuMeshCache::PendingMeta Meta;
 };
@@ -439,6 +484,11 @@ struct LoadRequest
 struct PreparedMesh
 {
 	bool IsWreckOnly = false;
+	bool IsTsm4Tail = false;		// True when Maps[] hold only TSM4 <=256px mip tails for D3D12 tiled streaming.
+	bool Tsm4HasTailMap[4] = {};	// True for each map slot whose buffer holds only tail mips (FirstMip > 0).
+	bool HasEmbeddedNight = false;
+	uint8_t MapMinDesiredMip[4] = {};	// Floor mip index (TSM4 unseen_skip / TSM3 SourceSkipMips).
+	GpuMeshFormat::Tsm4TierLayout TierLayout;
 	std::string Key;
 	std::string Path;				// Empty: there is no such file.
 	std::string Fault;
@@ -448,8 +498,8 @@ struct PreparedMesh
 	std::vector<uint32_t> Indices;
 	std::vector<GpuVertex> WreckVerts;
 	std::vector<uint32_t> WreckIndices;
-	std::vector<uint8_t> Maps[3];	// Albedo, mask and detail with all their smaller levels.
-	std::vector<uint8_t> NightMap;	// Optional night emission mip chain (embedded TSM2 or PNG fallback).
+	std::vector<uint8_t> Maps[3];	// Albedo, mask and detail with all their smaller levels (or <=256px tail for TSM4).
+	std::vector<uint8_t> NightMap;	// Optional night emission mip chain (embedded TSM2/TSM4 or PNG fallback).
 	GpuMeshPictures::Key Keys[4];	// Of the three maps and the night map.
 	size_t GeomBytes = 0u;			// 64 KB-aligned standing VB + IB.
 	size_t WreckBytes = 0u;			// 64 KB-aligned wreck VB + IB.
@@ -472,13 +522,24 @@ bgfx::ProgramHandle _WorldProg = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle _ZoomProg = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle _TileProg = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle _ShadowProg = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle _CliffWorldProg = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle _CliffZoomProg = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle _CliffTileProg = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle _FpsProg = BGFX_INVALID_HANDLE;
 bgfx::VertexLayout _Layout;
 bgfx::UniformHandle _UNodes = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _UParams = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _UFpsMesh = BGFX_INVALID_HANDLE;
+bool _FpsMode = false;
 bgfx::UniformHandle _UShadow = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _URamp = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _ULamps = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _ULights = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _UCliffSun = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _UCliffSunPage = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _UCliffGround = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _UCliffGeo = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _SCliffSunOcc = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _SAlbedo = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _SMask = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _SDetail = BGFX_INVALID_HANDLE;
@@ -514,6 +575,9 @@ bgfx::FrameBufferHandle _TerrainDepthFb = BGFX_INVALID_HANDLE;
 int _TerrainDepthW = 0;
 int _TerrainDepthH = 0;
 bool _TerrainDepthReady = false;
+bool _GhostActive = false;
+float _GhostFade = 0.0f;
+float _GhostColor[3] = { 0.0f, 0.0f, 0.0f };
 bool _MaterialDrawn = false;		// This frame's G-buffer holds the meshes' marks.
 uint16_t _TileView = 0;
 float _TileZoom = 1.0f;
@@ -564,28 +628,151 @@ size_t _StaticTexBytes = 0u;
 bool _BodiesSent = false;
 std::vector<ShadowGround::Corner> _FrameFaces;
 
-using LoadClock = std::chrono::steady_clock;
-
 struct LoadWorker
 {
 	std::string Key;
 	bool IsWreckOnly = false;
+	bool IsUrgent = false;
+	bool IsSpare = false;
 	std::future<std::unique_ptr<PreparedMesh>> Result;
 };
 
-std::array<LoadWorker, 4> _Workers;
+struct TexTrack
+{
+	size_t RefCount = 0u;
+	size_t BaseBytes = 0u;			// 64 KB-aligned always-resident tail (or non-tiled full) bytes stored in _Pictures.
+	size_t ExtraMipBytes = 0u;		// Currently mapped high-mip (>256px) bytes on top of BaseBytes.
+	size_t FullHighMipBytes = 0u;	// Total high-mip bytes when all mips 0..TailMip-1 are mapped.
+	unsigned LastUsedPicture = 0u;
+	bool Tiled = false;
+	bool IsTsm4 = false;
+	uint8_t MapSlot = 0u;			// 0=Albedo, 1=Mask, 2=Detail, 3=Night.
+	uint8_t TailMip = 0u;			// First mip of always-resident <=256px tail.
+	uint8_t MipCount = 1u;
+	uint8_t MinDesiredMip = 0u;		// TSM4 unseen_skip / TSM3 SourceSkipMips.
+	uint8_t ResidentMinMip = 0u;	// Lowest mip currently mapped on GPU.
+	uint8_t PendingTierMask = 0u;	// Bit 0=512, 1=1024, 2=2048, 3=TSM3 full reload.
+	uint16_t Width = 0u;
+	uint16_t Height = 0u;
+	GpuMeshFormat::TexFormat Fmt = GpuMeshFormat::TEXFMT_RGBA8;
+	float CurLodClamp = 0.0f;
+	float TargetLodClamp = 0.0f;
+	bool EverDemoted = false;
+	std::string DiskPath;
+	GpuMeshFormat::Tsm4TierLayout TierLayout;
+};
+
+struct TierStreamRequest
+{
+	bool IsTsm4 = true;
+	uint32_t TierIndex = 0u;		// 0=512, 1=1024, 2=2048 (unused for TSM3 reload).
+	uint16_t TexIdx[4] = { 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu };
+	uint8_t MapSlots[4] = {};
+	uint8_t SourceSkipMips[4] = {};
+	uint8_t TailMips[4] = {};
+	uint16_t TexW[4] = {};
+	uint16_t TexH[4] = {};
+	GpuMeshFormat::TexFormat Fmt[4] = {};
+	int TexCount = 0;
+	std::string DiskPath;
+	unsigned RequestedPicture = 0u;
+};
+
+struct TierStreamResult
+{
+	TierStreamRequest Req;
+	bool Ok = false;
+	// For TSM4: raw decompressed tier chunk + layout. For TSM3 reload: per-slot concatenated high mips [0..TailMip-1].
+	std::vector<uint8_t> Tsm4Bytes;
+	GpuMeshFormat::Tsm4TierLayout Tsm4Layout;
+	std::vector<uint8_t> Tsm3HighMips[4];
+};
+
+struct TierWorker
+{
+	std::future<std::unique_ptr<TierStreamResult>> Result;
+};
+
+std::vector<LoadWorker> _Workers;
 std::deque<LoadRequest> _LoadQueue;
 std::deque<std::unique_ptr<PreparedMesh>> _ReadyQueue;
+std::vector<TierWorker> _TierWorkers;
+std::deque<TierStreamRequest> _TierQueue;
+std::deque<std::unique_ptr<TierStreamResult>> _TierReadyQueue;
 GpuMeshPictures::Store _Pictures;
+std::unordered_map<uint16_t, TexTrack> _TexTrack;
+std::unordered_set<std::string> _EverLoadedKeys;
 size_t _TotalVramBytes = 0u;		// Of the models and wrecks that are ready and of all pictures, each once (64 KB steps).
 size_t _SpeculativeVramBytes = 0u;	// Never-drawn speculative models currently resident.
 GpuMeshCache::PressureState _Pressure;
 unsigned _FilesLoaded = 0u;
 uint64_t _NextEnqueueSeq = 1u;
 unsigned _Picture = 0u;
+double _LastLodRampSec = 0.0;
+int _LastScreenHeight = 0;
 bool _EvictionPending = false;
 GpuMeshAsking::KindType _Asking = GpuMeshAsking::NOW;
 bool _AheadLeftOut = false;
+
+size_t Target_Worker_Count(void)
+{
+	int const topo = CpuTopo::Current().AsyncDecodeWorkers;
+	return size_t(std::clamp(std::max(topo, 4), 4, 8));
+}
+
+void Ensure_Worker_Slots(void)
+{
+	size_t const want = Target_Worker_Count();
+	if (_Workers.size() < want) {
+		_Workers.resize(want);
+	}
+	if (_TierWorkers.size() < 2u) {
+		_TierWorkers.resize(2u);
+	}
+}
+
+uint8_t Compute_Tail_Mip(int w, int h, uint8_t & out_mip_count)
+{
+	uint8_t mip = 0u;
+	uint8_t tail = 0u;
+	bool found = false;
+	int mw = std::max(1, w);
+	int mh = std::max(1, h);
+	for (;;) {
+		if (!found && std::max(mw, mh) <= int(GpuMeshFormat::TSM4_TAIL_MAX_DIM)) {
+			tail = mip;
+			found = true;
+		}
+		++mip;
+		if (mw == 1 && mh == 1) {
+			break;
+		}
+		mw = std::max(1, mw / 2);
+		mh = std::max(1, mh / 2);
+	}
+	out_mip_count = mip;
+	return found ? tail : (mip > 0u ? uint8_t(mip - 1u) : 0u);
+}
+
+size_t Tail_Chain_Bytes_From_Mip(int full_w, int full_h, GpuMeshFormat::TexFormat fmt, uint8_t tail_mip)
+{
+	size_t total = 0u;
+	int mw = std::max(1, full_w);
+	int mh = std::max(1, full_h);
+	uint8_t mip = 0u;
+	for (;;) {
+		if (mip >= tail_mip) {
+			total += GpuMeshFormat::Level_Bytes(mw, mh, fmt);
+		}
+		++mip;
+		if (mw == 1 && mh == 1) {
+			break;
+		}
+		mw = std::max(1, mw / 2);
+		mh = std::max(1, mh / 2);
+	}
+	return total;
+}
 
 bgfx::TextureFormat::Enum Tex_Format_To_Bgfx(GpuMeshFormat::TexFormat fmt)
 {
@@ -723,6 +910,11 @@ bool Ensure_Init(void)
 	for (int i = 0; i < GpuMeshInstance::SIGNS_MAX; ++i) {
 		_SSign[i] = bgfx::createUniform(sign_names[i], bgfx::UniformType::Sampler);
 	}
+	_UCliffSun = bgfx::createUniform("u_cliffSun", bgfx::UniformType::Vec4, 4);
+	_UCliffSunPage = bgfx::createUniform("u_cliffSunPage", bgfx::UniformType::Vec4);
+	_UCliffGround = bgfx::createUniform("u_cliffGround", bgfx::UniformType::Vec4);
+	_UCliffGeo = bgfx::createUniform("u_cliffGeo", bgfx::UniformType::Vec4, 2);
+	_SCliffSunOcc = bgfx::createUniform("s_cliffSunOcc", bgfx::UniformType::Sampler);
 	static uint8_t const kBlack[4] = { 0, 0, 0, 255 };
 	static uint8_t const kWhite[4] = { 255, 255, 255, 255 };
 	_BlackTex = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP, bgfx::copy(kBlack, sizeof(kBlack)));
@@ -760,8 +952,34 @@ bool Ensure_Init(void)
 		}
 	}
 #endif
+#if OPENTS_GPU_CLIFF_SHADERS
+	_CliffWorldProg = Link_Program(
+		Load_Shader(vs_gpumesh_dxbc, vs_gpumesh_dxil, vs_gpumesh_spv),
+		Load_Shader(fs_cliff_dxbc, fs_cliff_dxil, fs_cliff_spv));
+	_CliffZoomProg = Link_Program(
+		Load_Shader(vs_gpumesh_dxbc, vs_gpumesh_dxil, vs_gpumesh_spv),
+		Load_Shader(fs_cliff_zoom_dxbc, fs_cliff_zoom_dxil, fs_cliff_zoom_spv));
+	_CliffTileProg = Link_Program(
+		Load_Shader(vs_gpumesh_dxbc, vs_gpumesh_dxil, vs_gpumesh_spv),
+		Load_Shader(fs_cliff_tile_dxbc, fs_cliff_tile_dxil, fs_cliff_tile_spv));
+	if (!bgfx::isValid(_CliffWorldProg) || !bgfx::isValid(_CliffZoomProg) || !bgfx::isValid(_CliffTileProg)) {
+		for (bgfx::ProgramHandle * const program : { &_CliffWorldProg, &_CliffZoomProg, &_CliffTileProg }) {
+			if (bgfx::isValid(*program)) bgfx::destroy(*program);
+			*program = BGFX_INVALID_HANDLE;
+		}
+		DebugString("[GPUMESH] cliff shader creation failed; falling back to generic mesh shaders\n");
+	}
+#endif
+#if OPENTS_GPU_FPS_MESH_SHADERS
+	_FpsProg = Link_Program(
+		Load_Shader(vs_fps_mesh_dxbc, vs_fps_mesh_dxil, vs_fps_mesh_spv),
+		Load_Shader(fs_fps_mesh_dxbc, fs_fps_mesh_dxil, fs_fps_mesh_spv));
+	if (bgfx::isValid(_FpsProg)) {
+		_UFpsMesh = bgfx::createUniform("u_fpsMesh", bgfx::UniformType::Vec4, 4);
+	}
+#endif
 	_Ready = true;
-	DebugString("[GPUMESH] ready (shadow=%s)\n", bgfx::isValid(_ShadowFb) ? "on" : "off");
+	DebugString("[GPUMESH] ready (shadow=%s, cliff=%s)\n", bgfx::isValid(_ShadowFb) ? "on" : "off", bgfx::isValid(_CliffWorldProg) ? "on" : "off");
 	return true;
 #else
 	_InitFailed = true;
@@ -1315,6 +1533,40 @@ void Assign_Coplanar_Bias(std::vector<GpuVertex> & verts, std::vector<uint32_t> 
 	}
 }
 
+void Apply_Coplanar_Tiers(std::vector<GpuVertex> & verts, std::vector<uint32_t> & indices, std::vector<uint8_t> const & tier)
+{
+	size_t const tri_count = indices.size() / 3u;
+	if (tier.size() != tri_count || tri_count == 0u) {
+		return;
+	}
+	std::vector<int8_t> vert_tier(verts.size(), -1);
+	std::unordered_map<uint64_t, uint32_t> split_cache;
+	for (size_t t = 0; t < tri_count; ++t) {
+		uint8_t const tt = tier[t];
+		float const bias = float(tt) * COPLANAR_BIAS_STEP;
+		for (size_t c = 0; c < 3u; ++c) {
+			uint32_t const vi = indices[t * 3u + c];
+			if (vert_tier[vi] == -1) {
+				vert_tier[vi] = int8_t(tt);
+				verts[vi].Way[3] = std::floor(verts[vi].Way[3]) + bias;
+			} else if (vert_tier[vi] != int8_t(tt)) {
+				uint64_t const sk = (uint64_t(vi) << 8) | uint64_t(tt);
+				auto const it = split_cache.find(sk);
+				if (it != split_cache.end()) {
+					indices[t * 3u + c] = it->second;
+				} else {
+					GpuVertex dup = verts[vi];
+					dup.Way[3] = std::floor(dup.Way[3]) + bias;
+					uint32_t const nv = uint32_t(verts.size());
+					verts.push_back(dup);
+					split_cache.emplace(sk, nv);
+					indices[t * 3u + c] = nv;
+				}
+			}
+		}
+	}
+}
+
 // A flame before each muzzle, along the gun as it is held in this picture.
 void Add_Flames(DrawEntry const & e, GpuMeshPose::Mat34 const * world, int node_count)
 {
@@ -1791,26 +2043,92 @@ void Take_Faces(DrawEntry & e, ShadowGround::Face const * faces)
 	}
 }
 
-// On the loader's thread as well: it reads the whole picture.
+// On the loader's thread as well: matches GpuMeshFormat::Hash_Texture_128 for TSM4 pre-decompress dedup.
 GpuMeshPictures::Key Picture_Key(std::vector<uint8_t> const & data, int width, int height, GpuMeshFormat::TexFormat format)
 {
-	size_t const piece = size_t(64) << 10;		// What the processor keeps at hand for the second pass.
-	bx::HashMurmur3_64 hash[2];
-	hash[0].begin(0u);
-	hash[1].begin(1u);
-	for (size_t at = 0u; at < data.size(); at += piece) {
-		for (bx::HashMurmur3_64 & h : hash) {
-			h.add(data.data() + at, int32_t(std::min(piece, data.size() - at)));
-		}
+	GpuMeshPictures::Key out;
+	GpuMeshFormat::Hash_Texture_128(data.data(), data.size(), out.Hash);
+	out.Width = width;
+	out.Height = height;
+	out.Format = int(format);
+	return out;
+}
+
+
+// The body that Make puts together, ready as one read from a file would be. Its maps are a single black dot: it wears another's.
+void Prepare_Made(LoadRequest const & req, PreparedMesh & out)
+{
+	GpuMeshMade made;
+	req.Make(made);
+	out.Path = "(made) " + req.Key;
+	if (made.Corners.empty() || made.Indices.empty() || made.Indices.size() % 3u != 0u
+		|| *std::max_element(made.Indices.begin(), made.Indices.end()) >= made.Corners.size()) {
+		out.Fault = "has no faces";
+		return;
 	}
-	return { { hash[0].end(), hash[1].end() }, width, height, int(format) };
+	LoadedMesh & mesh = out.Mesh;
+	mesh.NodeCount = 1u;
+	mesh.Names[0] = "ROOT";
+	mesh.Parents[0] = -1;
+	mesh.Rig = GpuMeshPose::RIG_BUILDING;
+	mesh.CullBackfaces = true;
+	mesh.IndexCount = uint32_t(made.Indices.size());
+	out.Indices = std::move(made.Indices);
+	out.Verts.resize(made.Corners.size());
+	std::fill(mesh.BoundsLo, mesh.BoundsLo + 3, 1.0e9f);
+	std::fill(mesh.BoundsHi, mesh.BoundsHi + 3, -1.0e9f);
+	for (size_t i = 0; i < made.Corners.size(); ++i) {
+		GpuMeshMade::Corner const & src = made.Corners[i];
+		GpuVertex & dst = out.Verts[i];
+		std::copy(src.Pos, src.Pos + 3, dst.Pos);
+		std::copy(src.Normal, src.Normal + 3, dst.Normal);
+		dst.UvNode[0] = src.Uv[0];
+		dst.UvNode[1] = src.Uv[1];
+		dst.UvNode[2] = 0.0f;
+		std::fill(dst.Way, dst.Way + 3, 0.0f);
+		dst.Way[3] = std::clamp(src.Near, 0.0f, 0.018f);
+		for (int c = 0; c < 3; ++c) {
+			mesh.BoundsLo[c] = std::min(mesh.BoundsLo[c], src.Pos[c]);
+			mesh.BoundsHi[c] = std::max(mesh.BoundsHi[c], src.Pos[c]);
+		}
+		mesh.Reach = std::max(mesh.Reach, std::sqrt(src.Pos[0] * src.Pos[0] + src.Pos[1] * src.Pos[1] + src.Pos[2] * src.Pos[2]));
+	}
+	mesh.FacesFrom[0] = 0u;
+	mesh.FacesTo[0] = mesh.IndexCount;
+	mesh.Spans = Find_Spans(out.Verts);
+	out.TexW = out.TexH = 1;
+	out.TexFmt = GpuMeshFormat::TEXFMT_RGBA8;
+	mesh.TexSize[0] = mesh.TexSize[1] = 1.0f;
+	mesh.HasDetail = false;
+	out.Maps[0] = { 0, 0, 0, 255 };
+	out.Maps[1] = { 0, 0, 255, 255 };
+	for (int k = 0; k < 2; ++k) {
+		out.Keys[k] = Picture_Key(out.Maps[k], 1, 1, out.TexFmt);
+		out.PictureBytes += GpuMeshFormat::Align_64K(out.Maps[k].size());
+	}
+	out.GeomBytes = GpuMeshFormat::Align_64K(out.Verts.size() * sizeof(GpuVertex))
+		+ GpuMeshFormat::Align_64K(out.Indices.size() * sizeof(uint32_t));
+	out.VramBytes = out.GeomBytes + out.PictureBytes;
 }
 
 
 // On the loader's thread: the file read, checked, measured and its maps made smaller, everything but the graphics card's part.
 void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const & data_dir)
 {
+	if (req.Make) {
+		Prepare_Made(req, out);
+		return;
+	}
 	std::vector<uint8_t> bytes;
+	TsmFile::Tsm4PrefixData tsm4_prefix;
+	bool is_tsm4 = false;
+	auto const try_open = [&](std::string const & candidate) -> bool {
+		if (TsmFile::Read_Tsm_Fast_Or_Full(candidate.c_str(), tsm4_prefix, bytes, is_tsm4)) {
+			out.Path = candidate;
+			return true;
+		}
+		return false;
+	};
 	if (req.IsBuilding || req.IsTree || req.IsAnimal || req.Expected != GpuMeshPose::RIG_NONE) {
 		char const * roots[2] = { req.IsTree ? "HD\\Terrain\\" : "HD\\Buildings\\",
 			req.IsTree ? "Data\\HD\\Terrain\\" : "Data\\HD\\Buildings\\" };
@@ -1827,17 +2145,18 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 		if (req.IsBridge) {
 			roots[0] = "HD\\Bridges\\";
 			roots[1] = "Data\\HD\\Bridges\\";
+		} else if (req.IsTerrain) {
+			roots[0] = TERRAIN_ROOTS[0];
+			roots[1] = TERRAIN_ROOTS[1];
 		}
 		for (char const * root : roots) {
 			std::string const rel = std::string(root) + req.RelPath;
-			if (TsmFile::Read_Tsm_File(rel.c_str(), bytes)) {
-				out.Path = rel;
+			if (try_open(rel)) {
 				break;
 			}
 			if (!data_dir.empty()) {
 				std::string const full = data_dir + "\\" + rel;
-				if (TsmFile::Read_Tsm_File(full.c_str(), bytes)) {
-					out.Path = full;
+				if (try_open(full)) {
 					break;
 				}
 			}
@@ -1847,39 +2166,77 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 		char const * const roots[3] = { "HD\\Vehicles\\", "Data\\HD\\Vehicles\\", "" };
 		for (char const * root : roots) {
 			std::string const rel = std::string(root) + out.Key + ".TSM";
-			if (TsmFile::Read_Tsm_File(rel.c_str(), bytes)) {
-				out.Path = rel;
+			if (try_open(rel)) {
 				break;
 			}
 			if (!data_dir.empty()) {
 				std::string const full = data_dir + "\\" + rel;
-				if (TsmFile::Read_Tsm_File(full.c_str(), bytes)) {
-					out.Path = full;
+				if (try_open(full)) {
 					break;
 				}
 			}
 		}
 	}
-	if (bytes.empty()) {
+	if (!is_tsm4 && bytes.empty()) {
 		return;
 	}
 
 	GpuMeshFormat::Layout lay;
-	if (!GpuMeshFormat::Validate_And_Parse(bytes.data(), bytes.size(), lay)) {
-		out.Fault = "is no valid mesh";
-		return;
+	bool tsm4_tail_only = false;
+	if (is_tsm4) {
+		lay = tsm4_prefix.FullLayout;
+		if ((lay.Hdr.Flags & GpuMeshFormat::FLAG_NO_TEX) != 0u || lay.MapBytes == 0u) {
+			out.Fault = "has no embedded textures";
+			return;
+		}
+		if (req.UseTiledStreaming) {
+			tsm4_tail_only = true;
+		} else {
+			// Non-tiled backend (D3D11/Vulkan or D3D12TiledStreaming=no): fetch remaining tiers and reassemble
+			// full TSM2 while keeping CompMeta to skip runtime CPU metadata work.
+			std::vector<uint8_t> tiers[GpuMeshFormat::TSM4_TIER_COUNT];
+			for (uint32_t t = 0u; t < GpuMeshFormat::TSM4_TIER_COUNT; ++t) {
+				if (tsm4_prefix.TierLayout.TierTotalBytes[t] > 0u) {
+					if (!TsmFile::Read_Tsm4_Tier(out.Path.c_str(), t, tiers[t])) {
+						out.Fault = "TSM4 tier read failed";
+						return;
+					}
+				}
+			}
+			if (!GpuMeshFormat::Reassemble_Tsm4_To_Tsm2(lay, tsm4_prefix.TierLayout,
+				tsm4_prefix.GeomPrefix.data(), tsm4_prefix.GeomPrefix.size(),
+				tsm4_prefix.TailPayload.data(), tsm4_prefix.TailPayload.size(), tiers, bytes)) {
+				out.Fault = "TSM4 reassemble failed";
+				return;
+			}
+		}
+	} else {
+		if (!GpuMeshFormat::Validate_And_Parse(bytes.data(), bytes.size(), lay)) {
+			out.Fault = "is no valid mesh";
+			return;
+		}
+		if ((lay.Hdr.Flags & GpuMeshFormat::FLAG_NO_TEX) != 0u || lay.MapBytes == 0u) {
+			out.Fault = "has no embedded textures";
+			return;
+		}
 	}
-	if ((lay.Hdr.Flags & GpuMeshFormat::FLAG_NO_TEX) != 0u || lay.MapBytes == 0u) {
-		out.Fault = "has no embedded textures";
-		return;
-	}
+
+	uint8_t const * const geom_buf = tsm4_tail_only ? tsm4_prefix.GeomPrefix.data() : bytes.data();
+	uint8_t const * const track_buf = (lay.TrackOffset != 0u)
+		? (tsm4_tail_only ? (tsm4_prefix.TailPayload.data() + tsm4_prefix.TierLayout.TrackOffsetInTail) : (bytes.data() + lay.TrackOffset))
+		: nullptr;
+	uint8_t const * const skin_buf = (lay.SkinOffset != 0u)
+		? (tsm4_tail_only ? (tsm4_prefix.TailPayload.data() + tsm4_prefix.TierLayout.SkinOffsetInTail) : (bytes.data() + lay.SkinOffset))
+		: nullptr;
+	bool const has_meta = is_tsm4 && tsm4_prefix.HasMeta;
+	GpuMeshFormat::Tsm4Meta const & meta = tsm4_prefix.Meta;
 
 	LoadedMesh & mesh = out.Mesh;
 	mesh.NodeCount = lay.Hdr.NodeCount;
 	mesh.IndexCount = lay.Hdr.IndexCount;
 	for (uint32_t i = 0; i < lay.Hdr.NodeCount; ++i) {
 		GpuMeshFormat::NodeDesc nd;
-		std::memcpy(&nd, bytes.data() + lay.NodesOffset + size_t(i) * GpuMeshFormat::NODE_BYTES, sizeof(nd));
+		std::memcpy(&nd, geom_buf + lay.NodesOffset + size_t(i) * GpuMeshFormat::NODE_BYTES, sizeof(nd));
 		mesh.Parents[i] = nd.Parent;
 		mesh.Pivots[i][0] = nd.Pivot[0];
 		mesh.Pivots[i][1] = nd.Pivot[1];
@@ -1911,18 +2268,18 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 	}
 
 	std::vector<GpuMeshFormat::Vertex> verts(lay.Hdr.VertexCount);
-	std::memcpy(verts.data(), bytes.data() + lay.VertsOffset, verts.size() * sizeof(GpuMeshFormat::Vertex));
+	std::memcpy(verts.data(), geom_buf + lay.VertsOffset, verts.size() * sizeof(GpuMeshFormat::Vertex));
 	out.Indices.resize(lay.Hdr.IndexCount);
-	std::memcpy(out.Indices.data(), bytes.data() + lay.IndicesOffset, out.Indices.size() * sizeof(uint32_t));
+	std::memcpy(out.Indices.data(), geom_buf + lay.IndicesOffset, out.Indices.size() * sizeof(uint32_t));
 	std::vector<uint8_t> lights(verts.size(), uint8_t(0));
 	for (size_t i = 0; i < verts.size(); ++i) {
 		lights[i] = uint8_t(verts[i].NodeIdx / GpuMeshFormat::NODE_LIGHT);
 		verts[i].NodeIdx %= GpuMeshFormat::NODE_LIGHT;
 	}
 	std::vector<float> ways;
-	if (lay.TrackOffset != 0u) {
+	if (track_buf != nullptr) {
 		ways.resize(verts.size() * 3u);
-		std::memcpy(ways.data(), bytes.data() + lay.TrackOffset, ways.size() * sizeof(float));
+		std::memcpy(ways.data(), track_buf, ways.size() * sizeof(float));
 	}
 
 	if (req.IsBuilding && out.Path.size() >= 4u) {
@@ -1958,7 +2315,7 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 		}
 	}
 
-	mesh.IsSkinned = lay.SkinOffset != 0u;
+	mesh.IsSkinned = skin_buf != nullptr;
 	if (mesh.Rig == GpuMeshPose::RIG_INFANTRY) {
 		mesh.WeaponNode = (mesh.NodeCount == uint32_t(GpuMeshPose::INS_COUNT))
 			? int(GpuMeshPose::INS_WEAPON)
@@ -1988,7 +2345,7 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 		std::fill(dst.Way, dst.Way + 4, 0.0f);
 		if (mesh.IsSkinned) {
 			GpuMeshFormat::SkinWeights sw;
-			std::memcpy(&sw, bytes.data() + lay.SkinOffset + i * GpuMeshFormat::SKIN_BYTES, sizeof(sw));
+			std::memcpy(&sw, skin_buf + i * GpuMeshFormat::SKIN_BYTES, sizeof(sw));
 			int ord[4] = { 0, 1, 2, 3 };
 			for (int a = 0; a < 3; ++a) {
 				for (int b = a + 1; b < 4; ++b) {
@@ -2041,111 +2398,44 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 
 	// Compact solid-hull surface heightfield (excluding protruding barrels/flashes) for repair-arm contact.
 	if (!req.IsBuilding && !req.IsTree && !req.IsAnimal && mesh.Rig != GpuMeshPose::RIG_BUILDING && mesh.Rig != GpuMeshPose::RIG_TIBERIUM) {
-		auto const is_solid_node = [&](uint32_t n) -> bool {
-			if (n >= mesh.NodeCount) {
-				return false;
-			}
-			char const * const nm = mesh.Names[n].c_str();
-			if (GpuMeshPose::Name_Starts(nm, "flash")) {
-				return false;
-			}
-			if (mesh.Rig == GpuMeshPose::RIG_VEHICLE) {
-				GpuMeshPose::NodeRole const r = GpuMeshPose::Node_Role(nm);
-				if (r == GpuMeshPose::ROLE_BARREL || r == GpuMeshPose::ROLE_FLASH) {
+		if (has_meta && (meta.MetaFlags & GpuMeshFormat::META_FLAG_HAS_SURFACE_GRID) != 0u) {
+			static_assert(GpuMeshPose::RepairArm::SurfaceGrid::DIM == int(GpuMeshFormat::TSM4_SURFACE_DIM));
+			mesh.Surface.Valid = meta.SurfaceValid;
+			std::copy(meta.SurfaceLo, meta.SurfaceLo + 2, mesh.Surface.Lo);
+			std::copy(meta.SurfaceHi, meta.SurfaceHi + 2, mesh.Surface.Hi);
+			std::copy(meta.SurfaceZ, meta.SurfaceZ + GpuMeshFormat::TSM4_SURFACE_DIM * GpuMeshFormat::TSM4_SURFACE_DIM, mesh.Surface.Z);
+		} else {
+			auto const is_solid_node = [&](uint32_t n) -> bool {
+				if (n >= mesh.NodeCount) {
 					return false;
 				}
-			} else if (mesh.Rig == GpuMeshPose::RIG_TITAN && int(n) == GpuMeshPose::TN_BARREL) {
-				return false;
-			} else if (mesh.Rig == GpuMeshPose::RIG_JUGGERNAUT
-				&& (int(n) == GpuMeshPose::JN_BARREL_L || int(n) == GpuMeshPose::JN_BARREL_M || int(n) == GpuMeshPose::JN_BARREL_R)) {
-				return false;
-			} else if (mesh.Rig == GpuMeshPose::RIG_WOLVERINE
-				&& (int(n) == GpuMeshPose::WN_BARRELS_L || int(n) == GpuMeshPose::WN_BARRELS_R
-					|| int(n) == GpuMeshPose::WN_FLASH_L || int(n) == GpuMeshPose::WN_FLASH_R)) {
-				return false;
-			} else if (mesh.Rig == GpuMeshPose::RIG_MAMMOTH
-				&& (int(n) == GpuMeshPose::MN_RAIL_L || int(n) == GpuMeshPose::MN_RAIL_R)) {
-				return false;
-			}
-			return true;
-		};
-		float slo[2] = { 1.0e9f, 1.0e9f };
-		float shi[2] = { -1.0e9f, -1.0e9f };
-		for (size_t i = 0; i < verts.size(); ++i) {
-			uint32_t const n = verts[i].NodeIdx;
-			if (!is_solid_node(n)) {
-				continue;
-			}
-			float const wx = (mesh.IsSkinned ? 0.0f : rest_acc[n][0]) + verts[i].Pos[0];
-			float const wy = (mesh.IsSkinned ? 0.0f : rest_acc[n][1]) + verts[i].Pos[1];
-			slo[0] = std::min(slo[0], wx);
-			shi[0] = std::max(shi[0], wx);
-			slo[1] = std::min(slo[1], wy);
-			shi[1] = std::max(shi[1], wy);
-		}
-		if (slo[0] < shi[0] && slo[1] < shi[1]) {
-			constexpr int N = GpuMeshPose::RepairArm::SurfaceGrid::DIM;
-			mesh.Surface.Valid = true;
-			mesh.Surface.Lo[0] = slo[0];
-			mesh.Surface.Lo[1] = slo[1];
-			mesh.Surface.Hi[0] = shi[0];
-			mesh.Surface.Hi[1] = shi[1];
-			std::fill(mesh.Surface.Z, mesh.Surface.Z + N * N, -1.0f);
-			float const inv_dx = float(N) / std::max(shi[0] - slo[0], 0.1f);
-			float const inv_dy = float(N) / std::max(shi[1] - slo[1], 0.1f);
-			auto const splat = [&](float x, float y, float z) {
-				int const gx = std::clamp(int(std::floor((x - slo[0]) * inv_dx)), 0, N - 1);
-				int const gy = std::clamp(int(std::floor((y - slo[1]) * inv_dy)), 0, N - 1);
-				float & cell = mesh.Surface.Z[gy * N + gx];
-				if (z > cell) {
-					cell = z;
+				char const * const nm = mesh.Names[n].c_str();
+				if (GpuMeshPose::Name_Starts(nm, "flash")) {
+					return false;
 				}
-			};
-			auto const vert_pos = [&](uint32_t vi, float out_p[3]) {
-				uint32_t const n = verts[vi].NodeIdx;
-				for (int c = 0; c < 3; ++c) {
-					out_p[c] = (mesh.IsSkinned ? 0.0f : rest_acc[n][c]) + verts[vi].Pos[c];
-				}
-			};
-			for (size_t t = 0; t + 2 < out.Indices.size(); t += 3) {
-				uint32_t const i0 = out.Indices[t], i1 = out.Indices[t + 1], i2 = out.Indices[t + 2];
-				if (!is_solid_node(verts[i0].NodeIdx) || !is_solid_node(verts[i1].NodeIdx) || !is_solid_node(verts[i2].NodeIdx)) {
-					continue;
-				}
-				float a[3], b[3], c[3];
-				vert_pos(i0, a); vert_pos(i1, b); vert_pos(i2, c);
-				splat(a[0], a[1], a[2]);
-				splat(b[0], b[1], b[2]);
-				splat(c[0], c[1], c[2]);
-				splat((a[0] + b[0] + c[0]) / 3.0f, (a[1] + b[1] + c[1]) / 3.0f, (a[2] + b[2] + c[2]) / 3.0f);
-				float const ax = (a[0] - slo[0]) * inv_dx, ay = (a[1] - slo[1]) * inv_dy;
-				float const bx = (b[0] - slo[0]) * inv_dx, by = (b[1] - slo[1]) * inv_dy;
-				float const cx = (c[0] - slo[0]) * inv_dx, cy = (c[1] - slo[1]) * inv_dy;
-				float const denom = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-				if (std::fabs(denom) < 1.0e-5f) {
-					continue;
-				}
-				int const x0 = std::clamp(int(std::floor(std::min({ ax, bx, cx }))), 0, N - 1);
-				int const x1 = std::clamp(int(std::floor(std::max({ ax, bx, cx }))), 0, N - 1);
-				int const y0 = std::clamp(int(std::floor(std::min({ ay, by, cy }))), 0, N - 1);
-				int const y1 = std::clamp(int(std::floor(std::max({ ay, by, cy }))), 0, N - 1);
-				float const inv_d = 1.0f / denom;
-				for (int gy = y0; gy <= y1; ++gy) {
-					float const py = float(gy) + 0.5f;
-					for (int gx = x0; gx <= x1; ++gx) {
-						float const px = float(gx) + 0.5f;
-						float const u = ((px - ax) * (cy - ay) - (py - ay) * (cx - ax)) * inv_d;
-						float const v = ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) * inv_d;
-						if (u >= -0.02f && v >= -0.02f && u + v <= 1.02f) {
-							float const z = a[2] * (1.0f - u - v) + b[2] * u + c[2] * v;
-							float & cell = mesh.Surface.Z[gy * N + gx];
-							if (z > cell) {
-								cell = z;
-							}
-						}
+				if (mesh.Rig == GpuMeshPose::RIG_VEHICLE) {
+					GpuMeshPose::NodeRole const r = GpuMeshPose::Node_Role(nm);
+					if (r == GpuMeshPose::ROLE_BARREL || r == GpuMeshPose::ROLE_FLASH) {
+						return false;
 					}
+				} else if (mesh.Rig == GpuMeshPose::RIG_TITAN && int(n) == GpuMeshPose::TN_BARREL) {
+					return false;
+				} else if (mesh.Rig == GpuMeshPose::RIG_JUGGERNAUT
+					&& (int(n) == GpuMeshPose::JN_BARREL_L || int(n) == GpuMeshPose::JN_BARREL_M || int(n) == GpuMeshPose::JN_BARREL_R)) {
+					return false;
+				} else if (mesh.Rig == GpuMeshPose::RIG_WOLVERINE
+					&& (int(n) == GpuMeshPose::WN_BARRELS_L || int(n) == GpuMeshPose::WN_BARRELS_R
+						|| int(n) == GpuMeshPose::WN_FLASH_L || int(n) == GpuMeshPose::WN_FLASH_R)) {
+					return false;
+				} else if (mesh.Rig == GpuMeshPose::RIG_MAMMOTH
+					&& (int(n) == GpuMeshPose::MN_RAIL_L || int(n) == GpuMeshPose::MN_RAIL_R)) {
+					return false;
 				}
-			}
+				return true;
+			};
+			GpuMeshMeta::Compute_Surface_Grid(mesh.NodeCount, rest_acc, mesh.IsSkinned,
+				verts.data(), verts.size(), out.Indices.data(), out.Indices.size(),
+				is_solid_node, mesh.Surface.Valid, mesh.Surface.Lo, mesh.Surface.Hi, mesh.Surface.Z);
 		}
 	}
 
@@ -2154,12 +2444,32 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 			out.Fault = "has no .TSC beside it that fits";
 			return;
 		}
+	} else if (has_meta && (meta.MetaFlags & GpuMeshFormat::META_FLAG_HAS_SHADOW_PARTS) != 0u
+		&& !mesh.BuildUp.Valid() && mesh.NodeCount == meta.BakedNodeCount) {
+		mesh.Shadow.resize(meta.ShadowParts.size());
+		for (size_t i = 0; i < meta.ShadowParts.size(); ++i) {
+			mesh.Shadow[i].Node = meta.ShadowParts[i].Node;
+			std::memcpy(mesh.Shadow[i].Support, meta.ShadowParts[i].Support, sizeof(mesh.Shadow[i].Support));
+		}
+		if (mesh.Rig == GpuMeshPose::RIG_BUILDING) {
+			mesh.FrontParts.resize(meta.FrontParts.size());
+			for (size_t i = 0; i < meta.FrontParts.size(); ++i) {
+				mesh.FrontParts[i].Node = meta.FrontParts[i].Node;
+				std::memcpy(mesh.FrontParts[i].Support, meta.FrontParts[i].Support, sizeof(mesh.FrontParts[i].Support));
+			}
+		}
+		mesh.ShadowTop = meta.ShadowTop;
+		mesh.Reach = meta.Reach;
 	} else {
 		Find_Shadow_Parts(mesh, verts, out.Indices);
 		Find_Size(mesh, verts, out.Indices);
 	}
 	if (req.IsBuilding) {
-		mesh.CullBackfaces = Should_Cull_Building_Mesh(mesh, verts, out.Indices);
+		if (has_meta && (meta.MetaFlags & GpuMeshFormat::META_FLAG_HAS_CULL_BACKFACES) != 0u) {
+			mesh.CullBackfaces = (meta.MetaFlags & GpuMeshFormat::META_FLAG_CULL_BACKFACES) != 0u;
+		} else {
+			mesh.CullBackfaces = Should_Cull_Building_Mesh(mesh, verts, out.Indices);
+		}
 	}
 	if (GpuMeshPose::Is_Walker(mesh.Rig)) {
 		mesh.SoleToe = GpuMeshPose::RIG_TABLE[mesh.Rig].SoleToe;
@@ -2212,13 +2522,18 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 	float const finest_bias = (req.IsTree || req.IsAnimal)
 		? AA3D::Combine_Mesh_Mip_Bias(ZOOM_MIP_BIAS, AA3D::AnisoMode::X16)
 		: AA3D::Combine_Mesh_Mip_Bias(0.0f, AA3D::AnisoMode::X16);
-	GpuMeshFormat::TexelDensity const density = GpuMeshFormat::Measure_Texel_Density(
-		verts.data(), verts.size(), out.Indices.data(), out.Indices.size(),
-		mesh.IsSkinned ? nullptr : mesh.RestPos, mesh.NodeCount,
-		int(lay.Hdr.TexW), int(lay.Hdr.TexH), finest_scale, finest_bias, 16.0f, true, false);
-	int const unseen_skip = density.SkipLevels;
+	int unseen_skip = 0;
+	if (has_meta && (meta.MetaFlags & GpuMeshFormat::META_FLAG_HAS_TEXEL_DENSITY) != 0u) {
+		unseen_skip = (req.IsTree || req.IsAnimal) ? int(meta.SkipLevels4x) : int(meta.SkipLevels8x);
+	} else {
+		GpuMeshFormat::TexelDensity const density = GpuMeshFormat::Measure_Texel_Density(
+			verts.data(), verts.size(), out.Indices.data(), out.Indices.size(),
+			mesh.IsSkinned ? nullptr : mesh.RestPos, mesh.NodeCount,
+			int(lay.Hdr.TexW), int(lay.Hdr.TexH), finest_scale, finest_bias, 16.0f, true, false);
+		unseen_skip = density.SkipLevels;
+	}
 
-	// Whole mip chains: TSM2/TSM3 ship pre-mipped (possibly BC-compressed) chains directly; TSM1 builds RGBA8 mips here.
+	// Whole mip chains: TSM4 tiled loads <=256px tail immediately; TSM2/TSM3 ship pre-mipped chains; TSM1 builds RGBA8 mips.
 	int const orig_w = int(lay.Hdr.TexW);
 	int const orig_h = int(lay.Hdr.TexH);
 	bool const half_aux = (lay.Hdr.Flags & GpuMeshFormat::FLAG_HALF_AUX) != 0u;
@@ -2230,12 +2545,32 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 	mesh.TexSize[0] = float(orig_w);
 	mesh.TexSize[1] = float(orig_h);
 	mesh.HasDetail = lay.DetailOffset != 0u;
+	out.HasEmbeddedNight = lay.NightOffset != 0u;
 	int map_w[3] = {};
 	int map_h[3] = {};
 	int const map_count = mesh.HasDetail ? 3 : 2;
 	std::vector<uint8_t> used;
 	size_t const maps[3] = { lay.AlbedoOffset, lay.MaskOffset, lay.DetailOffset };
-	if (lay.PreMipped) {
+	if (tsm4_tail_only) {
+		out.IsTsm4Tail = true;
+		out.TierLayout = tsm4_prefix.TierLayout;
+		for (int k = 0; k < map_count; ++k) {
+			GpuMeshFormat::Tsm4MapSlice const & ts = tsm4_prefix.TierLayout.TailMaps[k];
+			int const fw = int(tsm4_prefix.TierLayout.MapFullW[k]);
+			int const fh = int(tsm4_prefix.TierLayout.MapFullH[k]);
+			out.Maps[k].assign(tsm4_prefix.TailPayload.data() + ts.OffsetInChunk,
+				tsm4_prefix.TailPayload.data() + ts.OffsetInChunk + ts.Bytes);
+			map_w[k] = fw;
+			map_h[k] = fh;
+			out.Tsm4HasTailMap[k] = (ts.FirstMip > 0u);
+			bool const is_aux = (k >= 1);
+			int want_skip = (is_aux && half_aux) ? std::max(0, unseen_skip - 1) : unseen_skip;
+			if (req.CompactAux2048 && is_aux && !half_aux && std::max(orig_w, orig_h) >= 2048) {
+				want_skip = std::max(want_skip, 1);
+			}
+			out.MapMinDesiredMip[k] = uint8_t(std::clamp(want_skip, 0, int(ts.FirstMip)));
+		}
+	} else if (lay.PreMipped) {
 		for (int k = 0; k < map_count; ++k) {
 			bool const is_aux = (k >= 1);
 			int const src_w = is_aux ? aux_orig_w : orig_w;
@@ -2247,15 +2582,17 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 			}
 			size_t skip_off = 0u, keep_bytes = 0u;
 			int mw = src_w, mh = src_h;
-			GpuMeshFormat::Drop_Mip_Levels(src_w, src_h, lay.TexFmt, want_skip, skip_off, mw, mh, keep_bytes);
+			int const dropped = GpuMeshFormat::Drop_Mip_Levels(src_w, src_h, lay.TexFmt, want_skip, skip_off, mw, mh, keep_bytes);
 			if (skip_off + keep_bytes <= src_bytes) {
 				out.Maps[k].assign(bytes.data() + maps[k] + skip_off, bytes.data() + maps[k] + skip_off + keep_bytes);
 				map_w[k] = mw;
 				map_h[k] = mh;
+				out.MapMinDesiredMip[k] = uint8_t(std::max(0, dropped));
 			} else {
 				out.Maps[k].assign(bytes.data() + maps[k], bytes.data() + maps[k] + src_bytes);
 				map_w[k] = src_w;
 				map_h[k] = src_h;
+				out.MapMinDesiredMip[k] = 0u;
 			}
 		}
 	} else {
@@ -2274,36 +2611,54 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 			}
 			size_t skip_off = 0u, keep_bytes = 0u;
 			int mw = orig_w, mh = orig_h;
-			GpuMeshFormat::Drop_Mip_Levels(orig_w, orig_h, GpuMeshFormat::TEXFMT_RGBA8, want_skip, skip_off, mw, mh, keep_bytes);
+			int const dropped = GpuMeshFormat::Drop_Mip_Levels(orig_w, orig_h, GpuMeshFormat::TEXFMT_RGBA8, want_skip, skip_off, mw, mh, keep_bytes);
 			if (skip_off > 0u && skip_off + keep_bytes == out.Maps[k].size()) {
 				out.Maps[k].erase(out.Maps[k].begin(), out.Maps[k].begin() + std::ptrdiff_t(skip_off));
 				map_w[k] = mw;
 				map_h[k] = mh;
+				out.MapMinDesiredMip[k] = uint8_t(std::max(0, dropped));
 			} else {
 				map_w[k] = orig_w;
 				map_h[k] = orig_h;
+				out.MapMinDesiredMip[k] = 0u;
 			}
 		}
 	}
 	out.TexW = map_w[0];
 	out.TexH = map_h[0];
 
-	if (lay.NightOffset != 0u) {
+	if (tsm4_tail_only && tsm4_prefix.TierLayout.HasMap[3]) {
+		GpuMeshFormat::Tsm4MapSlice const & ts = tsm4_prefix.TierLayout.TailMaps[3];
+		out.NightMap.assign(tsm4_prefix.TailPayload.data() + ts.OffsetInChunk,
+			tsm4_prefix.TailPayload.data() + ts.OffsetInChunk + ts.Bytes);
+		out.NightW = int(tsm4_prefix.TierLayout.MapFullW[3]);
+		out.NightH = int(tsm4_prefix.TierLayout.MapFullH[3]);
+		out.NightTexFmt = lay.TexFmt;
+		out.Tsm4HasTailMap[3] = (ts.FirstMip > 0u);
+		int want_skip = half_aux ? std::max(0, unseen_skip - 1) : unseen_skip;
+		if (req.CompactAux2048 && !half_aux && std::max(orig_w, orig_h) >= 2048) {
+			want_skip = std::max(want_skip, 1);
+		}
+		out.MapMinDesiredMip[3] = uint8_t(std::clamp(want_skip, 0, int(ts.FirstMip)));
+		mesh.HasNight = true;
+	} else if (lay.NightOffset != 0u) {
 		int want_skip = half_aux ? std::max(0, unseen_skip - 1) : unseen_skip;
 		if (req.CompactAux2048 && !half_aux && std::max(orig_w, orig_h) >= 2048) {
 			want_skip = std::max(want_skip, 1);
 		}
 		size_t skip_off = 0u, keep_bytes = 0u;
 		int mw = aux_orig_w, mh = aux_orig_h;
-		GpuMeshFormat::Drop_Mip_Levels(aux_orig_w, aux_orig_h, lay.TexFmt, want_skip, skip_off, mw, mh, keep_bytes);
+		int const dropped = GpuMeshFormat::Drop_Mip_Levels(aux_orig_w, aux_orig_h, lay.TexFmt, want_skip, skip_off, mw, mh, keep_bytes);
 		if (skip_off + keep_bytes <= lay.AuxMapBytes) {
 			out.NightMap.assign(bytes.data() + lay.NightOffset + skip_off, bytes.data() + lay.NightOffset + skip_off + keep_bytes);
 			out.NightW = mw;
 			out.NightH = mh;
+			out.MapMinDesiredMip[3] = uint8_t(std::max(0, dropped));
 		} else {
 			out.NightMap.assign(bytes.data() + lay.NightOffset, bytes.data() + lay.NightOffset + lay.AuxMapBytes);
 			out.NightW = aux_orig_w;
 			out.NightH = aux_orig_h;
+			out.MapMinDesiredMip[3] = 0u;
 		}
 		out.NightTexFmt = lay.TexFmt;
 		mesh.HasNight = true;
@@ -2359,7 +2714,42 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 	}
 	if (req.IsBuilding) {
 		// Run after Used_Texels (which indexes original verts) so vertex splits never go out of bounds.
-		Assign_Coplanar_Bias(out.Verts, out.Indices, mesh.CullBackfaces, mesh.BuildUp.Valid() ? mesh.BuildUp.Source : nullptr);
+		if (has_meta && (meta.MetaFlags & GpuMeshFormat::META_FLAG_HAS_COPLANAR) != 0u) {
+			if (!meta.CoplanarTriTier.empty()) {
+				Apply_Coplanar_Tiers(out.Verts, out.Indices, meta.CoplanarTriTier);
+			}
+		} else {
+			Assign_Coplanar_Bias(out.Verts, out.Indices, mesh.CullBackfaces, mesh.BuildUp.Valid() ? mesh.BuildUp.Source : nullptr);
+		}
+	}
+	// The stock front bodies end with two painted rock panels whose normals point at the camera.
+	if (req.IsBridge && (req.Key == "TUN3D_S" || req.Key == "TUN3D_E" || req.Key == "TUN3D_S_W" || req.Key == "TUN3D_E_W")
+		&& mesh.NodeCount == 1 && out.Indices.size() == 3 * 2205) {
+		constexpr uint32_t SHELL_END = 3 * 620;
+		auto const rock = [&](uint32_t index) {
+			auto const & normal = out.Verts[index].Normal;
+			return std::abs(normal[0] - 0.6123724f) < 0.0001f && std::abs(normal[1] + 0.6123724f) < 0.0001f
+				&& std::abs(normal[2] - 0.5f) < 0.0001f;
+		};
+		auto const join = out.Indices.begin() + SHELL_END;
+		if (std::all_of(join, out.Indices.end(), rock) && std::none_of(out.Indices.begin(), join, rock)) {
+			mesh.TunnelShellEnd = SHELL_END;
+		}
+	}
+	// Only the loose stones lie entirely behind the anchor, above the concrete ceiling.
+	if (req.IsBridge && mesh.NodeCount == 1 && verts.size() == 9258 && out.Indices.size() == 3 * 3560
+		&& (req.Key == "TUN3D_S_TOP" || req.Key == "TUN3D_E_TOP" || req.Key == "TUN3D_S_TOP_W" || req.Key == "TUN3D_E_TOP_W")) {
+		constexpr uint32_t ROOF_END = 3 * 742;
+		bool const east = req.Key == "TUN3D_E_TOP" || req.Key == "TUN3D_E_TOP_W";
+		auto const stone = [&](uint32_t index) {
+			auto const & p = out.Verts[index].Pos;
+			return (east ? p[0] : -p[1]) < -2.0f && p[2] > 52.9f && p[2] < 58.5f;
+		};
+		bool intact = std::all_of(out.Indices.begin() + ROOF_END, out.Indices.end(), stone);
+		for (uint32_t i = 0; intact && i < ROOF_END; i += 3) {
+			intact = !std::all_of(out.Indices.begin() + i, out.Indices.begin() + i + 3, stone);
+		}
+		if (intact) mesh.TunnelRoofEnd = ROOF_END;
 	}
 	for (size_t i = 0; i < out.Indices.size(); i += 3u) {
 		int const n = int(out.Verts[out.Indices[i]].UvNode[2] + 0.5f);
@@ -2370,7 +2760,7 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 	mesh.Spans = Find_Spans(out.Verts);
 	// Defer Cut_Wreck until the building is damaged or destroyed (GpuMesh_Want_Wreck).
 	mesh.DiskPath = out.Path;
-	mesh.CanWreck = req.IsBuilding && !req.IsBridge
+	mesh.CanWreck = req.IsBuilding && !req.IsBridge && !req.IsTerrain
 		&& !out.Key.ends_with("_R")
 		&& out.Key.find("WALL_D") == std::string::npos
 		&& out.Key.find("GASAND_D") == std::string::npos
@@ -2381,18 +2771,28 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 		if (!out.Maps[k].empty()) {
 			out.PictureBytes += GpuMeshFormat::Align_64K(out.Maps[k].size());
 		}
-		out.Keys[k] = Picture_Key(out.Maps[k], map_w[k], map_h[k], out.TexFmt);
+		if (tsm4_tail_only && !out.Maps[k].empty()
+			&& (tsm4_prefix.Desc.MapFullHash[k][0] != 0ull || tsm4_prefix.Desc.MapFullHash[k][1] != 0ull)) {
+			out.Keys[k] = { { tsm4_prefix.Desc.MapFullHash[k][0], tsm4_prefix.Desc.MapFullHash[k][1] }, map_w[k], map_h[k], int(out.TexFmt) };
+		} else {
+			out.Keys[k] = Picture_Key(out.Maps[k], map_w[k], map_h[k], out.TexFmt);
+		}
 	}
 	if (!out.NightMap.empty()) {
 		out.PictureBytes += GpuMeshFormat::Align_64K(out.NightMap.size());
 	}
-	out.Keys[3] = Picture_Key(out.NightMap, out.NightW, out.NightH, out.NightTexFmt);
+	if (tsm4_tail_only && tsm4_prefix.TierLayout.HasMap[3] && !out.NightMap.empty()
+		&& (tsm4_prefix.Desc.MapFullHash[3][0] != 0ull || tsm4_prefix.Desc.MapFullHash[3][1] != 0ull)) {
+		out.Keys[3] = { { tsm4_prefix.Desc.MapFullHash[3][0], tsm4_prefix.Desc.MapFullHash[3][1] }, out.NightW, out.NightH, int(out.NightTexFmt) };
+	} else {
+		out.Keys[3] = Picture_Key(out.NightMap, out.NightW, out.NightH, out.NightTexFmt);
+	}
 	out.GeomBytes = GpuMeshFormat::Align_64K(out.Verts.size() * sizeof(GpuVertex))
 		+ GpuMeshFormat::Align_64K(out.Indices.size() * sizeof(uint32_t));
 	out.VramBytes = out.GeomBytes + out.PictureBytes;
 }
 
-// On the loader's thread: reads only the geometry prefix of a standing building and cuts its wreck pieces.
+// On the loader's thread: reads TSM4 pre-cut EOF wreck if present, else cuts geometry prefix on demand.
 void Prepare_Wreck(LoadRequest const & req, PreparedMesh & out)
 {
 	out.IsWreckOnly = true;
@@ -2400,6 +2800,35 @@ void Prepare_Wreck(LoadRequest const & req, PreparedMesh & out)
 	if (req.DiskPath.empty()) {
 		out.Fault = "has no path for wreck";
 		return;
+	}
+	if (!req.WreckHasBuildUp) {
+		GpuMeshFormat::Tsm4WreckBlob blob;
+		if (TsmFile::Read_Tsm4_Wreck(req.DiskPath.c_str(), blob)
+			&& !blob.Pieces.empty() && blob.Pieces.size() <= size_t(GpuMeshWreck::PIECES_MAX)) {
+			LoadedMesh & mesh = out.Mesh;
+			auto const pieces = std::make_shared<GpuMeshWreck::Pieces>();
+			pieces->Count = int(blob.Pieces.size());
+			for (int i = 0; i < pieces->Count; ++i) {
+				pieces->List[i].Node = blob.Pieces[size_t(i)].Node;
+				pieces->List[i].Share = blob.Pieces[size_t(i)].Share;
+				std::copy(blob.Pieces[size_t(i)].Centre, blob.Pieces[size_t(i)].Centre + 3, pieces->List[i].Centre);
+				std::memcpy(pieces->List[i].Points, blob.Pieces[size_t(i)].Points, sizeof(pieces->List[i].Points));
+				ShadowPart part;
+				part.Node = i;
+				std::memcpy(part.Support, pieces->List[i].Points, sizeof(part.Support));
+				mesh.WreckShadow.push_back(part);
+			}
+			out.WreckVerts.resize(blob.Verts.size());
+			static_assert(sizeof(GpuVertex) == sizeof(GpuMeshFormat::Tsm4WreckVert));
+			std::memcpy(out.WreckVerts.data(), blob.Verts.data(), blob.Verts.size() * sizeof(GpuVertex));
+			out.WreckIndices = std::move(blob.Indices);
+			mesh.WreckIndexCount = uint32_t(out.WreckIndices.size());
+			mesh.WreckSpans = Find_Spans(out.WreckVerts);
+			mesh.Wreck = pieces;
+			out.WreckBytes = GpuMeshFormat::Align_64K(out.WreckVerts.size() * sizeof(GpuVertex))
+				+ GpuMeshFormat::Align_64K(out.WreckIndices.size() * sizeof(uint32_t));
+			return;
+		}
 	}
 	std::vector<uint8_t> bytes;
 	GpuMeshFormat::Layout lay;
@@ -2514,21 +2943,31 @@ size_t Free_Wreck(LoadedMesh & m)
 void Free_Mesh(LoadedMesh & m)
 {
 	if (m.SpeculativeBytes != 0u) {
-		_SpeculativeVramBytes -= m.SpeculativeBytes;
+		_SpeculativeVramBytes = (_SpeculativeVramBytes >= m.SpeculativeBytes) ? (_SpeculativeVramBytes - m.SpeculativeBytes) : 0u;
 		m.SpeculativeBytes = 0u;
 	}
 	Free_Wreck(m);
 	if (m.GeomBytes != 0u) {
-		_TotalVramBytes -= m.GeomBytes;
+		_TotalVramBytes = (_TotalVramBytes >= m.GeomBytes) ? (_TotalVramBytes - m.GeomBytes) : 0u;
 		MemStats::Card[MemStats::MODELS].fetch_sub(int64_t(m.GeomBytes), std::memory_order_relaxed);
 		m.GeomBytes = 0u;
 	}
 	for (bgfx::TextureHandle const texture : { m.Albedo, m.Mask, m.Detail, m.Night }) {
-		size_t const freed = bgfx::isValid(texture) ? _Pictures.Give_Back(texture.idx) : 0u;
+		if (!bgfx::isValid(texture)) continue;
+		auto ti = _TexTrack.find(texture.idx);
+		size_t const freed = _Pictures.Give_Back(texture.idx);
 		if (freed != 0u) {
+			size_t extra = 0u;
+			if (ti != _TexTrack.end()) {
+				extra = ti->second.ExtraMipBytes;
+				_TexTrack.erase(ti);
+			}
 			bgfx::destroy(texture);
-			_TotalVramBytes -= freed;
-			MemStats::Card[MemStats::MODELS].fetch_sub(int64_t(freed), std::memory_order_relaxed);
+			size_t const total_freed = freed + extra;
+			_TotalVramBytes = (_TotalVramBytes >= total_freed) ? (_TotalVramBytes - total_freed) : 0u;
+			MemStats::Card[MemStats::MODELS].fetch_sub(int64_t(total_freed), std::memory_order_relaxed);
+		} else if (ti != _TexTrack.end() && ti->second.RefCount > 0u) {
+			ti->second.RefCount--;
 		}
 	}
 	if (bgfx::isValid(m.Vb)) bgfx::destroy(m.Vb);
@@ -2536,16 +2975,29 @@ void Free_Mesh(LoadedMesh & m)
 	m = LoadedMesh();
 }
 
+void Touch_Mesh_Textures(LoadedMesh const & m)
+{
+	for (bgfx::TextureHandle const tex : { m.Albedo, m.Mask, m.Detail, m.Night }) {
+		if (!bgfx::isValid(tex)) continue;
+		auto ti = _TexTrack.find(tex.idx);
+		if (ti != _TexTrack.end()) {
+			ti->second.LastUsedPicture = _Picture;
+		}
+	}
+}
+
 void Mark_Drawn(LoadedMesh const * mesh)
 {
 	if (mesh == nullptr) return;
 	LoadedMesh & m = const_cast<LoadedMesh &>(*mesh);
+	m.LastUsedPicture = _Picture;
+	Touch_Mesh_Textures(m);
 	if (!m.Drawn) {
 		m.Drawn = true;
 		m.IsSpeculative = false;
 		m.IsSpare = false;
 		if (m.SpeculativeBytes != 0u) {
-			_SpeculativeVramBytes -= m.SpeculativeBytes;
+			_SpeculativeVramBytes = (_SpeculativeVramBytes >= m.SpeculativeBytes) ? (_SpeculativeVramBytes - m.SpeculativeBytes) : 0u;
 			m.SpeculativeBytes = 0u;
 		}
 	}
@@ -2561,59 +3013,189 @@ bool Take_Held(PreparedMesh & p, int k)
 	int const held = data.empty() ? GpuMeshPictures::NONE : _Pictures.Take(p.Keys[k]);
 	if (held == GpuMeshPictures::NONE) return false;
 	handles[k]->idx = uint16_t(held);
+	auto ti = _TexTrack.find(uint16_t(held));
+	if (ti != _TexTrack.end()) {
+		ti->second.RefCount++;
+		ti->second.LastUsedPicture = _Picture;
+	}
 	p.HeldBytes += GpuMeshFormat::Align_64K(data.size());
 	std::vector<uint8_t>().swap(data);
 	return true;
 }
 
 // One piece of the prepared model for the graphics card; the last one makes it ready to be drawn.
-void Upload_Step(PreparedMesh & p)
+// Respects per-frame upload byte pacing (explicit 4 MB/frame in play, uncapped in preload) while
+// guaranteeing at least one step progresses per call so large textures never starve.
+void Upload_Step(PreparedMesh & p, size_t & uploaded_bytes)
 {
 	LoadedMesh & mesh = p.Mesh;
 	uint64_t const tflags = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_ANISOTROPIC | BGFX_SAMPLER_MAG_ANISOTROPIC;
-	// Whether there was something to do: a picture that is there already costs this step nothing.
-	auto const upload = [&](int k, bgfx::TextureHandle & texture) {
+	// Returns true when an actual GPU upload occurred (false when shared via Take_Held or absent).
+	auto const upload = [&](int k, bgfx::TextureHandle & texture) -> bool {
 		std::vector<uint8_t> & data = (k < 3) ? p.Maps[k] : p.NightMap;
-		// Empty as well once the graphics card has refused it: the step that passes it again makes no texture of nothing.
 		if (Take_Held(p, k) || data.empty()) return false;
 		GpuMeshPictures::Key const & key = p.Keys[k];
-		size_t const card_bytes = GpuMeshFormat::Align_64K(data.size());
-		texture = bgfx::createTexture2D(uint16_t(key.Width), uint16_t(key.Height), true, 1, Tex_Format_To_Bgfx((k < 3) ? p.TexFmt : p.NightTexFmt),
+		GpuMeshFormat::TexFormat const fmt = (k < 3) ? p.TexFmt : p.NightTexFmt;
+		int const w = key.Width;
+		int const h = key.Height;
+		size_t const raw_sz = data.size();
+		bool const tiled_avail = g_bgfxHooks.Tiled_Streaming_Available();
+		bool const big_enough = std::max(w, h) >= 512;
+		uint8_t mip_count = 1u;
+		uint8_t const tail_mip = Compute_Tail_Mip(w, h, mip_count);
+
+		if (p.IsTsm4Tail && p.Tsm4HasTailMap[k] && tiled_avail && big_enough && tail_mip > 0u) {
+			// TSM4 fast-load: create D3D12 reserved/tiled resource and upload only the <=256px mip tail.
+			size_t const tail_card_bytes = GpuMeshFormat::Align_64K(raw_sz);
+			size_t const full_chain = GpuMeshFormat::Mip_Chain_Bytes_Fmt(w, h, fmt);
+			size_t const full_card = GpuMeshFormat::Align_64K(full_chain);
+			size_t const full_high = (full_card > tail_card_bytes) ? (full_card - tail_card_bytes) : 0u;
+			texture = bgfx::createTexture2D(uint16_t(w), uint16_t(h), true, 1, Tex_Format_To_Bgfx(fmt), tflags, nullptr);
+			if (bgfx::isValid(texture)) {
+				if (g_bgfxHooks.Register_Tiled_Texture(texture, tail_mip, float(tail_mip))) {
+					BgfxHooks::TiledMipUpload uploads[16] = {};
+					uint32_t ucount = 0u;
+					int mw = std::max(1, w);
+					int mh = std::max(1, h);
+					size_t off = 0u;
+					for (uint8_t m = 0u; m < mip_count; ++m) {
+						size_t const lb = GpuMeshFormat::Level_Bytes(mw, mh, fmt);
+						if (m >= tail_mip) {
+							if (off + lb <= data.size() && ucount < 16u) {
+								uploads[ucount].Mip = m;
+								uploads[ucount].Width = uint16_t(mw);
+								uploads[ucount].Height = uint16_t(mh);
+								uploads[ucount].RowPitch = 0u;
+								uploads[ucount].Data = data.data() + off;
+								uploads[ucount].SizeBytes = uint32_t(lb);
+								++ucount;
+							}
+							off += lb;
+						}
+						if (mw == 1 && mh == 1) break;
+						mw = std::max(1, mw / 2);
+						mh = std::max(1, mh / 2);
+					}
+					if (ucount > 0u) {
+						g_bgfxHooks.Map_And_Upload_Tiled_Mips(texture, uploads, ucount);
+					}
+					std::vector<uint8_t>().swap(data);
+					_Pictures.Add(key, texture.idx, tail_card_bytes);
+					TexTrack tt;
+					tt.RefCount = 1u;
+					tt.BaseBytes = tail_card_bytes;
+					tt.ExtraMipBytes = 0u;
+					tt.FullHighMipBytes = full_high;
+					tt.LastUsedPicture = _Picture;
+					tt.Tiled = true;
+					tt.IsTsm4 = true;
+					tt.MapSlot = uint8_t(k);
+					tt.TailMip = tail_mip;
+					tt.MipCount = mip_count;
+					tt.MinDesiredMip = p.MapMinDesiredMip[k];
+					tt.ResidentMinMip = tail_mip;
+					tt.Width = uint16_t(w);
+					tt.Height = uint16_t(h);
+					tt.Fmt = fmt;
+					tt.CurLodClamp = float(tail_mip);
+					tt.TargetLodClamp = float(tail_mip);
+					tt.DiskPath = p.Path;
+					tt.TierLayout = p.TierLayout;
+					_TexTrack[texture.idx] = std::move(tt);
+					_TotalVramBytes += tail_card_bytes;
+					MemStats::Card[MemStats::MODELS].fetch_add(int64_t(tail_card_bytes), std::memory_order_relaxed);
+					p.NewPictureBytes += tail_card_bytes;
+					uploaded_bytes += raw_sz;
+				} else {
+					bgfx::destroy(texture);
+					texture = BGFX_INVALID_HANDLE;
+					std::vector<uint8_t>().swap(data);
+				}
+			}
+			return true;
+		}
+
+		// Legacy TSM1/TSM2/TSM3 (or small <=256px TSM4 / non-tiled backend).
+		// On tiled-capable D3D12 for pre-mipped >=512px textures, register as tiled with all mips mapped
+		// on create (0-diff pixel parity at 1080p) while enabling Demote_Tiled_Mips under VRAM pressure!
+		bool const can_reload = p.PreMipped && ((k < 3) || p.HasEmbeddedNight);
+		bool const register_legacy_tiled = !p.IsTsm4Tail && tiled_avail && big_enough && tail_mip > 0u && can_reload;
+		size_t const card_bytes = GpuMeshFormat::Align_64K(raw_sz);
+		texture = bgfx::createTexture2D(uint16_t(w), uint16_t(h), true, 1, Tex_Format_To_Bgfx(fmt),
 			tflags, Hand_Over(data));
 		if (bgfx::isValid(texture)) {
-			_Pictures.Add(key, texture.idx, card_bytes);
+			bool const tiled_ok = register_legacy_tiled && g_bgfxHooks.Register_Tiled_Texture(texture, tail_mip, 0.0f);
+			if (tiled_ok) {
+				size_t const tail_raw = Tail_Chain_Bytes_From_Mip(w, h, fmt, tail_mip);
+				size_t const tail_card = std::min(card_bytes, GpuMeshFormat::Align_64K(tail_raw));
+				size_t const high_card = card_bytes - tail_card;
+				_Pictures.Add(key, texture.idx, tail_card);
+				TexTrack tt;
+				tt.RefCount = 1u;
+				tt.BaseBytes = tail_card;
+				tt.ExtraMipBytes = high_card;
+				tt.FullHighMipBytes = high_card;
+				tt.LastUsedPicture = _Picture;
+				tt.Tiled = true;
+				tt.IsTsm4 = false;
+				tt.MapSlot = uint8_t(k);
+				tt.TailMip = tail_mip;
+				tt.MipCount = mip_count;
+				tt.MinDesiredMip = p.MapMinDesiredMip[k];
+				tt.ResidentMinMip = 0u;
+				tt.Width = uint16_t(w);
+				tt.Height = uint16_t(h);
+				tt.Fmt = fmt;
+				tt.CurLodClamp = 0.0f;
+				tt.TargetLodClamp = 0.0f;
+				tt.DiskPath = p.Path;
+				_TexTrack[texture.idx] = std::move(tt);
+			} else {
+				_Pictures.Add(key, texture.idx, card_bytes);
+				TexTrack tt;
+				tt.RefCount = 1u;
+				tt.BaseBytes = card_bytes;
+				tt.LastUsedPicture = _Picture;
+				tt.Width = uint16_t(w);
+				tt.Height = uint16_t(h);
+				tt.Fmt = fmt;
+				_TexTrack[texture.idx] = std::move(tt);
+			}
 			_TotalVramBytes += card_bytes;
 			MemStats::Card[MemStats::MODELS].fetch_add(int64_t(card_bytes), std::memory_order_relaxed);
 			p.NewPictureBytes += card_bytes;
+			uploaded_bytes += raw_sz;
 		}
 		return true;
 	};
-	bool const compressed = p.PreMipped && p.TexFmt != GpuMeshFormat::TEXFMT_RGBA8;
+
 	switch (p.UploadStep++) {
 		case 0: {
-			size_t const vb_bytes = GpuMeshFormat::Align_64K(p.Verts.size() * sizeof(GpuVertex));
-			size_t const ib_bytes = GpuMeshFormat::Align_64K(p.Indices.size() * sizeof(uint32_t));
+			size_t const raw_vb = p.Verts.size() * sizeof(GpuVertex);
+			size_t const raw_ib = p.Indices.size() * sizeof(uint32_t);
+			size_t const vb_bytes = GpuMeshFormat::Align_64K(raw_vb);
+			size_t const ib_bytes = GpuMeshFormat::Align_64K(raw_ib);
 			mesh.Vb = bgfx::createVertexBuffer(Hand_Over(p.Verts), _Layout);
 			mesh.Ib = bgfx::createIndexBuffer(Hand_Over(p.Indices), BGFX_BUFFER_INDEX32);
 			mesh.GeomBytes = (bgfx::isValid(mesh.Vb) ? vb_bytes : 0u) + (bgfx::isValid(mesh.Ib) ? ib_bytes : 0u);
 			if (mesh.GeomBytes != 0u) {
 				_TotalVramBytes += mesh.GeomBytes;
 				MemStats::Card[MemStats::MODELS].fetch_add(int64_t(mesh.GeomBytes), std::memory_order_relaxed);
+				uploaded_bytes += raw_vb + raw_ib;
 			}
-			if (!compressed) return;
-			[[fallthrough]];
+			return;
 		}
 		case 1:
-			if (upload(0, mesh.Albedo) && !compressed) return;
+			if (upload(0, mesh.Albedo)) return;
 			[[fallthrough]];
 		case 2:
-			if (upload(1, mesh.Mask) && !compressed && (mesh.HasDetail || mesh.HasNight)) return;
+			if (upload(1, mesh.Mask) && (mesh.HasDetail || mesh.HasNight)) return;
 			[[fallthrough]];
 		case 3:
 			if (mesh.HasDetail) {
 				bool const is_new = upload(2, mesh.Detail);
 				mesh.HasDetail = bgfx::isValid(mesh.Detail);
-				if (is_new && !compressed && mesh.HasNight) return;
+				if (is_new && mesh.HasNight) return;
 			}
 			[[fallthrough]];
 		case 4:
@@ -2637,24 +3219,36 @@ void Upload_Step(PreparedMesh & p)
 		bool const is_spec = cached.IsSpeculative;
 		bool const want_wreck = cached.WantWreck;
 		bool const want_urgent = cached.WantWreckUrgent;
+		LoadClock::time_point const asked = cached.Asked;
 		mesh.IsAhead = is_ahead;
 		mesh.IsSpare = is_spare;
 		mesh.IsSpeculative = is_spec;
 		mesh.Drawn = false;
 		mesh.VramBytes = mesh.GeomBytes;
 		mesh.LastUsedPicture = _Picture;
+		mesh.Asked = asked;
 		if (mesh.IsSpeculative) {
 			mesh.SpeculativeBytes = mesh.GeomBytes + p.NewPictureBytes;
 			_SpeculativeVramBytes += mesh.SpeculativeBytes;
 		}
+		if (!is_ahead && asked != LoadClock::time_point()) {
+			double const wait_ms = std::chrono::duration<double, std::milli>(LoadClock::now() - asked).count();
+			FrameProf::Max(FrameProf::S_V_Mesh_Miss_Wait_Max, wait_ms);
+		}
+		if (_EverLoadedKeys.contains(p.Key)) {
+			FrameProf::Add(FrameProf::S_V_Mesh_Reloads, 1.0);
+		} else {
+			_EverLoadedKeys.insert(p.Key);
+		}
 		_FilesLoaded++;
-		DebugString("[GPUMESH] loaded %s (%s, %u nodes, %u tris, %dx%d %s, %.1f MB (%.1f held already)%s%s%s%s%s%s, reach %d) in %.0f ms aside\n",
+		DebugString("[GPUMESH] loaded %s (%s, %u nodes, %u tris, %dx%d %s%s, %.1f MB (%.1f held already)%s%s%s%s%s%s, reach %d) in %.0f ms aside\n",
 			p.Path.c_str(), GpuMeshPose::Rig_Name(mesh.Rig), mesh.NodeCount, mesh.IndexCount / 3u, p.TexW, p.TexH,
-			Tex_Format_Name(p.TexFmt), double(p.VramBytes) / (1024.0 * 1024.0), double(p.HeldBytes) / (1024.0 * 1024.0),
+			Tex_Format_Name(p.TexFmt), p.IsTsm4Tail ? " TSM4-tail" : "", double(p.VramBytes) / (1024.0 * 1024.0), double(p.HeldBytes) / (1024.0 * 1024.0),
 			mesh.HasDetail ? ", detail" : "", mesh.HasNight ? ", night" : "", (mesh.Parts.BeltPitch > 0.0f) ? ", belts" : "",
 			mesh.IsSkinned ? ", skin" : "", (mesh.InfantryClips.Valid || mesh.Creature.Valid()) ? ", anim" : "", p.BuildUpNote, int(mesh.Reach), p.Ms);
 		cached = std::move(mesh);
 		cached.Settled = true;
+		cached.RetryPicture = 0u;
 		if (want_wreck && cached.CanWreck) {
 			Queue_Wreck(p.Key, cached, want_urgent, false);
 		}
@@ -2670,26 +3264,27 @@ void Upload_Step(PreparedMesh & p)
 int64_t Card_Budget_Bytes(void)
 {
 	bgfx::Stats const * const stats = bgfx::getStats();
-	int64_t card_max = (stats != nullptr && stats->gpuMemoryMax > 0) ? stats->gpuMemoryMax : 0;
-	int64_t const limit = MemStats::Card_Limit.load(std::memory_order_relaxed);
-	if (limit > 0) {
-		card_max = (card_max > 0) ? std::min(card_max, limit) : limit;
-	}
-	return card_max;
+	int64_t const raw_max = (stats != nullptr && stats->gpuMemoryMax > 0) ? stats->gpuMemoryMax : 0;
+	return MemStats::Effective_Card_Budget_Signed(raw_max);
+}
+
+
+int Current_Screen_Height(void)
+{
+	int const h = StreamSched::Global().Camera().ScreenHeight;
+	return (h > 0) ? h : _LastScreenHeight;
 }
 
 
 size_t Base_Vram_Budget(void)
 {
-	size_t budget = VRAM_BUDGET_BYTES;
-	int64_t const card_max = Card_Budget_Bytes();
-	if (card_max > 0) {
-		budget = std::clamp(size_t(card_max / 2), size_t(128) << 20, VRAM_BUDGET_BYTES);
-		// A card that can spare more keeps the models of a whole city: one thrown out is seen again as its sprite until it is loaded again.
-		int64_t const most = int64_t(VRAM_BUDGET_BYTES) * (sizeof(void *) > 4 ? 3 : 1);
-		budget = std::max(budget, size_t(std::min(card_max / 4, most)));
-	}
-	return budget;
+	return GpuMeshCache::Tier_Model_Vram_Budget(Card_Budget_Bytes(), Current_Screen_Height());
+}
+
+
+size_t Speculative_Budget_Bytes(void)
+{
+	return GpuMeshCache::Tier_Speculative_Budget(Card_Budget_Bytes(), Current_Screen_Height());
 }
 
 
@@ -2727,7 +3322,7 @@ void Evict_Idle_Wrecks(unsigned min_idle = WRECK_IDLE_FRAMES, size_t target_tota
 
 bool Evict_Speculative_If_Needed(size_t incoming, LoadClock::time_point deadline, unsigned grace)
 {
-	size_t const cap = GpuMeshCache::SPECULATIVE_BUDGET_BYTES;
+	size_t const cap = Speculative_Budget_Bytes();
 	if (incoming > cap) {
 		return false;
 	}
@@ -2770,8 +3365,9 @@ bool Evict_Speculative_If_Needed(size_t incoming, LoadClock::time_point deadline
 void Evict_Aged_Speculative_Ahead(void)
 {
 	int evicted = 0;
+	size_t const cap = Speculative_Budget_Bytes();
 	while (evicted < MAX_IDLE_EVICT_PER_FRAME
-		&& _SpeculativeVramBytes + GpuMeshCache::SPECULATIVE_SPARE_MARGIN >= GpuMeshCache::SPECULATIVE_BUDGET_BYTES) {
+		&& _SpeculativeVramBytes + GpuMeshCache::SPECULATIVE_SPARE_MARGIN >= cap) {
 		std::vector<decltype(_Meshes)::iterator> entries;
 		std::vector<GpuMeshCache::ResidentMeta> metas;
 		entries.reserve(_Meshes.size());
@@ -2790,7 +3386,7 @@ void Evict_Aged_Speculative_Ahead(void)
 			metas.push_back(m);
 		}
 		int const victim = GpuMeshCache::Pick_Aged_Ahead_Victim(metas.data(), metas.size(), _Picture,
-			_SpeculativeVramBytes, GpuMeshCache::SPECULATIVE_BUDGET_BYTES, GpuMeshCache::SPECULATIVE_SPARE_MARGIN);
+			_SpeculativeVramBytes, cap, GpuMeshCache::SPECULATIVE_SPARE_MARGIN);
 		if (victim < 0) {
 			break;
 		}
@@ -2807,12 +3403,80 @@ void Evict_Aged_Speculative_Ahead(void)
 }
 
 
+size_t Mesh_Unique_Reclaimable_Bytes(LoadedMesh const & m)
+{
+	size_t unique = m.GeomBytes;
+	for (bgfx::TextureHandle const tex : { m.Albedo, m.Mask, m.Detail, m.Night }) {
+		if (!bgfx::isValid(tex)) continue;
+		auto const ti = _TexTrack.find(tex.idx);
+		if (ti != _TexTrack.end() && ti->second.RefCount == 1u) {
+			unique += ti->second.BaseBytes + ti->second.ExtraMipBytes;
+		}
+	}
+	return unique;
+}
+
+size_t Mesh_Demotable_Mip_Bytes(LoadedMesh const & m, unsigned tex_grace)
+{
+	size_t demotable = 0u;
+	for (bgfx::TextureHandle const tex : { m.Albedo, m.Mask, m.Detail, m.Night }) {
+		if (!bgfx::isValid(tex)) continue;
+		auto const ti = _TexTrack.find(tex.idx);
+		if (ti != _TexTrack.end() && ti->second.Tiled && ti->second.ExtraMipBytes > 0u
+			&& _Picture >= ti->second.LastUsedPicture && (_Picture - ti->second.LastUsedPicture) >= tex_grace) {
+			demotable += ti->second.ExtraMipBytes;
+		}
+	}
+	return demotable;
+}
+
+size_t Demote_Mesh_Tiled_Mips(LoadedMesh & m, unsigned tex_grace)
+{
+	size_t reclaimed = 0u;
+	for (bgfx::TextureHandle const tex : { m.Albedo, m.Mask, m.Detail, m.Night }) {
+		if (!bgfx::isValid(tex)) continue;
+		auto const ti = _TexTrack.find(tex.idx);
+		if (ti == _TexTrack.end() || !ti->second.Tiled || ti->second.ExtraMipBytes == 0u) continue;
+		if (_Picture < ti->second.LastUsedPicture || (_Picture - ti->second.LastUsedPicture) < tex_grace) continue;
+		TexTrack & t = ti->second;
+		// Snap LOD clamp immediately before unmapping so hardware never samples an unmapped mip.
+		t.TargetLodClamp = float(t.TailMip);
+		t.CurLodClamp = float(t.TailMip);
+		g_bgfxHooks.Set_Texture_Min_Lod_Clamp(tex.idx, t.CurLodClamp);
+		g_bgfxHooks.Demote_Tiled_Mips(tex.idx, t.TailMip);
+		size_t const freed = t.ExtraMipBytes;
+		t.ExtraMipBytes = 0u;
+		t.ResidentMinMip = t.TailMip;
+		t.EverDemoted = true;
+		_TotalVramBytes = (_TotalVramBytes >= freed) ? (_TotalVramBytes - freed) : 0u;
+		MemStats::Card[MemStats::MODELS].fetch_sub(int64_t(freed), std::memory_order_relaxed);
+		reclaimed += freed;
+	}
+	if (reclaimed != 0u && !m.Drawn && m.IsSpeculative && m.SpeculativeBytes != 0u) {
+		size_t const drop = std::min(m.SpeculativeBytes, reclaimed);
+		m.SpeculativeBytes -= drop;
+		_SpeculativeVramBytes = (_SpeculativeVramBytes >= drop) ? (_SpeculativeVramBytes - drop) : 0u;
+	}
+	return reclaimed;
+}
+
+bool Mesh_Has_Tiled_Textures(LoadedMesh const & m)
+{
+	for (bgfx::TextureHandle const tex : { m.Albedo, m.Mask, m.Detail, m.Night }) {
+		if (!bgfx::isValid(tex)) continue;
+		auto const ti = _TexTrack.find(tex.idx);
+		if (ti != _TexTrack.end() && ti->second.Tiled) return true;
+	}
+	return false;
+}
+
+
 bool Evict_Lru_If_Needed(size_t incoming = 0u, LoadClock::time_point deadline = LoadClock::time_point::max(), bool is_ahead = false, bool allow_base_budget = false)
 {
 	if (_TotalVramBytes == 0u && incoming == 0u) return true;
 	size_t const budget = Vram_Budget();
 	size_t const base_budget = Base_Vram_Budget();
-	size_t const hard_budget = allow_base_budget ? std::max(budget, base_budget) : budget;
+	size_t const hard_budget = allow_base_budget ? GpuMeshCache::Now_Budget_Ceiling(budget, base_budget) : budget;
 	if (incoming > hard_budget) return false;
 	size_t const target = GpuMeshCache::Evict_Target_Bytes(budget, base_budget, incoming, allow_base_budget);
 	if (_TotalVramBytes > target) {
@@ -2824,6 +3488,54 @@ bool Evict_Lru_If_Needed(size_t incoming = 0u, LoadClock::time_point deadline = 
 		: (incoming ? 2u : (_Pressure.Active ? PRESSURE_UNSEEN_IDLE_FRAMES : EVICT_IDLE_FRAMES));
 	unsigned const spec_grace = (incoming || _Pressure.Active) ? 2u : AHEAD_IDLE_FRAMES;
 	int const max_evictions = (incoming == 0u) ? MAX_IDLE_EVICT_PER_FRAME : std::numeric_limits<int>::max();
+
+	// All-3D Invariant (D3D12 Tiled): Demote high mips (>256px) back to the 64 KB tile pool FIRST,
+	// reclaiming up to 97.3% texture VRAM while keeping every 3D model's geometry + <=256px tail solid in-world!
+	bool const tiled_mode = g_bgfxHooks.Tiled_Streaming_Available();
+	if (tiled_mode) {
+		int demoted = 0;
+		while (_TotalVramBytes > target && demoted < max_evictions) {
+			if (LoadClock::now() >= deadline) return false;
+			std::vector<decltype(_Meshes)::iterator> entries;
+			std::vector<GpuMeshCache::ResidentMeta> metas;
+			entries.reserve(_Meshes.size());
+			metas.reserve(_Meshes.size());
+			for (auto it = _Meshes.begin(); it != _Meshes.end(); ++it) {
+				if (!it->second.Valid) continue;
+				int const tier = (!it->second.Drawn && it->second.IsSpeculative) ? 2 : (!it->second.Drawn ? 1 : 0);
+				unsigned const grace = (tier == 2) ? spec_grace : ((tier == 1) ? unseen_grace : drawn_grace);
+				size_t const demotable = Mesh_Demotable_Mip_Bytes(it->second, grace);
+				if (demotable == 0u) continue;
+				entries.push_back(it);
+				GpuMeshCache::ResidentMeta m;
+				m.LastUsedPicture = it->second.LastUsedPicture;
+				m.VramBytes = it->second.GeomBytes;
+				m.Valid = true;
+				m.Pinned = (_Picture - m.LastUsedPicture <= 1u);
+				m.NeverDrawn = !it->second.Drawn;
+				m.Speculative = it->second.IsSpeculative;
+				m.IsSpare = it->second.IsSpare;
+				m.DemotableMipBytes = demotable;
+				metas.push_back(m);
+			}
+			int const victim = GpuMeshCache::Pick_Mip_Demote_Victim(metas.data(), metas.size(), _Picture, drawn_grace, unseen_grace, spec_grace);
+			if (victim < 0) {
+				break;
+			}
+			auto it = entries[size_t(victim)];
+			int const tier = (!it->second.Drawn && it->second.IsSpeculative) ? 2 : (!it->second.Drawn ? 1 : 0);
+			unsigned const grace = (tier == 2) ? spec_grace : ((tier == 1) ? unseen_grace : drawn_grace);
+			size_t const freed = Demote_Mesh_Tiled_Mips(it->second, grace);
+			if (freed == 0u) {
+				break;
+			}
+			GpuMeshCache::Note_Pressure_Release(_Pressure, _Picture, freed);
+			DebugString("[GPUMESH] demoted tiled mips %s (%.1f MB reclaimed, total %.1f MB)\n",
+				it->first.c_str(), double(freed) / (1024.0 * 1024.0), double(_TotalVramBytes) / (1024.0 * 1024.0));
+			++demoted;
+		}
+	}
+
 	int evicted = 0;
 	while (_TotalVramBytes > target && evicted < max_evictions) {
 		if (LoadClock::now() >= deadline) return false;
@@ -2833,6 +3545,11 @@ bool Evict_Lru_If_Needed(size_t incoming = 0u, LoadClock::time_point deadline = 
 		metas.reserve(_Meshes.size());
 		for (auto it = _Meshes.begin(); it != _Meshes.end(); ++it) {
 			if (!it->second.Valid) continue;
+			// On D3D12 tiled streaming, drawn models with tiled textures keep geometry + <=256px tail resident
+			// for the entire match (eviction = mip demotion only). Unseen speculative models remain evictable.
+			if (tiled_mode && it->second.Drawn && Mesh_Has_Tiled_Textures(it->second)) {
+				continue;
+			}
 			entries.push_back(it);
 			GpuMeshCache::ResidentMeta m;
 			m.LastUsedPicture = it->second.LastUsedPicture;
@@ -2842,6 +3559,7 @@ bool Evict_Lru_If_Needed(size_t incoming = 0u, LoadClock::time_point deadline = 
 			m.NeverDrawn = !it->second.Drawn;
 			m.Speculative = it->second.IsSpeculative;
 			m.IsSpare = it->second.IsSpare;
+			m.UniqueReclaimableBytes = Mesh_Unique_Reclaimable_Bytes(it->second);
 			if (it->second.IsTree && !m.Pinned && !m.Speculative && _Picture - m.LastUsedPicture < PLANT_IDLE_FRAMES) {
 				// Keep plants behind idle non-tree models (both on visible loads and under card pressure).
 				m.NeverDrawn = false;
@@ -2887,16 +3605,69 @@ std::unique_ptr<PreparedMesh> Load_Aside(LoadRequest req, std::string data_dir)
 }
 
 
+std::unique_ptr<TierStreamResult> Load_Tier_Aside(TierStreamRequest req)
+{
+	auto out = std::make_unique<TierStreamResult>();
+	out->Req = req;
+	try {
+		if (req.IsTsm4) {
+			out->Ok = TsmFile::Read_Tsm4_Tier(req.DiskPath.c_str(), req.TierIndex, out->Tsm4Bytes, &out->Tsm4Layout);
+		} else {
+			std::vector<uint8_t> tsm2;
+			GpuMeshFormat::Layout lay;
+			if (!TsmFile::Read_Tsm_File(req.DiskPath.c_str(), tsm2)
+				|| !GpuMeshFormat::Validate_And_Parse(tsm2.data(), tsm2.size(), lay)
+				|| !lay.PreMipped) {
+				out->Ok = false;
+				return out;
+			}
+			size_t const map_offs[4] = { lay.AlbedoOffset, lay.MaskOffset, lay.DetailOffset, lay.NightOffset };
+			size_t const map_bytes[4] = { lay.MapBytes, lay.AuxMapBytes, lay.AuxMapBytes, lay.AuxMapBytes };
+			int const map_ws[4] = { int(lay.Hdr.TexW), int(lay.AuxW), int(lay.AuxW), int(lay.AuxW) };
+			int const map_hs[4] = { int(lay.Hdr.TexH), int(lay.AuxH), int(lay.AuxH), int(lay.AuxH) };
+			bool any = false;
+			for (int i = 0; i < req.TexCount; ++i) {
+				uint8_t const slot = req.MapSlots[i];
+				if (slot >= 4u || map_offs[slot] == 0u || req.TailMips[i] == 0u) continue;
+				size_t skip_off = 0u, keep_bytes = 0u;
+				int mw = map_ws[slot], mh = map_hs[slot];
+				GpuMeshFormat::Drop_Mip_Levels(map_ws[slot], map_hs[slot], lay.TexFmt, int(req.SourceSkipMips[i]), skip_off, mw, mh, keep_bytes);
+				if (mw != int(req.TexW[i]) || mh != int(req.TexH[i]) || skip_off + keep_bytes > map_bytes[slot]) continue;
+				size_t high_bytes = 0u;
+				int cw = mw, ch = mh;
+				for (uint8_t m = 0u; m < req.TailMips[i]; ++m) {
+					high_bytes += GpuMeshFormat::Level_Bytes(cw, ch, lay.TexFmt);
+					if (cw == 1 && ch == 1) break;
+					cw = std::max(1, cw / 2);
+					ch = std::max(1, ch / 2);
+				}
+				if (high_bytes == 0u || high_bytes > keep_bytes) continue;
+				uint8_t const * const src = tsm2.data() + map_offs[slot] + skip_off;
+				out->Tsm3HighMips[i].assign(src, src + high_bytes);
+				any = true;
+			}
+			out->Ok = any;
+		}
+	} catch (std::exception const &) {
+		out->Ok = false;
+	}
+	return out;
+}
+
+
 // Only the main thread owns the queues, the cache and the graphics handles.
 LoadWorker * Pump_Workers(LoadClock::time_point deadline)
 {
+	Ensure_Worker_Slots();
 	LoadWorker * pending = nullptr;
-	size_t active = 0;
+	size_t active = 0u;
+	size_t active_bg = 0u;
 	for (auto & worker : _Workers) {
 		if (!worker.Result.valid()) continue;
 		if (worker.Result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
 			pending = &worker;
 			++active;
+			if (!worker.IsUrgent) ++active_bg;
 			continue;
 		}
 		try {
@@ -2905,6 +3676,16 @@ LoadWorker * Pump_Workers(LoadClock::time_point deadline)
 				// Upload wrecks ahead of queued regular models without disturbing an active multi-step upload.
 				auto pos = _ReadyQueue.begin();
 				if (pos != _ReadyQueue.end() && (*pos)->UploadStep > 0) {
+					++pos;
+				}
+				_ReadyQueue.insert(pos, std::move(prepared));
+			} else if (worker.IsUrgent) {
+				// Prioritize visible P0 NOW loads ahead of queued speculative AHEAD/SPARE uploads.
+				auto pos = _ReadyQueue.begin();
+				if (pos != _ReadyQueue.end() && (*pos)->UploadStep > 0) {
+					++pos;
+				}
+				while (pos != _ReadyQueue.end() && (*pos)->IsWreckOnly) {
 					++pos;
 				}
 				_ReadyQueue.insert(pos, std::move(prepared));
@@ -2922,9 +3703,13 @@ LoadWorker * Pump_Workers(LoadClock::time_point deadline)
 				}
 			}
 		}
+		worker.IsUrgent = false;
+		worker.IsSpare = false;
 	}
 
-	// Bound decoded files too when uploads lag behind disk reads, while letting urgent wrecks start immediately.
+	// Reserve P0_RESERVED_LANES exclusively for Urgent (P0 visible/wreck) loads so background
+	// speculative loads can never head-of-line block visible 3D meshes.
+	size_t const bg_lane_limit = (_Workers.size() > P0_RESERVED_LANES) ? (_Workers.size() - P0_RESERVED_LANES) : 1u;
 	std::vector<GpuMeshCache::PendingMeta> metas;
 	for (auto & worker : _Workers) {
 		if (_LoadQueue.empty()) break;
@@ -2939,12 +3724,21 @@ LoadWorker * Pump_Workers(LoadClock::time_point deadline)
 		int const pick = GpuMeshCache::Pick_Next_Load(metas.data(), metas.size());
 		if (pick < 0) break;
 		LoadRequest const & req = _LoadQueue[size_t(pick)];
-		size_t const backlog_cap = req.Meta.Urgent ? (4 * _Workers.size()) : (2 * _Workers.size());
+		if (!req.Meta.Urgent && active_bg >= bg_lane_limit) {
+			// Pick_Next_Load always returns Urgent first, so remaining queued items are non-urgent.
+			break;
+		}
+		size_t const backlog_cap = req.Meta.Urgent ? (4u * _Workers.size()) : (2u * _Workers.size());
 		if (_ReadyQueue.size() + active >= backlog_cap) break;
 		try {
 			worker.Key = req.Key;
 			worker.IsWreckOnly = req.IsWreckOnly;
-			worker.Result = std::async(std::launch::async, Load_Aside, req, Data_Directory_Name());
+			worker.IsUrgent = req.Meta.Urgent;
+			worker.IsSpare = req.Meta.IsSpare;
+			AsyncDecode::Priority const prio = req.Meta.Urgent
+				? AsyncDecode::Priority::Urgent
+				: (req.Meta.IsSpare ? AsyncDecode::Priority::Low : AsyncDecode::Priority::Normal);
+			worker.Result = AsyncDecode::Submit_Future(prio, Load_Aside, req, Data_Directory_Name());
 		} catch (std::exception const &) {
 			break;	// Leave the request queued for the next pump.
 		}
@@ -2952,8 +3746,318 @@ LoadWorker * Pump_Workers(LoadClock::time_point deadline)
 		metas.erase(metas.begin() + pick);
 		pending = &worker;
 		++active;
+		if (!worker.IsUrgent) ++active_bg;
 	}
 	return pending;
+}
+
+
+bool Has_Urgent_Queued_Loads(void)
+{
+	for (LoadRequest const & q : _LoadQueue) {
+		if (q.Meta.Urgent) return true;
+	}
+	return false;
+}
+
+
+void Clear_Tier_Pending_Bits(TierStreamRequest const & req)
+{
+	uint8_t const bit = req.IsTsm4 ? uint8_t(1u << req.TierIndex) : uint8_t(1u << 3u);
+	for (int i = 0; i < req.TexCount; ++i) {
+		auto ti = _TexTrack.find(req.TexIdx[i]);
+		if (ti != _TexTrack.end()) {
+			ti->second.PendingTierMask &= uint8_t(~bit);
+		}
+	}
+}
+
+
+void Pump_Tier_Workers(void)
+{
+	Ensure_Worker_Slots();
+	for (auto & tw : _TierWorkers) {
+		if (!tw.Result.valid()) continue;
+		if (tw.Result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
+		try {
+			_TierReadyQueue.push_back(tw.Result.get());
+		} catch (std::exception const &) {
+		}
+	}
+	if (!g_bgfxHooks.Tiled_Streaming_Available() || _TierQueue.empty() || Has_Urgent_Queued_Loads()) {
+		return;
+	}
+	for (auto & tw : _TierWorkers) {
+		if (_TierQueue.empty()) break;
+		if (tw.Result.valid()) continue;
+		TierStreamRequest req = std::move(_TierQueue.front());
+		_TierQueue.pop_front();
+		// Drop stale requests if all textures were already destroyed.
+		bool any_live = false;
+		for (int i = 0; i < req.TexCount; ++i) {
+			if (_TexTrack.contains(req.TexIdx[i])) {
+				any_live = true;
+				break;
+			}
+		}
+		if (!any_live) continue;
+		try {
+			tw.Result = AsyncDecode::Submit_Future(AsyncDecode::Priority::Normal, Load_Tier_Aside, std::move(req));
+		} catch (std::exception const &) {
+			Clear_Tier_Pending_Bits(req);
+			break;
+		}
+	}
+}
+
+
+void Upload_Ready_Tier_Mips(LoadClock::time_point deadline, bool preload, size_t & uploaded_bytes, size_t upload_byte_budget)
+{
+	Pump_Tier_Workers();
+	while (!_TierReadyQueue.empty() && LoadClock::now() < deadline) {
+		if (!preload && uploaded_bytes >= upload_byte_budget) {
+			break;
+		}
+		std::unique_ptr<TierStreamResult> res = std::move(_TierReadyQueue.front());
+		_TierReadyQueue.pop_front();
+		if (!res) continue;
+		Clear_Tier_Pending_Bits(res->Req);
+		if (!res->Ok || !g_bgfxHooks.Tiled_Streaming_Available()) continue;
+
+		if (res->Req.IsTsm4) {
+			uint32_t const tier = res->Req.TierIndex;
+			if (tier >= GpuMeshFormat::TSM4_TIER_COUNT) continue;
+			for (int i = 0; i < res->Req.TexCount; ++i) {
+				uint16_t const tex_idx = res->Req.TexIdx[i];
+				uint8_t const slot = res->Req.MapSlots[i];
+				auto ti = _TexTrack.find(tex_idx);
+				if (ti == _TexTrack.end() || !ti->second.Tiled || !ti->second.IsTsm4 || slot >= 4u) continue;
+				TexTrack & t = ti->second;
+				GpuMeshFormat::Tsm4MapSlice const & slice = res->Tsm4Layout.TierMaps[tier][slot];
+				if (slice.MipCount == 0u || slice.Bytes == 0u
+					|| slice.OffsetInChunk + slice.Bytes > res->Tsm4Bytes.size()) {
+					continue;
+				}
+				// Enforce strict contiguous bottom-up residency so hardware never samples an unmapped mip hole.
+				if (uint32_t(slice.FirstMip) + uint32_t(slice.MipCount) != uint32_t(t.ResidentMinMip)) {
+					continue;
+				}
+				size_t const delta_bytes = GpuMeshFormat::Align_64K(slice.Bytes);
+				if (_TotalVramBytes + delta_bytes > Vram_Budget()) {
+					if (!Evict_Lru_If_Needed(delta_bytes, deadline, true, false)) {
+						continue;
+					}
+				}
+				BgfxHooks::TiledMipUpload uploads[8] = {};
+				uint32_t ucount = 0u;
+				int mw = int(slice.TopW);
+				int mh = int(slice.TopH);
+				size_t off = 0u;
+				for (uint8_t j = 0u; j < slice.MipCount && ucount < 8u; ++j) {
+					size_t const lb = GpuMeshFormat::Level_Bytes(mw, mh, t.Fmt);
+					if (off + lb > slice.Bytes) break;
+					uploads[ucount].Mip = uint8_t(slice.FirstMip + j);
+					uploads[ucount].Width = uint16_t(mw);
+					uploads[ucount].Height = uint16_t(mh);
+					uploads[ucount].RowPitch = 0u;
+					uploads[ucount].Data = res->Tsm4Bytes.data() + slice.OffsetInChunk + off;
+					uploads[ucount].SizeBytes = uint32_t(lb);
+					++ucount;
+					off += lb;
+					mw = std::max(1, mw / 2);
+					mh = std::max(1, mh / 2);
+				}
+				if (ucount == 0u) continue;
+				if (g_bgfxHooks.Map_And_Upload_Tiled_Mips(tex_idx, uploads, ucount)) {
+					t.ResidentMinMip = slice.FirstMip;
+					t.TargetLodClamp = float(t.ResidentMinMip);
+					t.ExtraMipBytes += delta_bytes;
+					_TotalVramBytes += delta_bytes;
+					MemStats::Card[MemStats::MODELS].fetch_add(int64_t(delta_bytes), std::memory_order_relaxed);
+					uploaded_bytes += slice.Bytes;
+					if (t.EverDemoted) {
+						FrameProf::Add(FrameProf::S_V_Mesh_Reloads, 1.0);
+						t.EverDemoted = false;
+					}
+				}
+			}
+		} else {
+			for (int i = 0; i < res->Req.TexCount; ++i) {
+				if (res->Tsm3HighMips[i].empty()) continue;
+				uint16_t const tex_idx = res->Req.TexIdx[i];
+				auto ti = _TexTrack.find(tex_idx);
+				if (ti == _TexTrack.end() || !ti->second.Tiled || ti->second.IsTsm4 || ti->second.ResidentMinMip == 0u) continue;
+				TexTrack & t = ti->second;
+				size_t const delta_bytes = t.FullHighMipBytes;
+				if (_TotalVramBytes + delta_bytes > Vram_Budget()) {
+					if (!Evict_Lru_If_Needed(delta_bytes, deadline, true, false)) {
+						continue;
+					}
+				}
+				BgfxHooks::TiledMipUpload uploads[8] = {};
+				uint32_t ucount = 0u;
+				int mw = int(t.Width);
+				int mh = int(t.Height);
+				size_t off = 0u;
+				for (uint8_t m = 0u; m < t.TailMip && ucount < 8u; ++m) {
+					size_t const lb = GpuMeshFormat::Level_Bytes(mw, mh, t.Fmt);
+					if (off + lb > res->Tsm3HighMips[i].size()) break;
+					uploads[ucount].Mip = m;
+					uploads[ucount].Width = uint16_t(mw);
+					uploads[ucount].Height = uint16_t(mh);
+					uploads[ucount].RowPitch = 0u;
+					uploads[ucount].Data = res->Tsm3HighMips[i].data() + off;
+					uploads[ucount].SizeBytes = uint32_t(lb);
+					++ucount;
+					off += lb;
+					mw = std::max(1, mw / 2);
+					mh = std::max(1, mh / 2);
+				}
+				if (ucount == 0u) continue;
+				if (g_bgfxHooks.Map_And_Upload_Tiled_Mips(tex_idx, uploads, ucount)) {
+					t.ResidentMinMip = 0u;
+					t.TargetLodClamp = 0.0f;
+					t.ExtraMipBytes = delta_bytes;
+					_TotalVramBytes += delta_bytes;
+					MemStats::Card[MemStats::MODELS].fetch_add(int64_t(delta_bytes), std::memory_order_relaxed);
+					uploaded_bytes += res->Tsm3HighMips[i].size();
+					if (t.EverDemoted) {
+						FrameProf::Add(FrameProf::S_V_Mesh_Reloads, 1.0);
+						t.EverDemoted = false;
+					}
+				}
+			}
+		}
+	}
+}
+
+
+void Advance_Tiled_Lod_Ramps(void)
+{
+	if (!g_bgfxHooks.Tiled_Streaming_Available()) {
+		return;
+	}
+	double const now_sec = StreamSched::Global().Camera().NowSec;
+	float dt_sec = 1.0f / 60.0f;
+	if (now_sec > 0.0 && _LastLodRampSec > 0.0 && now_sec > _LastLodRampSec) {
+		dt_sec = std::clamp(float(now_sec - _LastLodRampSec), 0.0f, 0.1f);
+	}
+	if (now_sec > 0.0) {
+		_LastLodRampSec = now_sec;
+	}
+	for (auto & kv : _TexTrack) {
+		TexTrack & t = kv.second;
+		if (!t.Tiled || t.CurLodClamp == t.TargetLodClamp) continue;
+		t.CurLodClamp = BgfxHooks::Advance_Min_Lod_Clamp(t.CurLodClamp, t.TargetLodClamp, dt_sec, BgfxHooks::DEFAULT_LOD_RAMP_SEC, 3.0f);
+		g_bgfxHooks.Set_Texture_Min_Lod_Clamp(kv.first, t.CurLodClamp);
+	}
+}
+
+
+uint8_t Desired_Mip_For_Dim(TexTrack const & t, int target_dim)
+{
+	int mw = std::max(1, int(t.Width));
+	int mh = std::max(1, int(t.Height));
+	uint8_t mip = 0u;
+	while (mip < t.TailMip && std::max(mw, mh) > target_dim) {
+		++mip;
+		mw = std::max(1, mw / 2);
+		mh = std::max(1, mh / 2);
+	}
+	return std::clamp(mip, t.MinDesiredMip, t.TailMip);
+}
+
+
+void Check_Mesh_Mip_Streaming(LoadedMesh const & worn)
+{
+	if (!g_bgfxHooks.Tiled_Streaming_Available()) {
+		return;
+	}
+	StreamSched::CameraSnapshot const & cam = StreamSched::Global().Camera();
+	float const eff_zoom = std::max({ cam.Zoom, cam.ZoomTarget, _TileZoom, 1.0f });
+	int const target_dim = StreamSched::Target_Mesh_Mip_Dim(eff_zoom, Current_Screen_Height());
+
+	bool standin_reported = false;
+	bgfx::TextureHandle const handles[4] = { worn.Albedo, worn.Mask, worn.Detail, worn.Night };
+	bool handled[4] = {};
+
+	for (int i = 0; i < 4; ++i) {
+		if (handled[i] || !bgfx::isValid(handles[i])) continue;
+		auto ti = _TexTrack.find(handles[i].idx);
+		if (ti == _TexTrack.end() || !ti->second.Tiled) continue;
+		TexTrack & t0 = ti->second;
+		uint8_t const desired = Desired_Mip_For_Dim(t0, target_dim);
+		if (t0.ResidentMinMip <= desired) continue;
+		if (!standin_reported) {
+			FrameProf::Add(FrameProf::S_V_Mesh_Standin_Stage, 1.0);
+			standin_reported = true;
+		}
+		if (t0.DiskPath.empty() || t0.PendingTierMask != 0u || _TierQueue.size() >= 32u) {
+			continue;
+		}
+		if (t0.IsTsm4) {
+			// Request the next contiguous finer tier immediately above ResidentMinMip (256 -> 512 -> 1024 -> 2048).
+			uint8_t const next_mip = uint8_t(t0.ResidentMinMip - 1u);
+			int const nw = std::max(1, int(t0.Width) >> next_mip);
+			int const nh = std::max(1, int(t0.Height) >> next_mip);
+			int const tier_i = GpuMeshFormat::Tsm4_Mip_Tier_For_Dim(nw, nh);
+			if (tier_i < 0 || tier_i >= int(GpuMeshFormat::TSM4_TIER_COUNT)) continue;
+			uint32_t const tier = uint32_t(tier_i);
+			uint8_t const bit = uint8_t(1u << tier);
+
+			TierStreamRequest req;
+			req.IsTsm4 = true;
+			req.TierIndex = tier;
+			req.DiskPath = t0.DiskPath;
+			req.RequestedPicture = _Picture;
+			for (int j = i; j < 4; ++j) {
+				if (handled[j] || !bgfx::isValid(handles[j])) continue;
+				auto tj = _TexTrack.find(handles[j].idx);
+				if (tj == _TexTrack.end() || !tj->second.Tiled || !tj->second.IsTsm4) continue;
+				TexTrack & tj_ref = tj->second;
+				if (tj_ref.DiskPath != t0.DiskPath || tj_ref.PendingTierMask != 0u) continue;
+				uint8_t const dj = Desired_Mip_For_Dim(tj_ref, target_dim);
+				if (tj_ref.ResidentMinMip <= dj) continue;
+				GpuMeshFormat::Tsm4MapSlice const & sl = tj_ref.TierLayout.TierMaps[tier][tj_ref.MapSlot];
+				if (sl.MipCount == 0u || uint32_t(sl.FirstMip) + uint32_t(sl.MipCount) != uint32_t(tj_ref.ResidentMinMip)) continue;
+				req.TexIdx[req.TexCount] = handles[j].idx;
+				req.MapSlots[req.TexCount] = tj_ref.MapSlot;
+				req.TexCount++;
+				tj_ref.PendingTierMask |= bit;
+				handled[j] = true;
+			}
+			if (req.TexCount > 0) {
+				_TierQueue.push_back(std::move(req));
+			}
+		} else {
+			// Demoted TSM3 texture: re-promote all high mips [0..TailMip-1] in one file read.
+			uint8_t const bit = uint8_t(1u << 3u);
+			TierStreamRequest req;
+			req.IsTsm4 = false;
+			req.DiskPath = t0.DiskPath;
+			req.RequestedPicture = _Picture;
+			for (int j = i; j < 4; ++j) {
+				if (handled[j] || !bgfx::isValid(handles[j])) continue;
+				auto tj = _TexTrack.find(handles[j].idx);
+				if (tj == _TexTrack.end() || !tj->second.Tiled || tj->second.IsTsm4) continue;
+				TexTrack & tj_ref = tj->second;
+				if (tj_ref.DiskPath != t0.DiskPath || tj_ref.PendingTierMask != 0u || tj_ref.ResidentMinMip == 0u) continue;
+				req.TexIdx[req.TexCount] = handles[j].idx;
+				req.MapSlots[req.TexCount] = tj_ref.MapSlot;
+				req.SourceSkipMips[req.TexCount] = tj_ref.MinDesiredMip;
+				req.TailMips[req.TexCount] = tj_ref.TailMip;
+				req.TexW[req.TexCount] = tj_ref.Width;
+				req.TexH[req.TexCount] = tj_ref.Height;
+				req.Fmt[req.TexCount] = tj_ref.Fmt;
+				req.TexCount++;
+				tj_ref.PendingTierMask |= bit;
+				handled[j] = true;
+			}
+			if (req.TexCount > 0) {
+				_TierQueue.push_back(std::move(req));
+			}
+		}
+	}
 }
 
 
@@ -3000,7 +4104,7 @@ void Queue_Wreck(std::string const & key, LoadedMesh & mesh, bool urgent, bool p
 }
 
 
-void Upload_Wreck(PreparedMesh & p, LoadClock::time_point deadline)
+void Upload_Wreck(PreparedMesh & p, LoadClock::time_point deadline, size_t & uploaded_bytes)
 {
 	auto const it = _Meshes.find(p.Key);
 	if (it == _Meshes.end() || !it->second.Valid || !it->second.CanWreck) {
@@ -3019,8 +4123,10 @@ void Upload_Wreck(PreparedMesh & p, LoadClock::time_point deadline)
 		_ReadyQueue.pop_front();
 		return;
 	}
-	size_t const vb_bytes = GpuMeshFormat::Align_64K(p.WreckVerts.size() * sizeof(GpuVertex));
-	size_t const ib_bytes = GpuMeshFormat::Align_64K(p.WreckIndices.size() * sizeof(uint32_t));
+	size_t const raw_vb = p.WreckVerts.size() * sizeof(GpuVertex);
+	size_t const raw_ib = p.WreckIndices.size() * sizeof(uint32_t);
+	size_t const vb_bytes = GpuMeshFormat::Align_64K(raw_vb);
+	size_t const ib_bytes = GpuMeshFormat::Align_64K(raw_ib);
 	size_t const incoming = vb_bytes + ib_bytes;
 	if (!Evict_Lru_If_Needed(incoming, deadline, false, true)) {
 		if (LoadClock::now() >= deadline) return;
@@ -3047,6 +4153,7 @@ void Upload_Wreck(PreparedMesh & p, LoadClock::time_point deadline)
 	cached.WreckStatus = WRECK_READY;
 	cached.LastWreckPicture = _Picture;
 	_TotalVramBytes += incoming;
+	uploaded_bytes += raw_vb + raw_ib;
 	MemStats::Card[MemStats::WRECKS].fetch_add(int64_t(incoming), std::memory_order_relaxed);
 	DebugString("[GPUMESH] wreck %s (%d pieces, %.2f MB) in %.1f ms aside\n",
 		p.Path.c_str(), cached.Wreck->Count, double(incoming) / (1024.0 * 1024.0), p.Ms);
@@ -3059,17 +4166,25 @@ void Load_On(int budget_ms, bool preload)
 	if (!_Ready || budget_ms <= 0) return;
 	FrameProf::Scope prof_load(FrameProf::S_Mesh_Load);
 	auto const deadline = LoadClock::now() + std::chrono::milliseconds(budget_ms);
+	size_t const upload_byte_budget = preload ? SIZE_MAX : PLAY_UPLOAD_BUDGET_BYTES;
+	size_t uploaded_bytes = 0u;
+	bool made_upload_progress = false;
 	while (LoadClock::now() < deadline) {
 		LoadWorker * const pending = Pump_Workers(deadline);
 		if (_ReadyQueue.empty()) {
+			Upload_Ready_Tier_Mips(deadline, preload, uploaded_bytes, upload_byte_budget);
 			if (!preload || !pending || LoadClock::now() >= deadline) return;
 			pending->Result.wait_until(std::min(deadline, LoadClock::now() + std::chrono::milliseconds(1)));
 			continue;
 		}
+		if (!preload && made_upload_progress && uploaded_bytes >= upload_byte_budget) {
+			break;
+		}
 
 		PreparedMesh & p = *_ReadyQueue.front();
 		if (p.IsWreckOnly) {
-			Upload_Wreck(p, deadline);
+			Upload_Wreck(p, deadline, uploaded_bytes);
+			made_upload_progress = true;
 			continue;
 		}
 		auto const it = _Meshes.find(p.Key);
@@ -3081,6 +4196,7 @@ void Load_On(int budget_ms, bool preload)
 		if (p.Path.empty() || !p.Fault.empty()) {
 			if (!p.Path.empty()) DebugString("[GPUMESH] %s %s\n", p.Path.c_str(), p.Fault.c_str());
 			it->second.Settled = true;
+			it->second.RetryPicture = 0u;
 			_ReadyQueue.pop_front();
 			continue;
 		}
@@ -3091,35 +4207,44 @@ void Load_On(int budget_ms, bool preload)
 			// First of all, so that making room for the rest does not throw them out.
 			for (int k = 0; k < 4; ++k) Take_Held(p, k);
 			size_t const incoming = (p.VramBytes > p.HeldBytes) ? (p.VramBytes - p.HeldBytes) : 0u;
+			size_t const spec_cap = Speculative_Budget_Bytes();
 			// SPARE never churns out other SPARE models; higher-priority AHEAD loads displace stale SPARE first, then stale unseen AHEAD models.
 			bool const spec_fits = !is_spec
 				|| (is_spare
-					? (_SpeculativeVramBytes + incoming <= GpuMeshCache::SPECULATIVE_BUDGET_BYTES)
+					? (_SpeculativeVramBytes + incoming <= spec_cap)
 					: Evict_Speculative_If_Needed(incoming, deadline, AHEAD_IDLE_FRAMES));
 			if (!spec_fits) {
 				if (LoadClock::now() >= deadline) return;
+				// Never mark Settled=true on transient deferral; keeps Resolve_Voxel_Anim_Model from caching MISSING.
 				it->second.RetryPicture = _Picture + AHEAD_RETRY;
-				it->second.Settled = true;
+				it->second.Settled = false;
 				Free_Mesh(p.Mesh);
 				_ReadyQueue.pop_front();
 				continue;
 			}
 			if (!Evict_Lru_If_Needed(incoming, deadline, is_ahead, !is_ahead)) {
 				if (LoadClock::now() >= deadline) return;
-				if (incoming <= (is_ahead ? Vram_Budget() : Base_Vram_Budget())) {
-					if (preload) return;
-					// Retry after the pinned working set has had a chance to change.
+				size_t const hard_limit = is_ahead ? Vram_Budget() : GpuMeshCache::Now_Budget_Ceiling(Vram_Budget(), Base_Vram_Budget());
+				if (incoming <= hard_limit) {
+					// Never deadlock preload by returning early with _ReadyQueue.front() stuck; defer cleanly.
 					it->second.RetryPicture = _Picture + (is_ahead ? AHEAD_RETRY : 60u);
+					it->second.Settled = false;
+				} else {
+					it->second.Settled = true;
 				}
-				it->second.Settled = true;
 				Free_Mesh(p.Mesh);
 				_ReadyQueue.pop_front();
 				continue;
 			}
 		}
 		if (LoadClock::now() >= deadline) return;
-		Upload_Step(p);
+		size_t const before_bytes = uploaded_bytes;
+		Upload_Step(p, uploaded_bytes);
+		if (uploaded_bytes > before_bytes) {
+			made_upload_progress = true;
+		}
 	}
+	Upload_Ready_Tier_Mips(deadline, preload, uploaded_bytes, upload_byte_budget);
 }
 
 
@@ -3129,6 +4254,20 @@ size_t Waiting(void)
 	size_t count = _LoadQueue.size() + _ReadyQueue.size();
 	for (LoadWorker const & worker : _Workers) {
 		count += worker.Result.valid() ? 1u : 0u;
+	}
+	return count;
+}
+
+
+// Excludes SPARE/PRELOAD_SPARE items so 32 preload spares never starve P1..P3 AHEAD requests.
+size_t Waiting_Non_Spare(void)
+{
+	size_t count = _ReadyQueue.size();
+	for (LoadRequest const & q : _LoadQueue) {
+		if (!q.Meta.IsSpare) ++count;
+	}
+	for (LoadWorker const & worker : _Workers) {
+		if (worker.Result.valid() && !worker.IsSpare) ++count;
 	}
 	return count;
 }
@@ -3150,7 +4289,10 @@ LoadedMesh const * Find_Or_Load_Request(LoadRequest const & req)
 	}
 	if (it != _Meshes.end()) {
 		if (it->second.Valid) {
-			if (!is_spare) it->second.LastUsedPicture = _Picture;
+			if (!is_spare) {
+				it->second.LastUsedPicture = _Picture;
+				Touch_Mesh_Textures(it->second);
+			}
 			return &it->second;
 		}
 		if (is_now && it->second.IsAhead) {
@@ -3162,13 +4304,29 @@ LoadedMesh const * Find_Or_Load_Request(LoadRequest const & req)
 			it->second.IsSpare = false;
 		}
 		if (!it->second.Settled && !is_spare) {
+			bool promoted_urgent = false;
 			for (LoadRequest & q : _LoadQueue) {
 				if (!q.IsWreckOnly && q.Key == req.Key) {
 					q.Meta.IsSpare = false;
+					if (is_now && !q.Meta.Urgent) {
+						q.Meta.Urgent = true;
+						promoted_urgent = true;
+					}
 					q.Meta.LastRequestedPicture = is_now ? _Picture : std::max(q.Meta.LastRequestedPicture, _Picture - std::min(_Picture, 1u));
 					q.Meta.RequestHits++;
 					break;
 				}
+			}
+			if (promoted_urgent && _Ready) {
+				Pump_Workers(LoadClock::now() + std::chrono::milliseconds(1));
+			}
+		}
+		if (is_now && !it->second.Settled && it->second.LastMissReportPicture != _Picture) {
+			it->second.LastMissReportPicture = _Picture;
+			FrameProf::Add(FrameProf::S_V_Mesh_Fallback_2D, 1.0);
+			if (it->second.Asked != LoadClock::time_point()) {
+				double const wait_ms = std::chrono::duration<double, std::milli>(LoadClock::now() - it->second.Asked).count();
+				FrameProf::Max(FrameProf::S_V_Mesh_Miss_Wait_Max, wait_ms);
 			}
 		}
 		return nullptr;
@@ -3176,7 +4334,7 @@ LoadedMesh const * Find_Or_Load_Request(LoadRequest const & req)
 	if (!Ensure_Init()) {
 		return nullptr;
 	}
-	if (_Asking == GpuMeshAsking::AHEAD && Waiting() >= AHEAD_WAITING) {
+	if (_Asking == GpuMeshAsking::AHEAD && Waiting_Non_Spare() >= AHEAD_WAITING) {
 		_AheadLeftOut = true;
 		return nullptr;
 	}
@@ -3184,7 +4342,8 @@ LoadedMesh const * Find_Or_Load_Request(LoadRequest const & req)
 		return nullptr;
 	}
 	if (_Asking == GpuMeshAsking::PRELOAD_SPARE) {
-		if (_Pressure.Active || _SpeculativeVramBytes + GpuMeshCache::SPECULATIVE_SPARE_MARGIN >= GpuMeshCache::SPECULATIVE_BUDGET_BYTES) {
+		size_t const spec_cap = Speculative_Budget_Bytes();
+		if (_Pressure.Active || _SpeculativeVramBytes + GpuMeshCache::SPECULATIVE_SPARE_MARGIN >= spec_cap) {
 			return nullptr;
 		}
 		size_t queued_spare = 0u;
@@ -3203,10 +4362,19 @@ LoadedMesh const * Find_Or_Load_Request(LoadRequest const & req)
 	if (is_drawn_flat) {
 		placeholder.Asked = LoadClock::time_point();	// Nothing waits for this try: its flat picture stays until the model is there.
 	}
+	if (is_now) {
+		placeholder.LastMissReportPicture = _Picture;
+		FrameProf::Add(FrameProf::S_V_Mesh_Fallback_2D, 1.0);
+	}
 	LoadRequest queued = req;
 	queued.CompactAux2048 = GpuMeshCache::Compact_Aux_Maps_For_Budget(Card_Budget_Bytes());
-	queued.Meta = { is_now ? _Picture : _Picture - std::min(_Picture, 1u), 1u, _NextEnqueueSeq++, false, is_spare };
+	queued.UseTiledStreaming = g_bgfxHooks.Tiled_Streaming_Available();
+	queued.Meta = { is_now ? _Picture : _Picture - std::min(_Picture, 1u), 1u, _NextEnqueueSeq++, is_now, is_spare };
 	_LoadQueue.push_back(std::move(queued));
+	if (is_now && _Ready) {
+		// Dispatch immediately into a P0-reserved lane so visible misses pay zero 1-frame dispatch delay.
+		Pump_Workers(LoadClock::now() + std::chrono::milliseconds(1));
+	}
 	return nullptr;
 }
 
@@ -3217,7 +4385,10 @@ LoadedMesh const * Find_Ready(MeshKey const & key)
 	if (it == _Meshes.end() || !it->second.Valid || it->second.RetryPicture != 0u) {
 		return nullptr;
 	}
-	if (_Asking != GpuMeshAsking::SPARE && _Asking != GpuMeshAsking::PRELOAD_SPARE) it->second.LastUsedPicture = _Picture;
+	if (_Asking != GpuMeshAsking::SPARE && _Asking != GpuMeshAsking::PRELOAD_SPARE) {
+		it->second.LastUsedPicture = _Picture;
+		Touch_Mesh_Textures(it->second);
+	}
 	return &it->second;
 }
 
@@ -3265,6 +4436,20 @@ void Fill_Sun(float params[PARAM_UNIFORM_VECS][4])
 	float const len = std::max(std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]), 1.0e-4f);
 	for (int i = 0; i < 3; ++i) {
 		params[3][i] = dir[i] / len;
+	}
+}
+
+// The sun of the day in the place of the night's (gpumesh.h, PaintedLight).
+void Keep_Day(float params[PARAM_UNIFORM_VECS][4])
+{
+	GpuSunState sun;
+	if (!GpuSprite_Get_Sun(sun)) {
+		return;
+	}
+	float const night = 0.52f * std::clamp(sun.Rim / GpuMaterialLook::SUN_NIGHT_RIM, 0.0f, 1.0f);
+	params[3][3] += (1.0f - params[3][3]) * night;
+	for (int c = 0; c < 3; ++c) {
+		params[9][c] += (1.0f - params[9][c]) * night;
 	}
 }
 
@@ -3429,8 +4614,7 @@ void Settle_Casts(void)
 	GpuMeshShadow::Basis basis;
 	GpuMeshShadow::Build_Basis(-_WaitingFall[0], 2.0f * _WaitingFall[1], 1.0f, basis);
 
-	RenderJobs::Scope jobs;
-	RenderJobs::Run(groups, [&](int group) {
+	auto const settle_group = [&](int group) {
 		for (size_t i = starts[size_t(group)]; i < starts[size_t(group) + 1u]; ++i) {
 			DrawEntry & e = _FrameDraws[_WaitingCasts[i]];
 			Cast_Shadow(e, _WaitingFall[0], _WaitingFall[1]);
@@ -3445,7 +4629,15 @@ void Settle_Casts(void)
 				e.QuadShift[1] = basis.ShadowShiftY;
 			}
 		}
-	});
+	};
+	if (groups <= 1 || _WaitingCasts.size() < 8u) {
+		for (int g = 0; g < groups; ++g) {
+			settle_group(g);
+		}
+	} else {
+		RenderJobs::Scope jobs;
+		RenderJobs::Run(groups, settle_group);
+	}
 	_WaitingCasts.clear();
 }
 
@@ -3626,6 +4818,9 @@ void Work_Out_Params(DrawEntry const & e, float pass_mode, int tactw, int tacth,
 	std::copy(e.Inst.Light, e.Inst.Light + 3, params[2]);
 	params[2][3] = e.Inst.IsBuilding ? ((e.Inst.Paved && GpuTerrain_Pave_Wet() > 0.0f) ? GpuSurfaceLook::PAVE_MARK : 0.0f) : (Lit_Per_Pixel() ? float(GpuLightLook::VOX_MARK) / 255.0f : 1.0f);
 	Fill_Sun(params);
+	if (e.Inst.PaintedLight) {
+		Keep_Day(params);
+	}
 	if (e.Inst.GroundLit || e.Inst.Bridge) {
 		params[3][3] = 1.0f;		// The moon's flat light would lift the road over the ground at its ends.
 	}
@@ -3674,7 +4869,14 @@ void Work_Out_Params(DrawEntry const & e, float pass_mode, int tactw, int tacth,
 	params[16][1] = e.Inst.BurntSeed;
 	params[16][2] = e.Inst.Gone;
 	params[16][3] = e.Inst.LodDither;
-	std::copy(e.Inst.Floor, e.Inst.Floor + 4, params[17]);
+	if (e.Inst.IsCliff) {
+		params[17][0] = e.Inst.CliffAnchor[0];
+		params[17][1] = e.Inst.CliffAnchor[1];
+		params[17][2] = e.Inst.CliffAnchor[2];
+		params[17][3] = 1.0f;
+	} else {
+		std::copy(e.Inst.Floor, e.Inst.Floor + 4, params[17]);
+	}
 	params[18][0] = e.Inst.Stack.Weight;
 	params[18][1] = e.Inst.Stack.Step;
 	params[18][2] = GpuMeshPose::STACK_CLEAR - e.Inst.Stack.Height;
@@ -3695,6 +4897,7 @@ void Work_Out_Params(DrawEntry const & e, float pass_mode, int tactw, int tacth,
 	float grade[3];
 	GpuPost_World_Grade(grade);
 	for (int c = 0; c < 3; ++c) params[28][c] = 1.0f / grade[c];
+	params[28][3] = e.Inst.RockEdge ? (e.Inst.IsRim ? 4.0f : (e.Inst.Bridge ? 3.0f : 2.0f)) : e.RoofDirection;
 }
 
 void Fill_Base_Params(DrawEntry const & e, float pass_mode, int tactw, int tacth, float params[PARAM_UNIFORM_VECS][4])
@@ -3815,10 +5018,11 @@ bool Has_Tile_Room(int kind, int side)
 	}
 	int64_t const need = int64_t(side) * side * TILE_KINDS[kind].Bytes;
 	bgfx::Stats const * const stats = bgfx::getStats();
-	if (stats == nullptr || stats->gpuMemoryMax <= 0 || stats->gpuMemoryUsed < 0) {
+	int64_t const card_max = Card_Budget_Bytes();
+	if (stats == nullptr || card_max <= 0 || stats->gpuMemoryUsed < 0) {
 		return need <= (int64_t(256) << 20);
 	}
-	return stats->gpuMemoryMax - stats->gpuMemoryUsed > need + std::max(int64_t(512) << 20, int64_t(stats->gpuMemoryMax) / 8);
+	return card_max - stats->gpuMemoryUsed > need + std::max(int64_t(512) << 20, card_max / 8);
 }
 
 bool Ensure_Tiles(int kind, int side)
@@ -3976,7 +5180,7 @@ void Fill_Smoothed(DrawEntry const & e, float params[PARAM_UNIFORM_VECS][4])
  */
 bool Has_Soft_Outline(DrawEntry const & e)
 {
-	return _TileOutlines && Is_Smoothed(e) && e.Inst.Gone <= 0.0f && e.Inst.LodDither == 0.0f && e.Inst.Stack.Weight <= 0.0f;
+	return _TileOutlines && !e.Inst.RockEdge && Is_Smoothed(e) && e.Inst.Gone <= 0.0f && e.Inst.LodDither == 0.0f && e.Inst.Stack.Weight <= 0.0f;
 }
 
 // The shaders want a texture at every place, and the last draw's signs would stay without a word that there are none.
@@ -4088,6 +5292,50 @@ uint16_t Node_Rows(DrawEntry const & e)
 	return uint16_t(std::clamp(count * 3, 3, NODE_UNIFORM_VECS));
 }
 
+bool Use_Cliff_Program(DrawEntry const & e)
+{
+	return e.Inst.IsCliff && bgfx::isValid(_CliffWorldProg) && bgfx::isValid(_CliffZoomProg) && bgfx::isValid(_CliffTileProg);
+}
+
+void Bind_Cliff_Sun(uint8_t cliff_geo)
+{
+	uint16_t sun_tex = bgfx::kInvalidHandle;
+	float sun_params[16] = {};
+	float sun_page[4] = {};
+	if (GpuTerrain_Get_Sun_Occ(sun_tex, sun_params, sun_page)) {
+		bgfx::TextureHandle const tex = { sun_tex };
+		bgfx::setUniform(_UCliffSun, sun_params, 4);
+		bgfx::setUniform(_UCliffSunPage, sun_page, 1);
+		bgfx::setTexture(uint8_t(SIGN_STAGE), _SCliffSunOcc, tex, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+	} else {
+		bgfx::setUniform(_UCliffSun, _ZeroShadowUniforms, 4);
+		bgfx::setUniform(_UCliffSunPage, _ZeroShadowUniforms[0], 1);
+		bgfx::setTexture(uint8_t(SIGN_STAGE), _SCliffSunOcc, _BlackTex, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+	}
+	uint8_t const kind = (cliff_geo < CLIFF_GEO_COUNT) ? cliff_geo : uint8_t(CLIFF_GEO_GRANITE);
+	float ground_tone[4] = {};
+	GpuTerrain_Get_Ground_Tone(ground_tone);
+	if (kind == CLIFF_GEO_ALPINE_SNOW) {
+		ground_tone[3] = 2.0f;
+	}
+	bgfx::setUniform(_UCliffGround, ground_tone, 1);
+
+	// u_cliffGeo[0]: (kind, strata_freq, strata_dip, strata_amp)
+	// u_cliffGeo[1]: (rough_floor, spec_gain, flute_amp, damp_scale)
+	static float const kGeoTable[CLIFF_GEO_COUNT][8] = {
+		{ 0.0f, 2.20f, 2.20f, 0.085f,  0.30f, 0.16f, 0.00f, 1.00f },	// CLIFF_GEO_GRANITE (approved TEM)
+		{ 1.0f, 3.60f, 0.22f, 0.160f,  0.58f, 0.09f, 0.14f, 0.00f },	// CLIFF_GEO_SANDSTONE (DES / BAD)
+		{ 2.0f, 5.20f, 0.15f, 0.210f,  0.64f, 0.07f, 0.16f, 0.00f },	// CLIFF_GEO_PAINTED_BAD (BAD PALE/BAND)
+		{ 3.0f, 1.80f, 1.90f, 0.070f,  0.18f, 0.30f, 0.00f, 0.45f },	// CLIFF_GEO_VITRIFIED (MUT / CRYST)
+		{ 4.0f, 2.10f, 2.40f, 0.075f,  0.38f, 0.18f, 0.00f, 0.60f },	// CLIFF_GEO_ALPINE_SNOW (SNO)
+		{ 5.0f, 2.30f, 2.10f, 0.095f,  0.36f, 0.15f, 0.00f, 0.85f },	// CLIFF_GEO_TAIGA_SHIELD (TAI)
+		{ 6.0f, 2.00f, 2.20f, 0.070f,  0.24f, 0.24f, 0.00f, 1.45f },	// CLIFF_GEO_PNW_MOSS (PNW)
+		{ 7.0f, 3.20f, 0.65f, 0.135f,  0.46f, 0.13f, 0.06f, 1.20f },	// CLIFF_GEO_TKY_KANTO (TKY BLUFF/GROW)
+		{ 8.0f, 2.90f, 2.40f, 0.110f,  0.28f, 0.21f, 0.00f, 1.40f },	// CLIFF_GEO_TKY_OKUTAMA (TKY WOODS)
+	};
+	bgfx::setUniform(_UCliffGeo, kGeoTable[kind], 2);
+}
+
 // The mesh with its uniforms and its textures; the caller has set the rest.
 void Submit_Mesh(bgfx::ViewId view, bgfx::ProgramHandle program, DrawEntry const & e, float const params[PARAM_UNIFORM_VECS][4], uint64_t state, uint32_t factor = 0u)
 {
@@ -4095,22 +5343,30 @@ void Submit_Mesh(bgfx::ViewId view, bgfx::ProgramHandle program, DrawEntry const
 		return;
 	}
 	uint32_t const smooth = Mesh_Sampler_Flags();
-	float ramp[RAMP_UNIFORM_VECS][4] = {};
-	for (int i = 0; i < RAMP_UNIFORM_VECS; ++i) {
-		std::copy(e.Inst.HouseRamp[i], e.Inst.HouseRamp[i] + 3, ramp[i]);
-	}
+	bool const is_cliff_prog = bgfx::isValid(_CliffWorldProg)
+		&& (program.idx == _CliffWorldProg.idx || program.idx == _CliffZoomProg.idx || program.idx == _CliffTileProg.idx);
 	bgfx::setUniform(_UNodes, e.Nodes, Node_Rows(e));
 	bgfx::setUniform(_UParams, params, PARAM_UNIFORM_VECS);
 	Set_Shadow_Map(&e, _ShadowActive);
-	bgfx::setUniform(_URamp, ramp, RAMP_UNIFORM_VECS);
-	if (e.LampCount > 0) {
-		bgfx::setUniform(_ULamps, _FrameLamps[e.FirstLamp].data(), uint16_t(2 * e.LampCount));
+	if (!is_cliff_prog) {
+		float ramp[RAMP_UNIFORM_VECS][4] = {};
+		for (int i = 0; i < RAMP_UNIFORM_VECS; ++i) {
+			std::copy(e.Inst.HouseRamp[i], e.Inst.HouseRamp[i] + 3, ramp[i]);
+		}
+		bgfx::setUniform(_URamp, ramp, RAMP_UNIFORM_VECS);
+		if (e.LampCount > 0) {
+			bgfx::setUniform(_ULamps, _FrameLamps[e.FirstLamp].data(), uint16_t(2 * e.LampCount));
+		}
 	}
 	if (e.Inst.IsBuilding) {
 		bgfx::setUniform(_ULights, e.Lights, LIGHT_UNIFORM_VECS);
 	}
 	Bind_Textures(*e.Worn, smooth);
-	Bind_Signs(e.Inst);
+	if (is_cliff_prog) {
+		Bind_Cliff_Sun(e.Inst.CliffGeo);
+	} else {
+		Bind_Signs(e.Inst);
+	}
 	if (Is_Smoothed(e) && (params[1][2] == MESH_PASS_COLOUR || params[1][2] == MESH_PASS_MATERIAL)) {
 		bgfx::setTexture(7, _SNight, bgfx::getTexture(_TileFb), BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 	}
@@ -4204,7 +5460,7 @@ bool GpuMeshAsking::Take_Left_Out(void)
 bool GpuMeshAsking::Has_Spare(void)
 {
 	return GpuMeshCache::Has_Spare_Room(Waiting(), SPARE_WAITING, _TotalVramBytes, SPARE_BYTES, Vram_Budget(),
-		_SpeculativeVramBytes, GpuMeshCache::SPECULATIVE_BUDGET_BYTES, _Pressure.Active, GpuMeshCache::SPECULATIVE_SPARE_MARGIN);
+		_SpeculativeVramBytes, Speculative_Budget_Bytes(), _Pressure.Active, GpuMeshCache::SPECULATIVE_SPARE_MARGIN);
 }
 
 
@@ -4266,6 +5522,11 @@ void GpuMesh_Preload_Flush(int budget_ms)
 		_WaitingCasts.clear();
 		_FrameBodies.clear();
 		_BodyVerts.clear();
+		_EverLoadedKeys.clear();
+		for (TierStreamRequest const & tr : _TierQueue) {
+			Clear_Tier_Pending_Bits(tr);
+		}
+		_TierQueue.clear();
 		size_t freed_count = 0u;
 		size_t const before = _TotalVramBytes;
 		for (auto it = _Meshes.begin(); it != _Meshes.end(); ) {
@@ -4304,7 +5565,7 @@ bool GpuMesh_Has_Model(char const * name)
 bool GpuMesh_Settled(char const * name)
 {
 	auto const it = _Meshes.find(MeshKey(name).View());
-	return it != _Meshes.end() && it->second.Settled;
+	return it != _Meshes.end() && it->second.Settled && it->second.RetryPicture == 0u;
 }
 
 bool GpuMesh_Has_Tiberium(char const * key, char const * rel_path)
@@ -4358,6 +5619,58 @@ bool GpuMesh_Has_Bridge(char const * key, char const * rel_path)
 	req.IsBuilding = true;
 	req.IsBridge = true;
 	return Find_Or_Load_Request(req) != nullptr;
+}
+
+bool GpuMesh_Has_Terrain(char const * key, char const * rel_path)
+{
+	if (!key || !*key || !rel_path || !*rel_path) return false;
+	LoadRequest req;
+	req.Key = Upper_Name(key);
+	req.RelPath = rel_path;
+	req.IsBuilding = true;
+	req.IsTerrain = true;
+	return Find_Or_Load_Request(req) != nullptr;
+}
+
+bool GpuMesh_Has_Made(char const * key, std::function<void (GpuMeshMade &)> const & make)
+{
+	if (!key || !*key || !make) return false;
+	LoadRequest req;
+	req.Key = Upper_Name(key);
+	req.IsBuilding = true;
+	auto const it = _Meshes.find(req.Key);
+	if (it == _Meshes.end() || !it->second.Valid) {
+		req.Make = make;
+	}
+	return Find_Or_Load_Request(req) != nullptr;
+}
+
+bool GpuMesh_Read_Terrain(char const * rel_path, std::string const & data_dir, GpuMeshMade & out)
+{
+	std::vector<uint8_t> bytes;
+	for (char const * root : TERRAIN_ROOTS) {
+		std::string const rel = std::string(root) + rel_path;
+		if (TsmFile::Read_Tsm_File(rel.c_str(), bytes) || (!data_dir.empty() && TsmFile::Read_Tsm_File((data_dir + "\\" + rel).c_str(), bytes))) {
+			break;
+		}
+	}
+	GpuMeshFormat::Layout lay;
+	if (bytes.empty() || !GpuMeshFormat::Validate_And_Parse(bytes.data(), bytes.size(), lay)) {
+		return false;
+	}
+	out.Corners.resize(lay.Hdr.VertexCount);
+	for (size_t i = 0; i < out.Corners.size(); ++i) {
+		GpuMeshFormat::Vertex v;
+		std::memcpy(&v, bytes.data() + lay.VertsOffset + i * sizeof(v), sizeof(v));
+		GpuMeshMade::Corner & to = out.Corners[i];
+		std::copy(v.Pos, v.Pos + 3, to.Pos);
+		std::copy(v.Normal, v.Normal + 3, to.Normal);
+		std::copy(v.Uv, v.Uv + 2, to.Uv);
+		to.Near = 0.0f;
+	}
+	out.Indices.resize(lay.Hdr.IndexCount);
+	std::memcpy(out.Indices.data(), bytes.data() + lay.IndicesOffset, out.Indices.size() * sizeof(uint32_t));
+	return true;
 }
 
 bool GpuMesh_Has_Animal(char const * name)
@@ -4502,13 +5815,13 @@ bool TreeMesh::Draw(TerrainTypeClass const & type, Model const & model, int cx, 
 bool GpuMesh_Settled_Key(char const * key)
 {
 	auto const it = _Meshes.find(MeshKey(key).View());
-	return it != _Meshes.end() && it->second.Settled;
+	return it != _Meshes.end() && it->second.Settled && it->second.RetryPicture == 0u;
 }
 
-bool GpuMesh_Is_Coming(char const * key)
+bool GpuMesh_Is_Coming(char const * /*key*/)
 {
-	auto const it = _Meshes.find(MeshKey(key).View());
-	return it != _Meshes.end() && !it->second.Valid && !it->second.Settled && LoadClock::now() - it->second.Asked < std::chrono::seconds(2);
+	// All-3D invariant (S_V_Invisible_3D == 0): never hide visible entities as empty ground while loading.
+	return false;
 }
 
 bool GpuMesh_Node_List(char const * key, int & count, int (&parents)[GpuMeshPose::RIG_NODES_MAX],
@@ -4694,10 +6007,36 @@ void GpuMesh_Begin_Frame(void)
 	_MaterialDrawn = false;
 	_ShadowActive = false;
 	_TerrainDepthReady = false;
+	_GhostActive = false;
+	_GhostFade = 0.0f;
 	GpuMuzzle_Begin_Frame();
 	TibModels::Begin_Picture();
 	SignSheet::Begin_Picture();
+	Advance_Tiled_Lod_Ramps();
 	Load_On(3, false);
+}
+
+
+void GpuMesh_Set_Ghost(bool on, float fade, float r, float g, float b)
+{
+	MAIN_THREAD_ASSERT("GpuMesh_Set_Ghost");
+	if (on && fade > 0.0f) {
+		_GhostActive = true;
+		_GhostFade = std::clamp(fade, 0.0f, 1.0f);
+		_GhostColor[0] = std::clamp(r, 0.0f, 1.0f);
+		_GhostColor[1] = std::clamp(g, 0.0f, 1.0f);
+		_GhostColor[2] = std::clamp(b, 0.0f, 1.0f);
+	} else {
+		_GhostActive = false;
+		_GhostFade = 0.0f;
+		_GhostColor[0] = _GhostColor[1] = _GhostColor[2] = 0.0f;
+	}
+}
+
+
+bool GpuMesh_Ghost_Active(void)
+{
+	return _GhostActive && _GhostFade > 0.0f;
 }
 
 
@@ -4708,6 +6047,10 @@ void GpuMesh_Evict_Idle(void)
 		Evict_Idle_Wrecks();
 		Evict_Aged_Speculative_Ahead();
 		Evict_Lru_If_Needed();
+	}
+	if (_Ready) {
+		Pump_Workers(LoadClock::now() + std::chrono::milliseconds(1));
+		Pump_Tier_Workers();
 	}
 }
 
@@ -4932,7 +6275,8 @@ bool GpuMesh_Pose(GpuMeshInstance const & inst, GpuMeshShown & shown)
 
 int GpuMesh_Remaining_Room(void)
 {
-	return MAX_INSTANCES + PLANT_INSTANCES - int(_FrameDraws.size());
+	int const limit = _FpsMode ? (MAX_INSTANCES * 2 + PLANT_INSTANCES + 512) : (MAX_INSTANCES + PLANT_INSTANCES);
+	return limit - int(_FrameDraws.size());
 }
 
 bool GpuMesh_Has_Room(void)
@@ -4941,8 +6285,38 @@ bool GpuMesh_Has_Room(void)
 	return GpuMesh_Remaining_Room() > 0 && GpuTerrain_True_Colour_Frame();
 }
 
+bool GpuMesh_Has_Tunnel_Shell(char const * name)
+{
+	LoadedMesh const * const mesh = Find_Loaded(name);
+	return mesh != nullptr && mesh->TunnelShellEnd != 0;
+}
+
+
+bool GpuMesh_Add_Joined_Tunnel(GpuMeshInstance const & mouth, GpuMeshInstance const & sides)
+{
+	LoadedMesh const * const mesh = Find_Loaded(mouth.Name);
+	if (mesh == nullptr || mesh->TunnelShellEnd == 0 || GpuMesh_Remaining_Room() < 3) return false;
+	size_t const body = _FrameDraws.size();
+	if (!Add_Mesh_Instance(mouth, nullptr, mesh)) return false;
+	if (GpuMesh_Add_Instance(sides)) _FrameDraws[body].FacesTo = mesh->TunnelShellEnd;
+	return true;
+}
+
+
+bool GpuMesh_Add_Tunnel_Roof(GpuMeshInstance const & inst, bool east)
+{
+	LoadedMesh const * const mesh = Find_Loaded(inst.Name);
+	if (mesh == nullptr || !mesh->TunnelRoofEnd || !Add_Mesh_Instance(inst, nullptr, mesh)) return false;
+	DrawEntry & roof = _FrameDraws.back();
+	roof.FacesTo = mesh->TunnelRoofEnd;
+	roof.RoofDirection = east ? 1.0f : -1.0f;
+	return true;
+}
+
+
 bool GpuMesh_Add_Instance(GpuMeshInstance const & inst, GpuMeshShown * shown)
 {
+	MAIN_THREAD_ASSERT("GpuMesh_Add_Instance");
 	return Add_Mesh_Instance(inst, shown, nullptr);
 }
 
@@ -4961,6 +6335,7 @@ static bool Add_Mesh_Instance(GpuMeshInstance const & inst, GpuMeshShown * shown
 	}
 	Mark_Drawn(mesh);
 	if (worn != mesh) Mark_Drawn(worn);
+	Check_Mesh_Mip_Streaming(*worn);
 	if (inst.Broken) {
 		const_cast<LoadedMesh *>(mesh)->LastWreckPicture = _Picture;
 	}
@@ -4985,7 +6360,13 @@ static bool Add_Mesh_Instance(GpuMeshInstance const & inst, GpuMeshShown * shown
 	entry.Inst = inst;
 	entry.Inst.Wears = nullptr;		// Only good during this call.
 	entry.Inst.Body = nullptr;
-	if (inst.RevealOnly) {
+	bool const is_ghost = inst.Ghost || _GhostActive;
+	if (inst.RevealOnly || is_ghost) {
+		entry.Inst.Ghost = is_ghost;
+		entry.Inst.RevealOnly = true;
+		if (is_ghost) {
+			entry.Inst.RevealAlways = true;
+		}
 		entry.Inst.CastShadow = false;
 		entry.Inst.Card = false;
 		entry.Inst.CardDug = false;
@@ -4993,7 +6374,7 @@ static bool Add_Mesh_Instance(GpuMeshInstance const & inst, GpuMeshShown * shown
 	if (inst.Body != nullptr) {
 		entry.Body = Add_Body(*mesh, *inst.Body);
 	}
-	entry.Inst.SelectPlace = (inst.SensorOutline || inst.RevealOnly) ? 0 : GpuSprite_Select_Outline(entry.Inst.SelectLine);
+	entry.Inst.SelectPlace = (inst.SensorOutline || inst.RevealOnly || is_ghost) ? 0 : GpuSprite_Select_Outline(entry.Inst.SelectLine);
 	std::memset(entry.Nodes, 0, sizeof(entry.Nodes));
 
 	entry.Inst.Pose.SoleToe = mesh->SoleToe;
@@ -5170,12 +6551,25 @@ static bool Add_Mesh_Instance(GpuMeshInstance const & inst, GpuMeshShown * shown
 	}
 	GpuSprite_Get_Object_Light(entry.Gain);
 
-	if (!inst.SensorOutline && !inst.RevealOnly) {
+	if (!inst.SensorOutline && !inst.RevealOnly && !is_ghost) {
 		Add_Flames(entry, world, node_count);
 	}
 
 	entry.Order = GpuSprite_Record_Count();
-	if (HiddenOutlineLogic::Takes_Mesh_Reveal(entry.Inst.IsBuilding, entry.Inst.Card, entry.Inst.CardDug, entry.Inst.SensorOutline, entry.Inst.Gone, GpuSprite_Hidden_Outline_Open())) {
+	if (is_ghost) {
+		if (_GhostActive && _GhostFade > 0.0f) {
+			entry.Reveal[0] = _GhostColor[0];
+			entry.Reveal[1] = _GhostColor[1];
+			entry.Reveal[2] = _GhostColor[2];
+			entry.Reveal[3] = _GhostFade;
+		} else {
+			entry.Reveal[0] = 0.25f;
+			entry.Reveal[1] = 0.85f;
+			entry.Reveal[2] = 0.45f;
+			entry.Reveal[3] = 1.0f;
+		}
+		entry.RevealBuried = false;
+	} else if (HiddenOutlineLogic::Takes_Mesh_Reveal(entry.Inst.IsBuilding, entry.Inst.Card, entry.Inst.CardDug, entry.Inst.SensorOutline, entry.Inst.Gone, GpuSprite_Hidden_Outline_Open())) {
 		int const code = int(GpuSprite_Mesh_Outline()) - 1;
 		entry.Reveal[0] = float((code >> 11) & 31) / 31.0f;
 		entry.Reveal[1] = float((code >> 5) & 63) / 63.0f;
@@ -5453,6 +6847,9 @@ void GpuMesh_Stock_Tiles(void)
 
 void GpuMesh_Stock_Largest_Tiles(int width, int height)
 {
+	if (height > 0) {
+		_LastScreenHeight = height;
+	}
 	int const side = TILE_KINDS[TILE_LARGEST].Side;
 	if (g_bgfxHooks.Target_Heaps.load(std::memory_order_relaxed)
 		|| _TileSide > 0 || Best_Tile_Kind() > TILE_LARGEST || ((_TileRefused >> TILE_LARGEST) & 1u) != 0u
@@ -5497,19 +6894,23 @@ void GpuMesh_Submit_Tiles(int tactw, int tacth, int world_ss)
 
 	auto const higher = [](DrawEntry const * a, DrawEntry const * b) { return a->Tile[3] - a->Tile[1] > b->Tile[3] - b->Tile[1]; };
 	std::sort(cards.begin(), cards.end(), higher);
-	std::sort(bodies.begin(), bodies.end(), higher);
+	std::sort(bodies.begin(), bodies.end(), [&higher](DrawEntry const * a, DrawEntry const * b) {
+		return a->Inst.Scenery != b->Inst.Scenery ? b->Inst.Scenery : higher(a, b);
+	});
+	int scenery_left = 0;
 	int pack_y = 0, pack_x = 0, pack_high = 0, pack_size = 0;
 	auto const pack = [&](int side, float scale) {
 		GpuMeshPose::CardShelf shelf;
 		shelf.Size = int(float(side) / scale);
 		_TileScale = scale;
 		int left_over = 0;
+		scenery_left = 0;
 		for (std::vector<DrawEntry *> const * const list : { &cards, &bodies }) {
 			for (DrawEntry * const e : *list) {
 				// One unit is left between two, so that no filter takes from the next one's.
 				if (!shelf.Place(e->Tile[2] - e->Tile[0] + 1, e->Tile[3] - e->Tile[1] + 1, e->TileX, e->TileY)) {
 					e->TileX = -1;
-					++left_over;
+					++(e->Inst.Scenery ? scenery_left : left_over);
 				}
 			}
 		}
@@ -5523,17 +6924,21 @@ void GpuMesh_Submit_Tiles(int tactw, int tacth, int world_ss)
 		// The pictures of machines alone have the screen's pixels while the camera zooms.
 		return (kind < TILE_PLAIN) ? float(TILE_KINDS[kind].Fine * world_ss) : std::max(float(world_ss), std::max(_TileZoom, 1.0f));
 	};
-	// The smallest side of a kind that takes them all, 0 when there is none.
+	// The smallest side of a kind that takes them all, or else all but scenery, 0 when there is none.
 	auto const side_for = [&](int kind) {
+		int without = 0;
 		for (int const side : TILE_SIDES) {
 			if (!Has_Tile_Room(kind, side)) {
 				break;
 			}
 			if (pack(side, scale_of(kind))) {
-				return side;
+				if (scenery_left == 0) {
+					return side;
+				}
+				without = (without == 0) ? side : without;
 			}
 		}
-		return 0;
+		return without;
 	};
 	// The best kind that takes them all. One better than the present is taken only when that has held for a while.
 	int kind = best;
@@ -5675,7 +7080,7 @@ void GpuMesh_Submit_Tiles(int tactw, int tacth, int world_ss)
 		std::fill(params[18], params[18] + 3, 0.0f);
 		bgfx::setScissor(uint16_t(params[4][2]), uint16_t(params[4][3]),
 			uint16_t(std::ceil(float(e.Tile[2] - e.Tile[0]) * _TileScale)), uint16_t(std::ceil(float(e.Tile[3] - e.Tile[1]) * _TileScale)));
-		Submit_Mesh(vid, _TileProg, e, params, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS
+		Submit_Mesh(vid, Use_Cliff_Program(e) ? _CliffTileProg : _TileProg, e, params, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS
 			| BGFX_STATE_MSAA | Building_Cull_State(e));
 	};
 
@@ -5746,7 +7151,7 @@ void GpuMesh_Submit_World(uint16_t view_objects, int index, int tactw, int tacth
 	};
 	auto const submit = [&](uint64_t state, uint32_t factor = 0u) {
 		fill_drawn();
-		Submit_Mesh(vid, _WorldProg, e, params, state, factor);
+		Submit_Mesh(vid, Use_Cliff_Program(e) ? _CliffWorldProg : _WorldProg, e, params, state, factor);
 	};
 
 	// 1. The shadow on the ground: one quad per unit, or the faces of the ground it lies on, so that parts lying over each other darken it once. Tested, never written.
@@ -5902,7 +7307,10 @@ void GpuMesh_Submit_World(uint16_t view_objects, int index, int tactw, int tacth
 	}
 	if (e.Inst.IsBuilding) {
 		params[8][2] = 1.0f;
-		submit(colour);
+		// Only colour fades into the hill. The wall or roof keeps its full depth.
+		uint64_t const blend = params[28][3] == 0.0f ? 0 : BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_SRC_ALPHA,
+			BGFX_STATE_BLEND_INV_SRC_ALPHA, BGFX_STATE_BLEND_ZERO, BGFX_STATE_BLEND_ZERO);
+		submit(colour | blend);
 		return;
 	}
 	submit(colour);
@@ -5948,14 +7356,23 @@ void GpuMesh_Submit_Air(uint16_t view_air, int tactw, int tacth)
 
 namespace {
 
-// Does this frame's water, a wet road or ice show this bridge?
+// Does this frame's water, a wet road or ice show this bridge or flying aircraft?
 bool Shows_In_Water(DrawEntry const & e, int tactw, int tacth)
 {
+	if (e.Inst.RevealOnly || e.Inst.SensorOutline || e.Inst.Card || e.Inst.Gone >= 0.99f) {
+		return false;
+	}
+	bool const is_bridge = e.Inst.Bridge;
+	bool const is_flier = e.Inst.Flies && e.Inst.GroundShadow && !e.Inst.IsBuilding;
+	if (!is_bridge && !is_flier) {
+		return false;
+	}
+	float const draw_y = is_flier ? (2.0f * e.Inst.ShadowY - e.Inst.DrawY) : e.Inst.DrawY;
 	float const x0 = e.Inst.DrawX - e.Reach;
-	float const y0 = e.Inst.DrawY - e.Reach;
+	float const y0 = draw_y - e.Reach;
 	float const x1 = e.Inst.DrawX + e.Reach;
-	float const y1 = e.Inst.DrawY + e.Reach;
-	return e.Inst.Bridge && e.Inst.Gone < 0.99f && x1 > 0.0f && y1 > 0.0f && x0 < float(tactw) && y0 < float(tacth)
+	float const y1 = draw_y + e.Reach;
+	return x1 > 0.0f && y1 > 0.0f && x0 < float(tactw) && y0 < float(tacth)
 		&& GpuTerrain_Mirrors_Near(int(x0), int(y0), int(x1), int(y1));
 }
 
@@ -5981,6 +7398,11 @@ void GpuMesh_Submit_Mirror(uint16_t view_mirror, int tactw, int tacth)
 			continue;
 		}
 		Fill_Base_Params(e, pass_mirror, tactw, tacth, params);
+		if (e.Inst.Flies && !e.Inst.Bridge) {
+			params[0][1] = 2.0f * e.Inst.ShadowY - e.Inst.DrawY;
+			params[1][0] = float(0x8000 + e.Inst.ShadowZAdjust);
+			params[1][1] = float(0x8000 + e.Inst.ShadowZAdjust) - e.Inst.ShadowY;
+		}
 		params[2][3] = float(std::clamp(-e.Inst.ZAdjust / level_rows, 0, 15));
 		params[8][2] = 1.0f;
 		params[12][1] = 0.0f;
@@ -5988,7 +7410,7 @@ void GpuMesh_Submit_Mirror(uint16_t view_mirror, int tactw, int tacth)
 		params[16][3] = (e.Inst.Gone > 0.0f) ? 1.0f - e.Inst.Gone : 0.0f;
 		bgfx::setTexture(6, _SDrawn, e.Mesh->Mask);
 		// A low road has no underside, and nobody sees that: its own side hides it. A mirrored triangle runs the other way round.
-		Submit_Mesh(bgfx::ViewId(view_mirror), _WorldProg, e, params, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS
+		Submit_Mesh(bgfx::ViewId(view_mirror), Use_Cliff_Program(e) ? _CliffWorldProg : _WorldProg, e, params, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS
 			| ((e.Inst.UprightRise > 0.0f) ? BGFX_STATE_CULL_CCW : 0));
 	}
 }
@@ -6020,12 +7442,21 @@ void GpuMesh_Submit_Reveal(uint16_t view, uint16_t depth, int tactw, int tacth, 
 			params[5][2] = bgfx::getCaps()->originBottomLeft ? 1.0f : 0.0f;
 			params[5][3] = colour ? 1.0f : 0.0f;
 			std::copy(e.Reveal, e.Reveal + 4, params[19]);
-			params[20][0] = GpuHiddenLook::DEPTH_MARGIN;
-			params[20][1] = GpuHiddenLook::DEPTH_RAMP;
-			params[20][2] = GpuHiddenLook::FILL;
-			params[20][3] = GpuHiddenLook::OUTLINE;
-			params[21][0] = e.Inst.RevealAlways ? 1.0f : 0.0f;
-			params[21][1] = e.RevealBuried ? 1.0f : 0.0f;
+			if (e.Inst.Ghost) {
+				params[20][0] = 0.0f;
+				params[20][1] = 0.0f;
+				params[20][2] = GpuGhostLook::FILL;
+				params[20][3] = std::min(1.0f, 2.0f * GpuGhostLook::FILL);
+				params[21][0] = 1.0f;
+				params[21][1] = 0.0f;
+			} else {
+				params[20][0] = GpuHiddenLook::DEPTH_MARGIN;
+				params[20][1] = GpuHiddenLook::DEPTH_RAMP;
+				params[20][2] = GpuHiddenLook::FILL;
+				params[20][3] = GpuHiddenLook::OUTLINE;
+				params[21][0] = e.Inst.RevealAlways ? 1.0f : 0.0f;
+				params[21][1] = e.RevealBuried ? 1.0f : 0.0f;
+			}
 			bgfx::setTexture(6, _SDrawn, world_depth, point);
 			uint64_t const state = colour
 				? BGFX_STATE_WRITE_RGB | (interface_alpha ? BGFX_STATE_WRITE_A : 0) | BGFX_STATE_DEPTH_TEST_EQUAL
@@ -6189,7 +7620,7 @@ void GpuMesh_Submit_Material(uint16_t view_material, int tactw, int tacth)
 		if (e.Inst.IsBuilding || e.Mesh->IsTree) {
 			params[8][2] = 1.0f;
 			bgfx::setTexture(6, _SDrawn, later ? drawn_hnd : e.Mesh->Mask, point);
-			Submit_Mesh(bgfx::ViewId(view_material), _WorldProg, e, params, state | Building_Cull_State(e));
+			Submit_Mesh(bgfx::ViewId(view_material), Use_Cliff_Program(e) ? _CliffWorldProg : _WorldProg, e, params, state | Building_Cull_State(e));
 			continue;
 		}
 		bgfx::setTexture(6, _SDrawn, later ? drawn_hnd : e.Mesh->Mask, point);
@@ -6364,7 +7795,7 @@ void GpuMesh_Submit_Zoom(uint16_t view_zoom, uint16_t /*zoom_color_tex*/, uint16
 		float params[PARAM_UNIFORM_VECS][4];
 		fill_sample(e, mode, sample, samples, scale, offset, params);
 		bind();
-		Submit_Mesh(vid, _ZoomProg, e, params, state);
+		Submit_Mesh(vid, Use_Cliff_Program(e) ? _CliffZoomProg : _ZoomProg, e, params, state);
 	};
 	auto draw_field = [&](float mode, int sample, int samples, float scale, float offset, uint64_t state) {
 		if (field) {
@@ -6395,10 +7826,16 @@ void GpuMesh_Submit_Zoom(uint16_t view_zoom, uint16_t /*zoom_color_tex*/, uint16
 	}
 	uint64_t const add = BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE);
 	for (int j = 0; j < samples; ++j) {
-		for (DrawEntry const * e : shown) {
-			// One depth for the whole sample: a pixel counts once however many parts lie over each other.
-			draw(*e, MESH_PASS_COVER, j, samples, 0.0f, 0.98f - 0.02f * float(j),
-				BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS | add | Building_Cull_State(*e));
+		// Opaque non-cliffs claim cover before feathered cliff skirts so units/trees at a cliff toe always get A = 1.0.
+		for (bool const cliffs_pass : { false, true }) {
+			for (DrawEntry const * e : shown) {
+				if (Use_Cliff_Program(*e) != cliffs_pass) {
+					continue;
+				}
+				// One depth for the whole sample: a pixel counts once however many parts lie over each other.
+				draw(*e, MESH_PASS_COVER, j, samples, 0.0f, 0.98f - 0.02f * float(j),
+					BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS | add | Building_Cull_State(*e));
+			}
 		}
 		draw_field(MESH_PASS_COVER, j, samples, 0.0f, 0.98f - 0.02f * float(j), BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS | add);
 	}
@@ -6483,9 +7920,13 @@ void GpuMesh_Submit_Zoom(uint16_t view_zoom, uint16_t /*zoom_color_tex*/, uint16
 void GpuMesh_Log_Pictures(char const * when)
 {
 	int64_t const wrecks = MemStats::Card[MemStats::WRECKS].load(std::memory_order_relaxed);
-	DebugString("[GPUMESH] pictures %s: %d for %d uses, %.1f MB, %.1f MB saved; %.1f MB with the models (%.1f MB wrecks, %.1f MB unseen)\n",
+	size_t tiled_extra = 0u;
+	for (auto const & kv : _TexTrack) {
+		tiled_extra += kv.second.ExtraMipBytes;
+	}
+	DebugString("[GPUMESH] pictures %s: %d for %d uses, %.1f MB (+%.1f MB tiled high mips), %.1f MB saved; %.1f MB with the models (%.1f MB wrecks, %.1f MB unseen)\n",
 		when, int(_Pictures.Count()), int(_Pictures.Users()),
-		double(_Pictures.Bytes()) / (1024.0 * 1024.0), double(_Pictures.Saved()) / (1024.0 * 1024.0),
+		double(_Pictures.Bytes()) / (1024.0 * 1024.0), double(tiled_extra) / (1024.0 * 1024.0), double(_Pictures.Saved()) / (1024.0 * 1024.0),
 		double(_TotalVramBytes) / (1024.0 * 1024.0), double(wrecks) / (1024.0 * 1024.0),
 		double(_SpeculativeVramBytes) / (1024.0 * 1024.0));
 }
@@ -6494,6 +7935,78 @@ void GpuMesh_Log_Pictures(char const * when)
 void GpuMesh_Set_Aniso_Mode(int mode)
 {
 	_AnisoMode = AA3D::Clamp_Aniso(mode);
+}
+
+void GpuMesh_Set_Fps_Mode(bool on)
+{
+	_FpsMode = on;
+}
+
+void GpuMesh_Submit_Fps(uint16_t view_id, float const fps_mesh_u[16], int tactw, int tacth)
+{
+	if (!_Ready || fps_mesh_u == nullptr) {
+		return;
+	}
+	int const tw = std::max(tactw, 1);
+	int const th = std::max(tacth, 1);
+	bgfx::ViewId const vid = bgfx::ViewId(view_id);
+	uint32_t const smooth = Mesh_Sampler_Flags();
+
+	if (bgfx::isValid(_FpsProg) && bgfx::isValid(_UFpsMesh) && !_FrameDraws.empty()) {
+		float params[PARAM_UNIFORM_VECS][4];
+		float ramp[RAMP_UNIFORM_VECS][4];
+		for (DrawEntry const & e : _FrameDraws) {
+			if (e.Inst.SensorOutline || e.Inst.Gone >= 1.0f || e.FacesFrom >= e.FacesTo) {
+				continue;
+			}
+			if (e.Inst.Card && e.Inst.Share < 0.05f) {
+				continue;
+			}
+			if (!Bind_Vertices(e)) {
+				continue;
+			}
+			Fill_Base_Params(e, MESH_PASS_COLOUR, tw, th, params);
+			params[8][2] = 1.0f;
+			params[20][0] = 0.0f;
+			std::memset(ramp, 0, sizeof(ramp));
+			for (int i = 0; i < RAMP_UNIFORM_VECS; ++i) {
+				std::copy(e.Inst.HouseRamp[i], e.Inst.HouseRamp[i] + 3, ramp[i]);
+			}
+
+			bgfx::setUniform(_UNodes, e.Nodes, Node_Rows(e));
+			bgfx::setUniform(_UParams, params, PARAM_UNIFORM_VECS);
+			bgfx::setUniform(_UFpsMesh, fps_mesh_u, 4);
+			bgfx::setUniform(_URamp, ramp, RAMP_UNIFORM_VECS);
+			if (e.Inst.IsBuilding) {
+				bgfx::setUniform(_ULights, e.Lights, LIGHT_UNIFORM_VECS);
+			}
+			bgfx::setTexture(0, _SAlbedo, e.Worn->Albedo, smooth);
+			bgfx::setTexture(1, _SMask, e.Worn->Mask, smooth);
+			bgfx::setTexture(5, _SDetail, e.Worn->HasDetail ? e.Worn->Detail : e.Worn->Mask, smooth);
+			bgfx::setTexture(7, _SNight, e.Worn->HasNight ? e.Worn->Night : _BlackTex, smooth);
+			bgfx::setIndexBuffer(e.Inst.Broken ? e.Mesh->WreckIb : e.Mesh->Ib, e.FacesFrom, e.FacesTo - e.FacesFrom);
+
+			if (e.Inst.Gone > 0.0f) {
+				uint32_t const whole = uint32_t(std::lround(255.0f * (1.0f - std::clamp(e.Inst.Gone, 0.0f, 1.0f))));
+				bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_DEPTH_TEST_LESS
+					| BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_FACTOR), whole * 0x01010101u);
+			} else if (e.Inst.Card && e.Inst.Share < 0.99f) {
+				uint32_t const share = uint32_t(std::lround(255.0f * std::clamp(e.Inst.Share, 0.05f, 1.0f)));
+				bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_DEPTH_TEST_LESS
+					| BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_FACTOR), share * 0x01010101u);
+			} else {
+				bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS);
+			}
+			bgfx::submit(vid, _FpsProg);
+		}
+	}
+
+	if (TibModels::Has_Draws()) {
+		float field_params[PARAM_UNIFORM_VECS][4];
+		DrawEntry const & fe = Field_Entry(tw, th);
+		Fill_Base_Params(fe, MESH_PASS_COLOUR, tw, th, field_params);
+		TibModels::Submit_Fps(view_id, field_params, fps_mesh_u, smooth);
+	}
 }
 
 void GpuMesh_Shutdown(void)
@@ -6523,6 +8036,14 @@ void GpuMesh_Shutdown(void)
 		if (worker.Result.valid()) worker.Result.wait();
 		worker = LoadWorker();
 	}
+	_Workers.clear();
+	for (auto & tw : _TierWorkers) {
+		if (tw.Result.valid()) tw.Result.wait();
+		tw = TierWorker();
+	}
+	_TierWorkers.clear();
+	_TierQueue.clear();
+	_TierReadyQueue.clear();
 	for (auto & prepared : _ReadyQueue) {
 		Free_Mesh(prepared->Mesh);
 	}
@@ -6532,6 +8053,10 @@ void GpuMesh_Shutdown(void)
 		Free_Mesh(kv.second);
 	}
 	_Meshes.clear();
+	_TexTrack.clear();
+	_EverLoadedKeys.clear();
+	_LastLodRampSec = 0.0;
+	_LastScreenHeight = 0;
 	TsmFile::Clear_Tsm_Prefix_Cache();
 	_SpeculativeVramBytes = 0u;
 	GpuMesh_Log_Pictures("left at the end");
@@ -6545,15 +8070,25 @@ void GpuMesh_Shutdown(void)
 	if (bgfx::isValid(_TileProg)) bgfx::destroy(_TileProg);
 	if (bgfx::isValid(_ZoomProg)) bgfx::destroy(_ZoomProg);
 	if (bgfx::isValid(_ShadowProg)) bgfx::destroy(_ShadowProg);
+	if (bgfx::isValid(_CliffWorldProg)) bgfx::destroy(_CliffWorldProg);
+	if (bgfx::isValid(_CliffZoomProg)) bgfx::destroy(_CliffZoomProg);
+	if (bgfx::isValid(_CliffTileProg)) bgfx::destroy(_CliffTileProg);
+	if (bgfx::isValid(_FpsProg)) bgfx::destroy(_FpsProg);
 	if (bgfx::isValid(_ShadowFb)) bgfx::destroy(_ShadowFb);
 	if (bgfx::isValid(_ShadowDepthTex)) bgfx::destroy(_ShadowDepthTex);
 	if (bgfx::isValid(_DummyDepthTex)) bgfx::destroy(_DummyDepthTex);
 	if (bgfx::isValid(_UNodes)) bgfx::destroy(_UNodes);
 	if (bgfx::isValid(_UParams)) bgfx::destroy(_UParams);
+	if (bgfx::isValid(_UFpsMesh)) bgfx::destroy(_UFpsMesh);
 	if (bgfx::isValid(_UShadow)) bgfx::destroy(_UShadow);
 	if (bgfx::isValid(_URamp)) bgfx::destroy(_URamp);
 	if (bgfx::isValid(_ULamps)) bgfx::destroy(_ULamps);
 	if (bgfx::isValid(_ULights)) bgfx::destroy(_ULights);
+	if (bgfx::isValid(_UCliffSun)) bgfx::destroy(_UCliffSun);
+	if (bgfx::isValid(_UCliffSunPage)) bgfx::destroy(_UCliffSunPage);
+	if (bgfx::isValid(_UCliffGround)) bgfx::destroy(_UCliffGround);
+	if (bgfx::isValid(_UCliffGeo)) bgfx::destroy(_UCliffGeo);
+	if (bgfx::isValid(_SCliffSunOcc)) bgfx::destroy(_SCliffSunOcc);
 	if (bgfx::isValid(_SGeom)) bgfx::destroy(_SGeom);
 	if (bgfx::isValid(_SDrawn)) bgfx::destroy(_SDrawn);
 	if (bgfx::isValid(_STile)) bgfx::destroy(_STile);
@@ -6574,6 +8109,10 @@ void GpuMesh_Shutdown(void)
 	_WorldProg = BGFX_INVALID_HANDLE;
 	_ZoomProg = BGFX_INVALID_HANDLE;
 	_TileProg = BGFX_INVALID_HANDLE;
+	_CliffWorldProg = BGFX_INVALID_HANDLE;
+	_CliffZoomProg = BGFX_INVALID_HANDLE;
+	_CliffTileProg = BGFX_INVALID_HANDLE;
+	_FpsProg = BGFX_INVALID_HANDLE;
 	_TileRefused = 0u;
 	_TileOutlines = false;
 	_ShadowProg = BGFX_INVALID_HANDLE;
@@ -6583,10 +8122,17 @@ void GpuMesh_Shutdown(void)
 	_ShadowActive = false;
 	_UNodes = BGFX_INVALID_HANDLE;
 	_UParams = BGFX_INVALID_HANDLE;
+	_UFpsMesh = BGFX_INVALID_HANDLE;
+	_FpsMode = false;
 	_UShadow = BGFX_INVALID_HANDLE;
 	_URamp = BGFX_INVALID_HANDLE;
 	_ULamps = BGFX_INVALID_HANDLE;
 	_ULights = BGFX_INVALID_HANDLE;
+	_UCliffSun = BGFX_INVALID_HANDLE;
+	_UCliffSunPage = BGFX_INVALID_HANDLE;
+	_UCliffGround = BGFX_INVALID_HANDLE;
+	_UCliffGeo = BGFX_INVALID_HANDLE;
+	_SCliffSunOcc = BGFX_INVALID_HANDLE;
 	_SGeom = BGFX_INVALID_HANDLE;
 	_SDrawn = BGFX_INVALID_HANDLE;
 	_STile = BGFX_INVALID_HANDLE;

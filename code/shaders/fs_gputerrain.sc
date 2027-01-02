@@ -297,7 +297,7 @@ SAMPLER2D(s_sunOcc, 12);
 uniform vec4 u_sunShadow[4];
 uniform vec4 u_sunPage;
 // Soft terrain (softterrain.h): x = smooth normal on (0/1), y = sun/sky slope strength,
-// z = unused (0), w = gradient page V start in s_sunOcc (0 when off).
+// z = 3D cliff ground contact AO & scree wash on (0/1, gated on Options.Cliffs3D), w = gradient page V start in s_sunOcc (0 when off).
 uniform vec4 u_softTerrain;
 
 vec2 Sun_Uv(vec2 cells)
@@ -4025,6 +4025,74 @@ void main()
 #else
 		rgb *= 1.0 - ao_dark;
 #endif
+	}
+
+	// Grounded 3D cliff-foot & rear-rim canyon contact occlusion + colluvium/scree transition.
+	// Runs on both TERRAIN_SHEETS and atlas ground (gated on u_softTerrain.z == Options.Cliffs3D).
+	if (u_softTerrain.z > 0.5 && u_terrainParams.w > 0.5 && is_extra < 0.5 && (!water || shorew) && cliff_weight < 0.5
+		&& owner_inside > 0.5 && ramp < 0.5 && !(sun_on && u_edgeFade.y > 6.5 && u_edgeFade.y < 7.5)) {
+		vec2 cg_p = GROUND_AT;
+		float cg_z = is_mesh ? (mesh_h * 104.0) : (lift_levels * 104.0);
+		vec2 cg_warp = 0.14 * vec2(
+			Wc_Noise(cg_p * 2.3 + vec2(3.7, 11.9)) - 0.5,
+			Wc_Noise(cg_p * 2.3 + vec2(17.1, 5.3)) - 0.5);
+		vec2 cg_q = cg_p + cg_warp;
+		float h_f0 = Sun_Fine(cg_q + vec2( 0.82,  0.0));
+		float h_f1 = Sun_Fine(cg_q + vec2(-0.82,  0.0));
+		float h_f2 = Sun_Fine(cg_q + vec2( 0.0,  0.82));
+		float h_f3 = Sun_Fine(cg_q + vec2( 0.0, -0.82));
+		float max_far = max(max(h_f0, h_f1), max(h_f2, h_f3));
+		float min_far = min(min(h_f0, h_f1), min(h_f2, h_f3));
+		float h_here = Sun_Fine(cg_p);
+		if (max_far - cg_z > 105.0 || h_here - cg_z > 32.0 || (cg_z > 150.0 && cg_z - min_far > 110.0)) {
+			float h_n0 = Sun_Fine(cg_q + vec2( 0.28,  0.0));
+			float h_n1 = Sun_Fine(cg_q + vec2(-0.28,  0.0));
+			float h_n2 = Sun_Fine(cg_q + vec2( 0.0,  0.28));
+			float h_n3 = Sun_Fine(cg_q + vec2( 0.0, -0.28));
+			float h_m0 = Sun_Fine(cg_q + vec2( 0.42,  0.42));
+			float h_m1 = Sun_Fine(cg_q + vec2(-0.42,  0.42));
+			float h_m2 = Sun_Fine(cg_q + vec2( 0.42, -0.42));
+			float h_m3 = Sun_Fine(cg_q + vec2(-0.42, -0.42));
+			float max_near = max(max(h_n0, h_n1), max(h_n2, h_n3));
+			float max_mid = max(max(h_m0, h_m1), max(h_m2, h_m3));
+
+			float here_r = smoothstep(32.0, 165.0, h_here - cg_z);
+			float near_r = smoothstep(110.0, 255.0, max_near - cg_z);
+			float mid_r  = smoothstep(125.0, 290.0, max_mid - cg_z);
+			float far_r  = smoothstep(145.0, 330.0, max_far - cg_z);
+
+			float irreg = 0.72 + 0.56 * Wc_Noise(cg_p * 3.1 + vec2(4.7, 13.2));
+			float broad_n = 0.78 + 0.44 * Wc_Noise(cg_p * 1.6 + vec2(21.4, 7.8));
+			float foot_tight = clamp(max(here_r, near_r) * irreg, 0.0, 1.0);
+			float foot_broad = clamp((0.56 * mid_r + 0.44 * far_r) * broad_n, 0.0, 1.0);
+			float foot_ao = clamp(0.40 * foot_tight + 0.20 * foot_broad, 0.0, 0.44) * shore_dry;
+			// Damp gently inside existing sun shadows so deep canyons keep sculptural readability.
+			foot_ao *= (1.0 - 0.55 * sun_shade_ao);
+			float cg_lum = dot(rgb, vec3(0.299, 0.587, 0.114));
+
+			if (foot_ao > 0.002) {
+				float scree_n = 0.65 + 0.70 * Wc_Noise(cg_p * 4.8 + vec2(9.1, 31.6));
+				float scree_w = clamp(max(foot_tight, 0.65 * mid_r) * scree_n, 0.0, 1.0) * shore_dry * (1.0 - u_sunPage.z);
+				if (scree_w > 0.002) {
+					float grit = (Wc_Noise(cg_p * 16.5 + vec2(6.3, 19.8)) - 0.5) * 0.22 * scree_w;
+					rgb = mix(rgb, vec3(cg_lum, cg_lum, cg_lum), 0.30 * scree_w) * (1.0 + grit);
+				}
+#ifdef TERRAIN_SNOW
+				vec3 cg_tint = mix(vec3(1.0, 1.0, 1.0), vec3(1.06, 1.0, 0.84), u_sunPage.z);
+				float snow_k = mix(1.0, 0.55, u_sunPage.z);
+				rgb *= clamp(vec3(1.0, 1.0, 1.0) - cg_tint * (foot_ao * snow_k), 0.35, 1.0);
+#else
+				rgb *= clamp(1.0 - foot_ao, 0.42, 1.0);
+#endif
+			} else if (cg_z > 150.0 && u_sunPage.z < 0.5) {
+				float min_near = min(min(h_n0, h_n1), min(h_n2, h_n3));
+				float min_mid = min(min(h_m0, h_m1), min(h_m2, h_m3));
+				float drop_n = smoothstep(130.0, 290.0, cg_z - min_near);
+				float drop_m = smoothstep(160.0, 340.0, cg_z - min_mid);
+				float lip_w = clamp((0.65 * drop_n + 0.35 * drop_m) * (0.68 + 0.64 * Wc_Noise(cg_p * 3.4 + vec2(17.3, 5.1))), 0.0, 1.0) * shore_dry;
+				rgb = mix(rgb, vec3(cg_lum, cg_lum, cg_lum), 0.14 * lip_w) * (1.0 - 0.11 * lip_w);
+			}
+		}
 	}
 
 	float out_a = 0.0;	// Only written while the water treatment is on (WRITE_A); 0 = no water.

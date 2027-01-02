@@ -22,6 +22,7 @@ namespace ModelAhead {
 constexpr float REACH = 2.0f;			// Screens round the view whose models are kept loaded. What lies farther off comes when nothing else is to do.
 constexpr int SLICE = 32;				// Things looked at in one picture.
 constexpr double PAUSE = 0.25;			// Seconds from the start of one round to that of the next.
+constexpr double HURRY_PAUSE = 0.10;	// Minimum seconds before a hurry restart, preventing per-frame scan/sort spins.
 constexpr float JUMP = 0.25f;			// Screens the view may move before the round begins anew about the new place.
 
 struct Spot
@@ -67,12 +68,20 @@ public:
 		if (std::max(across, down) > JUMP) {
 			return true;
 		}
-		return Next >= Spots.size() && (hurry || now - Since >= PAUSE);
+		if (Next < Spots.size()) {
+			return false;
+		}
+		if (StoppedEarly) {
+			// Backpressure stopped this round early: never spin-restart immediately on hurry.
+			return (now - Since) >= PAUSE;
+		}
+		return hurry ? ((now - Since) >= HURRY_PAUSE) : ((now - Since) >= PAUSE);
 	}
 
 	void Begin(double now, int view_x, int view_y, int width, int height)
 	{
 		Begun = true;
+		StoppedEarly = false;
 		Since = now;
 		X = view_x;
 		Y = view_y;
@@ -94,13 +103,15 @@ public:
 		});
 	}
 
-	// Up to SLICE more; each(spot) looks at one and says whether to go on. False ends the round.
+	// Up to SLICE more; each(spot) looks at one and says whether to go on. False ends the round with backpressure cooldown.
 	template<class Each>
 	void Go_On(Each && each)
 	{
 		for (int i = 0; i < SLICE && Next < Spots.size(); ++i) {
 			if (!each(Spots[Next++])) {
+				StoppedEarly = true;
 				Next = Spots.size();
+				break;
 			}
 		}
 	}
@@ -111,6 +122,7 @@ private:
 	double Since = 0.0;
 	int X = 0, Y = 0, Width = 0, Height = 0;
 	bool Begun = false;
+	bool StoppedEarly = false;
 };
 
 }	// namespace ModelAhead

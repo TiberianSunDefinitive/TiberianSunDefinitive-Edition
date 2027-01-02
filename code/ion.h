@@ -146,6 +146,11 @@ class IonStormClass
 		static void Weather_Script_Lighting(int ambient);		// Sim: a mission trigger set the ambient light.
 		static int Sim_Darkness(void);							// Sim: 0 day .. 1024 night, pure function of Frame.
 		static int Sim_Night_Penalty(void);						// Sim: Sim_Darkness scaled by tonight's moon (0 .. 1280, light model 3), for the night accuracy penalty.
+		static bool Sim_Day_Phase(int & day_u, bool & running);	// Sim: day phase 0..65535 ignoring _BenchDayU; false without day-night clock.
+		static int Sim_Hour_Minutes(void);						// Sim: time of day 0..1439 ignoring _BenchDayU (720 without clock).
+		static int Sim_Cloud_Level(void);						// Sim: cloud cover 0..1024, pure integer function of Frame and weather config.
+		static int Sim_Morning_Fog_Level(void);					// Sim: deterministic fog veil 0..1024, pure integer ignoring _BenchDayU.
+		static int Sim_Weather_System_Type(void);				// Sim: active weather system kind (0=clear..6=storm), pure integer.
 		static int Sim_Dust_Level(void);						// Sim: dust storm 0..1024, pure function of Frame, weather seed and [Weather].
 		static int Sim_Blizzard_Level(void);					// Sim: blizzard 0..1024 on snow theaters (0 otherwise).
 		static int Sim_Sight_Range(int sight);					// Sim: sight range in cells after the dust storm reduction.

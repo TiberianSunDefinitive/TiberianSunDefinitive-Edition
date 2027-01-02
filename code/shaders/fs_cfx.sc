@@ -4003,8 +4003,10 @@ void main()
 		// Gas cloud, Modern HD look (G2 + G1 + G3 + G4):
 		//   p1 < 1.5  -> Layer 0: ground-hugging miasma skirt + night-adaptive emerald seam glow (darkness = p1)
 		//   p1 >= 1.5 -> Layer 1: dark light-absorbing Viridian core + backlit chartreuse wisps + caustic filaments (darkness = p1 - 2)
-		float layer = step(1.5, p1);
-		float darkness = clamp(p1 - layer * 2.0, 0.0, 1.0);
+		// The plume study carries a separate phase in p2 and local release strength in p4.
+		bool fluid = p1 >= 4.0;
+		float layer = fluid ? floor(p1 * 0.5) - 2.0 : step(1.5, p1);
+		float darkness = clamp(p1 - layer * 2.0 - (fluid ? 4.0 : 0.0), 0.0, 1.0);
 		float wang = (seed - 0.5) * 6.2831853;
 		vec2 wind = vec2(cos(wang), sin(wang));
 		vec2 sun2 = vec2(cos(p3), sin(p3));
@@ -4036,7 +4038,60 @@ void main()
 		vec3 out_rgb = vec3(0.0, 0.0, 0.0);
 		float out_a = 0.0;
 
-		if (layer < 0.5) {
+		if (fluid) {
+			float pulse = v_texcoord2.w;
+			float airborne = step(0.5, layer);
+			float jet = step(1.5, layer);
+			float phase = p2;
+			float speed = 0.80 + 0.24 * sin(phase * 3.0);
+			float clock_s = t * speed;
+			float drift = clock_s * 0.71 + phase;
+			vec2 side = vec2(wind.y, -wind.x);
+			vec2 axis = vec2(cos(phase), sin(phase) * 0.54 - 0.64);
+			vec2 u = p - wind * (0.08 + pulse * 0.12) * (0.4 - p.y);
+			u -= jet * axis * 0.27;
+			// Shear the upper edge while the foot stays on its damage cell.
+			float height = smoothstep(-0.85, 0.7, -p.y);
+			u -= side * (0.08 * sin(drift + p.y * 3.1) * height);
+			vec2 flow = wind * mix(0.32, 0.19, airborne) - vec2(0.0, 0.38 * airborne);
+			vec2 q = u * mix(vec2(2.05, 1.65), vec2(1.8, 2.3), airborne) + vec2(phase * 3.7, phase * 2.1);
+			vec2 v = q - flow * clock_s;
+			vec2 warp = vec2(Fbm(v * 0.89 + vec2(3.1, clock_s * 0.14)), Fbm(v * 0.81 + vec2(5.3 - clock_s * 0.12, 2.4))) - 0.5;
+			vec2 curl = vec2(warp.y, -warp.x);
+			vec2 spun = v + 1.45 * curl + 0.48 * warp;
+			float body = Fbm(spun);
+			float lace = Fbm(2.5 * spun - 1.65 * curl + side * clock_s * 0.27);
+			float lit = Fbm(spun + vec2(sun2.x, -sun2.y) * 0.24);
+			vec2 l = u + 0.34 * curl;
+			float a = drift + 0.48 * sin(phase + clock_s * 0.97);
+			vec2 c0 = vec2(0.22 * sin(a), 0.12 + 0.14 * cos(1.1 * a));
+			vec2 c1 = vec2(-0.31 + 0.15 * cos(1.37 * a), -0.15 + 0.24 * sin(1.19 * a));
+			vec2 c2 = vec2(0.29 + 0.17 * cos(0.83 * a), -0.11 - 0.22 * sin(1.57 * a));
+			float mound = min(length(l - c0) * 0.93, min(length(l - c1) * 1.24, length(l - c2) * 1.32));
+			float dist = mix(length(l * vec2(0.87, 1.02)), mound, airborne);
+			float local = dist + (0.5 - body) * 0.83 + (0.5 - lace) * 0.36 + age * 0.25;
+			float edge = 1.0 - smoothstep(0.06, 0.84, local);
+			float tear = smoothstep(0.16 + age * 0.48, 0.76 + age * 0.18, 0.68 * body + 0.32 * lace + 0.28 * edge);
+			float dense = edge * tear;
+			// Two staggered wisps peel off, advect and vanish at the top of the volume.
+			float fringe = 0.0;
+			for (int j = 0; j < 2; ++j) {
+				float f = fract(0.32 * clock_s + 0.127 * phase + float(j) * 0.5);
+				vec2 centre = wind * (0.12 + 0.39 * f) + vec2(0.23 * sin(drift + f * 4.0 + float(j) * 2.0), -0.76 * f);
+				float strand = length((l - centre) * vec2(1.24, 0.76)) + 0.34 * (0.5 - lace);
+				fringe += (1.0 - smoothstep(0.02, 0.33, strand)) * f * (1.0 - f) * 1.9;
+			}
+			fringe *= airborne * (1.0 - jet) * (1.0 - age);
+			float shade = clamp(0.43 + (body - lit) * 1.92 - 0.33 * p.y + 0.28 * lace, 0.0, 1.0);
+			float rim = smoothstep(0.04, 0.54, dense) * (1.0 - smoothstep(0.36, 0.95, dense)) * shade;
+			vec3 deep = col * vec3(0.20, 0.32, 0.28);
+			vec3 light = col * vec3(1.23, 1.04, 0.76) + vec3(0.09, 0.075, 0.015);
+			vec3 gas = mix(deep, light, clamp((0.23 + 0.66 * shade) * (1.0 - 0.78 * dense) + 0.34 * rim, 0.0, 1.0));
+			gas += vec3(0.16, 0.30, 0.08) * darkness * (rim + 0.28 * dense);
+			gas = mix(gas, light * 1.16, clamp(jet * 0.82 + 0.48 * fringe, 0.0, 1.0));
+			out_a = min(0.81, (dense + 0.65 * fringe) * v_color0.a * (1.02 + 0.37 * jet)) * frame * depth_fade;
+			out_rgb = gas * out_a;
+		} else if (layer < 0.5) {
 			// Layer 0: stratified ground-hugging miasma stretched in the 2:1 ground plane.
 			vec2 wp = vec2(p2, v_texcoord2.w) + vec2(p.x * p0, p.y * p0 * 0.55);
 			vec2 q = wp * vec2(0.036, 0.068) - wind * (0.055 * t);

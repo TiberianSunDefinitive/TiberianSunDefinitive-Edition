@@ -12,6 +12,7 @@
 #include "building3d.h"
 #include "damagefx.h"
 #include "draw.h"
+#include "frameprof.h"
 #include "globals.h"
 #include "gpumesh.h"
 #include "gpusprite.h"
@@ -96,7 +97,8 @@ namespace {
 
 	bool _Wanted[FAMILY_COUNT];						// There is one on the map.
 	bool _Ready[FAMILY_COUNT];
-	char const * _Ending = "";						// Building3D::Bridge_Ending.
+	char const * _ActiveEnding[FAMILY_COUNT] = { "", "", "" };
+	bool _HasActive[FAMILY_COUNT] = {};
 	bool _Stale = true;
 
 
@@ -122,22 +124,28 @@ namespace {
 	}
 
 
+	void Name_Piece(GpuMeshInstance & inst, int family, PieceType piece, char const * ending)
+	{
+		std::snprintf(inst.Name, sizeof(inst.Name), "BR3D_%s_%s%s", _Families[family].Prefix, _PieceNames[piece], ending);
+		std::snprintf(inst.Path, sizeof(inst.Path), "%s_%s%s.TSM", _Families[family].Prefix, _PieceNames[piece], ending);
+	}
+
+
 	void Name_Piece(GpuMeshInstance & inst, int family, PieceType piece)
 	{
-		std::snprintf(inst.Name, sizeof(inst.Name), "BR3D_%s_%s%s", _Families[family].Prefix, _PieceNames[piece], _Ending);
-		std::snprintf(inst.Path, sizeof(inst.Path), "%s_%s%s.TSM", _Families[family].Prefix, _PieceNames[piece], _Ending);
+		Name_Piece(inst, family, piece, _ActiveEnding[family]);
 	}
 
 
 	/*
-	 * Is every model of the family there? Asks for all of them, so that none is thrown out for having been off the view.
+	 * Is every model of the family there for this theater/snow ending? Asks for all of them, so that none is thrown out for having been off the view.
 	 */
-	bool Family_Loaded(int family)
+	bool Family_Loaded(int family, char const * ending)
 	{
 		bool all = true;
 		GpuMeshInstance inst;
 		for (int piece = 0; piece < PIECE_COUNT; piece++) {
-			Name_Piece(inst, family, PieceType(piece));
+			Name_Piece(inst, family, PieceType(piece), ending);
 			all = GpuMesh_Has_Bridge(inst.Name, inst.Path) && all;
 		}
 		return(all);
@@ -233,6 +241,8 @@ void LowBridge3D::Read_Map(void)
 {
 	_Stale = true;
 	std::fill(std::begin(_Ready), std::end(_Ready), false);
+	std::fill(std::begin(_ActiveEnding), std::end(_ActiveEnding), "");
+	std::fill(std::begin(_HasActive), std::end(_HasActive), false);
 }
 
 
@@ -242,10 +252,11 @@ void LowBridge3D::Preload_Scenario(void)
 		return;
 	}
 	Find_Families();
-	_Ending = Building3D::Bridge_Ending("LOBRDG01");
+	char const * const target = Building3D::Bridge_Ending("LOBRDG01");
 	for (int family = 0; family < FAMILY_COUNT; family++) {
-		if (_Wanted[family]) {
-			Family_Loaded(family);
+		if (_Wanted[family] && Family_Loaded(family, target)) {
+			_ActiveEnding[family] = target;
+			_HasActive[family] = true;
 		}
 	}
 }
@@ -258,9 +269,22 @@ void LowBridge3D::Update(void)
 		return;
 	}
 	Find_Families();
-	_Ending = Building3D::Bridge_Ending("LOBRDG01");
+	char const * const target = Building3D::Bridge_Ending("LOBRDG01");
+	bool const room = GpuMesh_Remaining_Room() >= ROOM_WANTED;
 	for (int family = 0; family < FAMILY_COUNT; family++) {
-		_Ready[family] = _Wanted[family] && Family_Loaded(family) && GpuMesh_Remaining_Room() >= ROOM_WANTED;
+		if (!_Wanted[family]) {
+			continue;
+		}
+		if (Family_Loaded(family, target)) {
+			_ActiveEnding[family] = target;
+			_HasActive[family] = true;
+			_Ready[family] = room;
+		} else if (_HasActive[family] && std::strcmp(_ActiveEnding[family], target) != 0
+			&& Family_Loaded(family, _ActiveEnding[family])) {
+			// Keep summer/previous 3D low bridge resident as stand-in until all target (_W) pieces load, then swap atomically.
+			_Ready[family] = room;
+			FrameProf::Add(FrameProf::S_V_Mesh_Standin_Stage, 1.0);
+		}
 	}
 }
 

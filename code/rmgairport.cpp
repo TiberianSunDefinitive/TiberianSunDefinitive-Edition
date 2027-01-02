@@ -298,9 +298,11 @@ void RMG_Lay_Airports(unsigned terrain_seed)
 			if (a.X0 != b.X0) return(a.X0 < b.X0);
 			return(a.Y0 < b.Y0);
 		};
-		auto search = [&](bool gaps) {
+		auto search = [&](bool gaps, bool compact_tokyo) {
 			for (Axis const axis : axes) {
-				Blueprint const bp = RMGAirport::Compose_Blueprint(kind, axis, Cfg.Theme);
+				Blueprint const bp = compact_tokyo
+					? RMGAirport::Compose_Tokyo_Compact_Strip(axis)
+					: RMGAirport::Compose_Blueprint(kind, axis, Cfg.Theme);
 				for (int y0 = min_y + 3; y0 + bp.Height + 3 <= max_y; y0 += gaps ? 1 : 2) {
 					for (int x0 = min_x + 3; x0 + bp.Width + 3 <= max_x; x0 += gaps ? 1 : 2) {
 						if (gaps && ((x0 - min_x - 3) & 1) == 0 && ((y0 - min_y - 3) & 1) == 0) continue;
@@ -400,13 +402,18 @@ void RMG_Lay_Airports(unsigned terrain_seed)
 				}
 			}
 		};
-		search(false);
-		if (candidates.empty()) search(true);
+		search(false, false);
+		if (candidates.empty()) search(true, false);
 		Archetype const smaller = RMGAirport::Smaller_Strip(Cfg, kind);
 		if (candidates.empty() && smaller != kind) {
 			kind = smaller;
-			search(false);
-			if (candidates.empty()) search(true);
+			search(false, false);
+			if (candidates.empty()) search(true, false);
+		}
+		if (candidates.empty() && Cfg.Theme == RMGAirport::Style::TOKYO) {
+			kind = Archetype::BUSH;
+			search(false, true);
+			if (candidates.empty()) search(true, true);
 		}
 
 		if (candidates.empty()) {

@@ -30,6 +30,12 @@ static std::string UserDirectory;
 static std::string DeploymentProjectName;
 static std::string DeploymentProjectVersion;
 static std::string ConfiguredSavedGamesFolder;
+static std::string DeploymentMoviesDirectory;
+static std::string DeploymentUpdaterFeedUrl;
+static std::string DeploymentUpdaterChannel;
+static std::string DeploymentUpdaterDismissedVersion;
+static bool DeploymentUpdaterHasAutoCheck = false;
+static bool DeploymentUpdaterAutoCheck = true;
 
 /*
  * The folders a deployment's files are looked for in when no configuration names any. A
@@ -274,6 +280,12 @@ void Init_Search_Folders(void)
 	DeploymentProjectName.clear();
 	DeploymentProjectVersion.clear();
 	ConfiguredSavedGamesFolder.clear();
+	DeploymentMoviesDirectory.clear();
+	DeploymentUpdaterFeedUrl.clear();
+	DeploymentUpdaterChannel.clear();
+	DeploymentUpdaterDismissedVersion.clear();
+	DeploymentUpdaterHasAutoCheck = false;
+	DeploymentUpdaterAutoCheck = true;
 
 	for (char const * probe : ConfigProbes) {
 		std::string const name = home + probe + ConfigName;
@@ -299,6 +311,9 @@ void Init_Search_Folders(void)
 				DebugString("[GameDirs] Ignoring invalid %s value: %s.\n", key, raw_save_dir.c_str());
 			}
 		}
+		if (ini.Is_Present("Directories", "Movies")) {
+			DeploymentMoviesDirectory = Trim_Path(ini.Get_String("Directories", "Movies"));
+		}
 		if (ini.Is_Present("Deployment", "ProjectName")) {
 			DeploymentProjectName = DeployBrand::Sanitize_Field(
 				ini.Get_String("Deployment", "ProjectName").c_str(),
@@ -308,6 +323,31 @@ void Init_Search_Folders(void)
 			DeploymentProjectVersion = DeployBrand::Sanitize_Field(
 				ini.Get_String("Deployment", "ProjectVersion").c_str(),
 				DeployBrand::MAX_VERSION_LEN);
+		}
+		auto read_updater_key = [&](char const * key, char const * & sec) -> bool {
+			if (ini.Is_Present("Updater", key)) {
+				sec = "Updater";
+				return(true);
+			}
+			if (ini.Is_Present("Update", key)) {
+				sec = "Update";
+				return(true);
+			}
+			return(false);
+		};
+		char const * updater_section = nullptr;
+		if (read_updater_key("UpdateFeedURL", updater_section)) {
+			DeploymentUpdaterFeedUrl = ini.Get_String(updater_section, "UpdateFeedURL");
+		}
+		if (read_updater_key("UpdateChannel", updater_section)) {
+			DeploymentUpdaterChannel = ini.Get_String(updater_section, "UpdateChannel");
+		}
+		if (read_updater_key("DismissedUpdateVersion", updater_section)) {
+			DeploymentUpdaterDismissedVersion = ini.Get_String(updater_section, "DismissedUpdateVersion");
+		}
+		if (read_updater_key("AutoCheckUpdates", updater_section)) {
+			DeploymentUpdaterHasAutoCheck = true;
+			DeploymentUpdaterAutoCheck = ini.Get_Bool(updater_section, "AutoCheckUpdates", true);
 		}
 		std::string const brand = DeployBrand::Format_Diagnostic_Label(DeploymentProjectName, DeploymentProjectVersion);
 		if (!brand.empty()) {
@@ -357,9 +397,45 @@ std::string const & Deployment_Saved_Games_Folder(void)
 }
 
 
+std::string const & Deployment_Movies_Directory(void)
+{
+	return(DeploymentMoviesDirectory);
+}
+
+
 std::string Deployment_Window_Title(void)
 {
 	return(DeployBrand::Format_Window_Title(DeploymentProjectName, DeploymentProjectVersion));
+}
+
+
+std::string const & Deployment_Updater_Feed_Url(void)
+{
+	return(DeploymentUpdaterFeedUrl);
+}
+
+
+std::string const & Deployment_Updater_Channel(void)
+{
+	return(DeploymentUpdaterChannel);
+}
+
+
+std::string const & Deployment_Updater_Dismissed_Version(void)
+{
+	return(DeploymentUpdaterDismissedVersion);
+}
+
+
+bool Deployment_Updater_Has_Auto_Check(void)
+{
+	return(DeploymentUpdaterHasAutoCheck);
+}
+
+
+bool Deployment_Updater_Auto_Check(void)
+{
+	return(DeploymentUpdaterAutoCheck);
 }
 
 

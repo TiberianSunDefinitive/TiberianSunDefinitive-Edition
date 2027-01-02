@@ -70,6 +70,7 @@
 #include "misc.h"
 #include "moveprev.h"
 #include "observerzoom.h"
+#include "fpscamera.h"
 #include "ordermode.h"
 #include "zoomview.h"
 #include "overtype.h"
@@ -699,6 +700,13 @@ void ScrollClass::Scroll_AI(void)
 	}
 	_LastScrollPollTime = now;
 
+	// While FPS perspective view is active, suppress tactical hover, edge scrolling, and RTS key scrolling.
+	if (FpsCamera::Active()) {
+		_KeyScrollState.Reset();
+		HoverObject = NULL;
+		return;
+	}
+
 	// An overlay that has the mouse also has the screen edge, so neither scrolling nor hover orders run; nor while a
 	// HUD wheel is open.
 	if (Overlay_Is_Active() || Hud_Wheel_Is_Open()) {
@@ -816,6 +824,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 	// Capture loss or modal cancellation must always drop an in-flight drag, even if a dialog
 	// opened or TacticalActive/IgnoreInput flipped before the message arrived.
 	if (message == WM_CANCELMODE || (message == WM_CAPTURECHANGED && ((HWND)lParam) != MainWindow)) {
+		FpsCamera::Handle_Capture_Lost();
 		_ClickDbl.Capture_Lost(message == WM_CANCELMODE, message == WM_CAPTURECHANGED && ((HWND)lParam) != NULL, IsMouseDown);
 		_LeftMaxSlipSq = 0;
 		if (IsMouseDown || IsDragOperation || IsCoastScrollAllowed || IsRubberBand || IsTentative || DraggedWaypoint != NULL) {
@@ -852,6 +861,19 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 
 	if (IgnoreInput && message != WM_CAPTURECHANGED) {
 		_ClickDbl.Clear();
+		return;
+	}
+
+	// While FPS perspective view is active, route mouse drag-look to FpsCamera and block RTS orders.
+	if (FpsCamera::Active()) {
+		UINT fps_msg = message;
+		if (fps_msg == WM_LBUTTONDBLCLK) fps_msg = WM_LBUTTONDOWN;
+		else if (fps_msg == WM_RBUTTONDBLCLK) fps_msg = WM_RBUTTONDOWN;
+		if (fps_msg == WM_LBUTTONDOWN || fps_msg == WM_RBUTTONDOWN
+			|| fps_msg == WM_LBUTTONUP || fps_msg == WM_RBUTTONUP || fps_msg == WM_MOUSEMOVE) {
+			POINTS pts = MAKEPOINTS(lParam);
+			FpsCamera::Handle_Mouse_Message(fps_msg, pts.x, pts.y, 0);
+		}
 		return;
 	}
 

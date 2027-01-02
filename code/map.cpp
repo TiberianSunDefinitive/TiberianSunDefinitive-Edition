@@ -63,6 +63,7 @@
 #include "lowbridge.h"
 
 #include "map.h"
+#include "mainthread.h"
 #include "rulegate.h"
 #include "shiploco_rules.h"
 #include "zonefill.h"
@@ -140,6 +141,7 @@
 
 #include "announcewatch.h"
 #include "cliffcollapse.h"
+#include "cliff3d.h"
 #include "gputerrain.h"
 #include "halfcliff.h"
 #include "icefx.h"
@@ -513,6 +515,7 @@ CellClass & MapClass::operator[](Coord const & coord) const
 		return(*Array[cellnum]);
 	}
 
+	MAIN_THREAD_ASSERT("MapClass::BlubCell");
 	BlubCell.CellID = Cell(x, y);
 	return(BlubCell);
 };
@@ -533,6 +536,7 @@ CellClass & MapClass::operator[](Cell const & cell) const
 		return(*Array[cellnum]);
 	}
 
+	MAIN_THREAD_ASSERT("MapClass::BlubCell");
 	BlubCell.CellID = cell;
 	return(BlubCell);
 };
@@ -10288,6 +10292,7 @@ void MapClass::Collapse_Cliff(CellClass * cptr)
 		return;
 	}
 
+	Cliff3D::Read_Map();
 	CliffFX::Collapse_Begin(cptr);	// Render only: keeps the intact face for the collapse effect; touches no game state.
 
 	if (is_breakable) {

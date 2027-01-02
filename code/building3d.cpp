@@ -30,8 +30,10 @@
 #include "collapsefx.h"
 #include "cloak.h"
 #include "dbgprint.h"
+#include "drawcull.h"
 #include "factory.h"
 #include "fly.h"
+#include "frameprof.h"
 #include "foundryart.h"
 #include "foundrylogic.h"
 #include "gamedirs.h"
@@ -55,18 +57,21 @@ bool GpuMesh_Has_Large_Budget(void);
 #include "ion.h"
 #include "lamppost.h"
 #include "lightcon.h"
+#include "mainthread.h"
 #include "map.h"
 #include "meshbuilding.h"
 #include "meshclip.h"
 #include "meshwreck.h"
 #include "missionpreload.h"
 #include "modelahead.h"
+#include "observerzoom.h"
 #include "options.h"
 #include "piecefx.h"
 #include "renderinterp.h"
 #include "rules.h"
 #include "scenario.h"
 #include "scheme.h"
+#include "streamsched.h"
 #include "structfx.h"
 #include "shapeset.h"
 #include "signpicture.h"
@@ -220,6 +225,21 @@ struct TrackedBuilding
 	int LastArmValue = 0;
 	std::string NodeNames[GpuMeshPose::RIG_NODES_MAX];
 	GpuMeshPose::Mat34 World[GpuMeshPose::RIG_NODES_MAX];
+	struct CachedNodes
+	{
+		int8_t Hull = -1;
+		int8_t Radar = -1;
+		int8_t Bay[4] = { -1, -1, -1, -1 };
+		int8_t Lamp = -1;
+		int8_t DoorSlat0 = -1;
+		int8_t ArchDoor = -1;
+		int8_t Dome = -1;
+		int8_t Cannon = -1;
+		int8_t MissileR = -1;
+		int8_t PitVapor = -1;
+		int8_t FlareFlame = -1;
+		int8_t Cloth = -1;
+	} Nodes;
 	unsigned LastDrawSerial = 0u;
 	AnimTypeClass const * SignTypes[GpuMeshInstance::SIGNS_MAX] = {};	// The signs that its wall showed last, by the slot of their animation,
 	unsigned SignPicture = 0u;		// and when.
@@ -254,6 +274,30 @@ struct TrackedBuilding
 			}
 		}
 		return -1;
+	}
+
+	void Refresh_Node_Cache(void)
+	{
+		Nodes = CachedNodes{};
+		for (int i = 0; i < NodeCount; ++i) {
+			std::string const & n = NodeNames[i];
+			int8_t const idx = int8_t(i);
+			if (n == "hull") Nodes.Hull = idx;
+			else if (n == "radar") Nodes.Radar = idx;
+			else if (n == "bay_0") Nodes.Bay[0] = idx;
+			else if (n == "bay_1") Nodes.Bay[1] = idx;
+			else if (n == "bay_2") Nodes.Bay[2] = idx;
+			else if (n == "bay_3") Nodes.Bay[3] = idx;
+			else if (n == "lamp") Nodes.Lamp = idx;
+			else if (n == "door_slat_0") Nodes.DoorSlat0 = idx;
+			else if (n == "arch_door") Nodes.ArchDoor = idx;
+			else if (n == "dome") Nodes.Dome = idx;
+			else if (n == "cannon") Nodes.Cannon = idx;
+			else if (n == "missile_r") Nodes.MissileR = idx;
+			else if (n == "pit_vapor") Nodes.PitVapor = idx;
+			else if (n == "flare_flame") Nodes.FlareFlame = idx;
+			else if (n == "cloth") Nodes.Cloth = idx;
+		}
 	}
 };
 
@@ -421,6 +465,7 @@ int Eval_Cover_Frame(CoverFrame & frame, Coord const & place, int target_id, flo
 
 void Prune_Tracked(unsigned cur_pic)
 {
+	MAIN_THREAD_ASSERT("Building3D::_Tracked");
 	static unsigned swept = ~0u;
 	if (swept == cur_pic || _Tracked.size() <= 2048u) {
 		return;
@@ -725,7 +770,7 @@ void Draw_Airstrip_Fixtures(TrackedBuilding const & tb, bool lights)
 {
 	using namespace GpuMeshBuilding;
 	if (!tb.Powered) return;
-	int const hull = tb.Find_Node("hull");
+	int const hull = tb.Nodes.Hull;
 	if (hull < 0) return;
 	float const time = float(std::fmod(RenderInterp::Game_Seconds(), 3600.0));
 	auto lamp = [&](int node, float x, float y, float z, float r, float g, float b, float strength, float reach,
@@ -787,11 +832,10 @@ void Draw_Airstrip_Fixtures(TrackedBuilding const & tb, bool lights)
 	static constexpr float NOD_ARCH_Z[11] = {
 		3.69f, 6.49f, 9.00f, 11.28f, 13.50f, 15.03f, 13.50f, 11.28f, 9.00f, 6.49f, 3.69f
 	};
-	static char const * const BAY_NAMES[4] = { "bay_0", "bay_1", "bay_2", "bay_3" };
 	for (int b_idx = 0; b_idx < 4; ++b_idx) {
 		AirstripStripMode const mode = tb.BayStripMode[b_idx];
 		if (mode == AirstripStripMode::Off || tb.BayLift[b_idx] <= 0.05f) continue;
-		int const bay_node = tb.Find_Node(BAY_NAMES[b_idx]);
+		int const bay_node = tb.Nodes.Bay[b_idx];
 		if (bay_node < 0) continue;
 		float sr = 0.0f, sg = 0.0f, sb = 0.0f;
 		strip_rgb(mode, sr, sg, sb);
@@ -854,13 +898,13 @@ void Draw_Airstrip_Fixtures(TrackedBuilding const & tb, bool lights)
 		float const spire_pulse = 0.35f + 0.65f * Work_Blink(time, 0.7f);
 		lamp(hull, (90.8f - 325.0f) * S, (306.75f - 162.5f) * S, 97.3f * S, tb.HouseRGB[0], tb.HouseRGB[1], tb.HouseRGB[2], 0.48f * spire_pulse, 60.0f, 3.0f, 2.2f);
 		lamp(hull, (147.2f - 325.0f) * S, (306.75f - 162.5f) * S, 83.6f * S, tb.HouseRGB[0], tb.HouseRGB[1], tb.HouseRGB[2], 0.48f * spire_pulse, 60.0f, 3.0f, 2.2f);
-		int const rad = tb.Find_Node("radar");
+		int const rad = tb.Nodes.Radar;
 		if (rad >= 0) {
 			lamp(rad, 0.0f, 0.0f, 11.5f * S, tb.HouseRGB[0], tb.HouseRGB[1], tb.HouseRGB[2], 0.46f * Work_Blink(time, 1.4f), 65.0f, 2.6f, 1.9f);
 		}
 	} else {
 		constexpr float S = AIRSTRIP_MODEL_SCALE;
-		int const rad = tb.Find_Node("radar");
+		int const rad = tb.Nodes.Radar;
 		if (rad >= 0) {
 			lamp(rad, 0.0f, 0.0f, 6.0f, 1.0f, 0.74f, 0.22f, 0.55f * Work_Blink(time, 1.4f), 90.0f, 2.8f, 2.0f);
 		}
@@ -871,7 +915,7 @@ void Draw_Airstrip_Fixtures(TrackedBuilding const & tb, bool lights)
 }
 
 
-bool Has_Full_Custom_Lights_Id(std::string const & id)
+bool Has_Full_Custom_Lights_Id(std::string_view id)
 {
 	return id == "GADEPT" || id == "GAWEAP" || id == "NAWEAP" || id == "GAFIRE"
 		|| id == "NAPULS" || id == "NAREFN" || id == "NAWAST" || id == "NARADR"
@@ -946,15 +990,15 @@ void Ensure_Manifest(void)
 	}
 	std::set<std::string> by_faction;
 	for (auto const & [id, entry] : _Entries) {
-		if (id.find("__") != std::string::npos) by_faction.insert(GpuMeshBuilding::Base_Building_Id(id));
+		if (id.find("__") != std::string::npos) by_faction.insert(entry.BaseId);
 	}
 	for (auto & [id, entry] : _Entries) {
-		entry.IsByFaction = by_faction.count(GpuMeshBuilding::Base_Building_Id(id)) != 0;
+		entry.IsByFaction = by_faction.count(entry.BaseId) != 0;
 	}
 	// The same building under another emblem (GAPILE_CN) has the lamps of the plain one: without them its signals would be gone, as the
 	// 1999 animations that carried them stay away from every model of that building.
 	for (auto & [id, entry] : _Entries) {
-		auto const plain = _Entries.find(GpuMeshBuilding::Base_Building_Id(id));
+		auto const plain = _Entries.find(entry.BaseId);
 		if (plain == _Entries.end() || &plain->second == &entry || plain->second.OffsetX != entry.OffsetX || plain->second.OffsetY != entry.OffsetY) continue;
 		if (entry.Scale == 1.0f && plain->second.Scale != 1.0f) {
 			entry.Scale = plain->second.Scale;
@@ -1020,7 +1064,7 @@ GpuMeshBuilding::BuildingManifestEntry const * Of_Faction(GpuMeshBuilding::Build
 	if (e == nullptr || !e->IsByFaction || house == nullptr || house->Class == nullptr) {
 		return e;
 	}
-	std::string const base_id = GpuMeshBuilding::Base_Building_Id(e->Id);
+	std::string const & base_id = e->BaseId;
 	auto const own = [&base_id](char const * faction) {
 		return Find_Entry_By_Name(GpuMeshBuilding::Faction_Id(base_id, faction).c_str());
 	};
@@ -1473,7 +1517,7 @@ bool Fill_And_Add_Mesh(std::string const & filename, std::string const & night_f
 			world[i] = (p >= 0 && p < i) ? GpuMeshPose::Multiply(world[p], local) : local;
 		}
 	} else {
-		GpuMeshBuilding::Evaluate_Building_Nodes(entry.Id, node_count, parents, pivots, names, pose_in, world);
+		GpuMeshBuilding::Evaluate_Building_Nodes_Base(entry.BaseId, entry.HasKinematics, node_count, parents, pivots, names, pose_in, world);
 	}
 
 	GpuMeshInstance inst;
@@ -1548,7 +1592,7 @@ bool Fill_And_Add_Mesh(std::string const & filename, std::string const & night_f
 			inst.PartBelts[0] = banner ? -float(i + 1) : float(i + 1);
 			// Whole wave cycles are dropped on the unwrapped clock, so the phase never jumps. As in the pictures of 1999: CAARMR_A waves once
 			// in its 10, GAPILE_C in its 6 and more slowly on a damaged building. The banner on a held house keeps the pace of GAPILE_C.
-			bool const barracks = GpuMeshBuilding::Base_Building_Id(entry.Id) == "GAPILE";
+			bool const barracks = entry.BaseId == "GAPILE";
 			double const waves = entry.Id == "CAARMR" ? 0.75 : (barracks || is_guard ? (float(building.HealthRatio) <= 0.5f ? 0.43 : 0.625) : 0.85);
 			inst.PartBelts[1] = GpuMeshBuilding::TAU_F * float(std::fmod(RenderInterp::Seen_Seconds() * waves, 1.0)) + float(building.Fetch_ID() & 31);
 			break;
@@ -1565,8 +1609,10 @@ bool Fill_And_Add_Mesh(std::string const & filename, std::string const & night_f
 	if (lift_px != 0) {
 		for (int i = 0; i < node_count; ++i) world[i].M[11] += float(lift_px) / GpuMeshBuilding::VZ;
 	}
+	bool const ghost = GpuSprite_Ghost_Open() || GpuMesh_Ghost_Active();
 	inst.SteppedDepthKey = float(0x8000 - int(std::lround(inst.DrawY)) + inst.ZAdjust);
-	inst.CastShadow = cast_shadow && !is_airstrip_105;
+	inst.Ghost = ghost;
+	inst.CastShadow = !ghost && cast_shadow && !is_airstrip_105;
 	inst.Opening = entry.Dug && !is_guard && !building.IsRubble && !Has_Hill_Before(building);
 	inst.Parts = world;
 	if (!building.IsRubble && !is_guard) {
@@ -1642,7 +1688,7 @@ bool Fill_And_Add_Mesh(std::string const & filename, std::string const & night_f
 		std::fill_n(lantern, GpuMeshFormat::LIGHTS_MAX, held->Lantern);
 		inst.Lights = lantern;
 	}
-	bool const hangs = snap_out != nullptr && !is_guard && _Capture == nullptr && build_up < 0.0f;
+	bool const hangs = !ghost && snap_out != nullptr && !is_guard && _Capture == nullptr && build_up < 0.0f;
 	if (hangs) {
 		Hang_Signs(building, entry, inst, *snap_out);
 	}
@@ -1660,7 +1706,7 @@ bool Fill_And_Add_Mesh(std::string const & filename, std::string const & night_f
 	if (hangs && !added) {
 		std::fill_n(snap_out->SignTypes, GpuMeshInstance::SIGNS_MAX, nullptr);	// Their animations are drawn again.
 	}
-	if (added && entry.Id == "TECHFLAG") {
+	if (!ghost && added && entry.Id == "TECHFLAG") {
 		auto const it = _Tracked.find(unsigned(building.Fetch_ID()));
 		if (it != _Tracked.end() && it->second.NodeCount > 0) {
 			PoleShape & pole = _Poles[it->first];
@@ -1674,15 +1720,21 @@ bool Fill_And_Add_Mesh(std::string const & filename, std::string const & night_f
 	}
 	if (added && snap_out != nullptr) {
 		int const nc = std::clamp(node_count, 0, GpuMeshPose::RIG_NODES_MAX);
-		snap_out->Key = key;
-		snap_out->NodeCount = nc;
+		bool const mesh_changed = (snap_out->Key != key || snap_out->NodeCount != nc);
+		if (mesh_changed) {
+			snap_out->Key = key;
+			snap_out->NodeCount = nc;
+			for (int i = 0; i < nc; ++i) {
+				snap_out->NodeNames[i] = (names[i] != nullptr) ? names[i] : "";
+			}
+			snap_out->Refresh_Node_Cache();
+		}
 		snap_out->DrawX = inst.DrawX;
 		snap_out->DrawY = inst.DrawY;
 		snap_out->OffsetX = entry.OffsetX;
 		snap_out->OffsetY = entry.OffsetY;
 		snap_out->ZAdjust = inst.ZAdjust;
 		for (int i = 0; i < nc; ++i) {
-			snap_out->NodeNames[i] = (names[i] != nullptr) ? names[i] : "";
 			snap_out->World[i] = world[i];
 		}
 	}
@@ -1789,6 +1841,7 @@ bool Draw_Build_Up(BuildingClass const & building, GpuMeshBuilding::BuildingMani
 		return false;
 	}
 	if (on_lift) {
+		MAIN_THREAD_ASSERT("Building3D::_Tracked");
 		_Tracked[unsigned(building.Fetch_ID())].BuildUpPicture = GpuMesh_Picture();
 	}
 	if (entry.Id == "GAPOWR") {
@@ -1798,6 +1851,7 @@ bool Draw_Build_Up(BuildingClass const & building, GpuMeshBuilding::BuildingMani
 			int dx = 0, dy = 0;
 			GpuMeshBuilding::Gapowr_Turbine_Offset(at.X, at.Y, dx, dy);
 			bool used_winter = false;
+			MAIN_THREAD_ASSERT("Building3D::_Tracked");
 			TrackedBuilding & tb = _Tracked[unsigned(building.Fetch_ID())];
 			tb.BuiltInTurbine = Fill_And_Add_Mesh(turbine->Pick_Body(0, In_Winter(building), used_winter), "", *turbine, building,
 				xy + Point2D(dx, dy), clip, brightness, 0.0f, 0.0f, false, pose, -1, false, nullptr, 0, 1.0f, share);
@@ -2100,7 +2154,7 @@ GpuMeshBuilding::BuildingPoseInput Build_Pose_Input(BuildingClass const & buildi
 	bool const powered = building.Is_Powered_On();
 	bool const is_nod = ProductionFaction::Nod_Look(building.ActLike, building.House);
 	bool const active = (building.BState == BSTATE_ACTIVE);
-	std::string const base_id = GpuMeshBuilding::Base_Building_Id(entry.Id);
+	std::string const & base_id = entry.BaseId;
 	bool const depot_repair = (base_id == "GADEPT") && (
 		(building.CurrentMission == MISSION_REPAIR && building.In_Radio_Contact())
 		|| building.Anims[BANIM_PRODUCTION] != NULL
@@ -2285,9 +2339,8 @@ char const * Weapon_Assembly(BuildingClass const & building, std::string const &
 	return index >= 0 && index < 3 ? weapons[index] : nullptr;
 }
 
-bool Is_Modeled_Anim_Building(std::string const & id)
+bool Is_Modeled_Anim_Building(std::string_view base_id)
 {
-	std::string const base_id = GpuMeshBuilding::Base_Building_Id(id);
 	static constexpr char const * IDS[] = {
 		"GAWEAP", "NAWEAP", "GADEPT", "GAFIRE", "GACNST", "GARADR", "NARADR",
 		"GAPLUG", "GAAIRC", "NAAIRC", "GAAIRS", "NAAIRS", "GAKODK", "GAPILE", "NAHAND", "NAPULS", "NAREFN",
@@ -2453,16 +2506,69 @@ char const * Building3D::Bridge_Ending(char const * picture)
 		_theater = Scen->Theater;
 		_own.clear();
 	}
-	auto const found = _own.find(picture);
-	bool const own = (found != _own.end()) ? found->second
-		: (_own[picture] = Theater_Traits(_theater).Base != THEATER_NONE && std::strcmp(Theater_Art_Suffix(picture, _theater), Theaters[_theater].Suffix) == 0);
-	if (own) {
-		switch (_theater) {
-			case THEATER_PACIFICNW: return "_PNW";
-			case THEATER_TOKYO: return "_TKY";
-			case THEATER_BADLANDS: return "_BAD";
-			default: break;
+	char const * const key = (picture != nullptr) ? picture : "";
+	char const * theater_end = nullptr;
+	switch (_theater) {
+		case THEATER_PACIFICNW: theater_end = "_PNW"; break;
+		case THEATER_TOKYO: theater_end = "_TKY"; break;
+		case THEATER_BADLANDS: theater_end = "_BAD"; break;
+		default: break;
+	}
+	auto const has_bridge_tsm = [](char const * stem, char const * end) -> bool {
+		static char const * const roots[2] = { "HD\\Bridges\\", "Data\\HD\\Bridges\\" };
+		std::string const data_dir = Data_Directory_Name();
+		std::string const name = std::string(stem) + end + ".TSM";
+		auto const file_ok = [](std::string const & path) -> bool {
+			std::FILE * fp = std::fopen(path.c_str(), "rb");
+			if (fp == nullptr) {
+				return false;
+			}
+			bool const ok = (std::fseek(fp, 0, SEEK_END) == 0 && std::ftell(fp) >= 32);
+			std::fclose(fp);
+			return ok;
+		};
+		for (char const * root : roots) {
+			std::string const rel = std::string(root) + name;
+			if (file_ok(rel)) {
+				return true;
+			}
+			if (!data_dir.empty() && file_ok(data_dir + "\\" + rel)) {
+				return true;
+			}
 		}
+		return false;
+	};
+	auto const probe_models = [&](char const * pic, char const * end) -> bool {
+		if (std::strcmp(pic, "NHRD01") == 0) {
+			return has_bridge_tsm("TRUSS_HEAD", end) && has_bridge_tsm("NROAD_DECK", end);
+		}
+		if (std::strcmp(pic, "BRIDGE") == 0) {
+			return has_bridge_tsm("ROAD_DECK", end);
+		}
+		if (std::strcmp(pic, "LOBRDG01") == 0) {
+			return has_bridge_tsm("LOW_DECK", end);
+		}
+		if (std::strcmp(pic, "TUNNEL01") == 0) {
+			return has_bridge_tsm("TUN_S", end);
+		}
+		if (std::strcmp(pic, "SUSPBR01") == 0) {
+			return has_bridge_tsm("SUSP_DECK", end);
+		}
+		return true;
+	};
+	auto const found = _own.find(key);
+	bool own = false;
+	if (found != _own.end()) {
+		own = found->second;
+	} else {
+		// Probe HD/Bridges/*_<THEATER>.TSM directly instead of legacy theater sprite suffixes (.PNW/.TKY/.BAD).
+		own = theater_end != nullptr
+			&& Theater_Traits(_theater).Base != THEATER_NONE
+			&& probe_models(key, theater_end);
+		_own[key] = own;
+	}
+	if (own && theater_end != nullptr) {
+		return theater_end;
 	}
 	if (ScenarioInit > 0) {
 		bool const winter = Scen->Theater == THEATER_SNOW || IonStormClass::Sim_Snow_Cover() >= WINTER_SNOW_THRESHOLD;
@@ -2499,7 +2605,7 @@ bool Building3D::Has_Custom_Lights(BuildingClass const & building)
 {
 	if (!Stands_In(building)) return false;
 	auto const * entry = Find_Entry(building);
-	return entry != nullptr && Has_Full_Custom_Lights_Id(GpuMeshBuilding::Base_Building_Id(entry->Id));
+	return entry != nullptr && Has_Full_Custom_Lights_Id(entry->BaseId);
 }
 
 static bool Work_Out_Stands_In(BuildingClass const & building);
@@ -2567,6 +2673,7 @@ static bool Work_Out_Stands_In(BuildingClass const & building)
 		&& entry->Id != "GATECH" && entry->Id != "GAFIRE" && entry->Id != "CAARAY") return ready();
 
 	// The body and both sprite blend frames must see the same async load result.
+	MAIN_THREAD_ASSERT("Building3D::_Tracked");
 	TrackedBuilding & tb = _Tracked[unsigned(building.Fetch_ID())];
 	unsigned const pic = GpuMesh_Picture();
 	if (tb.OverlayPicture != pic) {
@@ -2597,6 +2704,110 @@ bool Building3D::Origin_Offset(BuildingClass const & building, float & out_ox, f
 	return false;
 }
 
+bool Building3D::Draw_Fogged(BuildingTypeClass const & type, HouseClass const * house, Coord const & position, int /*frame*/, Point2D const & xy, Rect const & clip)
+{
+	if (!Enabled() || GpuSprite_Ghost_Open() || !GpuMesh_Has_Room()) {
+		return false;
+	}
+	if (type.IsInvisibleInGame || type.IsLaserFence || type.IsWall) {
+		return false;
+	}
+	Ensure_Manifest();
+	if (_Entries.empty()) {
+		return false;
+	}
+	GpuMeshBuilding::BuildingManifestEntry const * entry = Find_Entry_Of_Type(type);
+	if (entry == nullptr) {
+		return false;
+	}
+	entry = Of_Faction(entry, house);
+	if (entry == nullptr) {
+		return false;
+	}
+	bool const winter = (Scen != NULL && Scen->Theater == THEATER_SNOW) || Is_Winter();
+	BodyFiles const body = Find_Body(*entry, 0, winter);
+	if (!body.IsReady || body.Body == nullptr || body.Body->empty()) {
+		return false;
+	}
+	std::string const & key = Make_Mesh_Key(*body.Body);
+	char const * const night_ptr = (body.Night != nullptr && !body.Night->empty()) ? body.Night->c_str() : nullptr;
+	if (!GpuMesh_Has_Building(key.c_str(), body.Body->c_str(), night_ptr)) {
+		return false;
+	}
+	int node_count = 0;
+	int parents[GpuMeshPose::RIG_NODES_MAX] = {};
+	float pivots[GpuMeshPose::RIG_NODES_MAX][3] = {};
+	char const * names[GpuMeshPose::RIG_NODES_MAX] = {};
+	if (!GpuMesh_Node_List(key.c_str(), node_count, parents, pivots, names) || node_count <= 0) {
+		return false;
+	}
+
+	GpuMeshPose::Mat34 world[GpuMeshPose::RIG_NODES_MAX];
+	GpuMeshBuilding::BuildingPoseInput const pose_in;
+	GpuMeshBuilding::Evaluate_Building_Nodes_Base(entry->BaseId, entry->HasKinematics, node_count, parents, pivots, names, pose_in, world);
+
+	GpuMeshInstance inst;
+	std::strncpy(inst.Name, key.c_str(), sizeof(inst.Name) - 1);
+	std::strncpy(inst.Path, body.Body->c_str(), sizeof(inst.Path) - 1);
+	if (night_ptr != nullptr) {
+		std::strncpy(inst.NightPath, night_ptr, sizeof(inst.NightPath) - 1);
+	}
+	inst.IsBuilding = true;
+	bool const is_airstrip_105 = (entry->Id == "GAAIRS" || entry->Id == "NAAIRS");
+	if (entry->Turn != 0) {
+		auto const turn = GpuMeshPose::Mat34::Quarters_Z(entry->Turn);
+		for (int i = 0; i < node_count; ++i) world[i] = GpuMeshPose::Multiply(turn, world[i]);
+	}
+	if (entry->Scale != 1.0f) {
+		GpuMeshBuilding::Scale_World_Nodes(world, node_count, entry->Scale);
+	}
+	inst.Parts = world;
+	inst.DrawX = float(xy.X) + entry->OffsetX;
+	inst.DrawY = float(xy.Y) + entry->OffsetY;
+	Set_Mesh_Clip(inst, clip);
+	inst.ZAdjust = -1 - TacticalMap->Z_Lepton_To_Pixel(position.Z);
+	if (type.IsBridgeRepairHut || entry->Id == "CABHUT" || entry->Id == "CTBHUT") {
+		inst.ZAdjust += Building3D::HUT_ZADJUST;
+	}
+	if (is_airstrip_105) {
+		inst.ZAdjust -= 4;
+	}
+	inst.SteppedDepthKey = float(0x8000 - int(std::lround(inst.DrawY)) + inst.ZAdjust);
+	inst.CastShadow = !is_airstrip_105;
+
+	CellClass const & cell = Map[position];
+	int const brightness = cell.Display_Object_Brightness() + type.ExtraLight;
+	float const light = std::clamp(float(brightness) / 1000.0f, 0.0f, 2.0f);
+	for (float & ch : inst.Light) {
+		ch = light;
+	}
+	LightConvertClass * base_drawer = NULL;
+	int base_b = 0, base_tb = 0, base_ab = 0, base_r = 0, base_g = 0, base_bl = 0;
+	cell.Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
+	if (base_drawer != NULL) {
+		bool const ion = base_drawer->UseIonLighting;
+		inst.Light[0] *= float(ion ? base_drawer->IonRedTint : base_drawer->NormalRedTint) / 1000.0f;
+		inst.Light[1] *= float(ion ? base_drawer->IonGreenTint : base_drawer->NormalGreenTint) / 1000.0f;
+		inst.Light[2] *= float(ion ? base_drawer->IonBlueTint : base_drawer->NormalBlueTint) / 1000.0f;
+	}
+	if (house != NULL && house->Scheme >= 0 && house->Scheme < ColorSchemes.Count() && ColorSchemes[house->Scheme] != NULL) {
+		int r = 0, g = 0, b = 0;
+		cell.Display_Tint(r, g, b);
+		if (LightConvertClass const * const conv = ColorSchemes[house->Scheme]->Converter_For_Tint(r, g, b)) {
+			for (int i = 0; i < 16; ++i) {
+				for (int c = 0; c < 3; ++c) {
+					inst.HouseRamp[i][c] = float(conv->TcLighting.ramp[i][c]) / 255.0f;
+				}
+			}
+		}
+	}
+	float const night = std::clamp(float(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+	float const storm = std::clamp(IonStormClass::Render_Storm_Darkness(), 0.0f, 1.0f);
+	inst.NightWindow = GpuMeshBuilding::Night_Window_Weight(night, storm, entry->IsAbandoned, true, Options.BuildingNightLights);
+	inst.FixtureScale = entry->IsAbandoned ? 0.0f : 1.0f;
+	return GpuMesh_Add_Instance(inst);
+}
+
 bool Building3D::Bar_Line(BuildingClass const & building, float left, float right, float & line)
 {
 	auto const it = _Tracked.find(unsigned(building.Fetch_ID()));
@@ -2614,7 +2825,7 @@ bool Building3D::Bar_Line(BuildingClass const & building, float left, float righ
 
 bool Building3D::Takes_Over(BuildingClass const & building)
 {
-	if (GpuSprite_Ghost_Open() || !GpuMesh_Has_Room()) {
+	if (!GpuMesh_Has_Room()) {
 		return false;
 	}
 	return Stands_In(building);
@@ -2622,16 +2833,19 @@ bool Building3D::Takes_Over(BuildingClass const & building)
 
 bool Building3D::Draw(BuildingClass const & building, Point2D const & xy, Rect const & clip)
 {
+	FrameProf::Scope prof_pose(FrameProf::S_Pose_Building);
+	bool const ghost = GpuSprite_Ghost_Open() || GpuMesh_Ghost_Active();
 	if (_Capture == nullptr && !Takes_Over(building)) {
-		if (GpuSprite_Ghost_Open() || !Eligible(building)) {
+		if (!Eligible(building)) {
 			return false;
 		}
 		GpuMeshBuilding::BuildingManifestEntry const * const missing = Find_Entry(building);
-		if (missing != nullptr && building.IsRubble && !missing->Rubble.empty() && GpuMesh_Has_Room()
+		if (!ghost && missing != nullptr && building.IsRubble && !missing->Rubble.empty() && GpuMesh_Has_Room()
 			&& !GpuMesh_Settled_Key(Make_Mesh_Key(missing->Rubble).c_str()) && CollapseFX::Is_Falling(building)) {
 			return true;		// Its model is still being read: the falling pieces lie there, and no picture comes between.
 		}
-		if (missing != nullptr) {
+		if (!ghost && missing != nullptr) {
+			MAIN_THREAD_ASSERT("Building3D::_Tracked");
 			_Tracked[unsigned(building.Fetch_ID())].SpritePicture = GpuMesh_Picture();
 		}
 		return false;
@@ -2643,13 +2857,23 @@ bool Building3D::Draw(BuildingClass const & building, Point2D const & xy, Rect c
 
 	Cell const cell = building.PositionCell;
 	int const brightness = Map[cell].Display_Object_Brightness() + building.Class->ExtraLight;
+	if (ghost) {
+		bool const winter = In_Winter(building);
+		int const stage_idx = GpuMeshBuilding::Health_Stage_Index(float(building.HealthRatio));
+		BodyFiles const body = Find_Body(*entry, stage_idx, winter);
+		if (body.Body == nullptr || body.Body->empty()) {
+			return false;
+		}
+		GpuMeshBuilding::BuildingPoseInput const pose_in;
+		return Fill_And_Add_Mesh(*body.Body, "", *entry, building, xy, clip, brightness, 0.0f, 0.0f, false, pose_in, -1, false, nullptr);
+	}
 	if (Builds(building)) {
 		return Draw_Build_Up(building, *entry, xy, clip, brightness);
 	}
 	bool const winter = In_Winter(building);
 	float const night = std::clamp(float(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
 	float const storm = std::clamp(IonStormClass::Render_Storm_Darkness(), 0.0f, 1.0f);
-	bool const abandoned = GpuMeshBuilding::Starts_With_Case_Insensitive(entry->Id, "ABAN");
+	bool const abandoned = entry->IsAbandoned;
 	bool const powered = building.Is_Powered_On();
 	bool const occupied = Garrison_Visible(building);
 	bool const night_lights = Options.BuildingNightLights;
@@ -2659,8 +2883,11 @@ bool Building3D::Draw(BuildingClass const & building, Point2D const & xy, Rect c
 	unsigned const pic = GpuMesh_Picture();
 	Prune_Tracked(pic);
 	unsigned const bid = unsigned(building.Fetch_ID());
+	MAIN_THREAD_ASSERT("Building3D::_Tracked");
 	TrackedBuilding & tb = _Tracked[bid];
-	tb.Id = GpuMeshBuilding::Base_Building_Id(entry->Id);
+	if (tb.Id != entry->BaseId) {
+		tb.Id = entry->BaseId;
+	}
 	tb.IdSeed = bid;
 	tb.Powered = powered;
 	tb.Active = (building.BState == BSTATE_ACTIVE);
@@ -2843,8 +3070,9 @@ void Building3D::Note_Turret_Sprite(AnimClass const & anim)
 	if (!owner || owner->Anims[BANIM_TURRET] != &anim || !Eligible(*owner)) return;
 	auto const * entry = Find_Entry(*owner);
 	if (!entry) return;
-	auto const id = GpuMeshBuilding::Base_Building_Id(entry->Id);
+	std::string const & id = entry->BaseId;
 	if (id == "GACTWR" || id == "NASAM") {
+		MAIN_THREAD_ASSERT("Building3D::_Tracked");
 		_Tracked[unsigned(owner->Fetch_ID())].WeaponSpritePicture = GpuMesh_Picture();
 	}
 }
@@ -2873,7 +3101,7 @@ bool Building3D::Hides_Building_Anim(AnimClass const & anim, BuildingClass const
 	if (!entry) return false;
 	if (Shows_Sign(anim, owner)) return true;
 	if (anim.Class != NULL && entry->Replaces(Stem_Of(anim.Class->IniName))) return Stands_In(owner);
-	std::string const base_id = GpuMeshBuilding::Base_Building_Id(entry->Id);
+	std::string const & base_id = entry->BaseId;
 	if (char const * part = anim.Class != NULL ? GpuMeshRigs::Part_Of_Layer(base_id, Stem_Of(anim.Class->IniName)) : nullptr) {
 		return Has_Standing_Part(owner, *entry, part);
 	}
@@ -2900,7 +3128,7 @@ bool Building3D::Hides_Building_Anim(AnimClass const & anim, BuildingClass const
 	if (entry->Id == "GAPOWR" && owner.Anims[BANIM_ACTIVE_TWO] == &anim) {
 		return drew && tracked->second.BuiltInTurbine;
 	}
-	if ((GpuMeshBuilding::Base_Building_Id(entry->Id) == "GACNST" || entry->Id == "NAREFN" || entry->Id == "GAREFN")
+	if ((base_id == "GACNST" || entry->Id == "NAREFN" || entry->Id == "GAREFN")
 		&& (owner.Anims[BANIM_PRODUCTION] == &anim || owner.Anims[BANIM_PRE_PRODUCTION] == &anim)) {
 		return true;
 	}
@@ -2952,7 +3180,8 @@ bool Building3D::Hides_Door(BuildingClass const & building)
 	if (entry == nullptr) {
 		return false;
 	}
-	std::string const base_id = GpuMeshBuilding::Base_Building_Id(entry->Id);
+	std::string fallback_id;
+	std::string const & base_id = !entry->BaseId.empty() ? entry->BaseId : (fallback_id = GpuMeshBuilding::Base_Building_Id(entry->Id));
 	if (base_id == "MWAR") return Has_Standing_Part(building, *entry, "door");
 	return base_id == "GAWEAP" || base_id == "NAWEAP" || base_id == "GAOLLW";
 }
@@ -2964,7 +3193,7 @@ bool Building3D::Hides_Voxel_Turret(BuildingClass const & building)
 	}
 	GpuMeshBuilding::BuildingManifestEntry const * entry = Find_Entry(building);
 	if (!entry) return false;
-	std::string const base_id = GpuMeshBuilding::Base_Building_Id(entry->Id);
+	std::string const & base_id = entry->BaseId;
 	if (base_id == "GACTWR" || base_id == "NASAM") {
 		auto const it = _Tracked.find(unsigned(building.Fetch_ID()));
 		return it != _Tracked.end() && it->second.WeaponPicture == GpuMesh_Picture();
@@ -3048,7 +3277,7 @@ bool Building3D::Draw_Tech_Flag(BuildingClass const & building, Point2D const & 
 	}
 	if (Stands_In(building)) {
 		auto const it = _Tracked.find(unsigned(building.Fetch_ID()));
-		if (it != _Tracked.end() && it->second.Find_Node("cloth") >= 0 && GpuMesh_Picture() - it->second.LastDrawSerial <= 1u) {
+		if (it != _Tracked.end() && it->second.Nodes.Cloth >= 0 && GpuMesh_Picture() - it->second.LastDrawSerial <= 1u) {
 			return true;
 		}
 	} else if (on_body) {
@@ -3125,7 +3354,7 @@ bool Building3D::Pad_Under(AircraftClass const & air, Coord const & at, float & 
 		}
 	}
 	out_share = GpuMeshBuilding::Landing_Pad_Share(height, float(nearest));
-	auto const * const place = GpuMeshBuilding::Find_Landing_Pad(GpuMeshBuilding::Base_Building_Id(entry->Id), Pad_Of_Slot(*pad, slot));
+	auto const * const place = GpuMeshBuilding::Find_Landing_Pad(entry->BaseId, Pad_Of_Slot(*pad, slot));
 	if (place == nullptr || out_share <= 0.0f) {
 		return false;
 	}
@@ -3243,7 +3472,8 @@ void Preload_Standing(bool scenario, bool winter)
 
 
 // The buildings of the map from one number up to another.
-void Preload_Buildings(int from, int to, bool scenario, bool winter, bool stream_ahead_damage = false, bool far_damaged_check = false)
+// scenario_pass: 0 = runtime single/slice, 1 = scenario near/starting-view only, 2 = scenario far off-screen only, 3 = all scenario buildings.
+void Preload_Buildings(int from, int to, bool scenario, bool winter, bool stream_ahead_damage = false, bool far_damaged_check = false, int scenario_pass = 3)
 {
 	auto const request = [winter](GpuMeshBuilding::BuildingManifestEntry const * entry, int stage, bool rubble = false) {
 		Request(entry, stage, winter, rubble);
@@ -3258,6 +3488,15 @@ void Preload_Buildings(int from, int to, bool scenario, bool winter, bool stream
 	};
 	bool const large_budget = scenario && GpuMesh_Has_Large_Budget();
 	bool const have_view = TacticalMap != NULL && TacticalRect.Width > 0 && TacticalRect.Height > 0;
+	StreamSched::ViewRect unzoomed_view{};
+	if (have_view) {
+		Rect const & scr = Tactical_Screen_Rect();
+		unzoomed_view = StreamSched::Compute_Unzoomed_1x_Rect(
+			int(TacticalMap->TacPixelX), int(TacticalMap->TacPixelY),
+			TacticalRect.Width, TacticalRect.Height,
+			scr.Width > 0 ? scr.Width : TacticalRect.Width,
+			scr.Height > 0 ? scr.Height : TacticalRect.Height);
+	}
 	std::vector<ModelAhead::Spot> order;
 	if (scenario && to > from) {
 		order.reserve(size_t(to - from));
@@ -3266,10 +3505,12 @@ void Preload_Buildings(int from, int to, bool scenario, bool winter, bool stream
 			if (!b || !b->IsActive || !b->Class) continue;
 			float away = 0.0f;
 			if (have_view) {
-				Point2D at(0, 0);
-				TacticalMap->Coord_To_Pixel(b->PositionCoord, at);
-				away = ModelAhead::Screens_Away(at.X, at.Y, TacticalRect.Width, TacticalRect.Height);
+				Point2D const abs_pt = TacticalMap->Coord_To_Pixel_Absolute(b->PositionCoord);
+				away = StreamSched::Screens_Away(abs_pt.X, abs_pt.Y, unzoomed_view);
 			}
+			bool const is_far = have_view && (away > ModelAhead::REACH);
+			if (scenario_pass == 1 && is_far) continue;
+			if (scenario_pass == 2 && !is_far) continue;
 			order.push_back({ i, b->Fetch_ID(), away, float(b->HealthRatio) < 1.0f });
 		}
 		std::sort(order.begin(), order.end(), [](ModelAhead::Spot const & a, ModelAhead::Spot const & b) {
@@ -3388,24 +3629,91 @@ void Look_Ahead(bool winter)
 {
 	static ModelAhead::Round round;
 	static bool hurry = false;
+	static uint64_t last_epoch = 0u;
 	if (TacticalMap == NULL || TacticalRect.Width <= 0 || TacticalRect.Height <= 0) {
 		return;
 	}
 	double const now = std::chrono::duration<double>(WallClock::now().time_since_epoch()).count();
+	StreamSched::Scheduler & sched = StreamSched::Global();
+	StreamSched::CameraSnapshot cam = sched.Camera();
+	if (!cam.Unzoomed1xView.Valid()) {
+		Rect const & scr = Tactical_Screen_Rect();
+		cam.Unzoomed1xView = StreamSched::Compute_Unzoomed_1x_Rect(
+			int(TacticalMap->TacPixelX), int(TacticalMap->TacPixelY),
+			TacticalRect.Width, TacticalRect.Height,
+			scr.Width > 0 ? scr.Width : TacticalRect.Width,
+			scr.Height > 0 ? scr.Height : TacticalRect.Height);
+	}
+	StreamSched::ViewRect const env1x = cam.Unzoomed1xView;
+	bool const winter_prewarm = !winter && sched.Winter_Prewarm();
+	bool const epoch_jumped = (cam.Epoch != last_epoch);
+	if (epoch_jumped) {
+		last_epoch = cam.Epoch;
+	}
+
 	GpuMeshAsking const ahead(GpuMeshAsking::AHEAD);
-	Point2D origin(0, 0);
-	TacticalMap->Coord_To_Pixel(Coord(0, 0, 0), origin);
+
+	// Consume predictive building type intents (Manual_Place P1 immediate on change; P3 throttled to 10 Hz).
+	{
+		static double s_last_intent_sec = -1.0;
+		static int32_t s_last_p1_building = -1;
+		int32_t p1_building = -1;
+		std::vector<StreamSched::TypeIntent> const & intents = sched.Type_Intents();
+		for (StreamSched::TypeIntent const & ti : intents) {
+			if (ti.Domain == StreamSched::IntentDomain::Building && ti.Priority <= StreamSched::Band::P1_Imminent) {
+				p1_building = ti.TypeIndex;
+				break;
+			}
+		}
+		bool const intents_due = epoch_jumped
+			|| (p1_building >= 0 && p1_building != s_last_p1_building)
+			|| s_last_intent_sec < 0.0
+			|| now < s_last_intent_sec
+			|| (now - s_last_intent_sec) >= 0.10;
+		s_last_p1_building = p1_building;
+		if (intents_due && !intents.empty()) {
+			s_last_intent_sec = now;
+			for (StreamSched::TypeIntent const & ti : intents) {
+				if (ti.Domain != StreamSched::IntentDomain::Building) {
+					continue;
+				}
+				GpuMeshBuilding::BuildingManifestEntry const * entry = nullptr;
+				if (ti.TypeIndex >= 0 && ti.TypeIndex < BuildingTypes.Count() && BuildingTypes[ti.TypeIndex] != NULL) {
+					entry = Of_Faction(Find_Entry_Of_Type(*BuildingTypes[ti.TypeIndex]), PlayerPtr);
+				}
+				if (entry == nullptr && !ti.Name.empty()) {
+					entry = Find_Entry_By_Name(ti.Name.c_str());
+				}
+				if (entry != nullptr) {
+					Request(entry, 0, winter, false);
+					if (winter_prewarm) {
+						Request(entry, 0, true, false);
+					}
+				}
+			}
+		}
+	}
+
 	hurry = GpuMeshAsking::Take_Left_Out() || hurry;
-	if (round.Is_Due(now, -origin.X, -origin.Y, TacticalRect.Width, TacticalRect.Height, hurry)) {
+	if (epoch_jumped || round.Is_Due(now, env1x.X, env1x.Y, env1x.Width, env1x.Height, hurry)) {
 		hurry = false;
-		round.Begin(now, -origin.X, -origin.Y, TacticalRect.Width, TacticalRect.Height);
+		round.Begin(now, env1x.X, env1x.Y, env1x.Width, env1x.Height);
 		Preload_Standing(false, winter);
+		std::vector<StreamSched::FocusIntent> const & foci = sched.Focus_Intents();
 		for (int i = 0; i < Buildings.Count(); ++i) {
 			BuildingClass const * const b = Buildings[i];
 			if (b != nullptr && b->IsActive && !b->IsInLimbo) {
-				Point2D at(0, 0);
-				TacticalMap->Coord_To_Pixel(b->PositionCoord, at);
-				float const away = ModelAhead::Screens_Away(at.X, at.Y, TacticalRect.Width, TacticalRect.Height);
+				Point2D const abs_pt = TacticalMap->Coord_To_Pixel_Absolute(b->PositionCoord);
+				float away = StreamSched::Velocity_Biased_Screens_Away(abs_pt.X, abs_pt.Y, cam);
+				// Pull buildings around active predictive focus intents (bookmarks, Spacebar, Home, debounced minimap hover) into the near ring.
+				for (StreamSched::FocusIntent const & f : foci) {
+					StreamSched::ViewRect const focus_rect{
+						f.WorldX - env1x.Width / 2, f.WorldY - env1x.Height / 2, env1x.Width, env1x.Height
+					};
+					float const f_away = StreamSched::Screens_Away(abs_pt.X, abs_pt.Y, focus_rect);
+					float const bonus = (f.Priority <= StreamSched::Band::P1_Imminent) ? 0.15f : 0.45f;
+					away = std::min(away, f_away + bonus);
+				}
 				bool const damaged = float(b->HealthRatio) < 1.0f;
 				round.Add(i, b->Fetch_ID(), away, damaged, false);
 				if (!damaged && away <= ModelAhead::REACH) {
@@ -3415,7 +3723,7 @@ void Look_Ahead(bool winter)
 		}
 		round.Arrange();
 	}
-	round.Go_On([winter](ModelAhead::Spot const & spot) {
+	round.Go_On([winter, winter_prewarm](ModelAhead::Spot const & spot) {
 		if (spot.DamageAhead) {
 			if (!GpuMeshAsking::Has_Spare()) {
 				return false;
@@ -3444,6 +3752,13 @@ void Look_Ahead(bool winter)
 		if (b != nullptr && b->Fetch_ID() == spot.Id) {
 			GpuMeshAsking const asking(is_far ? GpuMeshAsking::SPARE : GpuMeshAsking::AHEAD);
 			Preload_Buildings(spot.Index, spot.Index + 1, false, winter, !is_far && spot.Damaged, is_far && spot.Damaged);
+			// Dual-residency winter pre-warm (snow >= 0.18 or sim_snow >= 200): warm _W near variants before the visual flip.
+			if (winter_prewarm && !is_far && b->IsActive && !b->IsInLimbo && b->Class != nullptr && Eligible(*b) && !b->IsRubble) {
+				if (auto const * entry = Find_Entry(*b, false)) {
+					int const stage_idx = GpuMeshBuilding::Health_Stage_Index(float(b->HealthRatio));
+					Request(entry, stage_idx, true, false);
+				}
+			}
 		}
 		return true;
 	});
@@ -3452,7 +3767,13 @@ void Look_Ahead(bool winter)
 }	// namespace
 
 
-void Building3D::Preload_Scenario(void)
+namespace Building3D {
+	void Preload_Scenario_Near(void);
+	void Preload_Scenario_Far(void);
+}
+
+
+void Building3D::Preload_Scenario_Near(void)
 {
 	if (!GpuMesh_Available()) return;
 	static int _LastPreloadTheater = -1;
@@ -3466,8 +3787,23 @@ void Building3D::Preload_Scenario(void)
 	// Loading must not advance the renderer's weather history or winter latch.
 	bool const winter = Scen && (Scen->Theater == THEATER_SNOW || IonStormClass::Sim_Snow_Cover() >= WINTER_SNOW_THRESHOLD);
 	Preload_Standing(true, winter);
-	Preload_Buildings(0, Buildings.Count(), true, winter);
+	Preload_Buildings(0, Buildings.Count(), true, winter, false, false, 1);
+}
+
+
+void Building3D::Preload_Scenario_Far(void)
+{
+	if (!GpuMesh_Available()) return;
+	bool const winter = Scen && (Scen->Theater == THEATER_SNOW || IonStormClass::Sim_Snow_Cover() >= WINTER_SNOW_THRESHOLD);
+	Preload_Buildings(0, Buildings.Count(), true, winter, false, false, 2);
 	FoundryArt::Preload();
+}
+
+
+void Building3D::Preload_Scenario(void)
+{
+	Preload_Scenario_Near();
+	Preload_Scenario_Far();
 }
 
 
@@ -3505,10 +3841,48 @@ void Building3D::Add_Lights(void)
 		return;
 	}
 	unsigned const pic = GpuMesh_Picture();
+	bool const have_view = (TacticalMap != nullptr && TacticalRect.Width > 0 && TacticalRect.Height > 0);
+	Point2D const tac_origin = have_view ? Point2D(int(TacticalMap->TacPixelX), int(TacticalMap->TacPixelY)) : Point2D(0, 0);
+	std::unordered_map<unsigned, BuildingClass const *> live_buildings;
+	bool live_built = false;
+
 	for (auto const & kv : _Tracked) {
 		TrackedBuilding const & tb = kv.second;
-		if (!tb.Visible || tb.Cloaked || tb.IsRubble || tb.LastDrawSerial != pic || tb.NodeCount <= 0) {
+		if (!tb.Visible || tb.Cloaked || tb.IsRubble || tb.NodeCount <= 0) {
 			continue;
+		}
+		if (tb.LastDrawSerial != pic) {
+			// Keep off-edge buildings lighting visible ground instead of popping lights off at the viewport border.
+			if (!have_view || pic <= tb.LastDrawSerial || (pic - tb.LastDrawSerial) > 300u) {
+				continue;
+			}
+			Coord const base(int(tb.BaseX), int(tb.BaseY), int(tb.BaseZ));
+			Point2D const p = TacticalMap->Coord_To_Pixel_Absolute(base) - tac_origin;
+			if (!DrawCull::Overlaps_View(DrawCull::Building_Light_Box(p.X, p.Y), TacticalRect.Width, TacticalRect.Height)) {
+				continue;
+			}
+			if (!live_built) {
+				live_built = true;
+				live_buildings.reserve(size_t(std::max(Buildings.Count(), 0)));
+				for (int i = 0; i < Buildings.Count(); ++i) {
+					BuildingClass const * b = Buildings[i];
+					if (b != nullptr && b->IsActive && !b->IsInLimbo && b->IsDown && !b->IsRubble && b->Strength > 0) {
+						live_buildings[unsigned(b->Fetch_ID())] = b;
+					}
+				}
+			}
+			auto const bit = live_buildings.find(kv.first);
+			if (bit == live_buildings.end()) {
+				continue;
+			}
+			BuildingClass const * b = bit->second;
+			if (MainWindow && !Debug_Map) {
+				if ((Scen != NULL && Scen->Special.IsFogOfWar && b->IsFogged)
+					|| b->Visual_Character() == VISUAL_HIDDEN
+					|| Map.Is_Shrouded_Apparent(b->Center_Coord())) {
+					continue;
+				}
+			}
 		}
 		// What falls out of the slits reaches the bags in front of them and no further.
 		for (int i = 0; i < tb.SlitCount; ++i) {
@@ -3537,26 +3911,26 @@ void Building3D::Add_Lights(void)
 		if (tb.Id == "GADEPT") {
 			if (tb.Powered && tb.Anim.RepairWork > 0.05f) {
 				float const flick = 0.68f + 0.32f * std::sin(t * 29.0f + seed) * std::sin(t * 17.0f + seed * 1.7f);
-				Add_Node_Point_Light(tb, tb.Find_Node("lamp"), 0.0f, 0.0f, 0.0f, 260.0f, 0.62f, 0.85f, 1.0f, 0.52f * tb.Anim.RepairWork * flick * night_mul);
+				Add_Node_Point_Light(tb, tb.Nodes.Lamp, 0.0f, 0.0f, 0.0f, 260.0f, 0.62f, 0.85f, 1.0f, 0.52f * tb.Anim.RepairWork * flick * night_mul);
 			}
 		} else if (tb.Id == "GAWEAP" || tb.Id == "NAWEAP") {
 			// What the hall lets out through its open door.
 			bool const nod = tb.Id == "NAWEAP";
 			if (tb.Powered && tb.Anim.DoorOpen > 0.02f) {
-				Add_Node_Point_Light(tb, tb.Find_Node(nod ? "door_slat_0" : "arch_door"), 0.0f, 0.0f, 0.0f, 250.0f,
+				Add_Node_Point_Light(tb, nod ? tb.Nodes.DoorSlat0 : tb.Nodes.ArchDoor, 0.0f, 0.0f, 0.0f, 250.0f,
 					1.0f, nod ? 0.34f : 0.68f, nod ? 0.16f : 0.28f, 0.40f * tb.Anim.DoorOpen * night_mul);
 			}
 		} else if (tb.Id == "GAFIRE") {
 			if (tb.Powered) {
-				Add_Node_Point_Light(tb, tb.Find_Node("dome"), 0.0f, 0.0f, 0.0f, 280.0f, 0.28f, 0.80f, 1.0f, 0.25f * tb.Anim.LiftOpen * night_mul);
+				Add_Node_Point_Light(tb, tb.Nodes.Dome, 0.0f, 0.0f, 0.0f, 280.0f, 0.28f, 0.80f, 1.0f, 0.25f * tb.Anim.LiftOpen * night_mul);
 			}
 		} else if (tb.Id == "NAPULS") {
 			if (tb.Powered) {
 				float const r = tb.Anim.Recoil;
-				Add_Node_Point_Light(tb, tb.Find_Node("cannon"), 0.0f, 0.0f, 0.0f, 260.0f + 160.0f * r, 0.46f, 0.56f, 1.0f, 0.70f * r * night_mul);
+				Add_Node_Point_Light(tb, tb.Nodes.Cannon, 0.0f, 0.0f, 0.0f, 260.0f + 160.0f * r, 0.46f, 0.56f, 1.0f, 0.70f * r * night_mul);
 			}
 		} else if (tb.Id == "NAMISL") {
-			Add_Node_Point_Light(tb, tb.Find_Node("missile_r"), -5.6f, -9.9f, 10.0f, 260.0f, 1.0f, 0.86f, 0.46f, 0.9f * tb.SiloFlash);
+			Add_Node_Point_Light(tb, tb.Nodes.MissileR, -5.6f, -9.9f, 10.0f, 260.0f, 1.0f, 0.86f, 0.46f, 0.9f * tb.SiloFlash);
 		} else if (MeshPieces::Piece(tb.Id) != MeshPieces::PIECE_NONE) {
 			PieceFX::Light lit[PieceFX::LIGHTS_MAX];
 			int const count = tb.Powered ? PieceFX::Lights(Piece_View(tb), lit) : 0;
@@ -3565,7 +3939,7 @@ void Building3D::Add_Lights(void)
 				Add_Node_Point_Light(tb, light.Node, light.At[0], light.At[1], light.At[2], light.Reach, light.Colour[0], light.Colour[1], light.Colour[2], light.Strength);
 			}
 		} else if (tb.Id == "NAWAST") {
-			Add_Node_Point_Light(tb, tb.Find_Node("pit_vapor"), 0.0f, 0.0f, 0.0f, 260.0f, 0.32f, 0.96f, 0.28f, 0.22f * night_mul);
+			Add_Node_Point_Light(tb, tb.Nodes.PitVapor, 0.0f, 0.0f, 0.0f, 260.0f, 0.32f, 0.96f, 0.28f, 0.22f * night_mul);
 		} else if (tb.Id == "GAAIRS" || tb.Id == "NAAIRS") {
 			Draw_Airstrip_Fixtures(tb, true);
 		}
@@ -3590,7 +3964,7 @@ void Building3D::Draw_Effects(void)
 		float sx = 0.0f, sy = 0.0f, zk = 0.0f;
 
 		if (tb.Id == "GADEPT") {
-			int const idx = tb.Find_Node("lamp");
+			int const idx = tb.Nodes.Lamp;
 			if (tb.Powered && tb.Anim.RepairWork > 0.05f && idx >= 0) {
 				GpuMeshBuilding::Project_Node_Offset(tb.World[idx], 0.0f, 0.0f, 0.0f, tb.DrawX, tb.DrawY, tb.ZAdjust, sx, sy, zk);
 				float const w = tb.Anim.RepairWork;
@@ -3617,7 +3991,7 @@ void Building3D::Draw_Effects(void)
 			}
 		} else if (tb.Id == "GAWEAP") {
 			if (tb.Powered) {
-				int const di = tb.Find_Node("arch_door");
+				int const di = tb.Nodes.ArchDoor;
 				if (di >= 0 && tb.Anim.DoorOpen > 0.05f) {
 					GpuMeshBuilding::Project_Node_Offset(tb.World[di], 0.0f, 0.0f, 0.0f, tb.DrawX, tb.DrawY, tb.ZAdjust, sx, sy, zk);
 					GpuPost_Fx_Ellipse(GPU_FX_WORLD, GPU_FX_ADD, sx, sy + 2.0f, 15.0f, 9.0f, 2.0f, 1.0f, 0.70f, 0.30f, 0.22f * tb.Anim.DoorOpen, zk - 6.0f);
@@ -3625,14 +3999,14 @@ void Building3D::Draw_Effects(void)
 			}
 		} else if (tb.Id == "NAWEAP") {
 			if (tb.Powered) {
-				int const di = tb.Find_Node("door_slat_0");
+				int const di = tb.Nodes.DoorSlat0;
 				if (di >= 0 && tb.Anim.DoorOpen > 0.05f) {
 					GpuMeshBuilding::Project_Node_Offset(tb.World[di], 0.0f, 0.0f, 0.0f, tb.DrawX, tb.DrawY, tb.ZAdjust, sx, sy, zk);
 					GpuPost_Fx_Ellipse(GPU_FX_WORLD, GPU_FX_ADD, sx, sy + 2.0f, 14.0f, 8.0f, 2.0f, 1.0f, 0.32f, 0.14f, 0.24f * tb.Anim.DoorOpen, zk - 6.0f);
 				}
 			}
 		} else if (tb.Id == "NAPULS") {
-			int const ci = tb.Find_Node("cannon");
+			int const ci = tb.Nodes.Cannon;
 			if (tb.Powered && ci >= 0) {
 				GpuMeshBuilding::Project_Node_Offset(tb.World[ci], 0.0f, 0.0f, 0.0f, tb.DrawX, tb.DrawY, tb.ZAdjust, sx, sy, zk);
 				float const r = tb.Anim.Recoil;
@@ -3644,7 +4018,7 @@ void Building3D::Draw_Effects(void)
 				}
 			}
 		} else if (tb.Id == "NAREFN") {
-			int const fi = tb.Find_Node("flare_flame");
+			int const fi = tb.Nodes.FlareFlame;
 			if (heat_ok && fi >= 0 && tb.Flame > 0.05f) {
 				// The flame itself and its light are structfx.cpp's.
 				GpuMeshBuilding::Project_Node_Offset(tb.World[fi], 0.0f, 0.0f, 0.0f, tb.DrawX, tb.DrawY, tb.ZAdjust, sx, sy, zk);
@@ -3653,7 +4027,7 @@ void Building3D::Draw_Effects(void)
 		} else if (MeshPieces::Piece(tb.Id) != MeshPieces::PIECE_NONE) {
 			if (tb.Powered) PieceFX::Draw(Piece_View(tb));
 		} else if (tb.Id == "NAWAST") {
-			int const pi = tb.Find_Node("pit_vapor");
+			int const pi = tb.Nodes.PitVapor;
 			if (pi >= 0) {
 				GpuMeshBuilding::Project_Node_Offset(tb.World[pi], 0.0f, 0.0f, 0.0f, tb.DrawX, tb.DrawY, tb.ZAdjust, sx, sy, zk);
 				float const z = zk - 6.0f;
@@ -4080,6 +4454,7 @@ int Building3D::Cover(Coord const & place, ObjectClass const * host, float reach
 
 void Building3D::Clear(void)
 {
+	MAIN_THREAD_ASSERT("Building3D::_Tracked");
 	// Keep manifest loaded across matches; clear transient per-building animation snapshots and cover cache.
 	_Tracked.clear();
 	_Poles.clear();

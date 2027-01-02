@@ -72,6 +72,7 @@
 #include "scenario.h"
 #include "scheme.h"
 #include "session.h"
+#include "shpmeta.h"
 #include "surface.h"
 #include "tactical.h"
 #include "tiberium.h"
@@ -470,7 +471,31 @@ void OverlayClass::Read_INI(CCINIClass const & ini)
 						continue;
 					}
 
-					if (classid != OVERLAY_NONE && OverlayTypes[classid] != NULL && (OverlayTypes[classid]->Get_Image_Data() != NULL || OverlayTypes[classid]->CellAnim)) {
+					bool has_overlay_visual = (classid != OVERLAY_NONE && OverlayTypes[classid] != NULL
+						&& (OverlayTypes[classid]->Get_Image_Data() != NULL || OverlayTypes[classid]->CellAnim));
+					if (!has_overlay_visual && classid != OVERLAY_NONE && OverlayTypes[classid] != NULL) {
+						OverlayTypeClass const * const ot = OverlayTypes[classid];
+						bool const covered_3d = Overlay_Is_High_Deck(OverlayType(classid))
+							|| Overlay_Is_Any_Low_Bridge(OverlayType(classid))
+							|| Overlay_Is_Narrow_High_Bridge(OverlayType(classid))
+							|| Overlay_Is_Truss(OverlayType(classid))
+							|| ot->IsWall || ot->IsCrate || ot->IsTiberium
+							|| Overlay_Is_Loose(OverlayType(classid));
+						if (covered_3d) {
+							has_overlay_visual = true;
+						} else if (Scen != NULL) {
+							char meta_name[MAX_PATH] = {};
+							char meta_fallback[MAX_PATH] = {};
+							if (ot->IsTheater) {
+								_makepath(meta_name, NULL, NULL, ot->Graphic_Name(), Theater_Art_Suffix(ot->Graphic_Name(), Scen->Theater));
+								_makepath(meta_fallback, NULL, NULL, ot->Graphic_Name(), Theater_Art_Suffix(ot->Graphic_Name(), THEATER_TEMPERATE));
+							} else {
+								_makepath(meta_name, NULL, NULL, ot->Graphic_Name(), ".SHP");
+							}
+							has_overlay_visual = (ShpMeta::Find_Loaded(meta_name, meta_fallback) != nullptr);
+						}
+					}
+					if (has_overlay_visual) {
 						if (Session.Type == GAME_NORMAL || !OverlayTypes[classid]->IsCrate || (RuleGate::Map_Crates_Kept() && Rule->MapCratesKept)) {
 							if (Map.In_Radar(cell)) {
 								unsigned char old_overlay_data = (&Map[cell])->OverlayData;

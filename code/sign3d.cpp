@@ -78,9 +78,9 @@ SignCourse::SignType Type_Of(AnimClass const & anim)
 	}
 	for (int i = 0; i < SignCourse::SIGN_COUNT; ++i) {
 		if (anim.Class->Stages == SignCourse::SIGNS[i].Pictures && stricmp(anim.Class->IniName, SignCourse::SIGNS[i].Anim) == 0) {
-			// Other art under the name keeps its picture.
+			// Other art under the name keeps its picture; when no base .SHP is present, match by IniName and metadata.
 			ShapeSet const * const shape = static_cast<ShapeSet const *>(anim.Get_Image_Data());
-			bool const stock = shape != NULL && anim.Class->Start == 0 && shape->Get_Count() == SignCourse::SIGNS[i].Pictures;
+			bool const stock = anim.Class->Start == 0 && (shape == NULL || shape->Get_Count() == SignCourse::SIGNS[i].Pictures);
 			return(stock ? SignCourse::SignType(i) : SignCourse::SIGN_NONE);
 		}
 	}

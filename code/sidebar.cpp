@@ -80,6 +80,7 @@
 #include "_convert.h"
 #include "_map.h"
 #include "observerzoom.h"
+#include "fpscamera.h"
 #include "_mixfile.h"
 #include "_rtti.h"
 #include "_rules.h"
@@ -123,6 +124,7 @@
 #include "rules.h"
 #include "savestream.h"
 #include "scheme.h"
+#include "streamsched.h"
 #include "session.h"
 #include "shapeset.h"
 #include "super.h"
@@ -1514,6 +1516,10 @@ bool SidebarClass::Page(bool up, int column)
  *=============================================================================================*/
 void SidebarClass::Draw_It(bool complete)
 {
+	if (FpsCamera::Active()) {
+		return;
+	}
+
 	/*
 	**	The v2 HUD replaces the sidebar's own rendering. The radar and the layers under it
 	**	draw as before; the HUD then brings its cached pieces up to date and copies only
@@ -1725,6 +1731,11 @@ void SidebarClass::Blit_Sidebar(bool complete)
  *=============================================================================================*/
 void SidebarClass::AI(KeyNumType & input, Point2D const & xy)
 {
+	if (FpsCamera::Active()) {
+		BASECLASS::AI(input, xy);
+		return;
+	}
+
 	Point2D xy_rel = xy - Point2D(SidebarRect.X, 0);
 
 	if (!Debug_Map) {
@@ -1766,6 +1777,44 @@ void SidebarClass::AI(KeyNumType & input, Point2D const & xy)
 	}
 
 	if (IsSidebarActive && !Debug_Map && !Hud_Active()) {
+		// Read-only debounced sidebar cameo hover intent hook (>=160 ms) for predictive 3D streaming.
+		{
+			StreamSched::Scheduler & sched = StreamSched::Global();
+			double const now_sec = sched.Camera().NowSec;
+			uint64_t hover_key = 0u;
+			RTTIType hover_type = RTTI_NONE;
+			int hover_id = -1;
+			int const cols = std::min(Grid_Columns(), static_cast<int>(GRID_COLUMNS));
+			int const rows = std::min(Max_Visible(), static_cast<int>(StripClass::MAX_SLOTS));
+			for (int col = 0; col < cols && hover_key == 0u; ++col) {
+				for (int row = 0; row < rows; ++row) {
+					StripClass::SelectClass const & btn = StripClass::SelectButton[col][row];
+					if (xy.X >= btn.X && xy.X < btn.X + btn.Width && xy.Y >= btn.Y && xy.Y < btn.Y + btn.Height) {
+						int item_col = -1;
+						int item_idx = -1;
+						if (Tab_Item((Column[0].TopIndex + row) * cols + col, item_col, item_idx)) {
+							StripClass::BuildType const & b = Column[item_col].Buildables[item_idx];
+							hover_type = b.BuildableType;
+							hover_id = b.BuildableID;
+							hover_key = (static_cast<uint64_t>(hover_type) << 32) | static_cast<uint64_t>(static_cast<uint32_t>(hover_id)) | 1ull;
+						}
+						break;
+					}
+				}
+			}
+			if (sched.Sidebar_Hover().Update(hover_key, hover_key != 0u, now_sec)) {
+				if (hover_type == RTTI_SPECIAL && hover_id >= 0 && hover_id < SuperWeaponTypes.Count() && SuperWeaponTypes[hover_id] != NULL) {
+					sched.Note_Type_Intent(StreamSched::IntentDomain::SuperWeapon, hover_id, SuperWeaponTypes[hover_id]->Name(),
+						StreamSched::Band::P3_Intent, now_sec, 1.5);
+				} else if (TechnoTypeClass const * tt = Fetch_Techno_Type(hover_type, hover_id)) {
+					StreamSched::IntentDomain dom = StreamSched::IntentDomain::Unit;
+					if (hover_type == RTTI_BUILDINGTYPE) dom = StreamSched::IntentDomain::Building;
+					else if (hover_type == RTTI_INFANTRYTYPE) dom = StreamSched::IntentDomain::Infantry;
+					else if (hover_type == RTTI_AIRCRAFTTYPE) dom = StreamSched::IntentDomain::Aircraft;
+					sched.Note_Type_Intent(dom, hover_id, tt->Name(), StreamSched::Band::P3_Intent, now_sec, 1.5);
+				}
+			}
+		}
 
 		/*
 		**	A left click inside one of the tab buttons selects that tab. Clicks anywhere
@@ -3381,6 +3430,13 @@ unsigned SidebarClass::StripClass::SelectClass::Item_Action(RTTIType otype, int 
 											Map.Set_Cursor_Shape(NULL);
 										}
 										PlayerPtr->Manual_Place(builder, (BuildingClass *)pending);
+										if (((BuildingClass const *)pending)->Class != NULL) {
+											StreamSched::Scheduler & sched = StreamSched::Global();
+											sched.Note_Type_Intent(StreamSched::IntentDomain::Building,
+												static_cast<int32_t>(((BuildingClass const *)pending)->Class->Fetch_Heap_ID()),
+												((BuildingClass const *)pending)->Class->Name(),
+												StreamSched::Band::P1_Imminent, sched.Camera().NowSec, 2.0);
+										}
 									}
 								} else {
 

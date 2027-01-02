@@ -41,6 +41,8 @@ namespace UrbanPlan
 	constexpr int RINGS = 2;		// Rings of districts around the construction yard's.
 
 	/// The cell to build a structure at, or Cell(0,0) if the plan has no room for it.
+	/// For Definitive new computer seats, prefers road-free, layout-valid slots within each block and
+	/// falls back to the first road/layout-conflicting legal slot only when no clean slot fits.
 	Cell Place(HouseClass * house, BuildingTypeClass * type);
 
 	/// Is the cell inside the ground the plan covers?

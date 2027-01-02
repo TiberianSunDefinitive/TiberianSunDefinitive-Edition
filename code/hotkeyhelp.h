@@ -28,6 +28,7 @@ namespace HotkeyHelp
 		bool IsDropMode = false;
 		bool IsDebugBuild = false;
 		bool DeveloperAllowed = false;
+		bool FpsViewAllowed = false;
 	};
 
 	struct CommandInput

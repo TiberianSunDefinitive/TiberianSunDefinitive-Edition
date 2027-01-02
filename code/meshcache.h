@@ -23,6 +23,7 @@ namespace GpuMeshCache {
 inline constexpr size_t SPECULATIVE_BUDGET_BYTES = size_t(256) << 20;
 inline constexpr size_t SPECULATIVE_SPARE_MARGIN = size_t(24) << 20;	// Stop queueing new SPARE loads when close to cap so nothing churns.
 inline constexpr size_t MIN_PRESSURE_BUDGET_BYTES = size_t(128) << 20;
+inline constexpr size_t NOW_PRESSURE_HEADROOM_BYTES = size_t(256) << 20;	// Cap visible NOW growth under pressure to _Pressure.Limit + 256 MB.
 inline constexpr int64_t CARD_FREE_MIN_BYTES = int64_t(512) << 20;
 inline constexpr int64_t CARD_HYSTERESIS_MIN_BYTES = int64_t(256) << 20;
 inline constexpr int64_t COMPACT_MAPS_BUDGET_BYTES = int64_t(12) << 30;	// <= 12 GB DXGI budget drops mip 0 of 2048 aux maps.
@@ -76,6 +77,8 @@ struct ResidentMeta
 	bool NeverDrawn = false;
 	bool Speculative = false;
 	bool IsSpare = false;
+	size_t UniqueReclaimableBytes = 0u;	// Unique VRAM bytes freed if evicted (0 = unspecified or fully shared).
+	size_t DemotableMipBytes = 0u;		// High-mip (>256px) tiled bytes reclaimable without evicting geometry.
 };
 
 inline int Evict_Tier(ResidentMeta const & m)
@@ -85,7 +88,10 @@ inline int Evict_Tier(ResidentMeta const & m)
 	return 0;
 }
 
-// Tiered LRU eviction: speculative never-drawn models go first, then other never-drawn models, then drawn models.
+// Tiered LRU eviction weighted by UniqueReclaimableBytes: speculative never-drawn models go first,
+// then other never-drawn models, then drawn models. Within a tier, models with unique reclaimable VRAM
+// beat shared-only models and rank by (idle_frames * UniqueReclaimableBytes); falls back to pure LRU
+// when UniqueReclaimableBytes is 0 across candidates.
 inline int Pick_Evict_Victim(ResidentMeta const * metas, size_t count, unsigned current_picture,
 	unsigned drawn_grace, unsigned unseen_grace, unsigned speculative_grace)
 {
@@ -94,6 +100,8 @@ inline int Pick_Evict_Victim(ResidentMeta const * metas, size_t count, unsigned 
 	}
 	int best = -1;
 	int best_tier = -1;
+	bool best_has_unique = false;
+	double best_score = -1.0;
 	for (size_t i = 0; i < count; ++i) {
 		ResidentMeta const & m = metas[i];
 		if (!m.Valid || m.Pinned || current_picture < m.LastUsedPicture) {
@@ -101,12 +109,64 @@ inline int Pick_Evict_Victim(ResidentMeta const * metas, size_t count, unsigned 
 		}
 		int const tier = Evict_Tier(m);
 		unsigned const grace = (tier == 2) ? speculative_grace : ((tier == 1) ? unseen_grace : drawn_grace);
-		if (current_picture - m.LastUsedPicture < grace) {
+		unsigned const idle = current_picture - m.LastUsedPicture;
+		if (idle < grace) {
 			continue;
 		}
-		if (best < 0 || tier > best_tier || (tier == best_tier && m.LastUsedPicture < metas[size_t(best)].LastUsedPicture)) {
+		bool const has_unique = (m.UniqueReclaimableBytes > 0u);
+		double const score = has_unique ? (double(idle + 1u) * double(m.UniqueReclaimableBytes)) : 0.0;
+		bool better = false;
+		if (best < 0 || tier > best_tier) {
+			better = true;
+		} else if (tier == best_tier) {
+			if (has_unique != best_has_unique) {
+				better = has_unique;
+			} else if (has_unique) {
+				better = (score > best_score)
+					|| (score == best_score && m.LastUsedPicture < metas[size_t(best)].LastUsedPicture);
+			} else {
+				better = (m.LastUsedPicture < metas[size_t(best)].LastUsedPicture);
+			}
+		}
+		if (better) {
 			best = int(i);
 			best_tier = tier;
+			best_has_unique = has_unique;
+			best_score = score;
+		}
+	}
+	return best;
+}
+
+// Selects the best tiled-streaming resident model to demote high mips (>256px) back to its always-resident
+// <=256px tail without evicting geometry. Returns -1 if no eligible model has demotable mips.
+inline int Pick_Mip_Demote_Victim(ResidentMeta const * metas, size_t count, unsigned current_picture,
+	unsigned drawn_grace, unsigned unseen_grace, unsigned speculative_grace)
+{
+	if (metas == nullptr || count == 0u) {
+		return -1;
+	}
+	int best = -1;
+	int best_tier = -1;
+	double best_score = -1.0;
+	for (size_t i = 0; i < count; ++i) {
+		ResidentMeta const & m = metas[i];
+		if (!m.Valid || m.Pinned || m.DemotableMipBytes == 0u || current_picture < m.LastUsedPicture) {
+			continue;
+		}
+		int const tier = Evict_Tier(m);
+		unsigned const grace = (tier == 2) ? speculative_grace : ((tier == 1) ? unseen_grace : drawn_grace);
+		unsigned const idle = current_picture - m.LastUsedPicture;
+		if (idle < grace) {
+			continue;
+		}
+		double const score = double(idle + 1u) * double(m.DemotableMipBytes);
+		if (best < 0 || tier > best_tier
+			|| (tier == best_tier && (score > best_score
+				|| (score == best_score && m.LastUsedPicture < metas[size_t(best)].LastUsedPicture)))) {
+			best = int(i);
+			best_tier = tier;
+			best_score = score;
 		}
 	}
 	return best;
@@ -172,12 +232,64 @@ inline int Pick_Aged_Ahead_Victim(ResidentMeta const * metas, size_t count, unsi
 }
 
 // Target byte ceiling for Evict_Lru_If_Needed:
-// Visible (NOW) and wreck loads (incoming != 0 && allow_base_budget) evict only down to base_budget - incoming;
-// end-of-picture idle calls and AHEAD loads follow the active (possibly pressure-lowered) budget.
+// Visible (NOW) and wreck loads (incoming != 0 && allow_base_budget) cap pressure growth at
+// min(base_budget, active_budget + NOW_PRESSURE_HEADROOM_BYTES) so 8 GB cards never bypass _Pressure.Limit.
+// End-of-picture idle calls and AHEAD loads follow the active (possibly pressure-lowered) budget.
+inline constexpr size_t Now_Budget_Ceiling(size_t active_budget, size_t base_budget)
+{
+	if (base_budget > active_budget && base_budget - active_budget > NOW_PRESSURE_HEADROOM_BYTES) {
+		return active_budget + NOW_PRESSURE_HEADROOM_BYTES;
+	}
+	return std::max(active_budget, base_budget);
+}
+
 inline constexpr size_t Evict_Target_Bytes(size_t active_budget, size_t base_budget, size_t incoming, bool allow_base_budget)
 {
-	size_t const budget = (incoming != 0u && allow_base_budget) ? std::max(active_budget, base_budget) : active_budget;
+	size_t const budget = (incoming != 0u && allow_base_budget) ? Now_Budget_Ceiling(active_budget, base_budget) : active_budget;
 	return (budget > incoming) ? (budget - incoming) : 0u;
+}
+
+// Tier-scaled 3D model budget from MemStats::Effective_Card_Budget:
+// 1,664 / 2,560 / 3,840 / 6,144 MB at 4K/1440p; 2,048 MB on 8 GB 1080p.
+inline constexpr size_t Tier_Model_Vram_Budget(int64_t card_max_bytes, int screen_height_px)
+{
+	constexpr size_t MB = size_t(1) << 20;
+	if (card_max_bytes <= 0) {
+		return 2048u * MB;
+	}
+	size_t budget = 1664u * MB;
+	if (card_max_bytes >= int64_t(19456) << 20) {
+		budget = 6144u * MB;
+	} else if (card_max_bytes >= int64_t(13824) << 20) {
+		budget = 3840u * MB;
+	} else if (card_max_bytes >= int64_t(9728) << 20) {
+		budget = 2560u * MB;
+	} else {
+		budget = (screen_height_px > 0 && screen_height_px <= 1080) ? (2048u * MB) : (1664u * MB);
+	}
+	if (sizeof(void *) <= 4) {
+		budget = std::min(budget, 2048u * MB);
+	}
+	return budget;
+}
+
+// Tier-scaled unseen speculative VRAM cap: 128 / 256 / 768 / 1,536 MB (256 MB on 8 GB <=1080p).
+inline constexpr size_t Tier_Speculative_Budget(int64_t card_max_bytes, int screen_height_px)
+{
+	constexpr size_t MB = size_t(1) << 20;
+	if (card_max_bytes <= 0) {
+		return SPECULATIVE_BUDGET_BYTES;
+	}
+	if (card_max_bytes >= int64_t(19456) << 20) {
+		return 1536u * MB;
+	}
+	if (card_max_bytes >= int64_t(13824) << 20) {
+		return 768u * MB;
+	}
+	if (card_max_bytes >= int64_t(9728) << 20) {
+		return 256u * MB;
+	}
+	return (screen_height_px > 0 && screen_height_px <= 1080) ? (256u * MB) : (128u * MB);
 }
 
 inline constexpr bool Compact_Aux_Maps_For_Budget(int64_t card_max_bytes)

@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -279,6 +280,8 @@ struct TcSprite::ScaledCache {
     std::condition_variable work, done;
     std::deque<Job> jobs;
     std::vector<std::thread> builders;
+    WorkerHooks hooks;
+    unsigned max_workers = 0;
     bool stop = false;
     std::list<ScaledFrame*> lru_on_page;
     std::list<ScaledFrame*> lru_unplaced;
@@ -301,7 +304,7 @@ struct TcSprite::ScaledCache {
     void EnsureBuildersStarted() {
         if (builders.empty()) {
             stop = false;
-            const unsigned count = std::clamp(std::thread::hardware_concurrency() / 4, 1u, 8u);
+            const unsigned count = (max_workers > 0u) ? max_workers : std::clamp(std::thread::hardware_concurrency() / 4, 1u, 8u);
             for (unsigned k = 0; k < count; ++k) builders.emplace_back(BuilderLoop);
         }
     }
@@ -333,6 +336,13 @@ TcSprite::ScaledCache& TcSprite::Cache() {
 
 void TcSprite::NotePlainBytes(int64_t delta) {
     if (delta != 0) MemStats::Ram[MemStats::SPRITE_PLAIN].fetch_add(delta, std::memory_order_relaxed);
+}
+
+void TcSprite::SetWorkerHooks(WorkerHooks hooks, unsigned max_workers) {
+    auto& cache = Cache();
+    std::lock_guard lock(cache.mutex);
+    cache.hooks = hooks;
+    cache.max_workers = max_workers;
 }
 
 void TcSprite::SetBudgetForTests(size_t bytes) {
@@ -455,11 +465,17 @@ void TcSprite::Build(std::unique_lock<std::mutex>& lock, int i, int scale, bool 
     }
     asked = BUILDING;
     ++building_;
+    auto const run_work = from_worker ? cache.hooks.RunWork : nullptr;
     lock.unlock();
     TcFrameRT made;
     bool build_threw = false;
     try {
-        BuildScaled(i, scale, made);
+        if (run_work != nullptr) {
+            auto fn = [&]() { BuildScaled(i, scale, made); };
+            run_work([](void* ctx) { (*static_cast<decltype(&fn)>(ctx))(); }, &fn);
+        } else {
+            BuildScaled(i, scale, made);
+        }
     } catch (...) {
         made = TcFrameRT{};
         build_threw = true;
@@ -603,6 +619,12 @@ size_t TcSprite::Asked() {
 
 void TcSprite::BuilderLoop() {
     auto& cache = Cache();
+    void (*on_start)(void) = nullptr;
+    {
+        std::lock_guard lock(cache.mutex);
+        on_start = cache.hooks.OnStart;
+    }
+    if (on_start != nullptr) on_start();
     std::unique_lock lock(cache.mutex);
     while (true) {
         cache.work.wait(lock, [&cache] { return cache.stop || !cache.jobs.empty(); });
@@ -939,7 +961,7 @@ void TcRegistry::ResetForTests() {
     TcSprite::ClearOnPage();
     TcSprite::ResetStats();
     loaded_ = rejected_ = 0; last_message_.clear(); last_rejection_.clear();
-    entries_.clear(); plain_files_.clear(); dropped_.clear(); refused_.clear(); hd_files_.clear(); sprites_.clear(); wearer_.reset();
+    entries_.clear(); plain_files_.clear(); dropped_.clear(); refused_.clear(); hd_files_.clear(); sprites_.clear(); stubs_.clear(); wearer_.reset();
     hd_retries_.clear();
     NoteAny();
     kept_theater_ = NOT_YET;
@@ -958,6 +980,7 @@ void TcRegistry::StopWorker() {
         async_todo_.clear();
     }
     async_wake_.notify_all();
+    async_done_cv_.notify_all();
     if (async_worker_.joinable()) async_worker_.join();
     std::vector<std::unique_ptr<AsyncJob>> done;
     {
@@ -972,15 +995,27 @@ void TcRegistry::StopWorker() {
 }
 
 void TcRegistry::WorkerLoop() {
+    WorkerHooks hooks;
+    {
+        std::lock_guard queue(async_mutex_);
+        hooks = async_hooks_;
+    }
+    if (hooks.OnStart != nullptr) hooks.OnStart();
     std::unique_lock queue(async_mutex_);
     for (;;) {
         async_wake_.wait(queue, [this] { return async_stop_ || !async_todo_.empty(); });
         if (async_stop_) return;
         std::unique_ptr<AsyncJob> job = std::move(async_todo_.front());
         async_todo_.pop_front();
+        auto const run_work = async_hooks_.RunWork;
         queue.unlock();
         try {
-            ReadAsync(*job);
+            if (run_work != nullptr) {
+                auto fn = [&]() { ReadAsync(*job); };
+                run_work([](void* ctx) { (*static_cast<decltype(&fn)>(ctx))(); }, &fn);
+            } else {
+                ReadAsync(*job);
+            }
         } catch (...) {
             // Nothing thrown here may end the game: what was not finished is read again (a bounded number of times, PollAsync).
             for (AsyncFile& f : job->files) {
@@ -992,6 +1027,7 @@ void TcRegistry::WorkerLoop() {
         queue.lock();
         async_done_.push_back(std::move(job));
         NoteDone();
+        async_done_cv_.notify_all();
     }
 }
 
@@ -1158,6 +1194,34 @@ bool TcRegistry::IsPending(const void* shp_mem) const {
     std::lock_guard lock(mutex_);
     const auto it = entries_.find(shp_mem);
     return it != entries_.end() && it->second.pending != 0;
+}
+
+bool TcRegistry::WaitPending(const void* shp_mem, int max_ms) {
+    if (shp_mem == nullptr) return true;
+    int const wait_ms = std::max(max_ms, 1);
+    for (int step = 0; step < 64; ++step) {
+        PollAsyncIfDone();
+        uint64_t pending_id = 0;
+        {
+            std::lock_guard lock(mutex_);
+            const auto it = entries_.find(shp_mem);
+            if (it == entries_.end() || it->second.pending == 0) return true;
+            pending_id = it->second.pending;
+            if (it->second.hurried != pending_id) {
+                it->second.hurried = pending_id;
+                PutFirst(pending_id);
+            }
+        }
+        std::unique_lock queue(async_mutex_);
+        if (has_completed_async_.load(std::memory_order_acquire)) continue;
+        if (async_stop_ || !async_worker_.joinable()) return false;
+        bool const woke = async_done_cv_.wait_for(queue, std::chrono::milliseconds(wait_ms), [this] {
+            return async_stop_ || has_completed_async_.load(std::memory_order_acquire);
+        });
+        if (!woke) return false;
+    }
+    PollAsyncIfDone();
+    return !IsPending(shp_mem);
 }
 
 static bool SameName(const char* a, const char* b) {
@@ -1348,6 +1412,7 @@ void TcRegistry::KeepFirstLook(const void* shp_mem) {
 
 void TcRegistry::Settle(Entry& e, const void* shp_mem) {
     e.settled = true;
+    e.pending = 0;      // Settled now; a background read it waited on is superseded.
     e.looks = nullptr;
     const std::string stem = StemOf(e.file);
     if (stem.empty() || !reader_ || refused_.count(StemOf(e.name)) != 0) return;
@@ -1800,6 +1865,122 @@ bool TcRegistry::Fits(const TcSprite& sprite, const std::string& side, const voi
     if (Matches(sprite, shp_mem)) return true;
     Reject(side + ": canvas/frame count does not match the SHP", std::string());
     return false;
+}
+
+const TcSprite* TcRegistry::FindByName(const char* art_filename, bool hd, int theater, int form) {
+    if (!art_filename || art_filename[0] == '\0') return nullptr;
+    std::lock_guard lock(mutex_);
+    if (!reader_ && !hd_reader_) return nullptr;
+
+    std::string raw(art_filename);
+    std::replace(raw.begin(), raw.end(), '/', '\\');
+    const std::string upper_raw = Upper(raw);
+    const size_t slash = upper_raw.find_last_of('\\');
+    const std::string base = upper_raw.substr(slash == std::string::npos ? 0 : slash + 1);
+    if (refused_.count(StemOf(base)) != 0) return nullptr;
+
+    if (hd && hd_reader_) {
+        // Direct relative HD path (e.g. "SPRITES\\FOO.TC32" or "TERRAIN\\TKY\\ITEMS\\FOO.TC32").
+        if (upper_raw.ends_with(".TC32")) {
+            auto it = hd_files_.find(upper_raw);
+            if (it == hd_files_.end()) {
+                bool found = false;
+                const int i = LoadHd(upper_raw, found, false, true);
+                if (found) it = hd_files_.emplace(upper_raw, i).first;
+            }
+            if (it != hd_files_.end() && it->second >= 0 && sprites_[it->second]) {
+                return sprites_[it->second].get();
+            }
+        }
+        std::string lookup = base;
+        if (lookup.find('.') == std::string::npos) {
+            lookup += ".SHP";
+        }
+        for (const std::string& side : HdNames(lookup, theater)) {
+            auto it = hd_files_.find(side);
+            if (it == hd_files_.end()) {
+                bool found = false;
+                const int i = LoadHd(side, found, false, true);
+                if (!found) continue;
+                it = hd_files_.emplace(side, i).first;
+            }
+            if (it->second >= 0 && sprites_[it->second]) {
+                // Honor form suffix if already loaded alongside the base sheet.
+                if (form > 0) {
+                    const std::string fname = FormName(side, form);
+                    if (!fname.empty()) {
+                        auto fit = hd_files_.find(fname);
+                        if (fit != hd_files_.end() && fit->second >= 0 && sprites_[fit->second]) {
+                            return sprites_[fit->second].get();
+                        }
+                    }
+                }
+                return sprites_[it->second].get();
+            }
+        }
+    }
+
+    if (reader_) {
+        const std::string stem = StemOf(base);
+        if (!stem.empty()) {
+            LookFiles& looks = ReadFirst(stem, false, false, true);
+            if (!looks.sprites.empty() && looks.sprites[0]) {
+                return looks.sprites[0].get();
+            }
+        }
+    }
+    return nullptr;
+}
+
+const void* TcRegistry::SynthesizeStub(const char* shp_filename, bool hd, int theater) {
+    if (!shp_filename || shp_filename[0] == '\0') return nullptr;
+    std::lock_guard lock(mutex_);
+    const std::string upper_key = Upper(shp_filename);
+    const size_t slash = upper_key.find_last_of("\\/");
+    const std::string base = upper_key.substr(slash == std::string::npos ? 0 : slash + 1);
+    const std::string name = (base.find('.') == std::string::npos) ? (base + ".SHP") : base;
+    if (auto existing = stubs_.find(name); existing != stubs_.end()) {
+        return existing->second->header;
+    }
+
+    const TcSprite* sprite = FindByName(name.c_str(), hd, theater, 0);
+    if (!sprite) return nullptr;
+
+    auto stub = std::make_unique<StubHeader>();
+    stub->header[0] = 0;  // Flags (no RLE/legacy pixel payload)
+    stub->header[1] = static_cast<short>(sprite->file.canvas_w);
+    stub->header[2] = static_cast<short>(sprite->file.canvas_h);
+    stub->header[3] = static_cast<short>(sprite->file.frames.size());
+    const void* ptr = stub->header;
+
+    Entry fresh;
+    fresh.generation = ++generation_;
+    fresh.file = name;
+    fresh.name = name;
+    fresh.settled = true;
+    fresh.no_source_cache = true;
+    ShapeSignature(ptr, fresh.shape);
+    if (hd) {
+        for (const std::string& side : HdNames(name, theater)) {
+            auto it = hd_files_.find(side);
+            if (it != hd_files_.end() && it->second >= 0 && sprites_[it->second].get() == sprite) {
+                fresh.hd = it->second;
+                fresh.theater = theater;
+                BindForms(fresh, side, ptr);
+                break;
+            }
+        }
+    }
+    if (fresh.hd < 0) {
+        auto pit = plain_files_.find(StemOf(name));
+        if (pit != plain_files_.end() && !pit->second.sprites.empty()) {
+            fresh.looks = &pit->second;
+        }
+    }
+    entries_.insert_or_assign(ptr, std::move(fresh));
+    stubs_.emplace(name, std::move(stub));
+    NoteAny();
+    return ptr;
 }
 
 }  // namespace tc32

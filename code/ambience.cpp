@@ -61,7 +61,6 @@
 #include "simcrowd.h"
 #include "reversemove.h"
 #include "scenario.h"
-#include "shaderfx.h"
 #include "shellscreen.h"
 #include "spatialaudio.h"
 #include "tactical.h"
@@ -70,11 +69,13 @@
 #include "theme.h"
 #include "tibflora.h"
 #include "tiberium.h"
+#include "trafficsignal.h"
 #include "tube.hh"
 #include "unit.h"
 #include "unitactivity.h"
 #include "unitchatter.h"
 #include "unittype.h"
+#include "urbandirector.h"
 #include "vein.h"
 #include "vox.h"
 #include "voc.h"
@@ -307,10 +308,24 @@ struct TrainTrack {
 std::unordered_map<uint32_t, TrainTrack> _TrainTracks;
 RailFX::EventLimiter _RailLimiter;
 
+struct CrossingBellVoice {
+	int Handle = SpatialAudio::INVALID_EMITTER;
+	Coord At = COORD_NONE;
+	unsigned long LastTriggerMs = 0ul;
+	unsigned long FadeStartMs = 0ul;
+	bool FadingOut = false;
+	bool Kept = false;
+};
+// Keyed by packed cell coordinates (never pointers, SimLint-clean).
+std::unordered_map<uint64_t, CrossingBellVoice> _CrossingBells;
+std::unordered_map<uint64_t, long> _LastCrosswalkChimeFrame;
+unsigned long _LastRoadMs[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
 struct Happening {
 	int Kind;
 	Coord At;
 };
+constexpr int EVENT_TRAIN_STATION_CHIME = 100;	// Internal station departure/arrival melody event (no ambience.h change).
 std::vector<Happening> _Events;		// Queued by Ambience::Event, played on the next update.
 unsigned long _LastCollapse = 0;
 LifeSound::Limiter _LifeLimiter;
@@ -464,7 +479,20 @@ void On_Rail_Traffic_Event(RailTraffic::EventKind kind, Coord const & at)
 		case RailTraffic::EventKind::Brake:
 			Ambience::Event(Ambience::EVENT_TRAIN_BRAKE, at);
 			break;
+		case RailTraffic::EventKind::StationChime:
+			if (Options.IsAmbient && _Events.size() < 32) {
+				Happening h;
+				h.Kind = EVENT_TRAIN_STATION_CHIME;
+				h.At = at;
+				_Events.push_back(h);
+			}
+			break;
 	}
+}
+
+void On_Urban_Crossing_Event(Coord const & at)
+{
+	Ambience::Event(Ambience::EVENT_TRAIN_CROSSING_BELL, at);
 }
 
 void On_Road_Traffic_Event(RoadTraffic::EventKind kind, Coord const & at)
@@ -510,6 +538,7 @@ void Bind_Rail_Event_Sink(void)
 {
 	static bool _Bound = false;
 	if (!_Bound) {
+		UrbanDirector::Set_Crossing_Event_Sink(On_Urban_Crossing_Event);
 		RailTraffic::Set_Event_Sink(On_Rail_Traffic_Event);
 		RoadTraffic::Set_Event_Sink(On_Road_Traffic_Event);
 		SimCrowd::Set_Event_Sink(On_Sim_Crowd_Event);
@@ -773,8 +802,20 @@ void Stop_Handle_Map(std::unordered_map<unsigned, int> & voices)
 }
 
 
+void Stop_Crossing_Bells(void)
+{
+	for (auto & kv : _CrossingBells) {
+		if (kv.second.Handle != SpatialAudio::INVALID_EMITTER) {
+			Spatial.Stop(kv.second.Handle);
+		}
+	}
+	_CrossingBells.clear();
+}
+
+
 void Stop_Extra_Voices(void)
 {
+	Stop_Crossing_Bells();
 	Stop_Handle_Map(_CrashLoops);
 	Stop_Handle_Map(_FireVoices);
 	Stop_Handle_Map(_EnvTreeExtra);
@@ -814,7 +855,7 @@ bool Any_Voices(void)
 {
 	return(!_PendingSteps.empty() || !_Engines.empty() || !_Grounds.empty() || !_Troops.empty() || !_AirEngines.empty() || !_Columns.empty() || !_Jets.empty() || !_Weather.empty() || !_Base.empty()
 		|| !_Monsters.empty() || !_EnvSounds.empty() || !_EnvLayers.empty() || !_EnvDetails.empty()
-		|| !_CrashLoops.empty() || !_FireVoices.empty() || !_EnvTreeExtra.empty() || _BattleBedHandle != SpatialAudio::INVALID_EMITTER);
+		|| !_CrossingBells.empty() || !_CrashLoops.empty() || !_FireVoices.empty() || !_EnvTreeExtra.empty() || _BattleBedHandle != SpatialAudio::INVALID_EMITTER);
 }
 
 
@@ -962,6 +1003,10 @@ bool Is_Locomotive_Unit(UnitClass const * u)
 	if (u->Class->HeapID == UNIT_LOCOMOTIVE) return(true);
 	char const * name = u->Class->Name();
 	if (name != NULL && (_stricmp(name, "LOCOMOTIVE") == 0
+		|| _stricmp(name, "JPEMU1") == 0
+		|| _stricmp(name, "JPEXP1") == 0
+		|| _stricmp(name, "JPLOC1") == 0
+		|| _stricmp(name, "JPFRTL") == 0
 		|| _stricmp(name, "TKSHNK") == 0
 		|| _stricmp(name, "TKCOMM") == 0
 		|| _stricmp(name, "TKMAINT") == 0)) {
@@ -969,6 +1014,10 @@ bool Is_Locomotive_Unit(UnitClass const * u)
 	}
 	bool const is_towed_car = (name != NULL && (_stricmp(name, "TRAINCAR") == 0
 		|| _stricmp(name, "CARGOCAR") == 0
+		|| _stricmp(name, "JPEMU2") == 0
+		|| _stricmp(name, "JPEXP2") == 0
+		|| _stricmp(name, "JPFRTC") == 0
+		|| _stricmp(name, "JPFRTT") == 0
 		|| _stricmp(name, "TKPASS") == 0
 		|| _stricmp(name, "TKDOUB") == 0
 		|| _stricmp(name, "TKCONT") == 0
@@ -989,8 +1038,57 @@ bool Is_Grade_Crossing_Cell(Cell const & cell_id)
 	static int const oy[4] = { 0, 0, 1, -1 };
 	for (int d = 0; d < 4; ++d) {
 		Cell const nb(static_cast<short>(cell_id.X + ox[d]), static_cast<short>(cell_id.Y + oy[d]));
-		if (Map.In_Radar(nb) && Map[nb].Land_Type() == LAND_ROAD) {
+		if (!Map.In_Radar(nb)) continue;
+		CellClass const & nc = Map[nb];
+		if (nc.Is_Tile_Paved_Road() || nc.Is_Tile_Paved_Road_End() || nc.Is_Tile_Paved_Road_Slope()
+			|| nc.Is_Tile_Dirt_Road() || nc.Is_Tile_Narrow_Road()) {
 			return(true);
+		}
+	}
+	return(false);
+}
+
+/// Checks crossing guard prop strictly via UrbanDirector's PresentationSnapshot (breaking ambience -> shaderfx coupling, U-04),
+/// falling back to a local prop check only when UrbanDirector is Disabled (e.g. Classic/Campaign).
+bool Rail_Crossing_Has_Guard_For_Audio(Cell const & cell)
+{
+	UrbanDirectorMath::PresentationSnapshot const & snap = UrbanDirector::Get_Presentation_Snapshot();
+	if (snap.Cap != UrbanDirectorMath::Capability::Disabled) {
+		for (uint8_t ci = 0u; ci < snap.CrossingCount; ++ci) {
+			UrbanDirectorMath::GradeCrossingDef const & def = snap.Crossings[ci];
+			if ((def.Flags & UrbanDirectorMath::XFLAG_HAS_GUARD_PROP) == 0u) continue;
+			if (cell.X >= def.SpanMinX - 2 && cell.X <= def.SpanMaxX + 2
+				&& cell.Y >= def.SpanMinY - 2 && cell.Y <= def.SpanMaxY + 2) {
+				return(true);
+			}
+		}
+		return(false);
+	}
+	if (!Map.In_Radar(cell)) return(false);
+	for (int dy = -2; dy <= 2; ++dy) {
+		for (int dx = -2; dx <= 2; ++dx) {
+			if (dx * dx + dy * dy > 5) continue;
+			Cell const nb(static_cast<short>(cell.X + dx), static_cast<short>(cell.Y + dy));
+			if (!Map.In_Radar(nb)) continue;
+			CellClass const & nc = Map[nb];
+			for (ObjectClass const * obj = nc.Cell_Occupier(); obj != nullptr; obj = obj->Next) {
+				if (obj->RTTI != RTTI_TERRAIN) continue;
+				TerrainClass const * t = static_cast<TerrainClass const *>(obj);
+				if (t->IsActive && !t->IsInLimbo && t->Class != nullptr) {
+					TrafficSignal::Mode const mode = t->Class->TrafficSignalMode;
+					if (mode == TrafficSignal::Mode::RAIL_GATE || mode == TrafficSignal::Mode::RAIL_STUCK
+						|| TrafficSignal::Is_Rail_Crossing_Prop(t->Class->Name())
+						|| TrafficSignal::Is_Rail_Crossing_Prop(t->Class->Graphic_Name())) {
+						return(true);
+					}
+				}
+			}
+			BuildingClass const * b = nc.Cell_Building();
+			if (b != nullptr && b->IsActive && !b->IsInLimbo && b->Strength > 0 && b->Class != nullptr
+				&& (TrafficSignal::Is_Rail_Crossing_Prop(b->Class->Name())
+					|| TrafficSignal::Is_Rail_Crossing_Prop(b->Class->Graphic_Name()))) {
+				return(true);
+			}
 		}
 	}
 	return(false);
@@ -1054,7 +1152,8 @@ void Observe_Train_Unit(UnitClass const * u, Coord const & at, bool visible, boo
 			tt.LastBrakeMs = now_ms;
 		}
 
-		if (under_way && speed01 > 0.02f && !in_tunnel && valid_cell) {
+		// When UrbanDirector is active, Finalize_Crossings already drives unified crossing bells via Set_Crossing_Event_Sink.
+		if (!UrbanDirector::Is_Active() && under_way && speed01 > 0.02f && !in_tunnel && valid_cell) {
 			Coord const ahead = Move_Coord(at, u->PrimaryFacing.Current(), CELL_LEPTON);
 			float const dir_x = static_cast<float>(ahead.X - at.X);
 			float const dir_y = static_cast<float>(ahead.Y - at.Y);
@@ -2227,11 +2326,18 @@ void Scan_Environment(unsigned long now_ms, float master)
 				continue;
 			} else if (voice.Kind == EnvSound::KIND_URBAN) {
 				float const urban_base = family * voice.Level;
+				float day_crowd_mod = 1.0f;
+				float night_crowd_mod = 1.0f;
+				if (UrbanDirector::Is_Active()) {
+					float const crowd01 = static_cast<float>(std::clamp(UrbanDirector::Active_Crowd_Density_Percent(), 0, 100)) / 100.0f;
+					day_crowd_mod = 0.55f + 0.65f * crowd01;
+					night_crowd_mod = 0.65f + 0.45f * crowd01;
+				}
 				if (dw.DayTrees > 0.02f) {
-					Sustain(_EnvSounds, &voice, voice.Kind * 2, "Env_UrbanDay", at, intensity, urban_base * dw.DayTrees * storm_quiet, 1.0f);
+					Sustain(_EnvSounds, &voice, voice.Kind * 2, "Env_UrbanDay", at, intensity, urban_base * dw.DayTrees * storm_quiet * day_crowd_mod, 1.0f);
 				}
 				if (dw.NightTrees > 0.02f) {
-					Sustain(_EnvLayers, &voice, voice.Kind * 2 + 1, "Env_UrbanNight", at, intensity, urban_base * dw.NightTrees, 1.0f);
+					Sustain(_EnvLayers, &voice, voice.Kind * 2 + 1, "Env_UrbanNight", at, intensity, urban_base * dw.NightTrees * night_crowd_mod, 1.0f);
 				}
 				Sustain(_EnvDetails, &voice, voice.Kind * 2 + 1, "Env_NeonHum", at, intensity, urban_base * (0.35f + 0.65f * dw.NightTrees) * (0.35f + 0.65f * zoom_detail), 1.0f);
 				continue;
@@ -2352,11 +2458,114 @@ void Scan_Battle_Bed(unsigned long now_ms, float master)
 
 
 /// <summary>
+/// Continuous 1.15 Hz fumikiri bell sustain driven directly from UrbanDirector's PresentationSnapshot
+/// while XFLAG_ACTIVE & XFLAG_HAS_GUARD_PROP hold, with a smooth 250 ms fade-out as gates rise.
+/// </summary>
+void Scan_Crossing_Bells(unsigned long now_ms, float master)
+{
+	if (master <= 0.0f) {
+		Stop_Crossing_Bells();
+		return;
+	}
+	UrbanDirectorMath::PresentationSnapshot const & snap = UrbanDirector::Get_Presentation_Snapshot();
+	if (snap.Cap == UrbanDirectorMath::Capability::Disabled) {
+		if (!_CrossingBells.empty()) {
+			Stop_Crossing_Bells();
+		}
+		return;
+	}
+
+	bool const is_tokyo = (Scen != NULL && Scen->Theater == THEATER_TOKYO);
+	char const * const profile = is_tokyo ? "Tky_FumikiriBell" : "Train_CrossingBell";
+	if (!Spatial.Has_Profile(profile)) {
+		Stop_Crossing_Bells();
+		return;
+	}
+
+	// 2.5 full cycles at 1.15 Hz (~2174 ms) seamlessly aligns the 4-strike tky_fumikiri_bell.wav clip.
+	constexpr unsigned long BELL_SUSTAIN_PERIOD_MS = 2174ul;
+	constexpr unsigned long GATE_RISE_FADEOUT_MS = 250ul;
+	float const bell_gain = master * 0.90f;
+
+	for (auto & kv : _CrossingBells) {
+		kv.second.Kept = false;
+	}
+
+	for (uint8_t ci = 0u; ci < snap.CrossingCount; ++ci) {
+		UrbanDirectorMath::CrossingRuntime const & rt = snap.CrossingStates[ci];
+		if ((rt.Flags & UrbanDirectorMath::XFLAG_ACTIVE) == 0u
+			|| (rt.Flags & UrbanDirectorMath::XFLAG_HAS_GUARD_PROP) == 0u) {
+			continue;
+		}
+		UrbanDirectorMath::GradeCrossingDef const & def = snap.Crossings[ci];
+		Coord pos(static_cast<int>(def.CellX) * CELL_LEPTON_W + (CELL_LEPTON_W / 2),
+			static_cast<int>(def.CellY) * CELL_LEPTON_H + (CELL_LEPTON_H / 2), 0);
+		pos.Z = Map.Get_Height_GL(pos);
+		if (Map.Is_Shrouded_Apparent(pos) || Map.Is_Fogged_Apparent(pos)) {
+			continue;
+		}
+		float dx = 0.0f, dy = 0.0f;
+		Outside_View(pos, dx, dy);
+		if (dx > (float)_ScreenMargin || dy > (float)_ScreenMargin) {
+			continue;
+		}
+
+		uint64_t const key = RailFX::Pack_Cell_Key(def.CellX, def.CellY);
+		CrossingBellVoice & voice = _CrossingBells[key];
+		voice.Kept = true;
+		voice.FadingOut = false;
+		voice.At = pos;
+
+		bool const need_trigger = !Spatial.Is_Active(voice.Handle)
+			|| (now_ms >= voice.LastTriggerMs && (now_ms - voice.LastTriggerMs) >= BELL_SUSTAIN_PERIOD_MS);
+		if (need_trigger) {
+			if (voice.Handle != SpatialAudio::INVALID_EMITTER && Spatial.Is_Active(voice.Handle)) {
+				Spatial.Stop(voice.Handle);
+			}
+			voice.Handle = Spatial.Start(profile, pos);
+			voice.LastTriggerMs = now_ms;
+		}
+		if (voice.Handle != SpatialAudio::INVALID_EMITTER) {
+			Spatial.Move(voice.Handle, pos, 1.0f);
+			Spatial.Set_Mix(voice.Handle, bell_gain, 1.0f);
+		}
+	}
+
+	for (auto it = _CrossingBells.begin(); it != _CrossingBells.end(); ) {
+		CrossingBellVoice & voice = it->second;
+		if (voice.Kept) {
+			++it;
+			continue;
+		}
+		if (!Spatial.Is_Active(voice.Handle)) {
+			it = _CrossingBells.erase(it);
+			continue;
+		}
+		if (!voice.FadingOut) {
+			voice.FadingOut = true;
+			voice.FadeStartMs = now_ms;
+		}
+		unsigned long const elapsed = (now_ms >= voice.FadeStartMs) ? (now_ms - voice.FadeStartMs) : GATE_RISE_FADEOUT_MS;
+		if (elapsed >= GATE_RISE_FADEOUT_MS) {
+			Spatial.Stop(voice.Handle);
+			it = _CrossingBells.erase(it);
+		} else {
+			float const remain = 1.0f - static_cast<float>(elapsed) / static_cast<float>(GATE_RISE_FADEOUT_MS);
+			Spatial.Move(voice.Handle, voice.At, 1.0f);
+			Spatial.Set_Mix(voice.Handle, bell_gain * std::clamp(remain, 0.0f, 1.0f), 1.0f);
+			++it;
+		}
+	}
+}
+
+
+/// <summary>
 /// Plays what Ambience::Event queued: collapses and train spatial audio cues are heard if
 /// the player can see the place and the per-event cooldown allows.
 /// </summary>
-void Play_Events(unsigned long now_ms, float weather_master, float vehicle_master)
+void Play_Events(long frame, unsigned long now_ms, float weather_master, float vehicle_master)
 {
+	bool const sustained_bells = (UrbanDirector::Get_Presentation_Snapshot().Cap != UrbanDirectorMath::Capability::Disabled);
 	for (Happening const & h : _Events) {
 		if (Map.Is_Shrouded_Apparent(h.At)) continue;
 		float dx, dy;
@@ -2372,34 +2581,52 @@ void Play_Events(unsigned long now_ms, float weather_master, float vehicle_maste
 
 		if (Map.Is_Fogged_Apparent(h.At)) continue;
 		Cell const cell = h.At.As_Cell();
+		bool const is_tokyo = (Scen != NULL && Scen->Theater == THEATER_TOKYO);
 		if (h.Kind == Ambience::EVENT_TRAIN_HORN) {
 			uint64_t const key = RailFX::Pack_Cell_Key(cell.X / 8, cell.Y / 8);
 			if (_RailLimiter.Allow(RailFX::RailEventKind::Horn, key, static_cast<uint64_t>(now_ms))) {
-				Play("Train_Horn", h.At, vehicle_master, 1.0f);
+				Play(is_tokyo ? "Tky_TrainHornElec" : "Train_Horn", h.At, vehicle_master, 1.0f);
 			}
 		} else if (h.Kind == Ambience::EVENT_TRAIN_CROSSING_BELL) {
-			if (!ShaderFX::Rail_Crossing_Has_Guard(cell)) continue;
+			// When UrbanDirector is active, Scan_Crossing_Bells sustains the 1.15 Hz bell + 250 ms gate-rise fade-out.
+			if (sustained_bells) continue;
+			if (!Rail_Crossing_Has_Guard_For_Audio(cell)) continue;
 			uint64_t const key = RailFX::Pack_Cell_Key(cell.X, cell.Y);
 			if (_RailLimiter.Allow(RailFX::RailEventKind::CrossingBell, key, static_cast<uint64_t>(now_ms))) {
-				Play("Train_CrossingBell", h.At, vehicle_master * 0.90f, 1.0f);
+				Play(is_tokyo ? "Tky_FumikiriBell" : "Train_CrossingBell", h.At, vehicle_master * 0.90f, 1.0f);
 			}
 		} else if (h.Kind == Ambience::EVENT_TRAIN_BRAKE) {
 			uint64_t const key = RailFX::Pack_Cell_Key(cell.X / 8, cell.Y / 8);
 			if (_RailLimiter.Allow(RailFX::RailEventKind::Brake, key, static_cast<uint64_t>(now_ms))) {
-				Play("Train_Brake", h.At, vehicle_master * 0.85f, 1.0f);
+				Play(is_tokyo ? "Tky_MaglevStop" : "Train_Brake", h.At, vehicle_master * 0.85f, 1.0f);
+			}
+		} else if (h.Kind == EVENT_TRAIN_STATION_CHIME) {
+			uint64_t const key = RailFX::Pack_Cell_Key(cell.X / 4, cell.Y / 4);
+			if (is_tokyo && _RailLimiter.Allow(RailFX::RailEventKind::StationChime, key, static_cast<uint64_t>(now_ms))) {
+				Play("Tky_StationChime", h.At, vehicle_master * 0.85f, 1.0f);
 			}
 		} else if (h.Kind >= Ambience::EVENT_ROAD_SIREN_POLICE && h.Kind <= Ambience::EVENT_ROAD_CROSSWALK_CHIME) {
-			static unsigned long _LastRoadMs[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-			static unsigned long const ROAD_GAP_MS[9] = { 4200, 4200, 4200, 3200, 1800, 2200, 18000, 3800, 5200 };
+			static unsigned long const ROAD_GAP_MS[9] = { 4200, 4200, 4200, 3200, 1800, 2200, 18000, 3800, 1200 };
 			static char const * const ROAD_PROFILES[9] = {
 				"Road_Siren_Police", "Road_Siren_Fire", "Road_Siren_Ambulance",
 				"Road_Horn", "Road_WaterSpray", "Road_Triage",
 				"Road_Civic_Lockdown", "Road_Crowd_Panic", "Road_Crosswalk_Chime"
 			};
+			constexpr long CROSSWALK_CHIME_INTERSECTION_TICKS = 60;
 			int const idx = static_cast<int>(h.Kind) - static_cast<int>(Ambience::EVENT_ROAD_SIREN_POLICE);
 			if (idx >= 0 && idx < 9 && (now_ms - _LastRoadMs[idx] >= ROAD_GAP_MS[idx])) {
-				if (h.Kind == Ambience::EVENT_ROAD_CROSSWALK_CHIME && Camera_Zoom() < 1.0f) {
-					continue;
+				if (h.Kind == Ambience::EVENT_ROAD_CROSSWALK_CHIME) {
+					if (Camera_Zoom() < 1.0f) {
+						continue;
+					}
+					uint64_t const xwalk_key = RailFX::Pack_Cell_Key(cell.X / 4, cell.Y / 4);
+					auto xit = _LastCrosswalkChimeFrame.find(xwalk_key);
+					if (xit != _LastCrosswalkChimeFrame.end()
+						&& frame >= xit->second
+						&& (frame - xit->second) < CROSSWALK_CHIME_INTERSECTION_TICKS) {
+						continue;
+					}
+					_LastCrosswalkChimeFrame[xwalk_key] = frame;
 				}
 				_LastRoadMs[idx] = now_ms;
 				float const scale = (h.Kind == Ambience::EVENT_ROAD_CROSSWALK_CHIME) ? 0.65f
@@ -2619,6 +2846,9 @@ void Ambience::Reset(void)
 	_Steps.clear();
 	_PendingSteps.clear();
 	_TrainTracks.clear();
+	_CrossingBells.clear();
+	_LastCrosswalkChimeFrame.clear();
+	std::fill(std::begin(_LastRoadMs), std::end(_LastRoadMs), 0ul);
 	_RailLimiter.Reset();
 	_WaterEntries.clear();
 	_WaterPruneFrame = -1;
@@ -2775,6 +3005,9 @@ void Ambience::Update(void)
 		for (auto it = _TrainTracks.begin(); it != _TrainTracks.end(); ) {
 			it = (frame - it->second.Seen > TICKS_PER_SECOND * 10) ? _TrainTracks.erase(it) : std::next(it);
 		}
+		for (auto it = _LastCrosswalkChimeFrame.begin(); it != _LastCrosswalkChimeFrame.end(); ) {
+			it = (frame < it->second || frame - it->second > TICKS_PER_SECOND * 30) ? _LastCrosswalkChimeFrame.erase(it) : std::next(it);
+		}
 		_RailLimiter.Prune(static_cast<uint64_t>(now_ms));
 		_PruneFrame = frame;
 	}
@@ -2795,7 +3028,8 @@ void Ambience::Update(void)
 	Sweep(_Columns);
 	if (_StepVoices > 0 || _JetVoices > 0) Scan_Infantry(frame, now_ms, std::clamp(Options.AmbientInfantry, 0.0f, 1.0f));
 	Scan_Weather(now_ms, std::clamp(Options.AmbientWeather, 0.0f, 1.0f));
-	Play_Events(now_ms, std::clamp(Options.AmbientWeather, 0.0f, 1.0f), std::clamp(Options.AmbientVehicles, 0.0f, 1.0f));
+	Scan_Crossing_Bells(now_ms, std::clamp(Options.AmbientVehicles, 0.0f, 1.0f));
+	Play_Events(frame, now_ms, std::clamp(Options.AmbientWeather, 0.0f, 1.0f), std::clamp(Options.AmbientVehicles, 0.0f, 1.0f));
 	if (_BaseVoices > 0) Scan_Base(now_ms, std::clamp(Options.AmbientBase, 0.0f, 1.0f));
 	Scan_Environment(now_ms, std::clamp(Options.AmbientEnvironment, 0.0f, 1.0f));
 	Scan_Monsters(std::clamp(Options.AmbientEnvironment, 0.0f, 1.0f));

@@ -10,6 +10,7 @@
 #include "always.h"
 
 #include "renderinterp.h"
+#include "vfxdemo.h"
 
 #include "_map.h"
 #include "_rules.h"
@@ -38,6 +39,7 @@
 #include "display.h"
 #include "framesmooth.h"
 #include "gameclock.h"
+#include "stimer.h"
 #include "globals.h"
 #include "idleanim.h"
 #include "ilocos.h"
@@ -1299,6 +1301,8 @@ void RenderInterp::Capture(int frame, double tick_ms)
 		it = (_CaptureCount - it->second.Capture > SetDownTurn::FRESH_TICKS) ? _Hung.erase(it) : std::next(it);
 	}
 
+	VfxDemo::Capture_Gas();
+	VfxDemo::Prepare_Chem_Frame();
 	_HasCapture = true;
 }
 
@@ -1375,6 +1379,7 @@ void RenderInterp::Begin_Frame(void)
 
 double RenderInterp::Behind(void)
 {
+	if (VfxDemo::FilmSamples > 1) return VfxDemo::FilmBehind;
 	if (!_HasCapture || _TickMs <= 0.0) {
 		return(0.0);
 	}
@@ -1416,6 +1421,7 @@ double RenderInterp::Wall_Seconds(void)
 
 double RenderInterp::Game_Seconds(void)
 {
+	if (VfxDemo::FilmSamples > 1) return (double(Frame) - VfxDemo::FilmBehind) * (1000 / TICKS_PER_SECOND) * 0.001;
 	if (Spawner_Frame_Checksum()) {
 		return(static_cast<double>(Spawner_Render_Clock_Ms()) * 0.001);
 	}
@@ -1857,6 +1863,7 @@ void RenderInterp::Clear(void)
 	Creature3D::Clear();
 	Sign3D::Clear();
 	Action_Spot_Clear();
+	VfxDemo::Clear_Gas();
 	UnitClass::Clear_Draw_State();
 }
 

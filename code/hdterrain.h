@@ -53,10 +53,11 @@ inline constexpr uint16_t HDP_VERSION = 1;
 inline constexpr uint16_t HDP_VERSION_OVER = 2;		// The pictures lie over the ground of the sheets below.
 inline constexpr uint16_t HDP_VERSION_PACKED = 3;	// The same, each of a record's three pictures a zlib stream of its own.
 inline constexpr uint16_t HDP_VERSION_ZSTD = 4;		// Zstd streams; RGBA colour tiles (IsExtra <= 1) may store PNG-Sub-filtered mip 0 only (MipCount == 1).
+inline constexpr uint16_t HDP_VERSION_ZSTD_1X = 5;	// Zstd streams; RGBA colour tiles may store MipCount == 2 ([comp_4x_pngsub][comp_1x_raw]) for fast 1x pan-in.
 
 inline constexpr bool Is_Zstd_Hdp(uint16_t version)
 {
-	return version == HDP_VERSION_ZSTD;
+	return version == HDP_VERSION_ZSTD || version == HDP_VERSION_ZSTD_1X;
 }
 inline constexpr size_t HDP_HEADER_BYTES = 16;
 inline constexpr size_t HDP_ENTRY_BYTES = 48;
@@ -89,16 +90,20 @@ public:
 
 	PagePacker(void) { Reset(); }
 
-	void Reset(int max_layers = MAX_LAYERS, int side = PAGE_1X)
+	void Reset(int max_layers = MAX_LAYERS, int side = PAGE_1X, int first_layer = 0)
 	{
 		Side = std::clamp(side, PAGE_1X, PAGE_4X);
 		Columns = GRID_COLS * PAGE_1X / Side;
 		ShelvesMax = MAX_SHELVES_PER_PAGE * (Side / PAGE_1X);
 		MaxLayers = std::clamp(max_layers, 0, MAX_PAGES);
+		FirstLayer = std::clamp(first_layer, 0, MaxLayers);
 		for (int i = 0; i < MAX_PAGES; ++i) {
 			Pages[i] = PageState{};
 		}
 	}
+
+	int First_Layer(void) const { return FirstLayer; }
+	int Max_Layers(void) const { return MaxLayers; }
 
 	void Reset_Layer(int layer)
 	{
@@ -112,7 +117,7 @@ public:
 	{
 		int const pw = w_1x + 2 * PAD_1X;
 		int const ph = h_1x + 2 * PAD_1X;
-		for (int layer = 0; layer < MaxLayers; ++layer) {
+		for (int layer = FirstLayer; layer < MaxLayers; ++layer) {
 			PageState const & p = Pages[layer];
 			if (pw <= Side && p.UsedY + ph <= Side && p.ShelfCount < ShelvesMax) {
 				return true;
@@ -133,7 +138,7 @@ public:
 		if (w_1x <= 0 || h_1x <= 0 || pw > Side || ph > Side) {
 			return false;
 		}
-		for (int layer = 0; layer < MaxLayers; ++layer) {
+		for (int layer = FirstLayer; layer < MaxLayers; ++layer) {
 			PageState & p = Pages[layer];
 			int best_s = -1;
 			int best_waste = Side + 1;
@@ -201,8 +206,227 @@ private:
 	int Side = PAGE_1X;
 	int Columns = GRID_COLS;
 	int ShelvesMax = MAX_SHELVES_PER_PAGE;
+	int FirstLayer = 0;
 	int MaxLayers = MAX_LAYERS;
 	PageState Pages[MAX_PAGES];
+};
+
+/*
+ * O(1) per-tile LRU fixed-slot physical pool for uniform 48x24 base-diamond tiles.
+ * Eliminates monotonic shelf fragmentation, 20% blank-layer reserve waste, and whole-page wipes:
+ * every slot has identical 1x bounds (TileW x TileRows + 2*PAD_1X border) and maps directly to
+ * (layer, x_1x, y_1x) in s_hdTileAtlas / s_tileAtlas coordinates for the pool's page side.
+ */
+class FixedSlotPool
+{
+public:
+	static constexpr uint64_t EMPTY_KEY = ~uint64_t(0);
+
+	struct SlotInfo
+	{
+		uint64_t Key = EMPTY_KEY;
+		int Layer = 0;
+		int X = 0;
+		int Y = 0;
+		uint32_t LastFrame = 0;
+		bool Occupied = false;
+	};
+
+	void Reset(int first_layer, int layer_count, int side, int tile_w = 48, int tile_rows = 48)
+	{
+		Side = std::clamp(side, PAGE_1X, PAGE_4X);
+		TileW = std::max(tile_w, 1);
+		TileRows = std::max(tile_rows, 1);
+		FirstLayer = std::max(first_layer, 0);
+		LayerCount = std::clamp(layer_count, 0, MAX_PAGES - std::min(FirstLayer, MAX_PAGES));
+		int const cell_w = TileW + 2 * PAD_1X;
+		int const cell_h = TileRows + 2 * PAD_1X;
+		SlotsX = Side / cell_w;
+		SlotsY = Side / cell_h;
+		SlotsPerLayer = SlotsX * SlotsY;
+		int const cols = std::max(1, GRID_COLS * PAGE_1X / Side);
+		int const total = LayerCount * SlotsPerLayer;
+
+		Nodes.clear();
+		Nodes.resize(size_t(total));
+		KeyToSlot.clear();
+		KeyToSlot.reserve(size_t(total) * 2u);
+		LruHead = -1;
+		LruTail = -1;
+		FreeHead = (total > 0) ? 0 : -1;
+		OccupiedCount = 0;
+
+		for (int i = 0; i < total; ++i) {
+			int const local_layer = i / SlotsPerLayer;
+			int const in_layer = i % SlotsPerLayer;
+			int const sx = in_layer % SlotsX;
+			int const sy = in_layer / SlotsX;
+			int const abs_layer = FirstLayer + local_layer;
+			int const qx = abs_layer % cols;
+			int const qy = abs_layer / cols;
+			Node & n = Nodes[size_t(i)];
+			n.Info.Key = EMPTY_KEY;
+			n.Info.Layer = abs_layer;
+			n.Info.X = qx * Side + sx * cell_w + PAD_1X;
+			n.Info.Y = qy * Side + sy * cell_h + PAD_1X;
+			n.Info.LastFrame = 0;
+			n.Info.Occupied = false;
+			n.Prev = -1;
+			n.Next = (i + 1 < total) ? (i + 1) : -1;
+		}
+	}
+
+	int Capacity(void) const { return int(Nodes.size()); }
+	int Occupied_Count(void) const { return OccupiedCount; }
+	int Free_Count(void) const { return int(Nodes.size()) - OccupiedCount; }
+	int First_Layer(void) const { return FirstLayer; }
+	int Layer_Count(void) const { return LayerCount; }
+	int Slots_Per_Layer(void) const { return SlotsPerLayer; }
+	int Tile_Width(void) const { return TileW; }
+	int Tile_Rows(void) const { return TileRows; }
+	int Page_Side(void) const { return Side; }
+
+	bool Fits(int w_1x, int rows_1x) const
+	{
+		return !Nodes.empty() && w_1x > 0 && rows_1x > 0 && w_1x <= TileW && rows_1x <= TileRows;
+	}
+
+	int Find(uint64_t key) const
+	{
+		auto const it = KeyToSlot.find(key);
+		return (it != KeyToSlot.end()) ? it->second : -1;
+	}
+
+	void Touch(int slot, uint32_t frame)
+	{
+		if (slot < 0 || size_t(slot) >= Nodes.size() || !Nodes[size_t(slot)].Info.Occupied) {
+			return;
+		}
+		Nodes[size_t(slot)].Info.LastFrame = frame;
+		if (slot == LruHead) {
+			return;
+		}
+		Unlink_Lru(slot);
+		Push_Lru_Head(slot);
+	}
+
+	// O(1) alloc or single-tile LRU eviction. Never evicts a slot touched in `current_frame`.
+	bool Alloc_Or_Evict(uint64_t key, uint32_t current_frame, int & out_slot, uint64_t & out_evicted_key)
+	{
+		out_slot = -1;
+		out_evicted_key = EMPTY_KEY;
+		if (Nodes.empty() || key == EMPTY_KEY) {
+			return false;
+		}
+		auto const existing = KeyToSlot.find(key);
+		if (existing != KeyToSlot.end()) {
+			out_slot = existing->second;
+			Touch(out_slot, current_frame);
+			return true;
+		}
+		if (FreeHead >= 0) {
+			int const slot = FreeHead;
+			Node & n = Nodes[size_t(slot)];
+			FreeHead = n.Next;
+			n.Prev = -1;
+			n.Next = -1;
+			n.Info.Key = key;
+			n.Info.LastFrame = current_frame;
+			n.Info.Occupied = true;
+			++OccupiedCount;
+			Push_Lru_Head(slot);
+			KeyToSlot.emplace(key, slot);
+			out_slot = slot;
+			return true;
+		}
+		if (LruTail < 0 || Nodes[size_t(LruTail)].Info.LastFrame == current_frame) {
+			return false;
+		}
+		int const victim = LruTail;
+		Node & vn = Nodes[size_t(victim)];
+		out_evicted_key = vn.Info.Key;
+		KeyToSlot.erase(vn.Info.Key);
+		Unlink_Lru(victim);
+		vn.Info.Key = key;
+		vn.Info.LastFrame = current_frame;
+		vn.Info.Occupied = true;
+		Push_Lru_Head(victim);
+		KeyToSlot.emplace(key, victim);
+		out_slot = victim;
+		return true;
+	}
+
+	void Free_Slot(int slot)
+	{
+		if (slot < 0 || size_t(slot) >= Nodes.size() || !Nodes[size_t(slot)].Info.Occupied) {
+			return;
+		}
+		Node & n = Nodes[size_t(slot)];
+		KeyToSlot.erase(n.Info.Key);
+		Unlink_Lru(slot);
+		n.Info.Key = EMPTY_KEY;
+		n.Info.LastFrame = 0;
+		n.Info.Occupied = false;
+		--OccupiedCount;
+		n.Prev = -1;
+		n.Next = FreeHead;
+		FreeHead = slot;
+	}
+
+	SlotInfo const & Slot(int slot) const { return Nodes[size_t(slot)].Info; }
+
+private:
+	struct Node
+	{
+		SlotInfo Info;
+		int Prev = -1;
+		int Next = -1;
+	};
+
+	void Unlink_Lru(int slot)
+	{
+		Node & n = Nodes[size_t(slot)];
+		if (n.Prev >= 0) {
+			Nodes[size_t(n.Prev)].Next = n.Next;
+		} else if (LruHead == slot) {
+			LruHead = n.Next;
+		}
+		if (n.Next >= 0) {
+			Nodes[size_t(n.Next)].Prev = n.Prev;
+		} else if (LruTail == slot) {
+			LruTail = n.Prev;
+		}
+		n.Prev = -1;
+		n.Next = -1;
+	}
+
+	void Push_Lru_Head(int slot)
+	{
+		Node & n = Nodes[size_t(slot)];
+		n.Prev = -1;
+		n.Next = LruHead;
+		if (LruHead >= 0) {
+			Nodes[size_t(LruHead)].Prev = slot;
+		} else {
+			LruTail = slot;
+		}
+		LruHead = slot;
+	}
+
+	int Side = PAGE_1X;
+	int TileW = 48;
+	int TileRows = 48;
+	int FirstLayer = 0;
+	int LayerCount = 0;
+	int SlotsX = 0;
+	int SlotsY = 0;
+	int SlotsPerLayer = 0;
+	int LruHead = -1;
+	int LruTail = -1;
+	int FreeHead = -1;
+	int OccupiedCount = 0;
+	std::vector<Node> Nodes;
+	std::unordered_map<uint64_t, int> KeyToSlot;
 };
 
 // Maps a 1x _TileAtlas base + local sub-texel coordinate to (u, v, layer) in s_hdTileAtlas.
@@ -297,6 +521,85 @@ inline void Box_Downsample_2x(uint8_t const * src_rgba, int src_w, int src_h, st
 			}
 		}
 	}
+}
+
+typedef int (*HdpUnpackFn)(char * to, int size, char const * from, int from_size);
+
+// Single-pass decoder for packed HDP v3/v4/v5 streams (out_streams[0]=4x, [1]=2x, [2]=1x).
+// Decodes HDP v4 mip0_only (packed_size[1]==0 && packed_size[2]==0) at most ONCE regardless of how many
+// densities are requested, and decodes HDP v5 mip0_and_2 (packed_size[1]==0 && packed_size[2]>0) using ONLY
+// the tiny raw 1x stream when only 1x is requested (or at most one 4x decode when 2x/4x are also requested).
+inline bool Decode_Hdp_Mip_Chain(
+	char const * packed,
+	uint32_t const packed_size[3],
+	uint32_t const raw_size[3],
+	uint16_t w4x,
+	uint16_t h4x,
+	uint8_t * const out_streams[3],
+	HdpUnpackFn unpack)
+{
+	if (packed == nullptr || unpack == nullptr) {
+		return false;
+	}
+	bool const want0 = (out_streams[0] != nullptr);
+	bool const want1 = (out_streams[1] != nullptr);
+	bool const want2 = (out_streams[2] != nullptr);
+	if (!want0 && !want1 && !want2) {
+		return true;
+	}
+	bool const mip0_only = (w4x > 0u && h4x > 0u && packed_size[0] > 0u && packed_size[1] == 0u && packed_size[2] == 0u);
+	bool const mip0_and_2 = (w4x > 0u && h4x > 0u && packed_size[0] > 0u && packed_size[1] == 0u && packed_size[2] > 0u);
+
+	if (mip0_and_2 && !want0 && !want1 && want2) {
+		// HDP v5 fast 1x pan-in path: inflate tiny raw 1x stream directly with zero 4x decode or unfilter.
+		return unpack(reinterpret_cast<char *>(out_streams[2]), int(raw_size[2]), packed + packed_size[0], int(packed_size[2])) == int(raw_size[2]);
+	}
+
+	if (mip0_only || mip0_and_2) {
+		std::vector<uint8_t> tmp0;
+		uint8_t * s0 = out_streams[0];
+		if (s0 == nullptr) {
+			tmp0.resize(raw_size[0]);
+			s0 = tmp0.data();
+		}
+		if (unpack(reinterpret_cast<char *>(s0), int(raw_size[0]), packed, int(packed_size[0])) != int(raw_size[0])) {
+			return false;
+		}
+		Unfilter_Png_Sub_Rgba8(s0, int(w4x), int(h4x));
+		if (want1 || (want2 && mip0_only)) {
+			std::vector<uint8_t> tmp1;
+			uint8_t * s1 = out_streams[1];
+			if (s1 == nullptr) {
+				tmp1.resize(raw_size[1]);
+				s1 = tmp1.data();
+			}
+			Box_Downsample_2x_Rgba8(s0, int(w4x), int(h4x), s1);
+			if (want2 && mip0_only) {
+				Box_Downsample_2x_Rgba8(s1, std::max(1, int(w4x) / 2), std::max(1, int(h4x) / 2), out_streams[2]);
+			}
+		}
+		if (want2 && mip0_and_2) {
+			if (unpack(reinterpret_cast<char *>(out_streams[2]), int(raw_size[2]), packed + packed_size[0], int(packed_size[2])) != int(raw_size[2])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// Standard 3-stream record (HDP v3, IsExtra == 2 ground maps, or bent-flow motion maps).
+	uint32_t off = 0u;
+	for (int s = 0; s < 3; ++s) {
+		if (out_streams[s] != nullptr) {
+			if (packed_size[s] == 0u || raw_size[s] == 0u) {
+				return false;
+			}
+			if (unpack(reinterpret_cast<char *>(out_streams[s]), int(raw_size[s]), packed + off, int(packed_size[s])) != int(raw_size[s])) {
+				return false;
+			}
+		}
+		off += packed_size[s];
+	}
+	return true;
 }
 
 // Replicates outermost edge texels into a `pad`-texel border on all four sides for bleed-free bilinear/mip sampling.
@@ -476,13 +779,14 @@ inline std::vector<HdpPackEntry> Merge_Hdp_Shards(std::vector<HdpPackEntry> cons
 	return merged;
 }
 
-// Validates and parses the index of a 'THDP' pack of file_size bytes from its first index_size bytes. In versions 2..4 IsExtra 2 is a ground map.
+// Validates and parses the index of a 'THDP' pack of file_size bytes from its first index_size bytes. In versions 2..5 IsExtra 2 is a ground map.
 // max_dim_1x bounds 1x picture dimensions: terrain tile packs use PAGE_1X - 2 * PAD_1X (508); sprite-sized glow_things packs may pass a larger cap.
 inline bool Parse_Hdp_Index(uint8_t const * index, size_t index_size, uint64_t file_size, uint16_t version, std::vector<HdpEntryRef> & out_entries,
 	uint16_t max_dim_1x = uint16_t(PAGE_1X - 2 * PAD_1X))
 {
 	out_entries.clear();
-	if (version != HDP_VERSION && version != HDP_VERSION_OVER && version != HDP_VERSION_PACKED && version != HDP_VERSION_ZSTD) {
+	if (version != HDP_VERSION && version != HDP_VERSION_OVER && version != HDP_VERSION_PACKED
+		&& version != HDP_VERSION_ZSTD && version != HDP_VERSION_ZSTD_1X) {
 		return false;
 	}
 	size_t const table_end = Hdp_Index_Bytes(index, index_size, version);
@@ -490,7 +794,8 @@ inline bool Parse_Hdp_Index(uint8_t const * index, size_t index_size, uint64_t f
 		return false;
 	}
 	size_t const count = (table_end - HDP_HEADER_BYTES) / HDP_ENTRY_BYTES;
-	bool const zstd = version == HDP_VERSION_ZSTD;
+	bool const zstd = Is_Zstd_Hdp(version);
+	bool const zstd_1x = version == HDP_VERSION_ZSTD_1X;
 	bool const packed = version == HDP_VERSION_PACKED || zstd;
 	bool const over = version == HDP_VERSION_OVER || packed;
 	out_entries.reserve(count);
@@ -509,8 +814,10 @@ inline bool Parse_Hdp_Index(uint8_t const * index, size_t index_size, uint64_t f
 		ref.MipBytes[2] = Read_U32_LE(e + 44);
 
 		// Bent-flow motion maps occupy IsExtra == 1, Slot >= 256 and store motion kind in blue channel; keep all 3 mips.
-		bool const mip0_only = zstd && ref.MipCount == 1u && (ref.IsExtra == 0u || (ref.IsExtra == 1u && ref.Slot < 256u));
-		if (ref.Filename[0] == '\0' || ref.IsExtra > (over ? 2u : 1u) || (!mip0_only && ref.MipCount != 3u)
+		bool const colour_tile = (ref.IsExtra == 0u) || (ref.IsExtra == 1u && ref.Slot < 256u);
+		bool const mip0_only = zstd && ref.MipCount == 1u && colour_tile;
+		bool const mip0_and_2 = zstd_1x && ref.MipCount == 2u && colour_tile;
+		if (ref.Filename[0] == '\0' || ref.IsExtra > (over ? 2u : 1u) || (!mip0_only && !mip0_and_2 && ref.MipCount != 3u)
 			|| ref.W1x == 0 || ref.H1x == 0 || ref.W1x > max_dim_1x || ref.H1x > max_dim_1x
 			|| (over && ref.IsExtra != 1u && (ref.W1x != 48u || ref.H1x != 24u))) {
 			out_entries.clear();
@@ -523,6 +830,13 @@ inline bool Parse_Hdp_Index(uint8_t const * index, size_t index_size, uint64_t f
 			sizes_ok = ref.MipBytes[0] > 0u && ref.MipBytes[0] <= raw0 + raw0 / 1000u + 64u
 				&& ref.MipBytes[1] == 0u && ref.MipBytes[2] == 0u;
 			total = ref.MipBytes[0];
+		} else if (mip0_and_2) {
+			uint64_t const raw0 = uint64_t(ref.W1x) * uint64_t(ref.H1x) * 64u;
+			uint64_t const raw2 = uint64_t(ref.W1x) * uint64_t(ref.H1x) * 4u;
+			sizes_ok = ref.MipBytes[0] > 0u && ref.MipBytes[0] <= raw0 + raw0 / 1000u + 64u
+				&& ref.MipBytes[1] == 0u
+				&& ref.MipBytes[2] > 0u && ref.MipBytes[2] <= raw2 + raw2 / 1000u + 64u;
+			total = uint64_t(ref.MipBytes[0]) + uint64_t(ref.MipBytes[2]);
 		} else {
 			for (int m = 0; m < 3; ++m) {
 				uint64_t const raw = uint64_t(ref.W1x) * uint64_t(ref.H1x) * (64u >> (2 * m));
@@ -1136,6 +1450,8 @@ private:
  * MEMORY_LAVISH is. MEMORY_SPARED of what is free is left to everything else.
  */
 inline constexpr uint64_t LAYER_BYTES = 22369620u;
+inline constexpr uint64_t PINNED_1X_RGBA_LAYER_BYTES = uint64_t(PAGE_4X) * uint64_t(PAGE_4X) * 4u;	// 16 MiB unmipped 2048x2048 RGBA8.
+inline constexpr int PINNED_1X_MAX_LAYERS = 3;
 inline constexpr int SHEET_ARRAY_LAYERS = 37;
 inline constexpr int SHEET_PAGES_MIN = 4;
 inline constexpr int SHEET_PAGES_MAX = 20;
@@ -1143,6 +1459,121 @@ inline constexpr int SHEET_ATLAS_ROWS = 4096;		// The rows of the tile atlas the
 inline constexpr uint64_t MEMORY_SPARED = 384u * 1024u * 1024u;
 inline constexpr uint64_t MEMORY_AMPLE = 6ull * 1024u * 1024u * 1024u;
 inline constexpr uint64_t MEMORY_LAVISH = 10ull * 1024u * 1024u * 1024u;
+
+// Total VRAM bytes of the pinned 1x base-diamond atlas (unmipped 2048x2048xL RGBA8 + matching RG8 tile atlas).
+inline uint64_t Pinned_1x_Card_Bytes(int layers)
+{
+	if (layers <= 0) {
+		return 0u;
+	}
+	int const rg8_w = (layers == 1) ? PAGE_4X : (PAGE_4X * 2);
+	int const rg8_h = (layers <= 2) ? PAGE_4X : (PAGE_4X * 2);
+	return uint64_t(layers) * PINNED_1X_RGBA_LAYER_BYTES + uint64_t(rg8_w) * uint64_t(rg8_h) * 2u;
+}
+
+// Plans the number of 2048x2048 unmipped pinned 1x base-diamond layers (1..3, ~24..72 MB total including RG8;
+// capped at 1 layer = 24 MB on tight 8 GB cards to respect 4K VRAM guardrails).
+inline int Plan_Pinned_1x_Layers(int unique_base_diamonds, int slots_per_layer, int64_t free_bytes, int max_layers = PINNED_1X_MAX_LAYERS)
+{
+	if (unique_base_diamonds <= 0 || slots_per_layer <= 0 || max_layers <= 0) {
+		return 0;
+	}
+	int const cap = std::min(max_layers, PINNED_1X_MAX_LAYERS);
+	int const needed = (unique_base_diamonds + slots_per_layer - 1) / slots_per_layer;
+	int tier_cap = cap;
+	if (free_bytes >= 0) {
+		if (uint64_t(free_bytes) < MEMORY_SPARED + Pinned_1x_Card_Bytes(1)) {
+			return 0;
+		}
+		if (uint64_t(free_bytes) < MEMORY_AMPLE) {
+			tier_cap = std::min(cap, 1);
+		} else if (uint64_t(free_bytes) < MEMORY_LAVISH) {
+			tier_cap = std::min(cap, 2);
+		}
+	}
+	return std::clamp(needed, 1, tier_cap);
+}
+
+// Splits `total_pages` of s_hdTileAtlas between the O(1) fixed-slot uniform 48x24 base-diamond pool
+// (layers 0..base_layers-1) and backward-compatible shelf pages (layers base_layers..total_pages-1)
+// used only for legacy IsExtra==1 raised tiles, motion/glow diamonds, and low plants.
+// Reserves shelf pages for variable-height legacy IsExtra==1 tiles FIRST (at ~62.5% shelf packing
+// efficiency + 2 spare pages) so heavy HDP v4 maps like PNW never starve shelf pages into false
+// 4x->2x density drops or Sheets_Empty_Pages wipes. On All-3D maps (shelf_area == 0) 100% of pages
+// go to the O(1) fixed-slot pool.
+inline int Plan_Base_Pool_Layers(int total_pages, uint64_t base_area, uint64_t shelf_area, int page_side = PAGE_1X)
+{
+	if (total_pages <= 1 || base_area == 0u) {
+		return 0;
+	}
+	if (shelf_area == 0u) {
+		return total_pages;
+	}
+	int const side = std::clamp(page_side, PAGE_1X, PAGE_4X);
+	int const cell = 48 + 2 * PAD_1X;
+	int const slots_per_page = std::max(1, (side / cell) * (side / cell));
+	uint64_t const slot_area = uint64_t(cell) * uint64_t(cell);
+	uint64_t const base_slots = (base_area + slot_area - 1u) / slot_area;
+	int const base_exact = std::max(1, int((base_slots + uint64_t(slots_per_page) - 1u) / uint64_t(slots_per_page)));
+
+	uint64_t const page_area = uint64_t(side) * uint64_t(side);
+	uint64_t const shelf_per_page = std::max<uint64_t>(1u, (page_area * 5u) / 8u);
+	int const shelf_need = std::max(1, int((shelf_area + shelf_per_page - 1u) / shelf_per_page));
+	int const shelf_reserve = shelf_need + 2;
+
+	if (base_exact + shelf_reserve <= total_pages) {
+		return base_exact;
+	}
+	if (shelf_area > base_area) {
+		// Tall legacy IsExtra==1 tiles dominate and need nearly all pages: keep unified shelf pages so
+		// 48x48 diamonds pack into leftover bottom strips of tall cliff pages without starving shelves.
+		return 0;
+	}
+	int const min_shelf = std::min(2, total_pages - 1);
+	int const max_base = std::min(base_exact, total_pages - min_shelf);
+	int const demand = base_exact + shelf_need;
+	int const prop = int((int64_t(total_pages) * base_exact + demand / 2) / demand);
+	return std::clamp(prop, 1, std::max(1, max_base));
+}
+
+// Bijective O(1) velocity-steered cell order over a (cols x rows) look-ahead grid:
+// prioritizes the leading edge in camera velocity direction during panning, and expands center-out when stationary.
+inline void LookAhead_Cell_Index(uint32_t step, int cols, int rows, float vel_x, float vel_y, int & out_col, int & out_row)
+{
+	if (cols <= 0 || rows <= 0) {
+		out_col = 0;
+		out_row = 0;
+		return;
+	}
+	uint32_t const count = uint32_t(cols) * uint32_t(rows);
+	uint32_t const s = step % count;
+	auto const center_out = [](int k, int n) -> int {
+		int const mid = n / 2;
+		int const delta = (k + 1) / 2;
+		return ((k & 1) != 0) ? (mid - delta) : (mid + delta);
+	};
+	float const ax = std::fabs(vel_x);
+	float const ay = std::fabs(vel_y);
+	static constexpr float PAN_THRESHOLD = 80.0f;
+	if (ax < PAN_THRESHOLD && ay < PAN_THRESHOLD) {
+		int const r_ord = int(s / uint32_t(cols));
+		int const c_ord = int(s % uint32_t(cols));
+		out_row = center_out(r_ord, rows);
+		out_col = center_out(c_ord, cols);
+		return;
+	}
+	if (ax >= ay) {
+		int const c_ord = int(s / uint32_t(rows));
+		int const r_ord = int(s % uint32_t(rows));
+		out_col = (vel_x > 0.0f) ? (cols - 1 - c_ord) : c_ord;
+		out_row = (ay >= PAN_THRESHOLD) ? ((vel_y > 0.0f) ? (rows - 1 - r_ord) : r_ord) : center_out(r_ord, rows);
+	} else {
+		int const r_ord = int(s / uint32_t(cols));
+		int const c_ord = int(s % uint32_t(cols));
+		out_row = (vel_y > 0.0f) ? (rows - 1 - r_ord) : r_ord;
+		out_col = (ax >= PAN_THRESHOLD) ? ((vel_x > 0.0f) ? (cols - 1 - c_ord) : c_ord) : center_out(c_ord, cols);
+	}
+}
 
 // Dynamic colour table (gputerrain.cpp): 16 slots of 256 x 64 texels per band of rows; starts small and doubles on demand.
 inline constexpr int LUT_SLOT_W = 256;
@@ -1497,16 +1928,21 @@ private:
 // or consuming the blank pages reserved for Sheets_Keep_Room. Sets `out_evict_page` to an idle page only when no spare blank page exists.
 inline bool Can_Place_Ahead(uint64_t ahead_area, int layers, int density, int pages,
 	uint32_t frame, uint32_t const * page_use, uint64_t const * page_filled,
-	int & out_evict_page, uint32_t idle_age = 240u)
+	int & out_evict_page, uint32_t idle_age = 240u, int first_page = 0)
 {
 	out_evict_page = -1;
-	if (Page_Share(ahead_area, layers, density) > PageDensity::FIT_AGAIN) {
+	int const start = std::clamp(first_page, 0, pages);
+	int const active_pages = pages - start;
+	if (active_pages <= 0) {
+		return false;
+	}
+	if (Page_Share(ahead_area, active_pages, density) > PageDensity::FIT_AGAIN) {
 		return false;
 	}
 	int blank = 0;
 	int oldest = -1;
 	uint32_t age = idle_age;
-	for (int i = 0; i < pages; ++i) {
+	for (int i = start; i < pages; ++i) {
 		uint32_t const unused = frame - page_use[i];
 		if (page_filled[i] == 0u) {
 			++blank;
@@ -1515,7 +1951,7 @@ inline bool Can_Place_Ahead(uint64_t ahead_area, int layers, int density, int pa
 			oldest = i;
 		}
 	}
-	if (blank > pages / 5 + 1) {
+	if (blank > active_pages / 5 + 1) {
 		return true;
 	}
 	out_evict_page = oldest;

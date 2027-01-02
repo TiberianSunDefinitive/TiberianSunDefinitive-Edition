@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,7 @@ namespace SignSheetMath
 	constexpr int HALO = 12;		// Pixels round it in the light cell. gpumesh_sign.sh has the same figure.
 	constexpr size_t TEXELS_MAX = 6u * 1024u * 1024u;	// A loop with more is kept at half the size.
 	constexpr int SIDE_MAX = 8192;
+	constexpr int LOOP_MAX_FRAMES = 256;
 
 	struct Picture
 	{
@@ -183,17 +185,497 @@ namespace SignSheetMath
 		return(gpu_max - gpu_used > reserve + incoming);
 	}
 
-	// What is kept of signs that are not in view. To make a compressed sheet again takes some 0.1 s of a thread, and a hundred of them are
-	// wanted at once when the camera goes back out: a large card keeps those of a whole city, a small one a sixty-fourth of its memory.
-	inline size_t Kept_Bytes(int64_t gpu_max)
+	// Tier-scaled SignSheet kept VRAM budget: 128 / 192 / 256 / 384 MiB across 8 / 12 / 16 / 24 GB GPU tiers
+	// (caller passes MemStats::Effective_Card_Budget_Signed so [Benchmark] CardMB is respected consistently).
+	inline size_t Kept_Bytes(int64_t effective_gpu_max)
 	{
-		int64_t const least = int64_t(64) << 20, most = int64_t(224) << 20;
-		return(size_t((gpu_max <= 0) ? least : std::clamp(gpu_max / 64, least, most)));
+		if (effective_gpu_max >= (int64_t(19456) << 20)) {
+			return(size_t(384) << 20);
+		}
+		if (effective_gpu_max >= (int64_t(13824) << 20)) {
+			return(size_t(256) << 20);
+		}
+		if (effective_gpu_max >= (int64_t(9728) << 20)) {
+			return(size_t(192) << 20);
+		}
+		return(size_t(128) << 20);
 	}
 
-	constexpr unsigned NO_ROOM_HOLD = 600u;	// Pictures to hold off after Has_Room fails, preventing flipping on tight cards.
-	constexpr int LOOP_MAX_FRAMES = 256;
+	// Wall-clock idle eviction window in seconds: 6 / 10 / 20 / 60 s by card tier (replaces frame-rate-dependent IDLE_PICTURES = 120).
+	inline double Idle_Evict_Seconds(int64_t effective_gpu_max)
+	{
+		if (effective_gpu_max >= (int64_t(19456) << 20)) {
+			return(60.0);
+		}
+		if (effective_gpu_max >= (int64_t(13824) << 20)) {
+			return(20.0);
+		}
+		if (effective_gpu_max >= (int64_t(9728) << 20)) {
+			return(10.0);
+		}
+		return(6.0);
+	}
 
+	// .BCS persistent SignSheet disk cache constants and mip-tail helpers.
+	inline constexpr uint32_t TBCS_MAGIC = 0x53434254u;				// 'TBCS'
+	inline constexpr uint32_t TBCS_VERSION = 1u;
+	inline constexpr int TAIL_MAX_DIM = 128;						// Standalone <=128px BC7 low-mip tail (~16-22 KB).
+	inline constexpr uint64_t BCS_DISK_CAP_BYTES = uint64_t(512) << 20;	// 512 MB LRU disk cap.
+	inline constexpr uint32_t BCS_FLAG_COMPRESSED = 1u << 0;
+	inline constexpr uint32_t BCS_FLAG_STEADY = 1u << 1;
+	inline constexpr uint32_t BCS_FLAG_FULL_ZSTD = 1u << 2;
+
+	inline int Mip_Count(int width, int height)
+	{
+		if (width <= 0 || height <= 0) {
+			return(0);
+		}
+		int count = 1;
+		for (int w = width, h = height; w > 1 || h > 1; w = std::max(1, w / 2), h = std::max(1, h / 2)) {
+			++count;
+		}
+		return(count);
+	}
+
+	inline int Tail_Start_Mip(int width, int height, int max_tail_dim = TAIL_MAX_DIM)
+	{
+		if (width <= 0 || height <= 0) {
+			return(0);
+		}
+		int mip = 0;
+		for (int w = width, h = height; std::max(w, h) > max_tail_dim && (w > 1 || h > 1);
+			w = std::max(1, w / 2), h = std::max(1, h / 2)) {
+			++mip;
+		}
+		return(mip);
+	}
+
+	inline size_t Mip_Bytes(int width, int height, int mip, bool compressed)
+	{
+		int const mw = std::max(1, width >> mip);
+		int const mh = std::max(1, height >> mip);
+		if (compressed) {
+			return(size_t((mw + 3) / 4) * size_t((mh + 3) / 4) * 16u);
+		}
+		return(size_t(mw) * size_t(mh) * 4u);
+	}
+
+	inline size_t Mip_Offset_Bytes(int width, int height, int target_mip, bool compressed)
+	{
+		size_t off = 0u;
+		for (int m = 0; m < target_mip; ++m) {
+			off += Mip_Bytes(width, height, m, compressed);
+		}
+		return(off);
+	}
+
+	inline size_t Tail_Chain_Bytes(int width, int height, int tail_start_mip, bool compressed)
+	{
+		int const mips = Mip_Count(width, height);
+		size_t bytes = 0u;
+		for (int m = std::max(0, tail_start_mip); m < mips; ++m) {
+			bytes += Mip_Bytes(width, height, m, compressed);
+		}
+		return(bytes);
+	}
+
+	inline uint64_t Bcs_Fnv1a64(void const * data, size_t size, uint64_t seed = 14695981039346656037ull)
+	{
+		uint8_t const * const p = static_cast<uint8_t const *>(data);
+		uint64_t h = seed;
+		for (size_t i = 0u; i < size; ++i) {
+			h ^= uint64_t(p[i]);
+			h *= 1099511628211ull;
+		}
+		return(h);
+	}
+
+	inline std::string Normalize_Tc32_Name(std::string const & path)
+	{
+		size_t const slash = path.find_last_of("\\/");
+		std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1u);
+		for (char & c : name) {
+			if (c >= 'A' && c <= 'Z') {
+				c = char(c - 'A' + 'a');
+			}
+		}
+		return(name);
+	}
+
+	struct BcsKey
+	{
+		std::string Tc32Name;		// Normalized lowercase basename.
+		int32_t First = 0;
+		int32_t Last = 0;
+		uint32_t PayloadCrc = 0u;
+		bool UseBc7 = false;
+		bool Steady = false;
+		uint32_t Version = TBCS_VERSION;
+	};
+
+	inline uint64_t Bcs_Key_Hash(BcsKey const & key)
+	{
+		std::string const norm = Normalize_Tc32_Name(key.Tc32Name);
+		uint64_t h = Bcs_Fnv1a64(norm.data(), norm.size());
+		uint32_t const fields[6] = {
+			uint32_t(key.First),
+			uint32_t(key.Last),
+			key.PayloadCrc,
+			key.UseBc7 ? 1u : 0u,
+			key.Steady ? 1u : 0u,
+			key.Version
+		};
+		return(Bcs_Fnv1a64(fields, sizeof(fields), h));
+	}
+
+	struct BcsHeader
+	{
+		uint32_t Magic = TBCS_MAGIC;
+		uint32_t Version = TBCS_VERSION;
+		uint64_t KeyHash = 0u;
+		uint64_t NameHash = 0u;
+		uint32_t PayloadCrc = 0u;
+		uint32_t Flags = 0u;
+		int32_t First = 0;
+		int32_t Last = 0;
+		int32_t X = 0, Y = 0, W = 0, H = 0;
+		int32_t Count = 0, Unique = 0, Scale = 0, LightScale = 0;
+		int32_t CellW = 0, CellH = 0, Columns = 0;
+		int32_t LightW = 0, LightH = 0, LightColumns = 0, LightTop = 0;
+		int32_t Width = 0, Height = 0;
+		float ColPsnr = 0.0f;
+		float LightPsnr = 0.0f;
+		uint16_t TailStartMip = 0u;
+		uint16_t MipCount = 0u;
+		uint32_t CellTableBytes = 0u;
+		uint32_t TailRawBytes = 0u;
+		uint32_t FullRawBytes = 0u;
+		uint32_t FullCompBytes = 0u;
+		uint64_t TailHash = 0u;
+		uint64_t FullRawHash = 0u;
+	};
+	static_assert(sizeof(BcsHeader) == 152u, "BcsHeader size must stay stable");
+
+	inline bool Bcs_Header_Matches_Key(BcsHeader const & hdr, BcsKey const & key)
+	{
+		if (hdr.Magic != TBCS_MAGIC || hdr.Version != key.Version) {
+			return(false);
+		}
+		std::string const norm = Normalize_Tc32_Name(key.Tc32Name);
+		uint64_t const name_hash = Bcs_Fnv1a64(norm.data(), norm.size());
+		bool const hdr_bc7 = (hdr.Flags & BCS_FLAG_COMPRESSED) != 0u;
+		bool const hdr_steady = (hdr.Flags & BCS_FLAG_STEADY) != 0u;
+		return(hdr.KeyHash == Bcs_Key_Hash(key)
+			&& hdr.NameHash == name_hash
+			&& hdr.PayloadCrc == key.PayloadCrc
+			&& hdr.First == key.First
+			&& hdr.Last == key.Last
+			&& hdr_steady == key.Steady
+			&& (!hdr_bc7 || key.UseBc7));
+	}
+
+	inline bool Bcs_Layout_From_Header(BcsHeader const & hdr, uint8_t const * cell_bytes, size_t cell_size, Layout & out)
+	{
+		if (hdr.Count <= 0 || hdr.Count > LOOP_MAX_FRAMES || hdr.Unique <= 0 || hdr.Unique > hdr.Count
+			|| hdr.Width <= 0 || hdr.Width > SIDE_MAX || hdr.Height <= 0 || hdr.Height > SIDE_MAX
+			|| hdr.Scale <= 0 || hdr.LightScale <= 0 || hdr.Columns <= 0 || hdr.LightColumns <= 0) {
+			return(false);
+		}
+		if (cell_size != size_t(hdr.Count) * sizeof(int32_t) || cell_bytes == nullptr) {
+			return(false);
+		}
+		out = Layout{};
+		out.X = hdr.X; out.Y = hdr.Y; out.W = hdr.W; out.H = hdr.H;
+		out.Count = hdr.Count; out.Unique = hdr.Unique;
+		out.Scale = hdr.Scale; out.LightScale = hdr.LightScale;
+		out.CellW = hdr.CellW; out.CellH = hdr.CellH; out.Columns = hdr.Columns;
+		out.LightW = hdr.LightW; out.LightH = hdr.LightH; out.LightColumns = hdr.LightColumns;
+		out.LightTop = hdr.LightTop;
+		out.Width = hdr.Width; out.Height = hdr.Height;
+		out.Cell.resize(size_t(hdr.Count));
+		for (int i = 0; i < hdr.Count; ++i) {
+			int32_t c = 0;
+			std::memcpy(&c, cell_bytes + size_t(i) * sizeof(int32_t), sizeof(int32_t));
+			if (c < 0 || c >= hdr.Unique) {
+				return(false);
+			}
+			out.Cell[size_t(i)] = int(c);
+		}
+		return(out.Valid());
+	}
+
+	// Builds a .BCS record: [BcsHeader][CellTable][Standalone <=128px raw mip tail][Compressed full mip chain].
+	// `compress_fn(src, src_size, out_comp)` compresses the full mip chain (e.g. ZstdFile::Compress).
+	template<class CompressFn>
+	inline bool Bcs_Build_Record(BcsKey const & key, Layout const & lay, std::vector<uint8_t> const & full_texels,
+		bool compressed, double col_psnr, double light_psnr, CompressFn && compress_fn, std::vector<uint8_t> & out_record)
+	{
+		out_record.clear();
+		if (!lay.Valid() || lay.Count <= 0 || lay.Count > LOOP_MAX_FRAMES) {
+			return(false);
+		}
+		size_t const expected_full = compressed ? Bc7_Chain_Bytes(lay.Width, lay.Height) : Rgba8_Chain_Bytes(lay.Width, lay.Height);
+		if (full_texels.size() != expected_full || expected_full == 0u || expected_full > (size_t(256) << 20)) {
+			return(false);
+		}
+		int const mip_count = Mip_Count(lay.Width, lay.Height);
+		int const tail_mip = Tail_Start_Mip(lay.Width, lay.Height, TAIL_MAX_DIM);
+		size_t const tail_off = Mip_Offset_Bytes(lay.Width, lay.Height, tail_mip, compressed);
+		size_t const tail_bytes = expected_full - tail_off;
+		if (tail_off > expected_full || tail_bytes == 0u) {
+			return(false);
+		}
+
+		std::vector<uint8_t> comp_full;
+		bool const use_zstd = compress_fn(full_texels.data(), full_texels.size(), comp_full) && !comp_full.empty();
+		if (!use_zstd) {
+			comp_full = full_texels;
+		}
+
+		std::string const norm = Normalize_Tc32_Name(key.Tc32Name);
+		BcsHeader hdr{};
+		hdr.Magic = TBCS_MAGIC;
+		hdr.Version = key.Version;
+		hdr.KeyHash = Bcs_Key_Hash(key);
+		hdr.NameHash = Bcs_Fnv1a64(norm.data(), norm.size());
+		hdr.PayloadCrc = key.PayloadCrc;
+		hdr.Flags = (compressed ? BCS_FLAG_COMPRESSED : 0u)
+			| (key.Steady ? BCS_FLAG_STEADY : 0u)
+			| (use_zstd ? BCS_FLAG_FULL_ZSTD : 0u);
+		hdr.First = key.First;
+		hdr.Last = key.Last;
+		hdr.X = lay.X; hdr.Y = lay.Y; hdr.W = lay.W; hdr.H = lay.H;
+		hdr.Count = lay.Count; hdr.Unique = (lay.Unique > 0) ? lay.Unique : lay.Count;
+		hdr.Scale = lay.Scale; hdr.LightScale = lay.LightScale;
+		hdr.CellW = lay.CellW; hdr.CellH = lay.CellH; hdr.Columns = lay.Columns;
+		hdr.LightW = lay.LightW; hdr.LightH = lay.LightH; hdr.LightColumns = lay.LightColumns;
+		hdr.LightTop = lay.LightTop;
+		hdr.Width = lay.Width; hdr.Height = lay.Height;
+		hdr.ColPsnr = float(col_psnr);
+		hdr.LightPsnr = float(light_psnr);
+		hdr.TailStartMip = uint16_t(tail_mip);
+		hdr.MipCount = uint16_t(mip_count);
+		hdr.CellTableBytes = uint32_t(size_t(lay.Count) * sizeof(int32_t));
+		hdr.TailRawBytes = uint32_t(tail_bytes);
+		hdr.FullRawBytes = uint32_t(expected_full);
+		hdr.FullCompBytes = uint32_t(comp_full.size());
+		hdr.TailHash = Bcs_Fnv1a64(full_texels.data() + tail_off, tail_bytes);
+		hdr.FullRawHash = Bcs_Fnv1a64(full_texels.data(), expected_full);
+
+		out_record.resize(sizeof(BcsHeader) + size_t(hdr.CellTableBytes) + size_t(hdr.TailRawBytes) + size_t(hdr.FullCompBytes));
+		size_t pos = 0u;
+		std::memcpy(out_record.data() + pos, &hdr, sizeof(BcsHeader));
+		pos += sizeof(BcsHeader);
+		for (int i = 0; i < lay.Count; ++i) {
+			int32_t const cell = int32_t(lay.Cell_Of(i));
+			std::memcpy(out_record.data() + pos, &cell, sizeof(int32_t));
+			pos += sizeof(int32_t);
+		}
+		std::memcpy(out_record.data() + pos, full_texels.data() + tail_off, tail_bytes);
+		pos += tail_bytes;
+		std::memcpy(out_record.data() + pos, comp_full.data(), comp_full.size());
+		return(true);
+	}
+
+	struct BcsDecodedPrefix
+	{
+		BcsHeader Header;
+		Layout Lay;
+		std::vector<uint8_t> TailTexels;
+		bool Compressed = false;
+	};
+
+	// Decodes ONLY the prefix [BcsHeader][CellTable][Standalone <=128px tail] without touching or decompressing the full chain.
+	inline bool Bcs_Decode_Prefix(uint8_t const * data, size_t size, BcsKey const & key, BcsDecodedPrefix & out)
+	{
+		if (data == nullptr || size < sizeof(BcsHeader)) {
+			return(false);
+		}
+		BcsHeader hdr{};
+		std::memcpy(&hdr, data, sizeof(BcsHeader));
+		if (!Bcs_Header_Matches_Key(hdr, key)) {
+			return(false);
+		}
+		size_t const prefix_bytes = sizeof(BcsHeader) + size_t(hdr.CellTableBytes) + size_t(hdr.TailRawBytes);
+		if (prefix_bytes > size || hdr.TailRawBytes == 0u) {
+			return(false);
+		}
+		Layout lay;
+		if (!Bcs_Layout_From_Header(hdr, data + sizeof(BcsHeader), size_t(hdr.CellTableBytes), lay)) {
+			return(false);
+		}
+		bool const compressed = (hdr.Flags & BCS_FLAG_COMPRESSED) != 0u;
+		size_t const expected_tail = Tail_Chain_Bytes(lay.Width, lay.Height, int(hdr.TailStartMip), compressed);
+		if (size_t(hdr.TailRawBytes) != expected_tail) {
+			return(false);
+		}
+		uint8_t const * const tail_ptr = data + sizeof(BcsHeader) + size_t(hdr.CellTableBytes);
+		if (Bcs_Fnv1a64(tail_ptr, size_t(hdr.TailRawBytes)) != hdr.TailHash) {
+			return(false);
+		}
+		out.Header = hdr;
+		out.Lay = std::move(lay);
+		out.Compressed = compressed;
+		out.TailTexels.assign(tail_ptr, tail_ptr + size_t(hdr.TailRawBytes));
+		return(true);
+	}
+
+	// Decodes and integrity-checks a full .BCS record (header, layout, 128px tail hash, and decompressed full mip chain).
+	template<class DecompressFn>
+	inline bool Bcs_Decode_Full(uint8_t const * data, size_t size, BcsKey const & key, DecompressFn && decompress_fn,
+		Layout & out_lay, std::vector<uint8_t> & out_full_texels, bool & out_compressed, double & out_col_psnr, double & out_light_psnr)
+	{
+		BcsDecodedPrefix prefix;
+		if (!Bcs_Decode_Prefix(data, size, key, prefix)) {
+			return(false);
+		}
+		BcsHeader const & hdr = prefix.Header;
+		size_t const body_off = sizeof(BcsHeader) + size_t(hdr.CellTableBytes) + size_t(hdr.TailRawBytes);
+		if (body_off + size_t(hdr.FullCompBytes) != size) {
+			return(false);
+		}
+		size_t const expected_full = prefix.Compressed
+			? Bc7_Chain_Bytes(prefix.Lay.Width, prefix.Lay.Height)
+			: Rgba8_Chain_Bytes(prefix.Lay.Width, prefix.Lay.Height);
+		if (size_t(hdr.FullRawBytes) != expected_full || expected_full == 0u) {
+			return(false);
+		}
+		std::vector<uint8_t> full(expected_full);
+		if ((hdr.Flags & BCS_FLAG_FULL_ZSTD) != 0u) {
+			if (!decompress_fn(data + body_off, size_t(hdr.FullCompBytes), full.data(), expected_full)) {
+				return(false);
+			}
+		} else {
+			if (size_t(hdr.FullCompBytes) != expected_full) {
+				return(false);
+			}
+			std::memcpy(full.data(), data + body_off, expected_full);
+		}
+		if (Bcs_Fnv1a64(full.data(), expected_full) != hdr.FullRawHash) {
+			return(false);
+		}
+		size_t const tail_off = Mip_Offset_Bytes(prefix.Lay.Width, prefix.Lay.Height, int(hdr.TailStartMip), prefix.Compressed);
+		if (tail_off + prefix.TailTexels.size() != expected_full
+			|| std::memcmp(full.data() + tail_off, prefix.TailTexels.data(), prefix.TailTexels.size()) != 0) {
+			return(false);
+		}
+		out_lay = std::move(prefix.Lay);
+		out_full_texels = std::move(full);
+		out_compressed = prefix.Compressed;
+		out_col_psnr = double(hdr.ColPsnr);
+		out_light_psnr = double(hdr.LightPsnr);
+		return(true);
+	}
+
+	// Engine-free LRU disk cache planner (enforces the 512 MB cap deterministically for both engine and unit tests).
+	struct BcsLruEntry
+	{
+		uint64_t Id = 0u;
+		uint64_t Bytes = 0u;
+		uint64_t LastAccess = 0u;
+		bool Pinned = false;
+	};
+
+	class BcsLruPlanner
+	{
+	public:
+		explicit BcsLruPlanner(uint64_t max_bytes = BCS_DISK_CAP_BYTES) : MaxBytes(max_bytes) {}
+
+		void Set_Max_Bytes(uint64_t max_bytes) { MaxBytes = max_bytes; }
+		uint64_t Max_Bytes(void) const { return MaxBytes; }
+		uint64_t Total_Bytes(void) const { return TotalBytes; }
+		size_t Count(void) const { return Entries.size(); }
+
+		void Clear(void)
+		{
+			Entries.clear();
+			TotalBytes = 0u;
+			Seq = 0u;
+		}
+
+		bool Touch(uint64_t id)
+		{
+			for (BcsLruEntry & e : Entries) {
+				if (e.Id == id) {
+					e.LastAccess = ++Seq;
+					return(true);
+				}
+			}
+			return(false);
+		}
+
+		void Set_Pinned(uint64_t id, bool pinned)
+		{
+			for (BcsLruEntry & e : Entries) {
+				if (e.Id == id) {
+					e.Pinned = pinned;
+					return;
+				}
+			}
+		}
+
+		void Remove(uint64_t id)
+		{
+			for (size_t i = 0u; i < Entries.size(); ++i) {
+				if (Entries[i].Id == id) {
+					TotalBytes -= std::min(TotalBytes, Entries[i].Bytes);
+					Entries[i] = Entries.back();
+					Entries.pop_back();
+					return;
+				}
+			}
+		}
+
+		// Inserts or updates `id` with `bytes`, returning IDs of evicted oldest unpinned entries to fit under MaxBytes.
+		std::vector<uint64_t> Put(uint64_t id, uint64_t bytes)
+		{
+			std::vector<uint64_t> victims;
+			for (BcsLruEntry & e : Entries) {
+				if (e.Id == id) {
+					TotalBytes -= std::min(TotalBytes, e.Bytes);
+					e.Bytes = bytes;
+					e.LastAccess = ++Seq;
+					TotalBytes += bytes;
+					Collect_Victims(id, victims);
+					return(victims);
+				}
+			}
+			Entries.push_back(BcsLruEntry{ id, bytes, ++Seq, false });
+			TotalBytes += bytes;
+			Collect_Victims(id, victims);
+			return(victims);
+		}
+
+	private:
+		void Collect_Victims(uint64_t keep_id, std::vector<uint64_t> & victims)
+		{
+			while (TotalBytes > MaxBytes) {
+				size_t best = Entries.size();
+				for (size_t i = 0u; i < Entries.size(); ++i) {
+					if (Entries[i].Id == keep_id || Entries[i].Pinned) {
+						continue;
+					}
+					if (best == Entries.size() || Entries[i].LastAccess < Entries[best].LastAccess) {
+						best = i;
+					}
+				}
+				if (best == Entries.size()) {
+					break;
+				}
+				victims.push_back(Entries[best].Id);
+				TotalBytes -= std::min(TotalBytes, Entries[best].Bytes);
+				Entries[best] = Entries.back();
+				Entries.pop_back();
+			}
+		}
+
+		uint64_t MaxBytes = BCS_DISK_CAP_BYTES;
+		uint64_t TotalBytes = 0u;
+		uint64_t Seq = 0u;
+		std::vector<BcsLruEntry> Entries;
+	};
+
+	constexpr unsigned NO_ROOM_HOLD = 600u;	// Pictures to hold off after Has_Room fails, preventing flipping on tight cards.
 	inline bool Loop_Range_Valid(int first, int last)
 	{
 		return(first >= 0 && last > first && last - first <= LOOP_MAX_FRAMES);

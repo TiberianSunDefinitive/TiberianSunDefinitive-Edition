@@ -197,6 +197,58 @@ int main()
 	}
 	Check(tk_prop_inv, "Tokyo airside prop 180-twin and transpose mappings are exact involutions");
 
+	// Compact 18x13 Tokyo regional commuter strip fallback: bounds, zero overlaps, throat exit, and symmetry.
+	Blueprint const tk_cmp_x = Compose_Tokyo_Compact_Strip(Axis::X);
+	Blueprint const tk_cmp_y = Compose_Tokyo_Compact_Strip(Axis::Y);
+	bool tk_cmp_ok = (tk_cmp_x.Width == 18 && tk_cmp_x.Height == 13
+		&& tk_cmp_y.Width == 13 && tk_cmp_y.Height == 18
+		&& tk_cmp_x.ThroatX == 9 && tk_cmp_x.ThroatY == 0 && tk_cmp_x.ThroatSide == RMGRoads::NORTH
+		&& tk_cmp_y.ThroatX == 0 && tk_cmp_y.ThroatY == 9 && tk_cmp_y.ThroatSide == RMGRoads::WEST
+		&& tk_cmp_x.Tiles.size() == tk_cmp_y.Tiles.size()
+		&& tk_cmp_x.Buildings.size() == 4 && tk_cmp_y.Buildings.size() == 4
+		&& tk_cmp_x.Props.size() == tk_cmp_y.Props.size() && tk_cmp_x.Props.size() >= 20);
+	for (Blueprint const * bp : {&tk_cmp_x, &tk_cmp_y}) {
+		std::vector<int> occ((size_t)bp->Width * bp->Height, 0);
+		for (TilePiece const & t : bp->Tiles) {
+			if (t.X < 0 || t.Y < 0 || t.X >= bp->Width || t.Y >= bp->Height || t.SetOffset < 0 || t.SetOffset > 2 || t.Piece < 1) {
+				tk_cmp_ok = false;
+			}
+		}
+		for (BuildingSpec const & b : bp->Buildings) {
+			if (b.X < 0 || b.Y < 0 || b.X + b.Width > bp->Width || b.Y + b.Height > bp->Height) {
+				tk_cmp_ok = false;
+				continue;
+			}
+			for (int dy = 0; dy < b.Height; dy++) {
+				for (int dx = 0; dx < b.Width; dx++) {
+					if (++occ[(size_t)(b.Y + dy) * bp->Width + (b.X + dx)] > 1) tk_cmp_ok = false;
+				}
+			}
+		}
+		for (PropSpec const & p : bp->Props) {
+			if (p.X < 0 || p.Y < 0 || p.X + p.Width > bp->Width || p.Y + p.Height > bp->Height) {
+				tk_cmp_ok = false;
+				continue;
+			}
+			for (int dy = 0; dy < p.Height; dy++) {
+				for (int dx = 0; dx < p.Width; dx++) {
+					if (++occ[(size_t)(p.Y + dy) * bp->Width + (p.X + dx)] > 1) tk_cmp_ok = false;
+				}
+			}
+		}
+		// Throat exit cell itself must be unobstructed.
+		if (occ[(size_t)bp->ThroatY * bp->Width + bp->ThroatX] != 0) tk_cmp_ok = false;
+		// Rot180 & FourWay symmetry transforms preserve dimensions, throat, and SE-only TKAFUL facing.
+		for (int copy = 0; copy < 4; copy++) {
+			PlacedCopy const pc = Transform_Blueprint_Copy(*bp, 22, 30, 220, RMGSymmetry::Mode::FourWay, copy);
+			if (pc.Buildings.size() != bp->Buildings.size() || pc.Props.size() != bp->Props.size()) tk_cmp_ok = false;
+			for (BuildingSpec const & b : pc.Buildings) {
+				if (Is_Only_SE_Building(b.Base) && b.Side != 'S' && b.Side != 'E') tk_cmp_ok = false;
+			}
+		}
+	}
+	Check(tk_cmp_ok, "Tokyo compact 18x13 commuter strip has zero overlaps, open throat, and exact FourWay symmetry");
+
 	if (Failures > 0) {
 		std::printf("\n%d check(s) failed\n", Failures);
 		return(1);

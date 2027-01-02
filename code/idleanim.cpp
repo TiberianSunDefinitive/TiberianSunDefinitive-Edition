@@ -29,7 +29,9 @@
 #include "tactical.h"
 #include "unit.h"
 #include "unittype.h"
+#include "vehicle3d.h"
 #include "voxlib.h"
+#include "voxmeta.h"
 #include "motlib.h"
 #include "ramp.hh"
 
@@ -243,15 +245,24 @@ namespace
 	{
 		unsigned const circle = (type->TurretArc <= 0 || type->TurretArc >= 180) ? unsigned(CAN_CIRCLE) : 0u;
 		if (type->IsVoxel) {
-			if (type->Voxel.VoxLib == nullptr) {
+			bool const has_vox = type->Voxel.VoxLib != nullptr && !type->Voxel.VoxLib->Load_Failed();
+			bool const has_3d = Vehicle3D::Has_Candidate(*type);
+			if (!has_vox && !has_3d) {
 				return(0);
 			}
 			unsigned caps = CAN_ROTATE | CAN_LIFT;
-			if (type->IsTurretEquipped && (type->AuxVoxel.VoxLib != nullptr || type->AuxVoxel2.VoxLib != nullptr)) {
-				caps |= CAN_TURRET | CAN_GUN | circle;
+			if (has_vox) {
+				if (type->IsTurretEquipped && (type->AuxVoxel.VoxLib != nullptr || type->AuxVoxel2.VoxLib != nullptr)) {
+					caps |= CAN_TURRET | CAN_GUN | circle;
+				}
+			} else if (type->IsTurretEquipped && (Vehicle3D::Has_Turret(type->Graphic_Name()) || Vehicle3D::Has_Barrel(type->Graphic_Name()))) {
+				caps |= CAN_TURRET | (Vehicle3D::Has_Barrel(type->Graphic_Name()) ? CAN_GUN : 0u) | circle;
 			}
-			bool const walker = type->Locomotor == CLSID_MechLocomotion || type->Locomotor == CLSID_WalkLocomotion;
-			if (walker && type->Voxel.MotLib != nullptr && type->Voxel.MotLib->Get_Frame_Count() > 1) {
+			bool const walker = (type->Locomotor == CLSID_MechLocomotion || type->Locomotor == CLSID_WalkLocomotion)
+				|| (!has_vox && Vehicle3D::Is_Walker(type->Graphic_Name()));
+			int const live_frames = (type->Voxel.MotLib != nullptr && !type->Voxel.MotLib->Load_Failed()) ? type->Voxel.MotLib->Get_Frame_Count() : 0;
+			int const mot_frames = VoxMeta::Resolve_Hva_Frames(live_frames, VoxMeta::Global().Find(type->Graphic_Name()));
+			if (walker && mot_frames > 1) {
 				caps |= CAN_WALK;
 			}
 			return(caps);

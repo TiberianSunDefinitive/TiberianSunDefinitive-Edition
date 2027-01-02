@@ -149,9 +149,8 @@ void Test_Source_Contracts(void)
 
 	std::string const apply_body = Extract_Function_Body(rules_cpp, "void RulesClass::Apply_Voxel_Light(");
 	Check(apply_body.find("ObjectTypeClass::Clear_Voxel_Indexes();") != std::string::npos
-		&& apply_body.find("VoxelTcCache.Clear();") != std::string::npos
 		&& apply_body.find("Refresh_Voxel_Light_Vectors();") != std::string::npos,
-		"Apply_Voxel_Light invalidates CPU/GPU voxel caches and light vectors");
+		"Apply_Voxel_Light invalidates CPU voxel caches and light vectors");
 
 	std::string const init_body = Extract_Function_Body(rules_cpp, "void RulesClass::Initialize(");
 	Check(init_body.find("VoxelLightAzimuth = VoxelLight::DEFAULT_AZIMUTH_DEG;") != std::string::npos

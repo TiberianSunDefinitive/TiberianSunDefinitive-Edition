@@ -17,7 +17,9 @@
 #include "halfcliff.h"
 #include "isotype.h"
 #include "map.h"
+#include "railtraffic.h"
 #include "renderinterp.h"
+#include "scenario.h"
 #include "terrain.h"
 #include "terrtype.h"
 
@@ -29,6 +31,12 @@ namespace {
 	constexpr int LAST_MEETING = 10;
 	constexpr int FIRST_ZEBRA = 4;		// Pieces 4 and 5 of a crosswalk set are the zebras between junctions, along x and along y.
 	constexpr int PAVED_MEETING = 2;
+
+
+	bool Is_Tokyo_Green_Wave(void)
+	{
+		return Scen != nullptr && Scen->Theater == THEATER_TOKYO;
+	}
 
 
 	TrafficSignal::Site Site_At(int x, int y)
@@ -89,25 +97,53 @@ std::int64_t RoadSignals::Shown_Tick(void)
 
 bool RoadSignals::Pole_Frame(TerrainTypeClass const & type, Cell const & at, std::int64_t tick, int & frame)
 {
+	if (type.TrafficSignalMode == TrafficSignal::Mode::RAIL_BLOCK) {
+		frame = TrafficSignal::Rail_Block_Frame(RailTraffic::Query_Block_Aspect_At(at), 3);
+		return true;
+	}
 	TrafficSignal::Pole const pole = { type.TrafficSignalMode, type.Name() };
 	TrafficSignal::Site const site = TrafficSignal::Site_Of_Pole(pole, at.X, at.Y, Site_At);
 	if (!site.Is_Any()) {
 		return false;
 	}
-	frame = TrafficSignal::Is_Walk_Mode(pole.Kind) ? TrafficSignal::Walk_Signal(site.X, site.Y, tick).Frame
+	bool const tokyo_wave = Is_Tokyo_Green_Wave();
+	frame = TrafficSignal::Is_Walk_Mode(pole.Kind) ? TrafficSignal::Walk_Signal(site.X, site.Y, tick, tokyo_wave).Frame
 		: TrafficSignal::Cross_Signal(site.X, site.Y,
-			pole.Kind == TrafficSignal::Mode::CYCLE_EW ? TrafficSignal::Axis::ALONG_X : TrafficSignal::Axis::ALONG_Y, tick).Frame;
+			pole.Kind == TrafficSignal::Mode::CYCLE_EW ? TrafficSignal::Axis::ALONG_X : TrafficSignal::Axis::ALONG_Y, tick, tokyo_wave).Frame;
 	return true;
 }
 
 
 bool RoadSignals::Car_Must_Wait(Cell const & at, int dx, int dy, std::int64_t tick)
 {
-	return TrafficSignal::Car_Must_Wait(at.X, at.Y, dx, dy, tick, Site_At, Pole_At);
+	return TrafficSignal::Car_Must_Wait(at.X, at.Y, dx, dy, tick, Site_At, Pole_At, Is_Tokyo_Green_Wave());
 }
 
 
 bool RoadSignals::Walker_Must_Wait(int x, int y, int dx, int dy, int ticks_per_cell, std::int64_t tick, int speed)
 {
-	return TrafficSignal::Walker_Must_Wait(x, y, dx, dy, ticks_per_cell, tick, Site_At, Pole_At, speed);
+	return TrafficSignal::Walker_Must_Wait(x, y, dx, dy, ticks_per_cell, tick, Site_At, Pole_At, speed, Is_Tokyo_Green_Wave());
+}
+
+
+bool RoadSignals::Has_Stop_Sign(Cell const & at, int dx, int dy)
+{
+	if ((dx == 0) == (dy == 0)) {
+		return false;
+	}
+	// Driver's left curb in isometric Tokyo LHT is (dy, -dx).
+	Cell const curb(static_cast<short>(at.X + dy), static_cast<short>(at.Y - dx));
+	if (!Map.In_Radar(curb)) {
+		return false;
+	}
+	for (ObjectClass const * object = Map[curb].Cell_Terrain(); object != nullptr; object = object->Next) {
+		if (object->RTTI != RTTI_TERRAIN) {
+			continue;
+		}
+		TerrainTypeClass const * const type = static_cast<TerrainClass const *>(object)->Class;
+		if (type != nullptr && TrafficSignal::Stop_Sign_Matches_Approach(type->Name(), dx, dy)) {
+			return true;
+		}
+	}
+	return false;
 }

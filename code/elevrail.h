@@ -95,6 +95,32 @@ namespace ElevRail
 		return(data >= DECK_DAMAGED_FIRST && data < DECK_DAMAGED_FIRST + DECK_DAMAGED_COUNT);
 	}
 
+	/// Returns true when deck OverlayData is an elevated X-crossing (frames 24..25).
+	inline constexpr bool Is_X_Crossing_Deck_Data(unsigned char data)
+	{
+		return(data >= DECK_CROSSING_FIRST && data < DECK_CROSSING_FIRST + DECK_CROSSING_COUNT);
+	}
+
+	/// Returns true when deck OverlayData is an elevated Y-switch turnout (frames 26..33).
+	inline constexpr bool Is_Y_Switch_Deck_Data(unsigned char data)
+	{
+		return(data >= DECK_SWITCH_FIRST && data < DECK_SWITCH_FIRST + DECK_SWITCH_COUNT);
+	}
+
+	/// Returns true when deck OverlayData is a terminal buffer stop (frames 34..37).
+	inline constexpr bool Is_Buffer_Deck_Data(unsigned char data)
+	{
+		return(data >= DECK_BUFFER_FIRST && data < DECK_BUFFER_FIRST + DECK_BUFFER_COUNT);
+	}
+
+	/// Returns true ONLY for monorail-only tunnel sets RTUNA..C / HRTUNA..C (Sets 215..220).
+	/// Style D Tokyo rail tunnels TKTUND / HKTUND (Sets 221..222) return false so JR twin-rail
+	/// lines through Style D tunnels are never falsely classified as monorail trough (N-04).
+	inline constexpr bool Is_Monorail_Only_Tunnel_Further(int further)
+	{
+		return(further >= HalfCliff::FURTHER_ERAIL_TUNA_MAX && further <= HalfCliff::FURTHER_ERAIL_TUNC_HALF);
+	}
+
 	/// Extracts ramp climb direction (0=E:+X, 1=W:-X, 2=S:+Y, 3=N:-Y, 4=SE, 5=SW, 6=NE, 7=NW) from OverlayData.
 	inline constexpr int Ramp_Direction(unsigned char data)
 	{

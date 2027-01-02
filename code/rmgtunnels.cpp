@@ -25,6 +25,7 @@
 #include "rmgplace.h"
 #include "rmgroadlay.h"
 #include "rmgtravel.h"
+#include "rmgrails.h"
 #include "rmgtunnels.h"
 #include "smudge.hh"
 #include "tube.h"
@@ -782,6 +783,31 @@ bool RMG_Ground_Before_Mouth(Cell const & cell, RMGGroundStruct & ground)
 	int const floor = IsometricTileTypeClass::Tunnel_At(own.ITType).Piece;
 	if (set < 0 || floor < 0 || IsometricTileTypeClass::CliffSet == ISOTILE_INVALID) {
 		return(false);
+	}
+	if (HalfCliff::Is_ElevRail_Tunnel(set)) {
+		bool const is_half = (set >= HalfCliff::FURTHER_ERAIL_TUNA_HALF && set <= HalfCliff::FURTHER_ERAIL_TUNC_HALF)
+			|| set == HalfCliff::FURTHER_TOKYO_RAIL_TUN_HALF;
+		int const drop = is_half ? 2 : LEVELS;
+		int side = 0;
+		while (side < SIDES && Floor_Of(side) != floor) {
+			side++;
+		}
+		if (side >= SIDES) {
+			return(false);
+		}
+		bool is_cliff = false;
+		int cliff_sub = 0;
+		int h = 0;
+		int foot = 0;
+		if (!RMGRails::ElevRail_Mouth_Ground_Info(floor, own.SubTile, own.Height, drop, is_cliff, cliff_sub, h, foot)) {
+			return(false);
+		}
+		ground.IsCliff = is_cliff;
+		ground.Tile = is_cliff ? (IsometricTileType)(IsometricTileTypeClass::CliffSet + SINGLES[side]) : ISOTILE_NONE;
+		ground.SubTile = cliff_sub;
+		ground.Height = h;
+		ground.Foot = foot;
+		return(true);
 	}
 	Shape const shape = TunnelSet::Shape_Of_Further(set);
 	int side = 0;

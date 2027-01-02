@@ -15,6 +15,7 @@
 #include "_rules.h"
 #include "_warhead.h"
 #include "aiattackctl.h"
+#include "aibase.h"
 #include "aidefence.h"
 #include "aifix.h"
 #include "ailearnctl.h"	// learn-2431
@@ -29,10 +30,12 @@
 #include "cell.h"
 #include "globals.h"
 #include "house.h"
+#include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "map.h"
 #include "rules.h"
+#include "session.h"
 #include "team.h"
 #include "teamtype.h"
 #include "techno.h"
@@ -296,6 +299,43 @@ namespace
 		return(false);
 	}
 
+	bool AI_Building_Is_Armed(BuildingClass const * b)
+	{
+		return(b != NULL && AIBase::Building_Is_Armed(b->Is_Weapon_Equipped(), b->Is_Garrison_Firing()));
+	}
+
+	bool Is_Passive_Ignored(HouseClass const * other)
+	{
+		return(other != NULL && other->Class != NULL
+			&& AIBase::Passive_Owner_Ignored(other->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL));
+	}
+
+	bool Techno_Bridge_For_Zone(TechnoClass const * techno, Cell const & cell)
+	{
+		if (techno == NULL || !Map.In_Radar(cell) || !Map[cell].IsUnderBridge) {
+			return(false);
+		}
+		if (Map[cell].Is_Overlay_Elevated_Rail()) {
+			return(techno->RTTI == RTTI_UNIT && static_cast<UnitClass const *>(techno)->Class->IsTrain && techno->IsOnBridge);
+		}
+		return(techno->IsOnBridge);
+	}
+
+	bool Foot_Bridge_For_Zone(FootClass const * foot, Cell const & cell, bool moving_onto)
+	{
+		if (foot == NULL || !Map.In_Radar(cell) || !Map[cell].IsUnderBridge) {
+			return(false);
+		}
+		bool const raw = moving_onto ? foot->Is_Moving_Onto_Bridge() : foot->IsOnBridge;
+		if (!raw) {
+			return(false);
+		}
+		if (Map[cell].Is_Overlay_Elevated_Rail()) {
+			return(foot->RTTI == RTTI_UNIT && static_cast<UnitClass const *>(foot)->Class->IsTrain);
+		}
+		return(true);
+	}
+
 	// Sends a harvester to a free cell beside its refinery (or the base centre), unless it is docking, already
 	// there or on its way.
 	void Flee(HouseClass * house, Incident & record, Raid & raid, UnitClass * harvester)
@@ -319,6 +359,8 @@ namespace
 			refinery = harvester->Find_Docking_Bay(harvester->Class->Dock[index], false);
 		}
 		Cell const base = refinery != NULL ? refinery->Center_Coord().As_Cell() : house->Center.As_Cell();
+		Cell const harv_from = harvester->Destination_Coord().As_Cell();
+		bool const harv_bridge = Foot_Bridge_For_Zone(harvester, harv_from, true);
 		// The first free cell on rings around it, in a fixed order, that the harvester can reach from where it is
 		// (not MapClass::Nearby_Location, whose pick depends on what the screen shows).
 		Cell home = base;
@@ -331,8 +373,10 @@ namespace
 					}
 					Cell const cell(base.X + dx, base.Y + dy);
 					if (!Map.In_Radar(cell) || Map[cell].Cell_Building() != NULL ||
+							Map[cell].Land_Type() == LAND_RAILROAD || Map[cell].Land_Type() == LAND_TUNNEL ||
+							Map[cell].IsUnderBridge ||
 							!Map[cell].Is_Clear_To_Move(harvester->Class->Speed, false, false) ||
-							!Map.Is_Same_Cell_Zone(here, cell, harvester->Class->MZone, false, false, false)) {
+							!Map.Is_Same_Cell_Zone(harv_from, cell, harvester->Class->MZone, harv_bridge, false, false)) {
 						continue;
 					}
 					home = cell;
@@ -360,6 +404,8 @@ namespace
 		UnitClass * harvester = objects.Harvester;
 		raid.EscortCalled = true;
 		int const reach = AIDefence::RESCUE_REACH_CELLS * CELL_LEPTON;
+		Cell const harv_cell = harvester->Center_Coord().As_Cell();
+		bool const harv_bridge = Techno_Bridge_For_Zone(harvester, harv_cell);
 		std::vector<Candidate> candidates;
 		auto consider = [&](FootClass * foot) {
 			if (foot == NULL || foot->House != house || !foot->IsActive || foot->IsInLimbo || foot->Strength <= 0) {
@@ -376,7 +422,9 @@ namespace
 			if (distance > reach) {
 				return;
 			}
-			if (!Map.Is_Same_Cell_Zone(foot->Destination_Coord().As_Cell(), harvester->Center_Coord().As_Cell(), foot->TClass->MZone, foot->Is_Moving_Onto_Bridge(), false, false)) {
+			Cell const foot_from = foot->Destination_Coord().As_Cell();
+			bool const foot_bridge = Foot_Bridge_For_Zone(foot, foot_from, true);
+			if (!Map.Is_Same_Cell_Zone(foot_from, harv_cell, foot->TClass->MZone, foot_bridge, harv_bridge, false)) {
 				return;
 			}
 			candidates.push_back({ foot, distance, foot->ID, foot->Risk(), true });
@@ -457,7 +505,7 @@ namespace
 			if (defence == NULL || defence->House != house || !defence->IsActive || defence->IsInLimbo || defence->Strength <= 0) {
 				continue;
 			}
-			if (defence->Class->IsInsignificant || !defence->Is_Weapon_Equipped()) {
+			if (defence->Class->IsInsignificant || !AI_Building_Is_Armed(defence)) {
 				continue;
 			}
 			int const distance = defence->Distance((AbstractClass const *)hit);
@@ -486,6 +534,7 @@ namespace
 		survey = Survey{};
 		int const reach = values.Leash * CELL_LEPTON;
 		Coord const center = house->Center;
+		bool const hit_bridge = Techno_Bridge_For_Zone(hit, hit_cell);
 		bool enemy_counted = false;
 		auto consider = [&](FootClass * foot) {
 			if (foot == NULL || !foot->IsActive || foot->IsInLimbo || foot->Strength <= 0 || foot->House == NULL) {
@@ -499,7 +548,9 @@ namespace
 				if (!Draftable(Facts_Of(foot)) || ::Distance(foot->Center_Coord(), center) > reach) {
 					return;
 				}
-				if (!Map.Is_Same_Cell_Zone(foot->Destination_Coord().As_Cell(), hit_cell, foot->TClass->MZone, foot->Is_Moving_Onto_Bridge(), false, false)) {
+				Cell const foot_from = foot->Destination_Coord().As_Cell();
+				bool const foot_bridge = Foot_Bridge_For_Zone(foot, foot_from, true);
+				if (!Map.Is_Same_Cell_Zone(foot_from, hit_cell, foot->TClass->MZone, foot_bridge, hit_bridge, false)) {
 					return;
 				}
 				int const risk = foot->Risk();
@@ -510,7 +561,7 @@ namespace
 				survey.Candidates.push_back({ foot, foot->Distance((AbstractClass const *)hit), foot->ID, risk, dark || Can_Hurt(foot, enemy) });
 				return;
 			}
-			if (house->Is_Ally(foot->House) || !foot->Is_Weapon_Equipped()) {
+			if (house->Is_Ally(foot->House) || Is_Passive_Ignored(foot->House) || !foot->Is_Weapon_Equipped()) {
 				return;
 			}
 			if (::Distance(foot->Center_Coord(), center) > reach || !Seen_Now(foot, house)) {
@@ -806,6 +857,9 @@ bool AIDefend::Base_Attacked(BuildingClass * building, TechnoClass const * enemy
 	if (state == NULL || enemy == NULL || !Registered) {
 		return(false);
 	}
+	if (Is_Passive_Ignored(enemy->House)) {
+		return(true);
+	}
 	// Read before this hit marks the shooter (TechnoClass::Take_Damage runs after BuildingClass's call here).
 	Hit(house, *state, building, enemy, !Seen_Before_Hit(enemy, house));
 	return(true);
@@ -818,6 +872,9 @@ bool AIDefend::Unit_Attacked(FootClass * victim, TechnoClass const * enemy)
 	HouseState * state = State_Of(house);
 	if (state == NULL || enemy == NULL || !Registered) {
 		return(false);
+	}
+	if (Is_Passive_Ignored(enemy->House)) {
+		return(true);
 	}
 	Values const values = Values_Now();
 	bool const ground = enemy->RTTI == RTTI_UNIT || enemy->RTTI == RTTI_INFANTRY;
@@ -1083,6 +1140,9 @@ bool AIDefend::Harvester_Hit(UnitClass * harvester, TechnoClass * source, bool f
 	HouseState * state = State_Of(house);
 	if (state == NULL || source == NULL || !Registered || !Is_Harvester_Type(harvester)) {
 		return(false);
+	}
+	if (Is_Passive_Ignored(source->House)) {
+		return(true);
 	}
 	Values const values = Values_Now();
 	Incident & record = state->Record;

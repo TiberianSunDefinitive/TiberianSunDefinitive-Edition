@@ -3814,7 +3814,7 @@ void TeamClass::TMission_CENTER_VIEWPOINT(TeamMissionClass * mission, bool)
 	coord.Z = Map.Get_Height_GL(coord);
 
 	if (Map[coord].IsUnderBridge || Map[coord].WasUnderBridge) {
-		coord.Z += BRIDGE_LEPTON_HEIGHT;
+		coord.Z += Map[coord].Bridge_Height_Leptons(coord);
 	}
 
 	TacticalMap->Setup_Trigger_Scroll(coord, mission->Data.Speed);
@@ -3985,7 +3985,8 @@ void TeamClass::TMission_MOVETO_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 			if (bptr != NULL) {
 				MZoneType mzone = unit->TClass->MZone;
 				Cell cell = bptr->PositionCoord.As_Cell();
-				Cell newcell = Map.Nearby_Location(cell, unit->TClass->Speed, Map.Get_Cell_Zone(cell, mzone, unit->IsOnBridge), mzone, false, Point2D(3,3));
+				bool const bridge = AIFix::Active() ? false : unit->IsOnBridge;
+				Cell newcell = Map.Nearby_Location(cell, unit->TClass->Speed, Map.Get_Cell_Zone(cell, mzone, bridge), mzone, false, Point2D(3,3));
 				if (newcell != CELL_NONE) {
 					Assign_Mission_Target(&Map[newcell]);
 				} else {

@@ -1330,7 +1330,7 @@ void HoloShellClass::Hand_Over(void)
 }
 
 
-static bool Draw_Spin_Frame(ShellCanvasClass & canvas, int kind, float x, float y, float size, int frame, int alpha, std::array<int, 2> const & next = { -1, -1 });
+static bool Draw_Spin_Frame(ShellCanvasClass & canvas, int kind, float x, float y, float size, int frame, int alpha);
 
 /// <summary>
 /// A page of rows or panes moves out as its own picture, without what the passes draw over it. The logos of the last
@@ -4442,54 +4442,62 @@ static std::vector<uint32_t> Scale_Spin_Frame(uint32_t const * src, int cell, in
 }
 
 
-// The scaled frames of an emblem that turns. One at the size of the radar takes 4 ms, so those that come next are scaled on a side thread.
-struct SpinAheadStruct
+// Cached scaled frames of a turning emblem keyed by (kind, width, height) to avoid 30 Hz background rescales.
+struct ScaledSpinCache
 {
+	static constexpr size_t MAX_FULL_PIXELS = 512u * 512u;
 	int Kind = -1;
 	int Width = 0;
 	int Height = 0;
-	int Frame = -1;
-	std::vector<uint32_t> Pixels;
-	std::future<std::vector<uint32_t>> Made;
+	uint64_t LastUse = 0u;
+	std::array<std::vector<uint32_t>, SPIN_FRAMES> Frames;
+	int RingFrame = -1;
+	std::vector<uint32_t> RingPixels;
 
-	bool Is(int kind, int width, int height, int frame) const { return(Kind == kind && Width == width && Height == height && Frame == frame); }
+	bool Matches(int kind, int width, int height) const { return(Kind == kind && Width == width && Height == height); }
+
+	void Reset(int kind, int width, int height)
+	{
+		Kind = kind;
+		Width = width;
+		Height = height;
+		for (auto & f : Frames) {
+			std::vector<uint32_t>().swap(f);
+		}
+		RingFrame = -1;
+		std::vector<uint32_t>().swap(RingPixels);
+	}
 };
 
 
-static std::vector<uint32_t> Take_Spin_Frame(SpinSheetType const & sheet, int kind, int width, int height, int frame, std::array<int, 2> const & next)
+static uint32_t const * Take_Spin_Frame(SpinSheetType const & sheet, int kind, int width, int height, int frame)
 {
-	static std::array<SpinAheadStruct, 4> ahead;
-	auto const find = [&](int wanted) {
-		return(std::find_if(ahead.begin(), ahead.end(), [&](SpinAheadStruct const & item) { return(item.Is(kind, width, height, wanted)); }));
-	};
-	auto const source = [&](int wanted) { return(sheet.Frames.data() + (size_t)wanted * (size_t)sheet.Cell * (size_t)sheet.Cell); };
-	auto const claim = [&](int wanted) -> SpinAheadStruct & {
-		auto const is_old = [&](SpinAheadStruct const & item) {
-			return(!item.Is(kind, width, height, frame) && !item.Is(kind, width, height, next[0]) && !item.Is(kind, width, height, next[1]));
-		};
-		SpinAheadStruct & item = *std::find_if(ahead.begin(), ahead.end(), is_old);		// Three of the four are spoken for at most.
-		if (item.Made.valid()) item.Made.wait();
-		item = SpinAheadStruct{ kind, width, height, wanted, {}, {} };
-		return(item);
-	};
-	auto it = find(frame);
-	if (it == ahead.end()) {
-		SpinAheadStruct & item = claim(frame);
-		item.Pixels = Scale_Spin_Frame(source(frame), sheet.Cell, width, height);
-		it = ahead.begin() + (&item - ahead.data());
-	} else if (it->Made.valid()) {
-		it->Pixels = it->Made.get();
+	static std::array<ScaledSpinCache, 2> caches;
+	static uint64_t use_seq = 0u;
+	int const f = ((frame % SPIN_FRAMES) + SPIN_FRAMES) % SPIN_FRAMES;
+	auto it = std::find_if(caches.begin(), caches.end(), [&](ScaledSpinCache const & c) { return(c.Matches(kind, width, height)); });
+	if (it == caches.end()) {
+		it = std::min_element(caches.begin(), caches.end(), [](ScaledSpinCache const & a, ScaledSpinCache const & b) { return(a.LastUse < b.LastUse); });
+		it->Reset(kind, width, height);
 	}
-	for (int const wanted : next) {
-		if (wanted >= 0 && find(wanted) == ahead.end()) {
-			claim(wanted).Made = std::async(std::launch::async, Scale_Spin_Frame, source(wanted), sheet.Cell, width, height);
+	it->LastUse = ++use_seq;
+	uint32_t const * const src = sheet.Frames.data() + (size_t)f * (size_t)sheet.Cell * (size_t)sheet.Cell;
+	if ((size_t)width * (size_t)height > ScaledSpinCache::MAX_FULL_PIXELS) {
+		if (it->RingFrame != f || it->RingPixels.empty()) {
+			it->RingPixels = Scale_Spin_Frame(src, sheet.Cell, width, height);
+			it->RingFrame = f;
 		}
+		return(it->RingPixels.data());
 	}
-	return(it->Pixels);
+	std::vector<uint32_t> & slot = it->Frames[(size_t)f];
+	if (slot.empty()) {
+		slot = Scale_Spin_Frame(src, sheet.Cell, width, height);
+	}
+	return(slot.data());
 }
 
 
-static bool Draw_Spin_Frame(ShellCanvasClass & canvas, int kind, float x, float y, float size, int frame, int alpha, std::array<int, 2> const & next)
+static bool Draw_Spin_Frame(ShellCanvasClass & canvas, int kind, float x, float y, float size, int frame, int alpha)
 {
 	if (size <= 0.0f || alpha <= 0) return(false);
 	SpinSheetType const & sheet = Get_Spin_Sheet_Kind(kind);
@@ -4506,26 +4514,21 @@ static bool Draw_Spin_Frame(ShellCanvasClass & canvas, int kind, float x, float 
 	int const devh = (int)std::floor(offy + (y + size) * scale + 0.5f) - top;
 	if (devw <= 0 || devh <= 0) return(true);
 	unsigned const strength = (unsigned)std::clamp(alpha, 0, 255);
-	if (devw == cell && devh == cell && strength >= 255u) {
-		canvas.Draw_Premultiplied(src, cell, cell, left, top);
+	uint32_t const * const pixels = (devw == cell && devh == cell) ? src : Take_Spin_Frame(sheet, kind, devw, devh, frame);
+	if (strength >= 255u) {
+		canvas.Draw_Premultiplied(pixels, devw, devh, left, top);
 		return(true);
 	}
-	std::vector<uint32_t> scaled;
-	if (devw == cell && devh == cell) {
-		scaled.assign(src, src + (size_t)cell * (size_t)cell);
-	} else {
-		scaled = Take_Spin_Frame(sheet, kind, devw, devh, frame, next);
+	size_t const count = (size_t)devw * (size_t)devh;
+	std::vector<uint32_t> faded(pixels, pixels + count);
+	for (uint32_t & px : faded) {
+		if (px == 0u) continue;
+		px = (ShellBlend::Mul_255(px >> 24, strength) << 24)
+			| (ShellBlend::Mul_255((px >> 16) & 255u, strength) << 16)
+			| (ShellBlend::Mul_255((px >> 8) & 255u, strength) << 8)
+			| ShellBlend::Mul_255(px & 255u, strength);
 	}
-	if (strength < 255u) {
-		for (uint32_t & px : scaled) {
-			if (px == 0u) continue;
-			px = (ShellBlend::Mul_255(px >> 24, strength) << 24)
-				| (ShellBlend::Mul_255((px >> 16) & 255u, strength) << 16)
-				| (ShellBlend::Mul_255((px >> 8) & 255u, strength) << 8)
-				| ShellBlend::Mul_255(px & 255u, strength);
-		}
-	}
-	canvas.Draw_Premultiplied(scaled.data(), devw, devh, left, top);
+	canvas.Draw_Premultiplied(faded.data(), devw, devh, left, top);
 	return(true);
 }
 
@@ -4533,9 +4536,7 @@ static bool Draw_Spin_Frame(ShellCanvasClass & canvas, int kind, float x, float 
 bool Shell_Draw_Spin_Emblem(ShellCanvasClass & canvas, bool nod, float x, float y, float size, double clock_sec, bool animate, int alpha)
 {
 	int const frame = Spin_Frame_Index(nod, clock_sec, animate);
-	std::array<int, 2> next = { Spin_Frame_Index(nod, clock_sec + 1.0 / 30.0, animate), Spin_Frame_Index(nod, clock_sec + 2.0 / 30.0, animate) };
-	if (next[0] == frame) next = { -1, -1 };		// It stands still.
-	return(Draw_Spin_Frame(canvas, Holo_Side_Spin(nod), x, y, size, frame, alpha, next));
+	return(Draw_Spin_Frame(canvas, Holo_Side_Spin(nod), x, y, size, frame, alpha));
 }
 
 

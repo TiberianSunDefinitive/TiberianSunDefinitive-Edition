@@ -105,7 +105,7 @@ set(OPENTS_COMPILE_OPTIONS
 
         # ---------- C ----------
         $<$<COMPILE_LANGUAGE:C>:
-            /Z7 /FS /Od /RTC1 $<$<C_COMPILER_ID:MSVC>:/MP> /Oy- ${OPENTS_ARCH_SSE2} /fp:precise
+            /Z7 /FS /Od /RTC1 $<$<C_COMPILER_ID:MSVC>:/MP> /Oy- /MTd ${OPENTS_ARCH_SSE2} /fp:precise
         >
     >
 
@@ -121,7 +121,7 @@ set(OPENTS_COMPILE_OPTIONS
 
         # ---------- C ----------
         $<$<COMPILE_LANGUAGE:C>:
-            /Z7 /FS /O2 /GF $<$<C_COMPILER_ID:MSVC>:/MP> ${OPENTS_ARCH_SSE2} /fp:precise
+            /Z7 /FS /O2 /GF $<$<C_COMPILER_ID:MSVC>:/MP> /MT ${OPENTS_ARCH_SSE2} /fp:precise
         >
     >
 )
@@ -215,7 +215,7 @@ if(OPENTS_STEAMWORKS_SDK)
 endif()
 
 # The generated build stamp has to exist before anything compiles.
-add_dependencies(OpenTS OpenTSBuildStamp)
+add_dependencies(OpenTS OpenTSBuildStamp TSDE-Updater)
 
 # Only the renderer's own translation unit sees bgfx, so its headers and the shaders it
 # embeds are put on that file rather than on the whole target.
@@ -266,7 +266,6 @@ foreach(_opents_bgfx_tu
     "${CMAKE_CURRENT_SOURCE_DIR}/gpufield.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpudepth.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/tibmodels.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpumuzzle.cpp"
@@ -276,6 +275,7 @@ foreach(_opents_bgfx_tu
     "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/waterdisp.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpufps.cpp"
 )
     set_source_files_properties("${_opents_bgfx_tu}" PROPERTIES
         INCLUDE_DIRECTORIES
@@ -378,14 +378,6 @@ if(OPENTS_GPU_SHADERS)
         "fragment|fs_holoshell|varying_gpupost.def.sc"
         "fragment|fs_shell_layer|varying_gpupost.def.sc"
         "fragment|fs_shell_glass|varying_gpupost.def.sc"
-        "compute|cs_voxkey|varying_gpupost.def.sc"
-        "compute|cs_voxtexel|varying_gpupost.def.sc"
-        "compute|cs_voxfill|varying_gpupost.def.sc"
-        "compute|cs_voxclear|varying_gpupost.def.sc"
-        "compute|cs_voxhikey|varying_gpupost.def.sc"
-        "compute|cs_voxhitexel|varying_gpupost.def.sc"
-        "compute|cs_voxhifill|varying_gpupost.def.sc"
-        "compute|cs_voxhiclear|varying_gpupost.def.sc"
         "vertex|vs_grassblade|varying_grassblade.def.sc"
         "fragment|fs_grassblade|varying_grassblade.def.sc"
         "fragment|fs_zoommask|varying_shroud.def.sc"
@@ -394,6 +386,9 @@ if(OPENTS_GPU_SHADERS)
         "fragment|fs_gpumesh|varying_gpumesh.def.sc"
         "fragment|fs_gpumesh_zoom|varying_gpumesh.def.sc"
         "fragment|fs_gpumesh_tile|varying_gpumesh.def.sc"
+        "fragment|fs_cliff|varying_gpumesh.def.sc"
+        "fragment|fs_cliff_zoom|varying_gpumesh.def.sc"
+        "fragment|fs_cliff_tile|varying_gpumesh.def.sc"
         "vertex|vs_tibmodels|varying_tibmodels.def.sc"
         "fragment|fs_tibmodels|varying_tibmodels.def.sc"
         "fragment|fs_tibmodels_zoom|varying_tibmodels.def.sc"
@@ -403,10 +398,20 @@ if(OPENTS_GPU_SHADERS)
         "fragment|fs_wdpush|varying_gpupost.def.sc"
         "fragment|fs_wdresolve|varying_gpupost.def.sc"
         "fragment|fs_wdsplat|varying_gpupost.def.sc"
+        "vertex|vs_fps_sky|varying_fps_sky.def.sc"
+        "fragment|fs_fps_sky|varying_fps_sky.def.sc"
+        "vertex|vs_fps_terrain|varying_fps_terrain.def.sc"
+        "fragment|fs_fps_terrain|varying_fps_terrain.def.sc"
+        "vertex|vs_fps_mesh|varying_gpumesh.def.sc"
+        "fragment|fs_fps_mesh|varying_gpumesh.def.sc"
+        "vertex|vs_fps_tib|varying_tibmodels.def.sc"
+        "fragment|fs_fps_tib|varying_tibmodels.def.sc"
+        "vertex|vs_fps_billboard|varying_fps_billboard.def.sc"
+        "fragment|fs_fps_billboard|varying_fps_billboard.def.sc"
     )
 
     set(OPENTS_SHADER_HEADERS "")
-    set(OPENTS_SHADER_SOURCES "${OPENTS_SHADER_VARYING}" "${OPENTS_SHADER_DIR}/varying_gputerrain_mesh.def.sc" "${OPENTS_SHADER_DIR}/varying_cfx.def.sc" "${OPENTS_SHADER_DIR}/varying_gpulight.def.sc" "${OPENTS_SHADER_DIR}/varying_gpupost.def.sc" "${OPENTS_SHADER_DIR}/varying_gpusprite.def.sc" "${OPENTS_SHADER_DIR}/varying_shroud.def.sc")
+    set(OPENTS_SHADER_SOURCES "${OPENTS_SHADER_VARYING}" "${OPENTS_SHADER_DIR}/varying_gputerrain_mesh.def.sc" "${OPENTS_SHADER_DIR}/varying_cfx.def.sc" "${OPENTS_SHADER_DIR}/varying_gpulight.def.sc" "${OPENTS_SHADER_DIR}/varying_gpupost.def.sc" "${OPENTS_SHADER_DIR}/varying_gpusprite.def.sc" "${OPENTS_SHADER_DIR}/varying_shroud.def.sc" "${OPENTS_SHADER_DIR}/varying_fps_sky.def.sc" "${OPENTS_SHADER_DIR}/varying_fps_terrain.def.sc" "${OPENTS_SHADER_DIR}/varying_fps_billboard.def.sc")
     foreach(job ${OPENTS_SHADER_JOBS})
         string(REPLACE "|" ";" job_fields "${job}")
         list(GET job_fields 0 stage)
@@ -466,10 +471,6 @@ if(OPENTS_GPU_SHADERS)
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp" APPEND PROPERTY
         COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp" APPEND PROPERTY
-        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp" APPEND PROPERTY
-        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh.cpp" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh.cpp" APPEND PROPERTY
@@ -505,6 +506,10 @@ if(OPENTS_GPU_SHADERS)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/waterdisp.cpp" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/waterdisp.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpufps.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpufps.cpp" APPEND PROPERTY
         COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
 endif()
 
@@ -516,7 +521,6 @@ if(NOT OPENTS_GPU_SHADERS AND EXISTS "${OPENTS_PRECOMPILED_SHADER_DIR}/dxil/vs_g
         "${CMAKE_CURRENT_SOURCE_DIR}/gpusprite.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpulight.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/tibmodels.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpumuzzle.cpp"
@@ -526,6 +530,7 @@ if(NOT OPENTS_GPU_SHADERS AND EXISTS "${OPENTS_PRECOMPILED_SHADER_DIR}/dxil/vs_g
         "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/waterdisp.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpufps.cpp"
     )
         set_property(SOURCE "${_opents_shader_tu}" APPEND PROPERTY
             INCLUDE_DIRECTORIES "${OPENTS_PRECOMPILED_SHADER_DIR}")
@@ -570,6 +575,7 @@ target_link_libraries(OpenTS PRIVATE
     bx
     bimg
     ${OPENTS_MODERNIZATION_LIB}
+    updater_core
     lzo
     zstd
     miniupnpc
@@ -692,6 +698,12 @@ add_custom_command(TARGET OpenTS POST_BUILD
 add_custom_command(TARGET OpenTS POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:OpenTS>"
+        "${TS_RUN_DIR}"
+)
+
+add_custom_command(TARGET OpenTS POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:TSDE-Updater>"
         "${TS_RUN_DIR}"
 )
 

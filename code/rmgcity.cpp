@@ -77,6 +77,7 @@ RMGCity::Catalog Load_Tokyo_City_Catalog(void)
 		if (stype != STRUCT_NONE && stype < BuildingTypes.Count() && BuildingTypes[stype] != NULL) {
 			e.FootW = BuildingTypes[stype]->Width();
 			e.FootH = BuildingTypes[stype]->Height();
+			e.ZHeight = BuildingTypes[stype]->ZHeight;
 		}
 		cat.push_back(std::move(e));
 	}
@@ -88,6 +89,9 @@ std::vector<uint8_t> _CityParkMask;
 std::vector<uint8_t> _CitySiloPadMask;
 std::vector<uint8_t> _CityPlazaMask;
 std::vector<uint8_t> _CityReservedMask;
+std::vector<uint8_t> _CityCrossingCornerMask;
+std::vector<uint8_t> _CityRailLotMask;
+std::vector<RMG_Tokyo_Rail_Lot> _CityReservedRailLots;
 std::vector<uint8_t> _CitySetback;
 std::vector<Cell> _DeferredSidewalks;
 
@@ -154,6 +158,9 @@ void RMG_Clear_Tokyo_City_State(void)
 	_CitySiloPadMask.clear();
 	_CityPlazaMask.clear();
 	_CityReservedMask.clear();
+	_CityCrossingCornerMask.clear();
+	_CityRailLotMask.clear();
+	_CityReservedRailLots.clear();
 	_CitySetback.clear();
 	_DeferredSidewalks.clear();
 }
@@ -188,6 +195,28 @@ bool RMG_Is_Tokyo_Reserved_Cell(int x, int y)
 	if (_CityStride <= 0 || x < 0 || y < 0 || x >= _CityStride || y >= _CityStride) return(false);
 	size_t const k = size_t(y) * size_t(_CityStride) + size_t(x);
 	return(k < _CityReservedMask.size() && _CityReservedMask[k] != 0);
+}
+
+
+bool RMG_Is_Tokyo_Crossing_Corner(int x, int y)
+{
+	if (_CityStride <= 0 || x < 0 || y < 0 || x >= _CityStride || y >= _CityStride) return(false);
+	size_t const k = size_t(y) * size_t(_CityStride) + size_t(x);
+	return(k < _CityCrossingCornerMask.size() && _CityCrossingCornerMask[k] != 0);
+}
+
+
+bool RMG_Is_Tokyo_Rail_Lot_Cell(int x, int y)
+{
+	if (_CityStride <= 0 || x < 0 || y < 0 || x >= _CityStride || y >= _CityStride) return(false);
+	size_t const k = size_t(y) * size_t(_CityStride) + size_t(x);
+	return(k < _CityRailLotMask.size() && _CityRailLotMask[k] != 0);
+}
+
+
+std::vector<RMG_Tokyo_Rail_Lot> const & RMG_Tokyo_Reserved_Rail_Lots(void)
+{
+	return(_CityReservedRailLots);
 }
 
 
@@ -359,12 +388,32 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 	_CitySetback = plan.SetbackMask;
 	_CitySiloPadMask = plan.SiloApronMask;
 	_CityPlazaMask = plan.PlazaMask;
+	_CityCrossingCornerMask = plan.CrossingCornerMask;
+	_CityRailLotMask = plan.RailLotMask;
+	_CityReservedRailLots.clear();
+	_CityReservedRailLots.reserve(plan.ReservedRailLots.size());
+	for (RMGCity::RailLot const & rl : plan.ReservedRailLots) {
+		RMG_Tokyo_Rail_Lot lot;
+		lot.X = rl.X;
+		lot.Y = rl.Y;
+		lot.W = rl.W;
+		lot.H = rl.H;
+		lot.TrackX = rl.TrackX;
+		lot.TrackY = rl.TrackY;
+		lot.TrackLen = rl.TrackLen;
+		lot.Apron = rl.Apron;
+		lot.IsEastWest = (rl.Facing == RMGCity::Front::S);
+		lot.IsYard = (rl.Kind == RMGCity::RailLotKind::YARD);
+		lot.Group = rl.Group;
+		_CityReservedRailLots.push_back(lot);
+	}
 	_CityReservedMask.assign(N, 0);
 	for (size_t k = 0; k < N; ++k) {
-		if (plan.PadTile[k] >= Quarantine::PAD_SHOULDER_0 && plan.PadTile[k] < Quarantine::PAD_SHOULDER_0 + Quarantine::PAD_SHOULDER_CNT) {
+		if (!plan.RailReserveMask[k] && plan.PadTile[k] >= Quarantine::PAD_SHOULDER_0 && plan.PadTile[k] < Quarantine::PAD_SHOULDER_0 + Quarantine::PAD_SHOULDER_CNT) {
 			_CitySiloPadMask[k] = 1;
 		}
-		if (plan.RailReserveMask[k] || plan.AirportMask[k] || plan.FarmMask[k] || plan.HarborReserveMask[k]) {
+		if (plan.RailReserveMask[k] || plan.CrossingCornerMask[k] || plan.RailLotMask[k]
+			|| plan.AirportMask[k] || plan.FarmMask[k] || plan.HarborReserveMask[k]) {
 			_CityReservedMask[k] = 1;
 		}
 	}
@@ -392,11 +441,11 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 					&& !plan.QuarantineZone[k] && !plan.RiverbankMask[k]) _DeferredSidewalks.push_back(c);
 				continue;
 			}
-			if (levels[k] > RandomMapGen.CellHeight && (plan.PaveMask[k] || plan.AvenueMask[k] || plan.PadTile[k] != Quarantine::PAD_NONE)) {
+			if (levels[k] > RandomMapGen.CellHeight && (plan.PaveMask[k] || plan.AvenueMask[k] || (!plan.RailReserveMask[k] && plan.PadTile[k] != Quarantine::PAD_NONE))) {
 				MapRegionClass::Get_Cell_Data(c).HillFlat = true;
 			}
 			RMGCity::RoadTileStamp const rt = plan.RoadTiles[k];
-			if (plan.PadTile[k] != Quarantine::PAD_NONE && int(plan.PadTile[k]) < pad_count) {
+			if (!plan.RailReserveMask[k] && plan.PadTile[k] != Quarantine::PAD_NONE && int(plan.PadTile[k]) < pad_count) {
 				RMGPlace::Set_Tile(c, IsometricTileType(pad_first + int(plan.PadTile[k])), 0);
 			} else if (rt.Kind == 2 && has_nrd2) {
 				RMGPlace::Set_Tile(c, nrd2_first + rt.Piece, rt.SubTile);
@@ -482,7 +531,8 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 				if (!Map.In_Local_Radar(c)) return false;
 				size_t const k = size_t(c.Y) * W + c.X;
 				if (plan.SetbackMask[k] || plan.AvenueMask[k] || plan.GateMask[k] || plan.RoadTiles[k].Kind != 0
-					|| plan.PlazaMask[k] || plan.PadTile[k] != Quarantine::PAD_NONE || in.TiberiumMask[k]) return false;
+					|| plan.PlazaMask[k] || plan.CrossingCornerMask[k] || plan.RailLotMask[k] || plan.RailReserveMask[k]
+					|| plan.PadTile[k] != Quarantine::PAD_NONE || in.TiberiumMask[k]) return false;
 			}
 			group.push_back({type, anchor});
 			return true;
@@ -502,7 +552,7 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 		}
 	}
 
-	DebugString("[RMGCITY] Tokyo city generated: playable=%d cap=%d planned=%d placed=%d kinds=%d ave=%d (nrd2=%d nrd1=%d junc=%d) pave=%d park=%d plazas=%d district_parks=%d harbor_res=%d rail_res=%d airport_res=%d compounds=%d walls=%d gates=%d silo_pads=%d qpads=%d qthroats=%d qshoulders=%d qplace=%d min_start_park=%d connected=%d\n",
+	DebugString("[RMGCITY] Tokyo city generated: playable=%d cap=%d planned=%d placed=%d kinds=%d ave=%d (nrd2=%d nrd1=%d junc=%d) pave=%d park=%d plazas=%d district_parks=%d harbor_res=%d rail_res=%d airport_res=%d compounds=%d walls=%d gates=%d silo_pads=%d qpads=%d qthroats=%d qshoulders=%d qplace=%d xing_corners=%d rail_lots=%d min_start_park=%d connected=%d\n",
 		plan.Stats.PlayableCells, plan.Stats.MaxPlacementsCap, plan.Stats.TotalPlacements, placed, plan.Stats.UniqueKindsUsed,
 		plan.Stats.AvenueCells, plan.Stats.WideRoadCells, plan.Stats.NarrowRoadCells, plan.Stats.RoadJunctionPieces,
 		plan.Stats.PaveCells, plan.Stats.ParkCells, plan.Stats.PlazaCells,
@@ -510,6 +560,7 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 		plan.Stats.ContainmentCompounds, walls_placed, plan.Stats.GateCells,
 		plan.Stats.SiloApronCells, plan.Stats.QuarantinePadCells, plan.Stats.QuarantineThroatCells,
 		plan.Stats.QuarantineShoulderCells, plan.Stats.QuarantinePlacements,
+		plan.Stats.CrossingCornerCells, plan.Stats.ReservedRailLotCount,
 		plan.Stats.MinStartParkCells, plan.Stats.StartsConnected ? 1 : 0);
 	return(placed > 0);
 }

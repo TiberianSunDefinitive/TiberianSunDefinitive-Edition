@@ -27,6 +27,7 @@
 #include "gametime.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpumesh.h"
 #include "gpusprite.h"
 #include "groupmove.h"
 #include "house.h"
@@ -106,7 +107,7 @@ struct MapWorld
 	static Cell To_Cell(GroupMove::CellXY c) { return Cell(c.X, c.Y); }
 
 	bool In_Radar(GroupMove::CellXY c) const { return Map.In_Local_Radar(To_Cell(c), true); }
-	bool Under_Bridge(GroupMove::CellXY c) const { return Map[To_Cell(c)].IsUnderBridge; }
+	bool Under_Bridge(GroupMove::CellXY c) const { return Map[To_Cell(c)].IsUnderBridge && !Map[To_Cell(c)].Is_Overlay_Elevated_Rail(); }
 	int Height(GroupMove::CellXY c) const { return Map[To_Cell(c)].Height; }
 	bool Ignores_Height(int mover) const { return Is_Flying_Jumpjet(Units[size_t(mover)]); }
 	int Zone(int mover, GroupMove::CellXY c, bool under_bridge) const
@@ -337,7 +338,8 @@ bool MovePreview::Take_Shown_Plan(DynamicVectorClass<ObjectClass *> const & move
 	}
 
 	// A shown cell that has become blocked since sends the group through the search again.
-	int const height = Map[clicked].Height + BRIDGE_CELL_HEIGHT * (Map[clicked].IsUnderBridge ? 1 : 0);
+	bool const clicked_bridge = Map[clicked].IsUnderBridge && !Map[clicked].Is_Overlay_Elevated_Rail();
+	int const height = Map[clicked].Height + (clicked_bridge ? Map[clicked].Bridge_Height_Levels() : 0);
 	for (Order const & order : _Plan.Orders) {
 		if (order.Anchor || order.Follower || order.Fallback) {
 			continue;
@@ -458,6 +460,7 @@ void MovePreview::Draw_Ghosts(void)
 	}
 	size_t const selectables = Tactical::SelectableObjects.size();
 	GpuSprite_Set_Ghost(1.0f, GHOST_RGB[0], GHOST_RGB[1], GHOST_RGB[2]);
+	GpuMesh_Set_Ghost(true, 1.0f, GHOST_RGB[0], GHOST_RGB[1], GHOST_RGB[2]);
 	for (size_t index = 0; index < _Plan.Orders.size(); index++) {
 		Order const & order = _Plan.Orders[index];
 		FootClass * unit = order.Unit;
@@ -467,7 +470,8 @@ void MovePreview::Draw_Ghosts(void)
 		}
 		// A shrouded cell gets no ghost: it would tell what lies there (plan-move-preview.md 2.2).
 		Coord ground = at.As_Coord();
-		ground.Z = Map.Get_Height_GL(ground) + (Map[at].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+		bool const at_bridge = Map[at].IsUnderBridge && !Map[at].Is_Overlay_Elevated_Rail();
+		ground.Z = Map.Get_Height_GL(ground) + (at_bridge ? Map[at].Bridge_Height_Leptons(ground) : 0);
 		if (!Map.In_Local_Radar(at, true) || Map.Is_Shrouded_Apparent(ground)) {
 			continue;
 		}
@@ -489,6 +493,7 @@ void MovePreview::Draw_Ghosts(void)
 	RenderInterp::DrawOffset = Point2D(0, 0);
 	RenderInterp::DrawZAdjust = 0;
 	GpuSprite_Set_Ghost(0.0f, 0.0f, 0.0f, 0.0f);
+	GpuMesh_Set_Ghost(false, 0.0f, 0.0f, 0.0f, 0.0f);
 	// A ghost is not the unit: clicking where it is drawn selects nothing.
 	Tactical::SelectableObjects.resize(selectables);
 }

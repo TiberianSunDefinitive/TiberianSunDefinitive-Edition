@@ -14,6 +14,7 @@
 #include "_map.h"
 #include "_rules.h"
 #include "aiarmy.h"
+#include "aibase.h"
 #include "aifix.h"
 #include "aiknow.h"
 #include "ailog.h"
@@ -339,12 +340,14 @@ void AIKnowControl::Note_Seen(HouseClass const * house, TechnoClass const * obje
 		}
 	}
 
+	bool const garrison_firing = structure && static_cast<BuildingClass const *>(object)->Is_Garrison_Firing();
 	int kind = AISight::KIND_NONE;
 	switch (object_kind) {
 		case 1: kind = AISight::KIND_INFANTRY; break;
 		case 2: kind = AISight::KIND_VEHICLE; break;
 		case 3: kind = AISight::KIND_AIRCRAFT; break;
-		case 4: kind = object->Is_Weapon_Equipped() ? AISight::KIND_DEFENCE : AISight::KIND_BUILDING; break;
+		case 4: kind = AIBase::Building_Is_Armed(object->Is_Weapon_Equipped(), garrison_firing)
+			? AISight::KIND_DEFENCE : AISight::KIND_BUILDING; break;
 		default: return;
 	}
 	int const square = AIVision::Sector_At(cell.X, cell.Y);
@@ -362,7 +365,21 @@ void AIKnowControl::Note_Seen(HouseClass const * house, TechnoClass const * obje
 		group->Owner = owner;
 		group->Square = square;
 	}
-	int const risk = std::max(0, type->Risk);
+	int occ_risk = 0;
+	if (garrison_firing) {
+		BuildingClass const * building = static_cast<BuildingClass const *>(object);
+		for (ObjectClass const * occ = building->Cargo.Attached_Object(); occ != NULL; occ = occ->Next) {
+			if (occ->Is_Techno()) {
+				TechnoClass const * t = static_cast<TechnoClass const *>(occ);
+				if (t->TClass != NULL) {
+					occ_risk += std::max(0, (int)t->TClass->Risk);
+				}
+			}
+		}
+	}
+	int const risk = structure
+		? AIBase::Building_Danger_Risk(type->Risk, occ_risk, garrison_firing)
+		: std::max(0, (int)type->Risk);
 	group->SumX += cell.X;
 	group->SumY += cell.Y;
 	group->Count++;

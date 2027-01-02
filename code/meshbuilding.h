@@ -366,9 +366,30 @@ inline float Lamp_Level(std::string_view curve, float stage, bool swings)
 }
 
 
+inline bool Has_Building_Kinematics(std::string_view id)
+{
+	if (MeshPieces::Piece(id) != MeshPieces::PIECE_NONE) {
+		return true;
+	}
+	return id == "NALASR" || id == "MWAR" || id == "NAMISL" || id == "NASAM" || id == "NASAM_A"
+		|| id == "GAREFN" || id == "GAHPAD"
+		|| id == "GAGATE_A" || id == "GAGATE_B" || id == "NAGATE_A" || id == "NAGATE_B"
+		|| id == "GACTWR_B" || id == "GACTWR_C" || id == "GACTWR_D"
+		|| id == "GAWEAP" || id == "NAWEAP" || id == "GAFIRE" || id == "GAPILE"
+		|| id == "GADEPT" || id == "GASILO" || id == "GACNST" || id == "GARADR"
+		|| id == "GADROP" || id == "NARADR" || id == "GAPLUG"
+		|| id == "GAAIRC" || id == "NAAIRC" || id == "GAAIRS" || id == "NAAIRS"
+		|| id == "NAHAND" || id == "NATMPL" || id == "GAKODK" || id == "NAPULS"
+		|| id == "NAREFN" || id == "GAPLUG_E" || id == "GAPLUG_F" || id == "GAPLUG_G"
+		|| id == "GAPOWR" || id == "GAPOWR_B" || id == "NAPOWR" || id == "NAAPWR"
+		|| id == "CAARAY" || id == "CAARMR" || id == "CASPIK";
+}
+
+
 struct BuildingManifestEntry
 {
 	std::string Id;
+	std::string BaseId;							// Precomputed Base_Building_Id(Id).
 	float OffsetX = 0.0f;
 	float OffsetY = 0.0f;
 	float Scale = 1.0f;							// Uniform 3D scale about the model origin (clamped 0.25 .. 4.0).
@@ -383,6 +404,8 @@ struct BuildingManifestEntry
 	bool HidesBib = false;
 	bool Dug = false;							// Stairs or a ramp lead down into it: what the model has below the ground is seen.
 	bool IsByFaction = false;					// There is a section of the same building with a faction's name (Faction_Id).
+	bool IsAbandoned = false;
+	bool HasKinematics = false;
 	std::vector<BuildingLamp> Lamps;			// Those of one layer stand together.
 	std::vector<std::string> Covers;			// Layers whose moving part the model has.
 	/*
@@ -619,6 +642,9 @@ inline std::vector<BuildingManifestEntry> Parse_Manifest_Text(std::string_view t
 				out.emplace_back();
 				cur = &out.back();
 				cur->Id = Canonical_Stem(id);
+				cur->BaseId = Base_Building_Id(cur->Id);
+				cur->IsAbandoned = Starts_With_Case_Insensitive(cur->Id, "ABAN");
+				cur->HasKinematics = Has_Building_Kinematics(cur->BaseId);
 			} else {
 				cur = nullptr;
 			}
@@ -1178,14 +1204,38 @@ inline void Solve_Gafire_IK(float lift, float & th_low, float & th_b_rel, float 
 
 }	// namespace Kinematics
 
-inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int const * parents,
+inline void Evaluate_Building_Nodes_Base(std::string_view id, bool has_kinematics, int node_count, int const * parents,
 	float const (*pivots)[3], char const * const * names, BuildingPoseInput const & in, GpuMeshPose::Mat34 * out_world)
 {
 	int const count = std::clamp(node_count, 0, MAX_NODES);
 	if (count == 0) {
 		return;
 	}
-	std::string const id = Base_Building_Id(id_raw);
+	if (!has_kinematics) {
+		if (count == 1) {
+			float const px = (pivots != nullptr) ? pivots[0][0] : 0.0f;
+			float const py = (pivots != nullptr) ? pivots[0][1] : 0.0f;
+			float const pz = (pivots != nullptr) ? pivots[0][2] : 0.0f;
+			GpuMeshPose::Mat34 const local = GpuMeshPose::Mat34::Translation(px, py, pz);
+			out_world[0] = (in.YawRad != 0.0f) ? GpuMeshPose::Multiply(GpuMeshPose::Mat34::RotZ(in.YawRad), local) : local;
+			return;
+		}
+		for (int i = 0; i < count; ++i) {
+			int const p = (parents != nullptr) ? parents[i] : -1;
+			float const px = (pivots != nullptr) ? pivots[i][0] : 0.0f;
+			float const py = (pivots != nullptr) ? pivots[i][1] : 0.0f;
+			float const pz = (pivots != nullptr) ? pivots[i][2] : 0.0f;
+			GpuMeshPose::Mat34 const local = GpuMeshPose::Mat34::Translation(px, py, pz);
+			out_world[i] = (p >= 0 && p < i) ? GpuMeshPose::Multiply(out_world[p], local) : local;
+		}
+		if (in.YawRad != 0.0f) {
+			GpuMeshPose::Mat34 const root = GpuMeshPose::Mat34::RotZ(in.YawRad);
+			for (int i = 0; i < count; ++i) {
+				out_world[i] = GpuMeshPose::Multiply(root, out_world[i]);
+			}
+		}
+		return;
+	}
 	float const t = std::isfinite(in.TimeSec) ? in.TimeSec : 0.0f;
 	bool const smooth_spin = (in.SpinTimeSec >= 0.0f) && std::isfinite(in.SpinTimeSec);
 	// The tracked clock already integrated the speed changes without phase jumps.
@@ -1195,53 +1245,62 @@ inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int
 	float const open = std::clamp(in.DoorOpen, 0.0f, 1.0f);
 	if (MeshPieces::Pose(id, count, parents, pivots, names, in.Piece, out_world)) return;
 
-	// Precompute GAWEAP door kinematics.
-	float const gw_frame = open * 8.0f;
-	static constexpr float GW_SHUTTER[9] = { 0, -22, -58, -90, -104, -109, -113, -116, -118 };
-	static constexpr float GW_ARCH[9] = { 0, 0, -4, -11.25f, -20.55f, -30, -39.2f, -46.75f, -53.5f };
-	static constexpr float GW_SLIDE[9] = { 0, 0.6f, 1.55f, 3.35f, 5.32f, 7.30f, 11.175f, 11.175f, 11.175f };
-	float const gw_sh_ry = Deg_To_Rad(Detail::Interp_9(gw_frame, GW_SHUTTER));
-	float const gw_arch_ry = Deg_To_Rad(Detail::Interp_9(gw_frame, GW_ARCH));
-	float const gw_tri_db = Detail::Interp_9(gw_frame, GW_SLIDE) * S2;
+	// Precompute per-building kinematics only for the matching structure.
+	float gw_sh_ry = 0.0f, gw_arch_ry = 0.0f, gw_tri_db = 0.0f;
+	if (id == "GAWEAP") {
+		float const gw_frame = open * 8.0f;
+		static constexpr float GW_SHUTTER[9] = { 0, -22, -58, -90, -104, -109, -113, -116, -118 };
+		static constexpr float GW_ARCH[9] = { 0, 0, -4, -11.25f, -20.55f, -30, -39.2f, -46.75f, -53.5f };
+		static constexpr float GW_SLIDE[9] = { 0, 0.6f, 1.55f, 3.35f, 5.32f, 7.30f, 11.175f, 11.175f, 11.175f };
+		gw_sh_ry = Deg_To_Rad(Detail::Interp_9(gw_frame, GW_SHUTTER));
+		gw_arch_ry = Deg_To_Rad(Detail::Interp_9(gw_frame, GW_ARCH));
+		gw_tri_db = Detail::Interp_9(gw_frame, GW_SLIDE) * S2;
+	}
 
-	// Precompute NAWEAP door track.
-	float const nw_dx = (2.60f - 15.80f) * S2;
-	float const nw_dz = (22.00f - 1.00f) / VZ;
-	float const nw_len = std::hypot(nw_dx, nw_dz);
-	float const nw_ux = nw_dx / nw_len;
-	float const nw_uz = nw_dz / nw_len;
-	float const nw_seg = nw_len / 4.0f;
+	float nw_ux = 0.0f, nw_uz = 0.0f, nw_seg = 0.0f;
+	if (id == "NAWEAP") {
+		float const nw_dx = (2.60f - 15.80f) * S2;
+		float const nw_dz = (22.00f - 1.00f) / VZ;
+		float const nw_len = std::hypot(nw_dx, nw_dz);
+		nw_ux = nw_dx / nw_len;
+		nw_uz = nw_dz / nw_len;
+		nw_seg = nw_len / 4.0f;
+	}
 
-	// Precompute GAFIRE IK.
 	float gf_low = 0.0f, gf_b = 0.0f, gf_f = 0.0f, gf_d = 0.0f, gf_cyl = 0.0f, gf_ram = 0.0f;
 	if (id == "GAFIRE") {
 		Kinematics::Solve_Gafire_IK(in.LiftOpen, gf_low, gf_b, gf_f, gf_d, gf_cyl, gf_ram);
 	}
 
-	// Precompute GADEPT v10/v11 hinge kinematics.
-	float const gd_p = Frac(in.RepairPhase);
-	float const gd_t = std::min(gd_p, 1.0f - gd_p);
-	float const gd_work = Kinematics::Gadept_Ease(0.34f, 0.40f, gd_t) * std::sin(TAU_F * (gd_p - 0.35f) / 0.30f);
-	float const gd_A = std::atan2(5.1f - 4.45f, -14.6f - (-27.0f)) * (180.0f / GpuMeshPose::PI_F);
-	float const gd_B = std::atan2(8.7f - 5.1f, -26.7f - (-14.6f)) * (180.0f / GpuMeshPose::PI_F);
-	float const gd_boom = (49.0f - gd_A) * Kinematics::Gadept_Ease(0.14f, 0.255f, gd_t) + 2.0f * gd_work;
-	float const gd_head = (3.0f - gd_B) * Kinematics::Gadept_Ease(0.205f, 0.32f, gd_t) - 1.5f * gd_work;
-	float const gd_ext = Kinematics::Gadept_Ease(0.276f, 0.364f, gd_t);
-	float const gd_dlen = std::hypot(-26.7f - (-14.6f), 8.7f - 5.1f);
-	float const gd_dx = (-26.7f - (-14.6f)) / gd_dlen;
-	float const gd_dz = (8.7f - 5.1f) / gd_dlen;
-	float const gd_root = 48.0f * Kinematics::Gadept_Ease(0.20f, 0.29f, gd_t);
-	float const gd_wrist = -198.0f * Kinematics::Gadept_Ease(0.232f, 0.347f, gd_t) + 4.0f * gd_work;
-	float const gd_stage_z = 1.16f * Kinematics::Gadept_Ease(0.145f, 0.202f, gd_t);
+	float gd_t = 0.0f, gd_work = 0.0f, gd_boom = 0.0f, gd_head = 0.0f, gd_ext = 0.0f;
+	float gd_dx = 0.0f, gd_dz = 0.0f, gd_root = 0.0f, gd_wrist = 0.0f, gd_stage_z = 0.0f;
+	if (id == "GADEPT") {
+		float const gd_p = Frac(in.RepairPhase);
+		gd_t = std::min(gd_p, 1.0f - gd_p);
+		gd_work = Kinematics::Gadept_Ease(0.34f, 0.40f, gd_t) * std::sin(TAU_F * (gd_p - 0.35f) / 0.30f);
+		float const gd_A = std::atan2(5.1f - 4.45f, -14.6f - (-27.0f)) * (180.0f / GpuMeshPose::PI_F);
+		float const gd_B = std::atan2(8.7f - 5.1f, -26.7f - (-14.6f)) * (180.0f / GpuMeshPose::PI_F);
+		gd_boom = (49.0f - gd_A) * Kinematics::Gadept_Ease(0.14f, 0.255f, gd_t) + 2.0f * gd_work;
+		gd_head = (3.0f - gd_B) * Kinematics::Gadept_Ease(0.205f, 0.32f, gd_t) - 1.5f * gd_work;
+		gd_ext = Kinematics::Gadept_Ease(0.276f, 0.364f, gd_t);
+		float const gd_dlen = std::hypot(-26.7f - (-14.6f), 8.7f - 5.1f);
+		gd_dx = (-26.7f - (-14.6f)) / gd_dlen;
+		gd_dz = (8.7f - 5.1f) / gd_dlen;
+		gd_root = 48.0f * Kinematics::Gadept_Ease(0.20f, 0.29f, gd_t);
+		gd_wrist = -198.0f * Kinematics::Gadept_Ease(0.232f, 0.347f, gd_t) + 4.0f * gd_work;
+		gd_stage_z = 1.16f * Kinematics::Gadept_Ease(0.145f, 0.202f, gd_t);
+	}
 
-	// Precompute GACNST slope normal for fans.
-	float const gc_tx = (29.8f - 10.7f) * S2;
-	float const gc_tz = (8.8f - 22.6f) / VZ;
-	float const gc_tl = std::hypot(gc_tx, gc_tz);
-	float const gc_nx = -gc_tz / gc_tl;
-	float const gc_nz = gc_tx / gc_tl;
+	float gc_nx = 0.0f, gc_nz = 0.0f;
+	if (id == "GACNST") {
+		float const gc_tx = (29.8f - 10.7f) * S2;
+		float const gc_tz = (8.8f - 22.6f) / VZ;
+		float const gc_tl = std::hypot(gc_tx, gc_tz);
+		gc_nx = -gc_tz / gc_tl;
+		gc_nz = gc_tx / gc_tl;
+	}
 
-	float const work = (in.Producing && pwr) ? std::sin(GpuMeshPose::PI_F * std::clamp(in.ProductionProgress, 0.0f, 1.0f)) : 0.0f;
+	float const work = (id == "NAREFN" && in.Producing && pwr) ? std::sin(GpuMeshPose::PI_F * std::clamp(in.ProductionProgress, 0.0f, 1.0f)) : 0.0f;
 
 	YardCrane::Pose const crane = (id == "GACNST" && in.Crane >= 0.0f) ? YardCrane::At(in.Crane) : YardCrane::Pose{};
 
@@ -1452,6 +1511,16 @@ inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int
 			out_world[i] = GpuMeshPose::Multiply(root, out_world[i]);
 		}
 	}
+}
+
+inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int const * parents,
+	float const (*pivots)[3], char const * const * names, BuildingPoseInput const & in, GpuMeshPose::Mat34 * out_world)
+{
+	if (node_count <= 0) {
+		return;
+	}
+	std::string const id = Base_Building_Id(id_raw);
+	Evaluate_Building_Nodes_Base(id, Has_Building_Kinematics(id), node_count, parents, pivots, names, in, out_world);
 }
 
 inline void Scale_World_Nodes(GpuMeshPose::Mat34 * world, int count, float scale)

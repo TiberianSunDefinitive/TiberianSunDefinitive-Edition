@@ -195,7 +195,7 @@ Ground Parse_Ground(std::string const & s)
 
 fs::path Find_Land_Dir()
 {
-	fs::path dir = "F:/SUN-DEV/work/mapeditor/land";
+	fs::path dir;
 #ifdef _MSC_VER
 	char * env_buf = nullptr;
 	std::size_t env_len = 0;
@@ -903,9 +903,148 @@ void Test_Obstacles_And_Errors(Book const & tem, Book const & bad)
 	std::printf("PASS Test_Obstacles_And_Errors\n");
 }
 
+void Test_Elevated_Viaduct_Spans_Vs_Ramps_Synthetic()
+{
+	Book syn;
+	syn.Theatre = "TOKYO";
+	syn.Keys["ClearTile"] = 0;
+	int const narrow_set = HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_NARROW_ROADS].Set;
+	syn.Sets.push_back({0, "Clear", 0, 1, true});
+	syn.Sets.push_back({narrow_set, "Narrow Roads", 10, RMGRoads::MEETS, true});
+	syn.Shapes.resize(static_cast<std::size_t>(10 + RMGRoads::MEETS));
+	syn.Shapes[0] = TileShape{1, 1, {SubShape{true, 0, Ground::CLEAR, 0}}};
+	for (int i = 0; i < RMGRoads::MEETS; ++i) {
+		syn.Shapes[static_cast<std::size_t>(10 + i)] = TileShape{1, 1, {SubShape{true, 0, Ground::ROAD, 0}}};
+	}
+
+	Land land;
+	CHECK(land.Create(30, 30, "TOKYO", 0, 0));
+	int const narrow = Find_Choice_By_Name(syn, "Narrow road");
+	CHECK(narrow >= 0);
+
+	// 1. E-03: Elevated viaduct deck spans (ERAILH +2 and ERAILM +4) allow roads underneath and preserve overlay data.
+	for (int ov : {int(OVERLAY_ELEVRAIL_HALF), int(OVERLAY_ELEVRAIL_MAX)}) {
+		Land l = land;
+		MapLand::Cell c = *l.Get(22, 22);
+		c.Overlay = ov;
+		c.OverlayData = 3;
+		l.Set(22, 22, c);
+
+		Plan p = Road(l, syn, narrow, {{19, 22}, {25, 22}});
+		Verify_Plan_And_Apply(l, syn, p, "synthetic narrow road under elevated viaduct deck");
+		MapLand::Cell const * after = l.Get(22, 22);
+		CHECK(after != nullptr && after->Overlay == ov && after->OverlayData == 3 && after->Tile >= 10);
+
+		// Clearing the road under the viaduct preserves the elevated deck overlay.
+		Plan cl = Clear_Road(l, syn, {22, 22});
+		Verify_Plan_And_Apply(l, syn, cl, "synthetic clear road under elevated viaduct deck");
+		after = l.Get(22, 22);
+		CHECK(after != nullptr && after->Overlay == ov && after->OverlayData == 3 && after->Tile == 0);
+	}
+
+	// 2. E-03: Elevated viaduct ramp (ERAILR) still blocks PlanRoad.
+	{
+		Land l = land;
+		MapLand::Cell c = *l.Get(22, 22);
+		c.Overlay = OVERLAY_ELEVRAIL_RAMP;
+		c.OverlayData = 0;
+		l.Set(22, 22, c);
+
+		Plan p = Road(l, syn, narrow, {{19, 22}, {25, 22}});
+		Verify_Failed_Plan(p, true, "synthetic elevated rail ramp blocks road");
+		CHECK(p.Why == "A railway is in the way.");
+	}
+
+	// 3. E-03: Solid pier terrain standing beneath an ERAILM span still blocks PlanRoad.
+	{
+		Land l = land;
+		MapLand::Cell c = *l.Get(22, 22);
+		c.Overlay = OVERLAY_ELEVRAIL_MAX;
+		c.OverlayData = 3;
+		l.Set(22, 22, c);
+
+		Standing pier;
+		pier.Section = "Terrain";
+		pier.Cells = {{22, 22}};
+		Plan p = Road(l, syn, narrow, {{19, 22}, {25, 22}}, {pier});
+		Verify_Failed_Plan(p, true, "synthetic solid pier under viaduct blocks road");
+	}
+
+	std::printf("PASS Test_Elevated_Viaduct_Spans_Vs_Ramps_Synthetic\n");
+}
+
+void Test_Elevated_Viaduct_Spans_Vs_Ramps(Book const & tky)
+{
+	Land land;
+	CHECK(land.Create(40, 40, "TOKYO", 0, 0));
+	int const wide = Find_Choice_By_Name(tky, "Wide road");
+	int const narrow = Find_Choice_By_Name(tky, "Narrow road");
+	int const paved = Find_Choice_By_Name(tky, "Paved road");
+	CHECK(wide >= 0 && narrow >= 0 && paved >= 0);
+
+	// Wide (NRD2) and Paved roads pass cleanly beneath both ERAILH (+2) and ERAILM (+4) viaduct spans.
+	for (int ov : {int(OVERLAY_ELEVRAIL_HALF), int(OVERLAY_ELEVRAIL_MAX)}) {
+		Land lw = land;
+		for (int y = 24; y <= 26; ++y) {
+			MapLand::Cell c = *lw.Get(25, y);
+			c.Overlay = ov;
+			c.OverlayData = 2;
+			lw.Set(25, y, c);
+		}
+		Plan pw = Road(lw, tky, wide, {{21, 25}, {29, 25}});
+		Verify_Plan_And_Apply(lw, tky, pw, "tokyo wide road under elevated viaduct");
+		CHECK(lw.Get(25, 25)->Overlay == ov && lw.Get(25, 25)->OverlayData == 2);
+
+		Land lp = land;
+		for (int y = 24; y <= 26; ++y) {
+			MapLand::Cell c = *lp.Get(25, y);
+			c.Overlay = ov;
+			c.OverlayData = 2;
+			lp.Set(25, y, c);
+		}
+		Plan pp = Road(lp, tky, paved, {{20, 25}, {30, 25}});
+		Verify_Plan_And_Apply(lp, tky, pp, "tokyo paved road under elevated viaduct");
+		CHECK(lp.Get(25, 25)->Overlay == ov && lp.Get(25, 25)->OverlayData == 2);
+	}
+
+	// ERAILR ramp still blocks wide and narrow roads.
+	{
+		Land lr = land;
+		MapLand::Cell c = *lr.Get(25, 25);
+		c.Overlay = OVERLAY_ELEVRAIL_RAMP;
+		c.OverlayData = 1;
+		lr.Set(25, 25, c);
+
+		Plan pn = Road(lr, tky, narrow, {{22, 25}, {28, 25}});
+		Verify_Failed_Plan(pn, true, "tokyo narrow road blocked by ERAILR ramp");
+		CHECK(pn.Why == "A railway is in the way.");
+
+		Plan pw = Road(lr, tky, wide, {{21, 25}, {29, 25}});
+		Verify_Failed_Plan(pw, true, "tokyo wide road blocked by ERAILR ramp");
+		CHECK(pw.Why == "A railway is in the way.");
+	}
+
+	// Solid pier under ERAILM blocks road placement.
+	{
+		Land ls = land;
+		MapLand::Cell c = *ls.Get(25, 25);
+		c.Overlay = OVERLAY_ELEVRAIL_MAX;
+		c.OverlayData = 2;
+		ls.Set(25, 25, c);
+
+		Standing pier;
+		pier.Section = "Terrain";
+		pier.Cells = {{25, 25}};
+		Plan p = Road(ls, tky, wide, {{21, 25}, {29, 25}}, {pier});
+		Verify_Failed_Plan(p, true, "tokyo wide road blocked by solid pier under viaduct");
+	}
+
+	std::printf("PASS Test_Elevated_Viaduct_Spans_Vs_Ramps (TOKYO)\n");
+}
+
 void Test_Stock_Corpus_RoundTrips(Book const & tem, Book const & sno)
 {
-	fs::path corpus = "F:/SUN-DEV/work/mapeditor/corpus";
+	fs::path corpus;
 #ifdef _MSC_VER
 	char * env_buf = nullptr;
 	std::size_t env_len = 0;
@@ -916,7 +1055,7 @@ void Test_Stock_Corpus_RoundTrips(Book const & tem, Book const & sno)
 #else
 	if (char const * env = std::getenv("MAP_CORPUS")) corpus = env;
 #endif
-	if (!fs::exists(corpus)) {
+	if (corpus.empty() || !fs::exists(corpus)) {
 		std::printf("SKIP Test_Stock_Corpus_RoundTrips (corpus not found)\n");
 		return;
 	}
@@ -1165,8 +1304,14 @@ void Test_Performance_200x200(Book const & pnw)
 int main()
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
+	Test_Elevated_Viaduct_Spans_Vs_Ramps_Synthetic();
+	if (Failures > 0) {
+		std::printf("FAILED: %d check(s)\n", Failures);
+		return 1;
+	}
 	std::error_code ec;
-	if (!fs::exists(Find_Land_Dir() / "shapes_TEMPERATE.json", ec)) {
+	fs::path const land_dir = Find_Land_Dir();
+	if (land_dir.empty() || !fs::exists(land_dir / "shapes_TEMPERATE.json", ec)) {
 		std::printf("real theatre JSONs not present; skipping real-file checks\n");
 		return 0;
 	}
@@ -1184,6 +1329,7 @@ int main()
 	Test_Paved_Roads(tem, sno);
 	Test_Dirt_Roads(tem);
 	Test_Obstacles_And_Errors(tem, bad);
+	Test_Elevated_Viaduct_Spans_Vs_Ramps(tky);
 	Test_Stock_Corpus_RoundTrips(tem, sno);
 	Test_Performance_200x200(pnw);
 

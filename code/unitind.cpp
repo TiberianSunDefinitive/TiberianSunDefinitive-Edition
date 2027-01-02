@@ -24,6 +24,7 @@
 #include "hudicons.h"
 #include "object.h"
 #include "observerzoom.h"
+#include "fpscamera.h"
 #include "shelldraw.h"
 #include "spawner.h"
 #include "surface.h"
@@ -1134,7 +1135,7 @@ void UnitInd_Submit_Zoomed(uint16_t view, float src_x, float src_y, float zx, fl
 
 bool UnitInd_Active(void)
 {
-	return Options.HdUnitIndicators && GpuSprite_Skip_Cpu && CompositeSurface != NULL && GpuPost_Overlay_Available();
+	return !FpsCamera::Active() && Options.HdUnitIndicators && GpuSprite_Skip_Cpu && CompositeSurface != NULL && GpuPost_Overlay_Available();
 }
 
 

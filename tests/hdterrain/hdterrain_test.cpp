@@ -4,7 +4,6 @@
 #include "hdterrain.h"
 #include "shelfpage.h"
 #include "hdjoins.h"
-#include "hdvoxel.h"
 #include "picturerow.h"
 #include "readahead.h"
 #include "tc32/tc_light.hpp"
@@ -986,65 +985,6 @@ void Test_Loose_Names(void)
 	}
 	Check(refused && !HdTerrain::Parse_Loose_Name(std::wstring_view(L"clear\x4e00_s00_d.png"), stem, slot, extra),
 		"Parse_Loose_Name refuses other names, slots above the limit and names that are not ASCII");
-}
-
-/// A voxel file of one layer of 2 x 1 columns, 5 voxels high; the second column is empty.
-std::vector<uint8_t> Make_Voxel_File(void)
-{
-	std::vector<uint8_t> b(16, 0u);
-	std::vector<uint8_t> const column = { 1, 2, 10, 20, 11, 21, 2, 1, 1, 12, 22, 1 };	// Skip 1, two voxels; skip 1, one voxel.
-	uint32_t const body = 16u + uint32_t(column.size());
-	Write_U32(b, 1);
-	Write_U32(b, 1);
-	Write_U32(b, 1);
-	Write_U32(b, body);
-	b.resize(b.size() + HdVoxel::PALETTE_BYTES + HdVoxel::LAYER_BYTES, 0u);
-	Write_U32(b, 0);
-	Write_U32(b, HdVoxel::EMPTY_COLUMN);
-	Write_U32(b, uint32_t(column.size()) - 1u);
-	Write_U32(b, HdVoxel::EMPTY_COLUMN);
-	b.insert(b.end(), column.begin(), column.end());
-	Write_U32(b, 0);
-	Write_U32(b, 8);
-	Write_U32(b, 16);
-	b.resize(b.size() + 19 * 4, 0u);
-	b.insert(b.end(), { 2, 1, 5, 4 });
-	return b;
-}
-
-void Test_Voxel_Files(void)
-{
-	std::vector<uint8_t> const good = Make_Voxel_File();
-	size_t const layer = HdVoxel::HEADER_BYTES + HdVoxel::PALETTE_BYTES;
-	size_t const body = layer + HdVoxel::LAYER_BYTES;
-	size_t const info = good.size() - HdVoxel::INFO_BYTES;
-	Check(HdVoxel::File_Is_Sound(good.data(), good.size()), "A sound voxel file is taken");
-
-	bool cut = true;
-	for (size_t size = 0; size < good.size(); ++size) {
-		cut = cut && !HdVoxel::File_Is_Sound(good.data(), size);
-	}
-	Check(cut, "A voxel file cut short anywhere is refused");
-
-	struct Damage { size_t At; uint8_t Value; char const * What; };
-	Damage const damage[] = {
-		{ 19, 0x80, "palette count" }, { 23, 0x80, "layer count" }, { 24, 2, "info count" }, { 31, 0x80, "negative body size" },
-		{ layer + 16, 1, "layer without an info" }, { body + 3, 1, "column start outside the body" }, { body + 8, 12, "column end outside the body" },
-		{ body + 4, 0, "column empty on one side" }, { body + 17, 200, "run longer than the column" }, { body + 23, 3, "skip past the top" },
-		{ body + 22, 1, "count differs upwards and downwards" },
-		{ info + 3, 0x7F, "table outside the body" }, { info + 11, 0x7F, "data outside the body" }, { info + 15, 0x7F, "scale out of range" },
-		{ info + 88, 0, "no width" }, { info + 90, 6, "column shorter than the layer" }, { info + 91, 5, "unknown normals" },
-	};
-	bool refused = true;
-	for (Damage const & d : damage) {
-		std::vector<uint8_t> bad = good;
-		bad[d.At] = d.Value;
-		if (HdVoxel::File_Is_Sound(bad.data(), bad.size())) {
-			std::printf("  taken although damaged: %s\n", d.What);
-			refused = false;
-		}
-	}
-	Check(refused, "Counts, offsets and runs that lead out of a voxel file are refused");
 }
 
 std::unordered_map<std::string, std::vector<uint8_t>> _MockSidecars;
@@ -2268,6 +2208,421 @@ void Test_LookAhead_Budget_And_Rest(void)
 		"Can_Place_Ahead identifies idle evictable page without side effects and stops past FIT_AGAIN");
 }
 
+void Test_Hdp_V5_Parser_And_Compat(void)
+{
+	auto const build_pack = [](uint16_t version,
+		std::vector<std::tuple<char const *, uint16_t, uint8_t, uint8_t, uint16_t, uint16_t, uint32_t, uint32_t, uint32_t>> const & rows) {
+		std::vector<uint8_t> b = { 'T', 'H', 'D', 'P' };
+		Write_U16(b, version);
+		Write_U16(b, HdTerrain::SCALE);
+		Write_U32(b, uint32_t(rows.size()));
+		Write_U32(b, 0u);
+		uint32_t off = uint32_t(HdTerrain::HDP_HEADER_BYTES + rows.size() * HdTerrain::HDP_ENTRY_BYTES);
+		for (auto const & [name, slot, extra, mc, w, h, m0, m1, m2] : rows) {
+			Write_Name(b, name, 24);
+			Write_U16(b, slot);
+			b.push_back(extra);
+			b.push_back(mc);
+			Write_U16(b, w);
+			Write_U16(b, h);
+			Write_U32(b, off);
+			Write_U32(b, m0);
+			Write_U32(b, m1);
+			Write_U32(b, m2);
+			off += m0 + m1 + m2;
+		}
+		return std::pair<std::vector<uint8_t>, uint64_t>{ b, uint64_t(off) };
+	};
+
+	// Valid HDP v5 pack mixing MipCount==2 colour tiles (IsExtra 0 & IsExtra 1 Slot<256)
+	// with MipCount==3 ground map (IsExtra 2) and SNO bent-flow motion map (IsExtra 1 Slot>=256).
+	auto const [v5_good, v5_sz] = build_pack(HdTerrain::HDP_VERSION_ZSTD_1X, {
+		{ "clear01.tem", 0u, 0u, 2u, 48u, 24u, 9000u, 0u, 1100u },
+		{ "cliff01.tem", 3u, 1u, 2u, 33u, 40u, 12000u, 0u, 1400u },
+		{ "shore01.sno", 256u, 1u, 3u, 48u, 12u, 4000u, 1200u, 350u },
+		{ "clear01.tem", 0u, 2u, 3u, 48u, 24u, 6000u, 1800u, 500u },
+	});
+	std::vector<HdTerrain::HdpEntryRef> e;
+	bool const v5_ok = HdTerrain::Is_Zstd_Hdp(HdTerrain::HDP_VERSION_ZSTD)
+		&& HdTerrain::Is_Zstd_Hdp(HdTerrain::HDP_VERSION_ZSTD_1X)
+		&& !HdTerrain::Is_Zstd_Hdp(HdTerrain::HDP_VERSION_PACKED)
+		&& HdTerrain::Hdp_Index_Bytes(v5_good.data(), v5_good.size(), HdTerrain::HDP_VERSION_ZSTD_1X) == v5_good.size()
+		&& HdTerrain::Parse_Hdp_Index(v5_good.data(), v5_good.size(), v5_sz, HdTerrain::HDP_VERSION_ZSTD_1X, e)
+		&& e.size() == 4u
+		&& e[0].MipCount == 2u && e[0].MipBytes[0] == 9000u && e[0].MipBytes[1] == 0u && e[0].MipBytes[2] == 1100u
+		&& e[1].MipCount == 2u && e[1].IsExtra == 1u && e[1].W1x == 33u && e[1].H1x == 40u
+		&& e[2].MipCount == 3u && e[2].IsExtra == 1u && e[2].Slot == 256u
+		&& e[3].MipCount == 3u && e[3].IsExtra == 2u;
+	Check(v5_ok, "Parse_Hdp_Index parses HDP v5 (MipCount==2 colour + MipCount==3 ground/bent-flow)");
+
+	// HDP v4 backward compatibility: MipCount==1 colour + MipCount==3 ground/bent-flow parse cleanly; v4 rejects MipCount==2.
+	auto const [v4_good, v4_sz] = build_pack(HdTerrain::HDP_VERSION_ZSTD, {
+		{ "clear01.tem", 0u, 0u, 1u, 48u, 24u, 9000u, 0u, 0u },
+		{ "cliff01.tem", 3u, 1u, 1u, 33u, 40u, 12000u, 0u, 0u },
+		{ "shore01.sno", 256u, 1u, 3u, 48u, 12u, 4000u, 1200u, 350u },
+		{ "clear01.tem", 0u, 2u, 3u, 48u, 24u, 6000u, 1800u, 500u },
+	});
+	auto const [v4_bad_mc2, v4_bad_sz] = build_pack(HdTerrain::HDP_VERSION_ZSTD, {
+		{ "clear01.tem", 0u, 0u, 2u, 48u, 24u, 9000u, 0u, 1100u },
+	});
+	Check(HdTerrain::Parse_Hdp_Index(v4_good.data(), v4_good.size(), v4_sz, HdTerrain::HDP_VERSION_ZSTD, e) && e.size() == 4u
+		&& !HdTerrain::Parse_Hdp_Index(v4_bad_mc2.data(), v4_bad_mc2.size(), v4_bad_sz, HdTerrain::HDP_VERSION_ZSTD, e),
+		"HDP v4 stays 100% backward-compatible and rejects v5 MipCount==2 headers");
+
+	// Malformed HDP v5 rejections: non-zero MipBytes[1], zero MipBytes[2], MipCount==2 on IsExtra==2 or Slot>=256, truncated file.
+	auto const [bad_m1, sz_m1] = build_pack(HdTerrain::HDP_VERSION_ZSTD_1X, { { "clear01.tem", 0u, 0u, 2u, 48u, 24u, 9000u, 100u, 1100u } });
+	auto const [bad_m2, sz_m2] = build_pack(HdTerrain::HDP_VERSION_ZSTD_1X, { { "clear01.tem", 0u, 0u, 2u, 48u, 24u, 9000u, 0u, 0u } });
+	auto const [bad_ex2, sz_ex2] = build_pack(HdTerrain::HDP_VERSION_ZSTD_1X, { { "clear01.tem", 0u, 2u, 2u, 48u, 24u, 6000u, 0u, 500u } });
+	auto const [bad_bent, sz_bent] = build_pack(HdTerrain::HDP_VERSION_ZSTD_1X, { { "shore01.sno", 256u, 1u, 2u, 48u, 12u, 4000u, 0u, 350u } });
+	Check(!HdTerrain::Parse_Hdp_Index(bad_m1.data(), bad_m1.size(), sz_m1, HdTerrain::HDP_VERSION_ZSTD_1X, e)
+		&& !HdTerrain::Parse_Hdp_Index(bad_m2.data(), bad_m2.size(), sz_m2, HdTerrain::HDP_VERSION_ZSTD_1X, e)
+		&& !HdTerrain::Parse_Hdp_Index(bad_ex2.data(), bad_ex2.size(), sz_ex2, HdTerrain::HDP_VERSION_ZSTD_1X, e)
+		&& !HdTerrain::Parse_Hdp_Index(bad_bent.data(), bad_bent.size(), sz_bent, HdTerrain::HDP_VERSION_ZSTD_1X, e)
+		&& !HdTerrain::Parse_Hdp_Index(v5_good.data(), v5_good.size(), v5_sz - 1u, HdTerrain::HDP_VERSION_ZSTD_1X, e),
+		"HDP v5 parser rejects invalid MipBytes, MipCount==2 on ground/bent-flow, and truncated payloads");
+}
+
+static int g_hdp_test_unpack_4x_calls = 0;
+static int g_hdp_test_unpack_1x_calls = 0;
+
+static int Counting_Tag_Unpack(char * to, int size, char const * from, int from_size)
+{
+	if (to == nullptr || from == nullptr || from_size < 1 || from_size - 1 != size) {
+		return -1;
+	}
+	uint8_t const tag = uint8_t(from[0]);
+	if (tag == 0x04u) {
+		++g_hdp_test_unpack_4x_calls;
+	} else if (tag == 0x01u) {
+		++g_hdp_test_unpack_1x_calls;
+	}
+	std::memcpy(to, from + 1, size_t(size));
+	return size;
+}
+
+void Test_Single_Pass_Decode_And_Hdp5_Fast_1x(void)
+{
+	constexpr int W1 = 48, H1 = 24;
+	constexpr int W2 = W1 * 2, H2 = H1 * 2;
+	constexpr int W4 = W1 * 4, H4 = H1 * 4;
+	uint32_t const raw_bytes[3] = {
+		HdTerrain::Picture_Bytes(W1, H1, 4),
+		HdTerrain::Picture_Bytes(W1, H1, 2),
+		HdTerrain::Picture_Bytes(W1, H1, 1)
+	};
+
+	// Deterministic 4x RGBA8 pattern with varied alpha including 0 and semi-transparent pixels.
+	std::vector<uint8_t> ref_4x(raw_bytes[0]);
+	for (int y = 0; y < H4; ++y) {
+		for (int x = 0; x < W4; ++x) {
+			size_t const i = (size_t(y) * size_t(W4) + size_t(x)) * 4u;
+			ref_4x[i + 0u] = uint8_t((x * 7 + y * 13) & 0xFF);
+			ref_4x[i + 1u] = uint8_t((x * 11 + y * 5 + 40) & 0xFF);
+			ref_4x[i + 2u] = uint8_t((x * 3 + y * 17 + 90) & 0xFF);
+			ref_4x[i + 3u] = ((x + y) % 19 == 0) ? 0u : uint8_t(64 + ((x * 5 + y * 9) % 192));
+		}
+	}
+	std::vector<uint8_t> ref_2x(raw_bytes[1]);
+	std::vector<uint8_t> ref_1x(raw_bytes[2]);
+	HdTerrain::Box_Downsample_2x_Rgba8(ref_4x.data(), W4, H4, ref_2x.data());
+	HdTerrain::Box_Downsample_2x_Rgba8(ref_2x.data(), W2, H2, ref_1x.data());
+
+	// Apply PNG-Sub filter to build stream 0, tagged with 0x04; raw 1x stream tagged with 0x01.
+	std::vector<char> stream_4x(1u + raw_bytes[0]);
+	stream_4x[0] = char(0x04);
+	for (int y = 0; y < H4; ++y) {
+		size_t const row = size_t(y) * size_t(W4) * 4u;
+		for (size_t c = 0; c < 4u; ++c) {
+			stream_4x[1u + row + c] = char(ref_4x[row + c]);
+		}
+		for (size_t x = 4u; x < size_t(W4) * 4u; ++x) {
+			stream_4x[1u + row + x] = char(uint8_t(ref_4x[row + x] - ref_4x[row + x - 4u]));
+		}
+	}
+	std::vector<char> stream_1x(1u + raw_bytes[2]);
+	stream_1x[0] = char(0x01);
+	std::memcpy(stream_1x.data() + 1, ref_1x.data(), raw_bytes[2]);
+
+	std::vector<char> blob_v5 = stream_4x;
+	blob_v5.insert(blob_v5.end(), stream_1x.begin(), stream_1x.end());
+
+	// 1. Direct Decode_Hdp_Mip_Chain on HDP v4 mip0_only: all 3 densities decode 4x EXACTLY ONCE (not 3x!).
+	uint32_t const v4_ps[3] = { uint32_t(stream_4x.size()), 0u, 0u };
+	std::vector<uint8_t> out0(raw_bytes[0]), out1(raw_bytes[1]), out2(raw_bytes[2]);
+	uint8_t * outs_all[3] = { out0.data(), out1.data(), out2.data() };
+	g_hdp_test_unpack_4x_calls = g_hdp_test_unpack_1x_calls = 0;
+	bool const v4_all_ok = HdTerrain::Decode_Hdp_Mip_Chain(stream_4x.data(), v4_ps, raw_bytes, W4, H4, outs_all, Counting_Tag_Unpack)
+		&& g_hdp_test_unpack_4x_calls == 1 && g_hdp_test_unpack_1x_calls == 0
+		&& out0 == ref_4x && out1 == ref_2x && out2 == ref_1x;
+	Check(v4_all_ok, "Decode_Hdp_Mip_Chain decodes HDP v4 mip0_only 4x ONCE for {4x,2x,1x} with bit-exact mips");
+
+	// Refine upgrade ({4x, 2x} without 1x): still decodes 4x ONCE.
+	std::fill(out0.begin(), out0.end(), 0u);
+	std::fill(out1.begin(), out1.end(), 0u);
+	uint8_t * outs_42[3] = { out0.data(), out1.data(), nullptr };
+	g_hdp_test_unpack_4x_calls = g_hdp_test_unpack_1x_calls = 0;
+	bool const v4_42_ok = HdTerrain::Decode_Hdp_Mip_Chain(stream_4x.data(), v4_ps, raw_bytes, W4, H4, outs_42, Counting_Tag_Unpack)
+		&& g_hdp_test_unpack_4x_calls == 1 && out0 == ref_4x && out1 == ref_2x;
+	Check(v4_42_ok, "Decode_Hdp_Mip_Chain decodes HDP v4 mip0_only 4x ONCE for {4x,2x} refine upgrade");
+
+	// 2. Direct Decode_Hdp_Mip_Chain on HDP v5 mip0_and_2: 1x-only request touches ZERO 4x bytes!
+	uint32_t const v5_ps[3] = { uint32_t(stream_4x.size()), 0u, uint32_t(stream_1x.size()) };
+	std::fill(out2.begin(), out2.end(), 0u);
+	uint8_t * outs_1x[3] = { nullptr, nullptr, out2.data() };
+	g_hdp_test_unpack_4x_calls = g_hdp_test_unpack_1x_calls = 0;
+	bool const v5_1x_ok = HdTerrain::Decode_Hdp_Mip_Chain(blob_v5.data(), v5_ps, raw_bytes, W4, H4, outs_1x, Counting_Tag_Unpack)
+		&& g_hdp_test_unpack_4x_calls == 0 && g_hdp_test_unpack_1x_calls == 1 && out2 == ref_1x;
+	Check(v5_1x_ok, "Decode_Hdp_Mip_Chain HDP v5 1x pan-in inflates ONLY tiny 1x stream (0 4x decodes)");
+
+	// 3. Tiered ReadAhead::Copy_Streams & Copy with v4 mip0_only (id=0) and v5 mip0_and_2 (id=1) in packed RAM.
+	std::filesystem::path const path = std::filesystem::temp_directory_path() / "opents_hdp5_single_pass_test.bin";
+	{
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		out.write(stream_4x.data(), std::streamsize(stream_4x.size()));
+		out.write(blob_v5.data(), std::streamsize(blob_v5.size()));
+	}
+	ReadAhead::Part p_v4;
+	p_v4.File = 0; p_v4.Id = 0; p_v4.At = 0u; p_v4.W4x = W4; p_v4.H4x = H4; p_v4.UnpackNow = false;
+	p_v4.Size[0] = v4_ps[0]; p_v4.Size[1] = 0u; p_v4.Size[2] = 0u;
+	p_v4.Raw[0] = raw_bytes[0]; p_v4.Raw[1] = raw_bytes[1]; p_v4.Raw[2] = raw_bytes[2];
+
+	ReadAhead::Part p_v5;
+	p_v5.File = 0; p_v5.Id = 1; p_v5.At = uint64_t(stream_4x.size()); p_v5.W4x = W4; p_v5.H4x = H4; p_v5.UnpackNow = false;
+	p_v5.Size[0] = v5_ps[0]; p_v5.Size[1] = 0u; p_v5.Size[2] = v5_ps[2];
+	p_v5.Raw[0] = raw_bytes[0]; p_v5.Raw[1] = raw_bytes[1]; p_v5.Raw[2] = raw_bytes[2];
+
+	ReadAhead ahead;
+	ahead.Start_Tiered(std::vector<ReadAhead::FileSlice>{ { path, 0u } }, { p_v4, p_v5 }, 4u << 20, 4u << 20, 2, Counting_Tag_Unpack, 1, false);
+	uint64_t const expect_packed = uint64_t(stream_4x.size() + blob_v5.size());
+	for (int i = 0; i < 400 && ahead.Bytes_Packed() < expect_packed; ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+
+	std::fill(out0.begin(), out0.end(), 0u);
+	std::fill(out1.begin(), out1.end(), 0u);
+	std::fill(out2.begin(), out2.end(), 0u);
+	g_hdp_test_unpack_4x_calls = g_hdp_test_unpack_1x_calls = 0;
+	ReadAhead::CopyResult const r_v4 = ahead.Copy_Streams(0, outs_all, raw_bytes, Counting_Tag_Unpack);
+	bool const ra_v4_ok = r_v4 == ReadAhead::CopyResult::HitPacked
+		&& g_hdp_test_unpack_4x_calls == 1 && g_hdp_test_unpack_1x_calls == 0
+		&& out0 == ref_4x && out1 == ref_2x && out2 == ref_1x;
+	Check(ra_v4_ok, "ReadAhead::Copy_Streams on HDP v4 packed RAM decodes 4x ONCE (not 3x) with bit-exact mips");
+
+	std::fill(out2.begin(), out2.end(), 0u);
+	g_hdp_test_unpack_4x_calls = g_hdp_test_unpack_1x_calls = 0;
+	ReadAhead::CopyResult const r_v5_1x = ahead.Copy(1, 2, out2.data(), raw_bytes[2], Counting_Tag_Unpack);
+	bool const ra_v5_1x_ok = r_v5_1x == ReadAhead::CopyResult::HitPacked
+		&& g_hdp_test_unpack_4x_calls == 0 && g_hdp_test_unpack_1x_calls == 1 && out2 == ref_1x;
+	Check(ra_v5_1x_ok, "ReadAhead::Copy 1x on HDP v5 packed RAM decodes ONLY 1x raw stream (0 4x decodes)");
+
+	// Worker async unpack of HDP v5 into Tier 2 unpacked RAM produces exact 4x/2x/1x streams.
+	ahead.Request(1, true);
+	for (int i = 0; i < 400 && !ahead.Is_Unpacked(1); ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	std::fill(out0.begin(), out0.end(), 0u);
+	std::fill(out1.begin(), out1.end(), 0u);
+	std::fill(out2.begin(), out2.end(), 0u);
+	ReadAhead::CopyResult const r_v5_unp = ahead.Copy_Streams(1, outs_all, raw_bytes, Counting_Tag_Unpack);
+	ahead.Stop();
+	std::error_code ec;
+	std::filesystem::remove(path, ec);
+	Check(r_v5_unp == ReadAhead::CopyResult::HitUnpacked && out0 == ref_4x && out1 == ref_2x && out2 == ref_1x,
+		"Tiered ReadAhead worker unpacks HDP v5 MipCount==2 into exact 4x/2x/1x Tier 2 cache");
+}
+
+void Test_Fixed_Slot_Pool_And_Pinned_1x_Atlas(void)
+{
+	// 1. Uniform 48x24 (+24 ground map = 48 rows) fixed-slot pool across 2 layers at 4x (side=512).
+	HdTerrain::FixedSlotPool pool;
+	pool.Reset(0, 2, HdTerrain::PAGE_1X, 48, 48);
+	int const per_layer = (HdTerrain::PAGE_1X / (48 + 2 * HdTerrain::PAD_1X)) * (HdTerrain::PAGE_1X / (48 + 2 * HdTerrain::PAD_1X));
+	Check(per_layer == 81 && pool.Slots_Per_Layer() == 81 && pool.Capacity() == 162 && pool.Free_Count() == 162
+		&& pool.Fits(48, 48) && !pool.Fits(48, 60) && !pool.Fits(96, 48),
+		"FixedSlotPool packs exact 81 padded 48x48 base-diamond slots per 512x512 page");
+
+	// Fill all 162 slots on frame 10 and verify strict quadrant bounds + zero overlap.
+	bool bounds_ok = true;
+	for (uint64_t k = 0; k < 162u; ++k) {
+		int slot = -1;
+		uint64_t ev = HdTerrain::FixedSlotPool::EMPTY_KEY;
+		bool const ok = pool.Alloc_Or_Evict(k, 10u, slot, ev);
+		HdTerrain::FixedSlotPool::SlotInfo const & info = pool.Slot(slot);
+		int const lx = info.X % HdTerrain::PAGE_1X;
+		int const ly = info.Y % HdTerrain::PAGE_1X;
+		int const qx = info.X / HdTerrain::PAGE_1X;
+		int const qy = info.Y / HdTerrain::PAGE_1X;
+		bounds_ok = bounds_ok && ok && ev == HdTerrain::FixedSlotPool::EMPTY_KEY && info.Occupied && info.Key == k
+			&& lx >= HdTerrain::PAD_1X && ly >= HdTerrain::PAD_1X
+			&& lx + 48 + HdTerrain::PAD_1X <= HdTerrain::PAGE_1X && ly + 48 + HdTerrain::PAD_1X <= HdTerrain::PAGE_1X
+			&& info.Layer == qx + qy * HdTerrain::GRID_COLS;
+	}
+	Check(bounds_ok && pool.Occupied_Count() == 162 && pool.Free_Count() == 0,
+		"FixedSlotPool fills to 100% capacity with exact PAD_1X margins and quadrant mapping");
+
+	// Current-frame protection: refuses to evict any slot touched in current_frame.
+	int blocked_slot = -1;
+	uint64_t blocked_ev = HdTerrain::FixedSlotPool::EMPTY_KEY;
+	Check(!pool.Alloc_Or_Evict(9999u, 10u, blocked_slot, blocked_ev) && blocked_slot == -1,
+		"FixedSlotPool never evicts a slot drawn on current_frame");
+
+	// O(1) single-tile LRU eviction: touch keys 0..9 on frame 11, then alloc key 162 -> evicts ONLY key 10 (exact LRU tail).
+	for (uint64_t k = 0; k < 10u; ++k) {
+		pool.Touch(pool.Find(k), 11u);
+	}
+	int slot162 = -1;
+	uint64_t ev162 = HdTerrain::FixedSlotPool::EMPTY_KEY;
+	bool const ev_ok = pool.Alloc_Or_Evict(162u, 11u, slot162, ev162)
+		&& ev162 == 10u && pool.Find(10u) == -1 && pool.Find(162u) == slot162
+		&& pool.Find(0u) >= 0 && pool.Find(11u) >= 0 && pool.Occupied_Count() == 162;
+	Check(ev_ok, "FixedSlotPool evicts exact single LRU victim without disturbing visible or page-mate tiles");
+
+	// 10,000 churn cycles across advancing frames -> 0% fragmentation, 0 failures, stable 100% occupancy.
+	bool churn_ok = true;
+	for (uint32_t i = 0; i < 10000u; ++i) {
+		int s = -1;
+		uint64_t ev = HdTerrain::FixedSlotPool::EMPTY_KEY;
+		churn_ok = churn_ok && pool.Alloc_Or_Evict(1000u + i, 12u + i, s, ev)
+			&& ev != HdTerrain::FixedSlotPool::EMPTY_KEY && pool.Find(1000u + i) == s;
+	}
+	// Free_Slot returns slots to free list for immediate reuse with no eviction.
+	int const freed_a = pool.Find(1000u + 9999u);
+	int const freed_b = pool.Find(1000u + 9998u);
+	pool.Free_Slot(freed_a);
+	pool.Free_Slot(freed_b);
+	int reused = -1;
+	uint64_t reused_ev = 777u;
+	bool const reuse_ok = pool.Free_Count() == 2 && pool.Alloc_Or_Evict(50000u, 20000u, reused, reused_ev)
+		&& reused_ev == HdTerrain::FixedSlotPool::EMPTY_KEY && pool.Free_Count() == 1;
+	Check(churn_ok && reuse_ok, "FixedSlotPool sustains 10,000 LRU churn cycles with 0% fragmentation and O(1) Free_Slot reuse");
+
+	// 2. Disjoint layer partitioning between FixedSlotPool [0, base_layers) and legacy PagePacker [base_layers, total).
+	int const total_pages = 20;
+	int const base_layers = HdTerrain::Plan_Base_Pool_Layers(total_pages, 1200000u, 400000u, HdTerrain::PAGE_1X);
+	HdTerrain::PagePacker shelf_packer;
+	shelf_packer.Reset(total_pages, HdTerrain::PAGE_1X, base_layers);
+	int sx = 0, sy = 0, slayer = -1;
+	bool shelf_disjoint = base_layers == 6 && shelf_packer.First_Layer() == base_layers;
+	while (shelf_packer.Alloc(96, 72, sx, sy, slayer)) {
+		shelf_disjoint = shelf_disjoint && slayer >= base_layers && slayer < total_pages;
+	}
+	// Regression check (PNW 4K): 64 pages, ~750 uniform base diamonds (10 pool layers) + ~36 raw pages of tall
+	// legacy IsExtra==1 shelf tiles (needs ~58+2=60 shelf pages). Must return 0 pool layers so 48x48 diamonds
+	// share leftover bottom strips of tall cliff pages without starving shelves into 4x->2x density drops!
+	// On maps where base+shelf reserve fit (e.g. Tokyo / moderate maps) or All-3D maps (shelf==0), FixedSlotPool activates.
+	uint64_t const pnw_base = 750ull * 52ull * 52ull;
+	uint64_t const pnw_shelf = 36ull * uint64_t(HdTerrain::PAGE_1X) * uint64_t(HdTerrain::PAGE_1X);
+	uint64_t const mod_shelf = 16ull * uint64_t(HdTerrain::PAGE_1X) * uint64_t(HdTerrain::PAGE_1X);
+	int const pnw_4x = HdTerrain::Plan_Base_Pool_Layers(64, pnw_base, pnw_shelf, HdTerrain::PAGE_1X);
+	int const mod_4x = HdTerrain::Plan_Base_Pool_Layers(64, pnw_base, mod_shelf, HdTerrain::PAGE_1X);
+	int const mod_2x = HdTerrain::Plan_Base_Pool_Layers(16, pnw_base, mod_shelf, HdTerrain::Page_Side(2));
+	Check(shelf_disjoint && pnw_4x == 0 && mod_4x == 10 && mod_2x == 3
+		&& HdTerrain::Plan_Base_Pool_Layers(16, 500000u, 0u) == 16 && HdTerrain::Plan_Base_Pool_Layers(16, 0u, 500000u) == 0,
+		"Plan_Base_Pool_Layers reserves legacy shelf capacity on heavy IsExtra==1 maps and activates FixedSlotPool when headroom fits");
+
+	// 3. Pinned 1x Base-Terrain Atlas VRAM planner, shader-compatible Sheet_Page coordinates, and eviction immunity.
+	constexpr uint64_t MiB = 1024ull * 1024ull;
+	constexpr int64_t GiB = 1024ll * 1024ll * 1024ll;
+	Check(HdTerrain::Pinned_1x_Card_Bytes(0) == 0u
+		&& HdTerrain::Pinned_1x_Card_Bytes(1) == 24u * MiB
+		&& HdTerrain::Pinned_1x_Card_Bytes(2) == 48u * MiB
+		&& HdTerrain::Pinned_1x_Card_Bytes(3) == 80u * MiB,
+		"Pinned_1x_Card_Bytes computes exact unmipped RGBA8 + RG8 footprint for 1..3 layers");
+	Check(HdTerrain::Plan_Pinned_1x_Layers(2000, 1521, int64_t(HdTerrain::MEMORY_SPARED)) == 0
+		&& HdTerrain::Plan_Pinned_1x_Layers(2000, 1521, 2 * GiB) == 1
+		&& HdTerrain::Plan_Pinned_1x_Layers(2000, 1521, 8 * GiB) == 2
+		&& HdTerrain::Plan_Pinned_1x_Layers(4000, 1521, 14 * GiB) == 3
+		&& HdTerrain::Plan_Pinned_1x_Layers(500, 1521, 14 * GiB) == 1,
+		"Plan_Pinned_1x_Layers scales cleanly across 8/12/16/24 GB tiers and disables under ultra-low VRAM");
+
+	// Verify 3-layer 2048x2048 pinned 1x pool matches unmodified ground_sheets.sh Sheet_Page(base) at SHEET_LOOK(4).w=1.0
+	// and survives full resets of the main 4x pool & shelf packer (eviction immunity).
+	HdTerrain::FixedSlotPool pinned;
+	pinned.Reset(0, 3, HdTerrain::PAGE_4X, 48, 48);
+	bool pinned_coords_ok = pinned.Slots_Per_Layer() == 39 * 39 && pinned.Capacity() == 3 * 39 * 39;
+	for (uint64_t k = 0; k < 2000u; ++k) {
+		int s = -1;
+		uint64_t ev = HdTerrain::FixedSlotPool::EMPTY_KEY;
+		pinned_coords_ok = pinned_coords_ok && pinned.Alloc_Or_Evict(k, 1u, s, ev) && ev == HdTerrain::FixedSlotPool::EMPTY_KEY;
+		HdTerrain::FixedSlotPool::SlotInfo const & info = pinned.Slot(s);
+		int const shader_z = (info.X / HdTerrain::PAGE_4X) + (info.Y / HdTerrain::PAGE_4X) * 2;
+		pinned_coords_ok = pinned_coords_ok && shader_z == info.Layer && info.X < 4096 && info.Y < 4096;
+	}
+	// Simulate Sheets_Empty_Pages() wiping main 4x pool + shelf packer: pinned 1x pool remains 100% intact.
+	pool.Reset(0, 2, HdTerrain::Page_Side(2), 48, 48);
+	shelf_packer.Reset(total_pages, HdTerrain::Page_Side(2), base_layers);
+	bool pinned_survived = (pool.Occupied_Count() == 0 && pinned.Occupied_Count() == 2000);
+	for (uint64_t k = 0; k < 2000u; ++k) {
+		pinned_survived = pinned_survived && pinned.Find(k) >= 0;
+	}
+	Check(pinned_coords_ok && pinned_survived,
+		"Pinned 1x atlas matches Sheet_Page(base) coordinates and stays 100% immune to page resets");
+}
+
+void Test_LookAhead_Velocity_Biased_Order(void)
+{
+	struct Case { float vx; float vy; };
+	Case const cases[] = {
+		{ 0.0f, 0.0f },
+		{ 500.0f, 0.0f },
+		{ -500.0f, 0.0f },
+		{ 0.0f, 500.0f },
+		{ 0.0f, -500.0f },
+		{ 400.0f, 300.0f },
+		{ -400.0f, 300.0f },
+		{ 300.0f, -450.0f },
+		{ -300.0f, -450.0f },
+	};
+	int const dims[][2] = { { 7, 5 }, { 8, 6 }, { 1, 4 }, { 4, 1 } };
+	bool bijection_ok = true;
+	for (auto const & d : dims) {
+		int const cols = d[0], rows = d[1];
+		uint32_t const total = uint32_t(cols) * uint32_t(rows);
+		for (Case const & tc : cases) {
+			std::vector<uint8_t> seen(total, 0u);
+			for (uint32_t s = 0; s < total; ++s) {
+				int col = -1, row = -1;
+				HdTerrain::LookAhead_Cell_Index(s, cols, rows, tc.vx, tc.vy, col, row);
+				if (col < 0 || col >= cols || row < 0 || row >= rows) {
+					bijection_ok = false;
+					break;
+				}
+				size_t const idx = size_t(row * cols + col);
+				if (seen[idx] != 0u) {
+					bijection_ok = false;
+					break;
+				}
+				seen[idx] = 1u;
+			}
+			for (uint8_t v : seen) {
+				bijection_ok = bijection_ok && (v == 1u);
+			}
+		}
+	}
+	Check(bijection_ok, "LookAhead_Cell_Index is a strict bijection over cols x rows for all velocity directions");
+
+	int c0 = -1, r0 = -1;
+	HdTerrain::LookAhead_Cell_Index(0u, 8, 6, 0.0f, 0.0f, c0, r0);
+	bool const stationary_center = (c0 == 4 && r0 == 3);
+	bool lead_pos_x = true, lead_neg_x = true, lead_pos_y = true, lead_neg_y = true;
+	for (uint32_t s = 0; s < 6u; ++s) {
+		int c = -1, r = -1;
+		HdTerrain::LookAhead_Cell_Index(s, 8, 6, 500.0f, 0.0f, c, r);
+		lead_pos_x = lead_pos_x && (c == 7);
+		HdTerrain::LookAhead_Cell_Index(s, 8, 6, -500.0f, 0.0f, c, r);
+		lead_neg_x = lead_neg_x && (c == 0);
+	}
+	for (uint32_t s = 0; s < 8u; ++s) {
+		int c = -1, r = -1;
+		HdTerrain::LookAhead_Cell_Index(s, 8, 6, 0.0f, 500.0f, c, r);
+		lead_pos_y = lead_pos_y && (r == 5);
+		HdTerrain::LookAhead_Cell_Index(s, 8, 6, 0.0f, -500.0f, c, r);
+		lead_neg_y = lead_neg_y && (r == 0);
+	}
+	Check(stationary_center && lead_pos_x && lead_neg_x && lead_pos_y && lead_neg_y,
+		"LookAhead_Cell_Index leads with camera velocity edge when panning and expands center-out when stationary");
+}
+
 } // namespace
 
 int main(void)
@@ -2292,7 +2647,6 @@ int main(void)
 	Test_Read_Ahead();
 	Test_Mips_Border_And_Lighting_Parity();
 	Test_Loose_Names();
-	Test_Voxel_Files();
 	Test_Terrain_Item_Tc32_Sidecars();
 	Test_Sprites_By_Theater();
 	Test_Hd_Art_Kept();
@@ -2313,6 +2667,10 @@ int main(void)
 	Test_View_Window_Scanner_And_Planning();
 	Test_ReadAhead_Tiered_Cache_And_Eviction();
 	Test_LookAhead_Budget_And_Rest();
+	Test_Hdp_V5_Parser_And_Compat();
+	Test_Single_Pass_Decode_And_Hdp5_Fast_1x();
+	Test_Fixed_Slot_Pool_And_Pinned_1x_Atlas();
+	Test_LookAhead_Velocity_Biased_Order();
 	std::printf("\nhdterrain: %d failure(s)\n", _Failures);
 	return (_Failures == 0) ? 0 : 1;
 }

@@ -316,7 +316,7 @@ bool Is_Soft_Ground(CellClass const & cell)
 		}
 		TerrainClass const * const tree = (TerrainClass const *)object;
 		Cell const * const covers = tree->Class->Occupy_List();
-		if (tree->Class->IsTiberiumSpawn || (covers != NULL && covers[0] != REFRESH_EOL && (covers[0] != Cell(0, 0) || covers[1] != REFRESH_EOL))) {
+		if (tree->Class->IsTiberiumSpawn || tree->Class->IsRailPillar || (covers != NULL && covers[0] != REFRESH_EOL && (covers[0] != Cell(0, 0) || covers[1] != REFRESH_EOL))) {
 			return(false);
 		}
 	}
@@ -340,7 +340,8 @@ RMGSlopes::OpeningKind Opening_Kind_Of(CellClass const & cell)
 	}
 	int const further = Set::Further_Set(cell.ITType);
 	if (further == HalfCliff::FURTHER_LIT_ROAD_TUNNELS || further == HalfCliff::FURTHER_ROCK_ROAD_TUNNELS
-		|| further == HalfCliff::FURTHER_STONE_RAIL_TUNNELS || further == HalfCliff::FURTHER_LIT_RAIL_TUNNELS) {
+		|| further == HalfCliff::FURTHER_STONE_RAIL_TUNNELS || further == HalfCliff::FURTHER_LIT_RAIL_TUNNELS
+		|| HalfCliff::Is_ElevRail_Tunnel(further)) {
 		return(RMGSlopes::OpeningKind::MOUTH);
 	}
 	return(RMGSlopes::OpeningKind::NONE);
@@ -372,10 +373,15 @@ bool Is_Firm(Cell const & at, std::vector<Cell> const & starts, bool ignore_open
 	}
 	int const further = Set::Further_Set(cell.ITType);
 	bool const is_tunnel_further = further == HalfCliff::FURTHER_LIT_ROAD_TUNNELS || further == HalfCliff::FURTHER_ROCK_ROAD_TUNNELS
-		|| further == HalfCliff::FURTHER_STONE_RAIL_TUNNELS || further == HalfCliff::FURTHER_LIT_RAIL_TUNNELS;
+		|| further == HalfCliff::FURTHER_STONE_RAIL_TUNNELS || further == HalfCliff::FURTHER_LIT_RAIL_TUNNELS
+		|| HalfCliff::Is_ElevRail_Tunnel(further);
 	// Includes walk paths (sets 200 to 204): every further set except beaches (and tunnel mouths when ignoring openings) stays firm.
 	if ((further >= 0 && further != HalfCliff::FURTHER_BEACH && !(ignore_openings && is_tunnel_further))
 		|| RMG_Is_On_Airport(at) || cell.Cell_Building() != NULL || (cell.Overlay != OVERLAY_NONE && !Is_Field_Rock(cell.Overlay))) {
+		return(true);
+	}
+	TerrainClass const * const any_terrain = cell.Cell_Terrain(false);
+	if (any_terrain != NULL && any_terrain->Class != NULL && any_terrain->Class->IsRailPillar) {
 		return(true);
 	}
 	TerrainClass const * const tree = cell.Cell_Solid_Terrain();
@@ -418,7 +424,8 @@ void Keep_Tunnels(RMGSlopes::Ground & ground, bool allow_openings)
 			CellClass const & cell = Map[at];
 			int const further = IsometricTileTypeClass::Further_Set(cell.ITType);
 			bool const is_rail_feature = RMGPlace::Is_In_Tiles(cell, IsometricTileTypeClass::MonorailSlopes, 4)
-				|| further == HalfCliff::FURTHER_STONE_RAIL_TUNNELS || further == HalfCliff::FURTHER_LIT_RAIL_TUNNELS;
+				|| further == HalfCliff::FURTHER_STONE_RAIL_TUNNELS || further == HalfCliff::FURTHER_LIT_RAIL_TUNNELS
+				|| HalfCliff::Is_ElevRail_Tunnel(further);
 			if (!is_rail_feature) {
 				continue;
 			}
@@ -513,7 +520,8 @@ void Lay_Tile(Cell const & at, int tile, int subtile)
 	CellClass & cell = Map[at];
 	for (ObjectClass * object = cell.Cell_Occupier(); object != NULL;) {
 		ObjectClass * const next = object->Next;
-		if (Is_Ground_Cover(object)) {
+		if (Is_Ground_Cover(object)
+			&& (object->RTTI != RTTI_TERRAIN || ((TerrainClass const *)object)->Class == NULL || !((TerrainClass const *)object)->Class->IsRailPillar)) {
 			delete object;
 		}
 		object = next;
@@ -531,7 +539,8 @@ void Clear_Ground(CellClass & cell)
 {
 	for (ObjectClass * object = cell.Cell_Occupier(); object != NULL;) {
 		ObjectClass * const next = object->Next;
-		if (object->RTTI == RTTI_TERRAIN) {
+		if (object->RTTI == RTTI_TERRAIN
+			&& (((TerrainClass const *)object)->Class == NULL || !((TerrainClass const *)object)->Class->IsRailPillar)) {
 			delete object;
 		}
 		object = next;
@@ -792,7 +801,8 @@ int Plant_Forest(RMGSlopes::Ground & ground, unsigned terrain_seed, SlopeRunSnap
 			CellClass & cell = Map[at];
 			for (ObjectClass * object = cell.Cell_Occupier(); object != NULL;) {
 				ObjectClass * const next = object->Next;
-				if (Is_Ground_Cover(object)) {
+				if (Is_Ground_Cover(object)
+					&& (object->RTTI != RTTI_TERRAIN || ((TerrainClass const *)object)->Class == NULL || !((TerrainClass const *)object)->Class->IsRailPillar)) {
 					delete object;
 				}
 				object = next;
@@ -938,6 +948,10 @@ bool Is_Breakable_Free_Cell(RMGSlopes::Ground const & ground, Cell const & at, i
 		return(false);
 	}
 	if (cell.Cell_Solid_Occupier() != NULL && cell.Cell_Solid_Occupier() != cell.Cell_Solid_Terrain()) {
+		return(false);
+	}
+	TerrainClass const * const any_t = cell.Cell_Terrain(false);
+	if (any_t != NULL && any_t->Class != NULL && any_t->Class->IsRailPillar) {
 		return(false);
 	}
 	TerrainClass const * const tree = cell.Cell_Solid_Terrain();

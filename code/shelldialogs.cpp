@@ -49,7 +49,9 @@
 #include "shellholo.h"
 #include "shellscreen.h"
 #include "shellscroll.h"
+#include "shellupdate.h"
 #include "spawner.h"
+#include "updater/update_service.h"
 #include "video.h"
 #include "_surface.h"
 
@@ -1837,26 +1839,30 @@ class VersionDialogClass : public ShellScreenClass
 		virtual int Key(int code, int key) override;
 		virtual int Abandoned(void) override {return(1);}
 		virtual float Box_Width(void) const override {return(WIDTH);}
-		virtual float Box_Height(void) const override {return(HEIGHT);}
+		virtual float Box_Height(void) const override {return(Height);}
 
 	private:
 		static constexpr float WIDTH = 1760.0f;
-		static constexpr float HEIGHT = 920.0f;
 
 		struct EntryType
 		{
 			std::string Key;
 			std::string Value;
+			unsigned Accent = 0;
 		};
 
 		std::vector<EntryType> Entries;
 		bool Copied;
+		bool AllowUpdates;
+		float Height;
 };
 
 
 VersionDialogClass::VersionDialogClass(void) :
 	Entries(),
-	Copied(false)
+	Copied(false),
+	AllowUpdates(!ScenarioActive && !UpdateService::Instance().Is_Match_Active()),
+	Height(920.0f)
 {
 	Use_Backdrop(150);
 	Use_MenuStudio_Skin();
@@ -1867,30 +1873,48 @@ VersionDialogClass::VersionDialogClass(void) :
 	} else {
 		snprintf(buffer, sizeof(buffer), "%s", Fetch_String(TXT_SHORT_TITLE));
 	}
-	Entries.push_back({"TITLE", From_Ansi(buffer)});
+	Entries.push_back({"TITLE", From_Ansi(buffer), SHELL_AMBER});
 
 #ifdef _DEBUG
 	snprintf(buffer, sizeof(buffer), "%s (Debug)  %s  %s", OPENTS_VERSION_DISPLAY, OPENTS_BUILD_DESCRIPTION, OPENTS_COMMIT_DATE);
 #else
 	snprintf(buffer, sizeof(buffer), "%s (Release)  %s  %s", OPENTS_VERSION_DISPLAY, OPENTS_BUILD_DESCRIPTION, OPENTS_COMMIT_DATE);
 #endif
-	Entries.push_back({"BUILD", buffer});
+	Entries.push_back({"BUILD", buffer, 0});
 
 	snprintf(buffer, sizeof(buffer), "v%s (Internal %s)", Version_Name(), VerNum.Version_Name());
-	Entries.push_back({"ENGINE", buffer});
+	Entries.push_back({"ENGINE", buffer, 0});
 
 	char const * renderer = Backend_Renderer_Name() != nullptr ? Backend_Renderer_Name() : "Auto";
 	snprintf(buffer, sizeof(buffer), "%s  (%d " SHELL_TIMES " %d)", renderer, Options.ScreenWidth, Options.ScreenHeight);
-	Entries.push_back({"RENDERER", buffer});
+	Entries.push_back({"RENDERER", buffer, 0});
 
 	int cpu_type = 5;
 	char vendor[64] = "";
 	Get_CPU_Type(cpu_type, vendor, sizeof(vendor) - 1);
-	Entries.push_back({"PROCESSOR", vendor[0] != '\0' ? vendor : "Unknown"});
+	Entries.push_back({"PROCESSOR", vendor[0] != '\0' ? vendor : "Unknown", 0});
 
 	buffer[0] = '\0';
 	Get_Language_Version(buffer);
-	Entries.push_back({"LANGUAGE", From_Ansi(buffer)});
+	Entries.push_back({"LANGUAGE", From_Ansi(buffer), 0});
+
+	if (AllowUpdates) {
+		UpdateSnapshot const upd = UpdateService::Instance().Snapshot();
+		std::string upd_status = "Not checked";
+		unsigned upd_col = SHELL_MUTED;
+		if (upd.has_update && !upd.latest_release_id.empty()) {
+			upd_status = "Update " + upd.latest_release_id + " available";
+			if (!upd.is_offline_only && (upd.download_bytes > 0 || upd.files_to_update > 0)) {
+				upd_status += " \xE2\x80\x94 " + UpdateService::Format_Download_Summary(upd.download_bytes, upd.files_to_update);
+			}
+			upd_col = SHELL_GREEN;
+		} else if (upd.update_checked && upd.phase == UpdatePhase::UpToDate) {
+			upd_status = "Up to date";
+			upd_col = SHELL_GREEN;
+		}
+		Entries.push_back({"UPDATES", upd_status, upd_col});
+		Height = 1016.0f;
+	}
 }
 
 
@@ -1898,28 +1922,36 @@ void VersionDialogClass::Render(ShellCanvasClass & canvas)
 {
 	unsigned const trim = Shell_Highlight(canvas);
 	canvas.Fill(0.0f, 0.0f, WIDTH, 3.0f, trim);
-	canvas.Fill(0.0f, HEIGHT - 3.0f, WIDTH, 3.0f, trim);
+	canvas.Fill(0.0f, Height - 3.0f, WIDTH, 3.0f, trim);
 	Panel_Head(canvas, 0.0f, 0.0f, WIDTH, "VER", "BUILD & SYSTEM INFORMATION", SHELL_AMBER);
 
 	float y = 70.0f + 44.0f;
 	for (size_t i = 0; i < Entries.size(); i++) {
 		EntryType const & e = Entries[i];
+		unsigned const val_col = e.Accent != 0 ? e.Accent : SHELL_WHITE;
 		canvas.Text(64.0f, y + 24.0f, e.Key.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 		if (Holo_Drawing(canvas)) {
 			// Over the holotable a value is never cut or run past the box: it shrinks, then scrolls.
-			Fit_Line(canvas, 340.0f, y + 20.0f, WIDTH - 64.0f - 340.0f, e.Value.c_str(), SHELL_FONT_BODY, 32.0f, i == 0 ? SHELL_AMBER : SHELL_WHITE);
+			Fit_Line(canvas, 340.0f, y + 20.0f, WIDTH - 64.0f - 340.0f, e.Value.c_str(), SHELL_FONT_BODY, 32.0f, val_col);
 		} else {
-			canvas.Text(340.0f, y + 20.0f, e.Value.c_str(), SHELL_FONT_BODY, 32.0f, i == 0 ? SHELL_AMBER : SHELL_WHITE);
+			canvas.Text(340.0f, y + 20.0f, e.Value.c_str(), SHELL_FONT_BODY, 32.0f, val_col);
 		}
 		if (i + 1 < Entries.size()) Shell_Row_Rule(canvas, 64.0f, y + 92.0f, WIDTH - 128.0f);
 		y += 94.0f;
 	}
 
-	float bw = 320.0f;
-	float bh = 96.0f;
-	float by = HEIGHT - 48.0f - bh;
-	Button(canvas, WIDTH - 64.0f - bw * 2.0f - 24.0f, by, bw, bh, Copied ? "COPIED" : "COPY INFO", 2, 0, false, true);
-	Button(canvas, WIDTH - 64.0f - bw, by, bw, bh, "CLOSE", 1, 0, true, true);
+	float const bh = 96.0f;
+	float const by = Height - 48.0f - bh;
+	if (AllowUpdates) {
+		Button(canvas, 64.0f, by, 370.0f, bh, "CHECK FOR UPDATES", 3, 0, false, true);
+		Button(canvas, 64.0f + 370.0f + 20.0f, by, 330.0f, bh, "VERIFY & REPAIR", 4, 0, false, true);
+		Button(canvas, WIDTH - 64.0f - 250.0f - 20.0f - 270.0f, by, 270.0f, bh, Copied ? "COPIED" : "COPY INFO", 2, 0, false, true);
+		Button(canvas, WIDTH - 64.0f - 250.0f, by, 250.0f, bh, "CLOSE", 1, 0, true, true);
+	} else {
+		float const bw = 320.0f;
+		Button(canvas, WIDTH - 64.0f - bw * 2.0f - 24.0f, by, bw, bh, Copied ? "COPIED" : "COPY INFO", 2, 0, false, true);
+		Button(canvas, WIDTH - 64.0f - bw, by, bw, bh, "CLOSE", 1, 0, true, true);
+	}
 }
 
 
@@ -1927,8 +1959,8 @@ int VersionDialogClass::Click(int id, int arg, int direction)
 {
 	(void)arg;
 	(void)direction;
-	if (id == 1) {
-		return(1);
+	if (id == 1 || id == 3 || id == 4) {
+		return(id);
 	}
 	if (id == 2) {
 		std::string text;
@@ -1973,8 +2005,15 @@ void Shell_Version_Dialog(void)
 	if (!Shell_Menu_Available()) {
 		return;
 	}
-	VersionDialogClass dialog;
-	dialog.Run();
+	int const action = [&]() {
+		VersionDialogClass dialog;
+		return(dialog.Run());
+	}();
+	if (action == 3) {
+		Shell_Update_Run_Check();
+	} else if (action == 4) {
+		Shell_Update_Run_Verify();
+	}
 }
 
 

@@ -316,6 +316,7 @@ void Look_For_Crossings(std::vector<Cell> const & roads, std::vector<unsigned ch
 	if (IsometricTileTypeClass::FurtherSetCounts[HalfCliff::FURTHER_SMALL_BRIDGES] < HalfCliff::SMALL_BRIDGE_COUNT) {
 		return;
 	}
+	bool const guard_rail = (RandomMapGen.SeedData.Biome == BIOME_TOKYO);
 	for (Cell const & cell : roads) {
 		RMGRoads::Road road;
 		if (!Is_Straight_Road(cell, road) || road.At != cell || RMGPlace::Nearest(cell, Bridges) <= BRIDGES_APART) {
@@ -333,9 +334,14 @@ void Look_For_Crossings(std::vector<Cell> const & roads, std::vector<unsigned ch
 				is_open = Map[here].Ramp == RAMP_NONE && Is_Creek_Ground(here);
 				continue;
 			}
+			if (guard_rail && RMG_Is_Planned_Rail(here)) {
+				is_open = false;
+				break;
+			}
 			for (Cell const & part : {here - along, here + along}) {
 				RMGRoads::Road other;
-				is_open = is_open && Is_Straight_Road(part, other) && other.Is == road.Is && other.Open == road.Open && Is_Empty(part) && Map[part].Height == Map[cell].Height;
+				is_open = is_open && (!guard_rail || !RMG_Is_Planned_Rail(part))
+					&& Is_Straight_Road(part, other) && other.Is == road.Is && other.Open == road.Open && Is_Empty(part) && Map[part].Height == Map[cell].Height;
 			}
 		}
 		if (is_open) {
@@ -703,6 +709,13 @@ bool Lay_Bridge(Cell const & cell, bool is_wooden)
 	int const width = is_along_x ? 3 : wide;
 	int const cells = 3 * wide;
 	Cell const at = road.At - (is_along_x ? Cell(1, 0) : Cell(0, 1));
+	if (RandomMapGen.SeedData.Biome == BIOME_TOKYO) {
+		for (int n = 0; n < cells; n++) {
+			if (RMG_Is_Planned_Rail(at + Cell(n % width, n / width))) {
+				return(true);
+			}
+		}
+	}
 	int const tile = HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_SMALL_BRIDGES].FirstTile + HalfCliff::Small_Bridge((int)road.Is, is_along_x, is_wooden);
 	for (int n = 0; n < cells; n++) {
 		RMGPlace::Set_Tile(at + Cell(n % width, n / width), tile, n);

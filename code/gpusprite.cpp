@@ -40,6 +40,7 @@
 // slots and band tables are held per mode, so neither cache can serve the other mode's table.
 
 #include "gpusprite.h"
+#include "vfxdemo.h"
 #include "gpucfx.h"
 #include "gpuspritebatch.h"
 #include "groundblock.h"
@@ -47,6 +48,7 @@
 #include "renderinterp.h"
 #include "sunshadow.h"
 #include "frameprof.h"
+#include "mainthread.h"
 #include "tunnelroof.h"
 
 #include <cassert>
@@ -90,6 +92,7 @@ static bool _VoxLitBake = false;	// This bake may hand GPU voxel vehicles to the
 
 void GpuSprite_Set_Light_Frame(bool on)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Light_Frame");
 	_LightFrame = on;
 }
 
@@ -100,6 +103,7 @@ bool GpuSprite_Light_Frame(void)
 
 void GpuSprite_Set_Object_Light(bool on, float gain_r, float gain_g, float gain_b)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Object_Light");
 	_ObjLightOn = on;
 	_ObjLightGain[0] = on ? gain_r : 0.0f;
 	_ObjLightGain[1] = on ? gain_g : 0.0f;
@@ -111,6 +115,7 @@ void GpuSprite_Set_Object_Light(bool on, float gain_r, float gain_g, float gain_
 
 void GpuSprite_Set_Mirror(bool on, int row)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Mirror");
 	_MirrorOn = on;
 	_MirrorRow = row;
 }
@@ -129,6 +134,7 @@ static bool _CopyOnly = false;		// GpuSprite_Set_Copy_Only.
 
 void GpuSprite_Set_Copy_Only(bool on)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Copy_Only");
 	_CopyOnly = on;
 }
 
@@ -140,6 +146,7 @@ static int _AirPush = 0;
 
 void GpuSprite_Set_Air_Cover(bool on, int row, int zadjust, int push)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Air_Cover");
 	_AirCoverOn = on;
 	_AirRow = row;
 	_AirZ = zadjust;
@@ -161,6 +168,7 @@ static int const WARP_TAG_MAX = 65536;
 
 void GpuSprite_Set_Warp(float const * screen8, float const * local8)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Warp");
 	_WarpCurrent = -1;
 	if (screen8 == nullptr || local8 == nullptr || int(_WarpTags.size()) >= WARP_TAG_MAX) {
 		return;
@@ -180,12 +188,14 @@ void GpuSprite_Clear_Warp(void)
 
 void GpuSprite_Set_Sun_Shade(float deficit)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Sun_Shade");
 	_SunShade = std::clamp(deficit, 0.0f, 0.9f);
 }
 
 
 void GpuSprite_Set_Theater_Art(bool on)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Theater_Art");
 	_TheaterArt = on;
 }
 
@@ -218,6 +228,7 @@ int GpuSprite_Add_Roof(float const * deficits, float const * band_lines, float x
 
 void GpuSprite_Set_Roof(float code)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Roof");
 	_Roof = std::max(code, 0.0f);
 }
 
@@ -230,6 +241,7 @@ static int _BlockZ = 0;
 
 void GpuSprite_Set_Block(int cells_x, int cells_y, int x, int y, int height_offset)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Block");
 	bool const is_block = cells_x > 0 && cells_y > 0 && cells_x < 16 && cells_y < 16;
 	_BlockCellsX = is_block ? cells_x : 0;
 	_BlockCellsY = is_block ? cells_y : 0;
@@ -246,6 +258,7 @@ void GpuSprite_Clear_Block(void)
 void GpuSprite_Set_Roof_Fields(bool on, uint16_t light_tex, uint16_t height_tex, uint16_t ao_tex, uint16_t ground_tex,
 	float const * params, float const * classes)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Roof_Fields");
 	_RoofFieldsOn = on && params != nullptr && classes != nullptr;
 	_RoofTex[0] = light_tex;
 	_RoofTex[1] = height_tex;
@@ -261,33 +274,39 @@ void GpuSprite_Set_Roof_Fields(bool on, uint16_t light_tex, uint16_t height_tex,
 
 void GpuSprite_Set_Shadow_Lift(float leptons)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Shadow_Lift");
 	_ShadowLift = std::clamp(leptons, 0.0f, 4096.0f);
 }
 
 
 void GpuSprite_Set_Shadow_Pull(float share)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Shadow_Pull");
 	_ShadowPull = std::clamp(share, -0.25f, 0.25f);
 }
 
 void GpuSprite_Set_Flames_Only(bool on)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Flames_Only");
 	_FlamesOnly = on;
 }
 
 void GpuSprite_Set_Frame_Mix(int next, float share)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Frame_Mix");
 	_MixNext = next;
 	_MixShare = std::clamp(share, 0.0f, 1.0f);
 }
 
 void GpuSprite_Set_Alpha_Shadow(bool on)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Alpha_Shadow");
 	_AlphaShadow = on;
 }
 
 void GpuSprite_Set_Glow(float const * lift, float factor, float dark, bool is_spared)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Glow");
 	for (int c = 0; c < 3; c++) {
 		_Glow[c] = (lift != nullptr) ? std::clamp(lift[c], 0.0f, 1.0f) : 0.0f;
 	}
@@ -297,6 +316,7 @@ void GpuSprite_Set_Glow(float const * lift, float factor, float dark, bool is_sp
 
 void GpuSprite_Set_Waterline(float line_px, float clip_px, bool clip_on, float wet_sheen)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Waterline");
 	_WaterLine = std::clamp(line_px, 0.0f, 64.0f);
 	_WaterClipCode = clip_on ? std::clamp(clip_px + 10.0f, 1.0f, 74.0f) : 0.0f;
 	_WaterWet = std::clamp(wet_sheen, 0.0f, 1.0f);
@@ -304,6 +324,7 @@ void GpuSprite_Set_Waterline(float line_px, float clip_px, bool clip_on, float w
 
 void GpuSprite_Set_Object_Light_Dir(float x, float y, float z, float share)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Object_Light_Dir");
 	_ObjLightDir[0] = x;
 	_ObjLightDir[1] = y;
 	_ObjLightDir[2] = z;
@@ -324,6 +345,7 @@ static int _TibHeight = 0;
 
 void GpuSprite_Set_Tiberium_Fallout(float intensity, float blue_share, int top, int height)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Tiberium_Fallout");
 	_TibFallout = std::clamp(intensity, 0.0f, 1.0f);
 	_TibBlue = std::clamp(blue_share, 0.0f, 1.0f);
 	_TibTop = (_TibFallout > 0.0f) ? top : 0;
@@ -332,6 +354,7 @@ void GpuSprite_Set_Tiberium_Fallout(float intensity, float blue_share, int top, 
 
 void GpuSprite_Set_Surface_Tint(float r, float g, float b)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Surface_Tint");
 	_WxTint[0] = (r > 0.5f) ? ((r < 1.5f) ? r : 1.5f) : 0.5f;
 	_WxTint[1] = (g > 0.5f) ? ((g < 1.5f) ? g : 1.5f) : 0.5f;
 	_WxTint[2] = (b > 0.5f) ? ((b < 1.5f) ? b : 1.5f) : 0.5f;
@@ -339,6 +362,7 @@ void GpuSprite_Set_Surface_Tint(float r, float g, float b)
 
 void GpuSprite_Set_Surface_Weather(float wet, float rain, float snow, float dust, float ambient, float clock)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Surface_Weather");
 	_WxState[0] = (wet > 0.0f) ? ((wet < 1.0f) ? wet : 1.0f) : 0.0f;
 	_WxState[1] = (rain > 0.0f) ? ((rain < 1.0f) ? rain : 1.0f) : 0.0f;
 	_WxState[2] = (snow > 0.0f) ? ((snow < 1.0f) ? snow : 1.0f) : 0.0f;
@@ -351,6 +375,7 @@ static float _IonState[4] = { 0.0f, 0.0f, 0.0f, 0.0f };	// On (the storm 0 .. 2,
 
 void GpuSprite_Set_Ion_Radiance(float storm, bool calm, float seconds)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Ion_Radiance");
 	float const k = calm ? 0.0f : ((storm > 0.0f) ? ((storm < 2.0f) ? storm : 2.0f) : 0.0f);
 	float const level = (k < 1.0f) ? k : 1.0f;
 	_IonState[0] = k;
@@ -363,6 +388,7 @@ static float _IonSheen[3] = { 0.55f, 0.45f, 1.0f };
 
 void GpuSprite_Set_Ion_Sheen(float r, float g, float b)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Ion_Sheen");
 	_IonSheen[0] = r;
 	_IonSheen[1] = g;
 	_IonSheen[2] = b;
@@ -370,6 +396,7 @@ void GpuSprite_Set_Ion_Sheen(float r, float g, float b)
 
 void GpuSprite_Set_Weathering_State(WeatheringState const & state)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Weathering_State");
 	_WxCurrent.active = state.active;
 	_WxCurrent.top = state.active ? state.top : 0;
 	_WxCurrent.height = state.active ? state.height : 0;
@@ -384,11 +411,13 @@ static bool _MirrorOnly = false;		// GpuSprite_Set_Mirror_Only.
 
 void GpuSprite_Set_Deck(int kind)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Deck");
 	_DeckCurrent = uint8_t(kind);
 }
 
 void GpuSprite_Set_Mirror_Only(bool on)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Mirror_Only");
 	_MirrorOnly = on;
 }
 
@@ -419,6 +448,7 @@ static int _ApronZDelta = 0;
 
 void GpuSprite_Set_Apron(bool on, int row0, int row1, int x0, float slope, int z_delta)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Apron");
 	_ApronOn = on && row1 >= row0;
 	_ApronRow0 = row0;
 	_ApronRow1 = row1;
@@ -436,6 +466,7 @@ static bool _BodyFrontOn = false;
 
 void GpuSprite_Begin_Body_Key(void)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Begin_Body_Key");
 	_BodyKeyOn = true;
 	_BodyKeyRecord = -1;
 	_BodyFrontRecord = -1;
@@ -443,6 +474,7 @@ void GpuSprite_Begin_Body_Key(void)
 
 void GpuSprite_Set_Body_Front(bool on)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Body_Front");
 	_BodyFrontOn = on && _BodyFrontRecord >= 0;
 }
 
@@ -461,6 +493,7 @@ static int const DMG_TAG_MAX = 65536;
 
 void GpuSprite_Set_Damage(float const * params, float build, float build_glow, float const * span)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Damage");
 	_DmgCurrent = -1;
 	if (params == nullptr || int(_DmgTags.size()) >= DMG_TAG_MAX) {
 		return;
@@ -487,6 +520,7 @@ static bool _DarkLamps = false;
 
 void GpuSprite_Set_Emissive_Scene(bool on, float dark)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Emissive_Scene");
 	_EmOn = on;
 	_EmDark = on ? ((dark > 0.0f) ? ((dark < 1.0f) ? dark : 1.0f) : 0.0f) : 0.0f;
 }
@@ -498,6 +532,7 @@ float GpuSprite_Emissive_Dark(void)
 
 void GpuSprite_Set_Emissive(float level, bool lamp)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Emissive");
 	_EmLevel = (_EmOn && level > 0.0f) ? ((level < 1.0f) ? level : 1.0f) : 0.0f;
 	_EmLamp = lamp;
 	if (level <= 0.0f) {
@@ -507,6 +542,7 @@ void GpuSprite_Set_Emissive(float level, bool lamp)
 
 void GpuSprite_Set_Dark_Lamps(bool dark)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Dark_Lamps");
 	_DarkLamps = dark;
 }
 
@@ -514,6 +550,7 @@ static bool _BldAnim = false;
 
 void GpuSprite_Set_Building_Anim(bool on)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Building_Anim");
 	_BldAnim = on;
 }
 
@@ -523,12 +560,14 @@ static bool _SignPaced = false;
 
 void GpuSprite_Set_Sign_Defer(bool on, int next_frame)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Sign_Defer");
 	_SignDefer = on;
 	_SignDeferNext = on ? next_frame : -1;
 }
 
 void GpuSprite_Set_Sign_Paced(bool on)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Sign_Paced");
 	_SignPaced = on;
 }
 
@@ -537,6 +576,7 @@ static GpuSunState _Sun;
 
 void GpuSprite_Set_Sun(bool on, GpuSunState const & sun)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Sun");
 	_SunOn = on && sun.Strength > 0.0f;
 	_Sun = sun;
 }
@@ -566,6 +606,7 @@ static int _ProjShadowFrame = 0;
 
 void GpuSprite_Set_Painted_Shadow(float darkness, float stretch, float snow_day)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Painted_Shadow");
 	_ShadowDark = std::clamp(darkness, 0.05f, 0.8f);
 	_ShadowReach = std::clamp((stretch - 1.0f) * PAINTED_SHADOW_LENGTH_SHARE, 0.0f, 0.25f);
 	_ShadowStretch = std::clamp(stretch, ProjShadowMath::MIN_STRETCH, ProjShadowMath::MAX_STRETCH);
@@ -581,6 +622,7 @@ void GpuSprite_Get_Painted_Shadow(float & darkness, float & stretch, float & sno
 
 void GpuSprite_Set_Projected_Shadow(ShapeSet const * body_shape, int body_frame)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Projected_Shadow");
 	_ProjShadowShape = body_shape;
 	_ProjShadowFrame = (body_shape != nullptr) ? body_frame : 0;
 }
@@ -601,6 +643,7 @@ static int _CastShadowScope = 0;
 
 void GpuSprite_Set_Cast_Shadows(bool on)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Cast_Shadows");
 	_CastShadows = on;
 	_CastShadowScope = 0;
 }
@@ -634,6 +677,7 @@ static int const FX_TAG_MAX = 16384;
 
 void GpuSprite_Set_Fx(int kind, float p0, float p1, float p2)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Fx");
 	_FxCurrent = -1;
 	if (kind <= 0 || int(_FxTags.size()) >= FX_TAG_MAX) {
 		return;
@@ -704,6 +748,7 @@ bool GpuSprite_Fx_Frame_Is_Set(void)
 
 void GpuSprite_Set_Fx_Frame(float const * values)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Fx_Frame");
 	if (values != nullptr) {
 		std::memcpy(_FxFrame, values, sizeof(_FxFrame));
 		_FxFrameSet = true;
@@ -720,6 +765,7 @@ static int _CastSetCount = 0;
 
 void GpuSprite_Set_Light_Casters(int count, GpuLightCaster const * casters)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Light_Casters");
 	_CastSetFirst = -1;
 	_CastSetCount = 0;
 	if (count <= 0 || casters == nullptr || int(_CastDescs.size()) + count > GpuLightLook::CAST_MAX) {
@@ -741,6 +787,7 @@ void GpuSprite_Set_Light_Casters(int count, GpuLightCaster const * casters)
 static float _HiddenCode = 0.0f;					// Outline code for the records being made now (0: none).
 static bool _HiddenBuried = false;
 static bool _MeshTookOutline = false;
+static bool _BakedMeshReveal = false;
 struct GpuGroundMark
 {
 	float X, Y, RX;		// Centre and half width, tactical view pixels.
@@ -765,6 +812,7 @@ static float Hidden_Overlay_Code(int kind, float fade, float r, float g, float b
 
 void GpuSprite_Set_Hidden_Outline(float fade, float r, float g, float b, bool reveal_buried)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Hidden_Outline");
 	_HiddenCode = GpuSprite_Skip_Cpu ? Hidden_Overlay_Code(0, fade, r, g, b) : 0.0f;
 	_HiddenBuried = (_HiddenCode > 0.0f) && reveal_buried;
 	_MeshTookOutline = false;
@@ -789,6 +837,20 @@ bool GpuSprite_Hidden_Outline_Open(void)
 	return _HiddenCode > 0.0f;
 }
 
+bool GpuSprite_Mesh_Took_Outline(void)
+{
+	return _MeshTookOutline;
+}
+
+bool GpuSprite_Baked_Mesh_Reveal(void)
+{
+#if OPENTS_GPU_TERRAIN
+	return _BakedMeshReveal && GpuSprite_Skip_Cpu && GpuTerrain_True_Colour_Frame() && GpuTerrain_World_Depth_Sampleable();
+#else
+	return false;
+#endif
+}
+
 // The line round selected units (gpusprite.h GpuSprite_Set_Select_Outline): overlay code kind 3, 4:4:4 colour and the unit's place in the order << 12.
 static float _SelectCode = 0.0f;
 static float _SelectRgb[3] = {};
@@ -797,6 +859,7 @@ static int const SELECT_PLACES = 255;		// The mask's alpha has room for this man
 
 void GpuSprite_Set_Select_Outline(unsigned rgb)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Select_Outline");
 	if (!GpuSprite_Skip_Cpu) {
 		return;
 	}
@@ -841,6 +904,7 @@ static int _OutlineKeyBias = 0;
 
 void GpuSprite_Set_Outline_Only(bool on, int key_bias)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Outline_Only");
 	_OutlineOnly = on;
 	_OutlineKeyBias = on ? key_bias : 0;
 }
@@ -850,6 +914,7 @@ static float _GhostCode = 0.0f;
 
 void GpuSprite_Set_Ghost(float fade, float r, float g, float b)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_Ghost");
 	_GhostCode = GpuSprite_Skip_Cpu ? Hidden_Overlay_Code(2, fade, r, g, b) : 0.0f;
 }
 
@@ -894,7 +959,6 @@ void GpuSprite_Add_Ground_Mark(float x, float y, float rx, float r, float g, flo
 #include "draw.h"
 #include "gpucompare.h"
 #include "gpumesh.h"
-#include "gpuvoxel.h"
 #include "hdpictures.h"
 #include "lightcon.h"
 #include "modemaps.h"
@@ -911,7 +975,7 @@ void GpuSprite_Add_Ground_Mark(float x, float y, float rx, float r, float g, flo
 #include "growthlight.h"
 #include "stbuffer.h"
 #include "surface.h"
-#include "voxtc.h"
+#include "isoviewup.h"
 #include "waterline.h"
 #include "zbuffer.h"
 #include "veinramp.h"
@@ -1086,12 +1150,6 @@ struct SpriteRecord
 	int ProjBodyX = 0;
 	int ProjBodyY = 0;
 	float ObjDir[4] = { 0.0f, 0.0f, 0.0f, 0.0f };	// GpuSprite_Set_Object_Light_Dir.
-	int VoxTcX = 0, VoxTcY = 0;					// True-colour voxel twin on the voxel page (true-colour frames only),
-	int VoxTcQuad = -1;							// in this quadrant (-1: none),
-	uint32_t VoxTcGeneration = 0;				// placed in this generation of it.
-	int GpuVoxJob = -1;							// GPU voxels (gpuvoxel.h): the image is this job's, made on the GPU;
-	int GpuVoxSrcX = 0, GpuVoxSrcY = 0;			// its top left in the job's source space.
-	bool GpuVoxDepth = false;					// Writes per-pixel depth (gpuvoxel.h GpuVoxel_Set_Depth).
 	float WaterLine = 0.0f;						// GpuSprite_Set_Waterline: tactical pixels over the vehicle's base, 0 none.
 	float WaterClipCode = 0.0f;					// > 0.5: clips GPU voxel pixels below (WaterClipCode - 10.0) px.
 	float WaterWet = 0.0f;						// 0..1: wet hull sheen on marine -> land exit.
@@ -1435,14 +1493,34 @@ bgfx::UniformHandle _WorldDepthSampler = BGFX_INVALID_HANDLE;	// s_worldDepth: t
  */
 bgfx::UniformHandle _MatSampler = BGFX_INVALID_HANDLE;		// s_spriteMat
 bgfx::UniformHandle _SpriteMat = BGFX_INVALID_HANDLE;		// u_spriteMat
-bgfx::UniformHandle _VoxDepthSampler = BGFX_INVALID_HANDLE;	// s_voxDepth (slot 11: GPU voxel depth page on VoxDepth/overlay/air draws; GpuDepth R8 atlas or _DepthDummy otherwise)
+bgfx::UniformHandle _VoxDepthSampler = BGFX_INVALID_HANDLE;	// s_spriteDepth (slot 11: GpuDepth R8 atlas or _DepthDummy)
 bgfx::TextureHandle _DepthDummy = BGFX_INVALID_HANDLE;		// 1x1 zero R8 fallback when GpuDepth_Atlas_Texture() is invalid.
+struct DepthFrameKey
+{
+	tc32::TcFrameRT const * Frame = nullptr;
+	tc32::TcSprite const * Sprite = nullptr;
+	int FrameIndex = 0;
+	bool operator==(DepthFrameKey const & o) const
+	{
+		return Frame == o.Frame && Sprite == o.Sprite && FrameIndex == o.FrameIndex;
+	}
+};
+struct DepthFrameKeyHash
+{
+	size_t operator()(DepthFrameKey const & k) const
+	{
+		size_t h = reinterpret_cast<uintptr_t>(k.Frame);
+		h = (h * 0x9E3779B97F4A7C15ull) ^ reinterpret_cast<uintptr_t>(k.Sprite);
+		h ^= size_t(uint32_t(k.FrameIndex)) + 0x9E3779B9u + (h << 6) + (h >> 2);
+		return h;
+	}
+};
 struct DepthFrameCacheEntry
 {
 	bool Valid = false;
 	GpuDepthFrameInfo Info;
 };
-std::unordered_map<std::string, DepthFrameCacheEntry> _DepthFrameCache;
+std::unordered_map<DepthFrameKey, DepthFrameCacheEntry, DepthFrameKeyHash> _DepthFrameCache;
 bgfx::TextureHandle _MatPage = BGFX_INVALID_HANDLE;
 uint8_t const * _PendingMat = nullptr;						// Texels for the next Place_Pixels (w x h, RGBA8), or none.
 int _PendingMatW = 0;
@@ -1450,8 +1528,7 @@ int _PendingMatH = 0;
 int _PendingMatId = 0;										// Their material id.
 bgfx::UniformHandle _SpriteUnit = BGFX_INVALID_HANDLE;		// u_spriteUnit
 bgfx::UniformHandle _SpriteSun = BGFX_INVALID_HANDLE;		// u_spriteSun
-bgfx::UniformHandle _VoxHiSampler = BGFX_INVALID_HANDLE;	// s_voxHi (gpuvoxel.h GpuVoxel_Hi_Page)
-bgfx::UniformHandle _SpriteVoxHi = BGFX_INVALID_HANDLE;		// u_spriteVoxHi
+bgfx::UniformHandle _SpriteVoxHi = BGFX_INVALID_HANDLE;		// u_spriteVoxHi (w = depth-only pass flag)
 // Tunnel roofs (fs_gpusprite.sc): the terrain's cell light, heights and ambient darkening; its ground field rides on s_worldDepth.
 bgfx::UniformHandle _RoofLightSampler = BGFX_INVALID_HANDLE;	// s_roofLight
 bgfx::UniformHandle _RoofHeightSampler = BGFX_INVALID_HANDLE;	// s_roofHeight
@@ -1686,7 +1763,6 @@ bool _Recording = false;						// Between Begin_Frame and End_Recording of a worl
 bool _RenderEnded = false;						// The render that recorded the frame has returned.
 bool _Baked = false;							// _Vertices.. hold the emitted frame, not yet drawn.
 bool _BakedCapture = false;
-bool _BakedMeshReveal = false;
 bool _BakedNewFrame = false;
 int _BakedUiBatchStart = -1;
 int _BakedW = 0;
@@ -1971,8 +2047,9 @@ void Resize_Tc_Atlas(int size)
 static int64_t Free_Card_Memory(void)
 {
 	bgfx::Stats const * const stats = bgfx::getStats();
-	bool const is_known = stats != nullptr && stats->gpuMemoryMax > 0 && stats->gpuMemoryUsed >= 0;
-	return is_known ? std::max<int64_t>(0, stats->gpuMemoryMax - stats->gpuMemoryUsed) : -1;
+	int64_t const eff_max = (stats != nullptr) ? MemStats::Effective_Card_Budget_Signed(stats->gpuMemoryMax) : 0;
+	bool const is_known = stats != nullptr && eff_max > 0 && stats->gpuMemoryUsed >= 0;
+	return is_known ? std::max<int64_t>(0, eff_max - stats->gpuMemoryUsed) : -1;
 }
 
 
@@ -2105,9 +2182,6 @@ bool Ensure_True_Colour_Resources(void)
 }
 
 
-void Voxel_Tc_Release(void);	// True-colour voxel page (below Mark_Coverage).
-
-
 void Release_True_Colour_Resources(void)
 {
 	if (bgfx::isValid(_TcAtlas)) {
@@ -2130,7 +2204,6 @@ void Release_True_Colour_Resources(void)
 	std::unordered_map<tc32::TcFrameRT const *, AtlasEntry>().swap(_TcCache);
 	Reset_Tc_Slots();
 	std::vector<uint32_t>().swap(_TrueColourScratch);
-	Voxel_Tc_Release();
 }
 
 
@@ -3262,13 +3335,8 @@ bool Resolve_Tc_Depth(SpriteRecord const & rec, GpuDepthFrameInfo & out_info)
 	if (rec.TcSpritePtr == nullptr || rec.TcFrame == nullptr || !bgfx::isValid(GpuDepth_Atlas_Texture())) {
 		return false;
 	}
-	std::string const & raw_name = rec.TcSpritePtr->name;
-	tc32::Tc32File const & file = rec.TcSpritePtr->file;
-	static std::string cache_key;
-	cache_key.assign(raw_name);
-	cache_key.push_back('#');
-	cache_key.append(std::to_string(rec.Frame));
-	auto const [it, is_new] = _DepthFrameCache.try_emplace(cache_key);
+	DepthFrameKey const key{ rec.TcFrame, rec.TcSpritePtr, rec.Frame };
+	auto const [it, is_new] = _DepthFrameCache.try_emplace(key);
 	if (!is_new) {
 		if (!it->second.Valid) {
 			return false;
@@ -3276,6 +3344,8 @@ bool Resolve_Tc_Depth(SpriteRecord const & rec, GpuDepthFrameInfo & out_info)
 		out_info = it->second.Info;
 		return true;
 	}
+	std::string const & raw_name = rec.TcSpritePtr->name;
+	tc32::Tc32File const & file = rec.TcSpritePtr->file;
 	size_t const slash = raw_name.find_last_of("\\/");
 	std::string stem = (slash != std::string::npos) ? raw_name.substr(slash + 1) : raw_name;
 	if (stem.size() > 5) {
@@ -3418,340 +3488,6 @@ void Mark_Coverage(int x0, int y0, int x1, int y1, bool drawn, int kind)
 }
 
 
-/*
- * True-colour voxel images (modernization/docs/true_32bit_colour.md section 2, voxtc.h). One
- * RGBA8 page in four quadrants, kept across frames, made on the first true-colour frame that
- * places an image and released with the other true-colour resources: 64 MB of GPU memory and
- * nothing of it kept in the process. Texel: R = the voxel's own colour index (the colour table
- * slot turns it into the drawer's colour, house remap, tint and level included, as for any
- * 8-bit image), G and B = its continuous shade as 3.13 fixed point (high, low byte), A = 255
- * where drawn. Images are keyed by the CPU voxel cache's key (cached voxels, gpusprite.h
- * GpuSprite_Voxel_Tc_Next) or by content (Bit_Blit blocks: uncached voxels and the turret
- * compositor). When the quadrant being filled is full, another with room is tried, then the
- * quadrant used least recently (and by no record of this frame) is emptied. Records carry the
- * generation of their quadrant, so a record whose quadrant was emptied since is drawn from its
- * 8-bit image instead.
- */
-int const VOXTC_PAGE = 4096;
-int const VOXTC_QUADS = 4;
-int const VOXTC_QUAD = VOXTC_PAGE / 2;
-
-struct VoxTcPlace
-{
-	int X = 0, Y = 0, W = 0, H = 0;
-	int Quad = -1;
-	uint32_t Generation = 0;
-};
-
-struct VoxTcQuadrant
-{
-	GpuShelfPacker Packer;
-	uint32_t Generation = 1;
-	uint32_t LastUsed = 0;
-};
-
-struct VoxTcStats
-{
-	uint32_t Attached = 0;						// Records given a true-colour twin.
-	uint32_t Drawn = 0;							// Records drawn from it.
-	uint32_t Uploads = 0;
-	uint64_t UploadBytes = 0;
-	uint32_t Failed = 0;						// No room even after emptying a quadrant.
-	uint32_t Evictions = 0;						// Quadrants emptied.
-};
-
-bgfx::UniformHandle _VoxTcSampler = BGFX_INVALID_HANDLE;
-bgfx::TextureHandle _VoxTcPage = BGFX_INVALID_HANDLE;
-bool _VoxTcComputeWrite = false;				// The page takes compute writes (GPU voxels, gpuvoxel.h).
-int _VoxTcTwinQuads = VOXTC_QUADS;				// Quadrants twins may use; the last is the GPU voxels' when they can write it.
-VoxTcQuadrant _VoxTcQuads[VOXTC_QUADS];
-int _VoxTcCurrent = 0;
-std::unordered_map<uint64_t, VoxTcPlace> _VoxTcPlaced;
-uint32_t _VoxTcSerial = 1;						// Frames recorded (GpuSprite_Begin_Frame).
-std::vector<uint32_t> _VoxTcTexels;
-std::vector<uint16_t> _VoxTcScratch;
-uint64_t _VoxTcPendingKey = 0;					// GpuSprite_Voxel_Tc_Next, for the next Record_Rle.
-uint16_t const * _VoxTcPendingPixels = nullptr;
-uint8_t const * _VoxTcPendingNormals = nullptr;		// Their view-space normal codes, or none.
-std::vector<uint8_t> _VoxTcScratchNormals;
-int _VoxTcPendingW = 0;
-int _VoxTcPendingH = 0;
-VoxTcStats _VoxTcStats;
-
-
-void Voxel_Tc_Reset_Quadrants(void)
-{
-	for (int q = 0; q < VOXTC_QUADS; ++q) {
-		_VoxTcQuads[q].Packer.Init(VOXTC_QUAD, VOXTC_QUAD, 1);
-		_VoxTcQuads[q].Generation++;
-		_VoxTcQuads[q].LastUsed = 0;
-	}
-	_VoxTcCurrent = 0;
-	_VoxTcPlaced.clear();
-}
-
-
-void Voxel_Tc_Release(void)
-{
-	if (bgfx::isValid(_VoxTcPage)) {
-		bgfx::destroy(_VoxTcPage);
-	}
-	_VoxTcPage = BGFX_INVALID_HANDLE;
-	Voxel_Tc_Reset_Quadrants();
-	std::unordered_map<uint64_t, VoxTcPlace>().swap(_VoxTcPlaced);
-	std::vector<uint32_t>().swap(_VoxTcTexels);
-	std::vector<uint16_t>().swap(_VoxTcScratch);
-	std::vector<uint8_t>().swap(_VoxTcScratchNormals);
-	_VoxTcPendingKey = 0;
-	_VoxTcPendingPixels = nullptr;
-	_VoxTcPendingNormals = nullptr;
-}
-
-
-bool Voxel_Tc_Ensure_Page(void)
-{
-	if (bgfx::isValid(_VoxTcPage)) {
-		return true;
-	}
-	if (!_TrueColourSupported) {
-		return false;
-	}
-	uint64_t point = BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
-	/*
-	 * GPU voxels (gpuvoxel.h): where compute can write RGBA8 images, the page takes those writes
-	 * too, and its last quadrant is kept for the images the GPU makes each frame (twins use the
-	 * other three).
-	 */
-	bgfx::Caps const * caps = bgfx::getCaps();
-	_VoxTcComputeWrite = caps != nullptr && (caps->supported & BGFX_CAPS_COMPUTE) != 0
-		&& (caps->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_IMAGE_WRITE) != 0;
-	if (_VoxTcComputeWrite) {
-		point |= BGFX_TEXTURE_COMPUTE_WRITE;
-	}
-	_VoxTcPage = bgfx::createTexture2D(uint16_t(VOXTC_PAGE), uint16_t(VOXTC_PAGE), false, 1, bgfx::TextureFormat::RGBA8, point);
-	if (!bgfx::isValid(_VoxTcPage) && _VoxTcComputeWrite) {
-		_VoxTcComputeWrite = false;
-		point &= ~uint64_t(BGFX_TEXTURE_COMPUTE_WRITE);
-		_VoxTcPage = bgfx::createTexture2D(uint16_t(VOXTC_PAGE), uint16_t(VOXTC_PAGE), false, 1, bgfx::TextureFormat::RGBA8, point);
-	}
-	_VoxTcTwinQuads = _VoxTcComputeWrite ? VOXTC_QUADS - 1 : VOXTC_QUADS;
-	Voxel_Tc_Reset_Quadrants();
-	return bgfx::isValid(_VoxTcPage);
-}
-
-
-/// <summary>
-/// Finds room for w x h texels: in the quadrant being filled, else in another with room, else
-/// in the quadrant used least recently, emptied, provided no record of this frame uses it.
-/// </summary>
-bool Voxel_Tc_Alloc(int w, int h, int & quad, int & x, int & y)
-{
-	if (w <= 0 || h <= 0 || w > VOXTC_QUAD || h > VOXTC_QUAD) {
-		return false;
-	}
-	for (int i = 0; i < _VoxTcTwinQuads; ++i) {
-		int const q = (_VoxTcCurrent + i) % _VoxTcTwinQuads;
-		if (_VoxTcQuads[q].Packer.Alloc(w, h, x, y)) {
-			_VoxTcCurrent = q;
-			quad = q;
-			return true;
-		}
-	}
-	int victim = -1;
-	uint32_t oldest = 0xFFFFFFFFu;
-	for (int q = 0; q < _VoxTcTwinQuads; ++q) {
-		if (_VoxTcQuads[q].LastUsed != _VoxTcSerial && _VoxTcQuads[q].LastUsed < oldest) {
-			oldest = _VoxTcQuads[q].LastUsed;
-			victim = q;
-		}
-	}
-	if (victim < 0) {
-		return false;
-	}
-	VoxTcQuadrant & vq = _VoxTcQuads[victim];
-	vq.Packer.Reset();
-	vq.Generation++;
-	for (auto it = _VoxTcPlaced.begin(); it != _VoxTcPlaced.end();) {
-		if (it->second.Quad == victim) {
-			it = _VoxTcPlaced.erase(it);
-		} else {
-			++it;
-		}
-	}
-	_VoxTcStats.Evictions++;
-	_VoxTcCurrent = victim;
-	if (!vq.Packer.Alloc(w, h, x, y)) {
-		return false;
-	}
-	quad = victim;
-	return true;
-}
-
-
-bool Voxel_Tc_Resident(uint64_t key, int w, int h, VoxTcPlace * out)
-{
-	auto const it = _VoxTcPlaced.find(key);
-	if (it == _VoxTcPlaced.end()) {
-		return false;
-	}
-	VoxTcPlace const & p = it->second;
-	if (p.W != w || p.H != h || p.Quad < 0 || p.Quad >= VOXTC_QUADS || _VoxTcQuads[p.Quad].Generation != p.Generation || !bgfx::isValid(_VoxTcPage)) {
-		return false;
-	}
-	if (out != nullptr) {
-		*out = p;
-	}
-	return true;
-}
-
-
-/// <summary>
-/// Gives a record the true-colour twin kept under key, placing pixels (w x h, colour index |
-/// shade code << 8, 0 transparent) on the voxel page first if it is not there yet.
-/// </summary>
-bool Voxel_Tc_Place(uint64_t key, uint16_t const * pixels, int w, int h, SpriteRecord & rec, uint8_t const * normals = nullptr)
-{
-	VoxTcPlace place;
-	if (!Voxel_Tc_Resident(key, w, h, &place)) {
-		if (pixels == nullptr || !Voxel_Tc_Ensure_Page()) {
-			return false;
-		}
-		int quad = -1;
-		int x = 0;
-		int y = 0;
-		if (!Voxel_Tc_Alloc(w, h, quad, x, y)) {
-			_VoxTcStats.Failed++;
-			return false;
-		}
-		uint16_t const * const scale = VoxelTc::Scale_Table();
-		size_t const count = size_t(w) * size_t(h);
-		_VoxTcTexels.resize(count);
-		for (size_t i = 0; i < count; ++i) {
-			uint32_t const v = pixels[i];
-			uint32_t const colour = v & 0xFFu;
-			if (colour == 0) {
-				_VoxTcTexels[i] = 0;
-			} else {
-				uint32_t const s = scale[v >> 8];
-				/*
-				 * Alpha: the voxel's view-space normal code (voxtc.h NormalViewCode, 0 = none),
-				 * read only by the direction-aware light (fs_gpusprite.sc); coverage is the
-				 * colour index, as before.
-				 */
-				uint32_t const n = (normals != nullptr) ? uint32_t(normals[i]) : 0u;
-				_VoxTcTexels[i] = colour | ((s >> 8) << 8) | ((s & 0xFFu) << 16) | (n << 24);
-			}
-		}
-		place.X = x + (quad % 2) * VOXTC_QUAD;
-		place.Y = y + (quad / 2) * VOXTC_QUAD;
-		place.W = w;
-		place.H = h;
-		place.Quad = quad;
-		place.Generation = _VoxTcQuads[quad].Generation;
-		bgfx::updateTexture2D(_VoxTcPage, 0, 0, uint16_t(place.X), uint16_t(place.Y), uint16_t(w), uint16_t(h), bgfx::copy(_VoxTcTexels.data(), uint32_t(count * 4u)));
-		_VoxTcPlaced[key] = place;
-		_VoxTcStats.Uploads++;
-		_VoxTcStats.UploadBytes += uint64_t(count) * 4u;
-	}
-	_VoxTcQuads[place.Quad].LastUsed = _VoxTcSerial;
-	rec.VoxTcX = place.X;
-	rec.VoxTcY = place.Y;
-	rec.VoxTcQuad = place.Quad;
-	rec.VoxTcGeneration = place.Generation;
-	_VoxTcStats.Attached++;
-	return true;
-}
-
-
-/// <summary>
-/// A Bit_Blit block whose source holds true-colour data (voxel draw surface after a render
-/// with a valid plane, or the turret compositor's surface): its twin of the same clipped area,
-/// keyed by content.
-/// </summary>
-void Voxel_Tc_Attach_Surface(SpriteRecord & rec, Surface const & source, Rect const & area)
-{
-	if (area.Width <= 0 || area.Height <= 0 || area.Width > VOXTC_QUAD || area.Height > VOXTC_QUAD) {
-		return;
-	}
-	size_t const count = size_t(area.Width) * size_t(area.Height);
-	_VoxTcScratch.resize(count);
-	_VoxTcScratchNormals.resize(count);
-	if (!VoxelTc::Build_Image(source, area, _VoxTcScratch.data(), _VoxTcScratchNormals.data())) {
-		return;
-	}
-	uint64_t const seed = Content_Seed(area.Width, area.Height, false) ^ 0x566F78546300ull ^ (uint64_t(VoxelTc::PaletteSerial) << 40);
-	uint64_t key = Hash_Bytes(_VoxTcScratch.data(), count * sizeof(uint16_t), seed);
-	key = Hash_Bytes(_VoxTcScratchNormals.data(), count, key);	// The same colours with other normals are another image.
-	Voxel_Tc_Place(key, _VoxTcScratch.data(), area.Width, area.Height, rec, _VoxTcScratchNormals.data());
-}
-
-
-/// <summary>
-/// The cached voxel image just recorded takes the twin GpuSprite_Voxel_Tc_Next announced.
-/// </summary>
-void Voxel_Tc_Attach_Pending(SpriteRecord & rec, int w, int h)
-{
-	uint64_t const key = _VoxTcPendingKey;
-	uint16_t const * const pixels = _VoxTcPendingPixels;
-	uint8_t const * const normals = _VoxTcPendingNormals;
-	bool const fits = _VoxTcPendingW == w && _VoxTcPendingH == h;
-	_VoxTcPendingKey = 0;
-	_VoxTcPendingPixels = nullptr;
-	_VoxTcPendingNormals = nullptr;
-	if (key != 0 && fits) {
-		Voxel_Tc_Place(key, pixels, w, h, rec, normals);
-	}
-}
-
-
-/// <summary>
-/// At emit: may this record be drawn from its true-colour twin (its quadrant not emptied since)?
-/// </summary>
-bool Voxel_Tc_Usable(SpriteRecord const & rec)
-{
-	if (rec.VoxTcQuad < 0 || rec.VoxTcQuad >= VOXTC_QUADS || !bgfx::isValid(_VoxTcPage)) {
-		return false;
-	}
-	VoxTcQuadrant & q = _VoxTcQuads[rec.VoxTcQuad];
-	if (q.Generation != rec.VoxTcGeneration) {
-		return false;
-	}
-	q.LastUsed = _VoxTcSerial;
-	return true;
-}
-
-
-/// <summary>
-/// One [GPUSPRITE_VOXTC] line with the [GPUSPRITE_STATS] line (world view on, every 256 drawn
-/// frames), then the counters start again.
-/// </summary>
-void Voxel_Tc_Log(void)
-{
-	if (GpuTerrain_World_View_Active() && (_VoxTcStats.Attached > 0 || bgfx::isValid(_VoxTcPage))) {
-		DebugString("[GPUSPRITE_VOXTC] attached=%u drawn=%u uploads=%u upload_kb=%u failed=%u quadrant_evictions=%u placed=%u; cpu_cache images=%u kb=%u/%u hits=%u misses=%u adds=%u evictions=%u\n",
-			_VoxTcStats.Attached,
-			_VoxTcStats.Drawn,
-			_VoxTcStats.Uploads,
-			uint32_t(_VoxTcStats.UploadBytes / 1024u),
-			_VoxTcStats.Failed,
-			_VoxTcStats.Evictions,
-			uint32_t(_VoxTcPlaced.size()),
-			uint32_t(VoxelTcCache.Count()),
-			uint32_t(VoxelTcCache.Used() / 1024u),
-			uint32_t(VoxelTcCache.Capacity() / 1024u),
-			VoxelTcCache.Hits,
-			VoxelTcCache.Misses,
-			VoxelTcCache.Adds,
-			VoxelTcCache.Evictions);
-	}
-	_VoxTcStats = VoxTcStats();
-	VoxelTcCache.Hits = 0;
-	VoxelTcCache.Misses = 0;
-	VoxelTcCache.Adds = 0;
-	VoxelTcCache.Evictions = 0;
-}
-
-
 /// <summary>
 /// Weather on surfaces (GpuSprite_Set_Weathering): fills the ninth parameter texel and packs the
 /// vertical row range plus `(active, flat_pad, heat)` into texel 12 `z` and `w` for opaque
@@ -3808,7 +3544,7 @@ void Emit_Damage(float * data, SpriteRecord const & rec)
 /// </summary>
 void Emit_Apron(float * data, SpriteRecord const & rec)
 {
-	if (!rec.Apron || rec.ZShape == nullptr || rec.Cloak || rec.CloakGroup >= 0 || rec.GpuVoxJob >= 0 || rec.VoxTcQuad >= 0 || _Mode != 1) {
+	if (!rec.Apron || rec.ZShape == nullptr || rec.Cloak || rec.CloakGroup >= 0 || _Mode != 1) {
 		return;
 	}
 	data[11 * 4 + 0] = rec.ApronX0;
@@ -3881,7 +3617,7 @@ void Emit_Tiberium_Fallout(float * data, SpriteRecord const & rec, int image_y, 
 void Emit_Body_Front(float * data, SpriteRecord const & rec)
 {
 	if (rec.FrontOf < 0 || size_t(rec.FrontOf) >= _Records.size() || rec.ZShape != nullptr || rec.Tc32 || rec.Cloak || rec.CloakGroup >= 0
-		|| rec.GpuVoxJob >= 0 || rec.VoxTcQuad >= 0 || _Mode != 1 || data[2 * 4 + 2] != 0.0f || data[2 * 4 + 3] != 0.0f) {
+		|| _Mode != 1 || data[2 * 4 + 2] != 0.0f || data[2 * 4 + 3] != 0.0f) {
 		return;
 	}
 	SpriteRecord const & body = _Records[size_t(rec.FrontOf)];
@@ -4206,8 +3942,7 @@ void Emit_Burn_Flame(SpriteRecord const & rec, float * data, int img_w, int img_
 	float fx_margin, int blend, float id)
 {
 	if (_Mode != 1 || rec.Ui || rec.GhostOnly || rec.Cloak || rec.CloakGroup >= 0
-		|| blend != BLEND_OPAQUE || rec.Weathered || rec.Mode.Warp || rec.Mode.NoTrans
-		|| rec.GpuVoxJob >= 0 || rec.VoxTcQuad >= 0) {
+		|| blend != BLEND_OPAQUE || rec.Weathered || rec.Mode.Warp || rec.Mode.NoTrans) {
 		return;
 	}
 	if (rec.DmgIndex < 0 || size_t(rec.DmgIndex) >= _DmgTags.size()
@@ -5138,23 +4873,6 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		if (placed && (entry.LowestRow < 0 || entry.W <= 0 || entry.H <= 0 || entry.W >= 4096 || entry.H >= 4096)) {
 			return false;
 		}
-	} else if (rec.GpuVoxJob >= 0) {
-		/*
-		 * GPU voxels (gpuvoxel.h): the image is made on the voxel page by this frame's compute
-		 * passes; it has no 8-bit copy. Drawn only on true-colour frames, where it was made.
-		 */
-		int page_x = 0;
-		int page_y = 0;
-		if (!(_Mode == 1 && GpuVoxel_Job_Place(rec.GpuVoxJob, page_x, page_y))) {
-			// A failed job (the object was drawn again on the CPU) or no room this frame (counted by [GPUVOXEL]).
-			_Stats.NotDrawn[ND_PIXELS]++;
-			return false;
-		}
-		entry.X = page_x + rec.GpuVoxSrcX;
-		entry.Y = page_y + rec.GpuVoxSrcY;
-		entry.W = rec.ImageW;
-		entry.H = rec.ImageH;
-		placed = true;
 	} else if (rec.Shape != nullptr) {
 		placed = Ensure_Frame(rec.Shape, rec.Frame, false, entry);
 	} else if (size_t(rec.PixelOffset) + size_t(rec.ImageW) * size_t(rec.ImageH) <= _Pixels.size()) {
@@ -5224,11 +4942,11 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		Emit_Block(data, rec, rec.X, rec.Y, rec.Mode.Blend);
 	}
 	// Building glow: the share in the seventh texel's free z (read only where the image carries structure maps).
-	if (_Mode == 1 && rec.Emis > 0.0f && !rec.ObjLit && !rec.Cloak && rec.CloakGroup < 0 && rec.GpuVoxJob < 0 && rec.VoxTcQuad < 0
+	if (_Mode == 1 && rec.Emis > 0.0f && !rec.ObjLit && !rec.Cloak && rec.CloakGroup < 0
 		&& entry.Mat == GpuMaterialLook::MAT_STRUCTURE) {
 		data[6 * 4 + 2] = rec.Emis;
 	} else if (_Mode == 1 && rec.DarkLamps && rec.Emis <= 0.0f && rec.Mode.Blend == BLEND_OPAQUE
-		&& !rec.Ui && !rec.ObjLit && !rec.Cloak && rec.CloakGroup < 0 && rec.GpuVoxJob < 0 && rec.VoxTcQuad < 0
+		&& !rec.Ui && !rec.ObjLit && !rec.Cloak && rec.CloakGroup < 0
 		&& (rec.FxIndex < 0 || (size_t(rec.FxIndex) < _FxTags.size()
 			&& (_FxTags[size_t(rec.FxIndex)].Kind == GPU_FX_FRAME_BLEND || _FxTags[size_t(rec.FxIndex)].Kind == GPU_FX_FRAME_FADE)))) {
 		data[6 * 4 + 2] = -1.0f;
@@ -5239,45 +4957,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		data[1 * 4 + 3] = -1.0f;	// A quad has no first column: the light is read under each pixel.
 	}
 
-	/*
-	 * True-colour frames: a voxel image with a true-colour twin is drawn from the voxel page
-	 * instead of the 8-bit atlas (p2.w = 2, p0.xy its place there). Same quad, colour table slot,
-	 * light, depth and blend as the 8-bit image it stands for.
-	 */
-	bool const gpu_vox = rec.GpuVoxJob >= 0;	// p0.xy is already its place on the voxel page.
-	if (_Mode == 1 && (gpu_vox || (rec.VoxTcQuad >= 0 && Voxel_Tc_Usable(rec)))) {
-		if (!gpu_vox) {
-			data[0] = float(rec.VoxTcX);
-			data[1] = float(rec.VoxTcY);
-		}
-		data[2 * 4 + 3] = 2.0f;
-		_VoxTcStats.Drawn++;
-		/*
-		 * Smooth vehicles (gpuvoxel.h GpuVoxel_Job_Hi): p0.w = -(1 + x + 4096 y), the place of this record's
-		 * image on the hi page. A GPU voxel record never draws index 0, so p0.w is otherwise 0 here.
-		 */
-		int hi_x = 0;
-		int hi_y = 0;
-		int hi_scale = 0;
-		if (gpu_vox && GpuVoxel_Job_Hi(rec.GpuVoxJob, hi_x, hi_y, hi_scale)) {
-			hi_x += hi_scale * rec.GpuVoxSrcX;
-			hi_y += hi_scale * rec.GpuVoxSrcY;
-			if (hi_x >= 0 && hi_y >= 0 && hi_x < 4096 && hi_y < 4096) {
-				data[0 * 4 + 3] = -float(1 + hi_x + 4096 * hi_y);
-			}
-		}
-		/*
-		 * Direction-aware light (docs/gpu_lighting.md section 17): the object light's direction
-		 * in the free slots: x, y in texel 6 z/w, the share in texel 4 w, signed by the
-		 * direction's z (toward the viewer). Zero share: the gain is used as it is.
-		 */
-		if (rec.ObjLit && rec.ObjDir[3] > 0.0f) {
-			float const share = std::max(rec.ObjDir[3], 1.0e-3f);
-			data[4 * 4 + 3] = (rec.ObjDir[2] < 0.0f) ? -share : share;
-			data[6 * 4 + 2] = rec.ObjDir[0];
-			data[6 * 4 + 3] = rec.ObjDir[1];
-		}
-	} else if (!proj_shadow && _Mode == 1 && rec.ObjLit && rec.ObjDir[3] > 0.0f
+	if (!proj_shadow && _Mode == 1 && rec.ObjLit && rec.ObjDir[3] > 0.0f
 		&& (entry.Mat == GpuMaterialLook::MAT_INFANTRY || entry.Mat == GpuMaterialLook::MAT_UNIT)) {
 		// Infantry and SHP units with baked maps take the same direction, so the sprite pass can shade their light by the baked normals.
 		float const share = std::max(rec.ObjDir[3], 1.0e-3f);
@@ -5286,32 +4966,8 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		data[6 * 4 + 3] = rec.ObjDir[1];
 	}
 
-	/*
-	 * GPU voxels, per-pixel depth (docs/gpu_voxels.md section 10): p2.z = 2, texel 5 = the image's
-	 * place on the depth page, the depth key of its top row's ground row, 1 / depth page size.
-	 * The record writes depth; the key a pixel writes is never deeper than the stepped record's
-	 * at the image's front foot (GPU_VOXEL_DEPTH_NEAR covers the record's rounding there).
-	 */
 	int depth_mode = rec.Mode.DepthMode;
-	uint16_t vox_depth_idx = 0;
-	int vox_depth_size = 0;
-	// The Floater's sway reads its image outside the quad's own pixels, where the depth page holds no depth of it.
-	bool const fx_moves = rec.FxIndex >= 0 && size_t(rec.FxIndex) < _FxTags.size() && _FxTags[size_t(rec.FxIndex)].Kind == GPU_FX_FLOATER;
-	if (gpu_vox && (rec.GpuVoxDepth || rec.AirOnly) && !rec.MirrorOnly && !fx_moves && _Mode == 1 && GpuVoxel_Depth_Page(&vox_depth_idx, &vox_depth_size) && vox_depth_size > 0) {
-		int const q = VOXTC_QUADS - 1;
-		data[2 * 4 + 2] = 2.0f;
-		data[5 * 4 + 0] = float(entry.X - (q % 2) * VOXTC_QUAD);
-		data[5 * 4 + 1] = float(entry.Y - (q / 2) * VOXTC_QUAD);
-		data[5 * 4 + 2] = float(GPU_SCROLL - rec.Y + rec.ZDepth - GPU_VOXEL_DEPTH_NEAR + (rec.AirOnly ? rec.AirPush : 0));
-		data[5 * 4 + 3] = 1.0f / float(vox_depth_size);
-		depth_mode = 2;
-		if ((rec.WaterLine > 0.0f || rec.WaterClipCode > 0.5f || rec.WaterWet > 0.005f) && rec.Mode.Blend == BLEND_OPAQUE) {
-			data[13 * 4 + 0] = rec.WaterLine;
-			data[13 * 4 + 1] = rec.WaterClipCode;
-			data[13 * 4 + 2] = rec.WaterWet;
-			data[13 * 4 + 3] = Waterline::FOAM_PX;
-		}
-	} else if (rec.AirOnly) {
+	if (rec.AirOnly) {
 		Emit_Air_Plane(data, rec, rec.Y);
 	}
 	Emit_Body_Front(data, rec);
@@ -5347,7 +5003,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	 * darkens: Gpu_Voxel_Record_Ok), so the shader can read its texels round the pixel.
 	 */
 	float soft_margin = 0.0f;
-	if (shadow_image && rec.SoftShadow && rec.GpuVoxJob < 0 && !rec.Cloak && rec.CloakGroup < 0) {
+	if (shadow_image && rec.SoftShadow && !rec.Cloak && rec.CloakGroup < 0) {
 		data[8 * 4 + 3] = float(entry.W + 4096 * entry.H);
 		data[12 * 4 + 2] = 1.0f + rec.ShadowLift;
 		soft_margin = CAST_SHADOW_MARGIN;
@@ -5487,7 +5143,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	 * shadow, translucent parts, index-0-drawing blits and tagged (cloaked) images cast nothing.
 	 */
 	if (rec.CastCount > 0 && !rec.Ui && !rec.Cloak && rec.Mode.Blend == BLEND_OPAQUE && !rec.Mode.NoTrans
-		&& rec.GpuVoxJob < 0 && rec.CastFirst >= 0 && size_t(rec.CastFirst + rec.CastCount) <= _CastDescs.size()) {
+		&& rec.CastFirst >= 0 && size_t(rec.CastFirst + rec.CastCount) <= _CastDescs.size()) {
 		for (int k = 0; k < rec.CastCount; ++k) {
 			GpuLightCaster c = _CastDescs[size_t(rec.CastFirst + k)];
 			c.Shape = GPU_CAST_OUTLINE;
@@ -5530,6 +5186,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 /// </summary>
 SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int kind)
 {
+	MAIN_THREAD_ASSERT("GpuSprite::New_Record");
 	if (&surface != CompositeSurface && &surface != TileSurface) {
 		return nullptr;
 	}
@@ -6110,7 +5767,6 @@ bool GpuSprite_Init(void)
 	_SpriteTc = bgfx::createUniform("u_spriteTc", bgfx::UniformType::Vec4);
 	_SpriteDir = bgfx::createUniform("u_spriteDir", bgfx::UniformType::Vec4);
 	_SpriteWx = bgfx::createUniform("u_spriteWx", bgfx::UniformType::Vec4, 12);
-	_VoxTcSampler = bgfx::createUniform("s_voxTc", bgfx::UniformType::Sampler);
 	_SpriteHidden = bgfx::createUniform("u_spriteHidden", bgfx::UniformType::Vec4, 3);
 	_SpriteFx = bgfx::createUniform("u_spriteFx", bgfx::UniformType::Vec4, GPU_FX_FRAME_FLOATS / 4);
 	_WorldDepthSampler = bgfx::createUniform("s_worldDepth", bgfx::UniformType::Sampler);
@@ -6118,8 +5774,7 @@ bool GpuSprite_Init(void)
 	_SpriteMat = bgfx::createUniform("u_spriteMat", bgfx::UniformType::Vec4);
 	_SpriteUnit = bgfx::createUniform("u_spriteUnit", bgfx::UniformType::Vec4, 6);
 	_SpriteSun = bgfx::createUniform("u_spriteSun", bgfx::UniformType::Vec4, 9);
-	_VoxDepthSampler = bgfx::createUniform("s_voxDepth", bgfx::UniformType::Sampler);
-	_VoxHiSampler = bgfx::createUniform("s_voxHi", bgfx::UniformType::Sampler);
+	_VoxDepthSampler = bgfx::createUniform("s_spriteDepth", bgfx::UniformType::Sampler);
 	_SpriteVoxHi = bgfx::createUniform("u_spriteVoxHi", bgfx::UniformType::Vec4);
 	_RoofLightSampler = bgfx::createUniform("s_roofLight", bgfx::UniformType::Sampler);
 	_RoofHeightSampler = bgfx::createUniform("s_roofHeight", bgfx::UniformType::Sampler);
@@ -6185,10 +5840,9 @@ void GpuSprite_Shutdown(void)
 	}
 	_Program = BGFX_INVALID_HANDLE;
 
-	GpuVoxel_Shutdown();
 	GpuMesh_Shutdown();
 	GpuDepth_Shutdown();
-	std::unordered_map<std::string, DepthFrameCacheEntry>().swap(_DepthFrameCache);
+	decltype(_DepthFrameCache)().swap(_DepthFrameCache);
 	ZoomDetail_Release();
 	Release_True_Colour_Resources();
 	bgfx::TextureHandle * const textures[] = { &_Atlas, &_Band[0], &_Data, &_Staging, &_DepthDummy };
@@ -6228,7 +5882,7 @@ void GpuSprite_Shutdown(void)
 	_MirrorBridges = false;
 
 	bgfx::UniformHandle * const uniforms[] = { &_AtlasSampler, &_LightSampler, &_BandSampler, &_LutSampler, &_DataSampler, &_SpriteParams, &_SpriteLut, &_SpriteData, &_TcAtlasSampler, &_TcAuxSampler, &_TcLightSampler, &_SpriteTc, &_SpriteDir, &_SpriteWx, &_SpriteHidden, &_SpriteFx, &_WorldDepthSampler,
-		&_MatSampler, &_SpriteMat, &_SpriteUnit, &_SpriteSun, &_VoxDepthSampler, &_VoxHiSampler, &_SpriteVoxHi,
+		&_MatSampler, &_SpriteMat, &_SpriteUnit, &_SpriteSun, &_VoxDepthSampler, &_SpriteVoxHi,
 		&_RoofLightSampler, &_RoofHeightSampler, &_RoofAoSampler, &_SpriteRoof, &_SpriteRoofSun, &_SpriteRoofClass, &_SpriteRoofLine };
 	for (bgfx::UniformHandle * uniform : uniforms) {
 		if (bgfx::isValid(*uniform)) {
@@ -6240,11 +5894,6 @@ void GpuSprite_Shutdown(void)
 		bgfx::destroy(_MatPage);
 	}
 	_MatPage = BGFX_INVALID_HANDLE;
-	if (bgfx::isValid(_VoxTcSampler)) {
-		bgfx::destroy(_VoxTcSampler);
-	}
-	_VoxTcSampler = BGFX_INVALID_HANDLE;
-	VoxelTc::Set_Wanted(false, true);	// No more planes; the CPU caches go with the process.
 
 	Reset_Atlas();
 	Reset_Lut_Slots();
@@ -6293,6 +5942,7 @@ void GpuSprite_Invalidate_Building_Z(void)
 
 void GpuSprite_Set_True_Colour(bool on)
 {
+	MAIN_THREAD_ASSERT("GpuSprite_Set_True_Colour");
 	_TrueColourRequested = on;
 }
 
@@ -6306,7 +5956,7 @@ static void Release_Scratch(void)
 {
 	// The atlas bookkeeping goes too (the texture stays): the next recording starts on an empty page.
 	Reset_Atlas();
-	std::unordered_map<std::string, DepthFrameCacheEntry>().swap(_DepthFrameCache);
+	decltype(_DepthFrameCache)().swap(_DepthFrameCache);
 	GpuDepth_Reset();
 	// The true-colour tables and TC32 pages are only drawn by the world view: hand them back.
 	Release_True_Colour_Resources();
@@ -6372,20 +6022,10 @@ void GpuSprite_Begin_Frame(void)
 	GpuSprite_Active = _Available && (GpuTerrain_World_View_Active() || compare_frame);
 	// Slice 2: a compare frame needs the CPU's whole picture, so the CPU draws everything then.
 	GpuSprite_Skip_Cpu = GpuSprite_Active && !compare_frame && GpuTerrain_World_View_Active() && GpuPost_Overlay_Available();
-	/*
-	 * True-colour voxel twins (voxtc.h): retired now that vehicles, aircraft (OH07, FHAWK), and
-	 * [VoxelAnims] render via 3D GpuMesh. Keep VoxelTc::Plane off and the 24 MB VoxelTcCache
-	 * released so neither stays live.
-	 */
-	++_VoxTcSerial;
 	_RoofSlots = 0;
 	_Roof = 0.0f;
 	_BlockCellsX = -1;
 	_RoofFieldsOn = false;
-	_VoxTcPendingKey = 0;
-	_VoxTcPendingPixels = nullptr;
-	_VoxTcPendingNormals = nullptr;
-	VoxelTc::Set_Wanted(false, false);
 	if (!GpuSprite_Active && (_Records.capacity() != 0 || _Pixels.capacity() != 0 || _Vertices.capacity() != 0)) {
 		Release_Scratch();
 	}
@@ -6441,7 +6081,6 @@ void GpuSprite_Begin_Frame(void)
 	_CopyOnly = false;
 	_Stats = FrameStats();
 	_FrameRecorded = GpuSprite_Active;
-	GpuVoxel_Begin_Frame();	// GPU voxels (gpuvoxel.h): a new capture.
 	GpuMesh_Begin_Frame();
 }
 
@@ -6999,10 +6638,6 @@ bool GpuSprite_Record_Bit_Blit(Surface const & dest, ConvertClass const & conver
 	rec->ImageH = srect.Height;
 
 	Finish_Record(*rec, convert, remap, flags, false, drawn_abs, drawn_abs, zdepth, zgrad, intensity, false);
-	// True-colour frames: a voxel block's true-colour twin, of exactly the copied area (voxtc.h).
-	if (VoxelTc::Wanted() && rec->Mode.NotDrawn == ND_NONE && rec->Mode.Blend != BLEND_DARKEN && !rec->Mode.NoTrans) {
-		Voxel_Tc_Attach_Surface(*rec, source, Rect(scliprect.X + srect.X, scliprect.Y + srect.Y, srect.Width, srect.Height));
-	}
 	return Cpu_May_Skip(dest, rec, drawn_abs);
 }
 
@@ -7040,163 +6675,7 @@ bool GpuSprite_Record_Rle(Surface const & dest, ConvertClass const & convert, un
 	rec->ImageH = height;
 
 	Finish_Record(*rec, convert, nullptr, flags & ~SHAPE_REMAP, true, drawn_abs, image_abs, zdepth, zgrad, intensity, false);
-	// True-colour frames: the twin GpuSprite_Voxel_Tc_Next announced for this cached image.
-	if (_VoxTcPendingKey != 0) {
-		if (rec->Mode.NotDrawn == ND_NONE && rec->Mode.Blend != BLEND_DARKEN) {
-			Voxel_Tc_Attach_Pending(*rec, width, height);
-		}
-		_VoxTcPendingKey = 0;
-		_VoxTcPendingPixels = nullptr;
-		_VoxTcPendingNormals = nullptr;
-	}
 	return Cpu_May_Skip(dest, rec, drawn_abs);
-}
-
-
-bool GpuSprite_Voxel_Tc_Next(uint64_t key, uint16_t const * pixels, int width, int height, uint8_t const * normals)
-{
-	_VoxTcPendingKey = 0;
-	_VoxTcPendingPixels = nullptr;
-	_VoxTcPendingNormals = nullptr;
-	if (key == 0 || !GpuSprite_Active || !VoxelTc::Wanted() || width <= 0 || height <= 0) {
-		return false;
-	}
-	if (pixels == nullptr && !Voxel_Tc_Resident(key, width, height, nullptr)) {
-		return false;
-	}
-	_VoxTcPendingKey = key;
-	_VoxTcPendingPixels = pixels;
-	_VoxTcPendingNormals = (pixels != nullptr) ? normals : nullptr;
-	_VoxTcPendingW = width;
-	_VoxTcPendingH = height;
-	return true;
-}
-
-
-/*
- * GPU voxels (gpuvoxel.h, docs/gpu_voxels.md). The page and its reserved quadrant; whether
- * unit shadows from lights are being recorded (their caster outline is read from the 8-bit
- * atlas, which a GPU voxel image has no copy in); and the two record makers, which follow
- * GpuSprite_Record_Rle and GpuSprite_Record_Bit_Blit line for line (the same clipping,
- * rectangles, depth stepping, blend and light) and only take the pixels from the job.
- */
-bool GpuSprite_Gpu_Voxel_Page(uint16_t * tex_idx, int * x0, int * y0, int * size)
-{
-	if (!_Available || !_TrueColourSupported || !_TrueColourRequested || !Voxel_Tc_Ensure_Page() || !_VoxTcComputeWrite || _VoxTcTwinQuads >= VOXTC_QUADS) {
-		return false;
-	}
-	int const q = VOXTC_QUADS - 1;
-	if (tex_idx != nullptr) *tex_idx = _VoxTcPage.idx;
-	if (x0 != nullptr) *x0 = (q % 2) * VOXTC_QUAD;
-	if (y0 != nullptr) *y0 = (q / 2) * VOXTC_QUAD;
-	if (size != nullptr) *size = VOXTC_QUAD;
-	return true;
-}
-
-
-bool GpuSprite_Casters_Active(void)
-{
-	return _CastSetCount > 0;
-}
-
-
-/// <summary>
-/// Shared tail of the two GPU voxel record makers: a record that can be drawn from the job, or
-/// none. Anything the image would need its 8-bit copy for (a cloak group or tag, light casters,
-/// a darkening or index-0-drawing blit) is refused, and the caller draws the object on the CPU.
-/// </summary>
-static bool Gpu_Voxel_Record_Ok(SpriteRecord const & rec)
-{
-	return rec.Mode.NotDrawn == ND_NONE && rec.Mode.Blend != BLEND_DARKEN && !rec.Mode.NoTrans && rec.CloakGroup < 0 && !rec.Cloak && rec.CastCount == 0 && !rec.Ui;
-}
-
-
-/*
- * Per-pixel depth only where the record stands for an opaque upright image that tests depth
- * (ZGRAD_90DEG, the gradient the per-pixel depth reproduces on a vertical face); anything else
- * keeps the stepped depth it had.
- */
-static bool Gpu_Voxel_Depth_Ok(SpriteRecord const & rec, int job, int zgrad)
-{
-	return rec.Mode.DepthMode != 0 && rec.Mode.Blend == BLEND_OPAQUE && !rec.Mode.Warp && zgrad == ZGRAD_90DEG && GpuVoxel_Job_Depth(job);
-}
-
-
-bool GpuSprite_Record_Gpu_Voxel_Rle(int job, Surface const & dest, ConvertClass const & convert, unsigned int flags, int width, int height, Rect const & dcliprect, Rect const & ddrect, int zdepth, int zgrad, int intensity)
-{
-	if (!GpuSprite_Active || !GpuSprite_Skip_Cpu || job < 0 || width <= 0 || height <= 0 || !dcliprect.Is_Valid() || _OpenCloakGroup >= 0 || _CastSetCount > 0) {
-		return false;
-	}
-	Rect drect = ddrect;
-	Rect srect(0, 0, width, height);
-	Rect const swindow(0, 0, width, height);
-	if (drect.Width != width || drect.Height != height) {
-		return false;
-	}
-	if (!Clip_Pair(drect, dcliprect, srect, swindow)) {
-		return true;	// Nothing of it inside the window: the CPU blit would draw nothing either.
-	}
-	Rect const drawn_abs(dcliprect.X + drect.X, dcliprect.Y + drect.Y, drect.Width, drect.Height);
-	Rect const image_abs(dcliprect.X + ddrect.X, dcliprect.Y + ddrect.Y, width, height);
-	SpriteRecord * rec = New_Record(dest, drawn_abs, KIND_VOXEL_RLE);
-	if (rec == nullptr) {
-		return false;
-	}
-	rec->ImageW = width;
-	rec->ImageH = height;
-	rec->GpuVoxJob = job;
-	rec->GpuVoxSrcX = 0;
-	rec->GpuVoxSrcY = 0;
-	Finish_Record(*rec, convert, nullptr, flags & ~SHAPE_REMAP, true, drawn_abs, image_abs, zdepth, zgrad, intensity, false);
-	if (!Gpu_Voxel_Record_Ok(*rec) || !Cpu_May_Skip(dest, rec, drawn_abs)) {
-		rec->Mode.NotDrawn = ND_PIXELS;		// Never drawn; the caller draws the object on the CPU.
-		return false;
-	}
-	rec->GpuVoxDepth = Gpu_Voxel_Depth_Ok(*rec, job, zgrad);
-	return true;
-}
-
-
-bool GpuSprite_Record_Gpu_Voxel_Blit(int job, Surface const & dest, ConvertClass const & convert, Blitter const * blitter, Rect const & dcliprect, Rect const & ddrect, Rect const & scliprect, Rect const & ssrect, int zdepth, int zgrad, int intensity)
-{
-	if (!GpuSprite_Active || !GpuSprite_Skip_Cpu || job < 0 || !dcliprect.Is_Valid() || !scliprect.Is_Valid() || !ddrect.Is_Valid() || !ssrect.Is_Valid()
-		|| _OpenCloakGroup >= 0 || _CastSetCount > 0) {
-		return false;
-	}
-	Rect drect = ddrect;
-	Rect srect = ssrect;
-	if (drect.Width != srect.Width || drect.Height != srect.Height) {
-		return false;
-	}
-	if (!Clip_Pair(drect, dcliprect, srect, scliprect)) {
-		/*
-		 * Nothing of it is inside the window: the CPU blit would draw nothing either. Not a
-		 * failure, and nothing to record.
-		 */
-		return true;
-	}
-	Rect const drawn_abs(dcliprect.X + drect.X, dcliprect.Y + drect.Y, drect.Width, drect.Height);
-	SpriteRecord * rec = New_Record(dest, drawn_abs, KIND_BLOCK);
-	if (rec == nullptr) {
-		return false;
-	}
-	unsigned int flags = 0;
-	if (!Find_Flags(convert, blitter, flags)) {
-		rec->Mode.NotDrawn = ND_BLITTER;
-		return false;
-	}
-	rec->ImageW = srect.Width;
-	rec->ImageH = srect.Height;
-	rec->GpuVoxJob = job;
-	rec->GpuVoxSrcX = scliprect.X + srect.X;
-	rec->GpuVoxSrcY = scliprect.Y + srect.Y;
-	Finish_Record(*rec, convert, nullptr, flags, false, drawn_abs, drawn_abs, zdepth, zgrad, intensity, false);
-	if (!Gpu_Voxel_Record_Ok(*rec) || !Cpu_May_Skip(dest, rec, drawn_abs)) {
-		rec->Mode.NotDrawn = ND_PIXELS;
-		return false;
-	}
-	rec->GpuVoxDepth = Gpu_Voxel_Depth_Ok(*rec, job, zgrad);
-	return true;
 }
 
 
@@ -7669,12 +7148,6 @@ static void Bake_Records(int tactw, int tacth, int world_ss)
 	_BakeWorldSs = std::max(world_ss, 1);
 	_FrameSlotsUsed = 0;
 
-	// GPU voxels (gpuvoxel.h): this frame's images get their places before any record is emitted.
-	{
-		FrameProf::Scope prof_bake(FrameProf::S_Voxel_Bake);
-		GpuVoxel_Bake();
-	}
-
 	/*
 	 * Retinted or freed drawers leave the frame memo alone: it holds where shape bytes lie in the
 	 * atlas, which no drawer changes (the page says whether a place still holds; a released picture and a new theatre clear it).
@@ -8033,8 +7506,6 @@ static void Bake_Records(int tactw, int tacth, int world_ss)
 		_PageBytesBefore += _Uploads.AtlasBytes;
 		_Uploads = UploadStats();
 		_TrueColourFallback = 0;
-		Voxel_Tc_Log();
-		GpuVoxel_Log();
 	}
 	// A present without a new frame (a menu over the game) must not redraw these. The copied
 	// voxel pixels can be megabytes in a 32-bit process, so they are handed back now, unless
@@ -8064,6 +7535,10 @@ static void Bake_Records(int tactw, int tacth, int world_ss)
 void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb_world, uint16_t tex_world_color, uint16_t tex_light, uint16_t, int tactw, int tacth, float const * proj, int world_ss)
 {
 	FrameProf::Scope prof(FrameProf::S_Sprite_Sub);
+#if __has_include("shaders/generated/dxil/fs_vfxwall.sc.bin.h")
+	// Invalidate only when replacing the world. A repeat present reuses both the scene and its relief.
+	VfxDemo::Reset_Cover();
+#endif
 	GpuMesh_Evict_Idle();
 	ZoomDetail_Set_Source(nullptr);
 	int const ss = std::max(world_ss, 1);
@@ -8134,13 +7609,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 	bgfx::setViewTransform(view_objects, nullptr, proj);
 	bgfx::setViewMode(view_objects, bgfx::ViewMode::Sequential);
 
-	/*
-	 * GPU voxels (gpuvoxel.h): the compute passes that make this frame's voxel images on the
-	 * voxel page. Compute work of a view runs before its draws (bgfx sort key). The fliers' depth
-	 * reads them first when there is something to be covered by it.
-	 */
 	bool const air_view = _Mode == 1 && !capture && (GpuCfx_Wants_Air() || GpuPost_Fx_Scene_Wants_Air()) && Open_Air_View(rt_w, rt_h, proj);
-	GpuVoxel_Submit(air_view ? _AirView : view_objects);
 
 	// Slice 2: ground lights (Glow_Draw on the CPU) under every sprite, as the CPU draws them.
 	if (!capture) {
@@ -8194,8 +7663,8 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			float const sprite_params[4] = { 1.0f / float(tactw), 1.0f / float(tacth), bgfx::getCaps()->originBottomLeft ? 1.0f : 0.0f, (_Mode == 1) ? 1.0f : 0.0f };
 			float const lut_params[4] = { 1.0f / float(Lut_Table_Height(std::max(_LutSlotRows[_Mode], 1))), float(LUT_BANDS), 1.0f / float(256 * BAND_TABLES), 1.0f / float(ATLAS_SIZE) };
 			float const data_params[4] = { float(DATA_TEXELS), float(DATA_W), 1.0f / float(DATA_W), 1.0f / float(DATA_H) };
-			// z: 1 / true-colour voxel page size; w: 1 when the light pass lights this frame (TC32 emissive holds its brightness).
-			float const tc_params[4] = { 1.0f / float(_TcPageSize), 1.0f / float(TC_LIGHT_ROWS), 1.0f / float(VOXTC_PAGE), (_LightFrame && _Mode == 1 && !capture) ? 1.0f : 0.0f };
+			// z: unused (was 1 / true-colour voxel page size); w: 1 when the light pass lights this frame (TC32 emissive holds its brightness).
+			float const tc_params[4] = { 1.0f / float(_TcPageSize), 1.0f / float(TC_LIGHT_ROWS), 0.0f, (_LightFrame && _Mode == 1 && !capture) ? 1.0f : 0.0f };
 			// Direction-aware light on voxel images (gpulight.h GpuLightLook DIR_*): wrap, floor, peak, strength.
 			float const dir_params[4] = { GpuLightLook::DIR_WRAP, GpuLightLook::DIR_FLOOR, GpuLightLook::DIR_PEAK, GpuLightLook::DIR_STRENGTH };
 			/*
@@ -8215,7 +7684,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			 *   [11] ion edge flicker brightness, unused
 			 */
 			float wx_up_y = 0.866f, wx_up_z = 0.5f;		// cos and sin of the view's elevation.
-			VoxelTc::View_Up(wx_up_y, wx_up_z);
+			IsoView::View_Up(wx_up_y, wx_up_z);
 			bool const wx_on = _WxBakedAny && _Mode == 1 && !capture;
 			bool const shadow_on = _Mode == 1 && !capture;
 			float day[4];
@@ -8246,30 +7715,9 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			bgfx::TextureHandle const tc_atlas = (_Mode == 1) ? _TcAtlas : _Atlas;
 			bgfx::TextureHandle const tc_aux = (_Mode == 1) ? _TcAux : _Atlas;
 			bgfx::TextureHandle const tc_light = (_Mode == 1) ? _TcLightTex : _Data;
-			bgfx::TextureHandle const vox_tc = (_Mode == 1 && bgfx::isValid(_VoxTcPage)) ? _VoxTcPage : _Atlas;
-			// GPU voxels' per-pixel depth page; read only by records that carry p2.z = 2.
-			uint16_t vox_depth_idx = 0;
-			bgfx::TextureHandle vox_depth = _Atlas;
-			if (_Mode == 1 && GpuVoxel_Depth_Page(&vox_depth_idx, nullptr)) {
-				vox_depth.idx = vox_depth_idx;
-			}
-			// Smooth vehicles' page: read only by records with p0.w < 0 (u_spriteVoxHi: scale, 1 / width, 1 / height).
-			bgfx::TextureHandle vox_hi = _Atlas;
-			float vox_hi_params[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-			{
-				uint16_t hi_idx = 0;
-				int hi_w = 0;
-				int hi_h = 0;
-				int hi_scale = 0;
-				if (_Mode == 1 && GpuVoxel_Hi_Page(&hi_idx, &hi_w, &hi_h, &hi_scale) && hi_w > 0 && hi_h > 0) {
-					vox_hi.idx = hi_idx;
-					vox_hi_params[0] = float(hi_scale);
-					vox_hi_params[1] = 1.0f / float(hi_w);
-					vox_hi_params[2] = 1.0f / float(hi_h);
-				}
-			}
-			// The depth draw of a per-pixel depth batch: w = 1 has the shader write the voxels' own keys.
-			float const vox_own[4] = { vox_hi_params[0], vox_hi_params[1], vox_hi_params[2], 1.0f };
+			// u_spriteVoxHi.w = 1 in the depth-only pass for _AirView flier planes.
+			float const vox_hi_params[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+			float const vox_own[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 
 			/*
 			 * One blend for every kind: the shader returns the source term already floored the
@@ -8364,8 +7812,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			float const mat_deck[4] = { 1.0f, 3.0f, 0.0f, 0.0f };		// Bridge decks: the raised-ground texel.
 			float const mat_clear[4] = { 1.0f, 4.0f, 0.0f, 0.0f };		// Plants without depth: nothing.
 			GpuSpriteSubmitTracker submit_tracker;
-			int slot11_mode = -1;	// -1 unbound, 0 GpuDepth R8 atlas / _DepthDummy, 1 GPU voxel depth page.
-			auto bind_draw = [&](bool in_ui, bool overlay, bool depth_pass, bool mat_tex_page, int mat_mode, bool use_vox_depth, uint32_t start_idx, uint32_t idx_count) {
+			auto bind_draw = [&](bool in_ui, bool overlay, bool depth_pass, bool mat_tex_page, int mat_mode, bool /*use_vox_depth*/, uint32_t start_idx, uint32_t idx_count) {
 				GpuSpriteSubmitDelta const d = GpuSprite_Step_Submit_State(submit_tracker, in_ui, overlay, depth_pass, mat_tex_page, mat_mode);
 				if (d.BindAll) {
 					bgfx::setUniform(_SpriteParams, sprite_params);
@@ -8392,9 +7839,8 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 					bgfx::setTexture(5, _TcAtlasSampler, tc_atlas, point);
 					bgfx::setTexture(6, _TcAuxSampler, tc_aux, point);
 					bgfx::setTexture(7, _TcLightSampler, tc_light, point);
-					bgfx::setTexture(8, _VoxTcSampler, vox_tc, point);
-					if (bgfx::isValid(_VoxHiSampler)) {
-						bgfx::setTexture(12, _VoxHiSampler, vox_hi, point);
+					if (bgfx::isValid(_VoxDepthSampler)) {
+						bgfx::setTexture(11, _VoxDepthSampler, sprite_depth, point);
 					}
 					if (bgfx::isValid(_RoofLightSampler) && bgfx::isValid(_RoofHeightSampler) && bgfx::isValid(_RoofAoSampler)) {
 						// Tunnel roofs: read only by roof records, and only while u_spriteRoof[0].x is on.
@@ -8407,11 +7853,6 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 						bgfx::setTexture(15, _RoofAoSampler, (roof_on && bgfx::isValid(roof_ao)) ? roof_ao : _Atlas,
 							(roof_on && bgfx::isValid(roof_ao)) ? uint32_t(BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP) : point);
 					}
-				}
-				int const want_slot11 = use_vox_depth ? 1 : 0;
-				if ((d.BindAll || slot11_mode != want_slot11) && bgfx::isValid(_VoxDepthSampler)) {
-					bgfx::setTexture(11, _VoxDepthSampler, use_vox_depth ? vox_depth : sprite_depth, point);
-					slot11_mode = want_slot11;
 				}
 				if (d.BindWx) {
 					bgfx::setUniform(_SpriteWx, in_ui ? wx_ui : wx_params, 12);
@@ -8456,7 +7897,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 					}
 					bgfx::setUniform(_SpriteMat, m);
 				}
-				if (d.BindVoxHi && bgfx::isValid(_VoxHiSampler) && bgfx::isValid(_SpriteVoxHi)) {
+				if (d.BindVoxHi && bgfx::isValid(_SpriteVoxHi)) {
 					bgfx::setUniform(_SpriteVoxHi, depth_pass ? vox_own : vox_hi_params);
 				}
 				bgfx::setIndexBuffer(&tib, start_idx, idx_count);
@@ -8751,6 +8192,32 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 					bind_draw(true, batch.Overlay, false, batch.Overlay && unit_on, GPU_SPRITE_MAT_OFF, batch.Overlay, batch.StartIndex, batch.IndexCount);
 					bgfx::submit(_UiView, _Program, 0, kKeepStreamBind);
 				}
+				// Reuse the covered-unit drawings, apart from the normal UI and depth tests.
+				// Only eligible units have records. Skip move previews and underground markers.
+#if __has_include("shaders/generated/dxil/fs_vfxwall.sc.bin.h")
+				uint16_t cover_view = 0, cover_depth = 0;
+				if (overlay_depth && VfxDemo::Picture.Cover && (mesh_reveal || !_RevealVerts.empty())
+					&& VfxDemo::Begin_Cover(tactw,tacth,proj,cover_view,cover_depth)) {
+					bgfx::discard(BGFX_DISCARD_ALL);
+					if (mesh_reveal) GpuMesh_Submit_Reveal(cover_view,cover_depth,tactw,tacth,true);
+					for (size_t bi = size_t(ui_batch_start)+1; bi < _Batches.size(); ++bi) {
+						auto const & batch = _Batches[bi];
+						if (batch.DepthMode != -3 || !batch.IndexCount) continue;
+						submit_tracker = GpuSpriteSubmitTracker();
+						for (uint32_t first=0; first<batch.IndexCount;) {
+							uint32_t end=first;
+							while (end<batch.IndexCount && _RevealVerts[end/6*4].Pad <= 4194304.0f) end+=6;
+							if (end>first) {
+								bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+								bind_draw(true,true,false,unit_on,GPU_SPRITE_MAT_OFF,true,batch.StartIndex+first,end-first);
+								bgfx::setTexture(9,_WorldDepthSampler,bgfx::TextureHandle{cover_depth},point);
+								bgfx::submit(cover_view,_Program,0,kKeepStreamBind);
+							}
+							first=end+6;
+						}
+					}
+				}
+#endif
 			}
 			bgfx::discard(BGFX_DISCARD_ALL);
 			if (detail_mask) {
@@ -8932,7 +8399,6 @@ void GpuSprite_Set_Twin_Log(bool) {}
 bool GpuSprite_End_Body_Key(int &, int &, int &) { _BodyKeyOn = false; return false; }
 bool GpuSprite_Record_Bit_Blit(Surface const &, ConvertClass const &, Blitter const *, unsigned char const *, Rect const &, Rect const &, Surface const &, Rect const &, Rect const &, int, int, int) { return false; }
 bool GpuSprite_Record_Rle(Surface const &, ConvertClass const &, unsigned int, void const *, int, int, Rect const &, Rect const &, int, int, int) { return false; }
-bool GpuSprite_Voxel_Tc_Next(uint64_t, uint16_t const *, int, int, uint8_t const *) { return false; }
 void GpuSprite_Capture_Cpu_Compare(int, Surface &) {}
 void GpuSprite_Set_True_Colour(bool) {}
 void GpuSprite_Submit(uint16_t, uint16_t, uint16_t, uint16_t, uint16_t, uint16_t, int, int, float const *, int) {}
@@ -8953,9 +8419,5 @@ void GpuSprite_On_Frame_End(uint32_t) {}
 void GpuSprite_Set_Ui_View(uint16_t) {}
 void GpuSprite_Set_Material_View(uint16_t) {}
 bool GpuSprite_Get_Ui_Texture(uint16_t *, int *, int *) { return false; }
-bool GpuSprite_Gpu_Voxel_Page(uint16_t *, int *, int *, int *) { return false; }
-bool GpuSprite_Casters_Active(void) { return false; }
-bool GpuSprite_Record_Gpu_Voxel_Rle(int, Surface const &, ConvertClass const &, unsigned int, int, int, Rect const &, Rect const &, int, int, int) { return false; }
-bool GpuSprite_Record_Gpu_Voxel_Blit(int, Surface const &, ConvertClass const &, Blitter const *, Rect const &, Rect const &, Rect const &, Rect const &, int, int, int) { return false; }
 
 #endif // OPENTS_GPU_TERRAIN

@@ -37,11 +37,13 @@
 #include "scenario.h"
 #include "spawner.h"
 #include "terrain.h"
+#include "terrtype.h"
 #include "xsurface.h"
 
 #include <algorithm>
 #include <climits>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -69,6 +71,7 @@ constexpr Rgb RAMP = {160, 158, 112};
 constexpr Rgb ROAD = {34, 34, 38};
 constexpr Rgb PATH = {208, 190, 150};
 constexpr Rgb PAVEMENT = {150, 150, 152};
+constexpr Rgb QUARANTINE_PAD = {184, 168, 72};
 constexpr Rgb BRIDGE = {238, 238, 238};
 constexpr Rgb TUNNEL = {246, 160, 40};
 constexpr Rgb RAIL = {190, 40, 190};
@@ -124,13 +127,14 @@ Rgb Color_Of(CellClass & cell)
 	if (cell.Cell_Building() != NULL) return(HOUSE);
 	if (Is_Bridge_Cell(cell)) return(BRIDGE);
 	if (Is_Tunnel_Cell(cell)) return(TUNNEL);
-	if (cell.Land_Type() == LAND_RAILROAD) return(RAIL);
+	if (cell.Land_Type() == LAND_RAILROAD || cell.Is_Overlay_Elevated_Rail()) return(RAIL);
 	if (cell.Is_Tile_Footpath() || set == HalfCliff::FURTHER_SEA_PATHS || Is_Any(set, HalfCliff::FURTHER_PATH_CLEAR, HalfCliff::FURTHER_PATH_RIM)) return(PATH);
 	if (Is_Quay_Set(set)) return(QUAY);
 	if (Is_Any(set, HalfCliff::FURTHER_PLOUGH_X, HalfCliff::FURTHER_CRANBERRIES)) return(FARM);
 	if (Is_Any(set, HalfCliff::FURTHER_LOG_CUT, HalfCliff::FURTHER_LOG_RUT)) return(LOGGED);
-	if (Is_Road_Cell(cell)) return(ROAD);
+	if (set == HalfCliff::FURTHER_QUARANTINE_PAD) return(QUARANTINE_PAD);
 	if (cell.Is_Tile_Pavement() || cell.Is_Tile_Misc_Pavement()) return(PAVEMENT);
+	if (Is_Road_Cell(cell)) return(ROAD);
 	if (cell.Is_Tile_Shore()) return(SHORE);
 	if (cell.Is_Tile_Water()) return(DEEP);
 	if (cell.Is_Tile_Creek()) return(CREEK);
@@ -151,6 +155,13 @@ struct Counts
 	int Broken = 0;			// open sides of a road with no road beyond
 	int Nets = 0;			// parts of the road net that do not join, of three cells or more
 	int Rails = 0;
+	int Tracks = 0;
+	int Viaduct = 0;
+	int ErailRamps = 0;
+	int ElevTunnels = 0;
+	int Piers = 0;
+	int RailBldgs = 0;
+	int Crossings = 0;
 	int Bridges = 0;
 	int Tunnels = 0;
 	int Quays = 0;
@@ -478,13 +489,29 @@ bool Build(char const * path, bool & is_built)
 }
 
 
-void Show(int number, std::string const & folder)
+bool Is_Tokyo_Rail_Building_Name(char const * name)
+{
+	if (name == NULL) return(false);
+	static char const * const PREFIXES[] = {
+		"TKSTNH", "TKTERM", "TKDEPO", "JPSTNG", "JPDEPO", "JPFRGT", "JPGATE", "JPSIGT", "JPTRAC"
+	};
+	for (char const * pfx : PREFIXES) {
+		if (_strnicmp(name, pfx, std::strlen(pfx)) == 0) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+bool Show(int number, std::string const & folder, bool write_full_map)
 {
 	Counts counts;
 	int sets[HalfCliff::FURTHER_COUNT] = {};
 	int footbridges = 0;
 	int low = 0;
 	int high = 0;
+	int elev_tunnel_mouths = 0;
 	std::vector<Cell> loose;
 	Count_Roads(counts, loose);
 	Count_Nets(counts);
@@ -500,16 +527,45 @@ void Show(int number, std::string const & folder)
 				int const piece = (int)cptr->ITType - HalfCliff::FURTHER_SETS[set].FirstTile;
 				if (HalfCliff::Road_Over_Bridge(piece) == HalfCliff::FURTHER_FOOTPATHS) footbridges++;
 			}
+			if (HalfCliff::Is_ElevRail_Tunnel(set) && cptr->SubTile == 4) {
+				elev_tunnel_mouths++;
+			}
 		}
 		if (Overlay_Is_Any_Low_Bridge(cptr->Overlay)) low++;
 		if (cptr->Is_Tile_High_Bridge()) high++;
-		counts.Rails += cptr->Land_Type() == LAND_RAILROAD ? 1 : 0;
+		if (cptr->Overlay >= OVERLAY_TRAIN_01 && cptr->Overlay <= OVERLAY_TRAIN_16) {
+			counts.Tracks++;
+			if ((cptr->Overlay == OVERLAY_TRAIN_03 || cptr->Overlay == OVERLAY_TRAIN_04)
+				&& (set == HalfCliff::FURTHER_WIDE_ROADS || set == HalfCliff::FURTHER_NARROW_ROADS
+					|| HalfCliff::Is_Crosswalk_Set(set) || cptr->Is_Tile_Paved_Road() || cptr->Is_Tile_Dirt_Road())) {
+				counts.Crossings++;
+			}
+		}
+		if (cptr->Overlay == OVERLAY_ELEVRAIL_HALF || cptr->Overlay == OVERLAY_ELEVRAIL_MAX) {
+			counts.Viaduct++;
+		} else if (cptr->Overlay == OVERLAY_ELEVRAIL_RAMP) {
+			counts.ErailRamps++;
+		}
+		counts.Rails += (cptr->Land_Type() == LAND_RAILROAD || cptr->Is_Overlay_Elevated_Rail()) ? 1 : 0;
 		counts.Bridges += Is_Bridge_Cell(*cptr) ? 1 : 0;
 		counts.Tunnels += Is_Tunnel_Cell(*cptr) ? 1 : 0;
 		counts.Quays += Is_Quay_Set(set) ? 1 : 0;
 		counts.Farms += Is_Any(set, HalfCliff::FURTHER_PLOUGH_X, HalfCliff::FURTHER_CRANBERRIES) ? 1 : 0;
 		counts.Logged += Is_Any(set, HalfCliff::FURTHER_LOG_CUT, HalfCliff::FURTHER_LOG_RUT) ? 1 : 0;
 		counts.ShoreCells += cptr->Is_Tile_Shore() ? 1 : 0;
+	}
+	counts.ElevTunnels = elev_tunnel_mouths / 2;
+	for (int i = 0; i < Terrains.Count(); i++) {
+		TerrainClass const * t = Terrains[i];
+		if (t != NULL && t->Class != NULL && t->Class->IsRailPillar) {
+			counts.Piers++;
+		}
+	}
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass const * b = Buildings[i];
+		if (b != NULL && b->Class != NULL && Is_Tokyo_Rail_Building_Name(b->Class->Name())) {
+			counts.RailBldgs++;
+		}
 	}
 	std::vector<RMGShoreFit::Cut> const cuts = RMG_Shore_Cuts();
 	counts.ShoreCuts = (int)cuts.size();
@@ -519,12 +575,16 @@ void Show(int number, std::string const & folder)
 	Write_Preview(name + ".pv4", name + "_PREVIEW.BMP");
 	remove((name + ".pv4").c_str());
 
-	// The map as it stands, for a search outside the game.
-	CCINIClass map;
-	Map.Write_INI(map);
-	OverlayClass::Write_INI(map);
-	RawFileClass file((name + ".MAP").c_str());
-	map.Save(file, true);
+	// The map as it stands, for a search outside the game (or full playable scenario when WriteFullMap=yes).
+	if (write_full_map) {
+		Write_Scenario_INI((name + ".MAP").c_str(), true);
+	} else {
+		CCINIClass map;
+		Map.Write_INI(map);
+		OverlayClass::Write_INI(map);
+		RawFileClass file((name + ".MAP").c_str());
+		map.Save(file, true);
+	}
 
 	DebugString("[RANDOMMAP] roads n=%d pieces=%d nets=%d ends=%d loose=%d broken=%d\n",
 		number, counts.RoadPieces, counts.Nets, counts.Ends, counts.LooseEnds, counts.Broken);
@@ -536,8 +596,11 @@ void Show(int number, std::string const & folder)
 		if (sets[i]) used += " s" + std::to_string(HalfCliff::FURTHER_SETS[i].Set) + "=" + std::to_string(sets[i]);
 	}
 	DebugString("[RANDOMMAP] features n=%d low=%d high=%d footbridges=%d%s\n", number, low, high, footbridges, used.c_str());
+	DebugString("[RANDOMMAP] rails n=%d tracks=%d viaduct=%d erail_ramps=%d elev_tunnels=%d piers=%d rail_bldgs=%d crossings=%d\n",
+		number, counts.Tracks, counts.Viaduct, counts.ErailRamps, counts.ElevTunnels, counts.Piers, counts.RailBldgs, counts.Crossings);
 	DebugString("[RANDOMMAP] works n=%d rails=%d bridges=%d tunnels=%d quays=%d farms=%d logged=%d houses=%d trees=%d plan=%d\n",
 		number, counts.Rails, counts.Bridges, counts.Tunnels, counts.Quays, counts.Farms, counts.Logged, Buildings.Count(), Terrains.Count(), is_drawn ? 1 : 0);
+	return(counts.Tracks + counts.Viaduct + counts.ErailRamps > 0);
 }
 
 }
@@ -554,8 +617,10 @@ bool RMGBench::Run(CCINIClass const & ini)
 	if (!folder.empty() && folder.back() != '/' && folder.back() != '\\') folder += '\\';
 
 	bool is_any = false;
+	bool const write_full_map = Is_Same(value_of("WriteFullMap"), "yes");
 	int built = 0;
 	int asked = 0;
+	int rail_survived = 0;
 	for (int number = 0; number < MOST; number++) {
 		std::string const text = value_of("RandomMap" + std::to_string(number));
 		if (text.empty()) continue;
@@ -589,14 +654,16 @@ bool RMGBench::Run(CCINIClass const & ini)
 		}
 		if (is_built) {
 			built++;
-			Show(number, folder);
+			if (Show(number, folder, write_full_map)) {
+				rail_survived++;
+			}
 		}
 		DebugString("[RANDOMMAP] end n=%d result=%s starts=%d/%d joined=%d bare=%d ms=%u cpu=%.0f map=%016llX\n",
 			number, !survived ? "crashed" : is_built ? "built" : "failed", RandomMapGen.StartsPlaced, data.Start_Count(), is_built ? RMG_Joined_Starts() : 0,
 			RMGHoleCount.LeftPixels, took, cpu, is_built ? RMG_Map_Checksum() : 0ull);
 	}
 	if (is_any) {
-		DebugString("[RANDOMMAP] done asked=%d built=%d\n", asked, built);
+		DebugString("[RANDOMMAP] done asked=%d built=%d rail_survival=%d/%d\n", asked, built, rail_survived, built);
 	}
 	return(is_any && !Is_Same(value_of("RandomMapThenPlay"), "yes"));
 }

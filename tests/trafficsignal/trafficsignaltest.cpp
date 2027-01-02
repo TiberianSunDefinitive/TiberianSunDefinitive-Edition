@@ -215,6 +215,74 @@ void Test_Crossing()
 	Check(half_way, "... and are over before the cars go");
 }
 
+
+void Test_Tokyo_Ped_GreenWave_StopSigns_And_RailBlock()
+{
+	// TKYPED01..04 pedestrian indicators & Site_Of_Pole corner resolution on Tokyo crosswalks (T-03).
+	Check(Pedestrian_Indicator("TKYPED01") && Pedestrian_Indicator("tkyped04") && !Pedestrian_Indicator("TKYPED05"),
+		"Pedestrian_Indicator recognizes TKYPED01..04 case-insensitively");
+
+	Town tokyo_ped;
+	tokyo_ped.Sites.push_back({80, 50, 1, 2});	// 2-lane EW road crosswalk.
+	tokyo_ped.Poles[{79, 49}] = {Mode::BC_PED_EW, "TKYPED01"};
+	tokyo_ped.Poles[{81, 52}] = {Mode::BC_PED_EW, "TKYPED03"};
+	bool ped_sites_ok = true;
+	bool ped_cars_ok = true;
+	for (int tick = 0; tick < WALK_CYCLE_TICKS; ++tick) {
+		Signal const sig = Walk_Signal(80, 50, tick, true);
+		for (auto const & [at, pole] : tokyo_ped.Poles) {
+			ped_sites_ok &= Site_Of_Pole(pole, at.first, at.second, tokyo_ped.Site_At()) == tokyo_ped.Sites[0];
+		}
+		ped_cars_ok &= Car_Must_Wait(79, 50, 1, 0, tick, tokyo_ped.Site_At(), tokyo_ped.Pole_At(), true) == (sig.Colour != Light::GREEN);
+	}
+	Check(ped_sites_ok && ped_cars_ok, "TKYPED01..04 bind to Tokyo crosswalk site and govern cars");
+
+	// Stateless Tokyo arterial green wave vs PNW 6x6 hash preservation.
+	Check(Tokyo_Green_Wave_Phase(10, 20, CROSS_CYCLE_TICKS) == ((10 + 20) * 6) % CROSS_CYCLE_TICKS,
+		"Tokyo_Green_Wave_Phase computes ((origin_x + origin_y) * 6) % cycle");
+	Check(Tokyo_Green_Wave_Phase(-5, 2, CROSS_CYCLE_TICKS) == CROSS_CYCLE_TICKS - 18,
+		"Tokyo_Green_Wave_Phase wraps negative sums into [0, cycle)");
+	// Adjacent junctions 2 cells apart along an arterial stay in the same PNW 6x6 block (same phase when flag=false)
+	// but differ cleanly by 12 ticks under the Tokyo green wave (flag=true).
+	int const pnw_a = Cycle_Tick(12, 18, 0, CROSS_CYCLE_TICKS, false);
+	int const pnw_b = Cycle_Tick(14, 18, 0, CROSS_CYCLE_TICKS, false);
+	int const tky_a = Cycle_Tick(12, 18, 0, CROSS_CYCLE_TICKS, true);
+	int const tky_b = Cycle_Tick(14, 18, 0, CROSS_CYCLE_TICKS, true);
+	Check(pnw_a == pnw_b && ((tky_b - tky_a + CROSS_CYCLE_TICKS) % CROSS_CYCLE_TICKS) == 12,
+		"Tokyo arterial green wave shifts phase +6/cell while preserving PNW 6x6 hash");
+
+	// TKYSTOP01..04 directional LHT stop signs.
+	Check(Is_Stop_Sign_Prop("TKYSTOP01") && Is_Stop_Sign_Prop("tkystop04") && Is_Stop_Sign_Prop("TKYSGN01") && !Is_Stop_Sign_Prop("TKYSIGN01"),
+		"Is_Stop_Sign_Prop identifies TKYSTOP01..04 and TKYSGN01..02");
+	Check(Stop_Sign_Matches_Approach("TKYSTOP01", 0, -1) && !Stop_Sign_Matches_Approach("TKYSTOP01", 0, 1)
+		&& Stop_Sign_Matches_Approach("TKYSTOP02", -1, 0) && !Stop_Sign_Matches_Approach("TKYSTOP02", 1, 0)
+		&& Stop_Sign_Matches_Approach("TKYSTOP03", 0, 1) && !Stop_Sign_Matches_Approach("TKYSTOP03", 0, -1)
+		&& Stop_Sign_Matches_Approach("TKYSTOP04", 1, 0) && !Stop_Sign_Matches_Approach("TKYSTOP04", -1, 0),
+		"TKYSTOP01..04 match N/W/S/E approaches exclusively");
+
+	// Mode::RAIL_BLOCK (D5): Parse_Mode, Is_Active_Mode, Rail_Block_Frame, Light_Tint (Green/Amber/Red).
+	Check(Parse_Mode("rail_block") == Mode::RAIL_BLOCK && Parse_Mode("RAIL_BLOCK") == Mode::RAIL_BLOCK
+		&& Is_Active_Mode(Mode::RAIL_BLOCK),
+		"Parse_Mode and Is_Active_Mode support Mode::RAIL_BLOCK");
+	Check(Rail_Block_Frame(0, 3) == 0 && Rail_Block_Frame(1, 3) == 1 && Rail_Block_Frame(2, 3) == 2
+		&& Rail_Block_Frame(2, 2) == 1 && Rail_Block_Frame(-1, 3) == 0,
+		"Rail_Block_Frame maps Green=0, Amber=1, Red=2 and clamps safely");
+	float r = 0.0f, g = 0.0f, b = 0.0f, s = 0.0f;
+	Light_Tint(Mode::RAIL_BLOCK, 0, r, g, b, s);
+	bool const rb_green = (s > 0.5f && g > r && g > b);
+	Light_Tint(Mode::RAIL_BLOCK, 1, r, g, b, s);
+	bool const rb_amber = (s > 0.5f && r > b && g > b);
+	Light_Tint(Mode::RAIL_BLOCK, 2, r, g, b, s);
+	bool const rb_red = (s > 0.5f && r > g && r > b);
+	Check(rb_green && rb_amber && rb_red, "RAIL_BLOCK Light_Tint emits Green/Amber/Red for frames 0/1/2");
+
+	// Unified 1.15 Hz rail crossing cadence (~0.8696 s period -> half-period ~0.4348 s).
+	int const c0 = Frame_Of(Mode::RAIL_GATE, 0.10, 5, 5, 4, true, 0.4f);
+	int const c1 = Frame_Of(Mode::RAIL_GATE, 0.55, 5, 5, 4, true, 0.4f);
+	int const c2 = Frame_Of(Mode::RAIL_GATE, 0.98, 5, 5, 4, true, 0.4f);
+	Check(c0 == 2 && c1 == 3 && c2 == 2, "RAIL_GATE alternates closed flashers at unified 1.15 Hz cadence");
+}
+
 } // namespace
 
 
@@ -258,6 +326,7 @@ int main()
 	Test_Neighbours();
 	Test_Missing_And_Turned_Poles();
 	Test_Crossing();
+	Test_Tokyo_Ped_GreenWave_StopSigns_And_RailBlock();
 
 	bool rest_ok = true;
 	for (int tick = -500; tick < 1000; ++tick) {
@@ -373,8 +442,10 @@ int main()
 	Check(!Signal_Arm("PNWTRF17", ax, ay) && !Signal_Arm("PNWLAMP01", ax, ay) && !Signal_Arm(nullptr, ax, ay), "Signal_Arm rejects leaning/non-signal names");
 	Check(Is_Rail_Crossing_Prop("PNWXNG01") && Is_Rail_Crossing_Prop("PNWXNG07C") && Is_Rail_Crossing_Prop("TKYXNG01") && Is_Rail_Crossing_Prop("TKYXNG04")
 		&& Is_Rail_Crossing_Prop("JPSB61") && Is_Rail_Crossing_Prop("JPSB61R") && Is_Rail_Crossing_Prop("JPSB62") && Is_Rail_Crossing_Prop("jpsb62r")
-		&& !Is_Rail_Crossing_Prop("PNWXNG09") && !Is_Rail_Crossing_Prop("TKYXNG05") && !Is_Rail_Crossing_Prop("JPSB63") && !Is_Rail_Crossing_Prop("PNWTRF01") && !Is_Rail_Crossing_Prop("TKYSIGN01"),
-		"Is_Rail_Crossing_Prop matches PNWXNG01..08, TKYXNG01..04, and JPSB61/61R/62/62R");
+		&& Is_Rail_Crossing_Prop("TKGATE") && Is_Rail_Crossing_Prop("tkgate_e") && Is_Rail_Crossing_Prop("JPGATE") && Is_Rail_Crossing_Prop("jpgate_e")
+		&& !Is_Rail_Crossing_Prop("PNWXNG09") && !Is_Rail_Crossing_Prop("TKYXNG05") && !Is_Rail_Crossing_Prop("JPSB63") && !Is_Rail_Crossing_Prop("TKGATE2")
+		&& !Is_Rail_Crossing_Prop("JPGATE2") && !Is_Rail_Crossing_Prop("PNWTRF01") && !Is_Rail_Crossing_Prop("TKYSIGN01"),
+		"Is_Rail_Crossing_Prop matches PNWXNG01..08, TKYXNG01..04, JPSB61/62[R], and TKGATE/JPGATE[_E]");
 
 	bool span = false;
 	Check(Is_Rail_Overhead_Prop("JPRP10", &span) && span, "JPRP10 is overhead rail bridge span");

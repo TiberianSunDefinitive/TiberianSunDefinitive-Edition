@@ -66,5 +66,8 @@ namespace TibModels
 	/// The caller has bound the pass's textures and u_meshShadow. sampling: the sampler flags of the models' maps.
 	void Submit(uint16_t view, PassType pass, float (*params)[4], uint64_t state, uint32_t sampling);
 
+	/// Perspective FPS view pass: submits all gathered Tiberium crystals and 3D veins with perspective projection.
+	void Submit_Fps(uint16_t view, float (*params)[4], float const fps_mesh_u[16], uint32_t sampling);
+
 	void Shutdown(void);
 }

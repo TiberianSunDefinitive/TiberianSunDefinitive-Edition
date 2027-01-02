@@ -19,7 +19,9 @@
 #include "dbgprint.h"
 #include "foot.h"
 #include "globals.h"
+#include "gpucrowds.h"
 #include "gputerrain.h"
+#include "groundrail.h"
 #include "house.h"
 #include "houstype.h"
 #include "index.h"
@@ -33,12 +35,16 @@
 #include "mapsession.h"
 #include "mission.h"
 #include "object.h"
+#include "railtraffic.h"
 #include "ramp.hh"
 #include "rmgtech.h"
+#include "roadsignals.h"
+#include "roadtraffic.h"
 #include "rules.h"
 #include "scenario.h"
 #include "session.h"
 #include "shroudsync.h"
+#include "simcrowd.h"
 #include "smudtype.h"
 #include "tactical.h"
 #include "tag.h"
@@ -52,6 +58,7 @@
 #include "tube.h"
 #include "unit.h"
 #include "unittype.h"
+#include "urbandirector.h"
 #include "veteran.h"
 #include "waypoint.hh"
 
@@ -235,6 +242,13 @@ UnitTypeClass const * Resolve_Unit_Type(std::string const & name, HouseClass con
 		utype = static_cast<UnitTypeClass const *>(Rule->Base_Unit_Substitute(utype, house->ActLike));
 	}
 	return utype;
+}
+
+bool Is_Train_Unit_Entry(Unit const & u)
+{
+	HouseClass const * const house = Resolve_House(u.House);
+	UnitTypeClass const * const utype = Resolve_Unit_Type(u.Type, house);
+	return utype != nullptr && utype->IsTrain;
 }
 
 InfantryTypeClass const * Resolve_Infantry_Type(std::string const & name)
@@ -1506,6 +1520,9 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 
 	// Phase 1: Delete removed entries and pre-delete entries slated for respawn.
 	bool units_touched = false;
+	bool buildings_touched = false;
+	bool terrains_touched = false;
+	bool trains_touched = false;
 	std::vector<RefKey> removed_keys;
 	for (auto const & [rk, entry] : S.ByRef) {
 		if (present.find(rk) == present.end()) {
@@ -1515,7 +1532,14 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 	for (RefKey const & rk : removed_keys) {
 		auto const it = S.ByRef.find(rk);
 		if (it == S.ByRef.end()) continue;
-		if (rk.Kind == Section::UNITS) units_touched = true;
+		if (rk.Kind == Section::UNITS) {
+			units_touched = true;
+			if (Is_Train_Unit_Entry(it->second.LastUnit)) trains_touched = true;
+		} else if (rk.Kind == Section::STRUCTURES) {
+			buildings_touched = true;
+		} else if (rk.Kind == Section::TERRAIN) {
+			terrains_touched = true;
+		}
 		ObjectClass * const live = Resolve_Live(it->second);
 		if (live != nullptr) {
 			Delete_Live_Object(live, vacated_cells, dirty_houses, dirty, report);
@@ -1526,7 +1550,14 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 	for (RefKey const & rk : respawn_keys) {
 		auto const it = S.ByRef.find(rk);
 		if (it == S.ByRef.end()) continue;
-		if (rk.Kind == Section::UNITS) units_touched = true;
+		if (rk.Kind == Section::UNITS) {
+			units_touched = true;
+			if (Is_Train_Unit_Entry(it->second.LastUnit)) trains_touched = true;
+		} else if (rk.Kind == Section::STRUCTURES) {
+			buildings_touched = true;
+		} else if (rk.Kind == Section::TERRAIN) {
+			terrains_touched = true;
+		}
 		ObjectClass * const live = Resolve_Live(it->second);
 		if (live != nullptr) {
 			if (live->IsSelected) {
@@ -1549,6 +1580,7 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 		std::string const raw = doc.Get("Terrain", tr.Key).value_or("");
 		auto const it = S.ByRef.find(rk);
 		if (it == S.ByRef.end()) {
+			terrains_touched = true;
 			LiveEntry entry;
 			entry.Ref = ObjectRef{Section::TERRAIN, tr.Key};
 			entry.RawValue = raw;
@@ -1558,6 +1590,7 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 			S.ByRef[rk] = std::move(entry);
 			++report.Added;
 		} else if (respawn_keys.count(rk) != 0) {
+			terrains_touched = true;
 			TerrainClass * const live = Spawn_Terrain(tr, dirty, report);
 			it->second.RawValue = raw;
 			it->second.LastTerrain = tr;
@@ -1575,6 +1608,7 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 		auto const it = S.ByRef.find(rk);
 		if (it == S.ByRef.end()) {
 			units_touched = true;
+			if (Is_Train_Unit_Entry(u)) trains_touched = true;
 			LiveEntry entry;
 			entry.Ref = ObjectRef{Section::UNITS, u.Key};
 			entry.RawValue = raw;
@@ -1585,6 +1619,7 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 			++report.Added;
 		} else if (respawn_keys.count(rk) != 0) {
 			units_touched = true;
+			if (Is_Train_Unit_Entry(u)) trains_touched = true;
 			UnitClass * const live = Spawn_Unit(u, dirty, report);
 			it->second.RawValue = raw;
 			it->second.LastUnit = u;
@@ -1595,6 +1630,7 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 			++report.Updated;
 		} else if (raw != it->second.RawValue) {
 			units_touched = true;
+			if (Is_Train_Unit_Entry(u)) trains_touched = true;
 			ObjectClass * const live = Resolve_Live(it->second);
 			if (live != nullptr && live->RTTI == RTTI_UNIT) {
 				Mutate_Unit_In_Place(static_cast<UnitClass *>(live), it->second.LastUnit, u, dirty, report);
@@ -1676,6 +1712,7 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 		std::string const raw = doc.Get("Structures", st.Key).value_or("");
 		auto const it = S.ByRef.find(rk);
 		if (it == S.ByRef.end()) {
+			buildings_touched = true;
 			LiveEntry entry;
 			entry.Ref = ObjectRef{Section::STRUCTURES, st.Key};
 			entry.RawValue = raw;
@@ -1685,6 +1722,7 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 			S.ByRef[rk] = std::move(entry);
 			++report.Added;
 		} else if (respawn_keys.count(rk) != 0) {
+			buildings_touched = true;
 			BuildingClass * const live = Spawn_Structure(st, dirty_houses, dirty, report);
 			it->second.RawValue = raw;
 			it->second.LastStructure = st;
@@ -1694,6 +1732,7 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 			}
 			++report.Updated;
 		} else if (raw != it->second.RawValue) {
+			buildings_touched = true;
 			ObjectClass * const live = Resolve_Live(it->second);
 			if (live != nullptr && live->RTTI == RTTI_BUILDING) {
 				Mutate_Structure_In_Place(static_cast<BuildingClass *>(live), it->second.LastStructure, st, dirty_houses, dirty, report);
@@ -1727,6 +1766,34 @@ LiveSyncReport Sync_Live(MapText::Document const & doc)
 	}
 	if (!dirty_houses.empty()) {
 		Map.PowerClass::IsToRedraw = true;
+	}
+	// E-04: Refresh urban/rail/road/crowd directors cleanly on Frame-0 building, terrain/signal, or train edits.
+	// Can_Sync_Now() guarantees Frame == 0 in LivePlay edit mode, so zero mid-match side effects occur.
+	if (buildings_touched || terrains_touched || trains_touched) {
+		GroundRail::Read_Map();
+		UrbanDirector::Post_Load();
+		UrbanDirector::Invalidate_Static_Geofences();
+		RailTraffic::Init();
+		if (buildings_touched || terrains_touched) {
+			RoadTraffic::Post_Load();
+			if (buildings_touched && (SimCrowd::Is_Active() || UrbanDirector::Is_Active())) {
+				SimCrowd::Init();
+			} else {
+				SimCrowd::Post_Load();
+			}
+			GpuCrowds::Clear();
+		}
+		// RoadSignals reads Map[cell].Cell_Terrain() live (stateless); redraw a 2-cell halo around signal/terrain edits.
+		if (terrains_touched && dirty.Any) {
+			for (int ry = dirty.MinY - 2; ry <= dirty.MaxY + 2; ++ry) {
+				for (int rx = dirty.MinX - 2; rx <= dirty.MaxX + 2; ++rx) {
+					Cell const nb(rx, ry);
+					if (Map.Is_Valid(nb) && Map.In_Radar(nb)) {
+						Map[nb].Register_For_Redraw();
+					}
+				}
+			}
+		}
 	}
 	if (dirty.Any) {
 		GpuTerrain_Note_Terrain_Edit(dirty.MinX, dirty.MinY, dirty.MaxX, dirty.MaxY, false, false);

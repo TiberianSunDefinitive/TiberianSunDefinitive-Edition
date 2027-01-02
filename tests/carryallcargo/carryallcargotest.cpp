@@ -73,6 +73,20 @@ int main()
 	Check(Landing_Altitude(true, true, false, false, false, false) == 100, "loaded carryall without contact hovers at 100");
 	Check(Landing_Altitude(false, false, true, true, true, true) == 0, "non-carryall aircraft always lands at 0");
 
+	// Dynamic hover-aware pickup altitude (HVR/LIMPET floating at ~120 AGL over water).
+	Check(Pickup_Landing_Altitude(0, 600) == 100, "grounded target pickup altitude stays 100");
+	Check(Pickup_Landing_Altitude(20, 600) == 100, "low bobbing target (<=20 AGL) pickup altitude stays 100");
+	Check(Pickup_Landing_Altitude(21, 600) == 101, "target at 21 AGL clears by 80 leptons (101)");
+	Check(Pickup_Landing_Altitude(120, 600) == 200, "TRNSPORT picking up floating HVR (120 AGL) hovers at 200");
+	Check(Pickup_Landing_Altitude(120, 640) == 200, "TKACRY picking up floating HVR (120 AGL) hovers at 200");
+	Check(Pickup_Landing_Altitude(580, 600) == 599, "high hover target caps strictly below FlightLevel");
+	Check(Pickup_Landing_Altitude(120, 100) == 100, "custom low FlightLevel=100 stays at 100 floor");
+	Check(Pickup_Landing_Altitude(120, 0) == 200, "unspecified FlightLevel=0 returns uncapped 200");
+	Check(Landing_Altitude(true, false, true, false, false, false, 120, 600) == 200, "pickup Landing_Altitude lifts above floating HVR");
+	Check(Landing_Altitude(true, false, true, true, true, true, 120, 600) == 0, "pad docking ignores target AGL and touches down to 0");
+	Check(Landing_Altitude(true, true, false, false, false, false, 120, 600) == 100, "loaded carryall drop altitude stays 100");
+	Check(Landing_Altitude(false, false, true, false, false, false, 120, 600) == 0, "non-carryall ignores target AGL and lands at 0");
+
 	// Service depot vs helipad/airstrip guard when carrying a toted vehicle.
 	Check(Rejects_Non_Repair_Dock(false, true, true), "loaded carryall is rejected by non-repair dock");
 	Check(!Rejects_Non_Repair_Dock(true, true, true), "loaded carryall is allowed into repair depot");

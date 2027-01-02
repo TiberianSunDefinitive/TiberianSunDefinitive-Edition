@@ -29,6 +29,7 @@
 #include "rmgnearcells.h"
 #include "gamemode.h"
 #include "rmgplace.h"
+#include "scenario.h"
 #include "session.h"
 #include "smudge.hh"
 
@@ -287,13 +288,15 @@ void Look_Over(Field & field, Order const & order)
 			if (ground.Cost == 0 && !near_bridge) {
 				CellClass const & own = Map[cell];
 				bool all_water = own.Is_Tile_With_Water() && own.Ramp == RAMP_NONE;
+				bool const is_tokyo = (Scen != NULL && Scen->Theater == THEATER_TOKYO);
 				for (int copy = 0; copy < Copies() && all_water; copy++) {
 					Cell const place = Copy_Of(cell, 1, 1, copy);
 					CellClass const & pc = Map[place];
 					all_water = My_In_Radar(place) && Map.In_Local_Radar(place)
 						&& pc.Is_Tile_With_Water() && pc.Ramp == RAMP_NONE && pc.Height == own.Height
 						&& pc.Overlay == OVERLAY_NONE && pc.Smudge == SMUDGE_NONE && pc.Cell_Occupier() == NULL
-						&& !pc.IsUnderBridge && !pc.IsBridgeDeck && !MapRegionClass::Get_Cell_Data(place).Inviolate;
+						&& !pc.IsUnderBridge && !pc.IsBridgeDeck && !MapRegionClass::Get_Cell_Data(place).Inviolate
+						&& (!is_tokyo || !RMG_Is_By_Planned_Rail(place));
 				}
 				if (all_water) {
 					ground.IsWater = true;
@@ -493,11 +496,24 @@ void Add_Joints(std::vector<Gate> & gates, Kind kind, std::vector<Cell> const & 
 void Add_Beside_Roads(std::vector<Gate> & gates, Kind kind, std::vector<Cell> const & roads, int cost)
 {
 	int const wide = Cells_Wide(kind);
+	bool const is_tokyo = (Scen != NULL && Scen->Theater == THEATER_TOKYO);
 	for (Cell const & cell : roads) {
+		if (is_tokyo && RMG_Is_Planned_Rail(cell)) {
+			continue;
+		}
 		Road road;
 		int const piece = Piece_At(cell, road);
 		if (!Is_Any_Road(cell) || Map[cell].Ramp != RAMP_NONE || (piece != NO_PIECE && (road.Is == kind || (road.IsAtBridge && kind != Kind::PATH)))) {
 			continue;
+		}
+		if (is_tokyo && piece != NO_PIECE) {
+			bool touches_rail = false;
+			for (int ry = 0; ry < road.Extent.Height && !touches_rail; ry++) {
+				for (int rx = 0; rx < road.Extent.Width && !touches_rail; rx++) {
+					touches_rail = RMG_Is_Planned_Rail(road.At + Cell(rx, ry));
+				}
+			}
+			if (touches_rail) continue;
 		}
 		bool is_there = true;
 		for (int copy = 1; copy < Copies() && is_there; copy++) {

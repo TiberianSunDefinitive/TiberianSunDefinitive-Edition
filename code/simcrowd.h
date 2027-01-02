@@ -83,6 +83,10 @@ namespace SimCrowd {
 	void Answer_Deaths_Near(Coord const & scene, int radius_leptons);
 	int Gather_Live_Ground_Coords(int32_t * out_xy_leptons, int max_count);
 
+	/// Read-only presentation handoff of transit arrivals already consumed in lockstep by SimCrowd::Tick
+	/// (never read by simulation, never saved or CRC'd; prevents render-side UrbanDirector::CRC desync).
+	bool Pop_Visual_Transit_Arrival(int & out_cell_x, int & out_cell_y, int & out_passengers, uint8_t & out_kind);
+
 	/// Presentation passes (called from tactical.cpp and shaderfx.cpp, strictly render-only).
 	void Draw_Sprites(Rect const & cliprect);
 	/// Asks for the 3D models of the people that this map's crowd is made of. For the end of a map's loading.

@@ -16,6 +16,7 @@
 #include "_warhead.h"
 #include "aiarmy.h"
 #include "aiattackctl.h"
+#include "aibase.h"
 #include "aidefend.h"
 #include "aifix.h"
 #include "ailearn.h"
@@ -35,11 +36,14 @@
 #include "factory.h"
 #include "foot.h"
 #include "globals.h"
+#include "halfcliff.h"
 #include "house.h"
 #include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
+#include "isotype.h"
 #include "map.h"
+#include "narrowhigh.h"
 #include "rules.h"
 #include "session.h"
 #include "taskforc.h"
@@ -310,41 +314,144 @@ namespace
 		return(-1);
 	}
 
+	bool AI_Building_Is_Armed(BuildingClass const * b)
+	{
+		return(b != NULL && AIBase::Building_Is_Armed(b->Is_Weapon_Equipped(), b->Is_Garrison_Firing()));
+	}
+
+	int AI_Building_Effective_Worth(BuildingClass const * b)
+	{
+		if (b == NULL) {
+			return(0);
+		}
+		int const base_worth = Worth(b);
+		if (!b->Is_Garrison_Firing()) {
+			return(base_worth);
+		}
+		int occ_sum = 0;
+		for (ObjectClass const * o = b->Cargo.Attached_Object(); o != NULL; o = o->Next) {
+			if (o->RTTI == RTTI_INFANTRY) {
+				InfantryClass const * inf = static_cast<InfantryClass const *>(o);
+				if (inf->TClass != NULL) {
+					HouseClass * owner = inf->House != NULL ? inf->House : b->House;
+					if (owner != NULL) {
+						occ_sum += std::max(0, inf->TClass->Cost_Of(owner));
+					}
+				}
+			}
+		}
+		return(AIBase::Building_Effective_Worth(base_worth, occ_sum, true));
+	}
+
+	bool Is_Rail_Only_Cell(Cell const & cell)
+	{
+		if (!Map.In_Radar(cell)) {
+			return(false);
+		}
+		CellClass const & c = Map[cell];
+		int const further = IsometricTileTypeClass::Further_Set(c.ITType);
+		NarrowHigh::SpanStruct span;
+		bool const narrow_rail_span = NarrowHigh::Span_From(c, span) && span.IsRail;
+		return(AIBase::Is_Rail_Only_Endpoint(
+			c.Land_Type() == LAND_RAILROAD,
+			c.Is_Overlay_Elevated_Rail(),
+			c.Is_Overlay_Rail_Bridge(),
+			HalfCliff::Is_ElevRail_Tunnel(further) || c.Is_Tile_Rail_Tunnel(),
+			further == HalfCliff::FURTHER_STONE_RAIL_TUNNELS || further == HalfCliff::FURTHER_LIT_RAIL_TUNNELS,
+			NarrowHigh::Is_Rail_Deck(c),
+			narrow_rail_span,
+			c.Is_Tile_Train_Bridge()));
+	}
+
+	bool Is_Rail_Only_Connection(ZoneConnectionClass const & connection)
+	{
+		bool const from_rail = Is_Rail_Only_Cell(connection.From);
+		bool const to_rail = Is_Rail_Only_Cell(connection.To);
+		bool deck_rail = false;
+		if (!from_rail && !to_rail && connection.Type == 0) {
+			int const dx = connection.To.X - connection.From.X;
+			int const dy = connection.To.Y - connection.From.Y;
+			if ((dx == 0 && std::abs(dy) >= 2) || (dy == 0 && std::abs(dx) >= 2)) {
+				Cell const deck(
+					(short)(connection.From.X + (dx > 0 ? 1 : (dx < 0 ? -1 : 0))),
+					(short)(connection.From.Y + (dy > 0 ? 1 : (dy < 0 ? -1 : 0))));
+				if (Map.In_Radar(deck)) {
+					CellClass const & dc = Map[deck];
+					deck_rail = NarrowHigh::Is_Rail_Deck(dc) || dc.Is_Overlay_Rail_Bridge() || dc.Is_Overlay_Elevated_Rail();
+				}
+			}
+		}
+		return(AIBase::Is_Rail_Only_Crossing(from_rail, to_rail, deck_rail));
+	}
+
+	int Foot_Movement_Zone(FootClass const * foot)
+	{
+		if (foot == NULL || foot->TClass == NULL) {
+			return(-1);
+		}
+		bool const is_train = (foot->RTTI == RTTI_UNIT && static_cast<UnitClass const *>(foot)->Class->IsTrain);
+		Cell const dest = foot->Destination_Coord().As_Cell();
+		if (Map.In_Radar(dest)) {
+			bool const dest_bridge = foot->Is_Moving_Onto_Bridge()
+				&& AIBase::Is_Walkable_Bridge_For(Map[dest].IsUnderBridge, Map[dest].Is_Overlay_Elevated_Rail(), is_train, foot->Uses_Water_Surface_Only());
+			int const zone = Map.Get_Cell_Zone(dest, foot->TClass->MZone, dest_bridge);
+			if (zone >= 0) {
+				return(zone);
+			}
+		}
+		Cell const here = Cell_Of(foot);
+		if (!Map.In_Radar(here)) {
+			return(-1);
+		}
+		bool const here_bridge = foot->IsOnBridge
+			&& AIBase::Is_Walkable_Bridge_For(Map[here].IsUnderBridge, Map[here].Is_Overlay_Elevated_Rail(), is_train, foot->Uses_Water_Surface_Only());
+		int const zone = Map.Get_Cell_Zone(here, foot->TClass->MZone, here_bridge);
+		return(zone >= 0 ? zone : Map.Get_Cell_Zone(here, foot->TClass->MZone, false));
+	}
+
 	// The armed enemy objects the house knows within radius cells of (x,y), by worth.
 	int Known_Defence(HouseClass const * house, int x, int y, int radius)
 	{
 		int total = 0;
-		auto count = [&](TechnoClass const * techno) {
+		auto count = [&](TechnoClass const * techno, bool building) {
 			if (!Breathing(techno) || techno->House == NULL
 				|| !AIArmy::Enemy_Owner(house->Is_Ally(techno->House), techno->House->Class != NULL && techno->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)
-				|| !techno->Is_Weapon_Equipped() || !AIVision::Is_Known(techno, house)) {
+				|| !AIVision::Is_Known(techno, house)) {
+				return;
+			}
+			bool const armed = building
+				? AI_Building_Is_Armed(static_cast<BuildingClass const *>(techno))
+				: techno->Is_Weapon_Equipped();
+			if (!armed) {
 				return;
 			}
 			Cell const cell = Cell_Of(techno);
 			if (AILearn::Straight(cell.X, cell.Y, x, y) <= radius) {
-				total += Worth(techno);
+				total += building
+					? AI_Building_Effective_Worth(static_cast<BuildingClass const *>(techno))
+					: Worth(techno);
 			}
 		};
 		for (int index = 0; index < Buildings.Count(); index++) {
-			count(Buildings[index]);
+			count(Buildings[index], true);
 		}
 		for (int index = 0; index < Units.Count(); index++) {
-			count(Units[index]);
+			count(Units[index], false);
 		}
 		for (int index = 0; index < Infantry.Count(); index++) {
-			count(Infantry[index]);
+			count(Infantry[index], false);
 		}
 		return(total);
 	}
 
-	// The passable crossings of the map (bridge spans and tunnels), each with whether the house avoids it for a target.
+	// The passable crossings of the map (road bridge spans and road tunnels), each with whether the house avoids it for a target.
 	std::vector<AILearn::Way> Ways(AILearn::Record const & record, int tx, int ty, int needed, AILearn::Values const & values, bool & any_avoided)
 	{
 		std::vector<AILearn::Way> ways;
 		any_avoided = false;
 		for (int index = 0; index < Map.ZoneConnections.Count(); index++) {
 			ZoneConnectionClass const & connection = Map.ZoneConnections[index];
-			if (!connection.IsPassable) {
+			if (!connection.IsPassable || Is_Rail_Only_Connection(connection)) {
 				continue;
 			}
 			AILearn::Way way;
@@ -504,7 +611,7 @@ namespace
 				return;
 			}
 			Cell const want(std::clamp(wx + spread_x[moved % 9] * 2, 1, Map.Table_Side() - 2), std::clamp(wy + spread_y[moved % 9] * 2, 1, Map.Table_Side() - 2));
-			int const zone = Map.Get_Cell_Zone(here, foot->TClass->MZone, foot->IsOnBridge);
+			int const zone = Foot_Movement_Zone(foot);
 			Cell dest = Map.Nearby_Location(want, foot->TClass->Speed, zone, foot->TClass->MZone);
 			if (dest == CELL_NONE) {
 				return;
@@ -770,7 +877,7 @@ void AILearnControl::House_AI(HouseClass * house)
 void AILearnControl::Note_Kill(TechnoClass const * victim, TechnoClass const * source)
 {
 	if (victim == NULL || source == NULL || victim->House == NULL || source->House == NULL || victim->TClass == NULL || !Runs(victim->House)
-		|| victim->House->Is_Ally(source->House)) {
+		|| !AIBase::Active_Enemy_Owner(victim->House->Is_Ally(source->House), source->House->Class != NULL && source->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)) {
 		return;
 	}
 	HouseClass const * house = victim->House;
@@ -898,7 +1005,8 @@ void AILearnControl::Base_Attack(HouseClass const * house)
 
 void AILearnControl::Base_Attacker(HouseClass const * house, TechnoClass const * enemy)
 {
-	if (enemy == NULL || !Runs(house)) {
+	if (enemy == NULL || enemy->House == NULL || !Runs(house)
+		|| !AIBase::Active_Enemy_Owner(house->Is_Ally(enemy->House), enemy->House->Class != NULL && enemy->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)) {
 		return;
 	}
 	Cell home;
@@ -943,7 +1051,7 @@ void AILearnControl::Weak_Target(HouseClass const * house, int & x, int & y)
 		BuildingClass const * building = Buildings[index];
 		if (!Breathing(building) || building->House == NULL
 			|| !AIArmy::Enemy_Owner(house->Is_Ally(building->House), building->House->Class != NULL && building->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)
-			|| !AIVision::Is_Known(building, house) || building->Class->IsWall || building->Class->IsBaseDefense) {
+			|| !AIVision::Is_Known(building, house) || building->Class->IsWall || building->Class->IsBaseDefense || AI_Building_Is_Armed(building)) {
 			continue;
 		}
 		Cell const cell = Cell_Of(building);

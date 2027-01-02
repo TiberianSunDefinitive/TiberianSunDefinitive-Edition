@@ -20,6 +20,7 @@
 #include "burrowtrailmath.h"
 #include "cratemath.h"
 #include "gaslook.h"
+#include "vfxdemo.h"
 #include "sprite_replace.h"
 #include "tibglow.h"
 #include "vehdroppod.h"
@@ -27,6 +28,7 @@
 
 #include "_map.h"
 #include "_tactica.h"
+#include "_theater.h"
 #include "aircraft.h"
 #include "amphibfx.h"
 #include "anim.h"
@@ -61,6 +63,10 @@
 #include "simcrowd.h"
 #include "gpulight.h"
 #include "gpumesh.h"
+#include "scenario.h"
+#include "shapeset.h"
+#include "shpmeta.h"
+#include "treemesh.h"
 #include "meshbuilding.h"
 #include "gpupost.h"
 #include "gpusprite.h"
@@ -111,6 +117,7 @@
 #include "ptype.h"
 #include "railfx.h"
 #include "railtraffic.h"
+#include "urbandirector.h"
 #include "renderinterp.h"
 #include "rgb.h"
 #include "scenario.h"
@@ -141,7 +148,7 @@
 #include "vector.h"
 #include "vehicle3d.h"
 #include "voxel.h"
-#include "voxtc.h"
+#include "isoviewup.h"
 #include "matrix3d.h"
 #include "waterdisp.h"
 #include "wave.h"
@@ -255,6 +262,442 @@ bool Visible(Coord const & c)
 		return false;
 	}
 	return true;
+}
+
+
+// ---- VfxWater Rev 12 splash capture & Stock coordination (render-only, zero sim mutations) ----
+inline bool VfxWater_Active(void)
+{
+	return VfxDemo::WaterSim && GpuSprite_Skip_Cpu;
+}
+
+bool Water_Surface_At(Coord const & at, int * out_ground_z = nullptr, bool ignore_bridge_z = false)
+{
+	Cell const cell = at.As_Cell();
+	if (!Map.In_Radar(cell)) {
+		return false;
+	}
+	int const gz = Map.Get_Height_GL(at);
+	if (out_ground_z != nullptr) {
+		*out_ground_z = gz;
+	}
+	CellClass const & c = Map[cell];
+	if (!ignore_bridge_z && c.IsUnderBridge && at.Z >= gz + BRIDGE_LEPTON_HEIGHT / 2) {
+		return false;
+	}
+	if (c.Land_Type() == LAND_WATER || BadlandsFlood::Is_Closed(cell)) {
+		return true;
+	}
+	if (GpuTerrain_Water_Depth_At(at.X, at.Y) > 0.05f) {
+		return true;
+	}
+	return GpuTerrain_Water_Share_At(at.X, at.Y) > 0.5f;
+}
+
+struct VfxSplashSeenEntry
+{
+	int LastFrame = -9999;
+	float LastU = -1.0f;
+	uint32_t Epoch = 0u;
+};
+
+struct WaterDebrisTrack
+{
+	Coord At;
+	float Vx = 0.0f;
+	float Vy = 0.0f;
+	float Vz = 0.0f;
+	int Seen = 0;
+	bool Voxel = false;
+};
+
+struct WaterUnitTrack
+{
+	Coord Prev;
+	Coord Curr;
+	int Seen = 0;
+	int LastChurnFrame = -9999;
+	float Weight = 1.0f;
+	int MaxStrength = 200;
+	bool WasFalling = false;
+	bool WasSinking = false;
+};
+
+struct WaterInfTrack
+{
+	Coord Prev;
+	Coord Curr;
+	int Seen = 0;
+	bool Airborne = false;
+};
+
+struct WaterAirTrack
+{
+	Coord Prev;
+	Coord Curr;
+	int Seen = 0;
+	int MaxStrength = 200;
+};
+
+std::unordered_map<uint64_t, VfxSplashSeenEntry> _VfxSplashSeen;
+std::unordered_map<uint64_t, WaterDebrisTrack> _WaterDebris;
+std::unordered_map<int, WaterUnitTrack> _WaterUnits;
+std::unordered_map<int, WaterInfTrack> _WaterInfantry;
+std::unordered_map<int, WaterAirTrack> _WaterAircraft;
+int _WaterTrackFrame = -1;
+
+void Track_Meteors(void);
+
+void Clear_Water_Splash_Trackers(void)
+{
+	_VfxSplashSeen.clear();
+	_WaterDebris.clear();
+	_WaterUnits.clear();
+	_WaterInfantry.clear();
+	_WaterAircraft.clear();
+	_WaterTrackFrame = -1;
+}
+
+bool Claim_Vfx_Splash_Key(uint64_t base_key, float u, uint64_t & out_source_key)
+{
+	if (_VfxSplashSeen.size() > 512u) {
+		for (auto it = _VfxSplashSeen.begin(); it != _VfxSplashSeen.end(); ) {
+			it = (Frame < it->second.LastFrame || Frame - it->second.LastFrame > 90) ? _VfxSplashSeen.erase(it) : std::next(it);
+		}
+	}
+	auto found = _VfxSplashSeen.find(base_key);
+	if (found == _VfxSplashSeen.end()) {
+		_VfxSplashSeen[base_key] = VfxSplashSeenEntry{ Frame, u, 0u };
+		out_source_key = base_key;
+		return true;
+	}
+	VfxSplashSeenEntry & ent = found->second;
+	bool const restarted = (Frame < ent.LastFrame) || (Frame - ent.LastFrame > 30) || (u < ent.LastU - 0.25f);
+	ent.LastFrame = Frame;
+	ent.LastU = u;
+	if (!restarted) {
+		return false;
+	}
+	ent.Epoch = (ent.Epoch + 1u) & 0xFFu;
+	out_source_key = base_key ^ (static_cast<uint64_t>(ent.Epoch) << 48);
+	return true;
+}
+
+void Track_Water_Splash_Entities(void)
+{
+	if (!VfxDemo::WaterSim || TacticalMap == nullptr) {
+		return;
+	}
+	if (_WaterTrackFrame == Frame) {
+		return;
+	}
+	if (_WaterTrackFrame >= 0 && (Frame < _WaterTrackFrame || Frame - _WaterTrackFrame > 30)) {
+		Clear_Water_Splash_Trackers();
+	}
+	_WaterTrackFrame = Frame;
+	Track_Meteors();
+
+	float const tps = static_cast<float>(TICKS_PER_SECOND);
+
+	// 1. Non-meteor bouncing VoxelAnims (turrets, hull chunks, PIECE, barrels) and bouncing Anims.
+	for (int i = 0; i < VoxelAnims.Count(); ++i) {
+		VoxelAnimClass const * v = VoxelAnims[i];
+		if (v == nullptr || !v->IsActive || v->Class == nullptr || v->Class->IsMeteor) {
+			continue;
+		}
+		uint64_t const key = (1ULL << 32) | static_cast<uint32_t>(v->ID);
+		WaterDebrisTrack & tr = _WaterDebris[key];
+		tr.At = Coord(static_cast<int>(v->MyCoord.X), static_cast<int>(v->MyCoord.Y), static_cast<int>(v->MyCoord.Z));
+		tr.Vx = static_cast<float>(v->Velocity.X) * tps;
+		tr.Vy = static_cast<float>(v->Velocity.Y) * tps;
+		tr.Vz = static_cast<float>(v->Velocity.Z - v->Gravity) * tps;
+		tr.Seen = Frame;
+		tr.Voxel = true;
+	}
+	for (int i = 0; i < Anims.Count(); ++i) {
+		AnimClass const * a = Anims[i];
+		if (a == nullptr || !a->IsActive || !a->IsBouncing || a->Class == nullptr || a->Class->IsMeteor) {
+			continue;
+		}
+		uint64_t const key = static_cast<uint32_t>(a->ID);
+		WaterDebrisTrack & tr = _WaterDebris[key];
+		tr.At = Coord(static_cast<int>(a->Bounce.MyCoord.X), static_cast<int>(a->Bounce.MyCoord.Y), static_cast<int>(a->Bounce.MyCoord.Z));
+		tr.Vx = static_cast<float>(a->Bounce.Velocity.X) * tps;
+		tr.Vy = static_cast<float>(a->Bounce.Velocity.Y) * tps;
+		tr.Vz = static_cast<float>(a->Bounce.Velocity.Z - a->Bounce.Gravity) * tps;
+		tr.Seen = Frame;
+		tr.Voxel = false;
+	}
+	for (auto it = _WaterDebris.begin(); it != _WaterDebris.end(); ) {
+		if (it->second.Seen != Frame) {
+			int const gap = Frame - it->second.Seen;
+			if (gap >= 1 && gap <= 3) {
+				WaterDebrisTrack const & tr = it->second;
+				int gz = tr.At.Z;
+				Coord hit = tr.At;
+				if (Water_Surface_At(hit, &gz, true) && tr.At.Z - gz <= BRIDGE_LEPTON_HEIGHT / 2 + 120) {
+					hit.Z = gz;
+					if (Visible(hit)) {
+						VfxDemo::WaterImpactDesc desc{};
+						desc.SourceKey = (4ULL << 56) | (it->first & 0x00FFFFFFFFFFFFFFULL);
+						desc.WX = static_cast<float>(hit.X);
+						desc.WY = static_cast<float>(hit.Y);
+						desc.WZ = static_cast<float>(gz);
+						desc.VelX = std::clamp(tr.Vx, -650.0f, 650.0f);
+						desc.VelY = std::clamp(tr.Vy, -650.0f, 650.0f);
+						desc.VelZ = std::clamp(tr.Vz, -800.0f, -180.0f);
+						desc.HasVelocity = true;
+						desc.Regime = VfxDemo::WATER_IMP_BLUFF;
+						desc.Strength = tr.Voxel ? 0.65f : 0.45f;
+						desc.FootprintLep = tr.Voxel ? 30.0f : 22.0f;
+						desc.AllowMerge = true;
+						VfxDemo::Record_Water_Impact_Ex(desc);
+					}
+				}
+			}
+			it = _WaterDebris.erase(it);
+		} else {
+			++it;
+		}
+	}
+
+	// 2. Falling & sinking Units (bridge collapse plunges, ice breaks, sustained sinking churn).
+	for (int i = 0; i < Units.Count(); ++i) {
+		UnitClass const * u = Units[i];
+		if (u == nullptr || !u->IsActive || u->IsInLimbo || u->ID <= 0 || u->Class == nullptr) {
+			continue;
+		}
+		if (MainWindow && !Debug_Map && const_cast<UnitClass *>(u)->Visual_Character() == VISUAL_HIDDEN) {
+			continue;
+		}
+		Coord const cur = u->PositionCoord;
+		auto found = _WaterUnits.find(u->ID);
+		bool const fresh = (found == _WaterUnits.end());
+		WaterUnitTrack & tr = fresh ? _WaterUnits[u->ID] : found->second;
+		if (fresh) {
+			tr.Prev = cur;
+			tr.LastChurnFrame = -9999;
+		} else {
+			tr.Prev = tr.Curr;
+		}
+		tr.Curr = cur;
+		tr.Seen = Frame;
+		tr.Weight = static_cast<float>(u->Class->Weight);
+		tr.MaxStrength = std::max(u->Class->MaxStrength, 100);
+		float const mass_scale = std::clamp(
+			0.5f * std::sqrt(std::max(tr.Weight, 0.5f) / 2.5f)
+			+ 0.5f * std::sqrt(static_cast<float>(tr.MaxStrength) / 400.0f),
+			0.65f, 1.55f);
+
+		if (u->IsSinking) {
+			int gz = cur.Z;
+			if (!tr.WasSinking && Water_Surface_At(cur, &gz, true)) {
+				Coord hit(cur.X, cur.Y, gz);
+				if (Visible(hit) && !VfxDemo::Has_Recent_Water_Impact(hit, 96.0f, 0.20f)) {
+					VfxDemo::WaterImpactDesc desc{};
+					desc.SourceKey = (5ULL << 56) | static_cast<uint64_t>(static_cast<uint32_t>(u->ID));
+					desc.WX = static_cast<float>(hit.X);
+					desc.WY = static_cast<float>(hit.Y);
+					desc.WZ = static_cast<float>(gz);
+					desc.VelZ = -260.0f;
+					desc.HasVelocity = true;
+					desc.Regime = VfxDemo::WATER_IMP_BLUFF;
+					desc.Strength = std::clamp(1.05f * mass_scale, 0.80f, 1.65f);
+					desc.FootprintLep = std::clamp(56.0f * mass_scale, 42.0f, 92.0f);
+					desc.AllowMerge = false;
+					VfxDemo::Record_Water_Impact_Ex(desc);
+				}
+				tr.LastChurnFrame = Frame;
+			} else if (Frame - tr.LastChurnFrame >= 8 && Water_Surface_At(cur, &gz, true)) {
+				Coord hit(cur.X, cur.Y, gz);
+				if (Visible(hit)) {
+					VfxDemo::WaterImpactDesc desc{};
+					desc.SourceKey = 0u;
+					desc.WX = static_cast<float>(hit.X);
+					desc.WY = static_cast<float>(hit.Y);
+					desc.WZ = static_cast<float>(gz);
+					desc.VelZ = -140.0f;
+					desc.HasVelocity = true;
+					desc.Regime = VfxDemo::WATER_IMP_BLUFF;
+					desc.Strength = std::clamp(0.28f * mass_scale, 0.20f, 0.50f);
+					desc.FootprintLep = std::clamp(32.0f * mass_scale, 22.0f, 54.0f);
+					desc.AllowMerge = false;
+					VfxDemo::Record_Water_Impact_Ex(desc);
+				}
+				tr.LastChurnFrame = Frame;
+			}
+		}
+		tr.WasFalling = u->IsFalling;
+		tr.WasSinking = u->IsSinking;
+	}
+	for (auto it = _WaterUnits.begin(); it != _WaterUnits.end(); ) {
+		if (it->second.Seen != Frame) {
+			WaterUnitTrack const & tr = it->second;
+			int const gap = Frame - tr.Seen;
+			if (tr.WasFalling && gap >= 1 && gap <= 3) {
+				int gz = tr.Curr.Z;
+				if (Water_Surface_At(tr.Curr, &gz, true) && tr.Curr.Z - gz <= BRIDGE_LEPTON_HEIGHT + 2 * LEVEL_LEPTON_H) {
+					Coord hit(tr.Curr.X, tr.Curr.Y, gz);
+					if (Visible(hit)) {
+						float const mass_scale = std::clamp(
+							0.5f * std::sqrt(std::max(tr.Weight, 0.5f) / 2.5f)
+							+ 0.5f * std::sqrt(static_cast<float>(tr.MaxStrength) / 400.0f),
+							0.65f, 1.55f);
+						VfxDemo::WaterImpactDesc desc{};
+						desc.SourceKey = (5ULL << 56) | static_cast<uint64_t>(static_cast<uint32_t>(it->first));
+						desc.WX = static_cast<float>(hit.X);
+						desc.WY = static_cast<float>(hit.Y);
+						desc.WZ = static_cast<float>(gz);
+						desc.VelX = std::clamp(static_cast<float>(tr.Curr.X - tr.Prev.X) * tps, -500.0f, 500.0f);
+						desc.VelY = std::clamp(static_cast<float>(tr.Curr.Y - tr.Prev.Y) * tps, -500.0f, 500.0f);
+						desc.VelZ = std::clamp(static_cast<float>(tr.Curr.Z - tr.Prev.Z) * tps, -900.0f, -340.0f);
+						desc.HasVelocity = true;
+						desc.Regime = VfxDemo::WATER_IMP_BLUFF;
+						desc.Strength = std::clamp(1.25f * mass_scale, 0.90f, 1.85f);
+						desc.FootprintLep = std::clamp(62.0f * mass_scale, 46.0f, 95.0f);
+						desc.AllowMerge = false;
+						VfxDemo::Record_Water_Impact_Ex(desc);
+					}
+				}
+			}
+			it = _WaterUnits.erase(it);
+		} else {
+			++it;
+		}
+	}
+
+	// 3. Falling / tumbling / knockback Infantry plunging into water.
+	for (int i = 0; i < Infantry.Count(); ++i) {
+		InfantryClass const * inf = Infantry[i];
+		if (inf == nullptr || !inf->IsActive || inf->IsInLimbo || inf->ID <= 0) {
+			continue;
+		}
+		if (MainWindow && !Debug_Map && const_cast<InfantryClass *>(inf)->Visual_Character() == VISUAL_HIDDEN) {
+			continue;
+		}
+		bool const airborne = inf->IsFalling || inf->Doing == DO_TUMBLE || inf->HeightAGL > 10;
+		auto found = _WaterInfantry.find(inf->ID);
+		if (!airborne && found == _WaterInfantry.end()) {
+			continue;
+		}
+		Coord const cur = inf->PositionCoord;
+		WaterInfTrack & tr = (found == _WaterInfantry.end()) ? _WaterInfantry[inf->ID] : found->second;
+		if (found == _WaterInfantry.end()) {
+			tr.Prev = cur;
+		} else {
+			tr.Prev = tr.Curr;
+		}
+		tr.Curr = cur;
+		tr.Seen = Frame;
+		if (!airborne && tr.Airborne) {
+			int gz = cur.Z;
+			if (Water_Surface_At(cur, &gz, false)) {
+				Coord hit(cur.X, cur.Y, gz);
+				if (Visible(hit)) {
+					VfxDemo::WaterImpactDesc desc{};
+					desc.SourceKey = (6ULL << 56) | static_cast<uint64_t>(static_cast<uint32_t>(inf->ID));
+					desc.WX = static_cast<float>(hit.X);
+					desc.WY = static_cast<float>(hit.Y);
+					desc.WZ = static_cast<float>(gz);
+					desc.VelX = std::clamp(static_cast<float>(tr.Curr.X - tr.Prev.X) * tps, -480.0f, 480.0f);
+					desc.VelY = std::clamp(static_cast<float>(tr.Curr.Y - tr.Prev.Y) * tps, -480.0f, 480.0f);
+					desc.VelZ = std::clamp(static_cast<float>(tr.Curr.Z - tr.Prev.Z) * tps, -760.0f, -260.0f);
+					desc.HasVelocity = true;
+					desc.Regime = VfxDemo::WATER_IMP_BLUFF;
+					desc.Strength = 0.62f;
+					desc.FootprintLep = 26.0f;
+					desc.AllowMerge = false;
+					VfxDemo::Record_Water_Impact_Ex(desc);
+				}
+			}
+		}
+		tr.Airborne = airborne;
+	}
+	for (auto it = _WaterInfantry.begin(); it != _WaterInfantry.end(); ) {
+		if (it->second.Seen != Frame) {
+			WaterInfTrack const & tr = it->second;
+			int const gap = Frame - tr.Seen;
+			if (tr.Airborne && gap >= 1 && gap <= 3) {
+				int gz = tr.Curr.Z;
+				if (Water_Surface_At(tr.Curr, &gz, true) && tr.Curr.Z - gz <= BRIDGE_LEPTON_HEIGHT + 2 * LEVEL_LEPTON_H) {
+					Coord hit(tr.Curr.X, tr.Curr.Y, gz);
+					if (Visible(hit)) {
+						VfxDemo::WaterImpactDesc desc{};
+						desc.SourceKey = (6ULL << 56) | static_cast<uint64_t>(static_cast<uint32_t>(it->first));
+						desc.WX = static_cast<float>(hit.X);
+						desc.WY = static_cast<float>(hit.Y);
+						desc.WZ = static_cast<float>(gz);
+						desc.VelX = std::clamp(static_cast<float>(tr.Curr.X - tr.Prev.X) * tps, -480.0f, 480.0f);
+						desc.VelY = std::clamp(static_cast<float>(tr.Curr.Y - tr.Prev.Y) * tps, -480.0f, 480.0f);
+						desc.VelZ = std::clamp(static_cast<float>(tr.Curr.Z - tr.Prev.Z) * tps, -760.0f, -280.0f);
+						desc.HasVelocity = true;
+						desc.Regime = VfxDemo::WATER_IMP_BLUFF;
+						desc.Strength = 0.62f;
+						desc.FootprintLep = 26.0f;
+						desc.AllowMerge = false;
+						VfxDemo::Record_Water_Impact_Ex(desc);
+					}
+				}
+			}
+			it = _WaterInfantry.erase(it);
+		} else if (!it->second.Airborne) {
+			it = _WaterInfantry.erase(it);
+		} else {
+			++it;
+		}
+	}
+
+	// 4. Crashing Aircraft (IsRocking / Strength <= 0) plunging diagonally into water.
+	for (int i = 0; i < Aircraft.Count(); ++i) {
+		AircraftClass const * a = Aircraft[i];
+		if (a == nullptr || !a->IsActive || a->IsInLimbo || a->ID <= 0 || a->Class == nullptr) {
+			continue;
+		}
+		if (!a->IsRocking && a->Strength > 0) {
+			continue;
+		}
+		if (MainWindow && !Debug_Map && const_cast<AircraftClass *>(a)->Visual_Character() == VISUAL_HIDDEN) {
+			continue;
+		}
+		Coord const cur = a->PositionCoord;
+		auto found = _WaterAircraft.find(a->ID);
+		WaterAirTrack & tr = (found == _WaterAircraft.end()) ? _WaterAircraft[a->ID] : found->second;
+		tr.Prev = (found == _WaterAircraft.end()) ? cur : tr.Curr;
+		tr.Curr = cur;
+		tr.Seen = Frame;
+		tr.MaxStrength = std::max(a->Class->MaxStrength, 150);
+	}
+	for (auto it = _WaterAircraft.begin(); it != _WaterAircraft.end(); ) {
+		if (it->second.Seen != Frame) {
+			WaterAirTrack const & tr = it->second;
+			int const gap = Frame - tr.Seen;
+			if (gap >= 1 && gap <= 3) {
+				int gz = tr.Curr.Z;
+				if (Water_Surface_At(tr.Curr, &gz, true)) {
+					Coord hit(tr.Curr.X, tr.Curr.Y, gz);
+					if (Visible(hit)) {
+						VfxDemo::WaterImpactDesc desc{};
+						desc.SourceKey = (7ULL << 56) | static_cast<uint64_t>(static_cast<uint32_t>(it->first));
+						desc.WX = static_cast<float>(hit.X);
+						desc.WY = static_cast<float>(hit.Y);
+						desc.WZ = static_cast<float>(gz);
+						desc.VelX = std::clamp(static_cast<float>(tr.Curr.X - tr.Prev.X) * tps, -700.0f, 700.0f);
+						desc.VelY = std::clamp(static_cast<float>(tr.Curr.Y - tr.Prev.Y) * tps, -700.0f, 700.0f);
+						desc.VelZ = std::clamp(static_cast<float>(tr.Curr.Z - tr.Prev.Z) * tps, -900.0f, -320.0f);
+						desc.HasVelocity = true;
+						desc.Regime = VfxDemo::WATER_IMP_HEAVY;
+						desc.Strength = std::clamp(1.10f + static_cast<float>(tr.MaxStrength) / 600.0f, 1.15f, 1.75f);
+						desc.FootprintLep = 70.0f;
+						desc.AllowMerge = true;
+						VfxDemo::Record_Water_Impact_Ex(desc);
+					}
+				}
+			}
+			it = _WaterAircraft.erase(it);
+		} else {
+			++it;
+		}
+	}
 }
 
 
@@ -1062,6 +1505,26 @@ void Draw_Ion_Blasts(float now, float alpha)
 		g.Z = Map.Get_Height_GL(at);
 		float const seed = ShaderFX::Hash(static_cast<unsigned>(at.X), static_cast<unsigned>(at.Y));
 
+		if (VfxWater_Active() && life <= 2) {
+			int gz = g.Z;
+			if (Water_Surface_At(g, &gz)) {
+				uint64_t const ion_key = (8ULL << 56) | static_cast<uint64_t>(
+					(static_cast<uint32_t>(at.X) * 73856093u) ^ (static_cast<uint32_t>(at.Y) * 19349663u));
+				VfxDemo::WaterImpactDesc desc{};
+				desc.SourceKey = ion_key;
+				desc.WX = static_cast<float>(at.X);
+				desc.WY = static_cast<float>(at.Y);
+				desc.WZ = static_cast<float>(gz);
+				desc.VelZ = -1200.0f;
+				desc.HasVelocity = true;
+				desc.Regime = VfxDemo::WATER_IMP_HEAVY;
+				desc.Strength = 1.95f;
+				desc.FootprintLep = 95.0f;
+				desc.AllowMerge = true;
+				VfxDemo::Record_Water_Impact_Ex(desc);
+			}
+		}
+
 		// Column.
 		float const fade = 1.0f - Ion_Ramp((t - LN::COLUMN_THIN_BY) / (LN::COLUMN_GONE_BY - LN::COLUMN_THIN_BY));
 		if (fade > 0.01f) {
@@ -1809,7 +2272,8 @@ void Draw_Bullet_Trails(float now, float alpha)
 				float const born = poly[seg].TimeSec + (poly[seg + 1].TimeSec - poly[seg].TimeSec) * f;
 				float const age_s = time_sec - born;
 				if (age_s >= 0.0f && age_s < spec.TrailLifeS) {
-					samples[scount++] = PuffSample{ Lerp(a, b, f), born, sample_idx };
+					unsigned const seed = chem && VfxDemo::WeatherStudy ? static_cast<unsigned>(born * 240.0f) : sample_idx;
+					samples[scount++] = PuffSample{ Lerp(a, b, f), born, seed };
 				}
 				sample_idx++;
 			}
@@ -1858,6 +2322,14 @@ void Draw_Bullet_Trails(float now, float alpha)
 			p.P[0] = spec.SmokeRadMinPx + spec.SmokeRadGrowPx * std::sqrt(u) * (0.82f + 0.36f * h2);
 			p.P[2] = ballistic ? 0.52f : 0.65f;
 			p.P[3] = chem ? 0.0f : (ballistic ? 0.58f : 0.72f) * hot_k;
+			if (chem && VfxDemo::WeatherStudy) {
+				float const vapour = (1.0f - u) * (0.65f + h2 * 0.35f);
+				p.R = 0.17f + 0.20f * vapour + 0.52f * hot_k;
+				p.G = 0.25f + 0.40f * vapour + 0.32f * hot_k;
+				p.B = 0.19f + 0.05f * vapour + 0.21f * hot_k;
+				p.P[0] *= 1.1f + 0.55f * u;
+				p.A *= 0.89f + 0.35f * vapour;
+			}
 			p.Upright = true;
 			GpuCfx_Box(p, px + 0.5f, py + 0.5f, p.P[0], p.P[0] * 0.85f, Projectile_Depth(sc, -6.0f));
 			_Puffs++;
@@ -7582,7 +8054,7 @@ void Goo_Sun_Update(void)
 	if (ll >= 1.0e-4f) {
 		float up_y = 0.866f;
 		float up_z = 0.5f;
-		VoxelTc::View_Up(up_y, up_z);
+		IsoView::View_Up(up_y, up_z);
 		float const vx = static_cast<float>(l.X) / ll;
 		float const vy = static_cast<float>(l.Y) / ll;
 		float const vz = static_cast<float>(l.Z) / ll;
@@ -8752,6 +9224,27 @@ void Meteor_Landed(MeteorTrack const & m)
 	e.Tib = m.Tib;
 	e.Water = Map[at].Land_Type() == LAND_WATER;
 	e.Used = true;
+
+	if (VfxDemo::WaterSim && Visible(at)) {
+		int gz = at.Z;
+		if (Water_Surface_At(at, &gz, true)) {
+			float const tps = static_cast<float>(TICKS_PER_SECOND);
+			VfxDemo::WaterImpactDesc desc{};
+			desc.SourceKey = (9ULL << 56) | static_cast<uint64_t>(static_cast<uint32_t>(m.Id));
+			desc.WX = static_cast<float>(at.X);
+			desc.WY = static_cast<float>(at.Y);
+			desc.WZ = static_cast<float>(gz);
+			desc.VelX = std::clamp(m.Dx * tps, -900.0f, 900.0f);
+			desc.VelY = std::clamp(m.Dy * tps, -900.0f, 900.0f);
+			desc.VelZ = std::clamp(m.Dz * tps, -1600.0f, -260.0f);
+			desc.HasVelocity = true;
+			desc.Regime = VfxDemo::WATER_IMP_HEAVY;
+			desc.Strength = m.Big ? 1.65f : 1.35f;
+			desc.FootprintLep = m.Big ? 76.0f : 60.0f;
+			desc.AllowMerge = false;
+			VfxDemo::Record_Water_Impact_Ex(desc);
+		}
+	}
 }
 
 
@@ -9057,24 +9550,26 @@ void Draw_Meteor_Impacts(float now, float alpha)
 			Glow_At(up, 42.0f * size, 1.0f, 0.95f, 0.8f, 0.9f * f * Flash_Scale(), 8.0f, now);
 		}
 
-		for (int ring = 0; ring < 2; ring++) {
-			float const u = Ion_Ramp((age - (ring == 0 ? 0.0f : LM::RING2_DELAY)) / LM::RING_FRAMES);
-			if (u <= 0.0f || u >= 1.0f) {
-				continue;
+		if (!(e.Water && VfxWater_Active())) {
+			for (int ring = 0; ring < 2; ring++) {
+				float const u = Ion_Ramp((age - (ring == 0 ? 0.0f : LM::RING2_DELAY)) / LM::RING_FRAMES);
+				if (u <= 0.0f || u >= 1.0f) {
+					continue;
+				}
+				float const radius = LM::RING_CELLS * ShaderFxLook::Ion::CELL_PX * size * (ring == 0 ? 1.0f : 0.7f) * std::max(0.02f, 1.0f - (1.0f - u) * (1.0f - u));
+				float const a = LM::RING_A * (ring == 0 ? 1.0f : 0.6f) * (1.0f - u) * Ion_Ramp(age * 2.0f);
+				float r = 1.0f, gr = 0.72f, b = 0.42f;
+				if (e.Water) {
+					r = 0.8f;
+					gr = 0.92f;
+					b = 1.0f;
+				} else if (e.Tib) {
+					r = 0.6f;
+					gr = 1.0f;
+					b = 0.6f;
+				}
+				Ion_Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_RING, r, gr, b, a, radius, 0.88f, 0.10f, seed, now);
 			}
-			float const radius = LM::RING_CELLS * ShaderFxLook::Ion::CELL_PX * size * (ring == 0 ? 1.0f : 0.7f) * std::max(0.02f, 1.0f - (1.0f - u) * (1.0f - u));
-			float const a = LM::RING_A * (ring == 0 ? 1.0f : 0.6f) * (1.0f - u) * Ion_Ramp(age * 2.0f);
-			float r = 1.0f, gr = 0.72f, b = 0.42f;
-			if (e.Water) {
-				r = 0.8f;
-				gr = 0.92f;
-				b = 1.0f;
-			} else if (e.Tib) {
-				r = 0.6f;
-				gr = 1.0f;
-				b = 0.6f;
-			}
-			Ion_Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_RING, r, gr, b, a, radius, 0.88f, 0.10f, seed, now);
 		}
 		if (e.Water) {
 			continue;
@@ -9590,7 +10085,7 @@ void Begin_Fireball(AnimClass const & a, FireType const & type)
 	bool const water = Map[f.At].Land_Type() == LAND_WATER;
 	// An air burst (a hit on an aircraft) puts no ring or glow on the ground below; the height test is BulletClass::Detonate's.
 	bool const air = f.At.Z - Map.Get_Height_GL(f.At) >= 2 * LEVEL_LEPTON_H;
-	if (water && !air) {
+	if (water && !air && !VfxWater_Active()) {
 		float const k = std::min(f.K * std::clamp(impact, 0.5f, 1.5f), 3.0f);
 		WaterDisp::Impact(WaterDisp::Key(WaterDisp::FIREBALL, f.Seed), static_cast<float>(f.At.X) / CELL_LEPTON_W, static_cast<float>(f.At.Y) / CELL_LEPTON_H,
 			0.28f + 0.34f * k, 8.0f * k, 0.55f * k);
@@ -10544,6 +11039,44 @@ void Tree_Frame_Origin(TerrainClass const & tree, ShapeSet const & shapes, Rect 
 }
 
 
+// Metadata fallback helper for trees whose base .SHP is absent.
+static ShpMeta::Entry const * Tree_Shp_Meta(TerrainClass const & tree)
+{
+	if (tree.Class == nullptr || Scen == nullptr) {
+		return nullptr;
+	}
+	char meta_name[MAX_PATH] = {};
+	char meta_fallback[MAX_PATH] = {};
+	if (tree.Class->IsTheater) {
+		_makepath(meta_name, NULL, NULL, tree.Class->Graphic_Name(), Theater_Art_Suffix(tree.Class->Graphic_Name(), Scen->Theater));
+		_makepath(meta_fallback, NULL, NULL, tree.Class->Graphic_Name(), Theater_Art_Suffix(tree.Class->Graphic_Name(), THEATER_TEMPERATE));
+	} else {
+		_makepath(meta_name, NULL, NULL, tree.Class->Graphic_Name(), ".SHP");
+	}
+	return ShpMeta::Find_Loaded(meta_name, meta_fallback);
+}
+
+static bool Tree_Meta_Bounds(TerrainClass const & tree, int & out_cw, int & out_ch, Rect & out_rect)
+{
+	if (ShpMeta::Entry const * const meta = Tree_Shp_Meta(tree)) {
+		ShpMeta::Rect4 const r = meta->Rect0.Is_Valid() ? meta->Rect0 : meta->UnionRect;
+		if (meta->W > 0 && meta->H > 0 && r.Is_Valid()) {
+			out_cw = meta->W;
+			out_ch = meta->H;
+			out_rect = Rect(r.X, r.Y, r.Width, r.Height);
+			return true;
+		}
+	}
+	TreeMesh::Model model;
+	if (tree.Class != nullptr && TreeMesh::Find(*tree.Class, 0, model)) {
+		out_cw = 96;
+		out_ch = 96;
+		out_rect = Rect(24, 12, 48, 72);
+		return true;
+	}
+	return false;
+}
+
 // Reads the silhouette of the frame a burning tree is drawn with, and where on it the fire was lit.
 void Tree_Read_Shape(TerrainClass const & tree, TreeFireState & state)
 {
@@ -10551,6 +11084,28 @@ void Tree_Read_Shape(TerrainClass const & tree, TreeFireState & state)
 	state.Shape = shapes;
 	state.Burn = TreeBurn::Shape();
 	if (shapes == nullptr || shapes->Get_Count() <= 0) {
+		int cw = 0, ch = 0;
+		Rect r;
+		if (!Tree_Meta_Bounds(tree, cw, ch, r)) {
+			return;
+		}
+		state.ShapeFrame = Tree_Frame(tree);
+		float px = 0.0f, py = 0.0f;
+		Project(tree.Render_Coord(), px, py);
+		Cell const cell = tree.Get_Cell();
+		int const lift = Map.In_Radar(cell) ? TreeLift_Pixels(Map[cell]) : 0;
+		float const ox = px - static_cast<float>(cw / 2) + static_cast<float>(r.X);
+		float const oy = py + static_cast<float>(tree.Class->Draw_Fudge() - lift) - static_cast<float>(ch / 2) + static_cast<float>(r.Y);
+		state.LitX = 0.5f * static_cast<float>(r.Width);
+		state.LitY = static_cast<float>(r.Height);
+		if (state.HasFrom) {
+			float fx = 0.0f, fy = 0.0f;
+			Project(state.From, fx, fy);
+			state.LitX = fx - ox;
+			state.LitY = fy - oy;
+		}
+		std::vector<uint8_t> solid(static_cast<size_t>(r.Width) * static_cast<size_t>(r.Height), 1u);
+		state.Burn = TreeBurn::Read_Shape(solid.data(), r.Width, r.Height, state.LitX, state.LitY);
 		return;
 	}
 	int const frame = std::clamp(Tree_Frame(tree), 0, std::max(0, shapes->Get_Count() / 2 - 1));
@@ -11061,13 +11616,27 @@ bool Tree_Flames(AnimClass const & anim, TerrainClass const & tree, float size, 
 	TreeFireState & state = *found;
 	ShapeSet const * shapes = state.Shape;
 	TreeBurn::Shape const & burn = state.Burn;
-	if (shapes == nullptr || burn.Reach <= 0.0f || _TreeFlameCount + 2 * LFL::TREE_EMBERS > LFL::MAX_TREE_FLAMES) {
+	if (burn.Reach <= 0.0f || _TreeFlameCount + 2 * LFL::TREE_EMBERS > LFL::MAX_TREE_FLAMES) {
 		return false;
 	}
-	int const frame = std::clamp(state.ShapeFrame, 0, std::max(0, shapes->Get_Count() / 2 - 1));
-	Rect const r = shapes->Get_Rect(frame);
-	float ox, oy;
-	Tree_Frame_Origin(tree, *shapes, r, ox, oy);
+	float ox = 0.0f, oy = 0.0f;
+	if (shapes != nullptr) {
+		int const frame = std::clamp(state.ShapeFrame, 0, std::max(0, shapes->Get_Count() / 2 - 1));
+		Rect const r = shapes->Get_Rect(frame);
+		Tree_Frame_Origin(tree, *shapes, r, ox, oy);
+	} else {
+		int cw = 0, ch = 0;
+		Rect r;
+		if (!Tree_Meta_Bounds(tree, cw, ch, r)) {
+			return false;
+		}
+		float fx = 0.0f, fy = 0.0f;
+		Project(tree.Render_Coord(), fx, fy);
+		Cell const cell = tree.Get_Cell();
+		int const lift = Map.In_Radar(cell) ? TreeLift_Pixels(Map[cell]) : 0;
+		ox = fx - static_cast<float>(cw / 2) + static_cast<float>(r.X);
+		oy = fy + static_cast<float>(tree.Class->Draw_Fudge() - lift) - static_cast<float>(ch / 2) + static_cast<float>(r.Y);
+	}
 	float const age = Tree_Fire_Age(state);
 	float const fade = Tree_Fire_Fade(anim);
 	state.Fade = fade;
@@ -11092,6 +11661,33 @@ bool Tree_Flames(AnimClass const & anim, TerrainClass const & tree, float size, 
 	float const top_row = oy + burn.Top;
 	float const mid_x = ox + 0.5f * (burn.Left + burn.Right);
 	float const width = burn.Right - burn.Left;
+	// Drive burning 3D tree flames directly in ShaderFX so TreeMesh requires no GpuSprite_Set_Flames_Only 2D sprite pass.
+	TreeMesh::Model mesh_model;
+	if (tree.Class != nullptr && !tree.Class->Has_Traffic_Signal() && TreeMesh::Find(*tree.Class, 0, mesh_model) && share > 0.05f) {
+		float const k = std::min(1.0f, Dev_Look(DEVLOOK_FLAMES));
+		int const tongues = std::clamp(2 + static_cast<int>(std::ceil(4.0f * share)), 2, 6);
+		unsigned const id = static_cast<unsigned>(tree.ID);
+		for (int t = 0; t < tongues && _TreeFlameCount < LFL::MAX_TREE_FLAMES; ++t) {
+			float const ph = now * (1.8f + 0.7f * ShaderFX::Hash(id, 40u + static_cast<unsigned>(t))) + ShaderFX::Hash(id, 50u + static_cast<unsigned>(t));
+			float const pulse = 0.72f + 0.28f * std::sin(ph * 6.2831853f);
+			float const fx = mid_x + (ShaderFX::Hash(id, 30u + static_cast<unsigned>(t)) - 0.5f) * width * 0.75f;
+			float const fy = top_row + tall * (0.18f + 0.55f * ShaderFX::Hash(id, 35u + static_cast<unsigned>(t)));
+			float const rx = std::max(5.0f, width * (0.18f + 0.14f * ShaderFX::Hash(id, 45u + static_cast<unsigned>(t)))) * (0.55f + 0.45f * share) * pulse;
+			float const ry = std::max(8.0f, tall * (0.22f + 0.14f * ShaderFX::Hash(id, 48u + static_cast<unsigned>(t)))) * (0.55f + 0.45f * share) * pulse;
+			float const fz = z_at(fy, LFL::TREE_DEPTH_MARGIN * 1.1f);
+			GpuCfxShape fl;
+			fl.List = GPU_CFX_LIGHT;
+			fl.Blend = GPU_CFX_SCREEN;
+			fl.Kind = GPU_CFX_GLOW;
+			fl.Upright = true;
+			fl.R = 1.0f;
+			fl.G = 0.52f + 0.22f * pulse;
+			fl.B = 0.12f;
+			fl.A = std::min(1.0f, 0.72f * k * share * pulse);
+			GpuCfx_Box(fl, fx, fy, rx, ry, fz);
+			++_TreeFlameCount;
+		}
+	}
 	// Embers: each slot restarts when its life ends, lofted off the burning crown, then floating downwind as it cools.
 	int const embers = std::min(LFL::TREE_EMBERS, static_cast<int>(std::ceil(static_cast<float>(LFL::TREE_EMBERS) * share)));
 	if (embers > 0) {
@@ -12905,7 +13501,7 @@ bool Draw_Water_Splash(unsigned id, Coord const & at, int zadjust, float scale, 
 		float const vlen = std::sqrt(vl.X * vl.X + vl.Y * vl.Y + vl.Z * vl.Z);
 		if (vlen >= 1.0e-4f) {
 			float up_y = 0.866f, up_z = 0.5f;
-			VoxelTc::View_Up(up_y, up_z);
+			IsoView::View_Up(up_y, up_z);
 			float const vx = static_cast<float>(vl.X) / vlen;
 			float const vy = static_cast<float>(vl.Y) / vlen;
 			float const vz = static_cast<float>(vl.Z) / vlen;
@@ -13000,6 +13596,44 @@ bool Render_Water_Splash_Anim(AnimClass const & anim, Coord const & at, int zadj
 {
 	float const scale = (tier == 1) ? 1.38f : ((tier == 3) ? 0.72f : 1.0f);
 	unsigned const id = static_cast<unsigned>(anim.ID);
+	if (VfxWater_Active()) {
+		Track_Water_Splash_Entities();
+		int gz = at.Z;
+		if (Water_Surface_At(at, &gz, true)) {
+			uint64_t source_key = 0u;
+			uint64_t const anim_key = (1ULL << 56) | static_cast<uint64_t>(static_cast<uint32_t>(anim.ID));
+			if (Claim_Vfx_Splash_Key(anim_key, u, source_key) && Visible(at)) {
+				Coord hit(at.X, at.Y, gz);
+				// Avoid clobbering richer velocity/regime already recorded by CombatFX::Impact, Meteor_Landed, or entity trackers.
+				if (!VfxDemo::Has_Recent_Water_Impact(hit, 48.0f, 0.14f)) {
+					VfxDemo::WaterImpactDesc desc{};
+					desc.SourceKey = source_key;
+					desc.WX = static_cast<float>(hit.X);
+					desc.WY = static_cast<float>(hit.Y);
+					desc.WZ = static_cast<float>(gz);
+					if (tier == 1) {
+						desc.Regime = VfxDemo::WATER_IMP_BLUFF;
+						desc.Strength = 1.25f;
+						desc.FootprintLep = 60.0f;
+					} else if (tier == 3) {
+						desc.Regime = VfxDemo::WATER_IMP_BLUFF;
+						desc.Strength = 0.62f;
+						desc.FootprintLep = 26.0f;
+					} else {
+						desc.Regime = VfxDemo::WATER_IMP_ORDNANCE;
+						desc.Strength = 0.90f;
+						desc.FootprintLep = 36.0f;
+					}
+					float const est_dur = (tier == 1) ? 0.90f : ((tier == 3) ? 0.55f : 0.70f);
+					desc.InitialAgeSec = (u > 0.15f) ? (u * est_dur) : 0.0f;
+					desc.AllowMerge = (tier != 1);
+					VfxDemo::Record_Water_Impact_Ex(desc);
+				}
+			}
+			// Suppress Stock WaterDisp rings under VfxWater so PASS 2 dispersive wave packets & PASS 4 NS own the surface.
+			return true;
+		}
+	}
 	if (!Draw_Water_Splash(id, at, zadjust, scale, u, now)) {
 		return false;
 	}
@@ -13009,6 +13643,9 @@ bool Render_Water_Splash_Anim(AnimClass const & anim, Coord const & at, int zadj
 
 bool Render_Water_Wake_Ring(AnimClass const & anim, Coord const & at, float u, float now)
 {
+	if (VfxWater_Active() && VfxDemo::Has_Recent_Water_Impact(at, 128.0f, 2.5f)) {
+		return true;
+	}
 	if (!GpuCfx_Can_Record(1)) {
 		return false;
 	}
@@ -16779,10 +17416,47 @@ static bool Has_Rail_Crossing_Guard(Cell const & cross_cell)
 }
 
 
-int Collect_Active_Rail_Crossings(Cell * out_cells, int max_cells)
+struct ActiveRailCrossingLight {
+	Cell Where;
+	uint32_t WarnStartFrame = 0u;
+};
+
+
+bool Query_Active_Crossing_Near(Cell const & cell, int max_chebyshev, uint32_t & out_warn_start_frame)
+{
+	out_warn_start_frame = 0u;
+	UrbanDirectorMath::PresentationSnapshot const & snap = UrbanDirector::Get_Presentation_Snapshot();
+	if (snap.Cap != UrbanDirectorMath::Capability::Disabled) {
+		for (uint8_t ci = 0u; ci < snap.CrossingCount; ++ci) {
+			UrbanDirectorMath::CrossingRuntime const & rt = snap.CrossingStates[ci];
+			if ((rt.Flags & UrbanDirectorMath::XFLAG_ACTIVE) == 0u) {
+				continue;
+			}
+			UrbanDirectorMath::GradeCrossingDef const & def = snap.Crossings[ci];
+			if (cell.X >= def.SpanMinX - max_chebyshev && cell.X <= def.SpanMaxX + max_chebyshev
+				&& cell.Y >= def.SpanMinY - max_chebyshev && cell.Y <= def.SpanMaxY + max_chebyshev) {
+				out_warn_start_frame = rt.WarnStartFrame;
+				return true;
+			}
+		}
+		return false;
+	}
+	for (int dy = -max_chebyshev; dy <= max_chebyshev; ++dy) {
+		for (int dx = -max_chebyshev; dx <= max_chebyshev; ++dx) {
+			Cell const nb(static_cast<short>(cell.X + dx), static_cast<short>(cell.Y + dy));
+			if (Map.In_Radar(nb) && RailTraffic::Is_Crossing_Warning_Active(nb)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+
+int Collect_Active_Rail_Crossings(ActiveRailCrossingLight * out_cells, int max_cells)
 {
 	int count = 0;
-	auto try_add = [&](Cell const & c) {
+	auto try_add = [&](Cell const & c, uint32_t warn_start_frame, bool guard_verified) {
 		if (count >= max_cells || !Map.In_Radar(c)) {
 			return;
 		}
@@ -16795,23 +17469,40 @@ int Collect_Active_Rail_Crossings(Cell * out_cells, int max_cells)
 			return;
 		}
 		for (int k = 0; k < count; ++k) {
-			if (out_cells[k] == c) {
+			if (out_cells[k].Where == c) {
 				return;
 			}
 		}
-		if (!Has_Rail_Crossing_Guard(c)) {
+		if (!guard_verified && !Has_Rail_Crossing_Guard(c)) {
 			return;
 		}
-		out_cells[count++] = c;
+		out_cells[count++] = { c, warn_start_frame };
 	};
 
+	// Unified single-source-of-truth path: read UrbanDirector's PresentationSnapshot directly
+	// (eliminates redundant per-frame Units scan & 5x5 Has_Rail_Crossing_Guard scan, T-10 / U-04).
+	UrbanDirectorMath::PresentationSnapshot const & snap = UrbanDirector::Get_Presentation_Snapshot();
+	if (snap.Cap != UrbanDirectorMath::Capability::Disabled) {
+		for (uint8_t ci = 0u; ci < snap.CrossingCount && count < max_cells; ++ci) {
+			UrbanDirectorMath::CrossingRuntime const & rt = snap.CrossingStates[ci];
+			if ((rt.Flags & UrbanDirectorMath::XFLAG_ACTIVE) == 0u
+				|| (rt.Flags & UrbanDirectorMath::XFLAG_HAS_GUARD_PROP) == 0u) {
+				continue;
+			}
+			UrbanDirectorMath::GradeCrossingDef const & def = snap.Crossings[ci];
+			try_add(Cell(static_cast<short>(def.CellX), static_cast<short>(def.CellY)), rt.WarnStartFrame, true);
+		}
+		return count;
+	}
+
+	// Fallback when UrbanDirector is Disabled (Classic / Campaign / non-urban maps).
 	std::vector<Cell> warned;
 	RailTraffic::Collect_Warning_Crossings(warned);
 	for (Cell const & wc : warned) {
 		if (count >= max_cells) {
 			break;
 		}
-		try_add(wc);
+		try_add(wc, 0u, false);
 	}
 
 	for (int i = 0; i < Units.Count() && count < max_cells; ++i) {
@@ -16831,7 +17522,7 @@ int Collect_Active_Rail_Crossings(Cell * out_cells, int max_cells)
 		}
 		Cell const cell_id = pos.As_Cell();
 		if (Rail_Is_Grade_Crossing_Cell(cell_id)) {
-			try_add(cell_id);
+			try_add(cell_id, 0u, false);
 		}
 		if (!Rail_Is_Locomotive(u) || !UnitActivity::Under_Way(const_cast<UnitClass *>(u))) {
 			continue;
@@ -16853,7 +17544,7 @@ int Collect_Active_Rail_Crossings(Cell * out_cells, int max_cells)
 				}
 				Cell const cc(static_cast<short>(cx), static_cast<short>(cy));
 				if (Rail_Is_Grade_Crossing_Cell(cc)) {
-					try_add(cc);
+					try_add(cc, 0u, false);
 				}
 			}
 		}
@@ -16862,21 +17553,30 @@ int Collect_Active_Rail_Crossings(Cell * out_cells, int max_cells)
 }
 
 
-// Alternating grade-crossing warning point lights and subtle night cabin spill on passenger rail cars.
+// Simulation-aligned seconds matching UrbanDirector's WarnStartFrame epoch (Frame - RenderInterp::Behind()) / 15.0,
+// clamped >= 0 so save-loads and multi-match sessions never desync or freeze crossing lamps.
+double Rail_Sim_Seconds(void)
+{
+	return std::max(0.0, (static_cast<double>(Frame) - RenderInterp::Behind()) / static_cast<double>(TICKS_PER_SECOND));
+}
+
+
+// Alternating grade-crossing warning point lights (unified 1.15 Hz from WarnStartFrame) and subtle night cabin spill.
 void Rail_Lights(void)
 {
-	double const clock_s = RenderInterp::Game_Seconds();
+	double const clock_s = Rail_Sim_Seconds();
 	float const flash = Flash_Scale();
 	float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
 
-	Cell crossings[16];
+	ActiveRailCrossingLight crossings[16];
 	int const n = Collect_Active_Rail_Crossings(crossings, 16);
 	if (n > 0) {
-		float lamp_a = 0.0f, lamp_b = 0.0f;
-		RailFX::Crossing_Pulse(clock_s, true, lamp_a, lamp_b);
 		float const base_s = (0.24f + 0.36f * night) * flash;
 		for (int i = 0; i < n; ++i) {
-			Coord const center = Map[crossings[i]].Cell_Coord();
+			float lamp_a = 0.0f, lamp_b = 0.0f;
+			RailFX::Crossing_Pulse_From_Warn_Frame(
+				clock_s, crossings[i].WarnStartFrame, TICKS_PER_SECOND, true, lamp_a, lamp_b);
+			Coord const center = Map[crossings[i].Where].Cell_Coord();
 			int const gz = Map.Get_Height_GL(center);
 			if (lamp_a > 0.02f) {
 				GpuWorldLight la;
@@ -17016,6 +17716,66 @@ void Draw_Rail_Effects(float now)
 			spark.Upright = true;
 			GpuCfx_Box(spark, sx + 0.5f, sy + 0.5f, 6.5f, 5.0f, z);
 			Glow_Box(sx, sy, 4.2f, 3.2f, 0.84f, 0.94f, 1.00f, (0.38f + 0.25f * speed01) * flash, z - 1.0f, now, 2.2f);
+		}
+	}
+
+	// Night & storm-dusk emissive LED head bloom for wayside 3-aspect ABS rail block signals (JPRC05 / JPRC05B).
+	float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+	float const bloom_dark = std::clamp(std::max(night, 0.45f * IonStormClass::Render_Storm_Darkness()), 0.0f, 1.0f);
+	if (bloom_dark > 0.08f && Terrains.Count() > 0) {
+		int bloom_count = 0;
+		for (int i = 0; i < Terrains.Count() && bloom_count < 48; ++i) {
+			TerrainClass const * t = Terrains[i];
+			if (t == nullptr || !t->IsActive || t->IsInLimbo || t->Class == nullptr
+				|| t->Class->TrafficSignalMode != TrafficSignal::Mode::RAIL_BLOCK) {
+				continue;
+			}
+			Coord const at = t->Render_Coord();
+			if (!Visible(at) || !On_View(at, 120.0f)) {
+				continue;
+			}
+			Cell const cell = t->Get_Cell();
+			ShapeSet const * const shape = static_cast<ShapeSet const *>(t->Class->Get_Image_Data());
+			int meta_count = 0;
+			if (shape == nullptr) {
+				if (ShpMeta::Entry const * const meta = Tree_Shp_Meta(*t)) {
+					meta_count = meta->Count;
+				}
+			}
+			int const body_frames = (shape != nullptr) ? std::max(1, shape->Get_Count() / 2) : (meta_count > 0 ? std::max(1, meta_count / 2) : 3);
+			int const sig_frame = t->Class->Traffic_Signal_Frame(cell, body_frames);
+			float sr = 0.0f, sg = 0.0f, sb = 0.0f, sshare = 0.0f;
+			TrafficSignal::Light_Tint(TrafficSignal::Mode::RAIL_BLOCK, sig_frame, sr, sg, sb, sshare);
+			float const strength = bloom_dark * sshare * flash;
+			if (strength <= 0.02f || !GpuCfx_Can_Record(2)) {
+				continue;
+			}
+
+			// Active lens offset on the 3-aspect JPRC05/05B mast head (0=Green bottom, 1=Amber mid, 2=Red top).
+			float const head_y_px = (sig_frame == 0) ? 19.0f : ((sig_frame == 1) ? 21.5f : 24.0f);
+			float sx = 0.0f, sy = 0.0f;
+			Project(at, sx, sy);
+			float const lz = Depth(at, 28.0f);
+
+			GpuCfxShape halo;
+			halo.List = GPU_CFX_LIGHT;
+			halo.Blend = GPU_CFX_SCREEN;
+			halo.Kind = GPU_CFX_GLOW;
+			halo.R = sr;
+			halo.G = sg;
+			halo.B = sb;
+			halo.A = std::min(1.0f, 0.58f * strength);
+			halo.P[1] = 1.20f;
+			GpuCfx_Box(halo, sx, sy - head_y_px, 11.5f, 11.5f, lz);
+
+			GpuCfxShape core = halo;
+			core.R = 0.45f + 0.55f * sr;
+			core.G = 0.45f + 0.55f * sg;
+			core.B = 0.45f + 0.55f * sb;
+			core.A = std::min(1.0f, 0.85f * strength);
+			core.P[1] = 1.85f;
+			GpuCfx_Box(core, sx, sy - head_y_px, 4.5f, 4.5f, lz - 1.0f);
+			bloom_count++;
 		}
 	}
 }
@@ -17801,6 +18561,7 @@ void ShaderFX::Render(void)
 	}
 	Frame_Counters();
 	Track_Bullets();
+	Track_Water_Splash_Entities();
 	float const now = Clock();
 	float const alpha = std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f);
 	Draw_Sonic_Waves(now);
@@ -18004,6 +18765,31 @@ void Judge_Wake_Anims(void)
 
 void ShaderFX::Water_Splash(unsigned id, Coord const & at, float share)
 {
+	if (VfxWater_Active()) {
+		Coord g = at;
+		g.Z = Map.Get_Height_GL(at);
+		if (Visible(g)) {
+			uint64_t source_key = 0u;
+			uint64_t const base_key = (2ULL << 56) | static_cast<uint64_t>(id);
+			if (Claim_Vfx_Splash_Key(base_key, share, source_key)) {
+				VfxDemo::WaterImpactDesc desc{};
+				desc.SourceKey = source_key;
+				desc.WX = static_cast<float>(g.X);
+				desc.WY = static_cast<float>(g.Y);
+				desc.WZ = static_cast<float>(g.Z);
+				desc.VelZ = -340.0f;
+				desc.HasVelocity = true;
+				desc.Regime = VfxDemo::WATER_IMP_BLUFF;
+				desc.Strength = 0.62f;
+				desc.FootprintLep = 26.0f;
+				desc.InitialAgeSec = (share > 0.15f) ? (share * 0.90f) : 0.0f;
+				desc.AllowMerge = false;
+				VfxDemo::Record_Water_Impact_Ex(desc);
+			}
+			Frame_Counters();
+		}
+		return;
+	}
 	if (GpuCfx_Recording() && Visible(at)) {
 		static constexpr float SCALE = 0.4f;
 		Frame_Counters();
@@ -18067,7 +18853,50 @@ bool ShaderFX::Replaced_Anim(AnimClass const & anim, int zadjust)
 {
 	// Only the draw path can commit a turret to the sprite fallback before its owner draws.
 	if (anim.IsBuildingAnim && Building3D::Enabled()) Building3D::Note_Turret_Sprite(anim);
-	if (TacticalMap == nullptr || !GpuCfx_Recording() || anim.Class == nullptr) {
+	if (TacticalMap == nullptr || anim.Class == nullptr) {
+		return false;
+	}
+	// Gate TKGATE TKAN_XING and damaged TKAN_XINGD crossing beacons strictly on active UrbanDirector crossing warnings
+	// at unified 1.15 Hz from WarnStartFrame using simulation time (fixes T-10 forever-looping beacons & epoch desync).
+	auto is_tkan_xing = [](char const * s) {
+		return s != nullptr && (_stricmp(s, "TKAN_XING") == 0 || _stricmp(s, "TKAN_XINGD") == 0);
+	};
+	if (is_tkan_xing(anim.Class->Name()) || is_tkan_xing(anim.Class->Graphic_Name())) {
+		Coord const at = Anim_Draw_Coord(anim);
+		uint32_t warn_start_frame = 0u;
+		if (!Query_Active_Crossing_Near(at.As_Cell(), 3, warn_start_frame)) {
+			return true;
+		}
+		if (!GpuCfx_Recording()) {
+			return false;
+		}
+		if (!Visible(at) || !On_View(at, 160.0f)) {
+			return true;
+		}
+		float lamp_a = 0.0f, lamp_b = 0.0f;
+		RailFX::Crossing_Pulse_From_Warn_Frame(
+			Rail_Sim_Seconds(), warn_start_frame, TICKS_PER_SECOND, true, lamp_a, lamp_b);
+		float const flash = Flash_Scale();
+		auto emit_beacon = [&](float ox_px, float strength) {
+			if (strength <= 0.02f || !GpuCfx_Can_Record(1)) return;
+			float sx = 0.0f, sy = 0.0f;
+			Project(at, sx, sy);
+			GpuCfxShape glow;
+			glow.List = GPU_CFX_LIGHT;
+			glow.Blend = GPU_CFX_SCREEN;
+			glow.Kind = GPU_CFX_GLOW;
+			glow.R = 1.00f;
+			glow.G = 0.14f;
+			glow.B = 0.08f;
+			glow.A = std::min(1.0f, 0.85f * strength * flash);
+			glow.P[1] = 1.25f;
+			GpuCfx_Box(glow, sx + ox_px, sy - 6.0f, 13.0f, 13.0f, Depth(at, 36.0f));
+		};
+		emit_beacon(-5.5f, lamp_a);
+		emit_beacon(5.5f, lamp_b);
+		return true;
+	}
+	if (!GpuCfx_Recording()) {
 		return false;
 	}
 	if (anim.Is_Invisible()
@@ -18315,6 +19144,24 @@ void ShaderFX::Drop_Pod_Land(Coord const & coord, bool heavy)
 	e.Seed = static_cast<unsigned>(coord.X) * 2654435761u ^ static_cast<unsigned>(coord.Y) * 40503u ^ static_cast<unsigned>(Frame);
 	e.Heavy = heavy;
 	e.Used = true;
+
+	if (VfxDemo::WaterSim && Visible(coord)) {
+		int gz = coord.Z;
+		if (Water_Surface_At(coord, &gz)) {
+			VfxDemo::WaterImpactDesc desc{};
+			desc.SourceKey = 0u;
+			desc.WX = static_cast<float>(coord.X);
+			desc.WY = static_cast<float>(coord.Y);
+			desc.WZ = static_cast<float>(gz);
+			desc.VelZ = -900.0f;
+			desc.HasVelocity = true;
+			desc.Regime = VfxDemo::WATER_IMP_HEAVY;
+			desc.Strength = heavy ? 1.55f : 1.15f;
+			desc.FootprintLep = heavy ? 68.0f : 48.0f;
+			desc.AllowMerge = true;
+			VfxDemo::Record_Water_Impact_Ex(desc);
+		}
+	}
 }
 
 
@@ -19224,13 +20071,27 @@ bool ShaderFX::Tree_Burn_Look(TerrainClass const & tree, float (&params)[8])
 		return false;
 	}
 	TreeFireState * state = Tree_Burn_State(tree);
-	if (state == nullptr || state->Shape == nullptr || state->Burn.Reach <= 0.0f) {
+	if (state == nullptr || state->Burn.Reach <= 0.0f) {
 		return false;
 	}
-	int const frame = std::clamp(state->ShapeFrame, 0, std::max(0, state->Shape->Get_Count() / 2 - 1));
-	Rect const r = state->Shape->Get_Rect(frame);
-	float ox, oy;
-	Tree_Frame_Origin(tree, *state->Shape, r, ox, oy);
+	float ox = 0.0f, oy = 0.0f;
+	if (state->Shape != nullptr) {
+		int const frame = std::clamp(state->ShapeFrame, 0, std::max(0, state->Shape->Get_Count() / 2 - 1));
+		Rect const r = state->Shape->Get_Rect(frame);
+		Tree_Frame_Origin(tree, *state->Shape, r, ox, oy);
+	} else {
+		int cw = 0, ch = 0;
+		Rect r;
+		if (!Tree_Meta_Bounds(tree, cw, ch, r)) {
+			return false;
+		}
+		float fx = 0.0f, fy = 0.0f;
+		Project(tree.Render_Coord(), fx, fy);
+		Cell const cell = tree.Get_Cell();
+		int const lift = Map.In_Radar(cell) ? TreeLift_Pixels(Map[cell]) : 0;
+		ox = fx - static_cast<float>(cw / 2) + static_cast<float>(r.X);
+		oy = fy + static_cast<float>(tree.Class->Draw_Fudge() - lift) - static_cast<float>(ch / 2) + static_cast<float>(r.Y);
+	}
 	float const age = Tree_Fire_Age(*state);
 	float level = 0.0f;
 	float embers = 0.0f;
@@ -19383,6 +20244,9 @@ float ShaderFX::Blast_Warmth(Coord const & at)
 }
 
 
+static void Gas_Anchors_Clear(void);
+
+
 void ShaderFX::Clear(void)
 {
 	GpuBirds::Clear();
@@ -19495,6 +20359,8 @@ void ShaderFX::Clear(void)
 	Crate_Clear();
 	Nuke_Clear();
 	Liquid_Tiberium_Clear();
+	Gas_Anchors_Clear();
+	Clear_Water_Splash_Trackers();
 }
 
 
@@ -19649,6 +20515,30 @@ bool ShaderFX::Electric_Bolt(EBoltDrawClass const & bolt)
 
 void ShaderFX::Water_Splash(unsigned id, Coord const & at, float scale, float u, float now)
 {
+	if (VfxWater_Active()) {
+		Coord g = at;
+		g.Z = Map.Get_Height_GL(at);
+		if (Visible(g)) {
+			uint64_t source_key = 0u;
+			uint64_t const base_key = (3ULL << 56) | static_cast<uint64_t>(id);
+			if (Claim_Vfx_Splash_Key(base_key, u, source_key)) {
+				VfxDemo::WaterImpactDesc desc{};
+				desc.SourceKey = source_key;
+				desc.WX = static_cast<float>(g.X);
+				desc.WY = static_cast<float>(g.Y);
+				desc.WZ = static_cast<float>(g.Z);
+				desc.VelZ = -440.0f * std::clamp(scale, 0.75f, 1.40f);
+				desc.HasVelocity = true;
+				desc.Regime = VfxDemo::WATER_IMP_BLUFF;
+				desc.Strength = std::clamp(1.05f * scale, 0.95f, 1.65f);
+				desc.FootprintLep = std::clamp(58.0f * scale, 55.0f, 95.0f);
+				desc.InitialAgeSec = (u > 0.15f) ? (u * 0.95f) : 0.0f;
+				desc.AllowMerge = false;
+				VfxDemo::Record_Water_Impact_Ex(desc);
+			}
+		}
+		return;
+	}
 	Draw_Water_Splash(id, at, 0, scale, u, now);
 }
 
@@ -19671,6 +20561,18 @@ bool ShaderFX::Replaces_Laser_Waves(void)
 
 bool ShaderFX::Rail_Crossing_Has_Guard(Cell const & cell)
 {
+	UrbanDirectorMath::PresentationSnapshot const & snap = UrbanDirector::Get_Presentation_Snapshot();
+	if (snap.Cap != UrbanDirectorMath::Capability::Disabled) {
+		for (uint8_t ci = 0u; ci < snap.CrossingCount; ++ci) {
+			UrbanDirectorMath::GradeCrossingDef const & def = snap.Crossings[ci];
+			if ((def.Flags & UrbanDirectorMath::XFLAG_HAS_GUARD_PROP) == 0u) continue;
+			if (cell.X >= def.SpanMinX - 2 && cell.X <= def.SpanMaxX + 2
+				&& cell.Y >= def.SpanMinY - 2 && cell.Y <= def.SpanMaxY + 2) {
+				return true;
+			}
+		}
+		return false;
+	}
 	return Has_Rail_Crossing_Guard(cell);
 }
 
@@ -20126,6 +21028,13 @@ static long _GasAnchorFrame = -1;
 static long const GAS_ANCHOR_KEEP_FRAMES = 45;
 
 
+static void Gas_Anchors_Clear(void)
+{
+	_GasAnchors.clear();
+	_GasAnchorFrame = -1;
+}
+
+
 static void Gas_Anchor(ParticleClass const & particle, Point2D const & world, float & fx, float & fy, bool & had_pred, long & birth_frame, unsigned & seed)
 {
 	long const now = static_cast<long>(Frame);
@@ -20189,6 +21098,43 @@ static void Gas_Anchor(ParticleClass const & particle, Point2D const & world, fl
 }
 
 
+// A continuous strip of the existing cloud field. Each row shares its edge with
+// the next so the texture and depth stay continuous through the constriction.
+static void Gas_Funnel(GpuCfxShape stream, float x, float top, float bottom, float depth, float roll, float wind, bool uphill)
+{
+	float const phase = stream.P[2];
+	float const clock = stream.Time * 3.6f + phase;
+	float const span = bottom - top;
+	if (span <= 0.0f) return;
+
+	struct Row { float Left, Right, Y, V, Depth; };
+	auto section = [&](float t) {
+		float const flow = uphill ? 1.0f - t : t;
+		float const wave = clock - flow * 5.2f;
+		float const bend = 4.0f * t * (1.0f - t);
+		float const centre = x + roll * (1.0f - t) + bend * (4.0f * wind + 3.0f * std::sin(wave));
+		float const waist = flow - 0.55f;
+		float const width = (uphill ? 10.0f : 13.0f) + 56.0f * waist * waist + 2.2f * std::cos(wave);
+		float const y = top + span * t;
+		// The shader moves toward negative local Y. Reverse its field on descent.
+		return Row{centre - width, centre + width, y, 0.76f - 1.52f * flow,
+			depth + CfxDepth::Upright_Offset(y - top)};
+	};
+	constexpr int slices = 6;
+	Row a = section(0.0f);
+	for (int i = 1; i <= slices; ++i) {
+		Row const b = section(float(i) / slices);
+		float const xs[4] = {a.Left, a.Right, b.Right, b.Left};
+		float const ys[4] = {a.Y, a.Y, b.Y, b.Y};
+		float const u[4] = {-1.0f, 1.0f, 1.0f, -1.0f};
+		float const v[4] = {a.V, a.V, b.V, b.V};
+		float const z[4] = {a.Depth, a.Depth, b.Depth, b.Depth};
+		GpuCfx_Quad(stream, xs, ys, u, v, z);
+		a = b;
+	}
+}
+
+
 /*
  * Modern HD gas cloud (fs_cfx.sc kind 21, G2 + G1 + G3 + G4): soft depth-faded ground miasma skirt,
  * dark light-absorbing Viridian core with caustic filaments, refractive heat-haze, sparse motes, and
@@ -20199,7 +21145,7 @@ static void Gas_Cloud_Hd(
 	ParticleClass const & particle,
 	float const (&sun)[3],
 	float const (&shade)[3],
-	GasLook::Weights const & w,
+	GasLook::Weights w,
 	float base_r,
 	float base_g,
 	float base_b,
@@ -20212,7 +21158,10 @@ static void Gas_Cloud_Hd(
 	// Map wind to screen axes: leptons X east, Y south; screen right is +X -Y, screen down is +X +Y at half scale.
 	float const wx = east + north;
 	float const wy = 0.5f * (east - north);
-	Coord const at = particle.PositionCoord;
+	bool const fluid = VfxDemo::Plume && particle.Class->BehavesLike == BEHAVIOR_GAS;
+	Coord const prev = fluid ? VfxDemo::Gas_Previous(particle.Fetch_ID(), particle.PositionCoord) : particle.PositionCoord;
+	float const alpha = fluid ? RenderInterp::Alpha() : 1.0f;
+	Coord const at = fluid ? Lerp(prev, particle.PositionCoord, alpha) : particle.PositionCoord;
 	Coord ground_at = at;
 	ground_at.Z = Map.Get_Height_GL(at);
 	Cell const cell = at.As_Cell();
@@ -20222,7 +21171,36 @@ static void Gas_Cloud_Hd(
 	}
 	float gx = 0.0f;
 	float gy = 0.0f;
+	VfxDemo::GasSpill spill{};
+	bool const spilling = fluid && VfxDemo::Gas_Spill(particle.Fetch_ID(), alpha, spill);
+	// A descending skirt pools below the lip. On ascent the lighter core leads instead.
+	bool const uphill = spill.Front > spill.Tail;
+	float const skirt = std::min(spill.Front, spill.Tail);
+	float const body = std::max(spill.Front, spill.Tail);
 	Project(ground_at, gx, gy);
+	if (spilling) {
+		// Project planar travel separately so a cliff step never enters the XY interpolation.
+		float x0, y0, x1, y1;
+		Project(Coord(prev.X, prev.Y, 0), x0, y0);
+		Project(Coord(particle.PositionCoord.X, particle.PositionCoord.Y, 0), x1, y1);
+		gx = x0 + (x1 - x0) * alpha;
+		gy = y0 + (y1 - y0) * alpha - body;
+		ground_at.Z = Tactical::Pixel_To_Z_Lepton(int(body + 0.5f));
+	} else if (fluid && alpha < 1.0f) {
+		// Projection rounds to a pixel, so interpolate the projected endpoints too.
+		auto foot = [](Coord c) {
+			int const z = Map.Get_Height_GL(c);
+			Cell const cell = c.As_Cell();
+			bool const deck = Map.In_Radar(cell) && Map[cell].IsUnderBridge && c.Z >= z + BRIDGE_LEPTON_HEIGHT / 2;
+			c.Z = z + (deck ? BRIDGE_LEPTON_HEIGHT : 0);
+			return c;
+		};
+		float x0, y0, x1, y1;
+		Project(foot(prev), x0, y0);
+		Project(foot(particle.PositionCoord), x1, y1);
+		gx = x0 + (x1 - x0) * alpha;
+		gy = y0 + (y1 - y0) * alpha;
+	}
 
 	Point2D const world = TacticalMap->Coord_To_Pixel_Absolute(at);
 	float fx = 0.0f;
@@ -20233,14 +21211,113 @@ static void Gas_Cloud_Hd(
 	Gas_Anchor(particle, world, fx, fy, had_pred, birth_frame, gas_seed);
 	(void)air_y;
 	float const chain_age = std::clamp(static_cast<float>(static_cast<long>(Frame) - birth_frame) / 18.0f, 0.0f, 1.0f);
-	float const eased_lift = LT::GAS_HD_CORE_LIFT_PX * (had_pred ? 1.0f : (chain_age * chain_age * (3.0f - 2.0f * chain_age)));
+	float eased_lift = LT::GAS_HD_CORE_LIFT_PX * (had_pred ? 1.0f : (chain_age * chain_age * (3.0f - 2.0f * chain_age)));
+	float rise = 0.0f;
+	float roll = 0.0f;
+	float spread = 1.0f;
+	float jet = 0.0f, jet_x = 0.0f, jet_y = 0.0f;
+	float const phase_seed = ShaderFX::Hash(gas_seed, 87u) * 6.2831853f;
+	if (VfxDemo::WeatherStudy) {
+		bool const weak = particle.Class->BehavesLike == BEHAVIOR_WEAKGAS;
+		bool const last = particle.Class->NextParticle == PARTICLE_NONE;
+		bool const held = !last && !particle.Class->DeleteOnStateLimit && !Gas_Follows_Another(particle.Class);
+		float const ticks = std::max(0.0f, float(VfxDemo::Gas_Age(particle.Fetch_ID())) - float(RenderInterp::Behind()));
+		auto ease = [](float x) {
+			x = std::clamp(x, 0.0f, 1.0f);
+			return x * x * (3.0f - 2.0f * x);
+		};
+		// A GasCloud1 released directly and one inheriting a mouth puff share the same type.
+		if (held) {
+			float const growth = had_pred ? 1.0f : ease(ticks / (weak ? 9.0f : 7.0f));
+			w.FloorAlpha = weak ? 0.72f * growth : 0.45f + 0.55f * growth;
+			w.FloorScale = 0.60f + 0.40f * growth;
+			w.CoreAlpha = (weak ? 0.34f : 0.82f) * (had_pred ? 1.0f : ease(ticks / (weak ? 8.0f : 4.0f)));
+			w.MoteShare = growth * (weak ? 0.40f : 1.0f);
+			w.Shimmer = growth * (weak ? 0.45f : 1.0f);
+			if (!had_pred && !weak && !fluid) {
+				float const speed = 0.8f + 0.4f * ShaderFX::Hash(gas_seed, 15u);
+				rise = ease(ticks * speed / 8.0f) * (1.0f - ease((ticks * speed - 8.0f) / 24.0f));
+				spread += 0.24f * rise;
+			}
+		}
+		float const phase = ShaderFX::Hash(gas_seed, 31u) * 6.2831853f;
+		roll = std::sin(base.Time * 1.9f + phase) * (2.0f + 4.0f * rise);
+		eased_lift = LT::GAS_HD_CORE_LIFT_PX * (had_pred || last ? 1.0f : ease(ticks / (held ? 8.0f : 18.0f)));
+		eased_lift += rise * (14.0f + 16.0f * ShaderFX::Hash(gas_seed, 73u));
+		if (weak) eased_lift *= 0.60f;
+		w.Shimmer *= 0.47f;
+		base_r *= 0.90f + rise * 0.46f;
+		base_g *= 1.05f + rise * 0.18f;
+		base_b *= 1.16f;
+		if (fluid) {
+			float const heat = ShaderFX::Hash(gas_seed, 52u);
+			float const lag = 0.25f + 2.8f * ShaderFX::Hash(gas_seed, 17u);
+			float const local = std::max(0.0f, ticks - lag);
+			bool const released = held && !had_pred;
+			float const fill = released ? ease(local / (4.0f + 5.0f * heat)) : 1.0f;
+			float const surge = released ? ease(local / (6.0f + 6.0f * heat)) : 0.0f;
+			float const sink = 1.0f - ease((local - 10.0f) / (23.0f + 14.0f * heat));
+			rise = surge * sink;
+			float const impulse = std::max(0.0f, ticks - 0.26f * lag);
+			jet = released ? ease(impulse / 1.8f) * (1.0f - ease((impulse - 1.8f) / (6.0f + 4.0f * heat))) : 0.0f;
+			float const reach = (16.0f + 22.0f * heat) * (1.0f - std::exp(-impulse * 0.50f));
+			jet_x = std::cos(phase_seed) * reach;
+			jet_y = std::sin(phase_seed) * reach * 0.43f;
+			if (held) {
+				w.FloorAlpha = 0.48f + 0.36f * fill;
+				w.FloorScale = 0.52f + 0.48f * fill + 0.08f * jet;
+				w.CoreAlpha = fill * 0.88f;
+				w.Shimmer = 0.20f * fill + 0.34f * jet;
+				w.MoteShare = fill;
+			}
+			float const swell = std::sin(base.Time * (0.83f + heat * 0.45f) + phase_seed);
+			float const age_lift = released ? fill : (had_pred || last ? 1.0f : ease(ticks / 15.0f));
+			eased_lift = age_lift * (9.0f + 2.4f * swell) + rise * (18.0f + 27.0f * heat);
+			roll = jet_x * jet * 0.60f + wx * (rise * 7.0f + 2.8f * swell) + 2.1f * std::cos(phase_seed + base.Time * 1.47f);
+			spread = 1.08f + 0.18f * rise + 0.045f * swell;
+		}
+	}
 
+	// Sample airborne depth while crossing a ledge. Ground_Depth would snap back to the tile.
+	auto gas_depth = [&](float height, float bias) {
+		if (spilling) return -height - bias;
+		return on_bridge ? Depth(ground_at, bias) : Ground_Depth(ground_at, bias);
+	};
+	float const gap = body - skirt;
+	float const reach = std::clamp(gap / 30.0f, 0.0f, 1.0f);
+	float const funnel = reach * reach * (3.0f - 2.0f * reach);
+	float const moving = std::min(spill.Speed / (uphill ? 4.8f : 6.5f), 1.0f);
+	float const pinch = funnel * moving;
 	float const seed_wind = std::atan2(wy, wx) / 6.2831853f + 0.5f;
 	float const sun_ang = std::atan2(sun[1], sun[0]);
 	float const now = base.Time;
 
+	bool const in_fluid = fluid && VfxDemo::Gas_In_Fluid(particle.Fetch_ID());
+	if (fluid && VfxDemo::FluidSim) {
+		float sun_vx = -0.60f, sun_vy = -0.25f, sun_vz = 0.76f;
+		GpuSunState gsun{};
+		if (GpuSprite_Get_Sun(gsun)) {
+			float const g0 = gsun.Ground[0];
+			float const g1 = gsun.Ground[1];
+			float const g2 = gsun.Ground[2];
+			sun_vx = (g0 - g1) * 0.70710678f;
+			sun_vy = (-g0 - g1) * 0.70710678f;
+			sun_vz = g2;
+		} else {
+			float up_y = 0.866f, up_z = 0.5f;
+			IsoView::View_Up(up_y, up_z);
+			float const g0 = sun[0];
+			float const g1 = -sun[1] * up_z + sun[2] * up_y;
+			float const g2 = sun[1] * up_y + sun[2] * up_z;
+			sun_vx = (g0 - g1) * 0.70710678f;
+			sun_vy = (-g0 - g1) * 0.70710678f;
+			sun_vz = g2;
+		}
+		VfxDemo::Set_Chem_Look(sun_vx, sun_vy, sun_vz, shade[0], shade[1], shade[2], base_r, base_g, base_b, w.Darkness);
+	}
+
 	// Layer 0: ground-hugging miasma skirt with night-adaptive emerald ground seam (GPU_CFX_LIGHT for s_cfxDepth soft fade).
-	if (w.FloorAlpha > 0.01f) {
+	if (!in_fluid && w.FloorAlpha > 0.01f) {
 		GpuCfxShape fl = base;
 		fl.List = GPU_CFX_LIGHT;
 		fl.Blend = GPU_CFX_ALPHA;
@@ -20251,20 +21328,21 @@ static void Gas_Cloud_Hd(
 		fl.R = base_r * shade[0];
 		fl.G = base_g * shade[1];
 		fl.B = base_b * shade[2];
-		fl.A = LT::GAS_HD_FLOOR_A * w.FloorAlpha;
-		float const frx = LT::GAS_HD_FLOOR_RX_PX * w.FloorScale;
-		float const fry = LT::GAS_HD_FLOOR_RY_PX * w.FloorScale;
+		float const pool = uphill ? 1.0f - 0.28f * funnel : 1.0f + 0.12f * funnel - 0.76f * pinch;
+		fl.A = LT::GAS_HD_FLOOR_A * w.FloorAlpha * (1.0f - (uphill ? 0.12f * funnel : 0.30f * pinch));
+		float const frx = LT::GAS_HD_FLOOR_RX_PX * w.FloorScale * pool;
+		float const fry = LT::GAS_HD_FLOOR_RY_PX * w.FloorScale * (1.0f - 0.27f * funnel);
 		fl.P[0] = frx;
-		fl.P[1] = w.Darkness;
-		fl.P[2] = fx;
+		fl.P[1] = w.Darkness + (fluid ? 4.0f : 0.0f);
+		fl.P[2] = fluid ? phase_seed : fx;
 		fl.P[3] = sun_ang;
-		fl.P[4] = fy;
-		float const fz = on_bridge ? Depth(ground_at, LT::GAS_HD_FLOOR_DEPTH_BIAS) : Ground_Depth(ground_at, LT::GAS_HD_FLOOR_DEPTH_BIAS);
-		GpuCfx_Box(fl, gx + 0.5f, gy + 0.5f - LT::GAS_HD_FLOOR_LIFT_PX, frx, fry, fz);
+		fl.P[4] = fluid ? jet : fy;
+		float const fz = gas_depth(skirt, LT::GAS_HD_FLOOR_DEPTH_BIAS);
+		GpuCfx_Box(fl, gx + 0.5f, gy + gap + 0.5f - LT::GAS_HD_FLOOR_LIFT_PX, frx, fry, fz);
 	}
 
 	// Layer 1: dark light-absorbing Viridian core and rising caustic filaments.
-	if (w.CoreAlpha > 0.01f) {
+	if (!in_fluid && (w.CoreAlpha > 0.01f || jet > 0.005f)) {
 		GpuCfxShape core = base;
 		core.List = GPU_CFX_LIGHT;
 		core.Blend = GPU_CFX_ALPHA;
@@ -20276,17 +21354,35 @@ static void Gas_Cloud_Hd(
 		core.G = base_g * shade[1];
 		core.B = base_b * shade[2];
 		core.A = LT::GAS_HD_CORE_A * w.CoreAlpha;
-		float const crx = LT::GAS_HD_CORE_RX_PX * (0.85f + 0.15f * w.FloorScale);
-		float const cry = LT::GAS_HD_CORE_RY_PX * (0.85f + 0.15f * w.FloorScale);
+		float const crown = uphill ? 1.0f - 0.23f * funnel - 0.38f * pinch : 1.0f - 0.25f * funnel;
+		float const crx = LT::GAS_HD_CORE_RX_PX * (0.85f + 0.15f * w.FloorScale) * spread * crown;
+		float const cry = LT::GAS_HD_CORE_RY_PX * (0.85f + 0.15f * w.FloorScale) * (1.0f + rise * 0.62f) * (1.0f - 0.28f * funnel);
 		core.P[0] = crx;
-		core.P[1] = 2.0f + w.Darkness;
-		core.P[2] = fx;
+		core.P[1] = (fluid ? 6.0f : 2.0f) + w.Darkness;
+		core.P[2] = fluid ? phase_seed : fx;
 		core.P[3] = sun_ang;
-		core.P[4] = fy - eased_lift;
+		core.P[4] = fluid ? rise : fy - eased_lift;
 		float const cy = gy - eased_lift;
-		float const cz = (on_bridge ? Depth(ground_at, LT::GAS_HD_CORE_DEPTH_BIAS) : Ground_Depth(ground_at, LT::GAS_HD_CORE_DEPTH_BIAS))
+		float const cz = gas_depth(body, LT::GAS_HD_CORE_DEPTH_BIAS)
 			+ CfxDepth::Upright_Offset(cy - gy);
-		GpuCfx_Box(core, gx + 0.5f, cy + 0.5f, crx, cry, cz);
+		if (funnel > 0.01f && w.CoreAlpha > 0.01f) {
+			GpuCfxShape stream = core;
+			stream.A *= funnel * (uphill ? 0.76f : 0.95f);
+			Gas_Funnel(stream, gx + 0.5f, cy, gy + gap, cz, roll, wx, uphill);
+		}
+		core.A *= 1.0f - (uphill ? 0.42f : 0.20f) * funnel;
+		if (w.CoreAlpha > 0.01f) GpuCfx_Box(core, gx + roll + 0.5f, cy + 0.5f, crx, cry, cz);
+		if (fluid && jet > 0.005f) {
+			GpuCfxShape spray = core;
+			spray.P[1] = 8.0f + w.Darkness;
+			spray.P[4] = jet;
+			spray.R *= 1.18f;
+			spray.G *= 0.84f;
+			spray.B *= 1.30f;
+			spray.A = 0.48f * jet;
+			float const radius = 8.0f + 0.30f * (std::abs(jet_x) + 2.0f * std::abs(jet_y)) + 5.0f * jet;
+			GpuCfx_Box(spray, gx + jet_x, gy + jet_y - 22.0f * jet, radius, radius * 1.45f, cz);
+		}
 	}
 
 	// Layer 2: G1 refractive heat-haze over active gas, skipped near shroud edges.
@@ -20308,7 +21404,7 @@ static void Gas_Cloud_Hd(
 		float const mr = base_r * 0.35f + 0.72f * 0.65f;
 		float const mg = base_g * 0.35f + 1.00f * 0.65f;
 		float const mb = base_b * 0.35f + 0.42f * 0.65f;
-		float const mz = on_bridge ? Depth(ground_at, 20.0f) : Ground_Depth(ground_at, 20.0f);
+		float const mz = gas_depth(body, 20.0f);
 		for (int m = 0; m < mote_count && _Motes < LT::MAX_MOTES; ++m) {
 			float const h1 = ShaderFX::Hash(pid, 101u + static_cast<unsigned>(m));
 			float const h2 = ShaderFX::Hash(pid, 113u + static_cast<unsigned>(m));
@@ -20427,7 +21523,13 @@ bool ShaderFX::Particle_Cloud(ParticleClass const & particle)
 			// RemainingEC can start above MaxEC and stay there for the entire formation animation.
 			float const stage = static_cast<float>(particle.StateAI) / std::max(1, static_cast<int>(particle.Class->EndStateAI));
 			float const growth = particle.Class->DeleteOnStateLimit ? std::max(age, stage) : age;
-			float const eff_left = last_stage ? std::min(left, std::max(0.0f, 1.0f - stage)) : left;
+			float eff_left = last_stage ? std::min(left, std::max(0.0f, 1.0f - stage)) : left;
+			if (VfxDemo::Plume && last_stage && behaves == BEHAVIOR_GAS) {
+				float const period = float(std::max(1, int(particle.Class->StateAIAdvance) + (particle.Fetch_ID() & 1)));
+				float const age_ticks = std::max(0.0f, float(VfxDemo::Gas_Age(particle.Fetch_ID())) - float(RenderInterp::Behind()));
+				float const life = std::max(1.0f, period * float(particle.Class->EndStateAI) - period + 1.0f);
+				eff_left = std::clamp(std::min(left, 1.0f - age_ticks / life), 0.0f, 1.0f);
+			}
 			GasLook::Weights const w = GasLook::Evaluate(first_stage, last_stage, active, behaves == BEHAVIOR_WEAKGAS, growth, eff_left, night_luma);
 			s.R = r;
 			s.G = g;
@@ -20505,6 +21607,23 @@ void ShaderFX::Nuke_Detonation(Coord const & center, int radius_cells, int deton
 	e.Seed = static_cast<unsigned>(center.X) * 73856093u ^ static_cast<unsigned>(center.Y) * 19349663u ^ static_cast<unsigned>(detonate_frame) * 83492791u;
 	if (TacticalMap != nullptr && Visible(center)) {
 		GpuGrass_Stamp_Burrow(center.X, center.Y, std::min(9.0f, static_cast<float>(clamped_r) * 0.72f));
+		if (VfxDemo::WaterSim) {
+			int gz = center.Z;
+			if (Water_Surface_At(center, &gz, true)) {
+				VfxDemo::WaterImpactDesc desc{};
+				desc.SourceKey = (10ULL << 56) | static_cast<uint64_t>(e.Seed);
+				desc.WX = static_cast<float>(center.X);
+				desc.WY = static_cast<float>(center.Y);
+				desc.WZ = static_cast<float>(gz);
+				desc.VelZ = -1400.0f;
+				desc.HasVelocity = true;
+				desc.Regime = VfxDemo::WATER_IMP_HEAVY;
+				desc.Strength = 2.15f;
+				desc.FootprintLep = 110.0f;
+				desc.AllowMerge = true;
+				VfxDemo::Record_Water_Impact_Ex(desc);
+			}
+		}
 	}
 }
 
@@ -20538,6 +21657,23 @@ void ShaderFX::Liquid_Tiberium_Detonation(Coord const & center, int radius_cells
 	e.Seed = static_cast<unsigned>(center.X) * 73856093u ^ static_cast<unsigned>(center.Y) * 19349663u ^ static_cast<unsigned>(detonate_frame) * 2654435761u;
 	if (TacticalMap != nullptr && Visible(center)) {
 		GpuGrass_Stamp_Burrow(center.X, center.Y, std::min(9.5f, static_cast<float>(clamped_r) * 0.75f));
+		if (VfxDemo::WaterSim) {
+			int gz = center.Z;
+			if (Water_Surface_At(center, &gz, true)) {
+				VfxDemo::WaterImpactDesc desc{};
+				desc.SourceKey = (11ULL << 56) | static_cast<uint64_t>(e.Seed);
+				desc.WX = static_cast<float>(center.X);
+				desc.WY = static_cast<float>(center.Y);
+				desc.WZ = static_cast<float>(gz);
+				desc.VelZ = -1400.0f;
+				desc.HasVelocity = true;
+				desc.Regime = VfxDemo::WATER_IMP_HEAVY;
+				desc.Strength = 2.15f;
+				desc.FootprintLep = 110.0f;
+				desc.AllowMerge = true;
+				VfxDemo::Record_Water_Impact_Ex(desc);
+			}
+		}
 	}
 }
 

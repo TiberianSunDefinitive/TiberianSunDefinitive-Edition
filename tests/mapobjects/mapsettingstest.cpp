@@ -255,6 +255,172 @@ void Test_Validation()
 }
 
 
+void Test_Urban_And_Rail_Settings_Preserve_Geofences()
+{
+	using namespace MapSettings;
+
+	std::string const geofence_block =
+		"[UrbanGeofences]\r\n"
+		"; authored plaza & hospital exclusions\r\n"
+		"0=Rect,10,12,24,26,Exclude,Civ,ShinjukuPlaza\r\n"
+		"1=Circle,42,48,6,NoSpawn,All,TokyoHospital ; keep inline\r\n"
+		"2=Waypoint,15,8,KeepIn,Ped,StationConcourse\r\n";
+
+	std::string const raw =
+		"; Tokyo map with urban director, rail traffic & geofences\r\n"
+		"[Basic]\r\n"
+		"Name=Shinjuku Express\r\n"
+		"MultiplayerOnly=1\r\n"
+		"NewINIFormat=4\r\n\r\n"
+		"[Map]\r\n"
+		"Size=0,0,64,64\r\n"
+		"LocalSize=2,2,60,56\r\n"
+		"Theater=TOKYO\r\n\r\n"
+		"[Weather]\r\n"
+		"StartWeather=Rain\r\n"
+		"TimeOfDay=Dusk\r\n"
+		"Crowds=Rich\r\n\r\n"
+		"[UrbanDirector]\r\n"
+		"Enabled=yes\r\n"
+		"Density=85\r\n"
+		"BaseFenceSyncMode=strict_fog\r\n\r\n"
+		"[RailTraffic]\r\n"
+		"Enabled=yes\r\n"
+		"BrakeForHeavy=yes\r\n"
+		"ExcludeCorridorWaypoints=10,11\r\n\r\n"
+		+ geofence_block;
+
+	MapText::Document doc(raw);
+	Settings const s0 = Read(doc);
+	Check(Validate(s0).empty(), "Tokyo urban settings validate cleanly");
+	Check(s0.Urban.Crowds == CrowdsOverride::RICH, "Read [Weather] Crowds=Rich");
+	Check(s0.Urban.UrbanDirector == OverrideChoice::YES, "Read [UrbanDirector] Enabled=yes");
+	Check(s0.Urban.RailTraffic == OverrideChoice::YES, "Read [RailTraffic] Enabled=yes");
+	Check(s0.Urban.BrakeForHeavy == OverrideChoice::YES, "Read [RailTraffic] BrakeForHeavy=yes");
+
+	// Unchanged write is a strict no-op, preserving all bytes including [UrbanGeofences].
+	Check(!Write(doc, s0, s0) && doc.Bytes() == raw, "Unchanged Write keeps urban/geofence map byte-for-byte identical");
+
+	// Diff-only edits update only modified keys and preserve unknown keys + [UrbanGeofences] byte-for-byte.
+	Settings s1 = s0;
+	s1.Name = "Shinjuku Line 2";
+	s1.Urban.Crowds = CrowdsOverride::SPARSE;
+	s1.Urban.UrbanDirector = OverrideChoice::NO;
+	s1.Urban.RailTraffic = OverrideChoice::AUTO;
+	s1.Urban.BrakeForHeavy = OverrideChoice::NO;
+	Check(Write(doc, s0, s1), "Diff-only Write applies urban/rail changes");
+	Check(doc.Get("Weather", "Crowds") == std::optional<std::string>("Sparse"), "Updated [Weather] Crowds=Sparse");
+	Check(doc.Get("Weather", "StartWeather") == std::optional<std::string>("Rain")
+		&& doc.Get("Weather", "TimeOfDay") == std::optional<std::string>("Dusk"),
+		"Untouched [Weather] keys kept verbatim");
+	Check(doc.Get("UrbanDirector", "Enabled") == std::optional<std::string>("no"), "Updated [UrbanDirector] Enabled=no");
+	Check(doc.Get("UrbanDirector", "Density") == std::optional<std::string>("85")
+		&& doc.Get("UrbanDirector", "BaseFenceSyncMode") == std::optional<std::string>("strict_fog"),
+		"Untouched [UrbanDirector] keys kept verbatim");
+	Check(!doc.Get("RailTraffic", "Enabled").has_value(), "Auto removes [RailTraffic] Enabled");
+	Check(doc.Get("RailTraffic", "BrakeForHeavy") == std::optional<std::string>("no"), "Updated [RailTraffic] BrakeForHeavy=no");
+	Check(doc.Get("RailTraffic", "ExcludeCorridorWaypoints") == std::optional<std::string>("10,11"),
+		"Untouched [RailTraffic] ExcludeCorridorWaypoints kept verbatim");
+	Check(doc.Bytes().find(geofence_block) != std::string::npos, "[UrbanGeofences] section preserved byte-for-byte");
+
+	Settings const s1_back = Read(doc);
+	Check(s1_back == s1, "Modified urban/rail settings round-trip identically");
+
+	// Resetting remaining overrides back to Auto removes keys cleanly while preserving [UrbanGeofences].
+	Settings s2 = s1;
+	s2.Urban.Crowds = CrowdsOverride::AUTO;
+	s2.Urban.UrbanDirector = OverrideChoice::AUTO;
+	s2.Urban.BrakeForHeavy = OverrideChoice::AUTO;
+	Check(Write(doc, s1, s2), "Write clears urban/rail overrides back to Auto");
+	Check(!doc.Get("Weather", "Crowds").has_value(), "Auto removes [Weather] Crowds");
+	Check(!doc.Get("UrbanDirector", "Enabled").has_value(), "Auto removes [UrbanDirector] Enabled");
+	Check(!doc.Get("RailTraffic", "BrakeForHeavy").has_value(), "Auto removes [RailTraffic] BrakeForHeavy");
+	Check(doc.Bytes().find(geofence_block) != std::string::npos, "[UrbanGeofences] still byte-for-byte identical after reset to Auto");
+
+	Settings const s2_back = Read(doc);
+	Check(s2_back.Urban.Crowds == CrowdsOverride::AUTO
+		&& s2_back.Urban.UrbanDirector == OverrideChoice::AUTO
+		&& s2_back.Urban.RailTraffic == OverrideChoice::AUTO
+		&& s2_back.Urban.BrakeForHeavy == OverrideChoice::AUTO,
+		"Cleared urban/rail settings read back as Auto");
+
+	// Alias parsing ([Weather] Crowds=off/low/high/auto, [Basic] Crowds fallback, boolean 1/0/auto).
+	MapText::Document alias_doc(
+		"[Basic]\r\nName=Alias Check\r\nCrowds=Dense\r\n\r\n"
+		"[UrbanDirector]\r\nEnabled=0\r\n\r\n"
+		"[RailTraffic]\r\nEnabled=auto\r\nBrakeForHeavy=1\r\n");
+	Settings const sa = Read(alias_doc);
+	Check(sa.Urban.Crowds == CrowdsOverride::RICH, "Fallback [Basic] Crowds=Dense parses as RICH");
+	Check(sa.Urban.UrbanDirector == OverrideChoice::NO, "[UrbanDirector] Enabled=0 parses as NO");
+	Check(sa.Urban.RailTraffic == OverrideChoice::AUTO, "[RailTraffic] Enabled=auto parses as AUTO");
+	Check(sa.Urban.BrakeForHeavy == OverrideChoice::YES, "[RailTraffic] BrakeForHeavy=1 parses as YES");
+
+	// Clearing fallback [Basic] Crowds to Auto removes [Basic] Crowds so it cannot shadow [Weather].
+	Settings sa2 = sa;
+	sa2.Urban.Crowds = CrowdsOverride::AUTO;
+	Check(Write(alias_doc, sa, sa2) && !alias_doc.Get("Basic", "Crowds").has_value(),
+		"Resetting Crowds to Auto clears legacy [Basic] Crowds");
+
+	// [RoadTraffic] Enabled= / Responders= diff-only round-trip + [UrbanDirector] CrowdMode vs [Weather] Crowds precedence.
+	std::string const road_raw =
+		"[Basic]\r\n"
+		"Name=Shibuya Commute\r\n"
+		"MultiplayerOnly=1\r\n\r\n"
+		"[Map]\r\n"
+		"Size=0,0,64,64\r\n"
+		"LocalSize=2,2,60,56\r\n"
+		"Theater=TOKYO\r\n\r\n"
+		"[Weather]\r\n"
+		"Crowds=Rich\r\n\r\n"
+		"[UrbanDirector]\r\n"
+		"CrowdMode=Sparse\r\n"
+		"Density=80\r\n\r\n"
+		"[RoadTraffic]\r\n"
+		"Enabled=yes\r\n"
+		"Responders=no\r\n"
+		"Density=90\r\n\r\n"
+		+ geofence_block;
+
+	MapText::Document rdoc(road_raw);
+	Settings const rs0 = Read(rdoc);
+	Check(Validate(rs0).empty(), "RoadTraffic + CrowdMode settings validate cleanly");
+	Check(rs0.Urban.Crowds == CrowdsOverride::SPARSE,
+		"[UrbanDirector] CrowdMode=Sparse takes precedence over [Weather] Crowds=Rich");
+	Check(rs0.Urban.RoadTraffic == OverrideChoice::YES && rs0.Urban.RoadResponders == OverrideChoice::NO,
+		"Read [RoadTraffic] Enabled=yes and Responders=no");
+	Check(!Write(rdoc, rs0, rs0) && rdoc.Bytes() == road_raw,
+		"Unchanged Write preserves [RoadTraffic], [UrbanDirector] CrowdMode, and [UrbanGeofences] byte-for-byte");
+
+	// Diff-only edit: change RoadTraffic, Responders, and Crowds; verify CrowdMode shadow cleared & untouched keys kept.
+	Settings rs1 = rs0;
+	rs1.Urban.Crowds = CrowdsOverride::RICH;
+	rs1.Urban.RoadTraffic = OverrideChoice::NO;
+	rs1.Urban.RoadResponders = OverrideChoice::AUTO;
+	Check(Write(rdoc, rs0, rs1), "Diff-only Write applies RoadTraffic & Crowds edits");
+	Check(!rdoc.Get("UrbanDirector", "CrowdMode").has_value(),
+		"Editing Crowds removes shadowing [UrbanDirector] CrowdMode");
+	Check(rdoc.Get("UrbanDirector", "Density") == std::optional<std::string>("80"),
+		"Untouched [UrbanDirector] Density kept verbatim");
+	Check(rdoc.Get("Weather", "Crowds") == std::optional<std::string>("Rich"),
+		"[Weather] Crowds reflects edited RICH value");
+	Check(rdoc.Get("RoadTraffic", "Enabled") == std::optional<std::string>("no")
+		&& !rdoc.Get("RoadTraffic", "Responders").has_value()
+		&& rdoc.Get("RoadTraffic", "Density") == std::optional<std::string>("90"),
+		"[RoadTraffic] Enabled updated, Auto removes Responders, Density kept verbatim");
+	Check(rdoc.Bytes().find(geofence_block) != std::string::npos,
+		"[UrbanGeofences] preserved byte-for-byte after RoadTraffic edits");
+	Check(Read(rdoc) == rs1, "Edited [RoadTraffic] + Crowds settings round-trip identically");
+
+	// [UrbanDirector] CrowdMode=Auto defers to [Weather] Crowds=Rich.
+	MapText::Document auto_cm(
+		"[Basic]\r\nName=Auto CrowdMode\r\n\r\n"
+		"[Weather]\r\nCrowds=Rich\r\n\r\n"
+		"[UrbanDirector]\r\nCrowdMode=Auto\r\n");
+	Check(Read(auto_cm).Urban.Crowds == CrowdsOverride::RICH,
+		"[UrbanDirector] CrowdMode=Auto defers to [Weather] Crowds=Rich");
+}
+
+
 void Verify_Starts_Safe(int w, int h, int players)
 {
 	auto const starts = MapSettings::Default_Start_Positions(w, h, players);
@@ -406,8 +572,8 @@ void Test_Corpus_100_Maps()
 	using namespace MapSettings;
 
 	std::string const env = Get_Env("MAP_CORPUS");
-	std::filesystem::path root = !env.empty() ? std::filesystem::path(env) : std::filesystem::path("F:/SUN-DEV/work/mapeditor/corpus");
-	if (!std::filesystem::exists(root)) {
+	std::filesystem::path root = env;
+	if (root.empty() || !std::filesystem::exists(root)) {
 		std::printf("Corpus skipped: folder not found (%s).\n", root.string().c_str());
 		return;
 	}
@@ -510,6 +676,7 @@ int main()
 	Test_Surgical_Read_Write_And_Author();
 	Test_Briefing_75_Byte_Wrap();
 	Test_Validation();
+	Test_Urban_And_Rail_Settings_Preserve_Geofences();
 	Test_New_Map_Battle_And_Mission();
 	Test_Corpus_100_Maps();
 

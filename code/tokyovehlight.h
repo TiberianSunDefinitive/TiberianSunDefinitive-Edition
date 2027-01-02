@@ -66,6 +66,11 @@ namespace TokyoVehLight
 		return *a == '\0' && *b == '\0';
 	}
 
+	inline bool Is_Street_Hover(char const * name)
+	{
+		return Name_Equals(name, "TKTAXI") || Name_Equals(name, "TKSHTL");
+	}
+
 	inline bool Has_Specialty_Lights(char const * name)
 	{
 		return Name_Equals(name, "TKKOBV")
@@ -75,6 +80,42 @@ namespace TokyoVehLight
 			|| Name_Equals(name, "TKSHTL")
 			|| Name_Equals(name, "TKCLNR")
 			|| Name_Equals(name, "TKMAIV");
+	}
+
+	// Rear bumper visibility attenuation [0, 1] for Tiberian Sun isometric Dir256 facing
+	// (0=N, 64=E, 96=SE toward camera, 128=S, 192=W, 224=NW away from camera).
+	// Matches HeadlightLook::Facing_Flare_Gain(back_x, back_y, false): returns 1.0 when
+	// driving away (NW/N/W, rear facing camera) and smoothly fades to 0.0 when driving
+	// toward the camera (SE/S/E, rear occluded by hood/cab).
+	inline float Rear_Facing_Gain(int facing_dir256)
+	{
+		int const wrapped = ((facing_dir256 % 256) + 256) % 256;
+		float const theta = static_cast<float>(wrapped) * (6.28318530718f / 256.0f);
+		float const back_x = -std::sin(theta);
+		float const back_y = std::cos(theta);
+		float const toward = (back_x + back_y) * 0.70710678f;
+		float const t = std::clamp((toward + 0.18f) / 0.73f, 0.0f, 1.0f);
+		return t * t * (3.0f - 2.0f * t);
+	}
+
+	// Crisp automotive amber turn-signal blinker pulse (0..1); softens cleanly in calm mode.
+	inline float Blinker_Wave(double game_s, float hz, float phase, bool calm)
+	{
+		double const cyc = std::fmod(std::max(0.0, game_s) * double(hz) + double(phase), 1.0);
+		float const f = static_cast<float>(cyc < 0.0 ? cyc + 1.0 : cyc);
+		if (calm) {
+			return 0.20f + 0.80f * (0.5f + 0.5f * std::sin(f * 6.2831853f));
+		}
+		if (f < 0.06f) {
+			return f / 0.06f;
+		}
+		if (f < 0.46f) {
+			return 1.0f;
+		}
+		if (f < 0.54f) {
+			return (0.54f - f) / 0.08f;
+		}
+		return 0.0f;
 	}
 
 	// Smooth alternating flash pulse (0..1); softens cleanly in calm mode.

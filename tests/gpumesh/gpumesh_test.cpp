@@ -9,6 +9,7 @@
 
 #include "crowdmath.h"
 #include "hdterrain.h"
+#include "memstats.h"
 #include "meshbacks.h"
 #include "meshcache.h"
 #include "meshformat.h"
@@ -2488,9 +2489,16 @@ void Test_Cache_Budget_And_Pressure(void)
 		size_t const base = 2048 * MB;
 		size_t const lowered = 1097 * MB;
 		size_t const incoming = 5 * MB;
-		// Visible (NOW) / wreck load under pressure: targets base - incoming, NOT lowered - incoming.
-		Check(Evict_Target_Bytes(lowered, base, incoming, true) == base - incoming,
-			"visible load under pressure targets base_budget - incoming");
+		// Visible (NOW) / wreck load under pressure: capped at active_budget + NOW_PRESSURE_HEADROOM_BYTES (256 MB),
+		// preventing 8 GB cards from bypassing _Pressure.Limit back up to base_budget.
+		Check(Now_Budget_Ceiling(lowered, base) == lowered + NOW_PRESSURE_HEADROOM_BYTES,
+			"NOW pressure ceiling caps growth at active_budget + 256 MB");
+		Check(Evict_Target_Bytes(lowered, base, incoming, true) == lowered + NOW_PRESSURE_HEADROOM_BYTES - incoming,
+			"visible load under pressure targets min(base, active + 256 MB) - incoming");
+		// When active_budget is within 256 MB of base_budget, ceiling stops at base_budget.
+		size_t const near_base = base - 100 * MB;
+		Check(Now_Budget_Ceiling(near_base, base) == base,
+			"NOW pressure ceiling clamps at base_budget when active is within 256 MB");
 		// AHEAD load under pressure: targets lowered - incoming.
 		Check(Evict_Target_Bytes(lowered, base, incoming, false) == lowered - incoming,
 			"AHEAD load under pressure targets active_budget - incoming");
@@ -2500,6 +2508,59 @@ void Test_Cache_Budget_And_Pressure(void)
 		// Clamp at zero when incoming exceeds budget.
 		Check(Evict_Target_Bytes(lowered, base, base + MB, true) == 0u,
 			"eviction target clamps at zero when incoming exceeds budget");
+	}
+
+	// 7. UniqueReclaimableBytes-weighted eviction inside a tier (shared-only deferred behind unique).
+	{
+		ResidentMeta r[3] = {
+			{ 10u, 10 * MB, true, false, false, false, false, 0u, 0u },			// oldest, fully shared (0 unique)
+			{ 50u, 10 * MB, true, false, false, false, false, 2 * MB, 0u },		// idle 51, 2 MB unique (score 102)
+			{ 70u, 10 * MB, true, false, false, false, false, 8 * MB, 0u },		// idle 31, 8 MB unique (score 248)
+		};
+		Check(Pick_Evict_Victim(r, 3u, 100u, 10u, 10u, 10u) == 2,
+			"UniqueReclaimableBytes weighting picks highest (idle+1)*unique victim over shared-only");
+		r[2].Valid = false;
+		Check(Pick_Evict_Victim(r, 3u, 100u, 10u, 10u, 10u) == 1,
+			"unique-VRAM model still beats older shared-only model");
+		r[1].Valid = false;
+		Check(Pick_Evict_Victim(r, 3u, 100u, 10u, 10u, 10u) == 0,
+			"falls back to pure LRU when only shared-only models remain");
+	}
+
+	// 8. Mip-demotion eviction (Pick_Mip_Demote_Victim) for D3D12 tiled textures.
+	{
+		ResidentMeta r[4] = {
+			{ 10u, 1 * MB, true, false, false, false, false, 1 * MB, 0u },			// no demotable high mips -> skipped
+			{ 20u, 1 * MB, true, false, false, false, false, 1 * MB, 4 * MB },		// drawn, idle 81 * 4 MB = 324
+			{ 60u, 1 * MB, true, false, false, false, false, 1 * MB, 12 * MB },		// drawn, idle 41 * 12 MB = 492
+			{ 80u, 1 * MB, true, false, true, true, true, 1 * MB, 2 * MB },			// speculative unseen -> tier 2 wins first
+		};
+		Check(Pick_Mip_Demote_Victim(r, 4u, 100u, 10u, 10u, 5u) == 3,
+			"mip demotion picks speculative never-drawn tier first");
+		r[3].DemotableMipBytes = 0u;
+		Check(Pick_Mip_Demote_Victim(r, 4u, 100u, 10u, 10u, 5u) == 2,
+			"mip demotion within drawn tier picks highest (idle+1)*DemotableMipBytes");
+		r[2].DemotableMipBytes = 0u;
+		Check(Pick_Mip_Demote_Victim(r, 4u, 100u, 10u, 10u, 5u) == 1,
+			"mip demotion picks remaining demotable drawn model");
+		r[1].DemotableMipBytes = 0u;
+		Check(Pick_Mip_Demote_Victim(r, 4u, 100u, 10u, 10u, 5u) == -1,
+			"mip demotion returns -1 once no high mips remain");
+	}
+
+	// 9. Tier-scaled 3D model and speculative VRAM budgets (4K vs 1080p on 8 GB, and 12/16/24 GB tiers).
+	{
+		Check(Tier_Model_Vram_Budget(int64_t(7168) * int64_t(MB), 2160) == 1664u * MB, "8 GB 4K model budget = 1664 MB");
+		Check(Tier_Model_Vram_Budget(int64_t(7168) * int64_t(MB), 1080) == 2048u * MB, "8 GB 1080p model budget = 2048 MB");
+		Check(Tier_Model_Vram_Budget(int64_t(11264) * int64_t(MB), 2160) == 2560u * MB, "12 GB model budget = 2560 MB");
+		Check(Tier_Model_Vram_Budget(int64_t(15360) * int64_t(MB), 2160) == 3840u * MB, "16 GB model budget = 3840 MB");
+		Check(Tier_Model_Vram_Budget(int64_t(22528) * int64_t(MB), 2160) == 6144u * MB, "24 GB model budget = 6144 MB");
+
+		Check(Tier_Speculative_Budget(int64_t(7168) * int64_t(MB), 2160) == 128u * MB, "8 GB 4K speculative budget = 128 MB");
+		Check(Tier_Speculative_Budget(int64_t(7168) * int64_t(MB), 1080) == 256u * MB, "8 GB 1080p speculative budget = 256 MB");
+		Check(Tier_Speculative_Budget(int64_t(11264) * int64_t(MB), 2160) == 256u * MB, "12 GB speculative budget = 256 MB");
+		Check(Tier_Speculative_Budget(int64_t(15360) * int64_t(MB), 2160) == 768u * MB, "16 GB speculative budget = 768 MB");
+		Check(Tier_Speculative_Budget(int64_t(22528) * int64_t(MB), 2160) == 1536u * MB, "24 GB speculative budget = 1536 MB");
 	}
 }
 
@@ -2712,10 +2773,16 @@ void Test_Tsm3_Format_And_Reader(void)
 		&& Validate_And_Parse(got.data(), got.size(), lay),
 		"TSM3 standalone round-trip matches TSM2 byte-for-byte");
 
-	// 1-hop refPrefix with warm cache and cold cache.
+	// 1-hop refPrefix with warm cache and cold cache + MemStats::MODEL_CACHE RAM tracking.
 	Check(TsmFile::Read_Tsm_File(p_child.string().c_str(), got) && got == child_tsm2,
 		"TSM3 1-hop refPrefix round-trip (warm cache)");
+	Check(TsmFile::Prefix_Cache_Bytes() > 0u
+		&& size_t(MemStats::Ram[MemStats::MODEL_CACHE].load(std::memory_order_relaxed)) == TsmFile::Prefix_Cache_Bytes(),
+		"TsmFile PrefixCache RAM mirrors to MemStats::MODEL_CACHE");
 	TsmFile::Clear_Tsm_Prefix_Cache();
+	Check(TsmFile::Prefix_Cache_Bytes() == 0u
+		&& MemStats::Ram[MemStats::MODEL_CACHE].load(std::memory_order_relaxed) == 0,
+		"Clear_Tsm_Prefix_Cache zeroes MemStats::MODEL_CACHE");
 	Check(TsmFile::Read_Tsm_File(p_child.string().c_str(), got) && got == child_tsm2,
 		"TSM3 1-hop refPrefix round-trip (cold cache)");
 

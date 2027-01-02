@@ -1990,6 +1990,11 @@ bool ObjectClass::Paradrop(Coord const & coord)
 	}
 
 	CellClass const & cptr = Map[cell];
+	bool const is_train = Is_Techno() && static_cast<TechnoClass const *>(this)->TClass != NULL
+		&& static_cast<TechnoClass const *>(this)->TClass->IsTrain;
+	if (cptr.Is_Overlay_Elevated_Rail() && !is_train) {
+		return(false);
+	}
 	bool const bridge_deck = cptr.IsUnderBridge && cptr.IsBridgeTraversable;
 	bool can_enter = true;
 	if (Is_Foot()) {
@@ -2742,9 +2747,14 @@ bool ObjectClass::Is_Moving_Onto_Bridge(void) const
 	 * We're not on a bridge, but the destination contains a bridge and is
 	 * lower than our GL - so we're going onto a bridge.
 	 */
+	bool const is_train = Is_Techno() && static_cast<TechnoClass const *>(this)->TClass != NULL
+		&& static_cast<TechnoClass const *>(this)->TClass->IsTrain;
 	if (!IsOnBridge) {
-		if (current_height - dest_height > 3 * LEVEL_LEPTON_H) {
-			if (Map[destination].IsUnderBridge) {
+		CellClass const & dest_cell = Map[destination];
+		if (dest_cell.IsUnderBridge && (!dest_cell.Is_Overlay_Elevated_Rail() || is_train)) {
+			int const deck_h = dest_cell.Bridge_Height_Leptons(destination);
+			int const step_thresh = (deck_h > 0 && deck_h < BRIDGE_LEPTON_HEIGHT) ? (deck_h - LEVEL_LEPTON_H) : (3 * LEVEL_LEPTON_H);
+			if (current_height - dest_height > step_thresh) {
 				return(true);
 			}
 		}

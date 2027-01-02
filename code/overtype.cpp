@@ -75,6 +75,7 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "shapeset.h"
+#include "shpmeta.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "tc_engine_glue.h"
@@ -569,6 +570,25 @@ RGBClass OverlayTypeClass::Get_Radar_Color(int shape) const
 			return(RGBClass (color.Get_Red(), color.Get_Blue(), color.Get_Green()));
 		}
 		return(image->Get_Color(shape));
+	}
+
+	if (Scen != NULL) {
+		char meta_name[MAX_PATH] = {};
+		char meta_fallback[MAX_PATH] = {};
+		if (IsTheater) {
+			_makepath(meta_name, NULL, NULL, Graphic_Name(), Theater_Art_Suffix(Graphic_Name(), Scen->Theater));
+			_makepath(meta_fallback, NULL, NULL, Graphic_Name(), Theater_Art_Suffix(Graphic_Name(), THEATER_TEMPERATE));
+		} else {
+			_makepath(meta_name, NULL, NULL, Graphic_Name(), ".SHP");
+		}
+		if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fallback)) {
+			ShpMeta::Rgb3 const c = meta->Color_At(shape);
+			if ((HeapID >= OVERLAY_TIBERIUM2_01 && HeapID <= OVERLAY_TIBERIUM2_12) ||
+				(HeapID >= OVERLAY_TIBERIUM3_01 && HeapID <= OVERLAY_TIBERIUM3_12)) {
+				return(RGBClass(c.R, c.B, c.G));
+			}
+			return(RGBClass(c.R, c.G, c.B));
+		}
 	}
 
 	return(RGBClass(0, 0, 0));

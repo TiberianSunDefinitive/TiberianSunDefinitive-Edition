@@ -15,6 +15,7 @@
 
 #include "_map.h"
 #include "_rules.h"
+#include "aibase.h"
 #include "aircraft.h"
 #include "airctype.h"
 #include "builtype.h"
@@ -26,12 +27,14 @@
 #include "foot.h"
 #include "globals.h"
 #include "house.h"
+#include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "inline.h"
 #include "map.h"
 #include "rules.h"
 #include "script.h"
+#include "session.h"
 #include "stance.h"
 #include "sun.h"
 #include "taskforc.h"
@@ -311,12 +314,37 @@ namespace
 		return(legal);
 	}
 
+	int Foot_Movement_Zone(FootClass const * foot)
+	{
+		if (foot == NULL || foot->TClass == NULL) {
+			return(-1);
+		}
+		bool const is_train = (foot->RTTI == RTTI_UNIT && static_cast<UnitClass const *>(foot)->Class->IsTrain);
+		Cell const dest = foot->Destination_Coord().As_Cell();
+		if (Map.In_Radar(dest)) {
+			bool const dest_bridge = foot->Is_Moving_Onto_Bridge() && Map[dest].IsUnderBridge
+				&& (!Map[dest].Is_Overlay_Elevated_Rail() || is_train);
+			int const zone = Map.Get_Cell_Zone(dest, foot->TClass->MZone, dest_bridge);
+			if (zone >= 0) {
+				return(zone);
+			}
+		}
+		Cell const here = foot->Center_Coord().As_Cell();
+		if (!Map.In_Radar(here)) {
+			return(-1);
+		}
+		bool const here_bridge = foot->IsOnBridge && Map[here].IsUnderBridge
+			&& (!Map[here].Is_Overlay_Elevated_Rail() || is_train);
+		int const zone = Map.Get_Cell_Zone(here, foot->TClass->MZone, here_bridge);
+		return(zone >= 0 ? zone : Map.Get_Cell_Zone(here, foot->TClass->MZone, false));
+	}
+
 	// The nearest cell around a standing mobile sensor, on its own ground and still within reach of the start, where it
 	// may deploy; rings outward in a fixed order. False when there is none.
 	bool Deploy_Cell(UnitClass * unit, int sx, int sy, int reach, Cell & found)
 	{
 		Cell const here = unit->Get_Cell();
-		int const zone = Map.Get_Cell_Zone(here, unit->TClass->MZone, unit->IsOnBridge);
+		int const zone = Foot_Movement_Zone(unit);
 		for (int ring = 0; ring <= DEPLOY_SCAN; ring++) {
 			for (int dy = -ring; dy <= ring; dy++) {
 				for (int dx = -ring; dx <= ring; dx++) {
@@ -327,7 +355,11 @@ namespace
 					if (!Map.Is_Valid(cell) || Cell_Distance(cell.X, cell.Y, sx, sy) > reach) {
 						continue;
 					}
-					if (ring > 0 && Map.Get_Cell_Zone(cell, unit->TClass->MZone, false) != zone) {
+					LandType const land = Map[cell].Land_Type();
+					if (Map[cell].IsUnderBridge || land == LAND_RAILROAD || land == LAND_TUNNEL) {
+						continue;
+					}
+					if (ring > 0 && zone >= 0 && Map.Get_Cell_Zone(cell, unit->TClass->MZone, false) != zone) {
 						continue;
 					}
 					if (Deploy_Legal(unit, cell)) {
@@ -346,7 +378,14 @@ namespace
 		if (!AISearchControl::Home_Cell(house, home)) {
 			return;
 		}
-		Cell cell = foot->RTTI == RTTI_AIRCRAFT ? home : Map.Nearby_Location(home, foot->TClass->Speed);
+		Cell cell = home;
+		if (foot->RTTI != RTTI_AIRCRAFT) {
+			int const zone = Foot_Movement_Zone(foot);
+			cell = Map.Nearby_Location(home, foot->TClass->Speed, zone, foot->TClass->MZone);
+			if (cell == CELL_NONE) {
+				cell = Map.Nearby_Location(home, foot->TClass->Speed);
+			}
+		}
 		if (cell == CELL_NONE) {
 			cell = home;
 		}
@@ -927,7 +966,8 @@ void AIScoutControl::Team_AI(TeamClass * team)
 
 void AIScoutControl::Took_Damage(TeamClass * team, FootClass * unit, TechnoClass const * source)
 {
-	if (team == NULL || unit == NULL || source == NULL || source->House == NULL || team->House->Is_Ally(source->House)) {
+	if (team == NULL || unit == NULL || source == NULL || source->House == NULL
+		|| !AIBase::Active_Enemy_Owner(team->House->Is_Ally(source->House), source->House->Class != NULL && source->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)) {
 		return;
 	}
 	HouseClass * house = team->House;

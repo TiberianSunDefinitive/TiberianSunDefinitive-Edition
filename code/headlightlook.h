@@ -199,7 +199,7 @@ inline HeadlightProfile Classify_Unit(char const * name, bool infantry, bool mec
 	}
 
 	// 2030 Tokyo municipal utility/sonic work rigs and modern LED rail cabs: tight cool-white LED beam.
-	static char const * const tokyo_utility[] = { "TKCLNR", "TKMAIV", "JPEMU1", "JPEXP1" };
+	static char const * const tokyo_utility[] = { "TKCLNR", "TKMAIV", "JPEMU1", "JPEXP1", "TKSHNK", "TKCOMM", "TKMAINT" };
 	if (Name_In(n, tokyo_utility)) {
 		p.Archetype = BeamArchetype::HeavyArmor;
 		p.R = 0.95f; p.G = 0.97f; p.B = 1.00f;
@@ -254,7 +254,6 @@ inline HeadlightProfile Classify_Unit(char const * name, bool infantry, bool mec
 		"4TNK", "SONIC", "HARV", "HORV", "MCV", "NMCV", "ICBM", "SGEN",
 		"MOBWARG", "MOBWARN", "MOBILEMP", "CMOBILEMP", "WEED", "LOCOMOTIVE",
 		"JPLOC1", "JPFRTL",
-		"TKSHNK", "TKCOMM", "TKMAINT",
 		"TD1TNK", "TD2TNK", "TD4TNK", "TDARTY", "TDMLRS"
 	};
 	if (tracked || Name_In(n, heavy_armor)) {

@@ -60,6 +60,7 @@ struct DevOptionsType
 	bool FlightDynamics = true;		// Flight inertia, smooth 3D attitude, separation, wind drift, and crash arcs (flightdynamics.h). Off only in Developer mode.
 	bool VehicleDynamics = true;	// Ground vehicle mass/payload, hill momentum, traction, hover drift, and 3D suspension (vehicledynamics.h). Off only in Developer mode.
 	bool CliffJump = true;	// Soldiers clicked off a cliff ten times jump (cliffjump.h): whether this machine counts the clicks. Off only in Developer mode.
+	bool FpsView = false;	// Experimental first-person perspective view (fpscamera.h); off unless enabled in Developer options.
 	int NetBenchProfile = 0;
 	float Look[DEVLOOK_COUNT] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 	int WorldScaler = 0;	// The zoomed battlefield's experimental filter (WorldFilter::Scaler, worldfilter.h); [Developer] WorldScaler by name.
@@ -112,6 +113,21 @@ inline bool Dev_Epic_Lobby_Enabled(void)
 {
 	return(DevOptions.Enabled && DevOptions.EpicLobby);
 }
+
+// Pure predicate governing the experimental first-person perspective view toggle.
+inline bool Dev_Fps_View_Active(bool dev_enabled, bool dev_fps_view) noexcept
+{
+	return(dev_enabled && dev_fps_view);
+}
+
+// Whether the experimental first-person perspective view is enabled from Developer options.
+inline bool Dev_Fps_View_Enabled(void)
+{
+	return(Dev_Fps_View_Active(DevOptions.Enabled, DevOptions.FpsView));
+}
+
+// Exits active FPS perspective view immediately when Developer mode or FpsView turns off.
+void Dev_Apply_Fps_View(void);
 
 // Pure predicate governing HTOL.INI application in rules loading and match hashing.
 inline bool Dev_Htol_Rule_Active(bool is_definitive, bool is_skirmish, bool dev_enabled, bool dev_htol_demo, bool bench_htol_test)

@@ -53,6 +53,7 @@
 #include "data.h"
 #include "dbgprint.h"
 #include "findmake.h"
+#include "shpmeta.h"
 #include "globals.h"
 #include "gpumaterial.h"
 #include "incdec.h"
@@ -363,6 +364,28 @@ void AnimTypeClass::Load_Image(TheaterType theater)
 		}
 
 		Biggest = biggest_frame;
+	} else {
+		char meta_name[_MAX_FNAME+_MAX_EXT] = {};
+		char meta_fb[_MAX_FNAME+_MAX_EXT] = {};
+		if (IsTheater) {
+			_makepath(meta_name, NULL, NULL, Name(), Theater_Art_Suffix(Name(), theater));
+			_makepath(meta_fb, NULL, NULL, Name(), Theater_Art_Suffix(Name(), THEATER_TEMPERATE));
+		} else {
+			_makepath(meta_name, NULL, NULL, !GraphicName.empty() ? Graphic_Name() : Name(), ".SHP");
+			Theater_Naming_Convention(meta_name, theater);
+			_makepath(meta_fb, NULL, NULL, !GraphicName.empty() ? Graphic_Name() : Name(), ".SHP");
+			Theater_Naming_Convention(meta_fb, THEATER_TEMPERATE);
+		}
+		if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fb)) {
+			int const usable = AnimStyle::Usable_Frame_Count(meta->Count, IsShadow);
+			if (Stages == 0) {
+				Stages = usable;
+			}
+			if (LoopEnd == 0) {
+				LoopEnd = Stages;
+			}
+			Biggest = IsShadow ? meta->BiggestNS : meta->Biggest;
+		}
 	}
 }
 
@@ -610,6 +633,33 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 						}
 					}
 					Biggest = biggest_frame;
+				}
+			}
+		} else if (IsShadow && ImageData == NULL && Scen != NULL) {
+			char meta_name[_MAX_FNAME+_MAX_EXT] = {};
+			char meta_fb[_MAX_FNAME+_MAX_EXT] = {};
+			if (IsTheater) {
+				_makepath(meta_name, NULL, NULL, Name(), Theater_Art_Suffix(Name(), Scen->Theater));
+				_makepath(meta_fb, NULL, NULL, Name(), Theater_Art_Suffix(Name(), THEATER_TEMPERATE));
+			} else {
+				_makepath(meta_name, NULL, NULL, !GraphicName.empty() ? Graphic_Name() : Name(), ".SHP");
+				Theater_Naming_Convention(meta_name, Scen->Theater);
+				_makepath(meta_fb, NULL, NULL, !GraphicName.empty() ? Graphic_Name() : Name(), ".SHP");
+				Theater_Naming_Convention(meta_fb, THEATER_TEMPERATE);
+			}
+			if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fb)) {
+				int const total = meta->Count;
+				int const usable = AnimStyle::Usable_Frame_Count(total, true);
+				if (usable > 0 && total >= 2) {
+					if (Stages > usable) {
+						Stages = usable;
+					}
+					if (LoopEnd > usable) {
+						LoopEnd = usable;
+					}
+					if (Biggest >= usable) {
+						Biggest = meta->BiggestNS;
+					}
 				}
 			}
 		}

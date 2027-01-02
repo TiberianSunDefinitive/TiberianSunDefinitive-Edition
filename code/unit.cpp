@@ -171,10 +171,10 @@
 #include "cloak.h"
 #include "gpumesh.h"
 #include "mechprint.h"
-#include "gpuvoxel.h"
 #include "voxdrsys.h"
 #include "building3d.h"
 #include "vehicle3d.h"
+#include "voxmeta.h"
 #include "voxelalt.h"
 #include "depotwait.h"
 #include "bluetibmath.h"
@@ -265,7 +265,6 @@
 #include "unitchatter.h"
 #include "ship.h"
 #include "voxel.h"
-#include "voxtc.h"
 #include "bgfxbackend.h"
 #include "framesmooth.h"
 #include "goptions.h"
@@ -630,7 +629,29 @@ void UnitClass::Tunnel_AI(void)
 		Get_Coord();	/// Result discarded.
 
 		DirType const direction = DirType().Direction(Center_Coord(), LastTubeCoord);
-		int const speed = static_cast<int>(static_cast<int>(Class->MaxSpeed) * 1.5);
+		int speed = static_cast<int>(static_cast<int>(Class->MaxSpeed) * 1.5);
+		if (Class->IsTrain && RuleGate::Train_Cars_Follow_Route()) {
+			UnitClass const * head = this;
+			for (int step = 0; step < Units.Count() && head->IsFollowing; step++) {
+				UnitClass const * prev = NULL;
+				for (int i = 0; i < Units.Count(); i++) {
+					if (Units[i] != NULL && Units[i]->FollowingMe == head) {
+						prev = Units[i];
+						break;
+					}
+				}
+				if (prev == NULL || prev == head) break;
+				head = prev;
+			}
+			int min_speed = static_cast<int>(head->Class->MaxSpeed);
+			UnitClass const * car = head->FollowingMe;
+			for (int step = 0; car != NULL && step < Units.Count(); step++) {
+				min_speed = std::min(min_speed, static_cast<int>(car->Class->MaxSpeed));
+				if (car == car->FollowingMe) break;
+				car = car->FollowingMe;
+			}
+			speed = std::max(1, min_speed);
+		}
 
 		Coord exit(tube->Exit);
 		Coord enter(tube->Enter);
@@ -726,6 +747,14 @@ void UnitClass::Tunnel_AI(void)
 		if (was_down) {
 			Cell const exit_cell = tube->Exit;
 			Coord exit_coord(exit_cell, LastTubeCoord.Z);
+			if (Class->IsTrain) {
+				CellClass const & exit_map_cell = Map[exit_cell];
+				bool const exit_on_elev = exit_map_cell.Is_Overlay_Elevated_Rail();
+				IsOnBridge = exit_on_elev;
+				if (exit_on_elev) {
+					exit_coord.Z = Map.Get_Height_GL(exit_coord) + exit_map_cell.Bridge_Height_Leptons(exit_coord);
+				}
+			}
 			PositionCoord = exit_coord;
 			bool const clear_exit = (NavCom == cellptr || NavCom == NULL);
 			CurrentTube = TUBE_NONE;
@@ -1361,7 +1390,8 @@ void UnitClass::Firing_AI(void)
 				**	of chased, so the move order is never hijacked.
 				*/
 				if ((Rule->MoveDropsTarget && Mission == MISSION_MOVE && House->Is_Human_Player() && MissionQueue != MISSION_ATTACK)
-					|| (Mission != MISSION_MOVE && Fires_On_Route())) {
+					|| (Mission != MISSION_MOVE && Fires_On_Route())
+					|| (Class->IsTrain && IsFollowing && RuleGate::Train_Cars_Follow_Route())) {
 					IsFiring = false;
 					Assign_Target(NULL);
 					break;
@@ -1480,7 +1510,9 @@ void UnitClass::Jellyfish_AI(void)
 				if (newcellptr != NULL) {
 					Coord cell_crd = newcellptr->Cell_Coord();
 					if (abs(cell_crd.Z - PositionCoord.Z) < 3.0 * CELL_LEPTON / 2.0) {
-						ObjectClass * occupier = newcellptr->Cell_Occupier(newcellptr->IsUnderBridge && (!cellptr->IsUnderBridge || IsOnBridge));
+						bool const occ_bridge = newcellptr->IsUnderBridge && !newcellptr->Is_Overlay_Elevated_Rail()
+							&& (!cellptr->IsUnderBridge || IsOnBridge);
+						ObjectClass * occupier = newcellptr->Cell_Occupier(occ_bridge);
 						while (occupier != NULL) {
 							ObjectClass * next = occupier->Next;
 							if (occupier->IsActive && occupier->IsDown && !occupier->IsInLimbo && occupier->Is_Techno() && occupier != this) {
@@ -1622,22 +1654,29 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 			break;
 
 		case RADIO_WANT_RIDE:
-			if (Class->HabitatTerms.IsLocked) {
+		{
+			CellClass const & dest_cell = Map[Destination_Coord()];
+			bool const under_bridge_not_on_bridge = dest_cell.IsUnderBridge && !Is_Moving_Onto_Bridge();
+			Cell const pos_cell = PositionCell;
+			BuildingClass const * bldg = (pos_cell != CELL_NONE && Map.In_Radar(pos_cell)) ? Map[pos_cell].Cell_Building() : NULL;
+			bool const on_wf = (bldg != NULL && bldg->Class->IsWeaponsFactory);
+			if (!CarryallRules::Can_Tote_Unit(
+				true,
+				Class->HabitatTerms.IsLocked,
+				IsSinking,
+				IsFalling,
+				CurrentTube != TUBE_NONE,
+				on_wf,
+				under_bridge_not_on_bridge,
+				true,
+				Class->Is_Naval_Water_Only())) {
 				return(RADIO_NEGATIVE);
 			}
-			if (!Map[Destination_Coord()].IsUnderBridge || Is_Moving_Onto_Bridge()) {
-				if (Mission == MISSION_UNLOAD) {
-					return(RADIO_NEGATIVE);
-				}
-				if (IsTethered) {
-					return(RADIO_NEGATIVE);
-				}
-				if (CurrentTube != TUBE_NONE) {
-					return(RADIO_NEGATIVE);
-				}
-				return(RADIO_ROGER);
+			if (Mission == MISSION_UNLOAD || IsTethered) {
+				return(RADIO_NEGATIVE);
 			}
-			return(RADIO_NEGATIVE);
+			return(RADIO_ROGER);
+		}
 
 		case RADIO_HOLD_STILL:
 			BASECLASS::Receive_Message(from, message, param);
@@ -1967,6 +2006,9 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 			RoadTraffic::Report_Incident(SimCrowdMath::INC_INJURY, Get_Coord(), static_cast<int>(source->House->HeapID), source);
 		}
 	}
+	if (res != RESULT_NONE && (damage > 0 || res == RESULT_DESTROYED) && Class->IsTrain) {
+		RailTraffic::On_Train_Damaged(Fetch_ID(), damage);
+	}
 
 	if (res == RESULT_DESTROYED) {
 		if (Class->WildTraits.Behavior != WildRules::BEHAVIOR_NONE) {
@@ -2011,16 +2053,24 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 					IsFollowing = false;
 				}
 				UnitClass * tmp = FollowingMe;
+				FollowingMe = NULL;
 
-				while (tmp != NULL) {
+				for (int step = 0; tmp != NULL && step < Units.Count(); step++) {
+					UnitClass * next_car = (tmp->FollowingMe == tmp) ? NULL : tmp->FollowingMe;
 					if (tmp->NavCom != NULL) {
 						tmp->Locomotion->Stop_Moving();
+						if (RuleGate::Train_Cars_Follow_Route()) {
+							tmp->Assign_Destination(NULL);
+						}
 					}
-					if (tmp == tmp->FollowingMe) {
+					if (RuleGate::Train_Cars_Follow_Route()) {
+						tmp->IsFollowing = false;
+						tmp->FollowingMe = NULL;
+					} else if (tmp == tmp->FollowingMe) {
 						tmp->FollowingMe = NULL;
 						break;
 					}
-					tmp = tmp->FollowingMe;
+					tmp = next_car;
 				}
 			}
 
@@ -2165,7 +2215,9 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 			**	If this is a truck, there is a possibility that a crate will drop out
 			**	if the scenario so indicates and there is room.
 			*/
-			if (Class->IsCarriesCrate && (Scen->IsTruckCrate && !Class->IsTrain || Scen->IsTrainCargo && Class->IsTrain || (Class->IsTrain && RailTraffic::Allow_Cargo_Crate(this)))) {
+			bool const is_managed_train = Class->IsTrain && RailTraffic::Is_Managed_Unit(Fetch_ID());
+			if (Class->IsCarriesCrate && ((Scen->IsTruckCrate && !Class->IsTrain)
+				|| (Class->IsTrain && (is_managed_train ? RailTraffic::Allow_Cargo_Crate(this) : Scen->IsTrainCargo)))) {
 				Cell cell = Map.Nearby_Location(PositionCell, SPEED_TRACK, -1, MZONE_NORMAL, false, Point2D(1,1), true);
 				if (cell != CELL_NONE && Rule->WoodCrateImg != NULL) {
 					new OverlayClass(Rule->WoodCrateImg, cell);
@@ -3432,33 +3484,6 @@ bool UnitClass::Render(Rect & rect, bool forced, bool extras_only) const
 
 
 /// <summary>
-/// GPU voxels (gpuvoxel.h): the turret compositor writes each voxel pixel through
-/// EightBitDrawer's translation; the GPU composes the voxel's own index. They are the same
-/// picture while that translation maps no drawn index to transparent: the true-colour image
-/// keeps the voxel's own index, so an index moved onto a duplicate palette entry (the game
-/// palette's placeholder entries) changes nothing, and only coverage could differ. When it
-/// does not hold, turreted vehicles stay on the CPU path.
-/// </summary>
-static bool Gpu_Compose_Keeps_Coverage(void)
-{
-	bool keeps = false;
-	if (EightBitDrawer != NULL && EightBitDrawer->Bytes_Per_Pixel() == 1) {
-		unsigned char const * xlat = static_cast<unsigned char const *>(EightBitDrawer->Plain_Translator());
-		keeps = xlat != NULL;
-		for (int i = 1; keeps && i < 256; i++) {
-			keeps = xlat[i] != 0;
-		}
-	}
-	static int logged = -1;
-	if (logged != int(keeps)) {
-		logged = int(keeps);
-		DebugString("[GPUVOXEL] turret compositor translation %s: turreted vehicles %s\n", keeps ? "keeps coverage" : "drops an index to transparent", keeps ? "may be drawn on the GPU" : "stay on the CPU path");
-	}
-	return keeps;
-}
-
-
-/// <summary>
 /// Transfers the composed unit image to the destination surface.
 /// This routine is the last step of drawing a turreted vehicle. The image built up on the
 /// scratch surface is blitted out with whatever cloaking or translucency effect the unit's
@@ -3547,25 +3572,11 @@ void UnitClass::Unit_Blit_Voxel(Surface & surface, Point2D drawpoint, Rect clipr
 		((UnitClass *)this)->Calculate_Sinking_Offset(rect.Y + cliprect.Y, UnitCompositeDirtyRect.Height);
 	}
 
-	/*
-	 * GPU voxels (gpuvoxel.h): when the composition was captured as a GPU job, the same blits
-	 * are recorded from the job's image (the compose surface holds nothing). A refusal fails the
-	 * job, and Unit_Draw_Voxel composes and draws the unit again on the CPU.
-	 */
-	int const gpu_job = GpuVoxel_Capture_Job();
-
 	if (fudge) {
-		// The two halves sort against the bridge deck by their own depth adjustments: no per-pixel depth.
-		GpuVoxel_Set_Depth(gpu_job, false);
 		Rect source_rect;
 		rect.Height = 32;
 		source_rect = UnitCompositeDirtyRect;
 		source_rect.Height = 32;
-		if (gpu_job >= 0) {
-			if (!GpuSprite_Record_Gpu_Voxel_Blit(gpu_job, surface, *converter, blitter, cliprect, rect, LogicalSurface->Get_Rect(), source_rect, Get_Z_Adjust() - (UnitCompositeDirtyRect.Height - 32) / 3, (int)ZGRAD_GROUND, brightness)) {
-				GpuVoxel_Capture_Fail();
-			}
-		} else
 		// Shadow-mode GPU sprite pass: off unless a compare is asked for (see gpusprite.h).
 		// GPU world view, slice 2: what the GPU shows is not blitted by the CPU.
 		if (!(GpuSprite_Active && GpuSprite_Record_Bit_Blit(surface, *converter, blitter, NULL, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, Get_Z_Adjust() - (UnitCompositeDirtyRect.Height - 32) / 3, (int)ZGRAD_GROUND, brightness))) {
@@ -3575,20 +3586,10 @@ void UnitClass::Unit_Blit_Voxel(Surface & surface, Point2D drawpoint, Rect clipr
 		rect.Height = UnitCompositeDirtyRect.Height - 32;
 		source_rect = Rect(UnitCompositeDirtyRect.X, UnitCompositeDirtyRect.Y + 32, UnitCompositeDirtyRect.Width, UnitCompositeDirtyRect.Height);
 		source_rect.Height -= 32;
-		if (gpu_job >= 0) {
-			if (!GpuSprite_Record_Gpu_Voxel_Blit(gpu_job, surface, *converter, blitter, cliprect, rect, LogicalSurface->Get_Rect(), source_rect, Get_Z_Adjust(), (int)ZGRAD_90DEG, brightness)) {
-				GpuVoxel_Capture_Fail();
-			}
-		} else
 		if (!(GpuSprite_Active && GpuSprite_Record_Bit_Blit(surface, *converter, blitter, NULL, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, Get_Z_Adjust(), (int)ZGRAD_90DEG, brightness))) {
 			Bit_Blit(surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, *blitter, Get_Z_Adjust(), ZGRAD_90DEG, brightness, predoffset);
 		}
 	} else {
-		if (gpu_job >= 0) {
-			if (!GpuSprite_Record_Gpu_Voxel_Blit(gpu_job, surface, *converter, blitter, cliprect, rect, LogicalSurface->Get_Rect(), UnitCompositeDirtyRect, Get_Z_Adjust(), (int)Get_Z_Gradient(), brightness)) {
-				GpuVoxel_Capture_Fail();
-			}
-		} else
 		if (!(GpuSprite_Active && GpuSprite_Record_Bit_Blit(surface, *converter, blitter, NULL, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), UnitCompositeDirtyRect, Get_Z_Adjust(), (int)Get_Z_Gradient(), brightness))) {
 			Bit_Blit(surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), UnitCompositeDirtyRect, *blitter, Get_Z_Adjust(), Get_Z_Gradient(), brightness, predoffset);
 		}
@@ -3707,26 +3708,51 @@ namespace {
 	}
 
 
-	// The last row the voxel's picture has under the draw point, from its box as VoxelDrawSystem::Prep_For_Object places it.
-	int Picture_Last_Row(VoxelDataStruct const & voxel, int frame, Matrix3D const & hull)
+	// The last row the voxel's picture has under the draw point, from its box (live voxel, .TSM, or VOXMETA).
+	int Picture_Last_Row(VoxelDataStruct const & voxel, int frame, Matrix3D const & hull, char const * model_name = nullptr)
 	{
-		if (voxel.VoxLib == nullptr || voxel.VoxLib->Load_Failed()) {
-			return(0);
-		}
 		float top = 1.0e9f;
 		float bottom = -1.0e9f;
-		for (int layer = 0; layer < int(voxel.VoxLib->Get_Layer_Count()); layer++) {
-			Matrix3D at = Get_Isometric_View_Matrix() * hull;
-			if (voxel.MotLib != nullptr) {
-				at = at * voxel.MotLib->Get_Layer_Matrix(layer, frame);
+		if (voxel.VoxLib != nullptr && !voxel.VoxLib->Load_Failed()) {
+			for (int layer = 0; layer < int(voxel.VoxLib->Get_Layer_Count()); layer++) {
+				Matrix3D at = Get_Isometric_View_Matrix() * hull;
+				if (voxel.MotLib != nullptr) {
+					at = at * voxel.MotLib->Get_Layer_Matrix(layer, frame);
+				}
+				for (Vector3 const & corner : voxel.VoxLib->Get_Layer_Info(layer, 0).BoxCorner) {
+					float const y = -(at * corner).Y;
+					top = std::min(top, y);
+					bottom = std::max(bottom, y);
+				}
 			}
-			for (Vector3 const & corner : voxel.VoxLib->Get_Layer_Info(layer, 0).BoxCorner) {
-				float const y = -(at * corner).Y;
-				top = std::min(top, y);
-				bottom = std::max(bottom, y);
+			return((top <= bottom) ? GpuMeshPose::Picture_Last_Row(top, bottom) : 0);
+		}
+		if (model_name != nullptr && model_name[0] != '\0') {
+			Matrix3D const at = Get_Isometric_View_Matrix() * hull;
+			float lo[3] = {};
+			float hi[3] = {};
+			if (GpuMesh_Bounds(model_name, lo, hi)) {
+				for (int i = 0; i < 8; ++i) {
+					Vector3 const corner((i & 1) ? hi[0] : lo[0], (i & 2) ? hi[1] : lo[1], (i & 4) ? hi[2] : lo[2]);
+					float const y = -(at * corner).Y;
+					top = std::min(top, y);
+					bottom = std::max(bottom, y);
+				}
+				return((top <= bottom) ? GpuMeshPose::Picture_Last_Row(top, bottom) : 0);
+			}
+			VoxMeta::Entry const * const meta = VoxMeta::Global().Find(model_name);
+			float corners[8][3] = {};
+			if (meta != nullptr && VoxMeta::Compute_Box_Corners(*meta, corners)) {
+				for (int i = 0; i < 8; ++i) {
+					Vector3 const corner(corners[i][0], corners[i][1], corners[i][2]);
+					float const y = -(at * corner).Y;
+					top = std::min(top, y);
+					bottom = std::max(bottom, y);
+				}
+				return((top <= bottom) ? GpuMeshPose::Picture_Last_Row(top, bottom) : 0);
 			}
 		}
-		return((top <= bottom) ? GpuMeshPose::Picture_Last_Row(top, bottom) : 0);
+		return(0);
 	}
 
 
@@ -3846,8 +3872,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	xdrawpoint += Point2D(idle.SlideX, idle.SlideY);
 	DirType const turret_dir(SecondaryFacing.Current().As_Int() + idle.TurretFacing);
 
-	int frame = ReverseMove::Walk_Frame(TotalFramesWalked, 2 * Class->Voxel.MotLib->Get_Frame_Count()) / 2;
-	int const idle_frame = idle.Walk_Frame(Class->Voxel.MotLib->Get_Frame_Count());
+	int const live_mot_frames = (Class->Voxel.MotLib != NULL && !Class->Voxel.MotLib->Load_Failed()) ? Class->Voxel.MotLib->Get_Frame_Count() : 0;
+	int const mot_frames = std::max(1, VoxMeta::Resolve_Hva_Frames(live_mot_frames, VoxMeta::Global().Find(Class->Graphic_Name())));
+	int frame = ReverseMove::Walk_Frame(TotalFramesWalked, 2 * mot_frames) / 2;
+	int const idle_frame = idle.Walk_Frame(mot_frames);
 	if (idle_frame >= 0) {
 		frame = idle_frame;
 	}
@@ -3866,8 +3894,8 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				pose = AirHarv::Flight_Pose_Frame(-1, 0, 0, IsHarvesting, on_tib);
 			}
 		}
-		if (Class->Voxel.MotLib != NULL && Class->Voxel.MotLib->Get_Frame_Count() > 1) {
-			frame = std::clamp(pose, 0, Class->Voxel.MotLib->Get_Frame_Count() - 1);
+		if (mot_frames > 1) {
+			frame = std::clamp(pose, 0, mot_frames - 1);
 		}
 	}
 
@@ -3897,13 +3925,19 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		has_turret = true;
 	}
 
+	char water_name[32];
+	bool const has_water_voxel = Class->WaterVoxel.VoxLib != NULL && Class->WaterVoxel.MotLib != NULL;
+	bool const has_water_model = Vehicle3D::Enabled() && Class->IsWaterAlt
+		&& VoxelAlt::Format_Part_Name(Class->Graphic_Name(), "W", water_name, sizeof(water_name))
+		&& GpuMesh_Has_Model(water_name);
 	bool const use_water_alt = VoxelAlt::Should_Use_Water_Model(
 		Class->IsWaterAlt,
-		Class->WaterVoxel.VoxLib != NULL && Class->WaterVoxel.MotLib != NULL,
+		has_water_voxel || has_water_model,
 		Map[Get_Coord()].Land_Type() == LAND_WATER,
 		IsOnBridge,
 		HeightAGL,
-		LEVEL_LEPTON_H);
+		LEVEL_LEPTON_H,
+		IsInTransport && IsInLimbo);
 
 	// The 3D model of the voxel that would be drawn (vehicle3d.h), where there is one.
 	Vehicle3D::Placement place;
@@ -4028,7 +4062,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				place.CastShadow = Cloak == UNCLOAKED && Locomotion != NULL && Locomotion->Is_To_Have_Shadow() == (boolean)true;
 				place.ShadowPoint = shadow_drawpoint + way_down;
 				place.ShadowZAdjust = Get_Z_Adjust();
-			} else {
+			} else if (Class->Voxel.VoxLib != NULL) {
 				Draw_Voxel_Shadow(Class->Voxel, Class->ShadowIndex, key, &Class->ShadowVoxelIndex, xcliprect, shadow_drawpoint, Get_Isometric_View_Matrix() * main_matrix, true);
 			}
 		}
@@ -4040,13 +4074,6 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		}
 	}
 
-	/*
-	 * GPU voxels (gpuvoxel.h, docs/gpu_voxels.md): on true-colour frames of the GPU world view an
-	 * uncloaked, normally seen vehicle is first drawn as a GPU job (hull, turret and barrel are
-	 * prepared, not rasterised; their image is made on the GPU). If anything in it cannot be
-	 * done that way the job is dropped and the very same code runs again on the CPU, as before.
-	 * The shadow above is drawn once, by the CPU path, either way. Render-only.
-	 */
 	xdrawpoint.Y -= idle.Lift;
 
 	// The hull's place and tilt, which the voxel and the 3D model share, but for a voxel that digs: it goes by its locomotor and its rows.
@@ -4157,7 +4184,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		place.Digging = dig.Digs;
 		place.Tilt = dig.Tilt;
 		if (Cloak != UNCLOAKED && !dig.Digs) {
-			place.PictureBottom = Picture_Last_Row(Class->Voxel, frame, place.Hull);
+			place.PictureBottom = Picture_Last_Row(Class->Voxel, frame, place.Hull, place.Model);
 		}
 		bool drawn;
 		{
@@ -4165,7 +4192,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			drawn = Vehicle3D::Draw(*this, place);
 		}
 		if (drawn) {
-			if (!GpuSprite_Hidden_Outline_Open() || IsSinking) {
+			if (GpuSprite_Ghost_Open() || !GpuSprite_Hidden_Outline_Open() || IsSinking || (GpuSprite_Baked_Mesh_Reveal() && GpuSprite_Mesh_Took_Outline())) {
 				return;
 			}
 			// Something may cover it: the voxel goes on to be recorded, only for the outline of what is covered.
@@ -4177,6 +4204,9 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		GpuSprite_Set_Outline_Only(true, GPU_OUTLINE_ONLY_TUNNEL);
 	}
 	struct OutlineEnd { ~OutlineEnd(void) { GpuSprite_Set_Outline_Only(false); } } const outline_end;
+	if (Class->Voxel.VoxLib == NULL || Class->Voxel.VoxLib->Load_Failed()) {
+		return;
+	}
 
 	// Turning wheels (wheelspin.h): the hull is drawn from the variant its rolled distance reaches; crusher drums (rollerfx.h) by their work.
 	VoxelDataStruct const * hull = &Class->Voxel;
@@ -4195,17 +4225,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		}
 	}
 
-	bool const gpu_first = Gpu_Voxel_Eligible() && (!has_turret || Gpu_Compose_Keeps_Coverage());
-	for (int attempt = gpu_first ? 0 : 1; attempt < 2; attempt++) {
-		int gpu_job = -1;
-		if (attempt == 0) {
-			Rect const compose_rect = EightBitSurface->Get_Rect();
-			gpu_job = GpuVoxel_Open_Job(has_turret ? &compose_rect : nullptr);
-			if (gpu_job < 0) {
-				continue;
-			}
-			GpuVoxel_Set_Depth(gpu_job, !Is_Aerial_Flight_Active());
-		}
+	{
 		drawpoint = xdrawpoint;
 		cliprect = xcliprect;
 		flags = SHAPE_NORMAL;
@@ -4217,7 +4237,6 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			flags = ShapeFlags_Type(SHAPE_ALPHA|SHAPE_ZGRAD);
 			cliprect = LogicalSurface->Get_Rect();
 			IsCompositingToEightBitSurface = true;
-			VoxelTc::Begin_Compose();	/// GPU world view, true colour: a new composition (voxtc.h).
 		}
 
 		if (UseVoxelCache && !idle.Rotates && amphib_z_vox == 0.0f && !(IsSinking && Options.VehicleDestruction)) {
@@ -4368,10 +4387,6 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			LogicalSurface->Fill_Rect(UnitCompositeDirtyRect, TBLACK);
 			LogicalSurface = old_surface;
 			IsCompositingToEightBitSurface = false;
-		}
-
-		if (gpu_job >= 0 && GpuVoxel_Close_Job(gpu_job)) {
-			break;
 		}
 	}
 
@@ -4730,7 +4745,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 	if (Class->IsSmallVisceroid || Class->IsLargeVisceroid) {
 		if (Creature3D::Draw(*this, xdrawpoint, xcliprect, brightness)) {
-			if (!GpuSprite_Hidden_Outline_Open()) {
+			if (!GpuSprite_Hidden_Outline_Open() || (GpuSprite_Baked_Mesh_Reveal() && GpuSprite_Mesh_Took_Outline())) {
 				return;
 			}
 			GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
@@ -4746,7 +4761,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		if (Class->IsLimpetDrone
 			? Vehicle3D::Draw_Limpet(*this, xdrawpoint, xcliprect, brightness)
 			: Creature3D::Draw(*this, xdrawpoint, xcliprect, brightness)) {
-			if (!GpuSprite_Hidden_Outline_Open()) {
+			if (!GpuSprite_Hidden_Outline_Open() || (GpuSprite_Baked_Mesh_Reveal() && GpuSprite_Mesh_Took_Outline())) {
 				return;
 			}
 			GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
@@ -4762,7 +4777,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 	}
 
 	if (Class->HabitatTerms.IsLocked && Creature3D::Draw(*this, xdrawpoint, xcliprect, brightness)) {
-		if (!GpuSprite_Hidden_Outline_Open()) {
+		if (!GpuSprite_Hidden_Outline_Open() || (GpuSprite_Baked_Mesh_Reveal() && GpuSprite_Mesh_Took_Outline())) {
 			return;
 		}
 		GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
@@ -4895,7 +4910,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			drawn = Vehicle3D::Draw(*this, place);
 		}
 		if (drawn) {
-			if (!GpuSprite_Hidden_Outline_Open() || IsSinking) {
+			if (!GpuSprite_Hidden_Outline_Open() || IsSinking || (GpuSprite_Baked_Mesh_Reveal() && GpuSprite_Mesh_Took_Outline())) {
 				return;
 			}
 			// Something may cover it: the sprite goes on to be recorded, only for the outline of what is covered.
@@ -4938,7 +4953,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 				drawn = Vehicle3D::Draw(*this, place);
 			}
 			if (drawn) {
-				if (!GpuSprite_Hidden_Outline_Open() || IsSinking) {
+				if (!GpuSprite_Hidden_Outline_Open() || IsSinking || (GpuSprite_Baked_Mesh_Reveal() && GpuSprite_Mesh_Took_Outline())) {
 					return;
 				}
 				GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
@@ -4947,7 +4962,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		}
 	}
 	if (Class->IsHunterSeeker && DeathCounter < 0 && Vehicle3D::Draw_Hunter_Seeker(*this, xdrawpoint, xcliprect, brightness)) {
-		if (!GpuSprite_Hidden_Outline_Open()) {
+		if (!GpuSprite_Hidden_Outline_Open() || (GpuSprite_Baked_Mesh_Reveal() && GpuSprite_Mesh_Took_Outline())) {
 			return;
 		}
 		GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
@@ -4965,7 +4980,6 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		&& Visual_Character() != VISUAL_HIDDEN
 		&& HiddenOutlineLogic::Allows_Tunnel_3D(in_tube, GpuSprite_Hidden_Outline_Open())
 		&& DeathCounter < 0
-		&& !GpuSprite_Ghost_Open()
 		&& GpuMeshPose::Is_Walker(GpuMesh_Rig(Vehicle3D::Look(*this, Class->Graphic_Name())))) {
 
 		VoxelFacing::Scope smooth_facing(this);
@@ -5068,9 +5082,13 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		inst.SteppedDepthKey = float(0x8000 - xdrawpoint.Y + inst.ZAdjust);
 
 		Vehicle3D::Set_Light(*this, Apparent_Brightness(brightness), inst);
-		StealthEngineClass::Model_Look(*this, inst);
+		bool const walker_ghost = GpuSprite_Ghost_Open();
+		inst.Ghost = walker_ghost;
+		if (!walker_ghost) {
+			StealthEngineClass::Model_Look(*this, inst);
+		}
 		// The sprite's shadow goes with the second step of the fade (Draw_Object); below, that of one with a turret stays.
-		inst.CastShadow = !in_tube && !carried && !IsSinking && (Class->IsTurretEquipped || inst.Share > 0.7f);
+		inst.CastShadow = !walker_ghost && !in_tube && !carried && !IsSinking && (Class->IsTurretEquipped || inst.Share > 0.7f);
 		if (inst.CastShadow) {
 			Coord walker_at = Render_Coord();
 			RenderInterp::Lerp(this, walker_at);
@@ -5083,16 +5101,19 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			inst.CardDug = false;
 		}
 
-		if (!in_tube && !aloft) {
+		if (!walker_ghost && !in_tube && !aloft) {
 			HullGround::Lay_Shadow(*this, inst);
 		}
 		GpuMeshShown shown;
 		bool drawn;
 		{
 			SinkingLine const sinking(*this);
-			drawn = GpuMesh_Add_Instance(inst, &shown);
+			drawn = GpuMesh_Add_Instance(inst, walker_ghost ? nullptr : &shown);
 		}
 		if (drawn) {
+			if (walker_ghost) {
+				return;
+			}
 			if (!in_tube) {
 				Vehicle3D::Note_Walker(*this, inst, shown);
 				Action_Spot_Note(*this, inst);
@@ -5103,7 +5124,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 					MechPrint::Observe(*this, leg, !walk.Feet.Feet[leg].Down, ankle.M[3], ankle.M[7]);
 				}
 			}
-			if (!GpuSprite_Hidden_Outline_Open() || IsSinking) {
+			if (!GpuSprite_Hidden_Outline_Open() || IsSinking || (GpuSprite_Baked_Mesh_Reveal() && GpuSprite_Mesh_Took_Outline())) {
 				return;
 			}
 			// Something may cover it: the sprite goes on to be recorded, only for the outline of what is covered.
@@ -5138,7 +5159,6 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		Matrix3D nmtx;
 		Rect srect = LogicalSurface->Get_Rect();
 		IsCompositingToEightBitSurface = true;
-		VoxelTc::Begin_Compose();	/// GPU world view, true colour: a new composition (voxtc.h).
 		UnitCompositeDirtyRect = RECT_NONE;
 
 		voxl = &Class->AuxVoxel2;
@@ -5264,7 +5284,10 @@ int UnitClass::Wild_Shape(int facing) const
 static bool Matching_Unloader(UnitClass const & truck, UnitTypeClass const & empty)
 {
 	UnitTypeClass const & field = *truck.Class;
-	if (empty.IsVoxel ? !empty.Voxel.VoxLib || !empty.Voxel.MotLib : !empty.Get_Image_Data()) {
+	bool const has_empty_art = empty.IsVoxel
+		? ((empty.Voxel.VoxLib != nullptr && empty.Voxel.MotLib != nullptr) || Vehicle3D::Has_Candidate(empty))
+		: (empty.Get_Image_Data() != nullptr);
+	if (!has_empty_art) {
 		return false;
 	}
 	char const * full_model = Vehicle3D::Look(truck, field.Graphic_Name());
@@ -5365,11 +5388,13 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		CellClass * cptr = &Map[Get_Coord()];
 
 		int brightness = 0;
-			if (((!IsOnBridge && height >= BRIDGE_LEPTON_HEIGHT) || (IsOnBridge && height >= 0)) &&
-				(cptr->IsUnderBridge &&
-					(cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_N).IsUnderBridge ||
-					!cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_W).IsUnderBridge))) {
-			brightness = Map[cell].Display_Object_Brightness() + (4 * (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight));
+		bool const single_cell_rail_deck = cptr->Is_Overlay_Elevated_Rail() || NarrowHigh::Is_Rail_Deck(*cptr);
+		int const deck_lepton_h = cptr->IsUnderBridge ? cptr->Bridge_Height_Leptons(Get_Coord()) : BRIDGE_LEPTON_HEIGHT;
+		if (((!IsOnBridge && deck_lepton_h > 0 && height >= deck_lepton_h) || (IsOnBridge && height >= 0)) &&
+			(cptr->IsUnderBridge && (single_cell_rail_deck ||
+				(cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_N).IsUnderBridge ||
+				!cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_W).IsUnderBridge)))) {
+			brightness = Map[cell].Display_Object_Brightness() + (cptr->Bridge_Height_Levels() * (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight));
 		} else {
 			brightness = Map[cell].Display_Object_Brightness() + (Map[cell].IsOvershadowed ? (int)(-500.0f * LeapFX::Ground_Shade(*this)) : 0);
 		}
@@ -5421,7 +5446,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		// In a map tunnel the body is drawn only for the covered-unit outline (gpu_hidden_objects.md 3.1); the hill hides it.
 		if (CurrentTube == TUBE_NONE || GpuSprite_Hidden_Outline_Open()) {
 			if (Class->IsVoxel) {
-				if (Class->Voxel.VoxLib != NULL) {
+				if (Class->Voxel.VoxLib != NULL || Vehicle3D::Has_Candidate(*Class)) {
 					// GPU world view: the Floater's glow, bob and sway (spritefx.cpp).
 					bool const fx = (Class->IsJellyfish && SpriteFx_Tag_Floater(*this)) || (Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this));
 					Unit_Draw_Voxel(adjusted_point, cliprect, brightness);
@@ -6488,7 +6513,7 @@ static bool Harvester_Cell_Open(UnitClass const * unit, Cell const & cell, int z
 	}
 	CellClass * cptr = &Map[cell];
 	MZoneType mzone = unit->Class->MZone;
-	if (Map.Get_Cell_Zone(cell, mzone, false) != zone && (!cptr->IsUnderBridge || Map.Get_Cell_Zone(cell, mzone, true) != zone)) {
+	if (Map.Get_Cell_Zone(cell, mzone, false) != zone && (!cptr->IsUnderBridge || cptr->Is_Overlay_Elevated_Rail() || Map.Get_Cell_Zone(cell, mzone, true) != zone)) {
 		return(false);
 	}
 	if (cptr->Overlay != OVERLAY_NONE && OverlayTypes[cptr->Overlay]->IsWall && RuleGate::Allied_Walls_Inviolate() && unit->House->Is_Ally(cptr->Owner)) {
@@ -6509,11 +6534,17 @@ static bool Harvester_Cell_Open(UnitClass const * unit, Cell const & cell, int z
 /// </summary>
 static int Harvester_Zone(UnitClass const * unit, BuildingClass const * building)
 {
+	Cell const pad = building->Get_Cell() + Cell(2, 1);
+	int const pad_zone = Map.Get_Cell_Zone(pad, unit->Class->MZone, false);
 	Cell here = unit->Center_Coord().As_Cell();
 	if (Map.Is_Valid(here) && Map.In_Local_Radar(here)) {
-		return(Map.Get_Cell_Zone(here, unit->Class->MZone, unit->IsOnBridge));
+		int const here_zone = Map.Get_Cell_Zone(here, unit->Class->MZone, unit->IsOnBridge);
+		if (here_zone != pad_zone && Map.Is_Same_Cell_Zone(here, pad, unit->Class->MZone, unit->IsOnBridge, false, false)) {
+			return(pad_zone);
+		}
+		return(here_zone);
 	}
-	return(Map.Get_Cell_Zone(building->Get_Cell() + Cell(2, 1), unit->Class->MZone, false));
+	return(pad_zone);
 }
 
 
@@ -6550,7 +6581,7 @@ static bool Harvester_Dock_Open(UnitClass const * unit, BuildingClass const * bu
 	}
 	Cell here = unit->Center_Coord().As_Cell();
 	if (!planned) {
-		return(Map.Is_Same_Cell_Zone(here, building->Center_Coord().As_Cell(), unit->Class->MZone, false, false, false));
+		return(Map.Is_Same_Cell_Zone(here, building->Center_Coord().As_Cell(), unit->Class->MZone, unit->IsOnBridge, false, false));
 	}
 	return(HarvWait::Reachable(grid, HarvWait::Point{here.X, here.Y}));
 }
@@ -6587,6 +6618,27 @@ static HarvWait::Request Harvester_Wait_Request(UnitClass const * unit, Building
 
 
 /// <summary>
+/// True when the cell sits orthogonally adjacent to a ground railway or tunnel mouth, so queued
+/// harvesters prefer waiting at least 1 cell back from grade crossings when other spots exist.
+/// </summary>
+static bool Harvester_Cell_Rail_Adjacent(Cell const & cell)
+{
+	static short const dx[4] = { 0, 1, 0, -1 };
+	static short const dy[4] = { -1, 0, 1, 0 };
+	for (int d = 0; d < 4; d++) {
+		Cell const adj(static_cast<short>(cell.X + dx[d]), static_cast<short>(cell.Y + dy[d]));
+		if (Map.Is_Valid(adj)) {
+			LandType const land = Map[adj].Land_Type();
+			if (land == LAND_RAILROAD || land == LAND_TUNNEL) {
+				return(true);
+			}
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
 /// Could the harvester park on this cell now? It must be free of buildings, other objects and
 /// Tiberium, not under a bridge, enterable, and not a waiting cell it recently failed to reach.
 /// </summary>
@@ -6596,7 +6648,9 @@ static bool Harvester_Wait_Cell_Ok(UnitClass * unit, Cell const & cell)
 		return(false);
 	}
 	CellClass * cptr = &Map[cell];
-	if (cptr == &BlubCell || cptr->Cell_Building() != NULL || cptr->IsUnderBridge || cptr->Land_Type() == LAND_TIBERIUM) {
+	LandType const land = cptr->Land_Type();
+	if (cptr == &BlubCell || cptr->Cell_Building() != NULL || cptr->IsUnderBridge || land == LAND_TIBERIUM
+		|| (Rulesets::Is_Definitive() && (land == LAND_RAILROAD || land == LAND_TUNNEL))) {
 		return(false);
 	}
 	for (ObjectClass * obj = cptr->Cell_Occupier(); obj != NULL; obj = obj->Next) {
@@ -6688,14 +6742,25 @@ static Cell Harvester_Place(UnitClass * unit, BuildingClass const * building, Ha
 		}
 		return(!lanes[(x - area.X) + (y - area.Y) * area.W] && Harvester_Wait_Cell_Ok(unit, Cell((short)x, (short)y)));
 	};
+	auto stand_rail_clear = [&stand](int x, int y) {
+		return(stand(x, y) && !Harvester_Cell_Rail_Adjacent(Cell((short)x, (short)y)));
+	};
 
 	HarvWait::Point spot;
 	if (open) {
+		if (Rulesets::Is_Definitive() && HarvWait::Pick(grid, req, stand_rail_clear, claimed, spot) == HarvWait::Status::Ok) {
+			return(Cell((short)spot.X, (short)spot.Y));
+		}
 		if (HarvWait::Pick(grid, req, stand, claimed, spot) != HarvWait::Status::Ok) {
 			return(CELL_NONE);
 		}
-	} else if (!HarvWait::Park(grid, req, stand, claimed, spot)) {
-		return(CELL_NONE);
+	} else {
+		if (Rulesets::Is_Definitive() && HarvWait::Park(grid, req, stand_rail_clear, claimed, spot)) {
+			return(Cell((short)spot.X, (short)spot.Y));
+		}
+		if (!HarvWait::Park(grid, req, stand, claimed, spot)) {
+			return(CELL_NONE);
+		}
 	}
 	return(Cell((short)spot.X, (short)spot.Y));
 }
@@ -6726,7 +6791,9 @@ static bool Harvester_Is_Waiting_Beside(UnitClass const * unit, BuildingClass co
 		return(false);
 	}
 	CellClass const & cell = Map[here];
-	if (cell.Cell_Building() != NULL || cell.Land_Type() == LAND_TIBERIUM || cell.IsUnderBridge) {
+	LandType const land = cell.Land_Type();
+	if (cell.Cell_Building() != NULL || land == LAND_TIBERIUM || cell.IsUnderBridge
+		|| (Rulesets::Is_Definitive() && (land == LAND_RAILROAD || land == LAND_TUNNEL))) {
 		return(false);
 	}
 	return(!HarvWait::Kept(Harvester_Wait_Request(unit, building), HarvWait::Point{here.X, here.Y}));
@@ -6800,7 +6867,11 @@ Cell UnitClass::Depot_Wait_Cell(BuildingClass const * depot)
 	}
 	auto claimed = [&area, &claims](int x, int y) { return(claims[(x - area.X) + (y - area.Y) * area.W]); };
 	auto stand = [this](int x, int y) { return(Harvester_Wait_Cell_Ok(this, Cell((short)x, (short)y))); };
+	auto stand_rail_clear = [&stand](int x, int y) { return(stand(x, y) && !Harvester_Cell_Rail_Adjacent(Cell((short)x, (short)y))); };
 	HarvWait::Point spot;
+	if (Rulesets::Is_Definitive() && HarvWait::Pick(grid, req, stand_rail_clear, claimed, spot) == HarvWait::Status::Ok) {
+		return(Cell((short)spot.X, (short)spot.Y));
+	}
 	if (HarvWait::Pick(grid, req, stand, claimed, spot) != HarvWait::Status::Ok) {
 		return(CELL_NONE);
 	}
@@ -8133,7 +8204,9 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 		}
 	}
 
-	bool bridge = !water_only && cellptr->IsUnderBridge && (cell_height == -1 || abs(cell_height - cellptr->Height) > 1);
+	bool const elev_rail_non_train = cellptr->Is_Overlay_Elevated_Rail() && !Class->IsTrain;
+	bool bridge = !water_only && cellptr->IsUnderBridge
+		&& (elev_rail_non_train ? (cell_height != -1 && abs(cell_height - cellptr->Height) > 1) : (cell_height == -1 || abs(cell_height - cellptr->Height) > 1));
 	if (BadlandsFlood::Blocks_Entry(*this, *cellptr, cellptr2, cell_height, bridge)) return MOVE_NO;
 	unsigned char flags = cellptr->Flag.Composite;
 	bool vehicle = cellptr->Flag.Occupy.Vehicle;
@@ -8170,7 +8243,11 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 		}
 		if (Class->MovementRestrictedTo == LAND_RAILROAD) {
 			bool const enforce_ground_pieces = Rulesets::Is_Definitive() && Session.Type != GAME_NORMAL;
-			std::uint8_t const to_mask = Rail_Cell_Allowed_Dirs(*cellptr, enforce_ground_pieces);
+			bool const to_on_elev = cellptr->Is_Overlay_Elevated_Rail()
+				&& (bridge || ElevRail::Is_Elevated_Ramp(cellptr->Overlay) || (cell_height == -1 && IsOnBridge));
+			std::uint8_t const to_mask = (cellptr->Is_Overlay_Elevated_Rail() && !to_on_elev)
+				? 0xFFu
+				: Rail_Cell_Allowed_Dirs(*cellptr, enforce_ground_pieces);
 			if (to_mask == 0u) {
 				return(MOVE_NO);
 			}
@@ -8183,7 +8260,12 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 					? cellptr2
 					: &cellptr->Adjacent_Cell(Facing_Sub(dir, FACING_180));
 				if (from_ptr != NULL && from_ptr->Land_Type() != LAND_TUNNEL && from_ptr->Tube == TUBE_NONE) {
-					std::uint8_t const from_mask = Rail_Cell_Allowed_Dirs(*from_ptr, enforce_ground_pieces);
+					bool const from_on_elev = from_ptr->Is_Overlay_Elevated_Rail()
+						&& (ElevRail::Is_Elevated_Ramp(from_ptr->Overlay)
+							|| (cell_height != -1 ? (abs(cell_height - from_ptr->Height) > 1) : (IsOnBridge != 0)));
+					std::uint8_t const from_mask = (from_ptr->Is_Overlay_Elevated_Rail() && !from_on_elev)
+						? 0xFFu
+						: Rail_Cell_Allowed_Dirs(*from_ptr, enforce_ground_pieces);
 					if ((from_mask & static_cast<std::uint8_t>(1u << static_cast<int>(dir))) == 0u) {
 						return(MOVE_NO);
 					}
@@ -8456,9 +8538,12 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 					(foot->NavCom || foot->PrimaryFacing.Is_Rotating() || foot->Locomotion->Is_Moving());
 
 			HouseClass const * obj_house = obj->Owner_HouseClass();
-			bool const passive_neutral = obj_house != NULL && obj_house->Class != NULL
+			bool const managed_traffic = Session.Type != GAME_NORMAL && !Class->IsTrain
+				&& ((obj->RTTI == RTTI_UNIT && (RoadTraffic::Is_Managed_Unit(obj->Fetch_ID()) || RailTraffic::Is_Managed_Unit(obj->Fetch_ID())))
+					|| (obj->RTTI == RTTI_INFANTRY && RoadTraffic::Is_Managed_Infantry(obj->Fetch_ID())));
+			bool const passive_neutral = managed_traffic || (obj_house != NULL && obj_house->Class != NULL
 				&& LifeformThreat::Passive_Owner_Skipped(obj_house->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL,
-					obj->Is_Techno() && ((TechnoClass const *)obj)->Is_Weapon_Equipped() && ((TechnoClass const *)obj)->Combat_Damage() > 0);
+					obj->Is_Techno() && ((TechnoClass const *)obj)->Is_Weapon_Equipped() && ((TechnoClass const *)obj)->Combat_Damage() > 0));
 			if (House->Is_Ally(obj) || passive_neutral) {
 				if (is_moving) {
 					// Head-on is judged by where each unit travels, which is not where a reversing hull points.
@@ -8994,11 +9079,12 @@ ActionType UnitClass::What_Action(Cell const & cell, bool check_fog, bool disall
 
 	Coord coord = cell;
 	coord.Z = Map.Get_Height_GL(coord);
-	if (!Uses_Water_Surface_Only() && Map[coord].IsUnderBridge) {
-		coord.Z += BRIDGE_LEPTON_HEIGHT;
+	bool const targets_bridge = !Uses_Water_Surface_Only() && Map[coord].IsUnderBridge && (!Map[coord].Is_Overlay_Elevated_Rail() || Class->IsTrain);
+	if (targets_bridge) {
+		coord.Z += Map[coord].Bridge_Height_Leptons(coord);
 	}
 
-	if (!Map.Is_Shrouded(coord) && (Uses_Water_Surface_Only() || !cellptr->IsUnderBridge)) {
+	if (!Map.Is_Shrouded(coord) && !targets_bridge) {
 		if (action == ACTION_MOVE) {
 			if ((cellptr->Land_Type() == LAND_TIBERIUM || overlay != OVERLAY_NONE && OverlayTypes[overlay]->IsTiberium && check_fog) && Class->IsToHarvest) {
 				return(ACTION_HARVEST);
@@ -10191,8 +10277,8 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 	CellClass * cellptr = &Map[cell];
 	bool isbridge = false;
 
-	if (cellptr->IsUnderBridge) {
-		isbridge = IsOnBridge || (Map[Center_Coord().As_Cell()].Height == (cellptr->Height + BRIDGE_CELL_HEIGHT));
+	if (cellptr->IsUnderBridge && (!cellptr->Is_Overlay_Elevated_Rail() || Class->IsTrain)) {
+		isbridge = IsOnBridge || (Map[Center_Coord().As_Cell()].Height == (cellptr->Height + cellptr->Bridge_Height_Levels()));
 	}
 
 	if (Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) {
@@ -10424,7 +10510,7 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 			CellClass * tcell = Get_Target_Cell_Ptr();
 			target = tcell;
 			immediate = false;
-			if (tcell != NULL && tcell->IsUnderBridge && !Is_Moving_Onto_Bridge()) {
+			if (tcell != NULL && tcell->IsUnderBridge && !tcell->Is_Overlay_Elevated_Rail() && !Is_Moving_Onto_Bridge()) {
 				Cell nearby = Map.Nearby_Location(tcell->CellID, SPEED_TRACK, Map.Get_Cell_Zone(tcell->CellID, Class->MZone, false), Class->MZone, false, Point2D(1, 1), false, true, false, false);
 				if (nearby != CELL_NONE) {
 					target = &Map[nearby];
@@ -10450,7 +10536,7 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 
 			Cell to = target->Center_Coord().As_Cell();
 			CellClass * tocell = &Map[to];
-			bool isunderbridgeto = tocell->IsUnderBridge;
+			bool isunderbridgeto = tocell->IsUnderBridge && !tocell->Is_Overlay_Elevated_Rail();
 			bool canburrowto = tocell->Can_Burrow_Here();
 			int height = Get_Height_AGL();
 
@@ -10520,7 +10606,7 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 				bool doswap = needsswap;
 				if (!doswap) {
 					if (!Is_Moving_Onto_Bridge()
-						&& !Map[target->Center_Coord()].IsUnderBridge
+						&& !(Map[target->Center_Coord()].IsUnderBridge && !Map[target->Center_Coord()].Is_Overlay_Elevated_Rail())
 						&& Map[Destination_Coord()].Can_Burrow_Here()
 						&& Map[target->Center_Coord()].Can_Burrow_Here()) {
 						Cell to = target->Center_Coord().As_Cell();
@@ -10706,7 +10792,7 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 		Cell const dest_cell = target->Center_Coord().As_Cell();
 		bool const same_zone = !heading_to_aerial_dock
 			&& Map.Is_Valid(here) && Map.Is_Valid(dest_cell)
-			&& Map.Is_Same_Cell_Zone(here, dest_cell, Class->MZone, IsOnBridge, Map[dest_cell].IsUnderBridge, false);
+			&& Map.Is_Same_Cell_Zone(here, dest_cell, Class->MZone, IsOnBridge, Map[dest_cell].IsUnderBridge && !Map[dest_cell].Is_Overlay_Elevated_Rail(), false);
 		int const octile = Harvester_Path_Estimate(here, dest_cell);
 
 		if (AirHarv::Should_Take_Off(true, already_air_or_perched, heading_to_aerial_dock, same_zone, octile, IonStormClass::Is_Ion_Storm_Active())) {
@@ -11255,7 +11341,10 @@ bool UnitClass::Is_Ready_To_Move(void) const
 void UnitClass::Set_Occupy_Bit(Coord const & coord)
 {
 	CellClass &cell = Map[coord];
-	if (Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT <= coord.Z && cell.IsUnderBridge) {
+	bool const allow_bridge = cell.IsUnderBridge && (!cell.Is_Overlay_Elevated_Rail() || Class->IsTrain);
+	int const bridge_h = allow_bridge ? cell.Bridge_Height_Leptons(coord) : 0;
+	bool const on_deck = allow_bridge && (bridge_h > 0 ? (Map.Get_Height_GL(coord) + bridge_h <= coord.Z) : IsOnBridge);
+	if (on_deck) {
 		cell.BridgeFlag.Occupy.Vehicle = true;
 	} else {
 		cell.Flag.Occupy.Vehicle = true;
@@ -11271,7 +11360,10 @@ void UnitClass::Set_Occupy_Bit(Coord const & coord)
 void UnitClass::Clear_Occupy_Bit(Coord const & coord)
 {
 	CellClass &cell = Map[coord];
-	if (Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT <= coord.Z && cell.IsUnderBridge) {
+	bool const allow_bridge = cell.IsUnderBridge && (!cell.Is_Overlay_Elevated_Rail() || Class->IsTrain);
+	int const bridge_h = allow_bridge ? cell.Bridge_Height_Leptons(coord) : 0;
+	bool const on_deck = allow_bridge && (bridge_h > 0 ? (Map.Get_Height_GL(coord) + bridge_h <= coord.Z) : IsOnBridge);
+	if (on_deck) {
 		cell.BridgeFlag.Occupy.Vehicle = false;
 	} else {
 		cell.Flag.Occupy.Vehicle = false;
@@ -11627,7 +11719,7 @@ AbstractClass * UnitClass::Plan_Route(AbstractClass const & object) const
 	Cell to = dest->Center_Coord().As_Cell();
 
 	CellClass * toptr = &Map[to];
-	bool isunderbridgeto = toptr->IsUnderBridge;
+	bool isunderbridgeto = toptr->IsUnderBridge && !toptr->Is_Overlay_Elevated_Rail();
 	bool canburrowto = toptr->Can_Burrow_Here();
 
 	if (onbridge) {
@@ -11783,7 +11875,7 @@ AbstractClass * UnitClass::Plan_Route(AbstractClass const & object) const
 			if (tospot != CELL_NONE) {
 				route.Add(&Map[tospot]);
 
-			} else if (!Map.Is_Same_Cell_Zone(from, to, MZONE_NORMAL, true, true, false)) {
+			} else if (!Map.Is_Same_Cell_Zone(from, to, MZONE_NORMAL, !Map[from].Is_Overlay_Elevated_Rail(), !toptr->Is_Overlay_Elevated_Rail(), false)) {
 				Cell altdest = Map.Nearby_Location(to, SPEED_TRACK, -1, MZONE_NORMAL, false, Point2D(1, 1), false, false, true);
 				if (altdest != CELL_NONE) {
 					dest = &Map[altdest];
@@ -11863,7 +11955,7 @@ AbstractClass * UnitClass::Plan_Route(AbstractClass const & object) const
 				route.Add(&Map[fromspot]);
 				route.Add(&Map[tospot]);
 
-			} else if (!Map.Is_Same_Cell_Zone(from, to, MZONE_NORMAL, true, true, false)) {
+			} else if (!Map.Is_Same_Cell_Zone(from, to, MZONE_NORMAL, !Map[from].Is_Overlay_Elevated_Rail(), !toptr->Is_Overlay_Elevated_Rail(), false)) {
 				if (fromspot != CELL_NONE) {
 					Cell altdest = Map.Nearby_Location(to, SPEED_TRACK, -1, MZONE_NORMAL, false, Point2D(1, 1), false, false, true);
 					if (altdest != CELL_NONE && fromspot != altdest) {
@@ -11917,7 +12009,7 @@ bool UnitClass::Is_Route_Broken(Cell const & from, Cell const & to) const
 		if (dist >= 12 || !Map.In_Local_Radar(from) || !Map.In_Local_Radar(to)) {
 			return(true);
 		}
-		return(Search.Test_Cell_Walk(from, to, this, false, Map[to].IsUnderBridge, MZONE_NORMAL) > 15);
+		return(Search.Test_Cell_Walk(from, to, this, false, Map[to].IsUnderBridge && !Map[to].Is_Overlay_Elevated_Rail(), MZONE_NORMAL) > 15);
 	}
 	return(true);
 }

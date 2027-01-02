@@ -13,6 +13,7 @@
 
 #include <cstdio>
 
+#include "aibase.h"
 #include "aidefence.h"
 
 namespace {
@@ -93,6 +94,26 @@ void Test_Weighted_Index()
 	Check(hits[0] == 100 && hits[1] == 300 && hits[2] == 1, "each entry is drawn in proportion to its weight");
 }
 
+void Test_Urban_Garrison_And_Passive_Guards()
+{
+	// Nearest_Defence recognizes garrisoned skyscrapers & JR stations as armed structures.
+	Check(!AIBase::Building_Is_Armed(false, false), "unarmed empty civilian structure is not a defence anchor");
+	Check(AIBase::Building_Is_Armed(true, false), "normal turret/tower is an armed defence anchor");
+	Check(AIBase::Building_Is_Armed(false, true), "garrisoned firing skyscraper/station is an armed defence anchor");
+	Check(AIBase::Building_Danger_Risk(0, 75, true) == 75 && AIBase::Building_Danger_Risk(0, 0, true) == 1,
+		"garrisoned firing structure contributes non-zero danger risk");
+	Check(AIBase::Building_Danger_Risk(0, 75, false) == 0,
+		"empty or non-firing civilian structure contributes zero danger risk");
+	Check(AIBase::Cover_Garrison_Has_Room(2) && !AIBase::Cover_Garrison_Has_Room(3),
+		"selective cover garrisoning caps occupancy at Cargo < 3");
+
+	// Take_Survey, Base_Attacked, Unit_Attacked, Harvester_Hit ignore IsMultiplayPassive Neutral units in skirmish.
+	Check(AIBase::Passive_Owner_Ignored(true, false), "skirmish: Neutral passive traffic/TKARMD/TKRIOT ignored by base defence");
+	Check(!AIBase::Passive_Owner_Ignored(false, false), "skirmish: active enemy house is never ignored");
+	Check(!AIBase::Passive_Owner_Ignored(true, true), "campaign: passive/civilian house behavior stays bit-identical");
+	Check(!AIBase::Passive_Owner_Ignored(false, true), "campaign: enemy house behavior stays bit-identical");
+}
+
 }
 
 
@@ -102,6 +123,7 @@ int main()
 	Test_Rescue_Limit();
 	Test_Trigger_Level();
 	Test_Weighted_Index();
+	Test_Urban_Garrison_And_Passive_Guards();
 
 	std::printf("%s\n", Failures == 0 ? "PASSED" : "FAILED");
 	return(Failures == 0 ? 0 : 1);

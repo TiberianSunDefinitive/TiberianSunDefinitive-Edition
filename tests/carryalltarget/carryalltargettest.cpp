@@ -68,5 +68,16 @@ int main()
 	Check(!Cell_Ally_Enemy_OK(false, false, false, true, true, false), "combat unit skips allied carryall");
 	Check(Cell_Ally_Enemy_OK(false, false, false, true, true, true), "berzerk soldier picks allied carryall");
 
+	// Holds_Loaded_Water_Hover (D2: loaded carryall holds cruise hover over open water indefinitely).
+	Check(Holds_Loaded_Water_Hover(true, true, true, true, false, false, false, true), "loaded carryall airborne over water holds hover");
+	Check(!Holds_Loaded_Water_Hover(true, true, true, true, false, false, false, false), "classic rules disable loaded water hover");
+	Check(!Holds_Loaded_Water_Hover(false, true, true, true, false, false, false, true), "non-carryall never gets loaded water hover");
+	Check(!Holds_Loaded_Water_Hover(true, false, true, true, false, false, false, true), "empty carryall does not get loaded water hover");
+	Check(!Holds_Loaded_Water_Hover(true, true, false, true, false, false, false, true), "loaded carryall over land/bridge does not trigger water hover");
+	Check(!Holds_Loaded_Water_Hover(true, true, true, false, false, false, false, true), "not-yet-airborne carryall waits to climb before holding");
+	Check(!Holds_Loaded_Water_Hover(true, true, true, true, true, false, false, true), "team-controlled carryall is left to its team");
+	Check(!Holds_Loaded_Water_Hover(true, true, true, true, false, true, false, true), "loaner carryall keeps retreat/drop behavior");
+	Check(!Holds_Loaded_Water_Hover(true, true, true, true, false, false, true, true), "docking carryall proceeds to its building");
+
 	return(Failures == 0 ? 0 : 1);
 }

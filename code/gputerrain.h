@@ -825,8 +825,15 @@ void GpuTerrain_Set_Debug_View(int mode);
 void GpuTerrain_Set_Blend_Tuning(float const * values, int count);
 void GpuTerrain_Invalidate_Drawers(void);
 void GpuTerrain_Invalidate_Theater(void);
+// Starts HD terrain sheet loading and tile read-ahead during scenario/save load before Frame 1. Main thread only.
+void GpuTerrain_Start_Read_Ahead(void);
 void GpuTerrain_On_Tile_Loaded(int tile_index);
 void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view);
+struct FpsViewState;
+struct FpsFrustum;
+struct GpuFpsTerrainData;
+void GpuTerrain_Prepare_Fps(FpsViewState const & state, FpsFrustum const & frustum, GpuTerrainView const & view);
+bool GpuTerrain_Get_Fps_Data(GpuFpsTerrainData & out);
 /// Forgets every per-cell field and its texture: their side has changed (GpuField_Follow_Map).
 void GpuTerrain_Drop_Fields(void);
 // The frame's wet pavement wetness (0: dry, nothing carries the wet pavement mark), as GpuTerrain_Prepare_Tactical took it.
@@ -845,6 +852,14 @@ void GpuTerrain_Sun_Deck(int x, int y, int top, bool thin = false);
 void GpuTerrain_Sun_Decks_Reset(void);
 // The sun shadow's fine height map and cell heights as the CPU holds them; false while there are none.
 bool GpuTerrain_Sun_Fine(SunShadow::Fine & fine);
+// Monotonic revision bumped whenever sun-shadow terrain/deck heights change.
+uint32_t GpuTerrain_Sun_Height_Revision(void);
+// Monotonic revision bumped whenever terrain heights, tiles, ice, or soft-terrain deformation change.
+uint32_t GpuTerrain_Ground_Change_Revision(void);
+// Read-only accessor to the terrain sun-shadow fine heightfield texture and uniforms for 3D cliff shadow receiving.
+bool GpuTerrain_Get_Sun_Occ(uint16_t & tex_idx, float (&sun_params)[16], float (&sun_page)[4]);
+// Read-only accessor to the live theater clear-ground mean RGB albedo (.xyz) and snow flag (.w: 1 dry, 2 snow) for 3D cliff earth wrapping.
+void GpuTerrain_Get_Ground_Tone(float (&tone)[4]);
 bool GpuTerrain_Want_Compare(int frame);
 void GpuTerrain_Capture_Cpu_Compare(int frame, Surface & cpu_terrain_surface);
 void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t view_world, uint16_t view_objects, uint16_t view_readback);
@@ -861,6 +876,7 @@ void GpuTerrain_On_Frame_End(uint32_t completed_frame);
  * the terrain or sprite pass failed to start, and then the game exits (video.cpp).
  */
 bool GpuTerrain_World_View_Active(void);
+int GpuTerrain_Cliff_Stage(int x, int y);
 
 // The world colour target, if it holds a finished frame drawn for the view (the last prepared
 // tactical frame was drawn with the view on). tex_idx is a bgfx texture index; width/height are

@@ -82,7 +82,10 @@
 #include "suspension.h"
 
 #include "cell.h"
+#include "_theater.h"
 #include "cheats.h"
+#include "mainthread.h"
+#include "shpmeta.h"
 
 #include "_alpha.h"
 #include "_bench.h"
@@ -162,6 +165,9 @@
 #include "spritefx.h"
 #include "damagefx.h"
 #include "elevrail.h"
+#include "railtraffic.h"
+#include "roadtraffic.h"
+#include "urbandirector.h"
 #include "cratetally.h"
 #include "cratefallback.h"
 #include "cratefloat.h"
@@ -2706,9 +2712,12 @@ bool Draw_Overlay_Mesh(CellClass const & cell, CrateModelLook const * crate, Poi
 {
 	if (!Building3D::Enabled() || !GpuMesh_Has_Room() || GpuSprite_Ghost_Open()) return false;
 	bool const prop = !crate && Overlay_Is_Loose(cell.Overlay);
-	if (!cell.IsMapped || !cell.IsVisible || cell.IsFogged) {
+	if (!cell.IsMapped) {
+		return false;
+	}
+	if (!cell.IsVisible && !cell.IsFogged) {
 		// A prop added after the scenario preload can request its model without submitting a body or shadow.
-		if (prop && (!cell.IsMapped || cell.IsFogged)) {
+		if (prop) {
 			char name[64];
 			Overlay_Model_Name(cell.Overlay, Building3D::Is_Winter(), name, sizeof(name));
 		}
@@ -3376,9 +3385,6 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		}
 		SpriteFx_Clear(crystal_fx);
 	} else if (otype->IsWall) {
-		if (shape == NULL) {
-			return;
-		}
 		WeatheringState const wall_wx = Gpu_Weathering_For_Overlay(false);
 		WeatheringScope const wall_weather(wall_wx, wall_wx.active);
 		int sink = 0;
@@ -3388,7 +3394,7 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 #if OPENTS_GPU_TERRAIN
 		if (GpuSprite_Skip_Cpu && !GpuSprite_Ghost_Open()) TerrainLight::Set_Wall_Model(CellID.X, CellID.Y, modeled);
 #endif
-		if (modeled) {
+		if (modeled || shape == NULL) {
 			return;
 		}
 		// A picture of a wall on sloped ground (RuleGate::Walls_On_Slopes) is drawn along the slope, column by column (wallslope.h).
@@ -3458,7 +3464,9 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			SpriteFx_Clear(crate_fx);
 			return;
 		}
-		Draw_Shape(*LogicalSurface, *base_drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
+		if (shape != NULL) {
+			Draw_Shape(*LogicalSurface, *base_drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
+		}
 		SpriteFx_Clear(crate_fx);
 	} else {
 		if (Overlay_Is_Loose(Overlay)) {
@@ -3480,7 +3488,7 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		bool const ramp_blend = is_low_bridge_end ? SpriteFx_Tag_Frame_Blend(0.82f) : false;
 		GpuSprite_Set_Deck(is_low_bridge ? 1 : 0);
 		bool const modelled = is_low_bridge && LowBridge3D::Draw(*this, xpoint, cliprect, *base_drawer, base_tile_brightness);
-		if (!modelled) {
+		if (!modelled && shape != NULL) {
 			int frame = OverlayData;
 			GroundRail::Look(*this, shape, frame);
 			Draw_Shape(*LogicalSurface, *base_drawer, shape, frame, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
@@ -3566,7 +3574,45 @@ Rect CellClass::Overlay_Render_Rect(void) const
 	point += Overlay_Draw_Offset();
 	point.X -= ISO_TILE_PIXEL_W / 2;
 
-	if (image == NULL || (overlay->IsTiberium && OverlayData >= image->Get_Count() / 2)) {
+	if (image == NULL) {
+		if (Scen != NULL && overlay != NULL) {
+			char meta_name[MAX_PATH] = {};
+			char meta_fallback[MAX_PATH] = {};
+			if (overlay->IsTheater) {
+				_makepath(meta_name, NULL, NULL, overlay->Graphic_Name(), Theater_Art_Suffix(overlay->Graphic_Name(), Scen->Theater));
+				_makepath(meta_fallback, NULL, NULL, overlay->Graphic_Name(), Theater_Art_Suffix(overlay->Graphic_Name(), THEATER_TEMPERATE));
+			} else {
+				_makepath(meta_name, NULL, NULL, overlay->Graphic_Name(), ".SHP");
+			}
+			if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fallback)) {
+				if (overlay->IsTiberium && OverlayData >= meta->Count / 2) {
+					return(Rect(0, 0, 0, 0));
+				}
+				Point2D rect_point = point - Point2D(meta->W / 2, meta->H / 2);
+				if (Overlay == OVERLAY_VEINHOLE_DUMMY && Ramp != RAMP_NONE) {
+					rect_point.Y -= LEVEL_PIXEL_H_1;
+				}
+				if (IsBridgeDeck && Overlay_Is_Truss(Overlay)) {
+					return(Rect(rect_point.X - ISO_TILE_PIXEL_W / 2, rect_point.Y - ISO_TILE_PIXEL_H / 2, meta->W + ISO_TILE_PIXEL_W, meta->H + ISO_TILE_PIXEL_H));
+				}
+				Rect rect(meta->UnionRect.X + rect_point.X, meta->UnionRect.Y + rect_point.Y, meta->UnionRect.Width, meta->UnionRect.Height);
+				if (IsBridgeDeck) {
+					rect.Y -= LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT;
+					rect.Height += LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT;
+				}
+				if (overlay->IsWall && Wall_Follows_Slope(*this)) {
+					rect.Y -= 2 * LEVEL_PIXEL_H_1;
+					rect.Height += 2 * LEVEL_PIXEL_H_1;
+				}
+				return(rect);
+			}
+		}
+		if (overlay != NULL && (overlay->IsWall || overlay->IsCrate || Overlay_Is_Loose(Overlay) || IsBridgeDeck || overlay->IsTiberium)) {
+			return(Rect(point.X - ISO_TILE_PIXEL_W, point.Y - ISO_TILE_PIXEL_H * 3, ISO_TILE_PIXEL_W * 2, ISO_TILE_PIXEL_H * 4));
+		}
+		return(Rect(0, 0, 0, 0));
+	}
+	if (overlay->IsTiberium && OverlayData >= image->Get_Count() / 2) {
 		return(Rect(0, 0, 0, 0));
 	}
 
@@ -4212,6 +4258,7 @@ int CellClass::Reduce_Tiberium(int levels)
 			}
 		}
 		TacticalMap->Register_Dirty_Area(dirty);
+		UrbanDirector::Mark_Tiberium_Dirty(CellID);
 		return(reducer);
 	}
 	return(0);
@@ -4534,6 +4581,7 @@ int CellClass::Clear_Icon(IsometricTileType type, int seq_length) const
 	};
 
 	if (!_init) {
+		MAIN_THREAD_ASSERT("CellClass::Clear_Icon init");
 		_init = true;
 		memset(_large_pattern, 0xFF, sizeof(_large_pattern));
 		// A fixed generator: the pattern is drawn, so it must not depend on the shared visual random stream or on when it is first needed.
@@ -4795,6 +4843,10 @@ bool CellClass::Goodie_Check(FootClass * object)
 		Coord coord;
 
 		if (Session.Type != GAME_NORMAL && object->House->Class->IsMultiplayPassive) {
+			return(true);
+		}
+		if ((object->RTTI == RTTI_UNIT && (RoadTraffic::Is_Managed_Unit(object->Fetch_ID()) || RailTraffic::Is_Managed_Unit(object->Fetch_ID())))
+			|| (object->RTTI == RTTI_INFANTRY && RoadTraffic::Is_Managed_Infantry(object->Fetch_ID()))) {
 			return(true);
 		}
 
@@ -5509,7 +5561,10 @@ bool CellClass::Is_Clear_To_Move(SpeedType loco, bool ignoreinfantry, bool ignor
 	}
 
 	bool bridge = false;
-	if (!ShipLocoRules::Evaluate_Cell_Surface(water_only, IsUnderBridge, Height, BRIDGE_CELL_HEIGHT, cell_height, checkbridge, bridge)) {
+	int const bridge_levels = Bridge_Height_Levels();
+	bool const effective_under_bridge = IsUnderBridge
+		&& (!Is_Overlay_Elevated_Rail() || checkbridge || (cell_height != -1 && cell_height == Height + bridge_levels));
+	if (!ShipLocoRules::Evaluate_Cell_Surface(water_only, effective_under_bridge, Height, bridge_levels, cell_height, checkbridge, bridge)) {
 		return(false);
 	}
 	if (BadlandsFlood::Blocks_Move(CELL_NONE, CellID, loco, false, bridge && IsBridgeTraversable, false)) return(false);
@@ -7844,6 +7899,14 @@ void CellClass::Set_Elevated_Rail(bool state)
 	IsBridgeSurface = state;
 	IsOvershadowed = state;
 	WasUnderBridge = !state;
+	if (state) {
+		std::uint8_t const dirs = ElevRail::Track_Allowed_Dirs(Overlay, OverlayData);
+		bool const has_ew = (dirs & ((1u << 2) | (1u << 6))) != 0u;
+		bool const has_ns = (dirs & ((1u << 0) | (1u << 4))) != 0u;
+		IsBridgeEastWest = (has_ew && !has_ns);
+	} else {
+		IsBridgeEastWest = false;
+	}
 	Map.Radar_Background(CellID);
 }
 
@@ -7938,7 +8001,7 @@ Coord CellClass::Center_Coord(void) const
 /// <returns>Returns with the coordinate of the cell's center.</returns>
 Coord CellClass::As_Coord(void) const
 {
-	if (IsUnderBridge) {
+	if (IsUnderBridge && !Is_Overlay_Elevated_Rail()) {
 		return(Center_Coord() + Coord(0, 0, BRIDGE_LEPTON_HEIGHT));
 	}
 
@@ -8309,6 +8372,7 @@ bool CellClass::Place_Tiberium(TiberiumType tib, int data)
 				OverlayData = data;
 			}
 			Register_For_Redraw();
+			UrbanDirector::Mark_Tiberium_Dirty(CellID);
 			return(true);
 		}
 
@@ -8321,6 +8385,7 @@ bool CellClass::Place_Tiberium(TiberiumType tib, int data)
 					TacticalMap->Register_Dirty_Area(rect - TacticalRect.TopLeft);
 				}
 				tiberium->Queue_Spread(CellID);
+				UrbanDirector::Mark_Tiberium_Dirty(CellID);
 				return(true);
 			}
 		}
@@ -8338,7 +8403,7 @@ void CellClass::On_Bridge_Collapse(void)
 {
 	if (BridgeFlag.Composite) {
 		Coord coord = CellID.As_Coord();
-		coord.Z = Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT;
+		coord.Z = Map.Get_Height_GL(coord) + Bridge_Height_Leptons(coord);
 
 		for (int x = -2; x < 3; x++) {
 			for (int y = -2; y < 3; y++) {

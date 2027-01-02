@@ -36,6 +36,7 @@
 #include "always.h"
 #include "audioengine.h"
 #include "cliprecorder.h"
+#include "updater/update_service.h"
 
 #include "mainthread.h"
 
@@ -47,6 +48,8 @@
 #include "_font.h"
 #include "_keyboar.h"
 #include "_mixfile.h"
+#include "cutscenepath.h"
+#include "updater/cutscene_pack.h"
 #include "_rect.h"
 #include "_rules.h"
 #include "_surface.h"
@@ -964,6 +967,7 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		ClipCapture_On_Startup();
 
 		Main_Game(argc, argv);
+		UpdateService::Instance().Shutdown();
 		ClipCapture_Shutdown(3000);
 		ModeMaps::Stop_Worker();
 		Discord_Shutdown();
@@ -1034,6 +1038,7 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
  *=============================================================================================*/
 void __cdecl Prog_End(void)
 {
+	UpdateService::Instance().Shutdown();
 	ClipCapture_Shutdown(3000);
 	ModeMaps::Stop_Worker();
 	int i;
@@ -1228,6 +1233,8 @@ void __cdecl Prog_End(void)
 		PreviewSurface = NULL;
 	}
 
+	CutscenePack::Service::Instance().Shutdown();
+	CutscenePath::Unmount_External_Movies();
 	if (MoviesMix != NULL) {
 		delete MoviesMix;
 		MoviesMix = NULL;
@@ -1390,6 +1397,7 @@ void Emergency_Exit(void)
 {
 	// The message-only worker has no game window procedure to acknowledge WM_DESTROY.
 	if (ModeMaps::Is_Worker()) ExitProcess(EXIT_FAILURE);
+	UpdateService::Instance().Shutdown();
 	ClipCapture_Shutdown(3000);
 	Discord_Shutdown();
 	Chat_Speech_Shutdown();

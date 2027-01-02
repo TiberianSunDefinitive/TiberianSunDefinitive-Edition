@@ -14,6 +14,7 @@
 #include "always.h"
 
 #include "techtype.h"
+#include "voxmeta.h"
 
 #include "areaguardescort.h"
 #include "buildtimemult.h"
@@ -1057,6 +1058,13 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		if (Voxel.VoxLib != NULL && !Voxel.VoxLib->Load_Failed()) {
 			VoxelCenterY = Voxel.VoxLib->Get_Layer_Info(0, 0).YSize * 0.5f + 0.5;
 			VoxelCenterX = Voxel.VoxLib->Get_Layer_Info(0, 0).XSize * 0.5f;
+		} else if (IsVoxel) {
+			float cx = 0.0f;
+			float cy = 0.0f;
+			if (VoxMeta::Resolve_Center(false, 0.0f, 0.0f, VoxMeta::Global().Find(Graphic_Name()), cx, cy)) {
+				VoxelCenterX = cx;
+				VoxelCenterY = cy;
+			}
 		}
 
 		CanShakeScreen = ini.Get_Bool(Name(), "CanShakeScreen", CanShakeScreen);

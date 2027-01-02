@@ -22,6 +22,7 @@
 #include "cliffleap.h"
 #include "dbgprint.h"
 #include "drivestop.h"
+#include "elevrail.h"
 #include "foot.h"
 #include "globals.h"
 #include "halfcliff.h"
@@ -37,6 +38,7 @@
 #include "roadtraffic.h"
 #include "rulegate.h"
 #include "rules.h"
+#include "scenario.h"
 #include "simopt2.h"
 #include "house.h"
 #include "tibavoid.h"
@@ -86,12 +88,98 @@ extern bool Phase2_Optimisations;
 
 namespace
 {
+	bool CurrentSearchIsTrain = false;
+
 	// Only the civilian road traffic weighs the ground it drives on. Every other object pays 1 for a step onto
 	// any cell it can enter, as in the original.
 	bool Weighs_Ground(FootClass * foot)
 	{
 		return(foot != NULL && foot->RTTI == RTTI_UNIT && foot->TClass != NULL && !foot->TClass->IsTrain
 			&& RoadTraffic::Is_Managed_Unit(foot->Fetch_ID()));
+	}
+
+
+	// Admissible Tokyo left-hand-traffic (LHT) cardinal lane cost in millicells for a drivable road cell:
+	// 1000 = matching LHT lane, 1150 = neutral/narrow/cross lane, 6500 = wrong-way opposing lane.
+	int Tokyo_LHT_Cardinal_Cost(CellClass const & cell, FacingType step_face)
+	{
+		auto eval_pair = [step_face](FacingType good, FacingType bad) -> int {
+			if (step_face == good) return(1000);
+			if (step_face == bad) return(6500);
+			return(1150);
+		};
+		auto eval_2x2_corner = [step_face](unsigned char subtile) -> int {
+			// Pure clockwise 2x2 LHT circulation: 0(NW):E|N, 1(NE):E|S, 2(SW):W|N, 3(SE):S|W.
+			switch (subtile) {
+				case 0: return((step_face == FACING_E || step_face == FACING_N) ? 1000 : 6500);
+				case 1: return((step_face == FACING_E || step_face == FACING_S) ? 1000 : 6500);
+				case 2: return((step_face == FACING_W || step_face == FACING_N) ? 1000 : 6500);
+				case 3: return((step_face == FACING_S || step_face == FACING_W) ? 1000 : 6500);
+				default: return(1150);
+			}
+		};
+
+		int const set = IsometricTileTypeClass::Further_Set(cell.ITType);
+		if (set == HalfCliff::FURTHER_WIDE_ROADS) {
+			int const piece = static_cast<int>(cell.ITType) - HalfCliff::FURTHER_SETS[set].FirstTile;
+			if (piece == 0) {
+				return(cell.SubTile == 0 ? eval_pair(FACING_E, FACING_W) : eval_pair(FACING_W, FACING_E));
+			}
+			if (piece == 1) {
+				return(cell.SubTile == 0 ? eval_pair(FACING_N, FACING_S) : eval_pair(FACING_S, FACING_N));
+			}
+			if (piece >= 2 && piece <= 14) {
+				return(eval_2x2_corner(cell.SubTile));
+			}
+			return(1150);
+		}
+		if (set == HalfCliff::FURTHER_WIDE_CROSSWALKS) {
+			int const piece = static_cast<int>(cell.ITType) - HalfCliff::FURTHER_SETS[set].FirstTile;
+			bool const along_x = (piece <= 1 || piece == 4 || piece == 6 || piece == 7);
+			if (along_x) {
+				return(cell.SubTile == 0 ? eval_pair(FACING_E, FACING_W) : eval_pair(FACING_W, FACING_E));
+			}
+			return(cell.SubTile == 0 ? eval_pair(FACING_N, FACING_S) : eval_pair(FACING_S, FACING_N));
+		}
+		if (set == HalfCliff::FURTHER_SMALL_BRIDGES) {
+			int const piece = static_cast<int>(cell.ITType) - HalfCliff::FURTHER_SETS[set].FirstTile;
+			if (piece == 2) {
+				return(cell.SubTile == 0 ? eval_pair(FACING_E, FACING_W) : eval_pair(FACING_W, FACING_E));
+			}
+			if (piece == 3) {
+				return(cell.SubTile == 0 ? eval_pair(FACING_N, FACING_S) : eval_pair(FACING_S, FACING_N));
+			}
+			return(1150);
+		}
+		if (IsometricTileTypeClass::PavedRoads != ISOTILE_INVALID) {
+			int const piece = static_cast<int>(cell.ITType) - static_cast<int>(IsometricTileTypeClass::PavedRoads);
+			if (piece == 0) {
+				if (cell.SubTile == 0) return(eval_pair(FACING_E, FACING_W));
+				if (cell.SubTile == 2) return(eval_pair(FACING_W, FACING_E));
+				return(1150);
+			}
+			if (piece == 1) {
+				if (cell.SubTile == 0) return(eval_pair(FACING_N, FACING_S));
+				if (cell.SubTile == 2) return(eval_pair(FACING_S, FACING_N));
+				return(1150);
+			}
+			if (piece == 2 && cell.SubTile < 9) {
+				// 3x3 PavedRoads outer ring clockwise LHT: row 0 = E, row 2 = W, col 0 = N, col 2 = S.
+				switch (cell.SubTile) {
+					case 0: return((step_face == FACING_E || step_face == FACING_N) ? 1000 : 6500);
+					case 1: return(eval_pair(FACING_E, FACING_W));
+					case 2: return((step_face == FACING_E || step_face == FACING_S) ? 1000 : 6500);
+					case 3: return(eval_pair(FACING_N, FACING_S));
+					case 4: return(1150);
+					case 5: return(eval_pair(FACING_S, FACING_N));
+					case 6: return((step_face == FACING_W || step_face == FACING_N) ? 1000 : 6500);
+					case 7: return(eval_pair(FACING_W, FACING_E));
+					case 8: return((step_face == FACING_S || step_face == FACING_W) ? 1000 : 6500);
+					default: return(1150);
+				}
+			}
+		}
+		return(1150);
 	}
 
 
@@ -104,19 +192,31 @@ namespace
 		if (out_on_road != nullptr) {
 			*out_on_road = on_road;
 		}
-		int const base_milli = on_road ? 1000 : 50000;
 		bool const is_diag = (step_face >= FACING_FIRST && step_face < FACING_COUNT && ((step_face & 1) != 0));
-		if (!is_diag) {
-			return(base_milli);
+		if (!on_road) {
+			return(is_diag ? static_cast<int>((50000ll * 1415ll + 999ll) / 1000ll) : 50000);
 		}
-		return(static_cast<int>((static_cast<int64_t>(base_milli) * 1415ll + 999ll) / 1000ll));
+		if (Scen != NULL && Scen->Theater == THEATER_TOKYO && step_face >= FACING_FIRST && step_face < FACING_COUNT) {
+			if (is_diag) {
+				return(2400);
+			}
+			return(Tokyo_LHT_Cardinal_Cost(cell, step_face));
+		}
+		return(is_diag ? 1415 : 1000);
 	}
 
 
-	int Resolve_Stepped_Cell_Height(CellClass const & parent_cell, int parent_cell_height, CellClass const & current_cell)
+	int Resolve_Stepped_Cell_Height(CellClass const & parent_cell, int parent_cell_height, CellClass const & current_cell, bool is_train)
 	{
 		int h = current_cell.Height;
 		if (current_cell.IsUnderBridge) {
+			if (current_cell.Is_Overlay_Elevated_Rail()) {
+				if (!is_train) {
+					return(h);
+				}
+				int const deck_h = current_cell.Height + current_cell.Bridge_Height_Levels();
+				return(ElevRail::Can_Train_Step_Height(parent_cell_height, deck_h) ? deck_h : h);
+			}
 			int const cur_bh = current_cell.Bridge_Height_Levels();
 			int const par_bh = parent_cell.Bridge_Height_Levels();
 			if (parent_cell.IsUnderBridge && (parent_cell_height == parent_cell.Height + par_bh)) {
@@ -395,10 +495,12 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 	}
 
 	bool const water_only = foot->Uses_Water_Surface_Only();
+	CurrentSearchIsTrain = (foot->TClass != NULL && foot->TClass->IsTrain);
 	auto const is_base_layer = [water_only](CellClass const & c, int cell_h) -> bool {
 		return(water_only || !c.IsUnderBridge || abs(cell_h - c.Height) <= 1);
 	};
-	DestCellHeight = (foot->RTTI == RTTI_AIRCRAFT || water_only || !to_ptr->IsUnderBridge) ? to_ptr->Height : to_ptr->Height + to_ptr->Bridge_Height_Levels();
+	bool const dest_on_bridge = to_ptr->IsUnderBridge && (!to_ptr->Is_Overlay_Elevated_Rail() || CurrentSearchIsTrain);
+	DestCellHeight = (foot->RTTI == RTTI_AIRCRAFT || water_only || !dest_on_bridge) ? to_ptr->Height : to_ptr->Height + to_ptr->Bridge_Height_Levels();
 
 	if (foot->RTTI == RTTI_AIRCRAFT || water_only || !from_ptr->IsUnderBridge || !foot->IsOnBridge) {
 		CurrentCellHeight = from_ptr->Height;
@@ -406,10 +508,13 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 		CurrentCellHeight = from_ptr->Height + from_ptr->Bridge_Height_Levels();
 	}
 
-	if (foot->TClass->IsTrain) {
+	if (CurrentSearchIsTrain) {
 		if (from_ptr->IsUnderBridge && CurrentCellHeight == from_ptr->Height) {
-			if (from_ptr->Is_Overlay_Elevated_Rail() || abs(foot->PositionCoord.Z / LEVEL_LEPTON_H - CurrentCellHeight) > 1) {
-				CurrentCellHeight = from_ptr->Height + from_ptr->Bridge_Height_Levels();
+			int const z_lvl = foot->PositionCoord.Z / LEVEL_LEPTON_H;
+			int const deck_lvl = from_ptr->Height + from_ptr->Bridge_Height_Levels();
+			if ((from_ptr->Is_Overlay_Elevated_Rail() && ElevRail::Can_Train_Step_Height(z_lvl, deck_lvl))
+				|| (!from_ptr->Is_Overlay_Elevated_Rail() && abs(z_lvl - CurrentCellHeight) > 1)) {
+				CurrentCellHeight = deck_lvl;
 			}
 		}
 	}
@@ -486,7 +591,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 					continue;
 				}
 				int neighbor_index = neighbor->CellID.X + MapCellStride * neighbor->CellID.Y;
-				int const nb_h = Resolve_Stepped_Cell_Height(*from_ptr, CurrentCellHeight, *neighbor);
+				int const nb_h = Resolve_Stepped_Cell_Height(*from_ptr, CurrentCellHeight, *neighbor, is_train);
 				if (!is_base_layer(*neighbor, nb_h)) {
 					RegularBridgeVisited[neighbor_index] = UniqueID;
 					RegularBridgeMovementCosts[neighbor_index] = 0;
@@ -534,7 +639,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 					CellClass * neighbor_cell = *neighbor_slot;
 					if (neighbor_cell != NULL) {
 						int const node_index = neighbor_cell->CellID.X + MapCellStride * neighbor_cell->CellID.Y;
-						int const exit_height = Resolve_Stepped_Cell_Height(**working_from, working_node->Node->CellHeight, *neighbor_cell);
+						int const exit_height = Resolve_Stepped_Cell_Height(**working_from, working_node->Node->CellHeight, *neighbor_cell, is_train);
 						bool const base_level = is_base_layer(*neighbor_cell, exit_height);
 						int const zone_index = Map.Get_Cell_Zone_Index(neighbor_cell->CellID);
 						int const subzone_id = Map.CellSubzones[zone_index].SubzoneID[SUBZONE_FINE];
@@ -681,7 +786,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 				}
 			}
 
-			int const neighbor_height = Resolve_Stepped_Cell_Height(**working_from, working_node->Node->CellHeight, *neighbor_cell);
+			int const neighbor_height = Resolve_Stepped_Cell_Height(**working_from, working_node->Node->CellHeight, *neighbor_cell, is_train);
 			bool base_level = is_base_layer(*neighbor_cell, neighbor_height);
 
 			int zone_index = Map.Get_Cell_Zone_Index(neighbor_id);
@@ -834,7 +939,7 @@ AStarClass::RegularOpenNode * AStarClass::Create_Node(RegularOpenNode * parent, 
 		node_data->Parent = parent->Node;
 		CellClass * current_cell = *node_data->CellSlot;
 		CellClass * parent_cell = *parent->Node->CellSlot;
-		node_data->CellHeight = Resolve_Stepped_Cell_Height(*parent_cell, parent->Node->CellHeight, *current_cell);
+		node_data->CellHeight = Resolve_Stepped_Cell_Height(*parent_cell, parent->Node->CellHeight, *current_cell, CurrentSearchIsTrain);
 	} else {
 		node_data->Parent = NULL;
 		node_data->CellHeight = CurrentCellHeight;
@@ -1201,7 +1306,11 @@ void AStarClass::Apply_Path_Collision_Avoidance(FootClass * foot)
 
 		FootClass * blocker;
 		bool on_bridge;
-		if (!foot->Uses_Water_Surface_Only() && next_cell_ptr->IsUnderBridge && (abs(current_cell_ptr->Height - next_cell_ptr->Height) > 3 || foot->IsOnBridge)) {
+		bool const next_walkable_bridge = !foot->Uses_Water_Surface_Only() && next_cell_ptr->IsUnderBridge
+			&& (!next_cell_ptr->Is_Overlay_Elevated_Rail() || foot->TClass->IsTrain);
+		int const next_bridge_lvls = next_walkable_bridge ? next_cell_ptr->Bridge_Height_Levels() : 0;
+		if (next_walkable_bridge && next_bridge_lvls > 0
+			&& (abs(current_cell_ptr->Height - next_cell_ptr->Height) >= std::max(2, next_bridge_lvls - 1) || foot->IsOnBridge)) {
 			blocker = (FootClass *)next_cell_ptr->Cell_Bridge_Occupier();
 			on_bridge = true;
 		} else {
@@ -1209,7 +1318,7 @@ void AStarClass::Apply_Path_Collision_Avoidance(FootClass * foot)
 			on_bridge = false;
 		}
 		if (blocker == NULL) {
-			blocker = Find_Moving_Blocker(next_cell_ptr->CellID, next_cell_ptr->Height + (on_bridge ? BRIDGE_CELL_HEIGHT : 0));
+			blocker = Find_Moving_Blocker(next_cell_ptr->CellID, next_cell_ptr->Height + (on_bridge ? next_bridge_lvls : 0));
 		}
 
 		bool marked_path = false;
@@ -1285,7 +1394,11 @@ FootClass * AStarClass::Find_Moving_Blocker(Cell const & cell, int cell_height)
 	for (int y = -2; y < 3; y++) {
 		for (int x = -2; x < 3; x++) {
 			CellClass & neighbor = Map[Cell(x,y) + cell];
-			FootClass * occupier = (FootClass *)neighbor.Cell_Occupier(neighbor.IsUnderBridge && abs(neighbor.Height - cell_height) > 2);
+			int const n_deck_lvls = neighbor.IsUnderBridge ? neighbor.Bridge_Height_Levels() : 0;
+			bool const n_on_bridge = n_deck_lvls > 0 && (neighbor.Is_Overlay_Elevated_Rail()
+				? (cell_height == neighbor.Height + n_deck_lvls)
+				: (abs(neighbor.Height - cell_height) > 2));
+			FootClass * occupier = (FootClass *)neighbor.Cell_Occupier(n_on_bridge);
 			while (occupier != NULL) {
 				if (occupier->Is_Foot()) {
 					if (occupier->Locomotion->Is_Moving_Here(coord)) {
@@ -1368,7 +1481,8 @@ bool AStarClass::Is_Same_Heading_Friendly_Blocker(CellClass const * to_cell, boo
 		obj = obj->Next;
 	}
 
-	FootClass const * moving = Find_Moving_Blocker(to_cell->CellID, to_cell->Height + (on_bridge ? BRIDGE_CELL_HEIGHT : 0));
+	int const deck_lvls = on_bridge ? to_cell->Bridge_Height_Levels() : 0;
+	FootClass const * moving = Find_Moving_Blocker(to_cell->CellID, to_cell->Height + deck_lvls);
 	return(matches(moving));
 }
 
@@ -1576,8 +1690,10 @@ int AStarClass::Try_Diagonal_Shortcut(FootClass * foot, FacingType * moves, unsi
 				}
 				orig_cell = Adjacent_Cell(orig_cell, om);
 				CellClass const & orig_ptr = Map[orig_cell];
-				bool const orig_bridge = orig_ptr.IsUnderBridge
-					&& (static_cast<int>(heights[base_idx + k + 1]) - orig_ptr.Height == BRIDGE_CELL_HEIGHT);
+				int const orig_deck_lvls = (orig_ptr.IsUnderBridge && (!orig_ptr.Is_Overlay_Elevated_Rail() || foot->TClass->IsTrain))
+					? orig_ptr.Bridge_Height_Levels() : 0;
+				bool const orig_bridge = orig_deck_lvls > 0
+					&& (static_cast<int>(heights[base_idx + k + 1]) - orig_ptr.Height == orig_deck_lvls);
 				bool on_road = false;
 				orig_total_cost += Traffic_Step_Cost_Millicells(orig_ptr, orig_bridge, om, &on_road);
 				if (!on_road) {
@@ -1598,7 +1714,9 @@ int AStarClass::Try_Diagonal_Shortcut(FootClass * foot, FacingType * moves, unsi
 		while (!is_blocked && moves_remaining > 0) {
 			bool worse_terrain = false;
 			if (weighs_ground) {
-				bool const diag_bridge = (scan_height - scan_cell_ptr->Height == BRIDGE_CELL_HEIGHT && scan_cell_ptr->IsUnderBridge);
+				int const diag_deck_lvls = (scan_cell_ptr->IsUnderBridge && (!scan_cell_ptr->Is_Overlay_Elevated_Rail() || foot->TClass->IsTrain))
+					? scan_cell_ptr->Bridge_Height_Levels() : 0;
+				bool const diag_bridge = diag_deck_lvls > 0 && (scan_height - scan_cell_ptr->Height == diag_deck_lvls);
 				bool on_road = false;
 				cand_total_cost += Traffic_Step_Cost_Millicells(*scan_cell_ptr, diag_bridge, diagonal_direction, &on_road);
 				if (!on_road) {
@@ -1618,8 +1736,10 @@ int AStarClass::Try_Diagonal_Shortcut(FootClass * foot, FacingType * moves, unsi
 			scan_cell = Adjacent_Cell(scan_cell, diagonal_direction);
 			scan_cell_ptr = &Map[scan_cell];
 
-			scan_height = (scan_height - scan_cell_ptr->Height == BRIDGE_CELL_HEIGHT && scan_cell_ptr->IsUnderBridge)
-			? scan_cell_ptr->Height + BRIDGE_CELL_HEIGHT
+			int const next_deck_lvls = (scan_cell_ptr->IsUnderBridge && (!scan_cell_ptr->Is_Overlay_Elevated_Rail() || foot->TClass->IsTrain))
+				? scan_cell_ptr->Bridge_Height_Levels() : 0;
+			scan_height = (next_deck_lvls > 0 && scan_height - scan_cell_ptr->Height == next_deck_lvls)
+			? scan_cell_ptr->Height + next_deck_lvls
 			: scan_cell_ptr->Height;
 
 		}
@@ -1925,13 +2045,15 @@ bool AStarClass::Plot_Straight_Line(FacingType * moves, int move_count, Cell con
 			}
 			orig_cell = ::Adjacent_Cell(orig_cell, om);
 			CellClass const & orig_ptr = Map[orig_cell];
-			bool const orig_bridge = (orig_h - orig_ptr.Height == BRIDGE_CELL_HEIGHT && orig_ptr.IsUnderBridge);
+			int const orig_deck_lvls = (orig_ptr.IsUnderBridge && (!orig_ptr.Is_Overlay_Elevated_Rail() || foot->TClass->IsTrain))
+				? orig_ptr.Bridge_Height_Levels() : 0;
+			bool const orig_bridge = orig_deck_lvls > 0 && (orig_h - orig_ptr.Height == orig_deck_lvls);
 			bool on_road = false;
 			orig_total_cost += Traffic_Step_Cost_Millicells(orig_ptr, orig_bridge, om, &on_road);
 			if (!on_road) {
 				++orig_offroad_steps;
 			}
-			orig_h = orig_bridge ? (orig_ptr.Height + BRIDGE_CELL_HEIGHT) : orig_ptr.Height;
+			orig_h = orig_bridge ? (orig_ptr.Height + orig_deck_lvls) : orig_ptr.Height;
 		}
 	}
 
@@ -1961,9 +2083,11 @@ bool AStarClass::Plot_Straight_Line(FacingType * moves, int move_count, Cell con
 					threats++;
 				}
 
+				int const step_deck_lvls = (cellptr->IsUnderBridge && (!cellptr->Is_Overlay_Elevated_Rail() || foot->TClass->IsTrain))
+					? cellptr->Bridge_Height_Levels() : 0;
 				bool worse_terrain = false;
 				if (weighs_ground) {
-					bool const on_bridge = (height - cellptr->Height == BRIDGE_CELL_HEIGHT && cellptr->IsUnderBridge);
+					bool const on_bridge = step_deck_lvls > 0 && (height - cellptr->Height == step_deck_lvls);
 					bool on_road = false;
 					cand_total_cost += Traffic_Step_Cost_Millicells(*cellptr, on_bridge, first_dir, &on_road);
 					if (!on_road) {
@@ -1976,11 +2100,9 @@ bool AStarClass::Plot_Straight_Line(FacingType * moves, int move_count, Cell con
 
 				int step_height = cellptr->Height;
 
-				if (height - step_height == BRIDGE_CELL_HEIGHT) {
-					height = step_height + BRIDGE_CELL_HEIGHT;
-					if (cellptr->IsUnderBridge) {
-						continue;
-					}
+				if (step_deck_lvls > 0 && height - step_height == step_deck_lvls) {
+					height = step_height + step_deck_lvls;
+					continue;
 				}
 
 				height = step_height;
@@ -1996,9 +2118,11 @@ bool AStarClass::Plot_Straight_Line(FacingType * moves, int move_count, Cell con
 					threats++;
 				}
 
+				int const step_deck_lvls = (cellptr->IsUnderBridge && (!cellptr->Is_Overlay_Elevated_Rail() || foot->TClass->IsTrain))
+					? cellptr->Bridge_Height_Levels() : 0;
 				bool worse_terrain = false;
 				if (weighs_ground) {
-					bool const on_bridge = (height - cellptr->Height == BRIDGE_CELL_HEIGHT && cellptr->IsUnderBridge);
+					bool const on_bridge = step_deck_lvls > 0 && (height - cellptr->Height == step_deck_lvls);
 					bool on_road = false;
 					cand_total_cost += Traffic_Step_Cost_Millicells(*cellptr, on_bridge, second_dir, &on_road);
 					if (!on_road) {
@@ -2011,11 +2135,9 @@ bool AStarClass::Plot_Straight_Line(FacingType * moves, int move_count, Cell con
 
 				int step_height = cellptr->Height;
 
-				if (height - step_height == BRIDGE_CELL_HEIGHT) {
-					height = step_height + BRIDGE_CELL_HEIGHT;
-					if (cellptr->IsUnderBridge) {
-						continue;
-					}
+				if (step_deck_lvls > 0 && height - step_height == step_deck_lvls) {
+					height = step_height + step_deck_lvls;
+					continue;
 				}
 
 				height = step_height;
@@ -2360,14 +2482,19 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 	CellClass * to_ptr = &Map[to];
 
 	bool const water_only = foot->Uses_Water_Surface_Only();
-	bool const from_bridge = !water_only && foot->IsOnBridge;
-	bool const to_bridge = !water_only && to_ptr->IsUnderBridge;
+	bool const is_train = foot->TClass->IsTrain;
+	bool const from_bridge = !water_only && foot->IsOnBridge && (!from_ptr->Is_Overlay_Elevated_Rail() || is_train);
+	bool const to_bridge = !water_only && to_ptr->IsUnderBridge && (!to_ptr->Is_Overlay_Elevated_Rail() || is_train);
 	MZoneType const check_mzone = mzone != MZONE_NONE ? mzone : foot->TClass->MZone;
 	int from_zone = Map.Get_Cell_Zone(from, check_mzone, from_bridge);
 	int to_zone = Map.Get_Cell_Zone(to, check_mzone, to_bridge);
 
-	Cell hs_from = Map.Get_Bridge_Zone_Connection_Cell(from_ptr, from_bridge);
-	Cell hs_to = Map.Get_Bridge_Zone_Connection_Cell(to_ptr, to_bridge);
+	Cell hs_from = (from_bridge && !from_ptr->Is_Overlay_Elevated_Rail())
+		? Map.Get_Bridge_Zone_Connection_Cell(from_ptr, true)
+		: from_ptr->CellID;
+	Cell hs_to = (to_bridge && !to_ptr->Is_Overlay_Elevated_Rail())
+		? Map.Get_Bridge_Zone_Connection_Cell(to_ptr, true)
+		: to_ptr->CellID;
 
 	MZoneType move_zone = mzone != MZONE_NONE ? mzone : foot->TClass->MZone;
 
@@ -2403,7 +2530,7 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 			return(NULL);
 		}
 		if (foot->IsLocked && !foot->Is_Allowed_To_Leave_Map() && foot->Can_Cliff_Leap()
-			&& !foot->Cliff_Leap_Reaches(from, to, foot->IsOnBridge, Map[to].IsUnderBridge)) {
+			&& !foot->Cliff_Leap_Reaches(from, to, from_bridge, to_bridge)) {
 			return(NULL);
 		}
 	}

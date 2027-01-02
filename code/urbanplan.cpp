@@ -12,6 +12,9 @@
 #include "urbanplan.h"
 
 #include "_map.h"
+#include "aibase.h"
+#include "aibasectl.h"
+#include "aifix.h"
 #include "builtype.h"
 #include "cell.h"
 #include "globals.h"
@@ -19,7 +22,9 @@
 #include "houstype.h"
 #include "map.h"
 #include "object.h"
+#include "roadtraffic.h"
 #include "scenario.h"
+#include "session.h"
 #include "techno.h"
 #include "terrain.h"
 
@@ -150,6 +155,10 @@ namespace
 			if (cptr->Ramp != 0 || land == LAND_ROCK || land == LAND_WATER || land == LAND_ICE || land == LAND_TIBERIUM) {
 				return(false);
 			}
+			if (AIFix::Active() && (!cptr->Can_Build_Here() || land == LAND_RAILROAD || land == LAND_TUNNEL
+				|| cptr->IsUnderBridge || cptr->Is_Bridge_Here())) {
+				return(false);
+			}
 			if (cptr->Overlay != OVERLAY_NONE || cptr->Cell_Building() != NULL || cptr->Cell_Solid_Terrain() != NULL) {
 				return(false);
 			}
@@ -170,8 +179,24 @@ namespace
 		return(any_units);
 	}
 
+	bool Footprint_Touches_Road(Cell const & pos, int width, int height)
+	{
+		for (int dy = 0; dy < height; dy++) {
+			for (int dx = 0; dx < width; dx++) {
+				Cell const c(pos.X + dx, pos.Y + dy);
+				if (Map.In_Radar(c) && Map[c].Land_Type() == LAND_ROAD) {
+					return(true);
+				}
+			}
+		}
+		return(false);
+	}
+
 	/// The first spot in a block, reading along its rows, that takes the structure.
-	bool Fit_In_Block(HouseClass * house, BuildingTypeClass * type, BlockType block, int base_height, Cell & result)
+	/// For Definitive new seats, prefers road-free (on urban maps) and layout-valid slots, recording
+	/// the best fallback slot with two-tier priority (URBAN_SOFT road overlap over EXIT_HARD factory
+	/// exit-lane blocks) so district placement never stalls or seals a factory door unnecessarily.
+	bool Fit_In_Block(HouseClass * house, BuildingTypeClass * type, BlockType block, int base_height, Cell & result, Cell & fallback, AIBase::LayoutReject & fallback_kind)
 	{
 		Cell origin = Block_Origin(house->Base.PlacementCenter, block);
 		int width = type->Width();
@@ -179,6 +204,9 @@ namespace
 		if (width > UrbanPlan::BLOCK || height > UrbanPlan::BLOCK) {
 			return(false);
 		}
+		bool const prefer_clean = AIBaseControl::Runs(house);
+		bool const urban_roads = prefer_clean && !Session.IsWDT
+			&& ((Scen != NULL && Scen->Theater == THEATER_TOKYO) || RoadTraffic::Is_Active());
 
 		for (int y = 0; y <= UrbanPlan::BLOCK - height; y++) {
 			for (int x = 0; x <= UrbanPlan::BLOCK - width; x++) {
@@ -194,6 +222,19 @@ namespace
 				}
 				if (!type->Legal_Placement(pos, house) && !Only_Friendly_Units_In_Way(house, type, pos)) {
 					continue;
+				}
+				if (prefer_clean) {
+					AIBase::LayoutReject reject = AIBaseControl::Layout_Reject_Kind(house, type, pos);
+					if (reject == AIBase::LayoutReject::NONE && urban_roads && Footprint_Touches_Road(pos, width, height)) {
+						reject = AIBase::LayoutReject::URBAN_SOFT;
+					}
+					if (reject != AIBase::LayoutReject::NONE) {
+						if (AIBase::Better_Layout_Fallback(fallback != Cell(0, 0), fallback_kind, reject)) {
+							fallback = pos;
+							fallback_kind = reject;
+						}
+						continue;
+					}
 				}
 				result = pos;
 				return(true);
@@ -238,12 +279,14 @@ Cell UrbanPlan::Place(HouseClass * house, BuildingTypeClass * type)
 	int base_height = Map[house->Base.PlacementCenter].Height;
 	DistrictType district = District_Of(type);
 	Cell result(0, 0);
+	Cell fallback(0, 0);
+	AIBase::LayoutReject fallback_kind = AIBase::LayoutReject::NONE;
 
 	/*
 	**	The district's own blocks first.
 	*/
 	for (int choice = 0; choice < CHOICES; choice++) {
-		if (Fit_In_Block(house, type, Turned(Districts[district][choice], turns), base_height, result)) {
+		if (Fit_In_Block(house, type, Turned(Districts[district][choice], turns), base_height, result, fallback, fallback_kind)) {
 			return(result);
 		}
 	}
@@ -258,12 +301,15 @@ Cell UrbanPlan::Place(HouseClass * house, BuildingTypeClass * type)
 				if (std::abs(x) != ring && std::abs(y) != ring) {
 					continue;
 				}
-				if (Fit_In_Block(house, type, BlockType{x, y}, base_height, result)) {
+				if (Fit_In_Block(house, type, BlockType{x, y}, base_height, result, fallback, fallback_kind)) {
 					return(result);
 				}
 			}
 		}
 	}
 
+	if (fallback != Cell(0, 0)) {
+		return(fallback);
+	}
 	return(Cell(0, 0));
 }

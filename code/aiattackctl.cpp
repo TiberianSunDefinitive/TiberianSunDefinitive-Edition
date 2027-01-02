@@ -14,6 +14,7 @@
 #include "_rules.h"
 #include "aiarmyctl.h"
 #include "aiattack.h"
+#include "aibase.h"
 #include "aidefend.h"
 #include "aifix.h"
 #include "ailearnctl.h"	// learn-2431
@@ -28,9 +29,11 @@
 #include "gamemode.h"
 #include "globals.h"
 #include "house.h"
+#include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "rules.h"
+#include "session.h"
 #include "taskforc.h"
 #include "team.h"
 #include "teamtype.h"
@@ -466,7 +469,8 @@ void AIAttackControl::Note_Kill(TechnoClass const * victim, TechnoClass const * 
 			}
 		}
 	}
-	if (source != NULL && source->House != NULL && source->Is_Foot() && !source->House->Is_Ally(victim->House)) {
+	if (source != NULL && source->House != NULL && source->Is_Foot()
+		&& AIBase::Active_Enemy_Owner(source->House->Is_Ally(victim->House), victim->House->Class != NULL && victim->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)) {
 		TeamClass const * team = static_cast<FootClass const *>(source)->Team;
 		if (team != NULL && team->House == source->House && Runs(source->House)) {
 			HouseState & state = *State_Of(source->House);

@@ -33,6 +33,7 @@
 #include "ccfile.h"
 #include "commander.h"
 #include "conquer.h"
+#include "cutscenepath.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "devoptions.h"
@@ -49,6 +50,8 @@
 #include "wdttour.h"
 #include "shellsetup.h"
 #include "shellvideo.h"
+#include "shellupdate.h"
+#include "updater/update_service.h"
 #include "campaign.h"
 #include "globals.h"
 #include "goptions.h"
@@ -79,6 +82,7 @@
 #include "msgloop.h"
 #include "newmenu.h"
 #include "opents_build.h"
+#include "opents_version.h"
 #include "ownrdraw.h"
 #include "packetseal.h"
 #include "rect.h"
@@ -114,6 +118,7 @@
 #include "xsurface.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <cstdio>
@@ -148,6 +153,13 @@ static bool _CampaignLoadReturn = false;
 void Shell_Menu_Return_To_Campaign(bool on)
 {
 	_CampaignLoadReturn = on;
+}
+
+static std::atomic<uint64_t> _VideoFeedGeneration{0};
+
+void Shell_Menu_Reset_Video_Feeds(void)
+{
+	_VideoFeedGeneration.fetch_add(1, std::memory_order_acq_rel);
 }
 
 // Set when the menu leaves for the tour, so the menu it comes back to has the WDT row focused and the W3N ticker
@@ -263,7 +275,8 @@ enum ShellActionType {
 	ACT_EPIC_ROOM,
 	ACT_EPIC_LOBBY,
 	ACT_CNCNET_INVITE,
-	ACT_LIVE_PLAY
+	ACT_LIVE_PLAY,
+	ACT_UPDATE_BADGE
 };
 
 ShellActionType _MenuReturn = ACT_BACK;
@@ -558,6 +571,8 @@ class ShellMenuClass
 		bool FirestormInstalled;
 		bool SavesPresent;			// Has the saves page anything to load or restore?
 		std::string BackupShown;
+		uint64_t UpdateRevision = 0;
+		bool MenuPresentedOnce = false;
 		// Backs the sub-line of the main page's achievements entry, which carries the earned count.
 		std::string AchievementSub;
 
@@ -647,6 +662,7 @@ class ShellMenuClass
 		std::vector<std::wstring> TourFiles;
 		bool TourScanned;
 		int TourLast;
+		uint64_t VideoFeedGen;
 		bool VideoActive;
 		DWORD VideoStart;
 		DWORD VideoLength;
@@ -950,6 +966,7 @@ ShellMenuClass::ShellMenuClass(int & gamemode) :
 	TourFiles(),
 	TourScanned(false),
 	TourLast(-1),
+	VideoFeedGen(_VideoFeedGeneration.load(std::memory_order_acquire)),
 	VideoActive(false),
 	VideoStart(0),
 	VideoLength(0),
@@ -1600,10 +1617,24 @@ int ShellMenuClass::Activate(ShellActionType action, HoloRectType origin)
 			if (Holo && Shell_Holo_Available()) {
 				Holo_Set_Origin(origin);
 				Shell_Version_Dialog();
+				if (UpdateService::Instance().Is_Exit_Requested()) {
+					return(NSEL_EXIT);
+				}
+				UpdateRevision = UpdateService::Instance().Revision();
 				StaticDirty = true;
 				return(-1);
 			}
 			return(NSEL_VERSION);
+
+		case ACT_UPDATE_BADGE:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
+			Holo_Set_Origin(origin);
+			if (Shell_Update_Run_Available() || UpdateService::Instance().Is_Exit_Requested()) {
+				return(NSEL_EXIT);
+			}
+			UpdateRevision = UpdateService::Instance().Revision();
+			StaticDirty = true;
+			return(-1);
 
 		case ACT_WDT:
 			if (!FirestormInstalled) return(-1);
@@ -2240,10 +2271,34 @@ int ShellMenuClass::Run(bool play_intro)
 	bool const network_menu = !Holo_Shot_Folder() && !Shell_Shot_Folder();
 	ULONGLONG next_network = 0;
 	while (result == -1) {
+		if (UpdateService::Instance().Is_Exit_Requested()) {
+			result = NSEL_EXIT;
+			break;
+		}
 		Call_Back();
 		Commander::Auto_Backup_Service();
 		Windows_Message_Handler();
 		Discord_Menus();
+		{
+			uint64_t const upd_rev = UpdateService::Instance().Revision();
+			if (upd_rev != UpdateRevision) {
+				UpdateRevision = upd_rev;
+				StaticDirty = true;
+			}
+		}
+		if (network_menu && MenuPresentedOnce && Page == PAGE_MAIN && !Spawner_Background() && !Spawner_Is_Active()) {
+			UpdateSnapshot const upd = UpdateService::Instance().Snapshot();
+			if (upd.should_auto_show_modal) {
+				UpdateService::Instance().Mark_Auto_Modal_Shown();
+				if (Shell_Update_Run_Available() || UpdateService::Instance().Is_Exit_Requested()) {
+					result = NSEL_EXIT;
+					break;
+				}
+				UpdateRevision = UpdateService::Instance().Revision();
+				StaticDirty = true;
+				continue;
+			}
+		}
 		if (network_menu && GetTickCount64() >= next_network) {
 			CnCNetMenuStatusType const state = CnCNet_Menu_Update();
 			if (!Spawner_Background() && !Spawner_Is_Active()) {
@@ -2343,6 +2398,7 @@ int ShellMenuClass::Run(bool play_intro)
 			Update_Visible_Surface(HiddenSurface);
 		}
 		Shell_Transition_Shown("the main menu");
+		MenuPresentedOnce = true;
 		QueryPerformanceCounter(&t4);
 
 		// A slow pass of the menu is reported by part, so a stall can be traced to its cause.
@@ -2713,8 +2769,23 @@ void ShellMenuClass::Render_Footer(ShellCanvasClass & canvas)
 		if (!link.Show) continue;
 		bool hover = MouseOnAction && MouseAction == link.Action;
 		float width = canvas.Text(x, y, link.Label, SHELL_FONT_MONO, 24.0f, hover ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-		Hits.push_back({x - 12.0f, y - 14.0f, width + 24.0f, 52.0f, -1, link.Action});
-		x += width + 48.0f;
+		float hit_w = width;
+		if (link.Action == ACT_VERSION) {
+			UpdateSnapshot const upd = UpdateService::Instance().Snapshot();
+			std::string const ver_tag = "v" + (!upd.current_release_id.empty() ? upd.current_release_id : std::string(OPENTS_VERSION));
+			float const vw = canvas.Text(x + width + 16.0f, y + 2.0f, ver_tag.c_str(), SHELL_FONT_MONO, 20.0f, hover ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
+			hit_w += 16.0f + vw;
+		}
+		Hits.push_back({x - 12.0f, y - 14.0f, hit_w + 24.0f, 52.0f, -1, link.Action});
+		x += hit_w + 48.0f;
+	}
+	{
+		bool const badge_hover = MouseOnAction && MouseAction == ACT_UPDATE_BADGE;
+		float hx = 0.0f, hy = 0.0f, hw = 0.0f, hh = 0.0f;
+		float const max_w = std::max(0.0f, (VIEW_X - 40.0f) - x);
+		if (Shell_Update_Draw_Badge(canvas, x, y - 12.0f, 46.0f, max_w, false, nullptr, badge_hover, &hx, &hy, &hw, &hh) > 0.0f) {
+			Hits.push_back({hx, hy, hw, hh, -1, ACT_UPDATE_BADGE});
+		}
 	}
 }
 
@@ -5010,14 +5081,27 @@ void ShellMenuClass::Draw_Movie_Feed(ShellCanvasClass & canvas, float t, char co
 */
 bool ShellMenuClass::Draw_Upscaled_Feed(ShellCanvasClass & canvas, float t, char const * title, bool tour)
 {
+	uint64_t const feed_gen = _VideoFeedGeneration.load(std::memory_order_acquire);
+	if (VideoFeedGen != feed_gen) {
+		VideoFeedGen = feed_gen;
+		this->UpscaleFiles.clear();
+		UpscaleScanned = false;
+		this->UpscaleLast = -1;
+		TourFiles.clear();
+		TourScanned = false;
+		TourLast = -1;
+		VideoActive = false;
+		MovieHasFrame = false;
+		Video_Stop();
+	}
 	std::vector<std::wstring> & UpscaleFiles = tour ? TourFiles : this->UpscaleFiles;
 	int & UpscaleLast = tour ? TourLast : this->UpscaleLast;
 	if (tour && !TourScanned) {
 		TourScanned = true;
 		static char const * const names[] = {"GDI_FLAG_starlight.mp4", "GENWIN01_starlight.mp4"};
-		auto try_root = [&](std::string const & root) {
+		auto try_folder = [&](std::string const & folder) {
 			for (char const * name : names) {
-				std::string path = root + "cutscenes\\_Upscale\\" + name;
+				std::string path = folder + "\\" + name;
 				int length = MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, nullptr, 0);
 				if (length <= 1) continue;
 				std::wstring wide((size_t)length, L'\0');
@@ -5027,9 +5111,18 @@ bool ShellMenuClass::Draw_Upscaled_Feed(ShellCanvasClass & canvas, float t, char
 				if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) TourFiles.push_back(wide);
 			}
 		};
-		try_root(Game_Path(""));
+		try_folder(Game_Path("cutscenes\\_Upscale"));
 		if (TourFiles.empty() && !Data_Directory_Name().empty()) {
-			try_root(Data_Directory_Name());
+			try_folder(Data_Directory_Name() + "cutscenes\\_Upscale");
+		}
+		if (TourFiles.empty()) {
+			std::string const ext_dir = CutscenePath::Active_External_Dir();
+			if (!ext_dir.empty()) {
+				for (std::string const & dir : CutscenePath::External_Upscale_Dirs(ext_dir)) {
+					try_folder(dir);
+					if (!TourFiles.empty()) break;
+				}
+			}
 		}
 		DebugString("Shell menu: %d tour feed movies\n", (int)TourFiles.size());
 	}
@@ -5046,6 +5139,15 @@ bool ShellMenuClass::Draw_Upscaled_Feed(ShellCanvasClass & canvas, float t, char
 		scan_folder(Game_Path("cutscenes\\_Upscale"));
 		if (UpscaleFiles.empty() && !Data_Directory_Name().empty()) {
 			scan_folder(Data_Directory_Name() + "cutscenes\\_Upscale");
+		}
+		if (UpscaleFiles.empty()) {
+			std::string const ext_dir = CutscenePath::Active_External_Dir();
+			if (!ext_dir.empty()) {
+				for (std::string const & dir : CutscenePath::External_Upscale_Dirs(ext_dir)) {
+					scan_folder(dir);
+					if (!UpscaleFiles.empty()) break;
+				}
+			}
 		}
 		if (!UpscaleFiles.empty()) {
 			// The tour page's two movies sit in the same folder and belong to that page alone, as
@@ -6099,9 +6201,26 @@ void ShellMenuClass::Render_Holo_Page(void)
 		for (auto const & link : links) {
 			bool const hover = MouseOnAction && MouseAction == link.Action;
 			float const w = canvas.Text(x, Css_Text(2030.0f, 30.0f), link.Label, SHELL_FONT_MONO, 30.0f, hover ? pal.Signal : 0xB0BBB6, SHELL_ALIGN_LEFT, 0.11f);
-			Hits.push_back({x - 14.0f, 2016.0f, w + 28.0f, 64.0f, -1, link.Action});
-			x += w + 56.0f;
+			float hit_w = w;
+			if (link.Action == ACT_VERSION) {
+				UpdateSnapshot const upd = UpdateService::Instance().Snapshot();
+				std::string const ver_tag = "v" + (!upd.current_release_id.empty() ? upd.current_release_id : std::string(OPENTS_VERSION));
+				float const vw = canvas.Text(x + w + 18.0f, Css_Text(2034.0f, 24.0f), ver_tag.c_str(), SHELL_FONT_MONO, 24.0f, hover ? pal.White : 0x8A9892, SHELL_ALIGN_LEFT, 0.08f);
+				hit_w += 18.0f + vw;
+			}
+			Hits.push_back({x - 14.0f, 2016.0f, hit_w + 28.0f, 64.0f, -1, link.Action});
+			x += hit_w + 56.0f;
 		}
+		{
+			bool const badge_hover = MouseOnAction && MouseAction == ACT_UPDATE_BADGE;
+			float hx = 0.0f, hy = 0.0f, hw = 0.0f, hh = 0.0f;
+			// Keep the badge inside dirty_rects[1] (x <= 1470) and clear of the #message strip (x >= 1460).
+			float const max_w = std::max(0.0f, 1446.0f - x);
+			if (Shell_Update_Draw_Badge(canvas, x - 20.0f, 2020.0f, 52.0f, max_w + 20.0f, true, &pal, badge_hover, &hx, &hy, &hw, &hh) > 0.0f) {
+				Hits.push_back({hx, hy, hw, hh, -1, ACT_UPDATE_BADGE});
+			}
+		}
+		UpdateRevision = UpdateService::Instance().Revision();
 	} else {
 		Render_Nav(canvas);
 	}
@@ -7474,6 +7593,88 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 		Holo_Pass();
 		Sleep(10);
 	}
+	{
+		char shot_set[64] = "";
+		ConfigINI.Get_String("Benchmark", "HoloShotSet", "", shot_set, sizeof(shot_set));
+		if (_stricmp(shot_set, "updater") == 0) {
+			// Wait for the live UpdateService background check against the configured feed URL.
+			{
+				UpdateSnapshot const initial = UpdateService::Instance().Snapshot();
+				if (!initial.update_checked && !initial.Is_Busy()) {
+					UpdateService::Instance().Check_For_Updates();
+				}
+			}
+			for (int wait = 0; wait < 600; ++wait) {
+				UpdateSnapshot const snap = UpdateService::Instance().Snapshot();
+				if (snap.update_checked && !snap.Is_Busy()) break;
+				Windows_Message_Handler();
+				Holo_Pass();
+				Sleep(20);
+			}
+			struct UpdaterModalShot { decltype(shoot) * Shoot; char const * Scheme; };
+			auto umodal = [](void * context, char const * state) {
+				UpdaterModalShot const & m = *static_cast<UpdaterModalShot *>(context);
+				char still[64];
+				snprintf(still, sizeof(still), "updater_%s_%s", state, m.Scheme);
+				(*m.Shoot)(still, 24, nullptr);
+			};
+			UpdateSnapshot const live = UpdateService::Instance().Snapshot();
+
+			// GDI theme: main menu with persistent update badge + Update Available + Patch Notes + live Download Progress.
+			HoloSchemeShot = 0;
+			Page = PAGE_MAIN;
+			Build_Items();
+			Focus = std::max(0, find(ACT_CAMPAIGN_PAGE));
+			shoot("updater_main_badge_gdi", 45);
+
+			UpdateSnapshot prog_sample = live;
+			prog_sample.phase = UpdatePhase::Downloading;
+			prog_sample.stage_label = "Downloading update...";
+			prog_sample.can_cancel = true;
+			prog_sample.bytes_total = live.download_bytes > 0 ? live.download_bytes : 96259276ull;
+			prog_sample.bytes_done = (prog_sample.bytes_total * 46ull) / 100ull;
+			prog_sample.files_total = live.files_to_update > 0 ? live.files_to_update : 40ull;
+			prog_sample.files_done = (prog_sample.files_total * 45ull) / 100ull;
+			prog_sample.current_file = "HD/Terrain/Temperate/T_CLIFF01.DDS";
+			UpdaterModalShot gdi_ctx = {&shoot, "gdi"};
+			Shell_Update_Holo_Shoot(umodal, &gdi_ctx, &prog_sample);
+
+			// Also capture Verify & Repair integrity report modal in GDI theme.
+			UpdateSnapshot verify_sample = live;
+			verify_sample.phase = UpdatePhase::VerifyNeedsRepair;
+			verify_sample.verify_checked_count = live.unchanged_files + live.files_to_update;
+			if (verify_sample.verify_checked_count == 0) verify_sample.verify_checked_count = 450;
+			verify_sample.verify_missing_count = 1;
+			verify_sample.verify_corrupted_count = 1;
+			verify_sample.repair_file_count = 2;
+			verify_sample.repair_download_bytes = live.download_bytes > 0 ? live.download_bytes : 1482048ull;
+			verify_sample.verify_affected_files = {"Game.exe", "EXPAND99.MIX"};
+			verify_sample.is_offline_only = false;
+			UpdateSnapshot const * verify_ptr = &verify_sample;
+			// Capture just the verify view by passing a small helper via Shell_Update_Holo_Shoot on Nod + GDI.
+			// Nod theme: main menu with persistent badge + Update Available modal + Verify & Repair modal.
+			HoloSchemeShot = 1;
+			holo.Set_Scheme_Theme(Holo_Theme());
+			shoot("updater_main_badge_nod", 45);
+			UpdaterModalShot nod_ctx = {&shoot, "nod"};
+			Shell_Update_Holo_Shoot(umodal, &nod_ctx, verify_ptr);
+
+			// Version modal showing UPDATES status row + Check for Updates / Verify & Repair buttons (GDI).
+			HoloSchemeShot = 0;
+			holo.Set_Scheme_Theme(Holo_Theme());
+			for (int pass = 0; pass < 3; ++pass) { Windows_Message_Handler(); Holo_Pass(); }
+			UpdaterModalShot ver_ctx = {&shoot, "version_gdi"};
+			Shell_Version_Holo_Shoot(umodal, &ver_ctx);
+
+			// Options GAME tab showing native GAME UPDATES group (GDI theme).
+			Holo_Take_Page_Cover();
+			Shell_Options_Updater_Holo_Shoot(folder);
+			Holo_Back_From_Page();
+
+			HoloSchemeShot = -1;
+			return;
+		}
+	}
 	// The logos that turn (HoloShotSet=logos): at rest, part way through a turn and at rest again, on every page that
 	// has them, and six seconds of the campaign page at 15 frames a second.
 	if (Holo_Shot_Logos()) {
@@ -8543,6 +8744,10 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 
 int Shell_Menu_Run(int & gamemode, bool play_intro)
 {
+	if (UpdateService::Instance().Is_Exit_Requested()) {
+		return(NSEL_EXIT);
+	}
+	UpdateService::Instance().Set_In_Main_Menu(true);
 	DebugString("Shell menu: %dx%d\n", HiddenSurface->Get_Width(), HiddenSurface->Get_Height());
 	// A quick action's request that its screen never took (the tour not allowed, the shell unavailable)
 	// does not carry over to a later visit.
@@ -8550,6 +8755,7 @@ int Shell_Menu_Run(int & gamemode, bool play_intro)
 	Shell_Skirmish_Request_Quick_Start(false);
 	ShellMenuClass menu(gamemode);
 	int result = menu.Run(play_intro);
+	UpdateService::Instance().Set_In_Main_Menu(false);
 	if (result != NSEL_OPTIONS && result != NSEL_VIEW_CREDITS) CnCNet_Menu_Close();
 	if (result == NSEL_EXIT || result == NSEL_START_NEW_GAME || result == NSEL_LOAD_MISSION) ModeMaps::Stop_Worker();
 	DebugString("Shell menu: selection %d\n", result);

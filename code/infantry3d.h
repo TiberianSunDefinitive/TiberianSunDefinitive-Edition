@@ -24,6 +24,7 @@ class WeaponTypeClass;
 
 namespace Infantry3D {
 	void Preload_Scenario(void);
+	void Begin_Frame(void);
 	void Forget(int id);
 	void Clear(void);
 	bool Has_Resident_Model(InfantryClass const & unit);
@@ -54,6 +55,9 @@ namespace Infantry3D {
 	// False when he was not drawn as a model that has such a pack.
 	bool Pack_Shown(InfantryClass const & unit, PackShown & pack);
 
+	// Deterministic flat-slot capacity for Draw_Passerby Motion storage (96 SimCrowd + 288 GpuCrowds + 128 fallback).
+	inline constexpr int PASSERBY_SLOTS = 512;
+
 	// One of the crowd in the streets (gpucrowds.cpp, simcrowd.cpp), who is no InfantryClass.
 	struct Passerby
 	{
@@ -74,6 +78,11 @@ namespace Infantry3D {
 		double Done = -1.0;			// How much is over of an action that ends, 0 .. 1.
 		int Brightness = 1000;
 		float Shown = 1.0f;			// The share of him that is there.
+		bool HoldingUmbrella = false;	// Rotates right arm chain into umbrella-shaft grip via Turn_Chain.
+		bool HasGlance = false;			// True when GlanceRad overrides random idle glance.
+		float GlanceRad = 0.0f;			// Directional glance angle toward threat/train, clamped [-0.65, +0.65] rad.
+		float StartleRecoil = 0.0f;		// 0..1 startled upper-chest recoil weight (0.35 s, +10 deg).
+		int SlotIndex = -1;				// Deterministic flat-slot index (0..PASSERBY_SLOTS-1); <0 hashes ID into fallback bank.
 	};
 
 	// His model is there to draw him with; it is read when it is asked for the first time.

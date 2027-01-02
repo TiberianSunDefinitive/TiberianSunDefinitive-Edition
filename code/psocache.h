@@ -9,10 +9,13 @@
 
 #pragma once
 
+#include <array>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 
 // Thread-safe, bounded on-disk cache for compiled graphics/compute pipeline state blobs.
@@ -50,20 +53,34 @@ public:
 	static std::string Sanitize_Scope_Key(std::string const & raw);
 
 private:
+	static constexpr size_t STRIPE_COUNT = 64u;
+
 	struct Entry
 	{
 		std::string Filename;
 		uint32_t PayloadSize = 0;
 		uint64_t PayloadHash = 0;
 		uint64_t LastAccess = 0;
+		uint64_t Generation = 0;
+		uint32_t ActiveIo = 0;
 	};
 
-	bool Ensure_Directory_Locked(void);
-	void Scan_Existing_Locked(void);
-	void Evict_For_Size_Locked(uint64_t incoming_bytes, uint64_t keep_id, bool inserting_new);
-	void Remove_Entry_Locked(uint64_t id, bool delete_file);
+	struct EvictedFile
+	{
+		uint64_t Id = 0;
+		std::string Path;
+	};
 
+	static size_t Stripe_Index(uint64_t id);
+
+	void Scan_Existing_Locked(std::vector<EvictedFile> & to_delete);
+	void Evict_For_Size_Locked(uint64_t incoming_bytes, uint64_t keep_id, bool inserting_new, std::vector<EvictedFile> & to_delete);
+	void Remove_Entry_Locked(uint64_t id, std::vector<EvictedFile> * to_delete);
+
+	// Lock order invariant: acquire at most one StripeLocks[i] before Mutex, never the reverse.
+	mutable std::array<std::mutex, STRIPE_COUNT> StripeLocks;
 	mutable std::mutex Mutex;
+	std::condition_variable DrainCv;
 	bool Initialized = false;
 	bool DirCreated = false;
 	std::string CacheDir;
@@ -71,6 +88,10 @@ private:
 	uint64_t MaxBytes = DEFAULT_MAX_BYTES;
 	uint64_t TotalBytes = 0;
 	uint64_t AccessSeq = 0;
+	uint64_t Epoch = 0;
+	uint64_t EntryGen = 0;
+	uint64_t TempSeq = 0;
+	uint32_t ActiveOps = 0;
 	uint64_t Hits = 0;
 	uint64_t Misses = 0;
 	uint64_t Writes = 0;

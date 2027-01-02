@@ -76,6 +76,39 @@ namespace CrowdMath {
 		return base * (rain ? 0.96f : 0.80f);
 	}
 
+	constexpr float Pedestrian_Speed_Crosswalk(float base, bool fleeing, bool storm, bool rain, bool on_crosswalk)
+	{
+		float const spd = Pedestrian_Speed(base, fleeing, storm, rain);
+		return (!fleeing && on_crosswalk) ? (spd * 1.15f) : spd;
+	}
+
+	/// <summary>
+	/// Computes signed right-handed mesh-space head-glance angle (radians, clamped to [-0.65, +0.65])
+	/// from world facing (facing_x, facing_y) toward target offset (target_dx, target_dy).
+	/// World +Y points South while mesh yaw runs East (+X) toward North (-Y), so Y is negated
+	/// to match Infantry3D::Draw_Passerby and SimCrowd::Submit_Sim_Sprite.
+	/// </summary>
+	inline float Compute_Glance_Rad(float facing_x, float facing_y, float target_dx, float target_dy)
+	{
+		float const face_a = std::atan2(-facing_y, facing_x);
+		float const look_a = std::atan2(-target_dy, target_dx);
+		float diff = look_a - face_a;
+		while (diff > 3.14159265f) diff -= TWO_PI;
+		while (diff < -3.14159265f) diff += TWO_PI;
+		return std::clamp(diff, -0.65f, 0.65f);
+	}
+
+	/// <summary>
+	/// Chamfered octagonal footprint distance test (L1 <= r + 1 && Linf <= r) matching UrbanGeofence,
+	/// eliminating L-shaped AABB courtyard bleed in Tier-1 visual crowds.
+	/// </summary>
+	constexpr bool Point_In_Chamfer_Footprint(int cx, int cy, int min_x, int min_y, int max_x, int max_y, int radius)
+	{
+		int const dx = (cx < min_x) ? (min_x - cx) : ((cx > max_x) ? (cx - max_x) : 0);
+		int const dy = (cy < min_y) ? (min_y - cy) : ((cy > max_y) ? (cy - max_y) : 0);
+		return dx <= radius && dy <= radius && (dx + dy) <= (radius + 1);
+	}
+
 
 	struct WalkCycleState {
 		double Cycles = 0.0;
@@ -446,11 +479,30 @@ namespace CrowdMath {
 		if (env.IsSnowTheater || env.Snow > 0.25f) {
 			return env.Snow > 0.35f && seed < 0.25f;
 		}
-		if (env.Rain < 0.12f) {
+		// ~70% carry an umbrella with a staggered per-seed onset band [0.10 .. 0.28] (~100..279/1024).
+		if (seed < 0.0f || seed >= 0.70f) {
 			return false;
 		}
-		float const adopt = Smoothstep(0.10f, 0.38f, env.Rain);
-		return seed < (0.35f + 0.58f * adopt);
+		float const onset = 0.09765625f + (seed / 0.70f) * 0.17578125f;
+		return env.Rain >= onset;
+	}
+
+	inline bool Should_Carry_Umbrella_Seeded(EnvironmentState const & env, uint32_t seed_u)
+	{
+		if (Is_Ion_Danger(env)) {
+			return false;
+		}
+		int const rain_1024 = std::clamp(static_cast<int>(env.Rain * 1024.0f + 0.5f), 0, 1024);
+		int const snow_1024 = std::clamp(static_cast<int>(env.Snow * 1024.0f + 0.5f), 0, 1024);
+		int const owner_roll = static_cast<int>(Hash_U32(seed_u ^ 0xA1B2C3D4u) % 100u);
+		if (env.IsSnowTheater || snow_1024 > 256) {
+			return snow_1024 > 360 && owner_roll < 25;
+		}
+		if (owner_roll >= 70) {
+			return false;
+		}
+		int const threshold = 100 + static_cast<int>(Hash_U32(seed_u ^ 0x554D4231u) % 180u);
+		return rain_1024 >= threshold;
 	}
 
 	inline float Activity_Multiplier(EnvironmentState const & env, float commercial_share)
@@ -523,9 +575,23 @@ namespace CrowdMath {
 			is_subway = true;
 			return 10u;
 		}
-		if (Starts_With_NoCase(ini_name, "TKSTN")) {
+		if (Starts_With_NoCase(ini_name, "TKTERM")) {
+			is_commercial = true;
+			return 10u;
+		}
+		if (Starts_With_NoCase(ini_name, "TKSTN") || Starts_With_NoCase(ini_name, "JPSTNG")) {
 			is_commercial = true;
 			return 9u;
+		}
+		if (Starts_With_NoCase(ini_name, "TKCONC")) {
+			is_commercial = true;
+			return 8u;
+		}
+		if (Starts_With_NoCase(ini_name, "TKMIC1")
+			|| Starts_With_NoCase(ini_name, "TKMIC2")
+			|| Starts_With_NoCase(ini_name, "TKMIC3")) {
+			is_commercial = true;
+			return 5u;
 		}
 		if (Starts_With_NoCase(ini_name, "TKARC") || Starts_With_NoCase(ini_name, "TKPLZ")
 			|| Starts_With_NoCase(ini_name, "TKDPT") || Starts_With_NoCase(ini_name, "TKZAK")
@@ -1000,6 +1066,9 @@ namespace CrowdMath {
 			return UZONE_INDUSTRIAL;
 		}
 		if (Starts_With_NoCase(ini_name, "TKSTN")
+			|| Starts_With_NoCase(ini_name, "JPSTNG")
+			|| Starts_With_NoCase(ini_name, "TKTERM")
+			|| Starts_With_NoCase(ini_name, "TKCONC")
 			|| Starts_With_NoCase(ini_name, "TKSUBW")
 			|| Starts_With_NoCase(ini_name, "TKATRM")
 			|| Starts_With_NoCase(ini_name, "TKACNC")
@@ -1028,6 +1097,8 @@ namespace CrowdMath {
 			return UZONE_NIGHTLIFE;
 		}
 		if (Starts_With_NoCase(ini_name, "TKKNB")
+			|| Starts_With_NoCase(ini_name, "TKMIC2")
+			|| Starts_With_NoCase(ini_name, "TKMIC3")
 			|| Starts_With_NoCase(ini_name, "TKSHT")
 			|| Starts_With_NoCase(ini_name, "TKDPT")
 			|| Starts_With_NoCase(ini_name, "TKSUPR")
@@ -1095,6 +1166,69 @@ namespace CrowdMath {
 					wi = (wi * 3u + 1u) / 2u;
 				}
 			}
+			w[i] = wi;
+			total += wi;
+		}
+		if (total == 0u) {
+			return TPERS_RESIDENT;
+		}
+		uint32_t const pick = Hash_U32(seed_u ^ 0x544B5052u) % total;
+		uint32_t acc = 0u;
+		for (uint8_t i = 0u; i < TPERS_COUNT; ++i) {
+			acc += w[i];
+			if (pick < acc) {
+				return static_cast<TokyoPersona>(i);
+			}
+		}
+		return TPERS_RESIDENT;
+	}
+
+	/// <summary>
+	/// Lockstep diurnal Tokyo profession selector driven by IonStormClass::Sim_Hour_Minutes() (0..1439).
+	/// </summary>
+	inline TokyoPersona Pick_Tokyo_Persona_Diurnal(UrbanZone zone, int hour_minutes, uint32_t seed_u)
+	{
+		static constexpr uint8_t WEIGHTS[UZONE_COUNT][TPERS_COUNT] = {
+			/* GENERAL    */ { 16, 15, 22, 11,  9,  4,  3,  6,  4,  4,  1,  4,  1 },
+			/* CORPORATE  */ { 34, 30,  6,  3,  6,  2,  3,  8,  2,  4,  0,  2,  0 },
+			/* TRANSIT    */ { 24, 21, 10, 12,  4,  1, 19,  3,  1,  3,  0,  2,  0 },
+			/* RETAIL     */ { 12, 17, 20, 12, 24,  5,  2,  5,  1,  1,  0,  1,  0 },
+			/* NIGHTLIFE  */ { 25, 16, 18,  4,  7, 26,  1,  1,  0,  1,  0,  1,  0 },
+			/* CAMPUS     */ {  9, 10, 20, 44,  7,  2,  3,  3,  0,  1,  0,  1,  0 },
+			/* POSTAL     */ { 14, 12, 10,  4,  4,  1,  2, 42,  5,  4,  0,  2,  0 },
+			/* INDUSTRIAL */ {  8,  5,  6,  1,  2,  1,  2,  9, 40, 23,  1,  2,  0 },
+			/* UTILITY    */ { 10,  8,  6,  1,  2,  0,  3,  4, 18, 45,  1,  2,  0 },
+			/* POLICE     */ { 13, 12, 14,  6,  5,  2,  2,  3,  2,  2,  1, 37,  1 },
+			/* FIRE       */ { 10,  9, 13,  5,  4,  2,  1,  2,  3,  4, 36,  2,  9 },
+			/* MEDICAL    */ { 12, 16, 16,  6,  5,  1,  2,  2,  1,  2,  2,  2, 33 }
+		};
+
+		int const m = std::clamp(hour_minutes, 0, 1439);
+		bool const morning_rush = (m >= 420 && m < 570);
+		bool const evening_rush = (m >= 990 && m < 1200);
+		bool const evening = (m >= 1140 && m < 1380);
+		bool const late_night = (m >= 1320 || m < 330);
+		bool const school_hours = (m >= 450 && m < 540) || (m >= 900 && m < 1050);
+
+		uint8_t const z = (static_cast<uint8_t>(zone) < UZONE_COUNT) ? static_cast<uint8_t>(zone) : 0u;
+		uint32_t w[TPERS_COUNT];
+		uint32_t total = 0u;
+		for (uint8_t i = 0u; i < TPERS_COUNT; ++i) {
+			uint32_t mod = 100u;
+			if (i == TPERS_SALARYMAN || i == TPERS_OFFICE_LADY) {
+				mod = (morning_rush || evening_rush) ? 150u : (late_night ? 55u : 100u);
+			} else if (i == TPERS_STUDENT) {
+				mod = school_hours ? 155u : (late_night ? 20u : 95u);
+			} else if (i == TPERS_SHOP_CLERK || i == TPERS_CHEF) {
+				mod = evening ? 145u : (late_night ? 130u : 100u);
+			} else if (i == TPERS_STATION_STAFF) {
+				mod = (morning_rush || evening_rush) ? 140u : 100u;
+			} else if (i == TPERS_POSTAL) {
+				mod = late_night ? 40u : ((m >= 540 && m < 960) ? 130u : 90u);
+			} else if (i == TPERS_MAINTENANCE || i == TPERS_POLICE) {
+				mod = late_night ? 145u : 100u;
+			}
+			uint32_t const wi = (static_cast<uint32_t>(WEIGHTS[z][i]) * mod + 50u) / 100u;
 			w[i] = wi;
 			total += wi;
 		}

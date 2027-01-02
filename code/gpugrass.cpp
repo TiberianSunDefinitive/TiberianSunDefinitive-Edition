@@ -11,6 +11,7 @@
 #include "globals.h"
 #include "house.h"
 #include "infantry.h"
+#include "observerzoom.h"
 #include "overlay.hh"
 #include "renderinterp.h"
 #include "smudge.hh"
@@ -72,6 +73,8 @@ std::unordered_map<uint32_t, Trail> _Trails;
 int _DirtyX0 = INT_MAX, _DirtyY0 = INT_MAX, _DirtyX1 = -1, _DirtyY1 = -1;
 bool _FieldFull = true;
 double _LastSeconds = -1.0;
+float _SmoothBlades = -1.0f;
+double _LastSubmitSeen = -1.0;
 
 void Dirty(int x, int y)
 {
@@ -316,6 +319,8 @@ void GpuGrass_Shutdown(void)
 	std::vector<uint8_t>().swap(_Field);
 	_Trails.clear();
 	_LastSeconds = -1.0;
+	_SmoothBlades = -1.0f;
+	_LastSubmitSeen = -1.0;
 	_Ready = false;
 }
 
@@ -417,17 +422,43 @@ void GpuGrass_Submit(GpuGrassFrame const & f)
 	float const * g = f.Ground;
 	float const * gr = f.Grass;
 	bool const calm = gr[3] > 0.5f;
-	// Base density on visible diamond area so scrolling across a grass boundary leaves existing blades in place.
+	// Smooth zoom density fade: compute visible diamond area from continuous shown zoom (Camera_Zoom)
+	// instead of jumping discretely when Camera_Buffer_Zoom resizes TactW*TactH, and slew-limit blade count
+	// + fractional density uniform (preserving bit-exact 1x steady state with zero shader changes).
 	int const cell_area = ISO_TILE_PIXEL_W * ISO_TILE_PIXEL_H / 2;
-	int const cells = std::max(1, f.TactW * f.TactH / cell_area);
-	int const blades = std::clamp(120000 / cells, 12, int(GL::BLADES_PER_CELL));
+	float const shown_zoom = std::max(1.0f, Camera_Zoom());
+	float const buf_zoom = std::max(1.0f, Camera_Buffer_Zoom());
+	float const zoom_ratio = buf_zoom / shown_zoom;
+	float const continuous_cells = std::max(1.0f,
+		static_cast<float>(f.TactW) * static_cast<float>(f.TactH) * (zoom_ratio * zoom_ratio) / static_cast<float>(cell_area));
+	bool const at_rest = std::fabs(shown_zoom - buf_zoom) < 1.0e-3f;
+	int const rest_cells = std::max(1, f.TactW * f.TactH / cell_area);
+	float const target_blades = at_rest
+		? static_cast<float>(std::clamp(120000 / rest_cells, 12, int(GL::BLADES_PER_CELL)))
+		: std::clamp(120000.0f / continuous_cells, 12.0f, static_cast<float>(GL::BLADES_PER_CELL));
+	double const seen_now = RenderInterp::Seen_Seconds();
+	if (_SmoothBlades < 0.0f || _LastSubmitSeen < 0.0 || seen_now < _LastSubmitSeen || (seen_now - _LastSubmitSeen) > 1.0) {
+		_SmoothBlades = target_blades;
+	} else {
+		float const dt = static_cast<float>(std::clamp(seen_now - _LastSubmitSeen, 0.0, 0.25));
+		float const max_step = 48.0f * dt;
+		float const delta = target_blades - _SmoothBlades;
+		if (std::fabs(delta) <= max_step) {
+			_SmoothBlades = target_blades;
+		} else {
+			_SmoothBlades += (delta > 0.0f ? max_step : -max_step);
+		}
+	}
+	_LastSubmitSeen = seen_now;
+	int const blades = std::clamp(static_cast<int>(std::ceil(_SmoothBlades - 1.0e-4f)), 12, int(GL::BLADES_PER_CELL));
+	float const density = GL::DENSITY * std::clamp(_SmoothBlades / static_cast<float>(blades), 0.5f, 1.0f);
 	float const p[UNIFORM_ROWS * 4] = {
 		f.TacX, f.TacY, float(blades), calm ? 1.0f : 0.0f,
 		g[1], g[2], g[3], g[13],						// Wind x, y, storm, band phase.
 		g[16], g[14], g[19], g[26],						// Band wave number, gust speed, gust scale, band warp.
 		gr[16], gr[17], gr[18], gr[19],					// Clump size, outward, own slant, wind push.
 		gr[22], gr[23], g[10], g[11],					// Phase spread, storm push, light x, light y.
-		GL::HEIGHT_MIN, GL::HEIGHT_MAX, GL::LEAN_PX, GL::DENSITY,
+		GL::HEIGHT_MIN, GL::HEIGHT_MAX, GL::LEAN_PX, density,
 		f.AtlasInvW, f.AtlasInvH, f.LutInvW, f.LutInvH,
 		f.ColourRow, g[24], GL::OWN_SCATTER, g[0],		// Colour row, green lo, own scatter, clock.
 		GL::ROOT_TONE, GL::TIP_TONE, GL::LIT_SIDE, g[4] * GL::NIGHT_CALM,

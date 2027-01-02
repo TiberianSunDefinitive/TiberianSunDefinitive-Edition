@@ -847,7 +847,7 @@ inline bool My_In_Radar(Cell const &cell)
 bool Do_Random_Map(HWND, bool (*callback)());
 
 // Raise whenever the generator's output for a given seed changes, so cached previews of generated maps are rebuilt.
-int const RMG_OUTPUT_REVISION = 40;
+int const RMG_OUTPUT_REVISION = 41;
 
 // Generates the map RandomMapGen.SeedData describes and writes its full-colour preview with start
 // markers to path (MapPreviewClass::Write_Raw). Nothing else is written; RandMap.img and the rmcache stay as they were.
@@ -1006,6 +1006,25 @@ bool RMG_Is_Planned_Rail(Cell const & cell);
 bool RMG_Is_By_Planned_Rail(Cell const & cell);
 void RMG_Hold_Rail_Ground(bool is_held);
 bool RMG_Can_Road_Cross_Rail(Cell const & cell, int side);
+
+// Trackside station/yard lots reserved during RMG_Generate_Tokyo_City for atomic stamping after RMG_Lay_Rails succeeds.
+struct RMG_Tokyo_Rail_Lot
+{
+	int X = 0;
+	int Y = 0;
+	int W = 0;
+	int H = 0;
+	int TrackX = 0;
+	int TrackY = 0;
+	int TrackLen = 0;
+	int Apron = 0;
+	bool IsEastWest = true;		// true = E-W track, lot on +Y (Facing S); false = N-S track, lot on +X (Facing E)
+	bool IsYard = false;		// false = station (Apron 0), true = depot/freight yard (Apron 1)
+	int Group = 0;
+};
+std::vector<RMG_Tokyo_Rail_Lot> const & RMG_Tokyo_Reserved_Rail_Lots(void);
+bool RMG_Is_Tokyo_Crossing_Corner(int x, int y);
+bool RMG_Is_Tokyo_Rail_Lot_Cell(int x, int y);
 
 // The cliff or the ground that a mouth of a tunnel took the place of, and all cells that the tunnels need as they are.
 struct RMGGroundStruct

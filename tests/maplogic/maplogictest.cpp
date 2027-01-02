@@ -1828,6 +1828,51 @@ void Test_Speed_700_Triggers()
 #endif
 }
 
+void Test_Action_140_Change_House_Color()
+{
+	// S-02: TACTION_CHANGE_HOUSE_COLOR (140) is registered in MapCatalog with color-scheme parameter in slot 2.
+	MapCatalog::Entry const * act = MapCatalog::Action(140);
+	Check(act != nullptr, "MapCatalog::Action(140) is registered");
+	if (act != nullptr) {
+		Check(act->Id == 140, "Action 140 has Id 140");
+		Check(!act->Dead, "Action 140 is active (not Dead)");
+		Check(act->Code == 0, "Action 140 uses PARAM_CODE_OTHER (0)");
+		Check(act->Params.size() == 1, "Action 140 has 1 parameter");
+		if (act->Params.size() == 1) {
+			Check(act->Params[0].Slot == 2, "Action 140 color parameter sits in slot 2");
+			Check(act->Params[0].Kind == MapCatalog::Value::COLOUR_NAME, "Action 140 parameter kind is COLOUR_NAME");
+		}
+	}
+	Check(MapCatalog::Actions().size() == 141, "MapCatalog::Actions() holds 141 actions (0..140)");
+	Check(MapCatalog::Action(141) == nullptr, "Out-of-range Action(141) returns null");
+
+	// Round-trip a trigger carrying Action 140 through MapLogic::Map without altering tokens.
+	std::string const raw =
+		"[Houses]\r\n"
+		"0=GDI\r\n"
+		"1=Nod\r\n\r\n"
+		"[Triggers]\r\n"
+		"01000000=GDI,<none>,Recolor GDI,0,1,1,1,0\r\n\r\n"
+		"[Events]\r\n"
+		"01000000=1,8,0,0\r\n\r\n"
+		"[Actions]\r\n"
+		"01000000=1,140,0,NeonPink,0,0,0,0,A\r\n";
+
+	Document doc(raw);
+	Map map(doc, {});
+	auto trig = map.Get_Trigger("01000000");
+	Check(trig.has_value() && trig->Actions.size() == 1, "Trigger with action 140 parses");
+	if (trig && trig->Actions.size() == 1) {
+		Check(trig->Actions[0].Id() == 140 && trig->Actions[0].Get(1) == "0" && trig->Actions[0].Get(2) == "NeonPink",
+			"Action 140 tokens preserved on read");
+		trig->Actions[0].Set(2, "LightBlue");
+		Check(map.Put(*trig), "Put updates action 140 color");
+		auto trig2 = map.Get_Trigger("01000000");
+		Check(trig2.has_value() && trig2->Actions.size() == 1 && trig2->Actions[0].Get(2) == "LightBlue",
+			"Action 140 updated color round-trips cleanly");
+	}
+}
+
 void Test_Corpus()
 {
 #ifdef _MSC_VER
@@ -2067,6 +2112,7 @@ int main()
 	Test_Waypoints_CellTags_Objects_And_Formats();
 	Test_Skirmish_And_Base_Houses();
 	Test_Refusals();
+	Test_Action_140_Change_House_Color();
 	Test_Speed_700_Triggers();
 	Test_Corpus();
 	std::printf("MapLogic: %d checks passed, %d failed.\n", Passed, Failures);

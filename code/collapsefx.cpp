@@ -50,6 +50,7 @@
 #include "cfxfragment.h"
 #include "gpulight.h"
 #include "gpumaterial.h"
+#include "gpumesh.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
 #include "hdpictures.h"
@@ -78,6 +79,7 @@
 #include "unittype.h"
 #include "vanimtype.h"
 #include "vehicle3d.h"
+#include "voxmeta.h"
 #include "voxdrsys.h"
 #include "voxel.h"
 #include "wallrisemath.h"
@@ -4645,10 +4647,14 @@ bool Draw_Hmec_Model(VehicleDeath const & d, float t, int brightness, float dama
 void Draw_Hmec_Death(VehicleDeath const & d, ConvertClass & convert, float t, float now,
 	VehicleDeathMath::HuskTimelineState const & hs)
 {
-	if (d.HullData == nullptr || d.HullData->VoxLib == nullptr || !hs.Visible) {
+	if (!hs.Visible) {
 		return;
 	}
-	VoxelLibrary * voxlib = d.HullData->VoxLib;
+	bool const has_vox = d.HullData != nullptr && d.HullData->VoxLib != nullptr && !d.HullData->VoxLib->Load_Failed();
+	if (!has_vox && d.Model.Name[0] == '\0') {
+		return;
+	}
+	VoxelLibrary * voxlib = has_vox ? d.HullData->VoxLib : nullptr;
 	unsigned int const lucent = Dissolve_Translucent_Flag(hs.DissolveFraction);
 	int const bright = Dissolve_Brightness(d.Brightness, hs.DissolveFraction);
 	float const dmg = 0.85f + 0.50f * hs.CharFactor;
@@ -4657,7 +4663,7 @@ void Draw_Hmec_Death(VehicleDeath const & d, ConvertClass & convert, float t, fl
 	bool const as_model = Draw_Hmec_Model(d, t, bright, dmg, hs.DissolveFraction, sink_px * 12);
 
 	bool slam_pulse = false;
-	for (int l = 0; l < d.HmecLayerCount && l < static_cast<int>(voxlib->Get_Layer_Count()); l++) {
+	for (int l = 0; l < d.HmecLayerCount && (!has_vox || l < static_cast<int>(voxlib->Get_Layer_Count())); l++) {
 		HmecLayerSnap const & snap = d.HmecLayers[l];
 		VehicleDeathMath::HmecLayerPose const lp = VehicleDeathMath::Evaluate_Hmec_Layer(snap.Role, t, d.Seed);
 		slam_pulse = slam_pulse || lp.SlamImpactWindow;
@@ -4688,7 +4694,7 @@ void Draw_Hmec_Death(VehicleDeath const & d, ConvertClass & convert, float t, fl
 			hclip = Intersect(hclip, Rect(TacticalRect.X, TacticalRect.Y, TacticalRect.Width, std::max(0, cut_row - TacticalRect.Y)));
 		}
 
-		if (!as_model) {
+		if (!as_model && has_vox) {
 			Draw_Voxel_At(d.HullData, l, 0, world_layer, layer_pos, hclip, convert, bright, true, d.Center,
 				d.Seed + 70u + static_cast<uint32_t>(l), dmg, lucent, &identity, hs.DissolveFraction);
 		}
@@ -5608,30 +5614,56 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 		} else {
 			d.HullData = &type.Voxel;
 		}
-		if (d.HullData == nullptr || d.HullData->VoxLib == nullptr || d.HullData->VoxLib->Load_Failed()) {
-			return;
+		bool const has_hull_vox = d.HullData != nullptr && d.HullData->VoxLib != nullptr && !d.HullData->VoxLib->Load_Failed();
+		if (!has_hull_vox) {
+			d.HullData = nullptr;
 		}
-		if (d.HullData->MotLib != nullptr && d.HullData->MotLib->Get_Frame_Count() > 0) {
-			d.HullFrame = ReverseMove::Walk_Frame(unit.TotalFramesWalked, 2 * d.HullData->MotLib->Get_Frame_Count()) / 2;
+		int const live_frames = (has_hull_vox && d.HullData->MotLib != nullptr && !d.HullData->MotLib->Load_Failed())
+			? d.HullData->MotLib->Get_Frame_Count() : 0;
+		int const mot_frames = VoxMeta::Resolve_Hva_Frames(live_frames, VoxMeta::Global().Find(type.Graphic_Name()));
+		if (mot_frames > 0) {
+			d.HullFrame = ReverseMove::Walk_Frame(unit.TotalFramesWalked, 2 * mot_frames) / 2;
 		}
 
-		// Snapshot HMEC multi-layer hierarchy roles & HVA matrices.
+		// Snapshot HMEC multi-layer hierarchy roles from live voxel or .TSM nodes.
 		if (d.Archetype == UnitArchetype::VoxelMech) {
-			VoxelLibrary * voxlib = d.HullData->VoxLib;
-			MotionLibrary * motlib = d.HullData->MotLib;
-			unsigned const lcount = std::min(static_cast<unsigned>(MAX_HMEC_LAYERS), voxlib->Get_Layer_Count());
-			int const mf = (motlib != nullptr && motlib->Get_Frame_Count() > 0) ? (d.HullFrame % motlib->Get_Frame_Count()) : 0;
-			d.HmecLayerCount = static_cast<int>(lcount);
-			for (unsigned l = 0; l < lcount; l++) {
-				VoxelLibrary::LayerInfoStruct const & li = voxlib->Get_Layer_Info(static_cast<int>(l), 0);
-				Matrix3D const hmtx = (motlib != nullptr) ? motlib->Get_Layer_Matrix(l, mf) : Matrix3D(true);
-				Vector3 const center_l = hmtx * voxlib->Get_Bounding_Box_Center(static_cast<int>(l), 0);
-				float const hx = std::fabs(li.BoxCorner[VOXEL_BOUNDS_TFR].X - li.BoxCorner[VOXEL_BOUNDS_BBL].X) * 0.5f;
-				float const hy = std::fabs(li.BoxCorner[VOXEL_BOUNDS_TFR].Y - li.BoxCorner[VOXEL_BOUNDS_BBL].Y) * 0.5f;
-				float const hz = std::fabs(li.BoxCorner[VOXEL_BOUNDS_TFR].Z - li.BoxCorner[VOXEL_BOUNDS_BBL].Z) * 0.5f;
-				d.HmecLayers[l].HvaMatrix = hmtx;
-				d.HmecLayers[l].Pivot = center_l;
-				d.HmecLayers[l].Role = VehicleDeathMath::Classify_Hmec_Layer(center_l.X, center_l.Y, center_l.Z, hx, hy, hz);
+			if (has_hull_vox) {
+				VoxelLibrary * voxlib = d.HullData->VoxLib;
+				MotionLibrary * motlib = d.HullData->MotLib;
+				unsigned const lcount = std::min(static_cast<unsigned>(MAX_HMEC_LAYERS), voxlib->Get_Layer_Count());
+				int const mf = (motlib != nullptr && motlib->Get_Frame_Count() > 0) ? (d.HullFrame % motlib->Get_Frame_Count()) : 0;
+				d.HmecLayerCount = static_cast<int>(lcount);
+				for (unsigned l = 0; l < lcount; l++) {
+					VoxelLibrary::LayerInfoStruct const & li = voxlib->Get_Layer_Info(static_cast<int>(l), 0);
+					Matrix3D const hmtx = (motlib != nullptr) ? motlib->Get_Layer_Matrix(l, mf) : Matrix3D(true);
+					Vector3 const center_l = hmtx * voxlib->Get_Bounding_Box_Center(static_cast<int>(l), 0);
+					float const hx = std::fabs(li.BoxCorner[VOXEL_BOUNDS_TFR].X - li.BoxCorner[VOXEL_BOUNDS_BBL].X) * 0.5f;
+					float const hy = std::fabs(li.BoxCorner[VOXEL_BOUNDS_TFR].Y - li.BoxCorner[VOXEL_BOUNDS_BBL].Y) * 0.5f;
+					float const hz = std::fabs(li.BoxCorner[VOXEL_BOUNDS_TFR].Z - li.BoxCorner[VOXEL_BOUNDS_BBL].Z) * 0.5f;
+					d.HmecLayers[l].HvaMatrix = hmtx;
+					d.HmecLayers[l].Pivot = center_l;
+					d.HmecLayers[l].Role = VehicleDeathMath::Classify_Hmec_Layer(center_l.X, center_l.Y, center_l.Z, hx, hy, hz);
+				}
+			} else {
+				int node_count = 0;
+				int parents[GpuMeshPose::RIG_NODES_MAX] = {};
+				float pivots[GpuMeshPose::RIG_NODES_MAX][3] = {};
+				char const * names[GpuMeshPose::RIG_NODES_MAX] = {};
+				if (GpuMesh_Node_List(type.Graphic_Name(), node_count, parents, pivots, names) && node_count > 0) {
+					float lo[3] = { -10.0f, -10.0f, -10.0f };
+					float hi[3] = { 10.0f, 10.0f, 10.0f };
+					GpuMesh_Bounds(type.Graphic_Name(), lo, hi);
+					float const hx = std::fabs(hi[0] - lo[0]) * 0.5f;
+					float const hy = std::fabs(hi[1] - lo[1]) * 0.5f;
+					float const hz = std::fabs(hi[2] - lo[2]) * 0.5f;
+					int const lcount = std::min(static_cast<int>(MAX_HMEC_LAYERS), node_count);
+					d.HmecLayerCount = lcount;
+					for (int l = 0; l < lcount; ++l) {
+						d.HmecLayers[l].HvaMatrix = Matrix3D(true);
+						d.HmecLayers[l].Pivot = Vector3(pivots[l][0], pivots[l][1], pivots[l][2]);
+						d.HmecLayers[l].Role = VehicleDeathMath::Classify_Hmec_Layer(pivots[l][0], pivots[l][1], pivots[l][2], hx, hy, hz);
+					}
+				}
 			}
 		}
 
@@ -5670,6 +5702,9 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 			d.TurretWz = (CollapseMath::Hash01(d.Seed, 36u) * 2.0f - 1.0f) * 5.0f;
 		}
 		Vehicle3D::Take_Wreck(unit, d.HullMatrix, d.Pos, d.HasTurret, d.TurretOffX, d.TurretYawRad, d.IsWater, d.Model);
+		if (!has_hull_vox && d.Model.Name[0] == '\0') {
+			return;
+		}
 	} else if (!Vehicle3D::Take_Walker_Wreck(unit, d.Pos, (CollapseMath::Hash01(d.Seed, 81u) < 0.5f) ? -1.0f : 1.0f,
 		CollapseMath::Hash01(d.Seed, 85u), CollapseMath::Hash01(d.Seed, 82u), d.Model)) {
 		// The old picture, for a walker without a model.
@@ -5935,7 +5970,8 @@ void CollapseFX::Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeCl
 		return;
 	}
 	AircraftTypeClass const & type = *aircraft.Class;
-	if (!type.IsVoxel || type.Voxel.VoxLib == nullptr || type.Voxel.VoxLib->Load_Failed()) {
+	bool const has_vox = type.Voxel.VoxLib != nullptr && !type.Voxel.VoxLib->Load_Failed();
+	if (!type.IsVoxel || (!has_vox && !Vehicle3D::Has_Candidate(type))) {
 		Ambience::On_Aircraft_Crash_Impact(static_cast<unsigned>(aircraft.ID), center, 0);
 		return;
 	}
@@ -5979,9 +6015,13 @@ void CollapseFX::Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeCl
 		d.FallPitch = pitch - VehicleDeathMath::Evaluate_Aircraft_Skid_Breakup(0.0f, d.Seed, d.ForwardSpeedLep).PitchRad;
 		d.FallRoll = VehicleDeathMath::Roll_Left_To_Upright(roll);
 	}
-	d.HullData = &type.Voxel;
+	d.HullData = has_vox ? &type.Voxel : nullptr;
 	d.HullFrame = 0;
 	Vehicle3D::Take_Wreck(aircraft, d.HullMatrix, d.Pos, false, 0.0f, 0.0f, false, d.Model);
+	if (!has_vox && d.Model.Name[0] == '\0') {
+		Ambience::On_Aircraft_Crash_Impact(static_cast<unsigned>(aircraft.ID), center, 0);
+		return;
+	}
 
 	if (!d.IsWater) {
 		VoxelAnimTypeClass const * piece_type = Find_Scrap_Type("PIECE");

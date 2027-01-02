@@ -14,6 +14,7 @@
 
 #include <cstdio>
 
+#include "aibase.h"
 #include "aitarget.h"
 
 namespace {
@@ -176,6 +177,39 @@ void Test_Possible_Starts()
 	Check(!AITarget::Scout_All_Starts(false, false, false, true, true), "Horde Defence Versus, switch off: as before");
 }
 
+void Test_Urban_Garrison_Opportunity()
+{
+	// GHOST (Occupier=no, Assaulter=yes): never enters empty neutral buildings (entry 1), DOES breach enemy garrisons (entry 2).
+	Check(AIBase::Garrison_Opportunity_Action(false, true, 1, true, false, false) == 0,
+		"GHOST (Assaulter-only) never enters empty neutral building");
+	Check(AIBase::Garrison_Opportunity_Action(false, true, 2, true, false, false) == 2,
+		"GHOST (Assaulter-only) breaches nearby enemy-garrisoned building");
+
+	// E2 (Occupier=yes, Assaulter=yes): breaches enemy garrisons (2) and enters safe cover buildings (1).
+	Check(AIBase::Garrison_Opportunity_Action(true, true, 2, true, false, false) == 2,
+		"E2 (Occupier+Assaulter) breaches enemy-garrisoned building");
+	Check(AIBase::Garrison_Opportunity_Action(true, true, 1, true, false, false) == 1,
+		"E2 takes cover in healthy, non-burning, non-rail-adjacent building");
+
+	// E1/E3 (Occupier=yes, Assaulter=no): never breaches (0); skips burning, rail-adjacent, or yellow-damaged buildings.
+	Check(AIBase::Garrison_Opportunity_Action(true, false, 2, true, false, false) == 0,
+		"E1/E3 (Occupier-only) cannot breach enemy garrison");
+	Check(AIBase::Garrison_Opportunity_Action(true, false, 1, true, false, false) == 1,
+		"E1/E3 enters healthy safe neutral/friendly building");
+	Check(AIBase::Garrison_Opportunity_Action(true, false, 1, true, true, false) == 0,
+		"skips actively burning building for garrison cover");
+	Check(AIBase::Garrison_Opportunity_Action(true, false, 1, true, false, true) == 0,
+		"skips rail-adjacent building for garrison cover");
+	Check(AIBase::Garrison_Opportunity_Action(true, false, 1, false, false, false) == 0,
+		"skips damaged building below yellow health for garrison cover");
+	Check(AIBase::Garrison_Opportunity_Action(true, true, 0, true, false, false) == 0,
+		"refused entry_type 0 produces no action");
+
+	// Passive-owner exclusion matches AITarget::Enemy_Candidate in skirmish while leaving campaign identical.
+	Check(!AIBase::Active_Enemy_Owner(false, true, false) && AIBase::Active_Enemy_Owner(false, true, true),
+		"passive owner excluded in skirmish, preserved in campaign");
+}
+
 }
 
 
@@ -187,6 +221,7 @@ int main()
 	Test_Scout_Ground();
 	Test_Scout_Claim();
 	Test_Possible_Starts();
+	Test_Urban_Garrison_Opportunity();
 
 	if (Failures != 0) {
 		std::printf("%d check(s) failed\n", Failures);

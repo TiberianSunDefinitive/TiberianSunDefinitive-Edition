@@ -1013,6 +1013,10 @@ constexpr Param kActionParams_138[] = {
 	{2, Value::SOUND, "Sound", "Sound effect to attach.", {}, false, false, false},
 };
 
+constexpr Param kActionParams_140[] = {
+	{2, Value::COLOUR_NAME, "Color", "Color scheme for the trigger house.", {}, false, false, false},
+};
+
 constexpr Entry kActions[] = {
 	{0, "No action", "Does nothing.", {}, 0, true},
 	{1, "Winner is", "Declares the chosen house the winner and ends the mission.", kActionParams_1, 0, false},
@@ -1154,6 +1158,7 @@ constexpr Entry kActions[] = {
 	{137, "Stop sounds at waypoint", "Stops trigger sounds playing at the chosen waypoint.", kActionParams_137, 0, false},
 	{138, "Attach sound", "Plays a sound effect that follows every attached object.", kActionParams_138, 6, false},
 	{139, "Detach sound", "Stops trigger sounds attached to this trigger's objects.", {}, 0, false},
+	{140, "Change house color", "Changes the trigger house's color scheme in place without transferring ownership.", kActionParams_140, 0, false},
 };
 
 constexpr Param kScriptParams_0[] = {

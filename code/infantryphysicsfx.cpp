@@ -454,7 +454,8 @@ namespace
 		}
 		ShapeSet const * const shape = static_cast<ShapeSet const *>(inf.Get_Image_Data());
 		ConvertClass * const conv = inf.Object_Converter();
-		if (shape == nullptr || conv == nullptr) {
+		bool const has_3d_body = Infantry3D::Has_Body(Infantry3D::Look_Of(inf));
+		if ((shape == nullptr && !has_3d_body) || (conv == nullptr && !has_3d_body)) {
 			return;
 		}
 		Corpse & corpse = *Add_Corpse(inf);
@@ -465,8 +466,8 @@ namespace
 		corpse.BledOnLand = under_hull || inf.Class->IsCyborg;
 		corpse.Life = life;
 		corpse.Shape = shape;
-		corpse.ShapeNum = inf.Render_Shape_Number();
-		corpse.RestShapeNum = Compute_Rest_Shape(inf, shape, corpse.ShapeNum);
+		corpse.ShapeNum = (shape != nullptr) ? inf.Render_Shape_Number() : 0;
+		corpse.RestShapeNum = (shape != nullptr) ? Compute_Rest_Shape(inf, shape, corpse.ShapeNum) : 0;
 		corpse.Converter = conv;
 
 		// The Flight's path, but slower: his limbs need the time. He turns over his middle, mostly forward, no two of them alike.
@@ -480,7 +481,9 @@ namespace
 			float const over = (0.08f + 0.05f * fast) * (0.7f + 0.6f * any(8)) * ((any(16) < 0.25f) ? -1.0f : 1.0f);
 			spin = Ragdoll::Vec{-speed.Y / fast * over, speed.X / fast * over, 0.16f * (any(24) - 0.5f)};
 		}
-		Infantry3D::Let_Go(corpse.Look, speed, spin, corpse.Doll);
+		if (!Infantry3D::Let_Go(corpse.Look, speed, spin, corpse.Doll) && shape == nullptr) {
+			_Corpses.erase(inf.Fetch_ID());
+		}
 	}
 
 	// He has died on his feet, or is run over, and the simulation has left its body: this one is drawn in its place, if he has a model.

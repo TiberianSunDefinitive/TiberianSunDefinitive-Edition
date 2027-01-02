@@ -20,6 +20,7 @@
 #include "gamemode.h"
 #include "globals.h"
 #include "isotype.h"
+#include "rmgcity.h"
 #include "rmghalfcliff.h"
 #include "rmgsymmetry.h"
 #include "scenario.h"
@@ -76,7 +77,8 @@ bool Is_Open_Ground(Cell const & cell)
 	CellClass const & ground = Map[cell];
 	return(ground.Is_Tile_Clear() && ground.Ramp == RAMP_NONE && ground.Overlay == OVERLAY_NONE && ground.Cell_Occupier() == NULL
 		&& !ground.IsUnderBridge && !ground.IsBridgeDeck && ground.Land_Type() != LAND_ROCK
-		&& ground.Height <= RMGHalfCliff::BASE_HEIGHT_MAX && MapRegionClass::CellData::Is_Not_Inviolate(cell));
+		&& ground.Height <= RMGHalfCliff::BASE_HEIGHT_MAX && MapRegionClass::CellData::Is_Not_Inviolate(cell)
+		&& !RMG_Is_By_Planned_Rail(cell) && !RMG_Is_Tokyo_Park_Cell(cell.X, cell.Y) && !RMG_Is_Tokyo_Reserved_Cell(cell.X, cell.Y));
 }
 
 
@@ -119,7 +121,8 @@ bool Is_Site_Open(Site & site, std::vector<unsigned char> const & open)
 				continue;
 			}
 			Cell const cell = site.At + Cell(x, y);
-			if (cell.X < 0 || cell.Y < 0 || cell.X >= MapCellStride || cell.Y >= MapCellStride || !open[cell.Y * MapCellStride + cell.X]) {
+			if (cell.X < 0 || cell.Y < 0 || cell.X >= MapCellStride || cell.Y >= MapCellStride || !open[cell.Y * MapCellStride + cell.X]
+				|| RMG_Is_By_Planned_Rail(cell) || RMG_Is_Tokyo_Park_Cell(cell.X, cell.Y) || RMG_Is_Tokyo_Reserved_Cell(cell.X, cell.Y)) {
 				return(false);
 			}
 			int const height = Map[cell].Height;
@@ -157,6 +160,17 @@ void Lay_Site(Site const & site, std::vector<unsigned char> & open)
 	using RMGHalfCliff::Set;
 
 	RMGHalfCliff::Plan const & plan = site.Plan;
+	for (int y = 0; y < plan.H; y++) {
+		for (int x = 0; x < plan.W; x++) {
+			if (!site.Ground[y * plan.W + x]) {
+				continue;
+			}
+			Cell const at = site.At + Cell(x, y);
+			if (RMG_Is_By_Planned_Rail(at) || RMG_Is_Tokyo_Park_Cell(at.X, at.Y) || RMG_Is_Tokyo_Reserved_Cell(at.X, at.Y)) {
+				return;
+			}
+		}
+	}
 	for (int y = 0; y < plan.H; y++) {
 		for (int x = 0; x < plan.W; x++) {
 			if (!site.Ground[y * plan.W + x]) {

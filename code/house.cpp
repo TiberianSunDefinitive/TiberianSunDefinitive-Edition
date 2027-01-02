@@ -148,6 +148,7 @@
 #include "aitacticsctl.h"
 // --- tactics-2441 ---
 // --- base-2442 ---
+#include "aibase.h"
 #include "aibasectl.h"
 // --- base-2442 end ---
 #include "upgradepreq.h"
@@ -222,6 +223,7 @@
 #include "padlimit.h"
 #include "quarry.h"
 #include "revent.h"
+#include "roadtraffic.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
@@ -245,6 +247,7 @@
 #include "teamfunds.h"
 #include "team.h"
 #include "techtype.h"
+#include "terrain.h"
 #include "tiberium.h"
 #include "tracker.h"
 #include "trigger.h"
@@ -3474,6 +3477,57 @@ bool HouseClass::Place_Object(RTTIType type, Cell const & cell)
 							Speak(VOX_DEPLOY);
 						}
 						return(false);
+					}
+
+					// Flush stopped neutral ambient cars/infantry off the footprint when they are the only obstacle
+					// blocking building placement on a quiet street (synced inside Place_Object / EventClass::PLACE).
+					if (tech->RTTI == RTTI_BUILDING && Session.Type != GAME_NORMAL && RoadTraffic::Is_Active()) {
+						BuildingTypeClass * btype = static_cast<BuildingClass *>(tech)->Class;
+						if (btype != NULL && btype->PowersUpBuilding.empty() && !btype->Legal_Placement(cell, this)) {
+							Cell const * occupy = btype->Occupy_List(true);
+							bool has_ambient_blocker = false;
+							bool has_other_blocker = false;
+							if (occupy != NULL) {
+								for (Cell const * ptr = occupy; *ptr != REFRESH_EOL; ++ptr) {
+									Cell const c = cell + *ptr;
+									if (!Map.In_Local_Radar(c)) {
+										has_other_blocker = true;
+										break;
+									}
+									CellClass const & cellref = Map[c];
+									if (cellref.Is_Clear_To_Build(btype->Speed, btype, this)) {
+										continue;
+									}
+									if (!cellref.Is_Clear_To_Build(btype->Speed, NULL, this)) {
+										has_other_blocker = true;
+										break;
+									}
+									bool cell_has_flushable = false;
+									for (ObjectClass const * occ = cellref.Cell_Occupier(false); occ != NULL; occ = occ->Next) {
+										if (Is_Ground_Cover(occ)) {
+											continue;
+										}
+										if ((occ->RTTI == RTTI_UNIT && RoadTraffic::Is_Managed_Unit(occ->Fetch_ID()))
+											|| (occ->RTTI == RTTI_INFANTRY && RoadTraffic::Is_Managed_Infantry(occ->Fetch_ID()))) {
+											has_ambient_blocker = true;
+											cell_has_flushable = true;
+										} else if (occ->Is_Foot() && occ->Owner_HouseClass() != NULL && occ->Owner_HouseClass()->Is_Ally(this)) {
+											cell_has_flushable = true;
+										} else {
+											has_other_blocker = true;
+											break;
+										}
+									}
+									if (has_other_blocker || !cell_has_flushable) {
+										has_other_blocker = true;
+										break;
+									}
+								}
+							}
+							if (has_ambient_blocker && !has_other_blocker) {
+								RoadTraffic::Flush_For_Placement(cell, btype->Width(), btype->Height(false));
+							}
+						}
 					}
 
 					// Own or allied units on the foundation are ordered off and the placement waits for them (buildplan.h).
@@ -9086,6 +9140,7 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 
 	// --- base-2442 ---
 	Cell layout_fallback(0, 0);
+	AIBase::LayoutReject layout_fallback_kind = AIBase::LayoutReject::NONE;
 	bool layout_skipped = false;
 	// --- base-2442 end ---
 
@@ -9099,8 +9154,12 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 		if (!AIBaseControl::Wants_Custom_Placement(this, buildingtype)) {
 			Cell planned = UrbanPlan::Place(this, buildingtype);
 			if (planned != Cell(0, 0)) {
-				if (AIBaseControl::Layout_Rejects_Placement(this, buildingtype, planned)) {
-					layout_fallback = planned;
+				AIBase::LayoutReject const reject = AIBaseControl::Layout_Reject_Kind(this, buildingtype, planned);
+				if (reject != AIBase::LayoutReject::NONE) {
+					if (AIBase::Better_Layout_Fallback(layout_fallback != Cell(0, 0), layout_fallback_kind, reject)) {
+						layout_fallback = planned;
+						layout_fallback_kind = reject;
+					}
 					layout_skipped = true;
 				} else {
 					return(planned);
@@ -9230,9 +9289,11 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 						if (buildingtype->Legal_Placement(pos, this)) {
 							// --- base-2442 ---
 							if (AIBaseControl::Placement_Height_Allowed(this, buildingtype, base_cell, pos, base_height) && Can_Build_Here(buildingtype, pos)) {
-								if (AIBaseControl::Layout_Rejects_Placement(this, buildingtype, pos)) {
-									if (layout_fallback == Cell(0, 0)) {
+								AIBase::LayoutReject const reject = AIBaseControl::Layout_Reject_Kind(this, buildingtype, pos);
+								if (reject != AIBase::LayoutReject::NONE) {
+									if (AIBase::Better_Layout_Fallback(layout_fallback != Cell(0, 0), layout_fallback_kind, reject)) {
 										layout_fallback = pos;
+										layout_fallback_kind = reject;
 									}
 									layout_skipped = true;
 								} else {
@@ -10300,6 +10361,14 @@ void HouseClass::AI_Build_Wall(void)
 
 			bool height_check = abs(cellptr->Height - base_height) <= 2;
 			bool land_check = land != LAND_ROCK && land != LAND_WATER && land != LAND_ICE && adjland != LAND_ROCK && adjland != LAND_WATER && adjland != LAND_ICE;
+			if (AIFix::Active()) {
+				bool const is_tokyo = (Scen != NULL && Scen->Theater == THEATER_TOKYO);
+				if (cellptr->IsUnderBridge || cellptr->Has_Tunnel() || land == LAND_RAILROAD || land == LAND_TUNNEL
+					|| adjptr->Has_Tunnel() || adjland == LAND_TUNNEL
+					|| (is_tokyo && (land == LAND_ROAD || cellptr->Is_Tile_Narrow_Road()))) {
+					land_check = false;
+				}
+			}
 			bool overlay_check = cellptr->Overlay == OVERLAY_NONE;
 			bool building_check = cellptr->Cell_Building() == NULL && adjptr->Cell_Building() == NULL;
 			bool terrain_check = cellptr->Cell_Solid_Terrain() == NULL && adjptr->Cell_Solid_Terrain() == NULL;

@@ -2,6 +2,7 @@
 // Copyright 2026 OpenTS contributors
 // See LICENSE.md for applicable additional terms and warranty disclaimers.
 
+#ifndef LIVEPLAY_OBJECTS_RULES_ONLY
 #include "always.h"
 
 #include "liveplayobjects.h"
@@ -21,6 +22,7 @@
 #include "dbgprint.h"
 #include "foot.h"
 #include "globals.h"
+#include "gpumesh.h"
 #include "house.h"
 #include "houstype.h"
 #include "infantry.h"
@@ -52,6 +54,7 @@
 #include "tactical.h"
 #include "tc32/tc_registry.hpp"
 #include "tc_engine_glue.h"
+#include "voxmeta.h"
 #include "terrain.h"
 #include "terrtype.h"
 #include "tiberium.h"
@@ -76,6 +79,71 @@
 
 extern Vector3 const * VoxelNormalTables[];
 extern int VoxelNormalTableEntryCount[];
+#else
+#include <cstddef>
+#include <string_view>
+#endif
+
+namespace LivePlay {
+namespace Objects {
+namespace Rules {
+
+inline bool Equals_NoCase(std::string_view a, std::string_view b) noexcept
+{
+	if (a.size() != b.size()) return false;
+	for (std::size_t i = 0; i < a.size(); ++i) {
+		unsigned char ca = static_cast<unsigned char>(a[i]);
+		unsigned char cb = static_cast<unsigned char>(b[i]);
+		if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca + ('a' - 'A'));
+		if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb + ('a' - 'A'));
+		if (ca != cb) return false;
+	}
+	return true;
+}
+
+// E-02: Hide internal dummy overlays and raw JPRAIL rail-bed overlay so mappers place TRACKS01..12 cleanly.
+inline bool Is_Hidden_Overlay_Name(std::string_view ini_name) noexcept
+{
+	if (ini_name.size() >= 5 && Equals_NoCase(ini_name.substr(0, 5), "DUMMY")) return true;
+	if (Equals_NoCase(ini_name, "JPRAIL")) return true;
+	return false;
+}
+
+// E-01: Terrain placement check allowing IsRailPillar beneath elevated viaduct spans and on water (TKPIWM/TKPIWH).
+inline char const * Terrain_Cell_Block_Reason(
+	bool is_rail_pillar,
+	bool is_water_based,
+	bool is_under_bridge,
+	bool is_elevated_rail,
+	bool is_other_bridge_overlay,
+	bool has_blocker_object,
+	bool is_water,
+	bool is_rock,
+	bool is_wall) noexcept
+{
+	if (is_other_bridge_overlay || (is_under_bridge && !(is_rail_pillar && is_elevated_rail))) {
+		return "A bridge is in the way.";
+	}
+	if (has_blocker_object) {
+		return "Blocked. Choose open ground.";
+	}
+	if (is_water_based) {
+		if (!is_water) {
+			return "Must be placed on water.";
+		}
+	} else {
+		if ((!is_rail_pillar && is_water) || is_rock || is_wall) {
+			return "Cannot place on this ground.";
+		}
+	}
+	return nullptr;
+}
+
+} // namespace Rules
+} // namespace Objects
+} // namespace LivePlay
+
+#ifndef LIVEPLAY_OBJECTS_RULES_ONLY
 
 namespace LivePlay {
 namespace Objects {
@@ -372,7 +440,7 @@ void Build_Cards_For_Kind(int kind, std::vector<CardInfo> & out)
 			if (ov->IsWall || ov->IsTiberium || ov->IsVeins || ov->IsVeinholeMonster || ov->IsARock) continue;
 			if (Is_Bridge_Overlay_Id(i) || i == int(OVERLAY_VEINHOLE_DUMMY)) continue;
 			std::string_view const ini = ov->Name();
-			if (ini.size() >= 5 && Compare_NoCase(ini.substr(0, 5), "DUMMY") == 0) continue;
+			if (Rules::Is_Hidden_Overlay_Name(ini)) continue;
 			if (!Has_Shape_Art(ov->Get_Image_Data())) continue;
 			std::string name = Clean_Display_Name(ov->Full_Name(), ov->Name());
 			if (name.empty()) continue;
@@ -846,25 +914,19 @@ bool Cell_Open_For_Terrain(TerrainTypeClass const & tt, Cell const & origin, std
 			return false;
 		}
 		CellClass const & here = Map[c];
-		if (here.IsUnderBridge || here.Is_Overlay_Bridge() || here.Is_Overlay_Low_Bridge() || here.Is_Overlay_Rail_Bridge()) {
-			out_why = "A bridge is in the way.";
-			return false;
-		}
-		if (here.Cell_Building() || here.Cell_Terrain() || here.Cell_Occupier()) {
-			out_why = "Blocked. Choose open ground.";
-			return false;
-		}
 		LandType const land = here.Land_Type();
-		if (tt.IsWaterBased) {
-			if (land != LAND_WATER) {
-				out_why = "Must be placed on water.";
-				return false;
-			}
-		} else {
-			if (land == LAND_WATER || land == LAND_ROCK || land == LAND_WALL) {
-				out_why = "Cannot place on this ground.";
-				return false;
-			}
+		if (char const * const why = Rules::Terrain_Cell_Block_Reason(
+				tt.IsRailPillar,
+				tt.IsWaterBased,
+				here.IsUnderBridge,
+				here.Is_Overlay_Elevated_Rail(),
+				here.Is_Overlay_Bridge() || here.Is_Overlay_Low_Bridge() || here.Is_Overlay_Rail_Bridge(),
+				here.Cell_Building() != nullptr || here.Cell_Terrain() != nullptr || here.Cell_Occupier() != nullptr,
+				land == LAND_WATER,
+				land == LAND_ROCK,
+				land == LAND_WALL)) {
+			out_why = why;
+			return false;
 		}
 	}
 	if (MapSession::Is_Open() && MapObjects::Find_Terrain_At(MapSession::Project().Text(), {origin.X, origin.Y}).has_value()) {
@@ -1589,6 +1651,57 @@ bool Render_Techno_Fallback_Art(TechnoTypeClass const * type, HouseClass const *
 	}
 	if (type->Voxel.VoxLib != nullptr && Render_Voxel_Pixels(*type, pal, width, height, out_argb)) {
 		return true;
+	}
+	if (type->IsVoxel && type->Graphic_Name()[0] != '\0') {
+		float lo[3] = {}, hi[3] = {};
+		bool has_box = GpuMesh_Bounds(type->Graphic_Name(), lo, hi);
+		if (!has_box) {
+			if (VoxMeta::Entry const * const meta = VoxMeta::Global().Find(type->Graphic_Name())) {
+				if (meta->HasBoxMin && meta->HasBoxMax) {
+					std::copy(meta->BoxMin, meta->BoxMin + 3, lo);
+					std::copy(meta->BoxMax, meta->BoxMax + 3, hi);
+					has_box = true;
+				}
+			}
+		}
+		if (has_box) {
+			out_argb.assign(size_t(width) * size_t(height), 0xFF13191Du);
+			Matrix3D view = Get_Isometric_View_Matrix();
+			Matrix3D body(true);
+			body.Rotate_Z(0.70f);
+			Matrix3D const mtx = view * body;
+			float sx[8] = {}, sy[8] = {};
+			float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f;
+			for (int i = 0; i < 8; ++i) {
+				Vector3 const p = mtx * Vector3((i & 1) ? hi[0] : lo[0], (i & 2) ? hi[1] : lo[1], (i & 4) ? hi[2] : lo[2]);
+				sx[i] = p.X;
+				sy[i] = -p.Y;
+				min_x = std::min(min_x, sx[i]);
+				max_x = std::max(max_x, sx[i]);
+				min_y = std::min(min_y, sy[i]);
+				max_y = std::max(max_y, sy[i]);
+			}
+			float const span = std::max({ max_x - min_x, max_y - min_y, 1.0f });
+			float const scale = (std::min(width, height) * 0.70f) / span;
+			float const mx = 0.5f * (min_x + max_x);
+			float const my = 0.5f * (min_y + max_y);
+			float const cx = width * 0.5f;
+			float const cy = height * 0.5f;
+			for (int i = 0; i < 8; ++i) {
+				sx[i] = cx + (sx[i] - mx) * scale;
+				sy[i] = cy + (sy[i] - my) * scale;
+			}
+			static int const EDGES[12][2] = {
+				{0, 1}, {1, 3}, {3, 2}, {2, 0},
+				{4, 5}, {5, 7}, {7, 6}, {6, 4},
+				{0, 4}, {1, 5}, {2, 6}, {3, 7}
+			};
+			float const thick = std::max(1.2f, std::min(float(width) / 96.0f, float(height) / 72.0f));
+			for (auto const & e : EDGES) {
+				Draw_Card_Line(out_argb, width, height, sx[e[0]], sy[e[0]], sx[e[1]], sy[e[1]], 0x7FB8BEu, thick);
+			}
+			return true;
+		}
 	}
 	out_argb.assign(size_t(width) * size_t(height), 0xFF13191Du);
 	float const cx = width * 0.5f;
@@ -2931,3 +3044,5 @@ std::string Advice(bool & out_warning, TechnoTypeClass const * held_type, HouseC
 
 }
 }
+
+#endif // LIVEPLAY_OBJECTS_RULES_ONLY

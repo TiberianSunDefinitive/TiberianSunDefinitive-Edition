@@ -23,6 +23,7 @@
 #include "dbgprint.h"
 #include "foot.h"
 #include "globals.h"
+#include "gpucrowds.h"
 #include "gputerrain.h"
 #include "groundrail.h"
 #include "halfcliff.h"
@@ -56,7 +57,9 @@
 #include "tiberium.h"
 #include "tube.h"
 #include "tunnel3d.h"
+#include "cliff3d.h"
 #include "tunnelroof.h"
+#include "urbandirector.h"
 #include "wallsight.h"
 
 #include <algorithm>
@@ -1033,7 +1036,10 @@ void Finish()
 	LowBridge3D::Read_Map();
 	NarrowBridge3D::Read_Map();
 	Tunnel3D::Read_Map();
+	Cliff3D::Read_Map();
 	GroundRail::Read_Map();
+	UrbanDirector::Invalidate_Static_Geofences();
+	GpuCrowds::Clear();
 	if (TouchedCreek) {
 		CreekWay::Look_At_Map();
 	}
@@ -1091,6 +1097,7 @@ void Show_Tubes(std::vector<MapLand::Tube> const & tubes)
 	}
 	if (any) {
 		Tunnel3D::Read_Map();
+		Cliff3D::Read_Map();
 		Map.Flag_To_Redraw();
 		GpuTerrain_Note_Terrain_Edit(min_x, min_y, max_x, max_y, false, false);
 	}

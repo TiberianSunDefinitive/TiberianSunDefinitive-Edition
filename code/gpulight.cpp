@@ -24,7 +24,7 @@
 #include "gputerrain.h"
 #include "rainlook.h"
 #include "sunshadow.h"
-#include "voxtc.h"
+#include "isoviewup.h"
 
 #include <bgfx/bgfx.h>
 
@@ -1969,7 +1969,7 @@ void Submit_Tiles(int list, std::vector<TileRun> const & tiles, uint16_t view_id
 	 * read from the G-buffer, so on with it. Without it the sprite pass never hands them over.
 	 */
 	float vox_up_y = 0.866f, vox_up_z = 0.5f;
-	VoxelTc::View_Up(vox_up_y, vox_up_z);
+	IsoView::View_Up(vox_up_y, vox_up_z);
 	float const vox_params[12] = {
 		geom ? 1.0f : 0.0f, GpuLightLook::VOX_GAIN, GpuLightLook::VOX_OBJ_GAIN, float(GPU_VOXEL_DEPTH_NEAR),
 		GpuLightLook::DIR_WRAP, GpuLightLook::DIR_FLOOR, GpuLightLook::DIR_PEAK, 0.0f,

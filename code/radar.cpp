@@ -118,6 +118,7 @@
 #include "uicontrol.h"
 #include "shroudproxy.h"
 #include "spydisguise.h"
+#include "streamsched.h"
 #include "tactical.h"
 #include "threatsensor.h"
 #include "voc.h"
@@ -626,6 +627,8 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 	**	action is performed.
 	*/
 	if (x < Map.RadarRect.X || x >= Map.RadarRect.X+Map.RadarRect.Width || y < Map.RadarRect.Y || y >= Map.RadarRect.Y+Map.RadarRect.Height) {
+		StreamSched::Scheduler & sched = StreamSched::Global();
+		sched.Minimap_Hover().Update(0u, false, sched.Camera().NowSec);
 		Map.Override_Mouse_Shape(MOUSE_NORMAL);
 		return(false);
 	}
@@ -650,6 +653,19 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 		Coord coord = cell.As_Coord();
 		coord.Z = Map.Get_Height_GL(coord);
 		shadow	= (Map.Is_Shrouded_Apparent(coord) && MainWindow);
+
+		// Read-only debounced minimap hover intent (>=160 ms over a 4x4 cell block) -> P3 focus pre-warm.
+		{
+			StreamSched::Scheduler & sched = StreamSched::Global();
+			double const now_sec = sched.Camera().NowSec;
+			uint64_t const block_key = !shadow
+				? (((static_cast<uint64_t>(cell.X >> 2) << 16) | static_cast<uint64_t>(cell.Y >> 2)) + 1ull)
+				: 0u;
+			if (sched.Minimap_Hover().Update(block_key, block_key != 0u, now_sec) && TacticalMap != NULL) {
+				Point2D const abs_pt = TacticalMap->Coord_To_Pixel_Absolute(coord);
+				sched.Note_Focus_Intent(0x300u, abs_pt.X, abs_pt.Y, StreamSched::Band::P3_Intent, now_sec, 1.5);
+			}
+		}
 
 		/*
 		**	If there is a currently selected object, then the action to perform if
@@ -789,6 +805,7 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 					}
 
 					Coord coord = Map[cell].Cell_Coord();
+					StreamSched::Global().Notify_Camera_Jump();
 					Map.Set_Tactical_Position(coord);
 					Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
 				}

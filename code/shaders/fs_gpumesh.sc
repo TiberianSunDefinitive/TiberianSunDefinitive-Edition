@@ -131,6 +131,32 @@ float Water_Depth(float key)
 	return clamp((floor(key * 4.0) + (u_meshParams[2].w + 0.5) / 16.0) / 262140.0, 0.0, 1.0);
 }
 
+// Project onto the four-level hill so the soil continues across the curved shoulders of the roof.
+float Roof_Cover(vec2 at)
+{
+	float across = at.x * u_meshParams[28].w / 48.0;
+	float row = (at.y + 48.0) / 24.0;
+	vec2 p = vec2(row - across, row + across);
+	if (p.y < -0.25) return 0.0;
+	if (p.y > 0.45) return 1.0;
+	float soil = 0.26 * (Mesh_Noise(p * 2.7 + vec2(3.7, 8.2)) - 0.5)
+		+ 0.14 * (Mesh_Noise(p * 7.3) - 0.5) + 0.10 * (Mesh_Noise(p * 18.0) - 0.5);
+	float edge = 0.06 + 0.10 * smoothstep(0.85, 1.65, abs(p.x)) + soil;
+	return smoothstep(-0.25, 0.45, p.y) * 0.22 + 0.78 * smoothstep(max(-0.25, edge - 0.18), min(0.45, edge + 0.18), p.y);
+}
+
+// The upper band folds back into the hill. Dry talus also settles into the lower ground.
+float Rock_Cover(float band, vec3 local, bool dry)
+{
+	float foot = dry ? local.z : 8.0;
+	if (band >= 0.15 && foot >= 5.0) return 1.0;
+	vec2 p = local.xy / 33.941125;
+	float edge = 0.64 * Mesh_Noise(p * 4.5) + 0.36 * Mesh_Noise(p * 19.0);
+	float soil = smoothstep(0.014, 0.115, band + (edge - 0.5) * 0.065);
+	float toe = smoothstep(-0.5, 4.6, foot + (edge - 0.5) * 2.6);
+	return soil * toe;
+}
+
 void main()
 {
 	gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
@@ -188,6 +214,8 @@ void main()
 		 * draw that follows leaves these pixels out, except where another model goes on (gpumesh.h, Ends). Where the model fills the
 		 * pixel it is drawn too: the colour draw goes over it, but for a crack between two faces.
 		 */
+		// The colour pass needs the unpainted ground behind the blend.
+		if (u_meshParams[28].w != 0.0 && Roof_Cover(tact_px - u_meshParams[0].xy) < 1.0) discard;
 		vec4 picture = Own_Picture(tact_px);
 		if (picture.a < 0.02) {
 			discard;
@@ -393,7 +421,13 @@ void main()
 		} else {
 			colour = World_Colour(v_texcoord0, normalize(v_normal), normalize(v_texcoord2.xyz), v_texcoord1, v_texcoord3);
 		}
-		gl_FragData[0] = vec4(colour, (u_meshParams[12].w < -3.5) ? under : u_meshParams[2].w);
+		float alpha = (u_meshParams[12].w < -3.5) ? under : u_meshParams[2].w;
+		if (u_meshParams[28].w > 1.5) {
+			alpha = Rock_Cover(v_texcoord0.y, v_texcoord3.xyz, u_meshParams[28].w < 2.5);
+		} else if (u_meshParams[28].w != 0.0) {
+			alpha = Roof_Cover(tact_px - u_meshParams[0].xy);
+		}
+		gl_FragData[0] = vec4(colour, alpha);
 		gl_FragData[1] = vec4(0.0, 0.0, 0.0, under);
 		if (in_water) {
 			gl_FragDepth = Water_Depth(own_key);

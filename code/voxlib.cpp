@@ -12,7 +12,6 @@
 #include "voxlib.h"
 
 #include "voxdrsys.h"
-#include "voxtc.h"
 #include "wwfile.h"
 
 #include <algorithm>
@@ -34,47 +33,6 @@ namespace VoxelStats
 
 short VoxelPixelDeltaTable[VOXEL_BITMAP_WIDTH][2];
 unsigned char VoxelNormalTranslateTable[VOXEL_PALETTE_SIZE];
-
-/// True-colour companion plane (voxtc.h). Defined here so the standalone voxel tests link.
-namespace VoxelTc
-{
-	bool Enabled = false;
-	bool Spoiled = false;
-	bool Valid = false;
-	unsigned int Plane[VOXEL_BITMAP_WIDTH * VOXEL_BITMAP_HEIGHT + 2];	/// +2: the drawers write index + 1 as well.
-	unsigned char NormalShadeCode[VOXEL_PALETTE_SIZE];
-	unsigned char NormalViewCode[VOXEL_PALETTE_SIZE];
-	unsigned int DirtyLow = UINT_MAX;
-	unsigned int DirtyHigh = 0;
-	unsigned int PaletteSerial = 1;
-
-	/// <summary>
-	/// A direction as one byte (voxtc.h): octahedral, NORMAL_GRID steps per axis, 1 + u x
-	/// NORMAL_GRID + v; 0 for a zero vector. fs_gpusprite.sc decodes it.
-	/// </summary>
-	unsigned char Normal_Code(float x, float y, float z)
-	{
-		float const s = std::fabs(x) + std::fabs(y) + std::fabs(z);
-		if (s < 1.0e-6f) {
-			return 0;
-		}
-		x /= s;
-		y /= s;
-		z /= s;
-		float u = x;
-		float v = y;
-		if (z < 0.0f) {
-			u = (1.0f - std::fabs(y)) * (x >= 0.0f ? 1.0f : -1.0f);
-			v = (1.0f - std::fabs(x)) * (y >= 0.0f ? 1.0f : -1.0f);
-		}
-		int const g = NORMAL_GRID - 1;
-		int const iu = std::clamp((int)std::lround((u * 0.5f + 0.5f) * float(g)), 0, g);
-		int const iv = std::clamp((int)std::lround((v * 0.5f + 0.5f) * float(g)), 0, g);
-		return (unsigned char)(1 + iu * NORMAL_GRID + iv);
-	}
-}
-
-static void Draw_Voxel_Tc_Plane(VoxelFuncArgumentStruct * state, bool reversed);
 
 /*
  * Array of pointers to the low-level voxel drawing functions.
@@ -593,10 +551,6 @@ VoxelLibrary::~VoxelLibrary(void)
 }
 
 
-/// GPU voxels (gpuvoxel.cpp, render-only): told before a library's data is freed.
-void (*VoxelLibrary_Clear_Hook)(VoxelLibrary const * library) = NULL;
-
-
 /// <summary>
 /// Frees the loaded voxel object.
 /// This routine releases the layer tables and the voxel data, leaving the library empty
@@ -604,11 +558,6 @@ void (*VoxelLibrary_Clear_Hook)(VoxelLibrary const * library) = NULL;
 /// </summary>
 void VoxelLibrary::Clear(void)
 {
-	/// GPU voxels (gpuvoxel.cpp) drop their copy of this library's sections. Render-only.
-	if (VoxelLibrary_Clear_Hook != NULL && Data != NULL) {
-		VoxelLibrary_Clear_Hook(this);
-	}
-
 	if (LayerHeaders != NULL) {
 		delete [] LayerHeaders;
 	}
@@ -705,7 +654,6 @@ int VoxelLibrary::Read_File(FileClass & file, int load_file_palette)
 		}
 
 		vpl.Calculate_Lookup_Table();
-		VoxelTc::PaletteSerial++;	/// True-colour shade fit and images follow the new VPL.
 
 	} else {
 
@@ -920,44 +868,7 @@ void VoxelLibrary::Render_Object(VoxelRenderStruct & voxel, Vector3 & center)
 		funcnum |= 8;
 	}
 
-	/*
-	 * True-colour companion plane (voxtc.h), GPU world view only. The drawers advance
-	 * StartIndex, so the plane walk starts from a copy taken before. Only the lit drawers
-	 * without depth buffer (the ones the game uses) have a plane walk; any other drawer
-	 * marks the render, which then keeps its 8-bit image in the view.
-	 */
-	VoxelFuncArgumentStruct plane_arg;
-	if (VoxelTc::Enabled) {
-		plane_arg = arg;
-		/*
-		 * Each normal of this section turned into the voxel view's screen frame (its full
-		 * transform, HVA matrix included; Prep_For_Object), one byte each, for the
-		 * direction-aware light of the GPU light pass (voxtc.h NormalViewCode). Render-only.
-		 */
-		std::memset(VoxelTc::NormalViewCode, 0, sizeof(VoxelTc::NormalViewCode));
-		if (voxel.HasNormalRot && layerinfo.NormalType >= 1 && layerinfo.NormalType <= 4) {
-			Vector3 const * table = VoxelNormalTables[layerinfo.NormalType];
-			int const count = (std::min)(VoxelNormalTableEntryCount[layerinfo.NormalType], VOXEL_PALETTE_SIZE);	// Parenthesised: the voxeldraw test builds without NOMINMAX.
-			float const * m = voxel.NormalRot;
-			for (int i = 0; i < count && table != NULL; i++) {
-				Vector3 const & n = table[i];
-				VoxelTc::NormalViewCode[i] = VoxelTc::Normal_Code(
-					m[0] * n.X + m[3] * n.Y + m[6] * n.Z,
-					m[1] * n.X + m[4] * n.Y + m[7] * n.Z,
-					m[2] * n.X + m[5] * n.Y + m[8] * n.Z);
-			}
-		}
-	}
-
 	VoxelDrawFunctions[funcnum](&arg);
-
-	if (VoxelTc::Enabled) {
-		if (funcnum == 4 || funcnum == 5) {
-			Draw_Voxel_Tc_Plane(&plane_arg, funcnum == 5);
-		} else {
-			VoxelTc::Spoiled = true;
-		}
-	}
 }
 
 
@@ -1787,134 +1698,6 @@ void __cdecl Draw_Voxel_Reverse_Normals_Lighting(VoxelFuncArgumentStruct * state
 
 
 /// <summary>
-/// Writes the true-colour companion plane (voxtc.h) of a section just drawn by
-/// Draw_Voxel_Regular_Normals_Lighting (reversed false) or Draw_Voxel_Reverse_Normals_Lighting
-/// (reversed true). The walk is theirs step for step (same span table, same parse direction,
-/// same 8.8 stepping, same delta table, which the drawer has just filled and nothing has
-/// touched since), so every voxel lands on the very pixels the drawer wrote, in the same order.
-/// Per pixel: the voxel's colour index, its continuous shade code and the integer row the
-/// drawer looked up (plus one, so 0 means unwritten). The 8-bit buffer is not touched.
-/// </summary>
-/// <param name="state">A copy of the drawer's argument as it was before the drawer ran.</param>
-static void Draw_Voxel_Tc_Plane(VoxelFuncArgumentStruct * state, bool reversed)
-{
-	unsigned int * const plane = VoxelTc::Plane;
-	unsigned int low = VoxelTc::DirtyLow;
-	unsigned int high = VoxelTc::DirtyHigh;
-	unsigned char const * const spans = reversed ? state->EndOffset : state->StartOffset;
-
-	unsigned short pixel_x = state->TransformMatrix[0].I;
-	unsigned short pixel_y = state->TransformMatrix[0].J;
-
-	for (unsigned int y = 0; y < state->YSize; y++) {
-		unsigned int base_index = state->StartIndex;
-		unsigned short row_start_x = pixel_x;
-		unsigned short row_start_y = pixel_y;
-
-		for (unsigned int x = 0; x < state->XSize; x++) {
-			unsigned int data_offset = ((unsigned int const *)spans)[state->StartIndex];
-			unsigned short column_start_x = pixel_x;
-			unsigned short column_start_y = pixel_y;
-
-			if (data_offset != UINT_MAX) {
-				unsigned char const * ptr = state->DataOffset + data_offset;
-				unsigned int remaining = state->ZSize;
-
-				while (remaining) {
-					unsigned int run_length;
-					if (!reversed) {
-						unsigned char delta = *ptr;
-						ptr++;
-						pixel_x += VoxelPixelDeltaTable[delta][0];
-						pixel_y += VoxelPixelDeltaTable[delta][1];
-						remaining -= delta;
-						run_length = *ptr;
-						ptr++;
-					} else {
-						run_length = *ptr;
-						ptr--;
-					}
-
-					if (run_length) {
-						remaining -= run_length;
-						while (run_length) {
-							unsigned char color_index;
-							unsigned char normal_index;
-							if (!reversed) {
-								color_index = *ptr;
-								ptr++;
-								normal_index = *ptr;
-								ptr++;
-							} else {
-								normal_index = *ptr;
-								ptr--;
-								color_index = *ptr;
-								ptr--;
-							}
-
-							/*
-							 * The integer row is the drawer's own lookup. A shade code more than
-							 * one row away from it can only be stale (a render that skipped
-							 * Precalculate_Light while the plane was off); the row stands then.
-							 */
-							unsigned int const row = VoxelNormalTranslateTable[normal_index];
-							int code = VoxelTc::NormalShadeCode[normal_index];
-							int const banded = int(row) * VoxelTc::SHADE_STEPS;
-							if (code > banded + VoxelTc::SHADE_STEPS || code < banded - VoxelTc::SHADE_STEPS) {
-								code = banded;
-							}
-							if (code >= VoxelTc::SHADE_UNITY) {
-								code = VoxelTc::SHADE_UNITY - 1;
-							}
-							// Top byte: the voxel's view-space normal (NormalViewCode, 0 = none).
-							unsigned int const value = unsigned(color_index) | (unsigned(code) << 8) | ((row + 1u) << 16)
-								| (unsigned(VoxelTc::NormalViewCode[normal_index]) << 24);
-
-							unsigned int buffer_index = (pixel_x >> 8) | (pixel_y & 0xFF00);
-							plane[buffer_index] = value;
-							plane[buffer_index + 1] = value;
-							if (buffer_index < low) {
-								low = buffer_index;
-							}
-							if (buffer_index + 1 > high) {
-								high = buffer_index + 1;
-							}
-
-							pixel_x += state->TransformMatrix[3].I;
-							pixel_y += state->TransformMatrix[3].J;
-							run_length--;
-						}
-					}
-
-					if (!reversed) {
-						ptr++;
-					} else {
-						ptr--;
-						unsigned char delta = *ptr;
-						ptr--;
-						pixel_x += VoxelPixelDeltaTable[delta][0];
-						pixel_y += VoxelPixelDeltaTable[delta][1];
-						remaining -= delta;
-					}
-				}
-			}
-
-			pixel_x = column_start_x + state->TransformMatrix[1].I;
-			pixel_y = column_start_y + state->TransformMatrix[1].J;
-			state->StartIndex = state->StrideX + state->StartIndex;
-		}
-
-		pixel_x = row_start_x + state->TransformMatrix[2].I;
-		pixel_y = row_start_y + state->TransformMatrix[2].J;
-		state->StartIndex = state->StrideY + base_index;
-	}
-
-	VoxelTc::DirtyLow = low;
-	VoxelTc::DirtyHigh = high;
-}
-
-
-/// <summary>
 /// Draws a shaded and depth buffered voxel object.
 /// This is the low level drawer for the forward orientations, used when the draw system
 /// has both lighting and the depth buffer switched on. Each voxel is tested against the
@@ -2617,25 +2400,11 @@ void Precalculate_Normal_Lookup(Vector3 const & light, Vector3 const & up, int n
 		float const brightness = (ambient + (1.0f - ambient) * diffuse) * GAIN;
 		int const row = (int)(brightness * VOXEL_PALETTE_LOOKUP_NEUTRAL + 0.5f);
 		VoxelNormalTranslateTable[i] = (unsigned char)std::clamp(row, 0, top_row);
-
-		/*
-		 * The same light before rounding, in eighths of a row, for the true-colour plane of
-		 * the GPU world view (voxtc.h). Same ceiling as the row.
-		 */
-		if (VoxelTc::Enabled) {
-			int const code = (int)std::lround(brightness * VOXEL_PALETTE_LOOKUP_NEUTRAL * VoxelTc::SHADE_STEPS);
-			VoxelTc::NormalShadeCode[i] = (unsigned char)std::clamp(code, 0, top_row * VoxelTc::SHADE_STEPS);
-		}
 	}
 
 	VoxelNormalTranslateTable[VOXEL_PALETTE_SIZE - 1] = VOXEL_PALETTE_LOOKUP_NEUTRAL;
 	VoxelNormalTranslateTable[VOXEL_PALETTE_SIZE - 2] = VOXEL_PALETTE_LOOKUP_NEUTRAL;
 	VoxelNormalTranslateTable[VOXEL_PALETTE_SIZE - 3] = VOXEL_PALETTE_LOOKUP_NEUTRAL;
-	if (VoxelTc::Enabled) {
-		for (int i = VOXEL_PALETTE_SIZE - 3; i < VOXEL_PALETTE_SIZE; i++) {
-			VoxelTc::NormalShadeCode[i] = VOXEL_PALETTE_LOOKUP_NEUTRAL * VoxelTc::SHADE_STEPS;
-		}
-	}
 }
 
 
@@ -2697,22 +2466,11 @@ void Precalculate_Normal_Lookup(Vector3 const & light, Vector3 const & viewer, f
 		 */
 		int row = (int)((double)brightness * VOXEL_PALETTE_LOOKUP_NEUTRAL);
 		VoxelNormalTranslateTable[i] = (unsigned char)std::clamp(row, 0, MAX_PALETTE_LOOKUP_ENTRIES - 1);
-
-		/// The same light before truncation, for the true-colour plane (voxtc.h).
-		if (VoxelTc::Enabled) {
-			int const code = (int)((double)brightness * VOXEL_PALETTE_LOOKUP_NEUTRAL * VoxelTc::SHADE_STEPS);
-			VoxelTc::NormalShadeCode[i] = (unsigned char)std::clamp(code, 0, (MAX_PALETTE_LOOKUP_ENTRIES - 1) * VoxelTc::SHADE_STEPS);
-		}
 	}
 
 	VoxelNormalTranslateTable[VOXEL_PALETTE_SIZE - 1] = VOXEL_PALETTE_LOOKUP_NEUTRAL;
 	VoxelNormalTranslateTable[VOXEL_PALETTE_SIZE - 2] = VOXEL_PALETTE_LOOKUP_NEUTRAL;
 	VoxelNormalTranslateTable[253] = VOXEL_PALETTE_LOOKUP_NEUTRAL;
-	if (VoxelTc::Enabled) {
-		for (int i = VOXEL_PALETTE_SIZE - 3; i < VOXEL_PALETTE_SIZE; i++) {
-			VoxelTc::NormalShadeCode[i] = VOXEL_PALETTE_LOOKUP_NEUTRAL * VoxelTc::SHADE_STEPS;
-		}
-	}
 }
 
 
@@ -2769,5 +2527,4 @@ int Find_Closest_Normal(Vector3 const & surface_normal, int normal_type)
 void Init_Normal_Lookup(void)
 {
 	memset(VoxelNormalTranslateTable, VOXEL_PALETTE_LOOKUP_NEUTRAL, VOXEL_PALETTE_SIZE);
-	memset(VoxelTc::NormalShadeCode, VOXEL_PALETTE_LOOKUP_NEUTRAL * VoxelTc::SHADE_STEPS, VOXEL_PALETTE_SIZE);
 }

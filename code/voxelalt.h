@@ -40,9 +40,10 @@ inline bool Should_Use_Water_Model(
 	bool on_water,
 	bool on_bridge,
 	int height_agl,
-	int level_height)
+	int level_height,
+	bool is_carried = false)
 {
-	return is_water_alt && has_water_voxel && on_water && !on_bridge && height_agl < level_height;
+	return !is_carried && is_water_alt && has_water_voxel && on_water && !on_bridge && height_agl < level_height;
 }
 
 inline bool Should_Use_NoSpawn_Model(

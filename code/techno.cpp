@@ -160,6 +160,7 @@
 #include "kamikazetracker.h"
 #include "simcrowd.h"
 #include "techno.h"
+#include "voxmeta.h"
 
 #include "accessoptions.h"
 #include "ambience.h"
@@ -229,7 +230,6 @@
 #include "lifeformthreat.h"
 #include "gpupost.h"
 #include "gpusprite.h"
-#include "gpuvoxel.h"
 #include "house.h"
 #include "hudaudiologic.h"
 #include "hud.h"
@@ -264,7 +264,9 @@
 #include "pronepick.h"
 #include "psystype.h"
 #include "queue.h"
+#include "railtraffic.h"
 #include "revent.h"
+#include "roadtraffic.h"
 #include "rulegate.h"
 #include "super.h"
 #include "rules.h"
@@ -315,7 +317,6 @@
 #include "voc.h"
 #include "vox.h"
 #include "voxdrsys.h"
-#include "voxtc.h"
 #include "wallsight.h"
 #include "warhead.h"
 #include "wave.h"
@@ -1291,7 +1292,9 @@ bool TechnoClass::Revealed(HouseClass * house)
 
 			// Between machines only what a computer owns is announced, so that every machine answers alike.
 			bool const is_own = (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) ? IsOwnedByPlayer : House->Is_Human_Player();
-			if (!is_own) {
+			bool const is_ambient = (RTTI == RTTI_UNIT && (RoadTraffic::Is_Managed_Unit(Fetch_ID()) || RailTraffic::Is_Managed_Unit(Fetch_ID())))
+				|| (RTTI == RTTI_INFANTRY && RoadTraffic::Is_Managed_Infantry(Fetch_ID()));
+			if (!is_own && !is_ambient) {
 
 				/*
 				**	If there is a trigger event associated with this object, then process
@@ -2075,6 +2078,26 @@ void TechnoClass::Add_Look_Mark(Point2D const & point, bool allied, bool show_ba
 }
 
 
+static bool Is_Quiet_Managed_Ambient(TechnoClass const * techno)
+{
+	if (techno == NULL || Session.Type == GAME_NORMAL || techno->House == NULL || techno->House->Class == NULL
+		|| !techno->House->Class->IsMultiplayPassive) {
+		return(false);
+	}
+	if (techno->TClass != NULL && techno->Strength < (int)techno->TClass->MaxStrength) {
+		return(false);
+	}
+	int const id = techno->Fetch_ID();
+	if (techno->RTTI == RTTI_UNIT) {
+		return(RoadTraffic::Is_Managed_Unit(id) || RailTraffic::Is_Managed_Unit(id));
+	}
+	if (techno->RTTI == RTTI_INFANTRY) {
+		return(RoadTraffic::Is_Managed_Infantry(id) && techno->TarCom == NULL);
+	}
+	return(false);
+}
+
+
 /// <summary>
 /// Draws the decorations that appear after the object's body.
 /// A selected object, or a submerged one the player's sensors have picked up, gets its
@@ -2210,7 +2233,7 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 		bool wounded_building = AccessOptions.HealthBars >= ACCESS_BARS_DAMAGED && allied && RTTI == RTTI_BUILDING
 			&& Strength > 0 && Strength * 100 < (int)TClass->MaxStrength * 95;
 		// Only on the surface: a bar must not follow an enemy unit that is travelling underground.
-		bool every_object = AccessOptions.HealthBars == ACCESS_BARS_ALL && Strength > 0 && Class_Of()->IsSelectable && !IsALoaner && HeightAGL >= -4 && LeaveRubble::Is_Interactive(is_rubble);
+		bool every_object = AccessOptions.HealthBars == ACCESS_BARS_ALL && Strength > 0 && Class_Of()->IsSelectable && !IsALoaner && HeightAGL >= -4 && LeaveRubble::Is_Interactive(is_rubble) && !Is_Quiet_Managed_Ambient(this);
 
 		if ((hovered || allied || every_object) && Is_Decoration_Visible()) {
 			bool const show_bar = hovered || wounded_infantry || wounded_vehicle || wounded_building || every_object;
@@ -3926,6 +3949,19 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 		return(NULL);
 	}
 
+	// Managed Neutral ambient traffic, escort railcars (TKARMD), and riot police (TKRIOT) must not
+	// passively auto-acquire players, AI, harvesters, or MCVs unprovoked; they only attack when
+	// explicitly assigned or retaliating after being provoked.
+	if (Session.Type != GAME_NORMAL && House != NULL && House->Class != NULL && House->Class->IsMultiplayPassive) {
+		int const id = Fetch_ID();
+		bool const managed_ambient = (RTTI == RTTI_UNIT && (RoadTraffic::Is_Managed_Unit(id) || RailTraffic::Is_Managed_Unit(id)))
+			|| (RTTI == RTTI_INFANTRY && RoadTraffic::Is_Managed_Infantry(id));
+		if (managed_ambient) {
+			BEnd(BENCH_GREATEST_THREAT);
+			return(NULL);
+		}
+	}
+
 	/*
 	**	Determine the zone that the target must be in. For aircraft and gunboats, they
 	**	ignore zones since they either can fly over any zone or are designed to fire into
@@ -4560,13 +4596,14 @@ void TechnoClass::Clicked_As_Target(int count)
 /// <returns>bool; is the voxel library loaded successfully?</returns>
 bool TechnoClass::Is_Voxel_Loaded(void) const
 {
-	if (TClass->Voxel.VoxLib == NULL) {
+	if (TClass == NULL || !TClass->IsVoxel) {
 		return(false);
 	}
-	if (TClass->Voxel.VoxLib->Load_Failed()) {
-		return(false);
+	if (TClass->Voxel.VoxLib != NULL && !TClass->Voxel.VoxLib->Load_Failed()) {
+		return(true);
 	}
-	return(true);
+	// Deterministic metadata gate keeps rocking simulation/CRC identical when .VXL files are absent.
+	return(VoxMeta::Global().Find(TClass->Graphic_Name()) != nullptr);
 }
 
 
@@ -7680,6 +7717,11 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
  *=============================================================================================*/
 void TechnoClass::Record_The_Kill(TechnoClass * source)
 {
+	if ((RTTI == RTTI_UNIT && (RoadTraffic::Is_Managed_Unit(Fetch_ID()) || RailTraffic::Is_Managed_Unit(Fetch_ID())))
+		|| (RTTI == RTTI_INFANTRY && RoadTraffic::Is_Managed_Infantry(Fetch_ID()))) {
+		return;
+	}
+
 	int total_recorded = 0;
 
 	int points = TClass->Cost_Of(House);
@@ -8937,128 +8979,6 @@ static void Gpu_Cloak_Tag_Shape(TechnoClass const * tech, Rect const & rect, Poi
 }
 
 
-/*
- * True-colour voxel images for the GPU world view (voxtc.h, stbuffer.h VoxelTcCache,
- * gpusprite.h GpuSprite_Voxel_Tc_Next). Everything here runs only while VoxelTc::Wanted(),
- * i.e. while the view draws true-colour frames; the CPU's own voxel images are never changed.
- */
-static std::vector<uint16_t> _VoxTcPixels;			// True-colour image of the cached entry being drawn.
-static std::vector<uint8_t> _VoxTcNormals;			// Its per-pixel view-space normals (voxtc.h NormalViewCode).
-static std::vector<unsigned char> _VoxTcPixels8;	// Its 8-bit twin (cache entry decoded).
-static bool _VoxTcCompose = false;					// Techno_Blit_Voxel keeps _VoxTcPixels for the compositor.
-static std::unordered_set<uint64_t> _VoxTcRefused;	// Keys whose re-render did not match the cached image.
-
-
-static unsigned char const * Voxel_Tc_Xlat(ConvertClass const * convert)
-{
-	if (convert == NULL || convert->Bytes_Per_Pixel() != 1) {
-		return NULL;
-	}
-	return static_cast<unsigned char const *>(convert->Plain_Translator());
-}
-
-
-/// <summary>
-/// Renders a voxel object into the voxel draw buffer only: the render half of
-/// Techno_Render_Voxel_Object, without its blit.
-/// </summary>
-static SurfaceRegion Voxel_Tc_Render(VoxelDataStruct const & voxeldata, Matrix3D const & matrix, int frame)
-{
-	Matrix3D mtx = matrix;
-	Matrix3D mtx2 = matrix;
-
-	VoxelLibrary * voxlib = voxeldata.VoxLib;
-	MotionLibrary * motlib = voxeldata.MotLib;
-
-	VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, mtx2, VoxelLightSource);
-	VoxelDrawSystem::Reset();
-
-	for (unsigned layer = 0; layer < voxlib->Get_Layer_Count(); layer++) {
-		if (motlib != NULL) {
-			Matrix3D mtx3 = motlib->Get_Layer_Matrix(layer, frame);
-			mtx = mtx2 * mtx3;
-		}
-		VoxelDrawSystem::Prep_For_Object(voxlib, layer, 0, VoxelCameraMatrix * mtx);
-	}
-
-	return(VoxelDrawSystem::Render());
-}
-
-
-/// <summary>
-/// Gets the true-colour twin of a cached voxel image ready for Techno_Blit_Voxel: already on
-/// the GPU page, else from VoxelTcCache, else rendered once more (the view just came on, or the
-/// image was dropped) and kept. A re-render is used only if its 8-bit image is the cached one
-/// pixel for pixel. compose: the image goes onto the turret compositor's surface.
-/// </summary>
-/// <returns>Returns with whether a true-colour image was made ready.</returns>
-static bool Voxel_Tc_Prepare(VoxelDataStruct const & voxeldata, Matrix3D const & matrix, int frame, VoxelIndexClass const * cache, int key, StaticBufferClass::Entry const & entry, bool compose)
-{
-	uint64_t const tc_key = VoxelTc::Key(cache, key, &entry, VoxelStaticBuffer.Get_Generation());
-	if (!compose && GpuSprite_Voxel_Tc_Next(tc_key, NULL, entry.Width, entry.Height)) {
-		return(true);
-	}
-
-	size_t const count = size_t(entry.Width) * size_t(entry.Height);
-	if (count == 0) {
-		return(false);
-	}
-	_VoxTcPixels.resize(count);
-	_VoxTcNormals.resize(count);
-	_VoxTcPixels8.resize(count);
-	VoxelTc::Decode_Rle(entry.Data, entry.Width, entry.Height, _VoxTcPixels8.data());
-
-	VoxelTcCacheClass::Entry const * kept = VoxelTcCache.Find(tc_key);
-	if (kept != NULL && kept->Width == entry.Width && kept->Height == entry.Height) {
-		VoxelTcCacheClass::Decode(*kept, _VoxTcPixels.data(), _VoxTcNormals.data());
-	} else {
-		/*
-		 * A key whose re-render did not give the cached image back is not tried again (it would
-		 * cost a render every frame); it keeps its 8-bit image in the view.
-		 */
-		if (voxeldata.VoxLib == NULL || voxeldata.VoxLib->Load_Failed() || _VoxTcRefused.count(tc_key) != 0) {
-			return(false);
-		}
-		SurfaceRegion const region = Voxel_Tc_Render(voxeldata, matrix, frame);
-		bool same = VoxelTc::Valid && region.Bounds.Width == entry.Width && region.Bounds.Height == entry.Height && region.Point.X == entry.X && region.Point.Y == entry.Y;
-		unsigned char const * buffer = VoxelDrawSystem::Get_Surface_Buffer();
-		for (int y = 0; same && y < entry.Height; y++) {
-			same = memcmp(buffer + size_t(region.Bounds.Y + y) * VOXEL_BITMAP_WIDTH + size_t(region.Bounds.X), _VoxTcPixels8.data() + size_t(y) * entry.Width, entry.Width) == 0;
-		}
-		if (!same || !VoxelTc::Build_Image(*VoxelDrawSystem::Get_Surface(), region.Bounds, _VoxTcPixels.data(), _VoxTcNormals.data())) {
-			if (_VoxTcRefused.size() >= 4096) {
-				_VoxTcRefused.clear();
-			}
-			_VoxTcRefused.insert(tc_key);
-			return(false);
-		}
-		VoxelTcCache.Add(tc_key, entry.X, entry.Y, entry.Width, entry.Height, _VoxTcPixels.data(), _VoxTcNormals.data());
-	}
-
-	if (compose) {
-		_VoxTcCompose = true;
-		return(true);
-	}
-	return(GpuSprite_Voxel_Tc_Next(tc_key, _VoxTcPixels.data(), entry.Width, entry.Height, _VoxTcNormals.data()));
-}
-
-
-/// <summary>
-/// Keeps the true-colour twin of an image just rendered and added to the voxel cache.
-/// </summary>
-static void Voxel_Tc_Keep(VoxelIndexClass const * cache, int key, StaticBufferClass::Entry const & entry, SurfaceRegion const & region)
-{
-	if (!VoxelTc::Valid || region.Bounds.Width != entry.Width || region.Bounds.Height != entry.Height) {
-		return;
-	}
-	_VoxTcPixels.resize(size_t(entry.Width) * size_t(entry.Height));
-	_VoxTcNormals.resize(size_t(entry.Width) * size_t(entry.Height));
-	if (VoxelTc::Build_Image(*VoxelDrawSystem::Get_Surface(), region.Bounds, _VoxTcPixels.data(), _VoxTcNormals.data())) {
-		VoxelTcCache.Add(VoxelTc::Key(cache, key, &entry, VoxelStaticBuffer.Get_Generation()), entry.X, entry.Y, entry.Width, entry.Height, _VoxTcPixels.data(), _VoxTcNormals.data());
-	}
-}
-
-
 /// <summary>
 /// Draws this object's voxel image.
 /// This routine picks the shape flags that suit the object's current visual character --
@@ -9129,86 +9049,10 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 
 	brightness = Apparent_Brightness(brightness);
 
-	/*
-	 * GPU voxels (gpuvoxel.h, docs/gpu_voxels.md): inside an open job (opened only for uncloaked,
-	 * normally seen vehicles on true-colour frames of the GPU world view) nothing is rasterised
-	 * or cached here. The render is prepared as VoxelDrawSystem::Render would prepare it, without
-	 * walking a voxel, and handed to the job; drawn straight to the view, the blit the CPU makes
-	 * in steady state (the cached image's RLE_Blit, or Blit_Block when not cached) is recorded
-	 * from the job instead. Any refusal fails the job and the caller draws the object again on
-	 * the CPU. Render-only.
-	 */
-	int const gpu_job = GpuVoxel_Capture_Job();
-	if (gpu_job >= 0) {
-		VoxelLibrary * voxlib = voxeldata.VoxLib;
-		MotionLibrary * motlib = voxeldata.MotLib;
-		if (voxlib == NULL || voxlib->Load_Failed()) {
-			GpuVoxel_Capture_Fail();
-			return;
-		}
-		Matrix3D mtx = matrix;
-		Matrix3D mtx2 = matrix;
-		VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, mtx2, VoxelLightSource);
-		VoxelDrawSystem::Reset_Gpu();
-		for (unsigned layer = 0; layer < voxlib->Get_Layer_Count(); layer++) {
-			if (motlib != NULL) {
-				Matrix3D mtx3 = motlib->Get_Layer_Matrix(layer, frame);
-				mtx = mtx2 * mtx3;
-			}
-			VoxelDrawSystem::Prep_For_Object(voxlib, layer, 0, VoxelCameraMatrix * mtx);
-		}
-		static VoxelGpuRender render;
-		if (!VoxelDrawSystem::Render_Gpu(render)) {
-			GpuVoxel_Capture_Fail();
-			return;
-		}
-		Rect const placed(render.PointX + point.X, render.PointY + point.Y, render.Width, render.Height);
-		UnitCompositeDirtyRect = Union(UnitCompositeDirtyRect, placed);
-
-		if (LogicalSurface == EightBitSurface) {
-			// The turret compositor: the image takes its place on the compose surface (job space).
-			GpuVoxel_Add_Component(gpu_job, render, placed.X, placed.Y);
-			return;
-		}
-
-		ConvertClass * converter = Object_Converter();
-		if (converter == NULL) {
-			return;		// The CPU draws nothing either.
-		}
-		flags = ShapeFlags_Type(flags & ~SHAPE_REMAP);
-		int const image_job = GpuVoxel_Sub_Job();	// Each draw straight to the view is an image of its own.
-		bool recorded = false;
-		if (key != -1) {
-			// Techno_Blit_Voxel: RLE_Blit of the cached image at its region's point; job space is the image.
-			recorded = GpuVoxel_Add_Component(image_job, render, 0, 0)
-				&& GpuSprite_Record_Gpu_Voxel_Rle(image_job, *LogicalSurface, *converter, (unsigned int)flags, render.Width, render.Height, cliprect, placed, Get_Z_Adjust(), (int)Get_Z_Gradient(), brightness);
-		} else {
-			// Techno_Render_Voxel_Object: Blit_Block of the region of the draw buffer; job space is the buffer.
-			converter->Set_Remap(NULL);
-			recorded = GpuVoxel_Add_Component(image_job, render, render.BoundsX, render.BoundsY)
-				&& GpuSprite_Record_Gpu_Voxel_Blit(image_job, *LogicalSurface, *converter, converter->Blitter_From_Flags(flags), cliprect, placed,
-					Rect(0, 0, VOXEL_BITMAP_WIDTH, VOXEL_BITMAP_HEIGHT), Rect(render.BoundsX, render.BoundsY, render.Width, render.Height), Get_Z_Adjust(), (int)Get_Z_Gradient(), brightness);
-		}
-		if (!recorded) {
-			GpuVoxel_Capture_Fail();
-		}
-		return;
-	}
-
 	if (key != -1) {
 		StaticBufferClass::Entry * entry = (*cache)[key];
 		if (entry != NULL) {
-			/*
-			 * GPU world view, true colour: the cached image's true-colour twin goes with it
-			 * (to the sprite pass, or onto the turret compositor's surface).
-			 */
-			bool const compose = (LogicalSurface == EightBitSurface);
-			bool const tc = VoxelTc::Wanted() && (compose || GpuSprite_Active) && Voxel_Tc_Prepare(voxeldata, matrix, frame, cache, key, *entry, compose);
 			Techno_Blit_Voxel(*entry, point, cliprect, flags, brightness);
-			if (tc) {
-				_VoxTcCompose = false;
-				GpuSprite_Voxel_Tc_Next(0, NULL, 0, 0);
-			}
 			return;
 		}
 	}
@@ -9233,34 +9077,6 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int k
 		}
 		cache->Add_Index(key, data);
 	}
-
-	/// GPU world view, true colour: keep the new image's true-colour twin under the same key.
-	if (VoxelTc::Wanted() && data != NULL) {
-		Voxel_Tc_Keep(cache, key, *data, region);
-	}
-}
-
-
-/// <summary>
-/// GPU voxels (gpuvoxel.h, docs/gpu_voxels.md): whether this draw of the object may make its
-/// voxel image on the GPU. Only on true-colour frames of the GPU world view, only for an object
-/// the player sees normally (uncloaked, not translucent, not hidden), not sinking, with the CPU
-/// voxel drawer the GPU reproduces (lit, no depth buffer), and not while unit shadows from
-/// lights are recorded for it (their outline is read from the 8-bit atlas). Everything else, and
-/// anything the job later refuses, is drawn on the CPU path exactly as before. Render-only.
-/// </summary>
-bool TechnoClass::Gpu_Voxel_Eligible(void) const
-{
-	if (!GpuSprite_Active || !GpuSprite_Skip_Cpu || !VoxelTc::Wanted() || GpuVoxel_Capture_Job() >= 0) {
-		return false;
-	}
-	if (Cloak != UNCLOAKED || Visual_Character() != VISUAL_NORMAL || IsSinking || SinkingYOffset != 0) {
-		return false;
-	}
-	if (!VoxelDrawSystem::EnableLighting || VoxelDrawSystem::EnableZBuffer || GpuSprite_Casters_Active()) {
-		return false;
-	}
-	return GpuVoxel_Available();
 }
 
 
@@ -9370,12 +9186,6 @@ SurfaceRegion TechnoClass::Techno_Render_Voxel_Object(VoxelDataStruct const & vo
 
 	Blit_Block(*LogicalSurface, *converter, *VoxelDrawSystem::Get_Surface(), region.Bounds, region.Point + point, cliprect, NULL, converter->Blitter_From_Flags(flags), Get_Z_Adjust(), Get_Z_Gradient(), brightness, predoffset);
 
-	/// GPU world view, true colour: the turret compositor keeps the true-colour pixels too.
-	if (LogicalSurface == EightBitSurface && VoxelTc::Wanted()) {
-		Point2D const at = region.Point + point;
-		VoxelTc::Composite_Plane(*LogicalSurface, Voxel_Tc_Xlat(converter), cliprect, Rect(at.X, at.Y, region.Bounds.Width, region.Bounds.Height), region.Bounds);
-	}
-
 	return(region);
 }
 
@@ -9458,11 +9268,6 @@ void TechnoClass::Techno_Blit_Voxel(StaticBufferClass::Entry const & entry, Poin
 		}
 		if (!gpu_shown) {
 			RLE_Blit(*LogicalSurface, cliprect, Rect(Point2D(entry.X, entry.Y) + point, entry.Width, entry.Height), bsurface, bsurface.Get_Rect(), bsurface.Get_Rect(), *blitter, Get_Z_Adjust(), Get_Z_Gradient(), brightness, predoffset, NULL, Point2D());
-			/// GPU world view, true colour: the turret compositor keeps the true-colour pixels too.
-			if (_VoxTcCompose && LogicalSurface == EightBitSurface && _VoxTcPixels.size() == size_t(entry.Width) * size_t(entry.Height)) {
-				VoxelTc::Composite_Image(*LogicalSurface, Voxel_Tc_Xlat(converter), cliprect, Rect(Point2D(entry.X, entry.Y) + point, entry.Width, entry.Height), _VoxTcPixels.data(), _VoxTcPixels8.data(), entry.Width, entry.Height,
-					(_VoxTcNormals.size() == _VoxTcPixels.size()) ? _VoxTcNormals.data() : NULL);
-			}
 			Rect bounds(entry.X + point.X, entry.Y + point.Y, entry.Width, entry.Height);
 			Draw_Optical_Camouflage_If_Visible(this, cliprect, point, bounds);
 		} else if (GpuSprite_Skip_Cpu && GpuPost_Fx_Scene_Recording()) {
@@ -9861,7 +9666,8 @@ bool TechnoClass::Is_In_Same_Zone(Coord const & coord) const
 		if (coord != COORD_NONE) {
 			Cell cell1 = coord.As_Cell();
 			Cell cell2 = Destination_Coord().As_Cell();
-			bool const to_bridge = !Uses_Water_Surface_Only() && Map[cell1].IsUnderBridge;
+			bool const to_bridge = !Uses_Water_Surface_Only() && Map[cell1].IsUnderBridge
+				&& (!Map[cell1].Is_Overlay_Elevated_Rail() || TClass->IsTrain);
 
 			return(Map.Is_Same_Cell_Zone(cell2, cell1, zone, ((ObjectClass *)this)->Is_Moving_Onto_Bridge(), to_bridge, Is_Allowed_To_Leave_Map()));
 		}
@@ -12176,7 +11982,7 @@ void TechnoClass::Look(bool incremental, bool dontmap)
 /// <param name="force">How violent the jolt was.</param>
 void TechnoClass::Rock(Coord const & coord, float force)
 {
-	if (TClass->Voxel.VoxLib != NULL && !TClass->Voxel.VoxLib->Load_Failed()) {
+	if (Is_Voxel_Loaded()) {
 		Coord pos = PositionCoord;
 		Vector3 vec1;
 		vec1.X = pos.X - coord.X;
@@ -12995,7 +12801,10 @@ Coord TechnoClass::Railgun_Beam_Damage(Coord & coord, AbstractClass *abstract, W
 			final_cell = final_impact.As_Cell();
 			CellClass *cptr = &Map[final_cell];
 
-			TechnoClass *optr = (TechnoClass *)cptr->Cell_Occupier(cptr->IsUnderBridge && final_impact.Z >= LEVEL_LEPTON_H * (cptr->Height + BRIDGE_CELL_HEIGHT));
+			int const bridge_z = cptr->Is_Overlay_Elevated_Rail()
+				? (Map.Get_Height_GL(final_impact) + cptr->Bridge_Height_Leptons(final_impact))
+				: (LEVEL_LEPTON_H * (cptr->Height + cptr->Bridge_Height_Levels()));
+			TechnoClass *optr = (TechnoClass *)cptr->Cell_Occupier(cptr->IsUnderBridge && final_impact.Z >= bridge_z);
 
 			while (optr != NULL) {
 				if (optr != this) {
@@ -13331,7 +13140,7 @@ bool TechnoClass::Is_Radar_Jammed(void) const
 /// <returns>bool; Should the object appear on the radar?</returns>
 bool TechnoClass::Is_Radar_Visible(DetectedType & detected) const
 {
-	if (Is_Radar_Jammed()) {
+	if (Is_Radar_Jammed() || Is_Quiet_Managed_Ambient(this)) {
 		return false;
 	}
 	TechnoTypeClass const * ttype = TClass;

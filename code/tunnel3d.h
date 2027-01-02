@@ -12,6 +12,8 @@
 
 #include <functional>
 
+struct GpuWorldLight;
+
 namespace Tunnel3D {
 
 	/// Forgets the mouths of the map before. At the end of a map's load.
@@ -22,6 +24,8 @@ namespace Tunnel3D {
 
 	/// Once a picture, before the ground is walked: finds the mouths and settles whether they are drawn from models.
 	void Update(void);
+
+	bool Has_Separate_Sides(void);
 
 	/// Is this cell part of a mouth that a model stands for? Its raised picture and its roof are then left out. Only reads, for the
 	/// workers that walk the ground.
@@ -37,6 +41,10 @@ namespace Tunnel3D {
 
 	/// The mouths in the view. shows tells whether the ground of a cell is drawn.
 	void Draw(Rect const & cliprect, std::function<bool(Cell const &)> const & shows);
+
+	/// Emits client-only night lights and fixture flares for visible lit tunnel mouths.
+	/// Render-only; call beside Suspension::Collect_Night_Lights() before Draw_Objects().
+	void Collect_Night_Lights(float night, float zpx, void (*add_light)(GpuWorldLight const &, void const *));
 }
 
 #endif

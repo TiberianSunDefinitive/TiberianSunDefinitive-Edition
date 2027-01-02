@@ -51,21 +51,96 @@ namespace CarryallRules
 	}
 
 
+	inline int Pickup_Landing_Altitude(int target_height_agl, int flight_level = 0)
+	{
+		if (target_height_agl <= 20) {
+			return(100);
+		}
+		int const desired = (target_height_agl + 80 > 100) ? (target_height_agl + 80) : 100;
+		if (flight_level > 100) {
+			int const cap = flight_level - 1;
+			return(desired < cap ? desired : cap);
+		}
+		if (flight_level > 0) {
+			int const clamped = desired < flight_level ? desired : flight_level;
+			return(clamped > 100 ? clamped : 100);
+		}
+		return(desired);
+	}
+
+
 	inline int Landing_Altitude(
 		bool is_carryall,
 		bool has_toted_vehicle,
 		bool in_radio_contact,
 		bool mission_enter,
 		bool contact_is_building,
-		bool building_accepts_pad)
+		bool building_accepts_pad,
+		int target_height_agl = 0,
+		int flight_level = 0)
 	{
 		if (is_carryall && !has_toted_vehicle && in_radio_contact && mission_enter && contact_is_building && building_accepts_pad) {
 			return(0);
+		}
+		if (is_carryall && !has_toted_vehicle && in_radio_contact && !contact_is_building) {
+			return(Pickup_Landing_Altitude(target_height_agl, flight_level));
 		}
 		if ((in_radio_contact && is_carryall) || has_toted_vehicle) {
 			return(100);
 		}
 		return(0);
+	}
+
+
+	inline bool Refuses_Water_Landing(
+		bool water_hover_enabled,
+		bool is_over_open_water,
+		bool is_carryall,
+		bool has_toted_vehicle,
+		bool is_picking_up_unit)
+	{
+		if (!water_hover_enabled || !is_over_open_water) {
+			return(false);
+		}
+		if (is_carryall && (has_toted_vehicle || is_picking_up_unit)) {
+			return(false);
+		}
+		return(true);
+	}
+
+
+	inline bool Can_Tote_Unit(
+		bool is_unit,
+		bool habitat_locked,
+		bool is_sinking,
+		bool is_falling,
+		bool in_tunnel,
+		bool on_weapons_factory,
+		bool under_bridge_not_on_bridge,
+		bool naval_allowed = true,
+		bool is_naval_water_only = false)
+	{
+		if (!is_unit || habitat_locked || is_sinking || is_falling || in_tunnel || on_weapons_factory || under_bridge_not_on_bridge) {
+			return(false);
+		}
+		if (is_naval_water_only && !naval_allowed) {
+			return(false);
+		}
+		return(true);
+	}
+
+
+	inline bool Holds_Loaded_Water_Hover(
+		bool is_carryall,
+		bool has_toted_vehicle,
+		bool over_open_water,
+		bool in_air,
+		bool in_team,
+		bool is_loaner,
+		bool docking,
+		bool water_hover_enabled = true)
+	{
+		return(water_hover_enabled && is_carryall && has_toted_vehicle && over_open_water && in_air && !in_team && !is_loaner && !docking);
 	}
 
 

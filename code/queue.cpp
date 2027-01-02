@@ -83,6 +83,7 @@
 #include "flare.h"
 #include "roadtraffic.h"
 #include "simcrowd.h"
+#include "urbandirector.h"
 #include "vox.h"
 
 #include "_keyboar.h"
@@ -324,6 +325,10 @@ unsigned short SentCommandCount;								// # cmds I've sent out
 
 static std::array<unsigned int, static_cast<std::size_t>(NetPacket::DecodeError::COUNT)>
 	NetworkPacketDrops = {};
+static unsigned int NetStallCount = 0;
+static unsigned long long NetStallTotalMs = 0;
+static int NetLastStallMs = 0;
+static int NetLastStallFrame = 0;
 static constexpr std::uint32_t MAXIMUM_REPORTED_FRAME_LEAD = 250;
 static constexpr long long MARK_LAPSE_MS = 5000;		// A player who still plays this long after a sign-off counts as present again.
 static constexpr long long VOTE_KEEP_MS = 15000;		// Votes older than this do not count for the next wait.
@@ -898,6 +903,10 @@ static void Queue_AI_Multiplayer(void)
 		LastVoteAt = 0;
 		skip_crc = ARRAY_SIZE(CRC);
 		SentCommandCount = 0;
+		NetStallCount = 0;
+		NetStallTotalMs = 0;
+		NetLastStallMs = 0;
+		NetLastStallFrame = 0;
 		Reset_Stall_Delay();
 		for (i = 0; i < ARRAY_SIZE(CRC); i++)
 			CRC[i] = 0;
@@ -1100,8 +1109,15 @@ static void Queue_AI_Multiplayer(void)
 
 	// The time the out-of-sync screen stood is no stall of the network.
 	if (!DropScreenShown) {
-		Note_Stall(static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
-			std::chrono::steady_clock::now() - wait_started).count()));
+		int const waited_ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - wait_started).count());
+		if (waited_ms > 0) {
+			++NetStallCount;
+			NetStallTotalMs += static_cast<unsigned long long>(waited_ms);
+			NetLastStallMs = waited_ms;
+			NetLastStallFrame = Frame;
+		}
+		Note_Stall(waited_ms);
 	}
 
 	Drop_Align_Removals();
@@ -1834,6 +1850,21 @@ static int Stall_Floor_Now(void)
 static void Reset_Stall_Delay(void)
 {
 	StallDelay.Reset();
+}
+
+
+void Queue_Get_Net_Perf_Stats(QueueNetPerfStats & out)
+{
+	out.StallCount = NetStallCount;
+	out.TotalStallMs = NetStallTotalMs;
+	out.LastStallMs = NetLastStallMs;
+	out.LastStallFrame = NetLastStallFrame;
+	out.StallFloorFrames = Stall_Floor_Now();
+	out.TotalPacketDrops = 0;
+	for (unsigned int count : NetworkPacketDrops) {
+		out.TotalPacketDrops += count;
+	}
+	out.SentCommandCount = SentCommandCount;
 }
 
 static void Note_Stall(int wait_ms)
@@ -6377,6 +6408,9 @@ static void Compute_Game_CRC(void)
 	}
 	if (unsigned const animals = Wildlife::CRC()) {
 		Add_CRC(&GameCRC, animals);
+	}
+	if (unsigned const urban = UrbanDirector::CRC()) {
+		Add_CRC(&GameCRC, urban);
 	}
 	if (unsigned const trains = RailTraffic::CRC()) {
 		Add_CRC(&GameCRC, trains);

@@ -19,6 +19,8 @@
 #include <windows.h>
 #include <intrin.h>
 
+#include "mainthread.h"
+
 namespace FrameProf {
 
 enum Stage {
@@ -153,6 +155,25 @@ enum Stage {
 	S_V_Psos_New,	// and those of them the disk cache did not have.
 	S_V_Rt_Mb,		// Change of the memory of render targets,
 	S_V_Tex_Mb,		// and of other textures.
+	// Stage 0 multithreading gate timers.
+	S_Render_Jobs,		// RenderJobs wake/join wall time at instrumented call sites.
+	S_Sheet_Read_Pic,	// Sheet_Read_Picture alone (inside S_Sheet_Read).
+	S_Pose_Building,	// Building3D::Draw posing and submission.
+	S_Pose_Infantry,	// Combat Infantry3D draw/posing in Draw_Objects.
+	S_Pose_Crowds,		// SimCrowd + GpuCrowds draw/posing (inside S_Obj_Attach).
+	S_Pose_Vehicle,		// Unit/walker Vehicle3D draw/posing in Draw_Objects.
+	S_Water_Build,		// Water_Depth_Build + Surf_Build_Field + WaterDisp::Set_Shore rebuilds.
+	// Pop-in & streaming telemetry (All-3D + 2D Base Terrain/Water roadmap).
+	S_V_View_Jumped,		// 1 on frames where camera jumped (>1 screen or bookmark/minimap jump).
+	S_V_Mesh_Fallback_2D,	// 3D-eligible objects drawn as 2D fallback this picture.
+	S_V_Mesh_Standin_Stage,	// 3D objects drawn with a coarse mip/LOD stand-in awaiting higher mips.
+	S_V_Mesh_Miss_Wait_Max,	// Longest wait (ms) among visible 3D meshes missing their target mips.
+	S_V_Mesh_Reloads,		// Previously evicted/demoted 3D meshes reloaded/re-promoted this picture.
+	S_V_Sign_Standin,		// 3D signs waiting on full sheet (drawn at 128px tail or stand-in).
+	S_V_Terrain_Coarse,		// Base terrain tiles drawn with coarse fallback (8-bit LUT or coarse mip).
+	S_V_D3D12_Tex_Creates,	// D3D12 TextureD3D12::create calls delta this picture.
+	S_V_Tex_Handles_Live,	// Live bgfx/D3D12 texture handles currently allocated.
+	S_V_Invisible_3D,		// Hard 0-tolerance gate: visible 3D-eligible objects hidden while loading.
 	S_Count
 };
 
@@ -174,14 +195,33 @@ inline char const * const Names[S_Count] = {
 	"zoom_apply", "preload", "end_rec", "hd_build", "hd_place", "hd_room", "hd_send", "grass", "blit", "rec_ended",
 	"sheet_read", "sheet_send", "targets", "mesh_load", "rt_pso",
 	"v_zoom", "v_view", "v_density", "v_hd_kb", "v_hd_built", "v_hd_pass", "v_sheet_kb", "v_psos", "v_psos_new", "v_rt_mb", "v_tex_mb",
+	"render_jobs", "sheet_read_pic", "pose_building", "pose_infantry", "pose_crowds", "pose_vehicle", "water_build",
+	"v_view_jumped", "v_mesh_fallback_2d", "v_mesh_standin_stage", "v_mesh_miss_wait_max", "v_mesh_reloads",
+	"v_sign_standin", "v_terrain_coarse", "v_d3d12_tex_creates", "v_tex_handles_live", "v_invisible_3d",
 };
 static_assert(sizeof(Names) / sizeof(Names[0]) == S_Count, "every stage needs a name");
 
 using Clock = std::chrono::steady_clock;
 using Row = std::array<float, S_Count>;
 
+struct PopinStats {
+	unsigned Frames = 0u;
+	unsigned long long ViewJumped = 0ull;
+	unsigned long long MeshFallback2D = 0ull;
+	unsigned long long MeshStandinStage = 0ull;
+	double MeshMissWaitMaxMs = 0.0;
+	unsigned long long MeshReloads = 0ull;
+	unsigned long long SignStandin = 0ull;
+	unsigned long long TerrainCoarse = 0ull;
+	unsigned long long D3D12TexCreates = 0ull;
+	unsigned long long TexHandlesLive = 0ull;
+	unsigned long long TexHandlesLiveMax = 0ull;
+	unsigned long long Invisible3D = 0ull;
+};
+
 struct State {
 	bool On = false;
+	bool Live = false;
 	bool Dumped = false;
 	std::array<double, S_Count> Cur = {};
 	std::array<unsigned, S_Count> CurCalls = {};
@@ -196,9 +236,82 @@ struct State {
 	bool LoadOn = false;
 	Clock::time_point LoadLast;
 	std::vector<std::pair<std::string, double>> LoadPhases;
+	PopinStats PopinWindow;
+	PopinStats PopinTotal;
 };
 
 inline State & Get() { static State s; return s; }
+
+inline void Record_Popin(State & st, Stage s, double value)
+{
+	if (s < S_V_View_Jumped || s > S_V_Invisible_3D) {
+		return;
+	}
+	auto const apply = [s, value](PopinStats & dst) {
+		unsigned long long const iv = (value > 0.0) ? static_cast<unsigned long long>(value + 0.5) : 0ull;
+		switch (s) {
+			case S_V_View_Jumped: dst.ViewJumped += iv; break;
+			case S_V_Mesh_Fallback_2D: dst.MeshFallback2D += iv; break;
+			case S_V_Mesh_Standin_Stage: dst.MeshStandinStage += iv; break;
+			case S_V_Mesh_Miss_Wait_Max:
+				if (value > dst.MeshMissWaitMaxMs) {
+					dst.MeshMissWaitMaxMs = value;
+				}
+				break;
+			case S_V_Mesh_Reloads: dst.MeshReloads += iv; break;
+			case S_V_Sign_Standin: dst.SignStandin += iv; break;
+			case S_V_Terrain_Coarse: dst.TerrainCoarse += iv; break;
+			case S_V_D3D12_Tex_Creates: dst.D3D12TexCreates += iv; break;
+			case S_V_Tex_Handles_Live:
+				dst.TexHandlesLive = iv;
+				if (iv > dst.TexHandlesLiveMax) {
+					dst.TexHandlesLiveMax = iv;
+				}
+				break;
+			case S_V_Invisible_3D: dst.Invisible3D += iv; break;
+			default: break;
+		}
+	};
+	apply(st.PopinWindow);
+	apply(st.PopinTotal);
+}
+
+inline void Note_Popin_Frame()
+{
+	MAIN_THREAD_ASSERT("FrameProf::Note_Popin_Frame");
+	State & st = Get();
+	st.PopinWindow.Frames++;
+	st.PopinTotal.Frames++;
+}
+
+inline PopinStats Take_Popin_Window()
+{
+	MAIN_THREAD_ASSERT("FrameProf::Take_Popin_Window");
+	State & st = Get();
+	PopinStats out = st.PopinWindow;
+	unsigned long long const live = st.PopinWindow.TexHandlesLive;
+	st.PopinWindow = PopinStats{};
+	st.PopinWindow.TexHandlesLive = live;
+	st.PopinWindow.TexHandlesLiveMax = live;
+	return out;
+}
+
+inline PopinStats Total_Popin()
+{
+	MAIN_THREAD_ASSERT("FrameProf::Total_Popin");
+	return Get().PopinTotal;
+}
+
+inline void Reset_Popin()
+{
+	MAIN_THREAD_ASSERT("FrameProf::Reset_Popin");
+	State & st = Get();
+	st.PopinWindow = PopinStats{};
+	st.PopinTotal = PopinStats{};
+}
+
+inline bool Is_Active() { State const & st = Get(); return st.On || st.Live; }
+inline void Set_Live(bool on) { Get().Live = on; }
 
 inline double Ms_Since(Clock::time_point const & t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
@@ -222,20 +335,60 @@ inline double Cycles_To_Ms(unsigned long long cycles)
 
 // The clock while the profiler is on, the epoch otherwise, so a stretch timed with Add_Since reads
 // no clock at all when it is off.
-inline Clock::time_point Now() { return Get().On ? Clock::now() : Clock::time_point(); }
+inline Clock::time_point Now() { return Is_Active() ? Clock::now() : Clock::time_point(); }
 
 inline void Add(Stage s, double ms)
 {
+	MAIN_THREAD_ASSERT("FrameProf::Add");
 	State & st = Get();
-	if (st.On) {
-		st.Cur[s] += ms;
+	if (s >= S_V_View_Jumped && s <= S_V_Invisible_3D) {
+		Record_Popin(st, s, ms);
+	}
+	if (st.On || st.Live) {
+		if (s == S_V_Mesh_Miss_Wait_Max) {
+			if (ms > st.Cur[s]) {
+				st.Cur[s] = ms;
+			}
+		} else if (s == S_V_Tex_Handles_Live) {
+			st.Cur[s] = ms;
+		} else {
+			st.Cur[s] += ms;
+		}
+		st.CurCalls[s]++;
+	}
+}
+
+inline void Max(Stage s, double value)
+{
+	MAIN_THREAD_ASSERT("FrameProf::Max");
+	State & st = Get();
+	if (s >= S_V_View_Jumped && s <= S_V_Invisible_3D) {
+		Record_Popin(st, s, value);
+	}
+	if (st.On || st.Live) {
+		if (value > st.Cur[s]) {
+			st.Cur[s] = value;
+		}
+		st.CurCalls[s]++;
+	}
+}
+
+inline void Set(Stage s, double value)
+{
+	MAIN_THREAD_ASSERT("FrameProf::Set");
+	State & st = Get();
+	if (s >= S_V_View_Jumped && s <= S_V_Invisible_3D) {
+		Record_Popin(st, s, value);
+	}
+	if (st.On || st.Live) {
+		st.Cur[s] = value;
 		st.CurCalls[s]++;
 	}
 }
 
 inline void Add_Since(Stage s, Clock::time_point const & t)
 {
-	if (Get().On) {
+	if (Is_Active()) {
 		Add(s, Ms_Since(t));
 	}
 }
@@ -244,7 +397,7 @@ struct Scope {
 	Stage S;
 	Clock::time_point T;
 	bool Live;
-	explicit Scope(Stage s) : S(s), T(), Live(Get().On) { if (Live) T = Clock::now(); }
+	explicit Scope(Stage s) : S(s), T(), Live(Is_Active()) { if (Live) T = Clock::now(); }
 	~Scope() { if (Live) Add(S, Ms_Since(T)); }
 	Scope(Scope const &) = delete;
 	Scope & operator=(Scope const &) = delete;
@@ -254,6 +407,7 @@ struct Scope {
 // Load_Begin, which the scenario loader calls.
 inline void Load_Begin()
 {
+	MAIN_THREAD_ASSERT("FrameProf::Load_Begin");
 	State & st = Get();
 	st.LoadOn = true;
 	st.LoadPhases.clear();
@@ -262,6 +416,7 @@ inline void Load_Begin()
 
 inline void Load_Mark(char const * ended_phase)
 {
+	MAIN_THREAD_ASSERT("FrameProf::Load_Mark");
 	State & st = Get();
 	if (!st.LoadOn) {
 		return;
@@ -274,6 +429,7 @@ inline void Load_Mark(char const * ended_phase)
 // Ends the load that Load_Begin began: its phases in one line, for the log.
 inline std::string Load_End()
 {
+	MAIN_THREAD_ASSERT("FrameProf::Load_End");
 	State & st = Get();
 	st.LoadOn = false;
 	double total = 0.0;
@@ -291,7 +447,7 @@ inline std::string Load_End()
 struct Mark {
 	Clock::time_point T;
 	bool Live;
-	Mark() : T(), Live(Get().On) { if (Live) T = Clock::now(); }
+	Mark() : T(), Live(Is_Active()) { if (Live) T = Clock::now(); }
 	void Stop(Stage s) { if (Live) { Add(s, Ms_Since(T)); Live = false; } }
 };
 
@@ -380,6 +536,7 @@ struct AtExit {
 
 inline void Enable(char const * note)
 {
+	MAIN_THREAD_ASSERT("FrameProf::Enable");
 	State & st = Get();
 	if (st.On) {
 		return;
@@ -399,12 +556,16 @@ inline void Enable(char const * note)
 
 inline void Begin_Iteration(int frame)
 {
+	MAIN_THREAD_ASSERT("FrameProf::Begin_Iteration");
 	State & st = Get();
-	if (!st.On) {
+	if (!st.On && !st.Live) {
 		return;
 	}
 	st.Cur.fill(0.0);
 	st.CurCalls.fill(0);
+	if (!st.On) {
+		return;
+	}
 	auto const now = Clock::now();
 	st.Interval.push_back(st.HaveLast ? static_cast<float>(std::chrono::duration<double, std::milli>(now - st.LastBegin).count()) : 0.0f);
 	st.LastBegin = now;
@@ -414,6 +575,7 @@ inline void Begin_Iteration(int frame)
 
 inline void End_Iteration()
 {
+	MAIN_THREAD_ASSERT("FrameProf::End_Iteration");
 	State & st = Get();
 	if (!st.On || st.Interval.size() != st.Frames.size() || st.Interval.size() == st.Rows.size()) {
 		return;

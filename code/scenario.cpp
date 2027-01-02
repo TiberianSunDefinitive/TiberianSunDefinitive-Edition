@@ -68,6 +68,7 @@
 #include "aichatterctl.h"
 
 #include "frameprof.h"
+#include "bgpolicy.h"
 #include "spawner.h"
 #include "aidefend.h"
 #include "ailog.h"
@@ -151,6 +152,7 @@
 #include "roadtraffic.h"
 #include "simcache.h"
 #include "simcrowd.h"
+#include "urbandirector.h"
 #include "collapsefx.h"
 #include "structfx.h"
 #include "hitsparks.h"
@@ -173,6 +175,7 @@
 #include "bench.h"
 #include "building.h"
 #include "building3d.h"
+#include "streamsched.h"
 #include "builtype.h"
 #include "campaign.h"
 #include "campaignback.h"
@@ -294,6 +297,7 @@
 #include "treemesh.h"
 #include "trigger.h"
 #include "tunnel3d.h"
+#include "cliff3d.h"
 #include "trigsound.h"
 #include "kamikazetracker.h"
 #include "trigtype.h"
@@ -1271,8 +1275,84 @@ bool Read_Scenario(char const * fname)
 }
 
 
+extern void BuildingType_Preload_Buildups(void);
+extern void GpuTerrain_Start_Read_Ahead(void);
+extern void HdPictures_Start_Sign_Preload(void);
+extern void SpatialAudio_Prewarm_Scenario(void);
+extern void SpatialAudio_Finish_Prewarm(void);
+namespace TibModels { void Flush_Preload(void); }
+namespace Building3D {
+	void Preload_Scenario_Near(void);
+	void Preload_Scenario_Far(void);
+}
+
+namespace {
+struct MatchLoadModeScope
+{
+	bool Previous = false;
+	MatchLoadModeScope(void) : Previous(BgQuota::In_Load_Mode())
+	{
+		BgQuota::Set_Load_Mode(true);
+	}
+	~MatchLoadModeScope(void)
+	{
+		BgQuota::Set_Load_Mode(Previous);
+	}
+};
+}	// namespace
+
+
+/// <summary>
+/// Shared match-load visual and audio preload pipeline for both new scenarios and saved games.
+/// Keeps buildup SHP preload deterministic across peers while overlapping terrain read-ahead,
+/// 3D models, Tiberium/Veins, SignSheet BC7 encodes, PSO ahead, and spatial audio PCM decodes.
+/// </summary>
+void Preload_Match_Visuals(bool call_read_ahead)
+{
+	MatchLoadModeScope const load_mode;
+	StreamSched::Global().Reset();
+	BuildingType_Preload_Buildups();
+	if (call_read_ahead) {
+		HdPictures::Read_Ahead();
+	}
+	if (!GpuTerrain_World_View_Active()) {
+		return;
+	}
+	GpuTerrain_Start_Read_Ahead();
+	if (GpuMesh_Available()) {
+		// MP-safe preload order: queue starting-view / near buildings, then vehicles, infantry, bridges,
+		// trees, Tiberium, creatures, signs; far off-screen buildings go last so 2.5 s MP flush prioritizes visible assets.
+		Building3D::Preload_Scenario_Near();
+		Vehicle3D::Preload_Scenario();
+		Infantry3D::Preload_Scenario();
+		Bridge3D::Preload_Scenario();
+		LowBridge3D::Preload_Scenario();
+		NarrowBridge3D::Preload_Scenario();
+		Tunnel3D::Preload_Scenario();
+		TreeMesh::Preload_Scenario();
+		Tiberium3D::Preload_Scenario();
+		Creature3D::Preload_Scenario();
+		Sign3D::Preload_Scenario();
+		HdPictures_Start_Sign_Preload();
+		Building3D::Preload_Scenario_Far();
+		SpatialAudio_Prewarm_Scenario();
+		// Alone the map opens when its models are in, so none stands as a voxel or a sprite at first; other players are not kept waiting.
+		GpuMesh_Preload_Flush((Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) ? 10000 : 2500);
+		TibModels::Flush_Preload();
+		PsoAhead::Finish(3000);
+		HdPictures::Read_Structures();
+		SpatialAudio_Finish_Prewarm();
+		GpuSprite_Match_Begins();
+		Tactical_Match_Begins();
+		Video_Match_Begins();
+	}
+}
+
+
 static void Finish_Scenario_Read(bool with_progress)
 {
+	MatchLoadModeScope const load_mode;
+
 	/*
 	**	For multiplayer games, initialize the inter-player message system.
 	**	Do this after loading the scenario, so the map's upper-left corner is
@@ -1297,6 +1377,7 @@ static void Finish_Scenario_Read(bool with_progress)
 	LowBridge3D::Read_Map();
 	NarrowBridge3D::Read_Map();
 	Tunnel3D::Read_Map();
+	Cliff3D::Read_Map();
 	GroundRail::Read_Map();
 	Suspension::Read_Map();
 	UnitChatter::Has_Audio_Samples();	// Warm chatter/build-selection INI tables during load, not on first unit click.
@@ -1304,26 +1385,7 @@ static void Finish_Scenario_Read(bool with_progress)
 	HdPictures::Read_Ahead();
 	FrameProf::Load_Mark("fill_in_data");
 
-	if (GpuTerrain_World_View_Active() && GpuMesh_Available()) {
-		Building3D::Preload_Scenario();
-		Vehicle3D::Preload_Scenario();
-		Infantry3D::Preload_Scenario();
-		Creature3D::Preload_Scenario();
-		Sign3D::Preload_Scenario();
-		Tiberium3D::Preload_Scenario();
-		TreeMesh::Preload_Scenario();
-		Bridge3D::Preload_Scenario();
-		LowBridge3D::Preload_Scenario();
-		NarrowBridge3D::Preload_Scenario();
-		Tunnel3D::Preload_Scenario();
-		// Alone the map opens when its models are in, so none stands as a voxel or a sprite at first; other players are not kept waiting.
-		GpuMesh_Preload_Flush((Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) ? 10000 : 2500);
-		PsoAhead::Finish(3000);
-		HdPictures::Read_Structures();
-		GpuSprite_Match_Begins();
-		Tactical_Match_Begins();
-		Video_Match_Begins();
-	}
+	Preload_Match_Visuals(false);
 	FrameProf::Load_Mark("models");
 
 	if (with_progress) {
@@ -1673,6 +1735,7 @@ void Fill_In_Data(void)
 	Map.Reset_All_Subzones();
 	Map.Set_WasUnderBridge_Flags();
 	Habitat::Build();
+	UrbanDirector::Init();
 	RailTraffic::Init();
 	SimCrowd::Init();
 	RoadTraffic::Init();
@@ -1742,6 +1805,7 @@ void Post_Load_Game(void)
 	LowBridge3D::Read_Map();
 	NarrowBridge3D::Read_Map();
 	Tunnel3D::Read_Map();
+	Cliff3D::Read_Map();
 	GroundRail::Read_Map();
 	Suspension::Read_Map();
 	TrigSound::Resume_After_Load();
@@ -1770,6 +1834,8 @@ void Post_Load_Game(void)
 			Buildings[i]->Reclaim_Anims();
 		}
 	}
+	UrbanDirector::Post_Load();
+	RailTraffic::Post_Load();
 	SimCrowd::Post_Load();
 	RoadTraffic::Post_Load();
 
@@ -1832,6 +1898,7 @@ void Clear_Scenario(void)
 	KamikazeTracker::Clear();
 	Habitat::Reset();
 	Wildlife::Reset();
+	UrbanDirector::Reset();
 	RailTraffic::Reset();
 	SimCrowd::Reset();
 	RoadTraffic::Reset();
@@ -3295,6 +3362,7 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 		return(ScenarioState::TerrainDamaged);
 	}
 	GasVents::Read_Map(ini);	// Over the theatre's values, which came with its control file just now.
+	UrbanDirector::Read_Map(ini);
 	RailTraffic::Read_Map(ini);
 	FrameProf::Load_Mark("map_read");
 	Call_Back();

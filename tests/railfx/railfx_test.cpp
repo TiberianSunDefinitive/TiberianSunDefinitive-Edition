@@ -116,6 +116,30 @@ void Test_Crossing_Pulse(void)
 	RailFX::Crossing_Pulse(12345.67, true, a, b);
 	CHECK(a >= 0.0f && a <= 1.0f && b >= 0.0f && b <= 1.0f);
 	CHECK(!(a > 0.0f && b > 0.0f));
+
+	// WarnStartFrame phase-locked 1.15 Hz pulse starts cleanly on lamp A right after WarnStartFrame.
+	RailFX::Crossing_Pulse_From_Warn_Frame(10.0, 150u, 15, false, a, b);
+	CHECK(a == 0.0f && b == 0.0f);
+	// Frame 150 at 15 FPS = 10.0 s; +0.20 s elapsed => first half (lamp A bright, lamp B off).
+	RailFX::Crossing_Pulse_From_Warn_Frame(10.20, 150u, 15, true, a, b);
+	CHECK(a > 0.9f && b == 0.0f);
+	// +0.65 s elapsed => second half (lamp B bright, lamp A off).
+	RailFX::Crossing_Pulse_From_Warn_Frame(10.65, 150u, 15, true, a, b);
+	CHECK(a == 0.0f && b > 0.9f);
+
+	// Sim-epoch clock parity across late-game save-loads: (Frame - behind) / 15.0 stays aligned with WarnStartFrame.
+	auto sim_seconds = [](int frame, double behind) {
+		return std::max(0.0, (static_cast<double>(frame) - behind) / 15.0);
+	};
+	// Late-game save loaded in a fresh process at Frame 15003 (WarnStartFrame=15000, behind=0.0 => +0.20 s).
+	RailFX::Crossing_Pulse_From_Warn_Frame(sim_seconds(15003, 0.0), 15000u, 15, true, a, b);
+	CHECK(a > 0.9f && b == 0.0f);
+	// Frame 15010 (behind=0.25 => +0.65 s elapsed) => second half (lamp B bright, lamp A off).
+	RailFX::Crossing_Pulse_From_Warn_Frame(sim_seconds(15010, 0.25), 15000u, 15, true, a, b);
+	CHECK(a == 0.0f && b > 0.9f);
+	// Frame 0 with positive behind clamps cleanly to 0.0 without NaN or negative wrap.
+	RailFX::Crossing_Pulse_From_Warn_Frame(sim_seconds(0, 0.5), 0u, 15, true, a, b);
+	CHECK(a >= 0.0f && a <= 1.0f && b == 0.0f);
 }
 
 void Test_Crossing_Approach(void)
@@ -204,11 +228,17 @@ void Test_Event_Limiter(void)
 	CHECK(!lim.Allow(RailFX::RailEventKind::Brake, unit_a, 19000ULL));
 	CHECK(lim.Allow(RailFX::RailEventKind::Brake, unit_a, 23000ULL));
 
+	// StationChime cooldown independent from horn, bell, and brake.
+	CHECK(lim.Allow(RailFX::RailEventKind::StationChime, cell_k, 23000ULL));
+	CHECK(!lim.Allow(RailFX::RailEventKind::StationChime, cell_k, 24000ULL));
+	CHECK(lim.Allow(RailFX::RailEventKind::StationChime, cell_k, 30000ULL));
+
 	// Reset clears all cooldowns.
 	lim.Reset();
 	CHECK(lim.Allow(RailFX::RailEventKind::Horn, unit_a, 100ULL));
 	CHECK(lim.Allow(RailFX::RailEventKind::CrossingBell, cell_k, 100ULL));
 	CHECK(lim.Allow(RailFX::RailEventKind::Brake, unit_a, 100ULL));
+	CHECK(lim.Allow(RailFX::RailEventKind::StationChime, cell_k, 100ULL));
 }
 
 } // namespace

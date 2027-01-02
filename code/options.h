@@ -450,6 +450,8 @@ class OptionsClass {
 		// Deprecated toggle: true-colour HD artwork (.TC32 sidecars, fortified/clean civilian building art, and HD terrain/sprites/voxels)
 		// is permanently enabled; legacy [Video] HdArtwork entries in SUN.INI are ignored.
 		bool HdArtwork;
+		// The walls between high and low ground as models where a theatre has them (cliff3d.h). A local display setting in [Video] Cliffs3D, off as shipped.
+		bool Cliffs3D;
 
 		// Are garrisoned civilian structures drawn with their own fortified artwork, where a drawing exists? When off they
 		// take the sandbag ring, window plates and roof band instead. [Video] GarrisonArt.
@@ -657,3 +659,16 @@ struct CaptureOptionsType
 	int ReplayBufferSeconds = 0;	// 0 = Off (default, zero cost); 15, 30, or 60 seconds rolling instant-replay buffer.
 };
 extern CaptureOptionsType CaptureOptions;
+
+// Presentation-only performance monitoring settings persisted under [Monitor] in SUN.INI.
+// Kept outside OptionsClass so RECORD.BIN binary layout stays unchanged.
+struct PerfMonOptionsType
+{
+	int Mode = 0;				// 0=Off, 1=Compact, 2=Graphs, 3=Full.
+	int Corner = 1;				// 0=Top-Right, 1=Top-Left, 2=Bottom-Left, 3=Bottom-Right.
+	int Opacity = 85;			// Panel background opacity, 50..100 percent.
+	int Scale = 100;			// Overlay scale: 75, 100, 125, or 150 percent.
+	bool AutoLog = false;		// Auto-record CSV+JSON session log for each match.
+	int SpikeThresholdMs = 50;	// Frame spike marker threshold: 0=Off, 25, 33, 50, or 100 ms.
+};
+extern PerfMonOptionsType PerfMonOptions;

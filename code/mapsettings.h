@@ -11,9 +11,9 @@
 #include <string_view>
 #include <vector>
 
-// Map settings ([Basic], [Lighting], [SpecialFlags], [Briefing], [Multiplay]) and blank-map creation.
-// Pure C++20 over MapText::Document and MapLand::Land: Write diffs before vs after so missing, unknown,
-// or odd keys stay untouched byte-for-byte.
+// Map settings ([Basic], [Lighting], [SpecialFlags], [Briefing], [Multiplay], [Weather], [UrbanDirector], [RailTraffic], [RoadTraffic])
+// and blank-map creation. Pure C++20 over MapText::Document and MapLand::Land: Write diffs before vs after so missing,
+// unknown, or odd keys (including [UrbanGeofences]) stay untouched byte-for-byte.
 namespace MapSettings {
 
 inline constexpr int MAX_NAME_BYTES = 43;			// DESCRIP_MAX - 1 (sun.h:116).
@@ -119,6 +119,34 @@ struct MissionSettings {
 	bool operator==(MissionSettings const &) const = default;
 };
 
+// Tri-state map override (omitted = Auto, "yes" = Yes, "no" = No).
+enum class OverrideChoice : std::uint8_t {
+	AUTO = 0,
+	YES = 1,
+	NO = 2
+};
+
+// [Weather] Crowds= override matching CrowdMath::ModeOverride (crowdmath.h:39-44, 290-303).
+enum class CrowdsOverride : std::uint8_t {
+	AUTO = 0,
+	NONE = 1,
+	SPARSE = 2,
+	RICH = 3
+};
+
+// [Weather] Crowds= (or [UrbanDirector] CrowdMode=), [UrbanDirector] Enabled=,
+// [RailTraffic] Enabled= / BrakeForHeavy=, [RoadTraffic] Enabled= / Responders=.
+struct UrbanSettings {
+	CrowdsOverride Crowds = CrowdsOverride::AUTO;
+	OverrideChoice UrbanDirector = OverrideChoice::AUTO;
+	OverrideChoice RailTraffic = OverrideChoice::AUTO;
+	OverrideChoice BrakeForHeavy = OverrideChoice::AUTO;
+	OverrideChoice RoadTraffic = OverrideChoice::AUTO;
+	OverrideChoice RoadResponders = OverrideChoice::AUTO;
+
+	bool operator==(UrbanSettings const &) const = default;
+};
+
 struct Settings {
 	std::string Name;								// [Basic] Name (CP-1252 <= 43 bytes).
 	std::string Author;								// [Basic] Author (left out of the file when empty).
@@ -134,6 +162,7 @@ struct Settings {
 	SpecialFlags Special;
 	Lighting Light;
 	MissionSettings Mission;
+	UrbanSettings Urban;
 
 	bool IsMissionMap = false;						// True when !MultiplayerOnly or [Houses] is present.
 

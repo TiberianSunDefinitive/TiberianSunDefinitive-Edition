@@ -219,13 +219,31 @@ void STDMETHODCALLTYPE JumpjetLocomotionClass::Move_To(Coord to)
 	HeadToCoord = to;
 
 	if (to != COORD_NONE) {
-		Cell cell = Map.Nearby_Location(to.As_Cell(), LinkedTo->TClass->Speed, -1, MZONE_FLYER, Map[to].IsUnderBridge, Point2D(1, 1), false, false, false, true, to.As_Cell());
+		bool const to_bridge = Map[to].IsUnderBridge && !Map[to].Is_Overlay_Elevated_Rail();
+		Cell cell = Map.Nearby_Location(to.As_Cell(), LinkedTo->TClass->Speed, -1, MZONE_FLYER, to_bridge, Point2D(1, 1), false, false, false, true, to.As_Cell());
+		if (cell != CELL_NONE && Map[cell].Is_Overlay_Elevated_Rail()) {
+			Cell alt = CELL_NONE;
+			for (int r = 1; r <= 6 && alt == CELL_NONE; r++) {
+				for (int dy = -r; dy <= r && alt == CELL_NONE; dy++) {
+					for (int dx = -r; dx <= r && alt == CELL_NONE; dx++) {
+						if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+						Cell const c = cell + Cell(static_cast<short>(dx), static_cast<short>(dy));
+						if (!Map.In_Local_Radar(c) || Map[c].Is_Overlay_Elevated_Rail()) continue;
+						bool const cb = Map[c].IsUnderBridge && !Map[c].Is_Overlay_Elevated_Rail();
+						if (Map[c].Is_Clear_To_Move(LinkedTo->TClass->Speed, false, false, -1, MZONE_FLYER, -1, cb)) {
+							alt = c;
+						}
+					}
+				}
+			}
+			cell = alt;
+		}
 		Coord free = COORD_NONE;
 		if (cell != CELL_NONE) {
 			Coord spot = cell.As_Coord();
 			spot.Z = Map.Get_Height_GL(spot);
-			if (Map[cell].IsUnderBridge) {
-				spot.Z += BRIDGE_LEPTON_HEIGHT;
+			if (Map[cell].IsUnderBridge && !Map[cell].Is_Overlay_Elevated_Rail()) {
+				spot.Z += Map[cell].Bridge_Height_Leptons(spot);
 			}
 			free = Closest_Free_Spot(spot);
 		}
@@ -266,11 +284,28 @@ void STDMETHODCALLTYPE JumpjetLocomotionClass::Stop_Moving(void)
 		}
 		Cell cell = LinkedTo->PositionCoord.As_Cell();
 		Cell nearby = Map.Nearby_Location(cell, SPEED_TRACK);
+		if (nearby != CELL_NONE && Map[nearby].Is_Overlay_Elevated_Rail()) {
+			Cell alt = CELL_NONE;
+			for (int r = 1; r <= 8 && alt == CELL_NONE; r++) {
+				for (int dy = -r; dy <= r && alt == CELL_NONE; dy++) {
+					for (int dx = -r; dx <= r && alt == CELL_NONE; dx++) {
+						if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+						Cell const c = nearby + Cell(static_cast<short>(dx), static_cast<short>(dy));
+						if (!Map.In_Local_Radar(c) || Map[c].Is_Overlay_Elevated_Rail()) continue;
+						bool const cb = Map[c].IsUnderBridge && !Map[c].Is_Overlay_Elevated_Rail();
+						if (Map[c].Is_Clear_To_Move(SPEED_TRACK, false, false, -1, MZONE_FLYER, -1, cb)) {
+							alt = c;
+						}
+					}
+				}
+			}
+			nearby = alt;
+		}
 		if (nearby != CELL_NONE) {
 			Coord nearby_coord = nearby.As_Coord();
 			nearby_coord.Z = Map.Get_Height_GL(nearby_coord);
-			if (Map[nearby].IsUnderBridge) {
-				nearby_coord.Z += BRIDGE_LEPTON_HEIGHT;
+			if (Map[nearby].IsUnderBridge && !Map[nearby].Is_Overlay_Elevated_Rail()) {
+				nearby_coord.Z += Map[nearby].Bridge_Height_Leptons(nearby_coord);
 			}
 			Move_To(nearby_coord);
 		} else {
@@ -363,8 +398,11 @@ LayerType STDMETHODCALLTYPE JumpjetLocomotionClass::In_Which_Layer(void)
 {
 	int height = LinkedTo->HeightAGL;
 	if (!LinkedTo->IsOnBridge) {
-		if (Map[LinkedTo->Get_Coord()].IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT && !LinkedTo->IsFalling) {
-			height -= BRIDGE_LEPTON_HEIGHT;
+		Coord const pos = LinkedTo->Get_Coord();
+		CellClass const & pos_cell = Map[pos];
+		int const deck_h = pos_cell.IsUnderBridge ? pos_cell.Bridge_Height_Leptons(pos) : 0;
+		if (deck_h > 0 && height >= deck_h && !LinkedTo->IsFalling) {
+			height -= deck_h;
 		}
 	}
 
@@ -413,8 +451,11 @@ void JumpjetLocomotionClass::Process_Ascent(void)
 {
 	int height = LinkedTo->HeightAGL;
 	if (!LinkedTo->IsOnBridge) {
-		if (Map[LinkedTo->Get_Coord()].IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
-			height -= BRIDGE_LEPTON_HEIGHT;
+		Coord const pos = LinkedTo->Get_Coord();
+		CellClass const & pos_cell = Map[pos];
+		int const deck_h = pos_cell.IsUnderBridge ? pos_cell.Bridge_Height_Leptons(pos) : 0;
+		if (deck_h > 0 && height >= deck_h) {
+			height -= deck_h;
 		}
 	}
 
@@ -507,9 +548,11 @@ void JumpjetLocomotionClass::Process_Descent(void)
 	MoveType move = LinkedTo->Can_Enter_Cell(cellptr);
 	int spot = CellClass::Spot_Index(HeadToCoord);
 	bool stop = true;
+	bool const elev_rail = cellptr->Is_Overlay_Elevated_Rail();
+	bool const deck_bridge = cellptr->IsUnderBridge && !elev_rail;
 
-	if ((cellptr->Is_Spot_Free(spot, cellptr->IsUnderBridge) || IsLanding) &&
-		(Map[HeadToCoord].IsUnderBridge || move <= MOVE_MOVING_BLOCK && (move != MOVE_MOVING_BLOCK || IsLanding))) {
+	if (!elev_rail && (cellptr->Is_Spot_Free(spot, deck_bridge) || IsLanding) &&
+		(deck_bridge || move <= MOVE_MOVING_BLOCK && (move != MOVE_MOVING_BLOCK || IsLanding))) {
 
 		if (!IsLanding) {
 			IsLanding = true;
@@ -520,8 +563,11 @@ void JumpjetLocomotionClass::Process_Descent(void)
 
 		int height = LinkedTo->HeightAGL;
 		if (!LinkedTo->IsOnBridge) {
-			if (Map[LinkedTo->Get_Coord()].IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
-				height -= BRIDGE_LEPTON_HEIGHT;
+			Coord const cur_pos = LinkedTo->Get_Coord();
+			CellClass const & cur_cell = Map[cur_pos];
+			int const cur_deck_h = (cur_cell.IsUnderBridge && !cur_cell.Is_Overlay_Elevated_Rail()) ? cur_cell.Bridge_Height_Leptons(cur_pos) : 0;
+			if (cur_deck_h > 0 && height >= cur_deck_h) {
+				height -= cur_deck_h;
 			}
 		}
 
@@ -536,13 +582,15 @@ void JumpjetLocomotionClass::Process_Descent(void)
 
 			// The ground or the bridge at the spot may have changed since the spot was chosen.
 			int const ground = Map.Get_Height_GL(HeadToCoord);
-			if (HeadToCoord.Z != ground && (!Map[HeadToCoord].IsUnderBridge || HeadToCoord.Z != ground + BRIDGE_LEPTON_HEIGHT)) {
+			int const head_deck_h = deck_bridge ? cellptr->Bridge_Height_Leptons(HeadToCoord) : 0;
+			if (HeadToCoord.Z != ground && (head_deck_h <= 0 || HeadToCoord.Z != ground + head_deck_h)) {
 				HeadToCoord.Z = LinkedTo->PositionCoord.Z;
 			}
 			LinkedTo->Set_Coord(HeadToCoord);
 
 			if (LinkedTo->PositionCoord.Z > Map.Get_Height_GL(LinkedTo->PositionCoord)) {
-				if (Map[LinkedTo->Get_Coord()].IsUnderBridge) {
+				CellClass const & land_cell = Map[LinkedTo->Get_Coord()];
+				if (land_cell.IsUnderBridge && !land_cell.Is_Overlay_Elevated_Rail()) {
 					LinkedTo->IsOnBridge = true;
 				}
 			}
@@ -644,8 +692,11 @@ void JumpjetLocomotionClass::Movement_AI(void)
 	int height = LinkedTo->Height;
 	int ground_height = Map.Get_Height_GL(LinkedTo->PositionCoord);
 
-	if (Map[LinkedTo->Get_Coord()].IsUnderBridge && LinkedTo->PositionCoord.Z >= ground_height + BRIDGE_CELL_HEIGHT * LEVEL_LEPTON_H) {
-		ground_height += BRIDGE_LEPTON_HEIGHT;
+	CellClass const & cur_cell = Map[LinkedTo->Get_Coord()];
+	int const cur_deck_h = (cur_cell.IsUnderBridge && !cur_cell.Is_Overlay_Elevated_Rail())
+		? cur_cell.Bridge_Height_Leptons(LinkedTo->PositionCoord) : 0;
+	if (cur_deck_h > 0 && LinkedTo->PositionCoord.Z >= ground_height + cur_deck_h) {
+		ground_height += cur_deck_h;
 	}
 
 	int height_diff = 0;
@@ -658,9 +709,9 @@ void JumpjetLocomotionClass::Movement_AI(void)
 	bool moved = false;
 	if (height_diff < desired_height) {
 		int height_agl = LinkedTo->HeightAGL;
-		if ((Map[LinkedTo->Get_Coord()].IsUnderBridge) && !LinkedTo->IsOnBridge) {
-			if (LinkedTo->PositionCoord.Z >= Map.Get_Height_GL(LinkedTo->PositionCoord) + BRIDGE_LEPTON_HEIGHT) {
-				height_agl -= BRIDGE_LEPTON_HEIGHT;
+		if (cur_deck_h > 0 && !LinkedTo->IsOnBridge) {
+			if (LinkedTo->PositionCoord.Z >= Map.Get_Height_GL(LinkedTo->PositionCoord) + cur_deck_h) {
+				height_agl -= cur_deck_h;
 			}
 		}
 		if (height_agl == 0) {
@@ -817,8 +868,8 @@ Coord JumpjetLocomotionClass::Closest_Free_Spot(Coord const & to) const
 	Coord closest = Map.Closest_Free_Spot(to);
 	if (closest != COORD_NONE) {
 		closest.Z = Map.Get_Height_GL(closest);
-		if (Map[closest].IsUnderBridge) {
-			closest.Z += BRIDGE_LEPTON_HEIGHT;
+		if (Map[closest].IsUnderBridge && !Map[closest].Is_Overlay_Elevated_Rail()) {
+			closest.Z += Map[closest].Bridge_Height_Leptons(closest);
 		}
 	}
 	return(closest);
@@ -838,14 +889,14 @@ int JumpjetLocomotionClass::Desired_Flight_Level(void) const
 
 	int height = Map[coord].Occupier_Height();
 	if (Map[coord].IsUnderBridge) {
-		height += BRIDGE_LEPTON_HEIGHT;
+		height += Map[coord].Bridge_Height_Leptons(coord);
 	}
 
 	if (CurrentSpeed > 0) {
 		coord = Adjacent_Cell(coord, (FacingType)Facing.Current().As_Dir8());
 		int adjacent_height = Map[coord].Occupier_Height();
 		if (Map[coord].IsUnderBridge) {
-			height += BRIDGE_LEPTON_HEIGHT;
+			adjacent_height += Map[coord].Bridge_Height_Leptons(coord);
 		}
 		if (adjacent_height > height) {
 			return(adjacent_height);

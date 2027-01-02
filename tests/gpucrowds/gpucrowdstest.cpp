@@ -8,6 +8,10 @@
  ******************************************************************************/
 
 #include "crowdmath.h"
+#include "crowdschedule.h"
+#include "crowdsteer.h"
+#include "urbandirectormath.h"
+#include "urbangeofence.h"
 
 #include <cmath>
 #include <cstdio>
@@ -282,6 +286,171 @@ namespace {
 			&& Stride_Radians_Per_Second(brisk, false) < Stride_Radians_Per_Second(run, true), "Cadence follows pace");
 	}
 
+	void Test_PortalRegistry_SteerParity_And_LocalGeoView(void)
+	{
+		using namespace CrowdMath;
+
+		Check(MAX_PEDESTRIANS == 288, "MAX_PEDESTRIANS remains frozen at 288");
+
+		// PortalRegistry additions: JPSTNG, TKTERM, TKCONC, TKMIC1..3 (and TKMIC4 stays excluded).
+		bool comm = false;
+		bool subway = false;
+		Check(Building_Hub_Score("JPSTNG", false, false, comm, subway) >= 9u && comm && !subway,
+			"JPSTNG ground rail station registers as high-priority transit hub");
+		Check(Building_Hub_Score("JPSTNG_E", false, false, comm, subway) >= 9u && comm,
+			"JPSTNG_E variant registers as transit hub");
+		Check(Building_Hub_Score("TKTERM", false, false, comm, subway) >= 9u && comm,
+			"TKTERM main terminal registers as high-priority transit hub");
+		Check(Building_Hub_Score("TKCONC", false, false, comm, subway) >= 8u && comm,
+			"TKCONC station concourse registers as high-priority transit hub");
+		Check(Building_Hub_Score("TKMIC1", false, false, comm, subway) >= 5u, "TKMIC1 registers as urban portal hub");
+		Check(Building_Hub_Score("TKMIC2", false, false, comm, subway) >= 5u, "TKMIC2 registers as urban portal hub");
+		Check(Building_Hub_Score("TKMIC3", false, false, comm, subway) >= 5u, "TKMIC3 registers as urban portal hub");
+		Check(Building_Hub_Score("TKMIC4", false, false, comm, subway) == 0u, "TKMIC4 pylon stays excluded from portals");
+
+		Check(Classify_Building_Zone("JPSTNG") == UZONE_TRANSIT, "JPSTNG maps to UZONE_TRANSIT");
+		Check(Classify_Building_Zone("TKTERM") == UZONE_TRANSIT, "TKTERM maps to UZONE_TRANSIT");
+		Check(Classify_Building_Zone("TKCONC") == UZONE_TRANSIT, "TKCONC maps to UZONE_TRANSIT");
+		Check(Classify_Building_Zone("TKMIC1") == UZONE_NIGHTLIFE && Classify_Building_Zone("TKMIC2") == UZONE_RETAIL
+			&& Classify_Building_Zone("TKMIC3") == UZONE_RETAIL, "TKMIC1..3 map to nightlife/retail micro-zones");
+
+		// Shared steering parity (pass_sign = -1 in Tokyo LHT) + diurnal persona weighting.
+		Check(CrowdSteer::Pass_Sign(true) == -1, "GpuCrowds shares Tokyo LHT pass_sign = -1 with SimCrowd");
+		int stud_morning = 0;
+		int stud_midnight = 0;
+		for (uint32_t i = 0u; i < 200u; ++i) {
+			uint32_t const s = i * 2654435761u + 99u;
+			if (Pick_Tokyo_Persona_Diurnal(UZONE_CAMPUS, 480, s) == TPERS_STUDENT) ++stud_morning;
+			if (Pick_Tokyo_Persona_Diurnal(UZONE_CAMPUS, 120, s) == TPERS_STUDENT) ++stud_midnight;
+		}
+		Check(stud_morning > stud_midnight * 3, "Diurnal persona weighting boosts students at 08:00 and drops at 02:00");
+
+		// Rule S5: LocalGeoView fog-filtered reactions (shrouded enemy base & combat heat MUST NOT leak).
+		UrbanDirectorMath::SectorCell sectors[3] = {};
+		// Sector (0,0) = cells [0..7, 0..7]: visible combat heat 450 + visible friendly base [1..3, 1..3].
+		sectors[0].CombatHeat = 450u;
+		sectors[0].ThreatOriginX = 4;
+		sectors[0].ThreatOriginY = 4;
+		// Sector (2,0) = cells [16..23, 0..7]: SHROUDED combat heat 720 + SHROUDED enemy base [18..21, 1..3]!
+		sectors[2].CombatHeat = 720u;
+		sectors[2].ThreatOriginX = 20;
+		sectors[2].ThreatOriginY = 4;
+
+		uint16_t geo_bits[3] = {
+			UrbanGeofence::GF_BASE_CORE,
+			0u,
+			UrbanGeofence::GF_BASE_CORE | UrbanGeofence::GF_POLICE_CORDON
+		};
+		UrbanDirectorMath::DistrictAlert districts[2] = {};
+		districts[0].Level = static_cast<uint8_t>(UrbanDirectorMath::DistrictAlertLevel::Emergency);
+		districts[1].Level = static_cast<uint8_t>(UrbanDirectorMath::DistrictAlertLevel::Lockdown);
+
+		UrbanDirectorMath::LocalBaseBox raw_bases[2] = {};
+		raw_bases[0] = { 1, 1, 3, 3, 0, 0u };		// Friendly visible base (House 0).
+		raw_bases[1] = { 18, 1, 21, 3, 1, 0u };		// Shrouded enemy base (House 1).
+
+		UrbanDirectorMath::LocalGeoView lg{};
+		UrbanDirectorMath::Build_Local_Geo_View(
+			lg, 100u, 0, 0, 3, 1, 0, 0, 23, 7,
+			sectors, geo_bits, UrbanGeofence::GF_BASE_MASK,
+			districts, 2, 1, raw_bases, 2,
+			[](int cx, int) -> bool { return cx < 8; },					// Only X < 8 is unshrouded/unfogged.
+			[](int, int, int, int, int8_t house) -> bool { return house == 0; });	// Only House 0 base is known.
+
+		Check(lg.BaseBoxCount == 1u && lg.VisibleBases[0].HouseIndex == 0,
+			"LocalGeoView exposes known base and hides shrouded enemy base (Rule S5)");
+
+		bool checked_vis_sector = false;
+		bool checked_shroud_sector = false;
+		for (uint8_t i = 0u; i < lg.SectorCount; ++i) {
+			UrbanDirectorMath::LocalGeoSectorSummary const & s = lg.Sectors[i];
+			if (s.SectorX == 0 && s.SectorY == 0) {
+				checked_vis_sector = true;
+				Check(s.VisibleCombatHeat == 450u && (s.VisibleLayerBits & UrbanGeofence::GF_BASE_CORE) != 0u
+					&& s.VisibleDistrictAlert == static_cast<uint8_t>(UrbanDirectorMath::DistrictAlertLevel::Emergency),
+					"LocalGeoView exposes combat heat, base bits, and district alert in visible sector");
+			} else if (s.SectorX == 2 && s.SectorY == 0) {
+				checked_shroud_sector = true;
+				Check(s.VisibleCombatHeat == 0u && (s.VisibleLayerBits & UrbanGeofence::GF_BASE_MASK) == 0u
+					&& s.VisibleDistrictAlert == static_cast<uint8_t>(UrbanDirectorMath::DistrictAlertLevel::Calm),
+					"LocalGeoView zeroes combat heat, strips enemy base bits, and forces Calm alert in shrouded sector");
+			}
+		}
+		Check(checked_vis_sector && checked_shroud_sector, "Both visible and shrouded sectors verified in LocalGeoView");
+	}
+
+	void Test_Wave3B_Glance_Chamfer_Crosswalk_Umbrellas(void)
+	{
+		using namespace CrowdMath;
+
+		// 1. GlanceRad sign: world +Y is South while mesh yaw runs East (+X) toward North (-Y).
+		float const east_look_north = Compute_Glance_Rad(1.0f, 0.0f, 0.0f, -1.0f);
+		float const east_look_south = Compute_Glance_Rad(1.0f, 0.0f, 0.0f, 1.0f);
+		float const east_look_ahead = Compute_Glance_Rad(1.0f, 0.0f, 1.0f, 0.0f);
+		float const east_look_ne20 = Compute_Glance_Rad(1.0f, 0.0f, 0.93969f, -0.34202f);
+		float const north_look_east = Compute_Glance_Rad(0.0f, -1.0f, 1.0f, 0.0f);
+		Check(east_look_north > 0.60f && east_look_north <= 0.651f,
+			"Facing East (+X), glancing toward North (-Y) produces positive left GlanceRad");
+		Check(east_look_south < -0.60f && east_look_south >= -0.651f,
+			"Facing East (+X), glancing toward South (+Y) produces negative right GlanceRad");
+		Check(std::fabs(east_look_ahead) < 0.01f, "Glancing straight ahead yields zero GlanceRad");
+		Check(east_look_ne20 > 0.30f && east_look_ne20 < 0.40f, "Small 20-deg left glance stays unclamped with exact sign");
+		Check(north_look_east < -0.60f && north_look_east >= -0.651f,
+			"Facing North (-Y), glancing toward East (+X) produces negative right GlanceRad");
+
+		// 2. L-shaped base AABB non-bleed via chamfered per-building footprint check.
+		// Arm A [10..12, 10..18] and Arm B [10..18, 16..18]; coarse AABB is [10..18, 10..18].
+		bool const courtyard_a = Point_In_Chamfer_Footprint(16, 12, 10, 10, 12, 18, 1);
+		bool const courtyard_b = Point_In_Chamfer_Footprint(16, 12, 10, 16, 18, 18, 1);
+		Check(!courtyard_a && !courtyard_b,
+			"Empty courtyard inside L-shaped base coarse AABB is NOT flagged as base footprint");
+		Check(Point_In_Chamfer_Footprint(13, 12, 10, 10, 12, 18, 1),
+			"Cell immediately adjacent to base building arm IS flagged within chamfer radius 1");
+		Check(Point_In_Chamfer_Footprint(13, 9, 10, 10, 12, 18, 1)
+			&& !Point_In_Chamfer_Footprint(14, 9, 10, 10, 12, 18, 1),
+			"Chamfered footprint keeps 1-cell diagonal shoulder and trims outside L1 > r + 1");
+
+		// 3. Shibuya crosswalk +15% surge in GpuCrowds speed calculation.
+		float const calm_walk = Pedestrian_Speed(0.85f, false, false, false);
+		float const xwalk_walk = Pedestrian_Speed_Crosswalk(0.85f, false, false, false, true);
+		float const flee_base = Pedestrian_Speed(0.85f, true, false, false);
+		float const flee_xwalk = Pedestrian_Speed_Crosswalk(0.85f, true, false, false, true);
+		Check(std::fabs(xwalk_walk - calm_walk * 1.15f) < 0.001f,
+			"Pedestrian_Speed_Crosswalk applies +15% surge while calmly crossing WCELL_CROSSWALK");
+		Check(std::fabs(flee_xwalk - flee_base) < 0.001f,
+			"Pedestrian_Speed_Crosswalk leaves flee speed unchanged");
+
+		// 4. Staggered per-seed umbrella thresholds in GpuCrowds.
+		EnvironmentState env;
+		env.IsUrbanTheater = true;
+		int open_dry = 0, open_light = 0, open_heavy = 0, open_ion = 0;
+		for (uint32_t i = 1u; i <= 1000u; ++i) {
+			uint32_t const s = i * 2654435761u + 19u;
+			env.IonWarning = false;
+			env.Rain = 0.05f;
+			if (Should_Carry_Umbrella_Seeded(env, s)) ++open_dry;
+			env.Rain = 0.18f;
+			if (Should_Carry_Umbrella_Seeded(env, s)) ++open_light;
+			env.Rain = 0.45f;
+			if (Should_Carry_Umbrella_Seeded(env, s)) ++open_heavy;
+			env.IonWarning = true;
+			if (Should_Carry_Umbrella_Seeded(env, s)) ++open_ion;
+		}
+		Check(open_dry == 0 && open_ion == 0, "Seeded visual umbrellas stay closed in dry/ion weather");
+		Check(open_light > 150 && open_light < open_heavy - 150,
+			"Visual umbrellas stagger open organically across seeds as rain builds");
+		Check(open_heavy >= 620 && open_heavy <= 780,
+			"~70% of visual pedestrians carry umbrellas in heavy rain while ~30% huddle under awnings");
+
+		// 5. Shared 3D Z-crush immunity & DoorOut clearance parity with SimCrowd.
+		Check(!CrowdSteer::Is_Crusher_Z_Aligned(0, 416, 0)
+			&& !CrowdSteer::Is_Crusher_Z_Aligned(CrowdSteer::KOSENKYO_MAX_LIFT_LEP, 0, 0)
+			&& CrowdSteer::Is_Crusher_Z_Aligned(0, 0, 0),
+			"GpuCrowds shares 3D Z-crush immunity with SimCrowd");
+		Check(CrowdSteer::DOOR_EMERGE_ARRIVAL_LEP < CrowdSteer::DOOR_THRESHOLD_INSET_LEP,
+			"GpuCrowds shares DoorOut emergence clearance invariant with SimCrowd");
+	}
+
 } // namespace
 
 int main(void)
@@ -294,6 +463,8 @@ int main(void)
 	Test_Blast_And_Crusher_Interactivity();
 	Test_Outfit_Palette_Bounds();
 	Test_Tokyo_Personas_And_District_Zones();
+	Test_PortalRegistry_SteerParity_And_LocalGeoView();
+	Test_Wave3B_Glance_Chamfer_Crosswalk_Umbrellas();
 
 	if (g_failures > 0) {
 		std::fprintf(stderr, "GpuCrowdsTest: %d failure(s)\n", g_failures);

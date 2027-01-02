@@ -16,6 +16,48 @@
 namespace TechCapture
 {
 
+enum : unsigned char
+{
+	TECHNAME_OIL_DERRICK = 0x01,
+	TECHNAME_HOSPITAL = 0x02,
+	TECHNAME_HOSP = 0x04,
+	TECHNAME_MACHINE_SHOP = 0x08,
+	TECHNAME_MECH_BAY = 0x10,
+	TECHNAME_MUTANT_HOVEL = 0x20,
+	TECHNAME_CIVILIAN_ARRAY = 0x40,
+};
+
+inline bool Equals_Ascii_NoCase(char const * a, char const * b)
+{
+	if (a == nullptr || b == nullptr) {
+		return(false);
+	}
+	while (*a != '\0' && *b != '\0') {
+		unsigned char ca = static_cast<unsigned char>(*a++);
+		unsigned char cb = static_cast<unsigned char>(*b++);
+		if (ca >= 'a' && ca <= 'z') ca = static_cast<unsigned char>(ca - ('a' - 'A'));
+		if (cb >= 'a' && cb <= 'z') cb = static_cast<unsigned char>(cb - ('a' - 'A'));
+		if (ca != cb) {
+			return(false);
+		}
+	}
+	return(*a == '\0' && *b == '\0');
+}
+
+// Name-keyed tech structure classification for BuildingTypeClass::Tech_Name_Flags.
+// ABAN16 and CITY19 are restored to ordinary civilian gas stations; CAMACH is the Tech Mech Bay.
+inline unsigned char Tech_Name_Flags_For(char const * ini_name)
+{
+	unsigned char flags = 0;
+	if (Equals_Ascii_NoCase(ini_name, "CAOIILD")) flags |= TECHNAME_OIL_DERRICK;
+	if (Equals_Ascii_NoCase(ini_name, "CAHOSP")) flags |= TECHNAME_HOSPITAL;
+	if (Equals_Ascii_NoCase(ini_name, "HOSP")) flags |= TECHNAME_HOSP;
+	if (Equals_Ascii_NoCase(ini_name, "CAMACH")) flags |= TECHNAME_MACHINE_SHOP | TECHNAME_MECH_BAY;
+	if (Equals_Ascii_NoCase(ini_name, "CA0008")) flags |= TECHNAME_MUTANT_HOVEL;
+	if (Equals_Ascii_NoCase(ini_name, "CASENSOR")) flags |= TECHNAME_CIVILIAN_ARRAY;
+	return(flags);
+}
+
 struct SplitBanEntry
 {
 	char const * Base;

@@ -21,6 +21,7 @@
 #include "cdfile.h"
 #include "command.h"
 #include "dbgprint.h"
+#include "devoptions.h"
 #include "gamemode.h"
 #include "globals.h"
 #include "goptions.h"
@@ -259,6 +260,10 @@ void HotkeyScreenClass::Fill_Commands(void)
 	} else {
 		for (int index = 0; index < AllCommands.Count(); index++) {
 			CommandClass const * command = AllCommands[index];
+			char const * unique = command->Get_Unique_Name();
+			if (unique != nullptr && stricmp(unique, "ToggleFpsView") == 0 && !Dev_Fps_View_Enabled()) {
+				continue;
+			}
 			char const * name = command->Get_Category();
 			if (name != nullptr && stricmp(name, Categories[Category].c_str()) == 0) {
 				char const * raw_name = command->Get_Display_Name();
@@ -1080,6 +1085,7 @@ HotkeyHelp::SessionContext Build_Help_Context(void)
 	ctx.IsDebugBuild = true;
 #endif
 	ctx.DeveloperAllowed = !ctx.IsMultiplayer && (ctx.IsDebugBuild || Debug_Flag);
+	ctx.FpsViewAllowed = Dev_Fps_View_Enabled();
 	return(ctx);
 }
 

@@ -1,4 +1,5 @@
 #include "mp4movie.h"
+#include "cutscenepath.h"
 
 #include "audioengine.h"
 #include "dsaudio.h"
@@ -16,6 +17,10 @@ static std::string _TestDataDir = "C:\\Westwood\\SUN\\";
 static int _TestColorMode = COLORMODE_565;
 
 std::string Data_Directory_Name(void) { return(_TestDataDir); }
+namespace CutscenePath {
+	std::string Active_External_Dir(void) { return {}; }
+	std::vector<std::string> External_Mp4_Candidates(std::string const &, std::string const &) { return {}; }
+}
 bool Get_Option(int) { return(false); }
 int DSurface::Get_Primary_Color_Mode(void) { return(_TestColorMode); }
 

@@ -76,6 +76,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "_theater.h"
 #include "animtype.h"
 #include "building.h"
 #include "foundryart.h"
@@ -93,6 +94,7 @@
 #include "gpusprite.h"
 #include "gputerrain.h"
 #include "hdpictures.h"
+#include "shpmeta.h"
 #include "house.h"
 #include "houstype.h"
 #include "incdec.h"
@@ -2277,6 +2279,28 @@ void AnimClass::Middle(int event_frame)
 		if (rect_frame >= 0) {
 			width = shapefile->Get_Rect(rect_frame).Width;
 			height = shapefile->Get_Rect(rect_frame).Height;
+		}
+	} else if (Class != NULL && Scen != NULL) {
+		char meta_name[MAX_PATH] = {};
+		char meta_fb[MAX_PATH] = {};
+		if (Class->IsTheater) {
+			_makepath(meta_name, NULL, NULL, Class->Name(), Theater_Art_Suffix(Class->Name(), Scen->Theater));
+			_makepath(meta_fb, NULL, NULL, Class->Name(), Theater_Art_Suffix(Class->Name(), THEATER_TEMPERATE));
+		} else {
+			_makepath(meta_name, NULL, NULL, Class->Graphic_Name(), ".SHP");
+			Class->Theater_Naming_Convention(meta_name, Scen->Theater);
+			_makepath(meta_fb, NULL, NULL, Class->Graphic_Name(), ".SHP");
+			Class->Theater_Naming_Convention(meta_fb, THEATER_TEMPERATE);
+		}
+		if (ShpMeta::Entry const * const meta = ShpMeta::Find_Loaded(meta_name, meta_fb)) {
+			int const rect_frame = AnimExt::Resolve_Middle_Rect_Frame(Class->HasExplicitMiddleFrames, event_frame, Class->Biggest, meta->Count);
+			if (rect_frame >= 0) {
+				ShpMeta::Size2 const sz = meta->Frame_Size_At(rect_frame, Class->IsShadow);
+				if (sz.W > 0 || sz.H > 0) {
+					width = sz.W;
+					height = sz.H;
+				}
+			}
 		}
 	}
 

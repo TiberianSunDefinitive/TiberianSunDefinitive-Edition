@@ -310,8 +310,13 @@ LayerType STDMETHODCALLTYPE AirHarvLocomotionClass::In_Which_Layer(void)
 		return LAYER_TOP;
 	}
 	int height = LinkedTo->HeightAGL;
-	if (!LinkedTo->IsOnBridge && Map.Is_Valid(LinkedTo->Get_Coord().As_Cell()) && Map[LinkedTo->Get_Coord()].IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
-		height -= BRIDGE_LEPTON_HEIGHT;
+	if (!LinkedTo->IsOnBridge && Map.Is_Valid(LinkedTo->Get_Coord().As_Cell())) {
+		Coord const cur_pos = LinkedTo->Get_Coord();
+		CellClass const & cur_cell = Map[cur_pos];
+		int const deck_h = cur_cell.IsUnderBridge ? cur_cell.Bridge_Height_Leptons(cur_pos) : 0;
+		if (deck_h > 0 && height >= deck_h) {
+			height -= deck_h;
+		}
 	}
 	if (CurrentState == AirHarv::STATE_PRE_TAKEOFF && height <= 0) {
 		return LAYER_GROUND;
@@ -402,6 +407,9 @@ bool AirHarvLocomotionClass::Resolve_Ground_Landing_Spot(Coord const & desired, 
 			return false;
 		}
 		CellClass const & cell = Map[c];
+		if (cell.Is_Overlay_Elevated_Rail()) {
+			return false;
+		}
 		if (BadlandsFlood::Is_Closed(c) && !(cell.IsUnderBridge && cell.IsBridgeTraversable)) return false;
 		if (cell.Land_Type() == LAND_WATER || cell.Land_Type() == LAND_ROCK || cell.Land_Type() == LAND_WALL) {
 			return false;
@@ -446,8 +454,8 @@ bool AirHarvLocomotionClass::Resolve_Ground_Landing_Spot(Coord const & desired, 
 
 	resolved = chosen.As_Coord();
 	resolved.Z = Map.Get_Height_GL(resolved);
-	if (Map[chosen].IsUnderBridge) {
-		resolved.Z += BRIDGE_LEPTON_HEIGHT;
+	if (Map[chosen].IsUnderBridge && !Map[chosen].Is_Overlay_Elevated_Rail()) {
+		resolved.Z += Map[chosen].Bridge_Height_Leptons(resolved);
 	}
 	return true;
 }
@@ -477,8 +485,8 @@ void AirHarvLocomotionClass::Fly_To(Coord const & to, bool dock_landing, bool ho
 		&& HeadToCoord != COORD_NONE && Point2D(HeadToCoord).Distance_To(Point2D(target)) <= 16) {
 		HeadToCoord = target;
 		TargetLandingZ = dock_landing ? target.Z : Map.Get_Height_GL(target);
-		if (!dock_landing && Map.Is_Valid(target.As_Cell()) && Map[target].IsUnderBridge) {
-			TargetLandingZ += BRIDGE_LEPTON_HEIGHT;
+		if (!dock_landing && Map.Is_Valid(target.As_Cell()) && Map[target].IsUnderBridge && !Map[target].Is_Overlay_Elevated_Rail()) {
+			TargetLandingZ += Map[target].Bridge_Height_Leptons(target);
 		}
 		return;
 	}
@@ -492,8 +500,8 @@ void AirHarvLocomotionClass::Fly_To(Coord const & to, bool dock_landing, bool ho
 	IsDockLanding = dock_landing;
 	IsHoldingHover = holding_hover;
 	TargetLandingZ = dock_landing ? target.Z : Map.Get_Height_GL(target);
-	if (!dock_landing && Map.Is_Valid(target.As_Cell()) && Map[target].IsUnderBridge) {
-		TargetLandingZ += BRIDGE_LEPTON_HEIGHT;
+	if (!dock_landing && Map.Is_Valid(target.As_Cell()) && Map[target].IsUnderBridge && !Map[target].Is_Overlay_Elevated_Rail()) {
+		TargetLandingZ += Map[target].Bridge_Height_Leptons(target);
 	}
 	FlightLevel = Effective_Cruise_Height();
 	Facing.Set_ROT(Effective_Turn_Rate());
@@ -918,6 +926,7 @@ void AirHarvLocomotionClass::Process_Descent(void)
 		IsLanding = false;
 	}
 	bool const blocked = flooded || !Map.In_Local_Radar(dest_cell)
+		|| cellptr->Is_Overlay_Elevated_Rail()
 		|| cellptr->Land_Type() == LAND_WATER
 		|| cellptr->Cell_Building() != NULL
 		|| (cellptr->Cell_Unit() != NULL && cellptr->Cell_Unit() != LinkedTo);
@@ -940,7 +949,9 @@ void AirHarvLocomotionClass::Process_Descent(void)
 		LinkedTo->Set_Occupy_Bit(HeadToCoord);
 	}
 
-	int const ground_z = Map.Get_Height_GL(HeadToCoord) + (cellptr->IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+	int const deck_h = (cellptr->IsUnderBridge && !cellptr->Is_Overlay_Elevated_Rail())
+		? cellptr->Bridge_Height_Leptons(HeadToCoord) : 0;
+	int const ground_z = Map.Get_Height_GL(HeadToCoord) + deck_h;
 	TargetLandingZ = ground_z;
 
 	if (LinkedTo->PositionCoord.Z <= ground_z + 4) {
@@ -955,12 +966,13 @@ void AirHarvLocomotionClass::Finish_Ground_Landing(void)
 	Coord landing = HeadToCoord;
 	CellClass const & cell = Map[landing];
 	int const ground_z = Map.Get_Height_GL(landing);
-	landing.Z = ground_z + (cell.IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+	bool const on_deck = cell.IsUnderBridge && !cell.Is_Overlay_Elevated_Rail();
+	landing.Z = ground_z + (on_deck ? cell.Bridge_Height_Leptons(landing) : 0);
 
 	owner->Set_Speed(0.0);
 	owner->Mark(MARK_UP);
 	owner->Set_Coord(landing);
-	owner->IsOnBridge = cell.IsUnderBridge;
+	owner->IsOnBridge = on_deck;
 	owner->Mark(MARK_DOWN);
 
 	HeadToCoord = COORD_NONE;
@@ -1133,14 +1145,14 @@ int AirHarvLocomotionClass::Desired_Terrain_Clearance(void) const
 	Coord coord = LinkedTo->PositionCoord;
 	int height = Map.Is_Valid(coord.As_Cell()) ? Map[coord].Occupier_Height() : 0;
 	if (Map.Is_Valid(coord.As_Cell()) && Map[coord].IsUnderBridge) {
-		height += BRIDGE_LEPTON_HEIGHT;
+		height += Map[coord].Bridge_Height_Leptons(coord);
 	}
 	if (CurrentSpeed > 0.0) {
 		Cell const ahead = Adjacent_Cell(coord.As_Cell(), static_cast<FacingType>(Facing.Current().As_Dir8()));
 		if (Map.Is_Valid(ahead)) {
 			int adj = Map[ahead].Occupier_Height();
 			if (Map[ahead].IsUnderBridge) {
-				adj += BRIDGE_LEPTON_HEIGHT;
+				adj += Map[ahead].Bridge_Height_Leptons(ahead.As_Coord());
 			}
 			height = std::max(height, adj);
 		}
@@ -1171,8 +1183,11 @@ int AirHarvLocomotionClass::Surface_Z_Below(Coord const & at) const
 		}
 	}
 	int z = Map.Get_Height_GL(at);
-	if (Map.Is_Valid(at.As_Cell()) && Map[at].IsUnderBridge && at.Z >= z + BRIDGE_LEPTON_HEIGHT) {
-		z += BRIDGE_LEPTON_HEIGHT;
+	if (Map.Is_Valid(at.As_Cell()) && Map[at].IsUnderBridge) {
+		int const deck_h = Map[at].Bridge_Height_Leptons(at);
+		if (deck_h > 0 && at.Z >= z + deck_h) {
+			z += deck_h;
+		}
 	}
 	return z;
 }

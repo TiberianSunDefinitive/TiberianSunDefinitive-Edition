@@ -1541,6 +1541,26 @@ static double Track_Ground_Z(double cx, double cy, bool on_bridge, double fallba
 	return gz;
 }
 
+struct TrackStripCache {
+	double X[4];
+	double Y[4];
+	double Wz[4];
+	float U[4];
+	uint16_t TileDepthAbs[4];
+	uint8_t OnSlope[4];
+	uint8_t HaveTileDepth[4];
+	bool Valid;
+};
+
+struct TrackMarkCache {
+	unsigned int Serial;
+	uint32_t GroundRev;
+	uint8_t Flags;		// bit 0: SoftMeshActive, bit 1: SnowDisp, bit 2: OnBridge, bit 3: HasSegment
+	TrackStripCache Strip[2];
+};
+
+static TrackMarkCache _TrackCache[GroundMarkSystem::MAX_MARKS] = {};
+
 static void Commit_Track_Segment(
 	int vehicle_id, TrackPrevState & prev, Coord const & stamped, Dir256 facing,
 	TrackGauge const & gauge, int lifetime, bool on_bridge, uint8_t surf, bool is_tracked,
@@ -1592,6 +1612,9 @@ static void Commit_Track_Segment(
 	entry.JoinedFrom = joined_from;
 	entry.JoinedTo = false;
 	entry.Active = true;
+	_TrackCache[slot].Serial = 0u;
+	_TrackCache[slot].Strip[0].Valid = false;
+	_TrackCache[slot].Strip[1].Valid = false;
 
 	GroundMarkSystem::Head = (slot + 1) % GroundMarkSystem::MAX_MARKS;
 	prev.Location = stamped;
@@ -1673,44 +1696,78 @@ struct TrackStripDraw {
 	double TacX, TacY;
 };
 
-static void Vfx_Gpu_Track_Strip(TrackStripDraw const & d)
+static void Vfx_Gpu_Track_Strip(TrackStripDraw const & d, TrackStripCache * cache = nullptr)
 {
 	if ((d.StartAlpha <= 0.004f && d.EndAlpha <= 0.004f) || d.Quality == TrackMath::QUALITY_OFF) return;
 	bool const snow_disp = d.IsSnow && !d.IsHard && d.Quality == TrackMath::QUALITY_HIGH;
-	TrackMath::StripGroundCorners const g = TrackMath::Build_Strip_Ground(
-		d.C0X, d.C0Y, d.Rad0, d.C1X, d.C1Y, d.Rad1, d.OffsetLeptons, d.ContactLeptons, snow_disp);
+	int const tac_y_int = static_cast<int>(d.TacY);
 
+	TrackMath::StripGroundCorners g;
 	float vx[4], vy[4], z_direct[4], z_cfx[4];
 	float min_x = 1.0e9f, max_x = -1.0e9f, min_y = 1.0e9f, max_y = -1.0e9f;
-	for (int k = 0; k < 4; ++k) {
-		double const fallback_z = (k < 2) ? d.C0Z : d.C1Z;
-		bool on_slope = false;
-		double const wz = Track_Ground_Z(g.X[k], g.Y[k], d.OnBridge, fallback_z, on_slope);
-		TrackMath::Project_World(g.X[k], g.Y[k], wz, d.TacX, d.TacY, vx[k], vy[k]);
-		min_x = std::min(min_x, vx[k]);
-		max_x = std::max(max_x, vx[k]);
-		min_y = std::min(min_y, vy[k]);
-		max_y = std::max(max_y, vy[k]);
+	bool const cache_hit = (cache != nullptr && cache->Valid);
+	if (cache_hit) {
+		for (int k = 0; k < 4; ++k) {
+			TrackMath::Project_World(cache->X[k], cache->Y[k], cache->Wz[k], d.TacX, d.TacY, vx[k], vy[k]);
+			min_x = std::min(min_x, vx[k]);
+			max_x = std::max(max_x, vx[k]);
+			min_y = std::min(min_y, vy[k]);
+			max_y = std::max(max_y, vy[k]);
 
-		double const gy0 = TrackMath::Ground_Row_At_Zero(g.X[k], g.Y[k], d.TacY);
-		bool have_tile_depth = false;
-		int stored_z = 0;
-		if (!d.OnBridge) {
-			Cell const cc(
-				static_cast<short>(std::floor(g.X[k] / TrackMath::CELL_LEPTON_D)),
-				static_cast<short>(std::floor(g.Y[k] / TrackMath::CELL_LEPTON_D)));
-			if (Map.In_Radar(cc) && !GpuTerrain_Soft_Cell_Meshed(cc.X, cc.Y)) {
-				have_tile_depth = GpuTerrain_Ground_Depth(
-					cc.X, cc.Y,
-					static_cast<int>(std::floor(vx[k])),
-					static_cast<int>(std::floor(vy[k])),
-					&stored_z);
+			double const gy0 = TrackMath::Ground_Row_At_Zero(cache->X[k], cache->Y[k], d.TacY);
+			bool const have_tile_depth = cache->HaveTileDepth[k] != 0u;
+			int const stored_z = have_tile_depth ? ((static_cast<int>(cache->TileDepthAbs[k]) + tac_y_int) & 0xFFFF) : 0;
+			float const margin = (cache->OnSlope[k] != 0u) ? TrackMath::DEPTH_MARGIN_SLOPE : TrackMath::DEPTH_MARGIN_FLAT;
+			z_direct[k] = TrackMath::Corner_Depth_Direct(gy0, have_tile_depth, stored_z, margin);
+			z_cfx[k] = TrackMath::Corner_Depth_Cfx_Offset(z_direct[k], vy[k]);
+		}
+	} else {
+		g = TrackMath::Build_Strip_Ground(
+			d.C0X, d.C0Y, d.Rad0, d.C1X, d.C1Y, d.Rad1, d.OffsetLeptons, d.ContactLeptons, snow_disp);
+		for (int k = 0; k < 4; ++k) {
+			double const fallback_z = (k < 2) ? d.C0Z : d.C1Z;
+			bool on_slope = false;
+			double const wz = Track_Ground_Z(g.X[k], g.Y[k], d.OnBridge, fallback_z, on_slope);
+			TrackMath::Project_World(g.X[k], g.Y[k], wz, d.TacX, d.TacY, vx[k], vy[k]);
+			min_x = std::min(min_x, vx[k]);
+			max_x = std::max(max_x, vx[k]);
+			min_y = std::min(min_y, vy[k]);
+			max_y = std::max(max_y, vy[k]);
+
+			double const gy0 = TrackMath::Ground_Row_At_Zero(g.X[k], g.Y[k], d.TacY);
+			bool have_tile_depth = false;
+			int stored_z = 0;
+			if (!d.OnBridge) {
+				Cell const cc(
+					static_cast<short>(std::floor(g.X[k] / TrackMath::CELL_LEPTON_D)),
+					static_cast<short>(std::floor(g.Y[k] / TrackMath::CELL_LEPTON_D)));
+				if (Map.In_Radar(cc) && !GpuTerrain_Soft_Cell_Meshed(cc.X, cc.Y)) {
+					have_tile_depth = GpuTerrain_Ground_Depth(
+						cc.X, cc.Y,
+						static_cast<int>(std::floor(vx[k])),
+						static_cast<int>(std::floor(vy[k])),
+						&stored_z);
+				}
+			}
+			float const margin = on_slope ? TrackMath::DEPTH_MARGIN_SLOPE : TrackMath::DEPTH_MARGIN_FLAT;
+			z_direct[k] = TrackMath::Corner_Depth_Direct(gy0, have_tile_depth, stored_z, margin);
+			z_cfx[k] = TrackMath::Corner_Depth_Cfx_Offset(z_direct[k], vy[k]);
+			if (cache != nullptr) {
+				cache->X[k] = g.X[k];
+				cache->Y[k] = g.Y[k];
+				cache->Wz[k] = wz;
+				cache->U[k] = g.U[k];
+				cache->OnSlope[k] = on_slope ? 1u : 0u;
+				cache->HaveTileDepth[k] = have_tile_depth ? 1u : 0u;
+				// Camera-invariant tile depth: GpuTerrain_Ground_Depth shifts +TacPixelY mod 65536.
+				cache->TileDepthAbs[k] = have_tile_depth ? static_cast<uint16_t>((stored_z - tac_y_int) & 0xFFFF) : uint16_t(0u);
 			}
 		}
-		float const margin = on_slope ? TrackMath::DEPTH_MARGIN_SLOPE : TrackMath::DEPTH_MARGIN_FLAT;
-		z_direct[k] = TrackMath::Corner_Depth_Direct(gy0, have_tile_depth, stored_z, margin);
-		z_cfx[k] = TrackMath::Corner_Depth_Cfx_Offset(z_direct[k], vy[k]);
+		if (cache != nullptr) {
+			cache->Valid = true;
+		}
 	}
+	float const (&u_coords)[4] = cache_hit ? cache->U : g.U;
 
 	if (max_x < -48.0f || min_x > static_cast<float>(d.ViewW) + 48.0f ||
 	    max_y < -48.0f || min_y > static_cast<float>(d.ViewH) + 48.0f) {
@@ -1739,7 +1796,7 @@ static void Vfx_Gpu_Track_Strip(TrackStripDraw const & d)
 			corners[k].X = vx[k];
 			corners[k].Y = vy[k];
 			corners[k].Z = z_cfx[k];
-			corners[k].T0[0] = g.U[k];
+			corners[k].T0[0] = u_coords[k];
 			corners[k].T0[1] = v_dist[k];
 			corners[k].T0[2] = d.TrackAge;
 			corners[k].T0[3] = end_t[k];
@@ -1769,7 +1826,7 @@ static void Vfx_Gpu_Track_Strip(TrackStripDraw const & d)
 	float const avg_alpha = 0.5f * (d.StartAlpha + d.EndAlpha) * drifted;
 	GpuPost_Fx_Ribbon(
 		GPU_FX_GROUND, GPU_FX_ALPHA,
-		vx, vy, g.U, end_t,
+		vx, vy, u_coords, end_t,
 		static_cast<float>(sflags) + 0.5f,
 		sun_scaled, z_direct,
 		d.BaseR, d.BaseG, d.BaseB, avg_alpha);
@@ -1955,6 +2012,7 @@ void GroundMarkSystem::Clear(void)
 	_LastGroundMarkUpdateFrame = -1;
 	_SnowfallAge = 0.0f;
 	std::memset(Marks, 0, sizeof(Marks));
+	std::memset(_TrackCache, 0, sizeof(_TrackCache));
 	Head = 0;
 	std::memset(_VisualPuffs, 0, sizeof(_VisualPuffs));
 	_VisualPuffHead = 0;
@@ -2291,6 +2349,9 @@ void GroundMarkSystem::Add_Footprint(Coord const & coord, Dir256 facing, bool le
 	entry.JoinedFrom = false;
 	entry.JoinedTo = false;
 	entry.Active = true;
+	_TrackCache[Head].Serial = 0u;
+	_TrackCache[Head].Strip[0].Valid = false;
+	_TrackCache[Head].Strip[1].Valid = false;
 
 	Head = (Head + 1) % MAX_MARKS;
 }
@@ -2469,10 +2530,21 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 		float Dist;
 		uint8_t Surface;
 	};
-	std::vector<LiveTail> live_tails;
-	unsigned int live_serial[MAX_MARKS] = {};		// Of the mark at each place that a live tail goes on from.
+	static std::vector<LiveTail> live_tails;
+	live_tails.clear();
+	static unsigned int live_stamp[MAX_MARKS] = {};
+	static unsigned int live_serial[MAX_MARKS] = {};		// Of the mark at each place that a live tail goes on from.
+	static unsigned int cur_live_stamp = 0u;
+	if (++cur_live_stamp == 0u) {
+		std::memset(live_stamp, 0, sizeof(live_stamp));
+		cur_live_stamp = 1u;
+	}
+	uint32_t const ground_rev = GpuTerrain_Ground_Change_Revision();
+	bool const soft_mesh_active = GpuTerrain_Soft_Mesh_Active();
 	if (gpu && track_quality != TrackMath::QUALITY_OFF && !_TrackPrev.empty()) {
-		live_tails.reserve(16);
+		if (live_tails.capacity() < 16u) {
+			live_tails.reserve(16u);
+		}
 		for (int i = 0; i < Units.Count(); ++i) {
 			UnitClass const * u = Units[i];
 			if (u == NULL || !u->IsActive || u->IsInLimbo || u->HeightAGL > 0 || u->CurrentTube >= 0) continue;
@@ -2518,6 +2590,7 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 			}
 			live_tails.push_back(LiveTail{ &prev, end_coord, end_rad, eff_dist, Track_Surface_Kind(end_cellptr, end_bridge, snow_theater) });
 			if (prev.HasSlot && prev.Slot >= 0 && prev.Slot < MAX_MARKS) {
+				live_stamp[prev.Slot] = cur_live_stamp;
 				live_serial[prev.Slot] = prev.Serial;
 			}
 		}
@@ -2612,7 +2685,7 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 			draw.TacY = tac_y;
 
 			if (m.HasSegment) {
-				bool const join_end = m.JoinedTo || (m.VehicleID >= 0 && m.Serial != 0 && live_serial[idx] == m.Serial);
+				bool const join_end = m.JoinedTo || (m.VehicleID >= 0 && m.Serial != 0 && live_stamp[idx] == cur_live_stamp && live_serial[idx] == m.Serial);
 				draw.C0X = static_cast<double>(m.StartLocation.X);
 				draw.C0Y = static_cast<double>(m.StartLocation.Y);
 				draw.C0Z = static_cast<double>(m.StartLocation.Z);
@@ -2643,9 +2716,23 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 				draw.JoinEnd = false;
 			}
 
+			bool const snow_disp = snow_theater && !both_hard && track_quality == TrackMath::QUALITY_HIGH;
+			uint8_t const cache_flags = (soft_mesh_active ? 1u : 0u) | (snow_disp ? 2u : 0u) | (on_bridge ? 4u : 0u) | (m.HasSegment ? 8u : 0u);
+			TrackMarkCache * mark_cache = nullptr;
+			if (m.Serial != 0u) {
+				mark_cache = &_TrackCache[idx];
+				if (mark_cache->Serial != m.Serial || mark_cache->GroundRev != ground_rev || mark_cache->Flags != cache_flags) {
+					mark_cache->Serial = m.Serial;
+					mark_cache->GroundRev = ground_rev;
+					mark_cache->Flags = cache_flags;
+					mark_cache->Strip[0].Valid = false;
+					mark_cache->Strip[1].Valid = false;
+				}
+			}
+
 			for (int side = 0; side < strips; ++side) {
 				draw.OffsetLeptons = static_cast<float>(side == 0 ? m.Gauge.Left : m.Gauge.Right);
-				Vfx_Gpu_Track_Strip(draw);
+				Vfx_Gpu_Track_Strip(draw, mark_cache != nullptr ? &mark_cache->Strip[side] : nullptr);
 			}
 			continue;
 		}

@@ -62,8 +62,10 @@
 #include "overlayhost.h"
 #include "overtype.h"
 #include "profile.h"
+#include "railtraffic.h"
 #include "random.h"
 #include "renderinterp.h"
+#include "roadtraffic.h"
 #include "rules.h"
 #include "scenario.h"
 #include "session.h"
@@ -920,6 +922,12 @@ FootClass * Editable(ObjectClass * object)
 	if (object->RTTI != RTTI_UNIT && object->RTTI != RTTI_INFANTRY) return nullptr;
 	auto * unit = static_cast<FootClass *>(object);
 	if (unit->TClass->IsTrain || unit->In_Which_Layer() != LAYER_GROUND || unit->CurrentTube >= TUBE_FIRST || unit->IsFalling) return nullptr;
+	if (unit->RTTI == RTTI_UNIT) {
+		int const uid = unit->Fetch_ID();
+		if (RoadTraffic::Is_Managed_Unit(uid) || RailTraffic::Is_Managed_Unit(uid)) return nullptr;
+	} else if (unit->RTTI == RTTI_INFANTRY && RoadTraffic::Is_Managed_Infantry(unit->Fetch_ID())) {
+		return nullptr;
+	}
 	if (unit->IsTethered || unit->IsDeploying || unit->IsUnloading) return nullptr;
 	if (unit->RTTI == RTTI_UNIT && static_cast<UnitClass *>(unit)->IsDumping) return nullptr;
 	IPersistPtr way(unit->Locomotion);
@@ -2410,6 +2418,7 @@ void Advance(bool single)
 	if (State.Time.Stands_On(Point::START) && MapSession::Is_Ahead_Of_Battle()) {
 		Clear_Tool();
 		State.RestartFromProject = true;
+		State.AfterRestart = single ? Action::STEP : Action::PLAY;
 		Set_Map_Text(MapSession::Project().Text().Bytes());
 		return;
 	}

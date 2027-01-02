@@ -223,6 +223,7 @@ namespace Quarantine
 		std::vector<uint8_t> ParkMask;		// 1 = buildable autumn park pocket
 		std::vector<uint8_t> RiverbankMask;	// 1 = kasenjiki riverbank
 		std::vector<uint8_t> TiberiumMask;	// 0 = none, 1 = green Riparius, 2 = blue Vinifera
+		std::vector<uint8_t> RailReserveMask;	// Optional 1 = planned rail right-of-way (excluded from pads, curbs, and decon shoulders)
 	};
 
 	struct PadPlanOutput
@@ -256,6 +257,7 @@ namespace Quarantine
 			if (in.ValidMask.size() == N && !in.ValidMask[k]) return(false);
 			if (in.WaterMask.size() == N && in.WaterMask[k]) return(false);
 			if (in.HillMask.size() == N && in.HillMask[k]) return(false);
+			if (in.RailReserveMask.size() == N && in.RailReserveMask[k]) return(false);
 			return(true);
 		};
 		auto is_flat = [&](int x, int y) {
@@ -632,7 +634,8 @@ namespace Quarantine
 		for (int y = 0; y < H; ++y) {
 			for (int x = 0; x < W; ++x) {
 				size_t const k = idx(x, y);
-				if (!blue_reach[k] || out.PadTile[k] != PAD_NONE || !curb_ok[k] || in.TiberiumMask[k] != 0) continue;
+				if (!blue_reach[k] || out.PadTile[k] != PAD_NONE || !curb_ok[k] || in.TiberiumMask[k] != 0
+					|| (in.RailReserveMask.size() == N && in.RailReserveMask[k] != 0)) continue;
 				unsigned const variant = (unsigned(x) * 7u + unsigned(y) * 11u) % unsigned(PAD_SHOULDER_CNT);
 				out.PadTile[k] = uint8_t(PAD_SHOULDER_0 + variant);
 				out.QuarantineZone[k] = 3;

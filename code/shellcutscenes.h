@@ -21,6 +21,9 @@ int Shell_Cutscenes_Screen(int campaign);
 // session, so that a caller never pays for that.
 bool Shell_Cutscenes_Count(int & open, int & total);
 
+// Clears cached availability facts so newly linked external cutscenes are detected immediately.
+void Shell_Cutscenes_Invalidate_Cache(void);
+
 // Test only (-SHELLSHOT=): pictures of the archive for the active profile under the rules in force,
 // and [Debug] CutscenePlay=NAME,NAME plays those entries through the archive's own path.
 void Shell_Cutscenes_Shoot(char const * folder);

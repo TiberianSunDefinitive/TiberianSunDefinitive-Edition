@@ -48,6 +48,7 @@
 #include "voc.h"
 #include "voxelalt.h"
 #include "voxdrsys.h"
+#include "voxmeta.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -456,6 +457,11 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 		Clear_Voxel_Part(AuxVoxel2);
 		Clear_Voxel_Part(WaterVoxel);
 		Clear_Voxel_Part(NoSpawnVoxel);
+		int meta_max = 0;
+		if (VoxMeta::Resolve_Max_Size(false, 0, VoxMeta::Global().Find((const char *)GraphicName), meta_max)) {
+			MaxSize = meta_max;
+			Clear_Voxel_Index();
+		}
 		return;
 	}
 

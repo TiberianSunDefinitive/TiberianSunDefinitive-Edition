@@ -59,9 +59,12 @@
 #include "walkfeet.h"
 #include "weapon.h"
 
+#include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <set>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -97,6 +100,7 @@ struct Motion {
 	float Yaw = 0.0f;
 	float Aim = 0.0f;
 	float Glance = 0.0f;
+	float UmbrellaWeight = 0.0f;
 	float Move = 0.0f;
 	float LastPhase = 0.0f;
 	bool Started = false;
@@ -119,7 +123,12 @@ struct Motion {
 std::unordered_map<std::uint32_t, Motion> motions;
 std::unordered_map<std::string, Ragdoll::Shape> shapes;		// By the model's name, for the bodies of the dead.
 
-std::unordered_map<std::uint32_t, Motion> passersby;		// By Passerby::ID.
+// Fixed flat-slot Motion storage indexed by deterministic SimCrowd/GpuCrowds slot (RenderJobs Stage 2.1 MT unlock).
+struct PasserbySlot {
+	std::uint32_t OwnerID = 0u;
+	Motion State;
+};
+std::array<PasserbySlot, PASSERBY_SLOTS> passerby_slots{};
 
 void Sweep(void)
 {
@@ -128,7 +137,6 @@ void Sweep(void)
 	if (picture - swept >= 64) {
 		auto const is_gone = [picture](auto const & item) { return picture - item.second.Last > 120; };
 		std::erase_if(motions, is_gone);
-		std::erase_if(passersby, is_gone);
 		swept = picture;
 	}
 }
@@ -143,10 +151,44 @@ char const * Model(InfantryTypeClass const & type, bool nod)
 {
 	if (!_stricmp(type.IniName, "E1")) return nod ? "E1NOD" : "E1GDI";
 	if (!_stricmp(type.IniName, "ENGINEER")) return nod ? "ENGINEERNOD" : "ENGINEERGDI";
-	// The original art lends four pictures to other characters. Each has a model of its own, as it has a sheet of its own.
-	InfantryFrames::SheetName const sheet = InfantryFrames::Sheet_Of(type.Graphic_Name(), type.Name(), type.Full_Name());
-	static std::set<std::string> names;		// Keeps its entries' addresses.
-	return names.insert(sheet.Split ? sheet.Stem + (nod ? "NOD" : "GDI") : sheet.Stem).first->c_str();
+	// Lock-free, allocation-free resolution matching InfantryFrames::Sheet_Of() verbatim (Stage 2.1 MT safe).
+	// The original art lends four pictures to other characters; every alias returns a static literal,
+	// and all other types return type.Graphic_Name() directly without mutating any static container.
+	char const * const pic = type.Graphic_Name();
+	if (pic == nullptr) return "";
+	auto const starts_ci = [](char const * text, char const * prefix) -> bool {
+		if (text == nullptr || prefix == nullptr) return false;
+		while (*prefix != '\0') {
+			if (*text == '\0') return false;
+			if (std::toupper(static_cast<unsigned char>(*text++)) != std::toupper(static_cast<unsigned char>(*prefix++))) {
+				return false;
+			}
+		}
+		return true;
+	};
+	char const * const full = type.Full_Name();
+	if (!_stricmp(pic, "SLAV")) {
+		if (!_stricmp(type.Name(), "SLAV") && starts_ci(full, "SLAVI")) return pic;
+		struct Part { char const * Name; char const * Stem; };
+		static constexpr Part PARTS[] = {
+			{ "RIOT", "RIOT" },
+			{ "COMMANDER", "MICHAEL" },
+			{ "CAPTURED COMMANDER", "CMDNOD" },
+			{ "HASSAN", "HASSAN" },
+			{ "TOXIN", "TOXIN" },
+			{ "PRIEST", "PRIEST" },
+		};
+		for (Part const & part : PARTS) {
+			if (starts_ci(full, part.Name)) return part.Stem;
+		}
+		return "ELITE";
+	}
+	if (!_stricmp(pic, "MUTANT") && starts_ci(full, "JAKE")) return "JAKE";
+	if (!_stricmp(pic, "CIV2") && starts_ci(full, "MORTIMER")) return "MORTIMER";
+	if (!_stricmp(pic, "CIV3") && !_stricmp(type.Name(), "CTECH") && !starts_ci(full, "BELIEVER")) {
+		return nod ? "TECHNOD" : "TECHGDI";
+	}
+	return pic;
 }
 
 char const * Model(InfantryTypeClass const & type, InfantryClass const & unit, HouseClass const * shown)
@@ -170,17 +212,111 @@ DoType Known_Action(DoType doing, bool legless)
 	return (legless && (doing == DO_STAND_READY || doing == DO_STAND_GUARD)) ? DO_PRONE : doing;
 }
 
-// Milliseconds of play up to this picture, the same for everyone in it.
+// Milliseconds of play up to this picture, latched once per picture (MT-safe & SimLint-clean for Stage 2.1).
+std::mutex play_clock_mutex;
+WalkClock play_clock;
+unsigned play_clock_last = ~0u;
+double play_clock_ms = 0.0;
+
 double Play_Ms(void)
 {
-	static WalkClock clock;
-	static unsigned last = ~0u;
-	static double play = 0.0;
-	if (GpuMesh_Picture() != last) {
-		last = GpuMesh_Picture();
-		play += clock.Step(Spawner_Render_Clock_Ms(), RenderInterp::Game_Seconds());
+	unsigned const cur = GpuMesh_Picture();
+	std::lock_guard<std::mutex> lock(play_clock_mutex);
+	if (play_clock_last != cur) {
+		play_clock_ms += play_clock.Step(Spawner_Render_Clock_Ms(), RenderInterp::Game_Seconds());
+		play_clock_last = cur;
 	}
-	return play;
+	return play_clock_ms;
+}
+
+// Smoothly blends only the right-arm chain from act.Figure toward an upright umbrella-shaft grip
+// sampled from IA_READY in chest/torso local space, eliminating horizontal forward sticking,
+// walk arm-swing stacking, DO_IDLE1/DO_IDLE2 shoulder hyper-extension, and rain-toggle snapping.
+void Apply_Umbrella_Grip(InfantryAnim3D::ClipSet const & clips, InfantryAnim3D::Pose & figure, float weight)
+{
+	float const w = std::clamp(weight, 0.0f, 1.0f);
+	if (w <= 0.001f) {
+		return;
+	}
+	bool const skinned = clips.IsSkinned && figure.NodeCount == INS_COUNT;
+	bool const rigid = !clips.IsSkinned && figure.NodeCount == IN_COUNT;
+	if (!skinned && !rigid) {
+		return;
+	}
+
+	InfantryAnim3D::Pose umb;
+	InfantryAnim3D::Sample_Clip(clips, IA_READY, 0.0f, umb);
+	if (umb.NodeCount != figure.NodeCount) {
+		return;
+	}
+
+	if (skinned) {
+		// Elbow bent naturally beside torso; hand raised upright under canopy spindle (~X=+1.9, Y=-2.5, Z=+19.2).
+		SoldierAct::Turn_Chain(umb, INS_UARM_R, 0.22f, -0.78f, 0.14f,
+			{ INS_UARM_R, INS_FARM_R, INS_HAND_R, INS_FING_R });
+		SoldierAct::Turn_Chain(umb, INS_FARM_R, 0.0f, -2.65f, 0.10f,
+			{ INS_FARM_R, INS_HAND_R, INS_FING_R });
+		SoldierAct::Turn_Chain(umb, INS_HAND_R, 0.0f, 0.22f, 0.0f,
+			{ INS_HAND_R, INS_FING_R });
+	} else {
+		SoldierAct::Turn_Chain(umb, IN_UARM_R, 0.20f, -0.76f, 0.14f,
+			{ IN_UARM_R, IN_FARM_R });
+		SoldierAct::Turn_Chain(umb, IN_FARM_R, 0.0f, -2.60f, 0.10f,
+			{ IN_FARM_R });
+	}
+
+	auto const local_of = [](InfantryAnim3D::Pose const & p, int parent, int child) -> InfantryAnim3D::NodePose {
+		InfantryAnim3D::NodePose const & par = p.Nodes[parent];
+		InfantryAnim3D::NodePose const & ch = p.Nodes[child];
+		float const inv_q[4] = { -par.Q[0], -par.Q[1], -par.Q[2], par.Q[3] };
+		float const diff[3] = { ch.T[0] - par.T[0], ch.T[1] - par.T[1], ch.T[2] - par.T[2] };
+		InfantryAnim3D::NodePose rel;
+		SoldierAct::Times(inv_q, ch.Q, rel.Q);
+		InfantryAnim3D::Normalize_Quat(rel.Q);
+		SoldierAct::Turned_By(inv_q, diff, rel.T);
+		return rel;
+	};
+
+	static constexpr int CHAIN_SKIN[4] = { INS_UARM_R, INS_FARM_R, INS_HAND_R, INS_FING_R };
+	static constexpr int PARENTS_SKIN[4] = { INS_CHEST, INS_UARM_R, INS_FARM_R, INS_HAND_R };
+	static constexpr int CHAIN_RIGID[2] = { IN_UARM_R, IN_FARM_R };
+	static constexpr int PARENTS_RIGID[2] = { IN_TORSO, IN_UARM_R };
+
+	int const * const chain = skinned ? CHAIN_SKIN : CHAIN_RIGID;
+	int const * const parents = skinned ? PARENTS_SKIN : PARENTS_RIGID;
+	int const chain_len = skinned ? 4 : 2;
+
+	InfantryAnim3D::NodePose cur_rel[4];
+	InfantryAnim3D::NodePose tgt_rel[4];
+	for (int i = 0; i < chain_len; ++i) {
+		int const p = parents[i];
+		int const c = chain[i];
+		if ((((figure.HideMask | umb.HideMask) >> p) & 1u) != 0u
+			|| (((figure.HideMask | umb.HideMask) >> c) & 1u) != 0u) {
+			return;
+		}
+		cur_rel[i] = local_of(figure, p, c);
+		tgt_rel[i] = local_of(umb, p, c);
+	}
+
+	for (int i = 0; i < chain_len; ++i) {
+		int const p = parents[i];
+		int const c = chain[i];
+		InfantryAnim3D::NodePose rel;
+		InfantryAnim3D::Slerp_Quat(cur_rel[i].Q, tgt_rel[i].Q, w, rel.Q);
+		for (int k = 0; k < 3; ++k) {
+			rel.T[k] = std::lerp(cur_rel[i].T[k], tgt_rel[i].T[k], w);
+		}
+		InfantryAnim3D::NodePose const & par = figure.Nodes[p];
+		InfantryAnim3D::NodePose & dst = figure.Nodes[c];
+		SoldierAct::Times(par.Q, rel.Q, dst.Q);
+		InfantryAnim3D::Normalize_Quat(dst.Q);
+		float off[3];
+		SoldierAct::Turned_By(par.Q, rel.T, off);
+		for (int k = 0; k < 3; ++k) {
+			dst.T[k] = par.T[k] + off[k];
+		}
+	}
 }
 
 // How high he aims at this target: geometric elevation for direct-fire weapons, clamped forward pitch for lobbers.
@@ -268,6 +404,11 @@ bool Can_Draw(void)
 }
 }
 
+void Begin_Frame(void)
+{
+	(void)Play_Ms();
+}
+
 void Forget(int id)
 {
 	motions.erase(static_cast<std::uint32_t>(id));
@@ -276,8 +417,12 @@ void Forget(int id)
 void Clear(void)
 {
 	motions.clear();
-	passersby.clear();
+	passerby_slots = {};
 	shapes.clear();
+	std::lock_guard<std::mutex> lock(play_clock_mutex);
+	play_clock = WalkClock();
+	play_clock_last = ~0u;
+	play_clock_ms = 0.0;
 }
 
 bool Has_Resident_Model(InfantryClass const & unit)
@@ -291,7 +436,7 @@ bool Has_Resident_Model(InfantryClass const & unit)
 
 bool Is_Coming(InfantryClass const & unit)
 {
-	if (!Can_Draw() || GpuSprite_Ghost_Open()
+	if (!Can_Draw()
 		|| !HiddenOutlineLogic::Allows_Tunnel_3D(unit.CurrentTube != -1, GpuSprite_Hidden_Outline_Open())
 		|| unit.Doing == DO_STRUGGLE || !unit.Class || unit.Class->IsDoggie) return false;
 	auto const * type = unit.Shown_Class();
@@ -389,13 +534,17 @@ bool Draw_Passerby(Passerby const & who)
 		inst.ShadowDrop = float(who.Z - who.GroundZ) * float(LEVEL_PIXEL_H_1) / float(LEVEL_LEPTON_H);
 	}
 
-	Sweep();
-	Motion & state = passersby[who.ID];
+	int const slot_idx = (who.SlotIndex >= 0 && who.SlotIndex < PASSERBY_SLOTS)
+		? who.SlotIndex
+		: (384 + static_cast<int>(who.ID & 127u));
+	PasserbySlot & entry = passerby_slots[static_cast<size_t>(slot_idx)];
+	Motion & state = entry.State;
 	unsigned const picture = GpuMesh_Picture();
-	bool const anew = !state.Started || picture - state.Drawn > SHOWN_LATELY;
+	bool const anew = !state.Started || entry.OwnerID != who.ID || picture - state.Drawn > SHOWN_LATELY;
 	if (anew) {
 		state = Motion();
 		state.Started = true;
+		entry.OwnerID = who.ID;
 	}
 	state.Last = state.Drawn = picture;
 
@@ -417,22 +566,72 @@ bool Draw_Passerby(Passerby const & who)
 	seen.Prone = who.Doing == DO_CRAWL || who.Doing == DO_PRONE;
 	seen.TimedIdle = who.Done >= 0.0 && (who.Doing == DO_IDLE1 || who.Doing == DO_IDLE2);
 	seen.OnFoot = stands && (who.Done < 0.0 || seen.TimedIdle);
-	if (who.Doing == DO_STAND_READY && stands) seen.Glance = CrowdMath::Glance(who.ID, RenderInterp::Seen_Seconds());
+	float const dir_glance = who.HasGlance ? std::clamp(who.GlanceRad, -0.65f, 0.65f) : 0.0f;
+	if (who.HasGlance && stands && !SoldierAct::Whole(who.Doing)) {
+		seen.Glance = static_cast<double>(dir_glance);
+	} else if (who.Doing == DO_STAND_READY && stands) {
+		seen.Glance = CrowdMath::Glance(who.ID, RenderInterp::Seen_Seconds());
+	}
 	seen.Facing = seen.ToTarget = yaw;
 	seen.Falls = who.Type->DoControls[DO_LIE_DOWN].Count * RenderInterp::Tick_Ms() / 1000.0;
 
 	SoldierAct::Shown act;
 	SoldierAct::Show(state.Look, clips, seen, act);
+
+	// Procedural bone layering: damped READY-based upright umbrella shaft grip (~0.30 s ease, zero
+	// walk/idle stacking or shoulder hyper-extension) + 0.35 s startled upper-chest recoil (+10 deg).
+	bool const allow_procedural = stands && !SoldierAct::Whole(who.Doing);
+	float const umb_target = (allow_procedural && who.HoldingUmbrella) ? 1.0f : 0.0f;
+	if (anew || SoldierAct::Whole(who.Doing)) {
+		state.UmbrellaWeight = umb_target;
+	} else {
+		float const uw = float(SoldierAct::Eased(10.0, std::max(seen.Dt, 0.0)));
+		state.UmbrellaWeight = std::lerp(state.UmbrellaWeight, umb_target, uw);
+		if (state.UmbrellaWeight < 0.002f && umb_target == 0.0f) state.UmbrellaWeight = 0.0f;
+		if (state.UmbrellaWeight > 0.998f && umb_target == 1.0f) state.UmbrellaWeight = 1.0f;
+	}
+	if (allow_procedural) {
+		if (state.UmbrellaWeight > 0.001f) {
+			Apply_Umbrella_Grip(clips, act.Figure, state.UmbrellaWeight);
+		}
+		if (who.StartleRecoil > 0.001f) {
+			float const recoil_rad = -(10.0f * PI_F / 180.0f) * std::clamp(who.StartleRecoil, 0.0f, 1.0f);
+			if (clips.IsSkinned && act.Figure.NodeCount == INS_COUNT) {
+				SoldierAct::Turn_Chain(act.Figure, INS_CHEST, 0.0f, recoil_rad, 0.0f,
+					{ INS_CHEST, INS_HEAD, INS_UARM_R, INS_FARM_R, INS_HAND_R, INS_FING_R,
+					  INS_UARM_L, INS_FARM_L, INS_HAND_L, INS_FING_L, INS_WEAPON, INS_WEAPON_L });
+			} else if (!clips.IsSkinned && act.Figure.NodeCount == IN_COUNT) {
+				SoldierAct::Turn_Chain(act.Figure, IN_TORSO, 0.0f, recoil_rad, 0.0f,
+					{ IN_TORSO, IN_HEAD, IN_UARM_R, IN_FARM_R, IN_UARM_L, IN_FARM_L, IN_WEAPON });
+			}
+		}
+	}
+
+	float const target_glance = (allow_procedural && who.HasGlance)
+		? dir_glance
+		: float(state.Look.Glance);
+	if (anew || SoldierAct::Whole(who.Doing)) {
+		state.Glance = target_glance;
+	} else {
+		float const rate = (allow_procedural && who.HasGlance) ? 18.0f : 12.0f;
+		float const gw = float(SoldierAct::Eased(rate, std::max(seen.Dt, 0.0)));
+		state.Glance = std::lerp(state.Glance, target_glance, gw);
+		if (std::fabs(state.Glance) < 0.001f && std::fabs(target_glance) < 0.001f) {
+			state.Glance = 0.0f;
+		}
+	}
+	float const glance_applied = std::clamp(state.Glance, -0.65f, 0.65f);
+
 	Mat34 parts[SKIN_NODES_MAX];
 	uint32_t hide = 0u;
 	float const breath = seen.Gait.Breath_Phase(RenderInterp::Wall_Seconds());
-	if (std::fabs(state.Look.Glance) > 0.002) act.Flags |= InfantryAnim3D::CLIP_BREATHE;
+	if (std::fabs(glance_applied) > 0.002f) act.Flags |= InfantryAnim3D::CLIP_BREATHE;
 	if (clips.IsSkinned) {
 		InfantryAnim3D::Build_Skinned_Matrices(act.Figure, clips.BindPos, act.Flags, float(state.Look.Hips), 0.0f, 0.0f,
-			float(state.Look.Elevation), 0.0f, breath, float(state.Look.Glance), false, parts, hide, float(act.Twist));
+			float(state.Look.Elevation), 0.0f, breath, glance_applied, false, parts, hide, float(act.Twist));
 	} else {
 		InfantryAnim3D::Build_World_Matrices(act.Figure, act.Flags, float(state.Look.Hips), 0.0f, 0.0f,
-			float(state.Look.Elevation), 0.0f, breath, float(state.Look.Glance), false, parts, hide, float(act.Twist));
+			float(state.Look.Elevation), 0.0f, breath, glance_applied, false, parts, hide, float(act.Twist));
 	}
 	double const units = double(CELL_LEPTON_W) / LEPTONS_PER_UNIT;		// To a cell.
 	act.Feet.X = who.X * units;
@@ -523,7 +722,8 @@ bool Pack_Shown(InfantryClass const & unit, PackShown & pack)
 bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brightness, int height_agl, int glide_height)
 {
 	bool const in_tube = unit.CurrentTube != -1;
-	if (!Can_Draw() || GpuSprite_Ghost_Open()
+	bool const ghost = GpuSprite_Ghost_Open() || GpuMesh_Ghost_Active();
+	if (!Can_Draw()
 		|| !HiddenOutlineLogic::Allows_Tunnel_3D(in_tube, GpuSprite_Hidden_Outline_Open())
 		|| unit.Doing == DO_STRUGGLE || unit.Class->IsDoggie) return false;
 	auto const type = unit.Shown_Class();
@@ -589,7 +789,8 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		inst.Card = false;
 		inst.CardDug = false;
 	}
-	inst.CastShadow = !in_tube && !inst.Card;
+	inst.Ghost = ghost;
+	inst.CastShadow = !in_tube && !ghost && !inst.Card;
 	if (inst.CastShadow) {
 		Coord inf_at = unit.Render_Coord();
 		RenderInterp::Lerp(&unit, inf_at);
@@ -642,7 +843,14 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		? IdleAnim::Infantry_Draw_Glance_Turn(unit) * (PI_F / 4.0f)
 		: 0.0f;
 
-	auto & state = State(unit);
+	Motion ghost_state;
+	if (ghost) {
+		auto const found = motions.find(std::uint32_t(unit.Fetch_ID()));
+		if (found != motions.end()) {
+			ghost_state = found->second;
+		}
+	}
+	Motion & state = ghost ? ghost_state : State(unit);
 	unsigned const picture = GpuMesh_Picture();
 	unsigned const elapsed = picture - state.Drawn;
 	bool const anew = !state.Started || elapsed > SHOWN_LATELY;
@@ -795,10 +1003,10 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		pose.FireRecoil = recoil;
 	}
 
-	bool const horde = !in_tube && Horde::Is_Horde(house) && SpriteFx_Tag_Horde(unit);
+	bool const horde = !in_tube && !ghost && Horde::Is_Horde(house) && SpriteFx_Tag_Horde(unit);
 	GpuMeshShown shown;
 	bool const drawn = GpuMesh_Add_Instance(inst, &shown);
-	if (in_tube) {
+	if (in_tube || ghost) {
 		SpriteFx_Clear(horde);
 		return drawn;
 	}

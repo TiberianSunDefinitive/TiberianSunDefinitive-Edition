@@ -480,9 +480,14 @@ bool Is_High_Bridge_Overlay(int ov) noexcept
 		|| ov == OVERLAY_HIGHBRIDGE_TRUSS_EW || ov == OVERLAY_HIGHBRIDGE_TRUSS_NS;
 }
 
-bool Is_ElevRail_Overlay(int ov) noexcept
+bool Is_ElevRail_Deck_Overlay(int ov) noexcept
 {
-	return ov == OVERLAY_ELEVRAIL_HALF || ov == OVERLAY_ELEVRAIL_MAX || ov == OVERLAY_ELEVRAIL_RAMP;
+	return ov == OVERLAY_ELEVRAIL_HALF || ov == OVERLAY_ELEVRAIL_MAX;
+}
+
+bool Is_ElevRail_Ramp_Overlay(int ov) noexcept
+{
+	return ov == OVERLAY_ELEVRAIL_RAMP;
 }
 
 bool Is_Any_Bridge_Overlay(int ov) noexcept
@@ -1089,9 +1094,9 @@ std::string Cell_Block_Reason(Land const & land, Book const & book, RoadSets con
 	if (!ci.InBounds) return "That lies outside the map.";
 	if (char const * const st_why = standing.At(x, y)) return st_why;
 
-	if (ci.Overlay != MapLand::OVERLAY_NONE) {
+	if (ci.Overlay != MapLand::OVERLAY_NONE && !Is_ElevRail_Deck_Overlay(ci.Overlay)) {
 		if (Is_Any_Bridge_Overlay(ci.Overlay)) return "A bridge is in the way.";
-		if (Is_ElevRail_Overlay(ci.Overlay)) return "A railway is in the way.";
+		if (Is_ElevRail_Ramp_Overlay(ci.Overlay)) return "A railway is in the way.";
 		return "Something on the ground is in the way.";
 	}
 

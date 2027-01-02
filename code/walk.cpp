@@ -152,7 +152,7 @@ void STDMETHODCALLTYPE WalkLocomotionClass::Move_To(Coord to)
 	if (LinkedTo->StunDuration <= 0) {
 		DestinationCoord = to;
 		if (to != COORD_NONE) {
-			if (Map[to].IsUnderBridge) {
+			if (Map[to].IsUnderBridge && !Map[to].Is_Overlay_Elevated_Rail()) {
 				DestinationCoord.Z += TacticalMap->Pixel_To_Z_Lepton(4 * ISO_TILE_PIXEL_H / 2);
 			}
 			IsMoving = true;
@@ -293,7 +293,7 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 							if (LinkedTo->IsActive && LinkedTo->TarCom != NULL && LinkedTo->IsLocked) {
 								Cell const tar_dest = LinkedTo->TarCom->Destination_Coord().As_Cell();
 								Cell const nav_dest = attempt_dest.As_Cell();
-								if (!Map.Is_Same_Cell_Zone(nav_dest, tar_dest, LinkedTo->TClass->MZone, LinkedTo->Is_Moving_Onto_Bridge(), Map[tar_dest].IsUnderBridge, LinkedTo->Is_Allowed_To_Leave_Map())) {
+								if (!Map.Is_Same_Cell_Zone(nav_dest, tar_dest, LinkedTo->TClass->MZone, LinkedTo->Is_Moving_Onto_Bridge(), Map[tar_dest].IsUnderBridge && !Map[tar_dest].Is_Overlay_Elevated_Rail(), LinkedTo->Is_Allowed_To_Leave_Map())) {
 									LinkedTo->Assign_Target(NULL);
 								}
 							}
@@ -406,7 +406,7 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 							LinkedTo->Path[0] = FACING_NONE;
 							LinkedTo->Advance_Or_Clear_Destination();
 						} else {
-							bool isbridge = cellptr.IsUnderBridge && abs(LinkedTo->Get_Coord().Z / LEVEL_LEPTON_H - cellptr.Height) > 2;
+							bool isbridge = cellptr.IsUnderBridge && !cellptr.Is_Overlay_Elevated_Rail() && abs(LinkedTo->Get_Coord().Z / LEVEL_LEPTON_H - cellptr.Height) > 2;
 							if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(cell, isbridge))) {
 								cellptr.Incoming(COORD_NONE, true, true, isbridge);
 							}
@@ -611,7 +611,7 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 			CellClass * new_cellptr = &Map[new_cell];
 
 			if (new_cellptr->Height == old_cellptr->Height - BRIDGE_CELL_HEIGHT) {
-				if (new_cellptr->IsUnderBridge) {
+				if (new_cellptr->IsUnderBridge && !new_cellptr->Is_Overlay_Elevated_Rail()) {
 					LinkedTo->IsOnBridge = true;
 				}
 			}
@@ -673,7 +673,7 @@ bool WalkLocomotionClass::Mark_Head_To(Coord const & coord)
 			}
 		}
 
-		bool isbridge = Map[crd].IsUnderBridge && LinkedTo->PositionCoord.Z > 3 * LEVEL_LEPTON_H + Map.Get_Height_GL(crd);
+		bool isbridge = Map[crd].IsUnderBridge && !Map[crd].Is_Overlay_Elevated_Rail() && LinkedTo->PositionCoord.Z > 3 * LEVEL_LEPTON_H + Map.Get_Height_GL(crd);
 		HeadToCoord = Map[crd].Closest_Free_Spot(crd, any_spot, isbridge);
 
 		if (!Map[HeadToCoord].Goodie_Check(LinkedTo) && !LinkedTo->IsInLimbo) {

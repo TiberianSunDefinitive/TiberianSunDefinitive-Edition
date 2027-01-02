@@ -21,6 +21,7 @@
 #include "builtype.h"
 #include "cell.h"
 #include "dbgprint.h"
+#include "elevrail.h"
 #include "gamemode.h"
 #include "globals.h"
 #include "halfcliff.h"
@@ -97,7 +98,7 @@ int Ramp_Of_High(uint8_t high)
 
 bool Is_Rail_Overlay(OverlayType ov)
 {
-	return(ov >= OVERLAY_TRAIN_01 && ov <= OVERLAY_TRAIN_LAST);
+	return((ov >= OVERLAY_TRAIN_01 && ov <= OVERLAY_TRAIN_LAST) || ElevRail::Is_Elevated_Rail(ov));
 }
 
 
@@ -266,7 +267,8 @@ void RMG_Lay_Paths(unsigned terrain_seed)
 			bool const is_farm = HalfCliff::Is_Farm_Ground(fset);
 			bool const is_airport = RMG_Is_On_Airport(c) || HalfCliff::Is_Airport_Ground(fset);
 			bool const is_tunnel = (fset == HalfCliff::FURTHER_LIT_ROAD_TUNNELS || fset == HalfCliff::FURTHER_ROCK_ROAD_TUNNELS
-				|| fset == HalfCliff::FURTHER_STONE_RAIL_TUNNELS || fset == HalfCliff::FURTHER_LIT_RAIL_TUNNELS) || cell.Has_Tunnel();
+				|| fset == HalfCliff::FURTHER_STONE_RAIL_TUNNELS || fset == HalfCliff::FURTHER_LIT_RAIL_TUNNELS
+				|| HalfCliff::Is_ElevRail_Tunnel(fset)) || cell.Has_Tunnel();
 
 			if (is_overlay || ter != NULL || bld != NULL || is_bridge || is_rail || is_harbor || is_farm || is_airport || is_tunnel || cell.Cell_Occupier() != NULL) {
 				out.Flags |= RMGPaths::FLAG_TAKEN;

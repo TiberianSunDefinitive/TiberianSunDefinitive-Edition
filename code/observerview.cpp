@@ -24,6 +24,7 @@
 #include "object.h"
 #include "observercamera.h"
 #include "observerzoom.h"
+#include "fpscamera.h"
 #include "rules.h"
 #include "scenario.h"
 #include "session.h"
@@ -145,6 +146,7 @@ void Observer_View_Reset(void)
 	Camera = {};
 	_Inspected = -1;
 	Observer_Hud_Reset();
+	FpsCamera::Reset();
 	_Watched = nullptr;
 }
 

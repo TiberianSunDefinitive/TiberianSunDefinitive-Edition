@@ -10,6 +10,7 @@
 // The search record of a new computer house: the states of the possible starts, the order of the looks, the best
 // guess, the bases, the record's round trip and digest, and the ground travel walk.
 
+#include "aibase.h"
 #include "aisearch.h"
 
 #include <cstdio>
@@ -683,6 +684,36 @@ void Test_Knowledge(void)
 	Check(Jitter(1234, 99) == Jitter(1234, 99) && Jitter(1234, 99) != Jitter(1235, 99), "the same seed gives the same jitter, another seed another");
 }
 
+void Test_Urban_Rail_Crossings(void)
+{
+	// Pick_Secondary must filter rail-only ZoneConnections (tunnels & rail truss bridges) while keeping road crossings.
+	bool const road_conn = AIBase::Is_Rail_Only_Crossing(
+		AIBase::Is_Rail_Only_Endpoint(false, false, false, false, false, false, false, false),
+		AIBase::Is_Rail_Only_Endpoint(false, false, false, false, false, false, false, false),
+		false);
+	bool const elev_tun_conn = AIBase::Is_Rail_Only_Crossing(
+		AIBase::Is_Rail_Only_Endpoint(false, false, false, true, false, false, false, false),
+		false, false);
+	bool const further_rail_tun = AIBase::Is_Rail_Only_Crossing(
+		false,
+		AIBase::Is_Rail_Only_Endpoint(false, false, false, false, true, false, false, false),
+		false);
+	bool const narrow_rail_truss = AIBase::Is_Rail_Only_Crossing(
+		false, false,
+		AIBase::Is_Rail_Only_Endpoint(false, false, false, false, false, true, false, false));
+	bool const train_bridge = AIBase::Is_Rail_Only_Crossing(
+		AIBase::Is_Rail_Only_Endpoint(false, false, false, false, false, false, false, true),
+		false, false);
+	Check(!road_conn, "secondary scout: road bridge/tunnel ZoneConnection remains a valid landmark");
+	Check(elev_tun_conn && further_rail_tun, "secondary scout: rail tunnel ZoneConnections are filtered out");
+	Check(narrow_rail_truss && train_bridge, "secondary scout: rail truss and train bridge ZoneConnections are filtered out");
+	Check(!AIBase::Is_Walkable_Bridge_For(true, true, false, false) && AIBase::Is_Walkable_Bridge_For(true, true, true, false),
+		"search zone: scouts/ground units beneath elevated rail stay on ground zone; trains stay on deck");
+	Check(AIBase::Is_Walkable_Bridge_For(true, false, false, false) && !AIBase::Is_Walkable_Bridge_For(true, false, false, true),
+		"search zone: standard road bridges remain walkable for ground scouts and non-walkable for ships");
+	Check(AISearch::RECORD_VERSION == 3u, "search record version unchanged (zero AIMemory change)");
+}
+
 }
 
 
@@ -708,6 +739,7 @@ int main()
 	Test_Seer();
 	Test_Pending();
 	Test_Stuck();
+	Test_Urban_Rail_Crossings();
 	std::printf("%s: %d failure(s)\n", Failures == 0 ? "PASS" : "FAIL", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

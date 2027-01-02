@@ -15,6 +15,8 @@
 
 #include "psoahead.h"
 #include "bgfxhooks.h"
+#include "bgpolicy.h"
+#include "cputopo.h"
 #include "dbgprint.h"
 #include "psocache.h"
 #include "psoseed.h"
@@ -77,6 +79,8 @@ struct Pipeline
 	Recipe How;
 	Stage At = Stage::Waiting;
 	ID3D12PipelineState * Made = nullptr;
+	HANDLE Worker = nullptr;
+	bool Boosted = false;
 };
 
 std::mutex _Mutex;
@@ -185,19 +189,24 @@ ID3D12PipelineState * Make(Recipe const & how, std::vector<uint8_t> const & vert
 
 void Work_Loop(void)
 {
-	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-	SetThreadDescription(GetCurrentThread(), L"Pipelines ahead");
+	// Never apply EcoQoS to PsoAhead: RenderThread can block in Take_Pipeline waiting for an active compile.
+	BgThread::Configure_Worker(L"Pipelines ahead", false);
+	HANDLE my_handle = nullptr;
+	DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &my_handle,
+		THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE, 0);
 	std::unique_lock lock(_Mutex);
 	while (true) {
 		_Work.wait(lock, [] { return(!_Open || !_Queue.empty()); });
 		if (!_Open) {
-			return;
+			break;
 		}
 		uint32_t const id = _Queue.front();
 		_Queue.pop_front();
 		Pipeline & pipeline = _Pipelines.at(id);
 		if (pipeline.At == Stage::Queued) {
 			pipeline.At = Stage::Running;
+			pipeline.Worker = my_handle;
+			pipeline.Boosted = false;
 			_Running++;
 			// Shaders are only ever added, and the map keeps its elements where they are.
 			std::vector<uint8_t> const & vertex = _Shaders.at(pipeline.How.Vertex);
@@ -207,10 +216,20 @@ void Work_Loop(void)
 			lock.lock();
 			pipeline.Made = made;
 			pipeline.At = made != nullptr ? Stage::Ready : Stage::Left;
+			pipeline.Worker = nullptr;
+			bool const was_boosted = pipeline.Boosted;
+			pipeline.Boosted = false;
 			_Running--;
 			_Built++;
+			if (was_boosted) {
+				SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+			}
 		}
 		_Done.notify_all();
+	}
+	lock.unlock();
+	if (my_handle != nullptr) {
+		CloseHandle(my_handle);
 	}
 }
 
@@ -315,6 +334,10 @@ ID3D12PipelineState * Take_Pipeline(uint32_t id, D3D12_GRAPHICS_PIPELINE_STATE_D
 	Pipeline & pipeline = at->second;
 	_Learned |= pipeline.How.Unused != 0;
 	pipeline.How.Unused = 0;
+	if (pipeline.At == Stage::Running && pipeline.Worker != nullptr && !pipeline.Boosted) {
+		pipeline.Boosted = true;
+		SetThreadPriority(pipeline.Worker, THREAD_PRIORITY_NORMAL);
+	}
 	_Asleep++;
 	_Done.wait(lock, [&pipeline] { return(pipeline.At != Stage::Running); });
 	if (--_Asleep == 0) {
@@ -396,7 +419,7 @@ void PsoAhead::Start(PsoDiskCache & cache, std::string const & folder)
 	for (auto & [id, pipeline] : _Pipelines) {
 		Queue_If_Whole(id, pipeline);
 	}
-	unsigned const threads = std::clamp(std::thread::hardware_concurrency() / 4, 2u, 6u);
+	unsigned const threads = static_cast<unsigned>(std::max(1, CpuTopo::Current().PsoAheadWorkers));
 	for (unsigned i = 0; i < threads; i++) {
 		_Threads.emplace_back(Work_Loop);
 	}

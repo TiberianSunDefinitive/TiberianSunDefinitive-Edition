@@ -91,6 +91,8 @@
 #include "habitatmap.h"
 #include "infantry.h"
 #include "flare.h"
+#include "railtraffic.h"
+#include "roadtraffic.h"
 #include "simcrowd.h"
 
 #include "_bench.h"
@@ -839,10 +841,12 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		} else {
 
 			/*
-			**	Verify the legality of the unit class by seeing if there is shape imagery for it. If
-			**	there is no shape image, then it certainly can't be drawn -- bail.
+			**	Verify the legality of the unit class by seeing if there is shape imagery or a 3D model
+			**	for it so Add_To_Selectables and Infantry3D/Creature3D still run when base .SHPs are absent.
 			*/
-			if (Doing != DO_STRUGGLE && Shown_Class()->Get_Image_Data() == NULL) return;
+			bool const has_3d = Infantry3D::Has_Model(*Shown_Class()) || Infantry3D::Has_Resident_Model(*this)
+				|| Infantry3D::Is_Coming(*this) || Creature3D::Has_Resident_Model(*this) || Creature3D::Is_Coming(*this);
+			if (Doing != DO_STRUGGLE && Shown_Class()->Get_Image_Data() == NULL && !has_3d) return;
 
 			if (Visual_Character() == VISUAL_HIDDEN) {
 				return;
@@ -871,24 +875,28 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				draw_point += Point2D(int(std::lround(stairs.X)), int(std::lround(stairs.Y)));
 			}
 
+			CellClass * cellptr = &Map[(Coord const &)PositionCoord];
+			int const deck_lepton_h = cellptr->IsUnderBridge ? cellptr->Bridge_Height_Leptons(PositionCoord) : BRIDGE_LEPTON_HEIGHT;
+			bool const single_cell_rail_deck = cellptr->Is_Overlay_Elevated_Rail();
+
 			int brightness;
-			if (IsOnBridge || (Map[(Coord const &)PositionCoord].IsOvershadowed && PositionCoord.Z > Map.Get_Height_GL(PositionCoord) + (BRIDGE_LEPTON_HEIGHT / 2))) {
+			if (IsOnBridge || (cellptr->IsOvershadowed && deck_lepton_h > 0 && PositionCoord.Z > Map.Get_Height_GL(PositionCoord) + (deck_lepton_h / 2))) {
 				int light = (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight) * (HeightAGL / (2 * LEVEL_LEPTON_H));
 				brightness = Map[tcell].Display_Object_Brightness() + light;
 			} else {
-				brightness = Map[tcell].Display_Object_Brightness() + (Map[(Coord const &)PositionCoord].IsOvershadowed ? -500 : 0);
+				brightness = Map[tcell].Display_Object_Brightness() + (cellptr->IsOvershadowed ? -500 : 0);
 			}
 			brightness += Rule->ExtraInfantryLight;
 
 			int height = HeightAGL;
-			CellClass *cellptr = &Map[(Coord const &)PositionCoord];
 
-			if (IsOnBridge && height >= BRIDGE_LEPTON_HEIGHT) {
-				height -= BRIDGE_LEPTON_HEIGHT;
-			} else if (cellptr->IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
-				if ((cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_N).IsUnderBridge) ||
-					(!cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_W).IsUnderBridge)) {
-					height -= BRIDGE_LEPTON_HEIGHT;
+			if (IsOnBridge && deck_lepton_h > 0 && height >= deck_lepton_h) {
+				height -= deck_lepton_h;
+			} else if (cellptr->IsUnderBridge && deck_lepton_h > 0 && height >= deck_lepton_h) {
+				if (single_cell_rail_deck
+					|| (cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_N).IsUnderBridge)
+					|| (!cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_W).IsUnderBridge)) {
+					height -= deck_lepton_h;
 				}
 			}
 
@@ -1570,7 +1578,7 @@ void InfantryClass::Assign_Destination(AbstractClass * target, bool immediate)
 			case JumpjetQueue::WALK_ASSIGN_PREPEND_HEAD:
 				NavQueue.Add_Head(target);
 				target = Get_Target_Cell_Ptr();
-				if (target != NULL && ((CellClass *)target)->IsUnderBridge) {
+				if (target != NULL && ((CellClass *)target)->IsUnderBridge && !((CellClass *)target)->Is_Overlay_Elevated_Rail()) {
 					target = NULL;
 				}
 				break;
@@ -2002,7 +2010,11 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 	if (Class->HabitatTerms.IsLocked && !Habitat::Allows_Step(*Class, *cellptr, dir, Habitat::On_Deck(*cellptr, cell_height))) {
 		return(MOVE_NO);
 	}
-	bool const deck = dir != FACING_COUNT && cellptr->IsUnderBridge && (cell_height == -1 || abs(cell_height - cellptr->Height) > 1);
+	bool const elev_rail = cellptr->Is_Overlay_Elevated_Rail();
+	if (elev_rail && dir != FACING_COUNT && cell_height != -1 && abs(cell_height - cellptr->Height) > 1) {
+		return(MOVE_NO);
+	}
+	bool const deck = dir != FACING_COUNT && cellptr->IsUnderBridge && !elev_rail && (cell_height == -1 || abs(cell_height - cellptr->Height) > 1);
 	if (BadlandsFlood::Blocks_Entry(*this, *cellptr, adj_cellptr, cell_height, deck)) return MOVE_NO;
 	if (IsInLimbo && Locomotion != NULL && Locomotion->In_Which_Layer() == LAYER_AIR) {
 		return(MOVE_OK);
@@ -2013,7 +2025,7 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 	*/
 	//if ((unsigned)cell >= MAP_CELL_TOTAL) return(MOVE_NO);
 
-	bool isbridge = cellptr->IsUnderBridge && (cell_height == -1 || abs(cell_height - cellptr->Height) > 1);
+	bool isbridge = cellptr->IsUnderBridge && !elev_rail && (cell_height == -1 || abs(cell_height - cellptr->Height) > 1);
 	unsigned char flag = cellptr->Flag.Composite;
 	HousesType inftype = cellptr->InfType;
 	bool vehicleflag = cellptr->Flag.Occupy.Vehicle;
@@ -2057,7 +2069,7 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 		}
 	}
 
-	if (cell_height != -1 && cellptr->IsUnderBridge && cell_height == cellptr->Height + BRIDGE_CELL_HEIGHT) {
+	if (cell_height != -1 && cellptr->IsUnderBridge && !elev_rail && cell_height == cellptr->Height + BRIDGE_CELL_HEIGHT) {
 		flag = cellptr->BridgeFlag.Composite;
 		inftype = cellptr->BridgeInfType;
 		vehicleflag = cellptr->BridgeFlag.Occupy.Vehicle;
@@ -2225,9 +2237,12 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 
 				// Allied and passive civilian objects block movement without becoming destroyable targets.
 				HouseClass const * obj_house = obj->Owner_HouseClass();
-				bool const passive_neutral = obj_house != NULL && obj_house->Class != NULL
+				bool const managed_traffic = Session.Type != GAME_NORMAL
+					&& ((obj->RTTI == RTTI_UNIT && (RoadTraffic::Is_Managed_Unit(obj->Fetch_ID()) || RailTraffic::Is_Managed_Unit(obj->Fetch_ID())))
+						|| (obj->RTTI == RTTI_INFANTRY && RoadTraffic::Is_Managed_Infantry(obj->Fetch_ID())));
+				bool const passive_neutral = managed_traffic || (obj_house != NULL && obj_house->Class != NULL
 					&& LifeformThreat::Passive_Owner_Skipped(obj_house->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL,
-						obj->Is_Techno() && ((TechnoClass const *)obj)->Is_Weapon_Equipped() && ((TechnoClass const *)obj)->Combat_Damage() > 0);
+						obj->Is_Techno() && ((TechnoClass const *)obj)->Is_Weapon_Equipped() && ((TechnoClass const *)obj)->Combat_Damage() > 0));
 				if (House->Is_Ally(obj) || passive_neutral || ScenarioInit) {
 					switch ((RTTIType)obj->RTTI) {
 
@@ -2888,9 +2903,10 @@ bool InfantryClass::Start_Driver(Coord & headto)
 	/*
 	**	Convert the head to coordinate to a legal sub-position location.
 	*/
-	headto = Map[headto].Closest_Free_Spot(Move_Coord(headto, DirType().Direction(Center_Coord(), headto)+((DIR_S << 8)-1), CELL_LEPTON / 2 - 4), false, Map[headto].IsUnderBridge);
+	bool const target_bridge = Map[old].IsUnderBridge && !Map[old].Is_Overlay_Elevated_Rail();
+	headto = Map[headto].Closest_Free_Spot(Move_Coord(headto, DirType().Direction(Center_Coord(), headto)+((DIR_S << 8)-1), CELL_LEPTON / 2 - 4), false, target_bridge);
 	if (headto == COORD_NONE && Can_Enter_Cell(&Map[old]) == MOVE_OK) {
-		headto = Map[old].Closest_Free_Spot(Move_Coord(old, DirType().Direction(Center_Coord(), headto)+((DIR_S << 8)-1), CELL_LEPTON / 2), true, Map[old].IsUnderBridge);
+		headto = Map[old].Closest_Free_Spot(Move_Coord(old, DirType().Direction(Center_Coord(), headto)+((DIR_S << 8)-1), CELL_LEPTON / 2), true, target_bridge);
 	}
 
 	/*
@@ -3320,10 +3336,16 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 	}
 
 	// A Commandeer= soldier gets the enter cursor over a civilian vehicle it may take; force-fire still attacks.
+	// Do not hijack road clicks into chasing moving neutral ambient traffic (parked/abandoned vehicles remain commandeerable).
 	if (House->Is_Player_Control() && Class->IsCommandeer && object->RTTI == RTTI_UNIT
 		&& (action == ACTION_ATTACK || action == ACTION_SELECT || action == ACTION_NONE)) {
 		bool const forcefire = !disallow_force && (Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2));
-		if (!forcefire && ((UnitClass const *)object)->Can_Be_Commandeered_By(this)) {
+		UnitClass const * target_unit = static_cast<UnitClass const *>(object);
+		int const target_id = target_unit->Fetch_ID();
+		bool const moving_managed_traffic = Session.Type != GAME_NORMAL
+			&& (RoadTraffic::Is_Moving_Ambient(target_id)
+				|| (RoadTraffic::Is_Managed_Unit(target_id) && target_unit->Locomotion != NULL && target_unit->Locomotion->Is_Moving()));
+		if (!forcefire && !moving_managed_traffic && target_unit->Can_Be_Commandeered_By(this)) {
 			return(ACTION_ENTER);
 		}
 	}
@@ -4426,7 +4448,7 @@ void InfantryClass::Movement_AI(void)
 		**	that it can't travel to. In such a case, abort the movement process by clearing
 		**	the navigation computer.
 		*/
-		if ((!IsZoneCheat || Can_Enter_Cell(Get_Target_Cell_Ptr()) != MOVE_NO) && !Locomotion->Is_Moving() && !IsTethered && NavCom != NULL && IsLocked && !Map.Is_Same_Cell_Zone(Destination_Coord().As_Cell(), cell, Class->MZone, Is_Moving_Onto_Bridge(), Map[cell].IsUnderBridge, Is_Allowed_To_Leave_Map())) {
+		if ((!IsZoneCheat || Can_Enter_Cell(Get_Target_Cell_Ptr()) != MOVE_NO) && !Locomotion->Is_Moving() && !IsTethered && NavCom != NULL && IsLocked && !Map.Is_Same_Cell_Zone(Destination_Coord().As_Cell(), cell, Class->MZone, Is_Moving_Onto_Bridge(), Map[cell].IsUnderBridge && !Map[cell].Is_Overlay_Elevated_Rail(), Is_Allowed_To_Leave_Map())) {
 // hack: if it's tanya, spy, or engineer, let 'em move there anyway.
 			if (!Class->IsCapture && Mission != MISSION_ENTER) {
 				Assign_Destination(NULL);
@@ -4993,7 +5015,8 @@ void InfantryClass::Set_Occupy_Bit(Coord const & coord)
 {
 	int spot_index = CellClass::Spot_Index(coord);
 	CellClass & cell = Map[coord];
-	if (Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT <= coord.Z && cell.IsUnderBridge) {
+	int const bridge_h = (cell.IsUnderBridge && !cell.Is_Overlay_Elevated_Rail()) ? cell.Bridge_Height_Leptons(coord) : 0;
+	if (bridge_h > 0 && Map.Get_Height_GL(coord) + bridge_h <= coord.Z) {
 
 		/*
 		**	Set the occupy position for the spot that we passed in
@@ -5036,8 +5059,9 @@ void InfantryClass::Clear_Occupy_Bit(Coord const & coord)
 	int spot_index = CellClass::Spot_Index(coord);
 	CellClass &cell = Map[coord];
 	int height = Map.Get_Height_GL(coord);
+	int const bridge_h = (cell.IsUnderBridge && !cell.Is_Overlay_Elevated_Rail()) ? cell.Bridge_Height_Leptons(coord) : 0;
 
-	if (height + BRIDGE_LEPTON_HEIGHT <= coord.Z && cell.IsUnderBridge) {
+	if (bridge_h > 0 && height + bridge_h <= coord.Z) {
 
 		/*
 		**	Clear the occupy bit for the infantry in that cell
@@ -5592,7 +5616,8 @@ bool InfantryClass::Should_JumpJet_Fly(Cell const & from, Cell const & to)
 		}
 	}
 
-	if (Map.Is_Same_Cell_Zone(from, to, MZONE_INFANTRY, IsOnBridge, Map[to].IsUnderBridge, false)) {
+	bool const to_bridge = Map[to].IsUnderBridge && !Map[to].Is_Overlay_Elevated_Rail();
+	if (Map.Is_Same_Cell_Zone(from, to, MZONE_INFANTRY, IsOnBridge, to_bridge, false)) {
 		if (from == to) {
 			return(false);
 		}
@@ -5603,7 +5628,7 @@ bool InfantryClass::Should_JumpJet_Fly(Cell const & from, Cell const & to)
 		if (dist >= 12 || !Map.In_Local_Radar(from) || !Map.In_Local_Radar(to)) {
 			return(true);
 		}
-		return(Search.Test_Cell_Walk(from, to, this, IsOnBridge, Map[to].IsUnderBridge, MZONE_INFANTRY) > 15);
+		return(Search.Test_Cell_Walk(from, to, this, IsOnBridge, to_bridge, MZONE_INFANTRY) > 15);
 	}
 
 	return(true);

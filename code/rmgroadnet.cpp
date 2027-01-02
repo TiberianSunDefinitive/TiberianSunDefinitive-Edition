@@ -116,6 +116,21 @@ bool Find_Vehicular_Road(Cell const & cell, Road & road, int & piece_out)
 }
 
 
+bool Is_On_Planned_Rail(Road const & road, int piece)
+{
+	int const wide = Cells_Wide(road.Is);
+	Size const sz = Piece_Size(piece, wide);
+	for (int dy = 0; dy < sz.Height; dy++) {
+		for (int dx = 0; dx < sz.Width; dx++) {
+			if (RMG_Is_Planned_Rail(Cell(road.At.X + dx, road.At.Y + dy))) {
+				return(true);
+			}
+		}
+	}
+	return(false);
+}
+
+
 // Is this vehicular road piece sitting at a valid terminal anchor (map edge, building/hamlet, bridge, tunnel mouth, coast way, or another vehicular road)?
 bool Is_Vehicular_Anchor(Road const & road, int piece, NearCells const & by_building)
 {
@@ -229,7 +244,7 @@ void Build_RMGRoads_Graph(
 		node.System = (road.Is == Kind::WIDE) ? RMGRoadNet::RoadSystem::WIDE : RMGRoadNet::RoadSystem::NARROW;
 		node.OpenSides = road.Open;
 		node.IsTerminalAnchor = Is_Vehicular_Anchor(road, piece, by_building);
-		node.CanPrune = true;
+		node.CanPrune = !(RandomMapGen.SeedData.Biome == BIOME_TOKYO && piece <= 1 && Is_On_Planned_Rail(road, piece));
 		nodes.push_back(node);
 
 		Size const sz = Piece_Size(piece, Cells_Wide(road.Is));
@@ -854,6 +869,7 @@ void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed)
 	}
 
 	int const copies = Copies();
+	bool const guard_rail = (RandomMapGen.SeedData.Biome == BIOME_TOKYO);
 	NearCells const by_building(Gather_NonHut_Building_Cells(), 4);
 
 	// Part A: RMGRoads (Set 103 WIDE and Set 104 NARROW ONLY — footpaths Set 105 and other sets are untouched).
@@ -1114,6 +1130,10 @@ void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed)
 			for (int i = 0; i < int(records.size()); ++i) {
 				if (pruned[i]) continue;
 				Road const & road = records[i].Info;
+				if (guard_rail && records[i].Piece <= 1 && Is_On_Planned_Rail(road, records[i].Piece)) {
+					openings[i] = road.Open;
+					continue;
+				}
 				int const wide = Cells_Wide(road.Is);
 				unsigned open = road.Open;
 				for (int side = 0; side < SIDES; ++side) {
@@ -1149,7 +1169,8 @@ void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed)
 				while (!(openings[i] & Bit(side))) ++side;
 				int const next = neighbor(i, side, 0);
 				if (next < 0 || pruned[next] || next != neighbor(i, side, 1) || records[next].Info.Is != road.Is
-					|| records[next].Piece != records[i].Piece || openings[next] != road.Open) {
+					|| records[next].Piece != records[i].Piece || openings[next] != road.Open
+					|| (guard_rail && Is_On_Planned_Rail(records[next].Info, records[next].Piece))) {
 					remove.push_back(i);
 				} else if (partners[next] >= 0) {
 					remove.push_back(i);
@@ -1173,6 +1194,7 @@ void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed)
 			}
 			Road const & road = records[i].Info;
 			if (openings[i] == road.Open) continue;
+			if (guard_rail && records[i].Piece <= 1 && Is_On_Planned_Rail(road, records[i].Piece)) continue;
 			Cell at = road.At;
 			if (partners[i] >= 0) {
 				Cell const other = records[partners[i]].Info.At;

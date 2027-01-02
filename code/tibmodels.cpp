@@ -13,6 +13,7 @@
 #include "_map.h"
 #include "_rect.h"
 #include "_tactica.h"
+#include "bgpolicy.h"
 #include "cell.h"
 #include "coord.h"
 #include "dbgprint.h"
@@ -65,8 +66,20 @@
 #include <dxil/fs_tibmodels_zoom.sc.bin.h>
 #include <spirv/fs_tibmodels_zoom.sc.bin.h>
 #define OPENTS_GPU_TIBMODELS_SHADERS 1
+#if __has_include(<dxil/vs_fps_tib.sc.bin.h>) && __has_include(<dxil/fs_fps_tib.sc.bin.h>)
+#include <dxbc/vs_fps_tib.sc.bin.h>
+#include <dxil/vs_fps_tib.sc.bin.h>
+#include <spirv/vs_fps_tib.sc.bin.h>
+#include <dxbc/fs_fps_tib.sc.bin.h>
+#include <dxil/fs_fps_tib.sc.bin.h>
+#include <spirv/fs_fps_tib.sc.bin.h>
+#define OPENTS_GPU_FPS_TIB_SHADERS 1
+#else
+#define OPENTS_GPU_FPS_TIB_SHADERS 0
+#endif
 #else
 #define OPENTS_GPU_TIBMODELS_SHADERS 0
+#define OPENTS_GPU_FPS_TIB_SHADERS 0
 #endif
 
 #if OPENTS_GPU_TERRAIN
@@ -187,7 +200,9 @@ static_assert(LOTS <= 256);
 ColourModels _Colours[SETS];
 bgfx::ProgramHandle _WorldProgram = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle _ZoomProgram = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle _FpsProgram = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _Params = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _FpsUniform = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _MapSamplers[3] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
 uint8_t const MAP_SLOTS[3] = { 0, 1, 5 };	// Albedo, mask, detail: the slots the models have them in.
 bgfx::VertexLayout _VertexLayout;
@@ -300,6 +315,12 @@ bool Ensure_Ready(void)
 	_MapSamplers[0] = bgfx::createUniform("s_meshAlbedo", bgfx::UniformType::Sampler);
 	_MapSamplers[1] = bgfx::createUniform("s_meshMask", bgfx::UniformType::Sampler);
 	_MapSamplers[2] = bgfx::createUniform("s_meshDetail", bgfx::UniformType::Sampler);
+#if OPENTS_GPU_FPS_TIB_SHADERS
+	_FpsProgram = Link(Shader(vs_fps_tib_dxbc, vs_fps_tib_dxil, vs_fps_tib_spv), Shader(fs_fps_tib_dxbc, fs_fps_tib_dxil, fs_fps_tib_spv));
+	if (bgfx::isValid(_FpsProgram)) {
+		_FpsUniform = bgfx::createUniform("u_fpsMesh", bgfx::UniformType::Vec4, 4);
+	}
+#endif
 	_Ready = true;
 #else
 	_Failed = true;
@@ -520,7 +541,7 @@ void Request(int colour)
 	ColourModels & models = _Colours[colour];
 	if (models.State == STATE_NONE) {
 		try {
-			models.Coming = std::async(std::launch::async, Prepare, colour, Data_Directory_Name());
+			models.Coming = AsyncDecode::Submit_Future(AsyncDecode::Priority::Normal, Prepare, colour, Data_Directory_Name());
 			models.State = STATE_LOADING;
 		} catch (std::exception const & fault) {
 			DebugString("[TIBMODELS] %s: loading could not start (%s)\n", COLOUR_NAMES[colour], fault.what());
@@ -789,6 +810,11 @@ void Preload(bool const (&colours)[COLOURS])
 			Request(colour);
 		}
 	}
+}
+
+
+void Flush_Preload(void)
+{
 	Take_Loaded(true);
 }
 
@@ -823,7 +849,6 @@ void Preload_Veins(void)
 {
 	if (Ensure_Ready()) {
 		Request(VEINS);
-		Take_Loaded(true);
 	}
 }
 
@@ -1059,6 +1084,52 @@ void Submit(uint16_t view, PassType pass, float (*params)[4], uint64_t state, ui
 }
 
 
+void Submit_Fps(uint16_t view, float (*params)[4], float const fps_mesh_u[16], uint32_t sampling)
+{
+	if (!Has_Draws() || params == nullptr || fps_mesh_u == nullptr
+		|| !bgfx::isValid(_FpsProgram) || !bgfx::isValid(_FpsUniform) || !bgfx::isValid(_CellBuffer)) {
+		return;
+	}
+	uint64_t const solid_state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS;
+	uint64_t const vein_state = BGFX_STATE_WRITE_RGB | BGFX_STATE_DEPTH_TEST_LESS
+		| BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+	uint8_t const keep = BGFX_DISCARD_INDEX_BUFFER | BGFX_DISCARD_VERTEX_STREAMS | BGFX_DISCARD_INSTANCE_DATA;
+
+	int colour = -1;
+	for (int i = 0; i < _LotCount; ++i) {
+		Lot const & lot = _Lots[i];
+		ColourModels const & models = _Colours[lot.Colour];
+		int best_level = -1;
+		for (int lv = LEVELS - 1; lv >= 0; --lv) {
+			if ((models.Have[lot.Variant] & (1u << lv)) != 0u && models.Models[lot.Variant][lv].Count[lot.Last] != 0u) {
+				best_level = lv;
+				break;
+			}
+		}
+		if (best_level < 0) {
+			continue;
+		}
+		LevelModel const & model = models.Models[lot.Variant][best_level];
+		if (colour != lot.Colour) {
+			Fill_Params(models, PASS_COLOUR, params);
+			params[16][3] = 0.0f;
+			for (int k = 0; k < 3; ++k) {
+				bgfx::setTexture(MAP_SLOTS[k], _MapSamplers[k], bgfx::isValid(models.Maps[k]) ? models.Maps[k] : models.Maps[1], sampling);
+			}
+			bgfx::setUniform(_Params, params, PARAM_ROWS);
+			bgfx::setUniform(_FpsUniform, fps_mesh_u, 4);
+			bgfx::setState((lot.Colour == VEINS) ? vein_state : solid_state);
+			colour = lot.Colour;
+		}
+		bgfx::setVertexBuffer(0, model.Vb);
+		bgfx::setIndexBuffer(model.Ib, 0, model.Count[lot.Last]);
+		bgfx::setInstanceDataBuffer(_CellBuffer, lot.First, lot.Count);
+		bgfx::submit(view, _FpsProgram, 0, keep);
+	}
+	bgfx::discard();
+}
+
+
 void Shutdown(void)
 {
 	Forget_Cells();
@@ -1074,7 +1145,9 @@ void Shutdown(void)
 	}
 	Release(_WorldProgram);
 	Release(_ZoomProgram);
+	Release(_FpsProgram);
 	Release(_Params);
+	Release(_FpsUniform);
 	for (bgfx::UniformHandle & sampler : _MapSamplers) {
 		Release(sampler);
 	}

@@ -30,7 +30,13 @@ std::string User_Directory_Name(void);
 std::string const & Deployment_Project_Name(void);
 std::string const & Deployment_Project_Version(void);
 std::string const & Deployment_Saved_Games_Folder(void);
+std::string const & Deployment_Movies_Directory(void);
 std::string Deployment_Window_Title(void);
+std::string const & Deployment_Updater_Feed_Url(void);
+std::string const & Deployment_Updater_Channel(void);
+std::string const & Deployment_Updater_Dismissed_Version(void);
+bool Deployment_Updater_Has_Auto_Check(void);
+bool Deployment_Updater_Auto_Check(void);
 void Set_Profile_Request(char const * name);
 char const * Profile_Request(void);
 

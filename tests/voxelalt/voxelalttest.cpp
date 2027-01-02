@@ -69,11 +69,13 @@ void Test_Should_Use_Water_Model(void)
 		for (int b_has = 0; b_has <= 1; ++b_has) {
 			for (int b_water = 0; b_water <= 1; ++b_water) {
 				for (int b_bridge = 0; b_bridge <= 1; ++b_bridge) {
-					for (int h : heights) {
-						bool const expected = (b_alt != 0) && (b_has != 0) && (b_water != 0) && (b_bridge == 0) && (h < level_h);
-						bool const actual = VoxelAlt::Should_Use_Water_Model(
-							b_alt != 0, b_has != 0, b_water != 0, b_bridge != 0, h, level_h);
-						Check(actual == expected, "Should_Use_Water_Model truth table mismatch");
+					for (int b_carried = 0; b_carried <= 1; ++b_carried) {
+						for (int h : heights) {
+							bool const expected = (b_carried == 0) && (b_alt != 0) && (b_has != 0) && (b_water != 0) && (b_bridge == 0) && (h < level_h);
+							bool const actual = VoxelAlt::Should_Use_Water_Model(
+								b_alt != 0, b_has != 0, b_water != 0, b_bridge != 0, h, level_h, b_carried != 0);
+							Check(actual == expected, "Should_Use_Water_Model truth table mismatch");
+						}
 					}
 				}
 			}
@@ -167,6 +169,12 @@ void Test_Source_Contracts(void)
 	std::string const restore = Slice_Function(rules_cpp, "void RulesClass::Restore_Local_Presentation(", "void RulesClass::Apply_Voxel_Light(");
 	Check(restore.find("Default_Water_Alt") != std::string::npos, "Restore_Local_Presentation resets IsWaterAlt");
 	Check(restore.find("Read_Local_Water_Alt(ini)") != std::string::npos, "Restore_Local_Presentation reads local WaterAlt");
+
+	Check(draw_voxel.find("GpuMesh_Has_Model(water_name)") != std::string::npos,
+		"Unit_Draw_Voxel checks 3D water-alt model when WaterVoxel is absent");
+	std::string const vehicle3d_cpp = Read_File("code/vehicle3d.cpp");
+	Check(vehicle3d_cpp.find("GpuMesh_Has_Model(water_name)") != std::string::npos,
+		"Vehicle3D transport water lookup checks 3D water-alt model");
 
 	Check(!VoxelAlt::Should_Use_NoSpawn_Model(false, true, true, 0), "NoSpawnAlt disabled keeps normal voxel");
 	Check(!VoxelAlt::Should_Use_NoSpawn_Model(true, false, true, 0), "missing NoSpawn voxel keeps normal voxel");

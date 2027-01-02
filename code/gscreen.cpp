@@ -71,8 +71,18 @@
 #include "liveplay.h"
 #include "goptions.h"
 #include "bgfxbackend.h"
+#include "building.h"
+#include "dropship.h"
+#include "factory.h"
 #include "gpumesh.h"
+#include "ion.h"
 #include "memstats.h"
+#include "revent.h"
+#include "streamsched.h"
+#include "super.h"
+#include "suprtype.h"
+#include "techno.h"
+#include "techtype.h"
 #include "gpupost.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
@@ -102,6 +112,7 @@
 #include "scenario.h"
 #include "spawner.h"
 #include "observerzoom.h"
+#include "fpscamera.h"
 #include "_voxel.h"
 #include "voxdrsys.h"
 
@@ -689,7 +700,12 @@ void GScreenClass::Input(KeyNumType & key, int & x, int & y)
 		Keyboard->Next_Mouse_Point(clicked.X, clicked.Y);
 	}
 
-	if (LivePlay::Over_Panel(clicked)) {
+	if (FpsCamera::Active()) {
+		key = Keyboard->Check() ? Keyboard->Get() : KN_NONE;
+		if (key & KN_RLSE_BIT) {
+			GadgetClass::Clear_Stuck();
+		}
+	} else if (LivePlay::Over_Panel(clicked)) {
 
 		/*
 		**	The map editor's bar lies over the HUD, so a click on it reaches no button below. A button
@@ -915,7 +931,7 @@ void GScreenClass::Render(void)
 	SplitClock::time_point split_at = SplitClock::now();	// Logging only (FrameSplit).
 
 	// The camera zoom eases, and resizes the view when a gesture needs it (observerzoom.h).
-	{
+	if (!FpsCamera::Active()) {
 		FrameProf::Scope prof_zoom(FrameProf::S_Zoom_Apply);
 		Observer_Zoom_Apply();
 	}
@@ -924,6 +940,159 @@ void GScreenClass::Render(void)
 
 	// The moment of the simulation this frame shows, for every smoothed position and fade drawn in it.
 	RenderInterp::Begin_Frame();
+	FpsCamera::Update();
+
+	// Presentation-only predictive streaming scheduler update: unzoomed 1x camera envelope, velocity,
+	// CameraEpoch jump detection, speculative VRAM cap, winter pre-warm, and read-only gameplay intents.
+	{
+		StreamSched::Scheduler & sched = StreamSched::Global();
+		double const sched_now = std::chrono::duration<double>(split_at.time_since_epoch()).count();
+		uint64_t const eff_budget = MemStats::Effective_Card_Budget(
+			static_cast<uint64_t>(std::max<int64_t>(0, MemStats::Card_Budget.load(std::memory_order_relaxed))));
+		sched.Set_Speculative_Cap(StreamSched::Speculative_Vram_Budget_Bytes(eff_budget, VideoModeHeight));
+
+		bool jumped_this_frame = false;
+		if (TacticalMap != NULL && TacticalRect.Width > 0 && TacticalRect.Height > 0) {
+			Rect const & scr = Tactical_Screen_Rect();
+			StreamSched::CameraSnapshot const cam = sched.Update_Camera(
+				sched_now,
+				static_cast<int>(TacticalMap->TacPixelX),
+				static_cast<int>(TacticalMap->TacPixelY),
+				TacticalRect.Width,
+				TacticalRect.Height,
+				scr.Width > 0 ? scr.Width : TacticalRect.Width,
+				scr.Height > 0 ? scr.Height : TacticalRect.Height,
+				Camera_Zoom(),
+				Camera_Zoom_Target());
+			jumped_this_frame = cam.JumpedThisFrame;
+			if (jumped_this_frame) {
+				FrameProf::Add(FrameProf::S_V_View_Jumped, 1.0);
+			}
+		}
+
+		// Read-only predictive intent gathering: Manual_Place (P1) stays immediate; 2.0 s TTL P3 intents
+		// and winter surface check throttle to 8 Hz (>= 0.125 s) or camera jumps to keep gs_pre lean on 4c/6c.
+		if (TacticalMap != NULL && Scen != NULL && GameActive && ScenarioActive) {
+			// Active Manual_Place cursor building (P1_Imminent): immediate on selection change, refreshed at 4 Hz while held.
+			static ObjectTypeClass const * s_last_pending = NULL;
+			static double s_last_pending_sec = -1.0;
+			if (Map.PendingObject != NULL && Map.PendingObject->Fetch_RTTI() == RTTI_BUILDINGTYPE) {
+				if (Map.PendingObject != s_last_pending || s_last_pending_sec < 0.0
+					|| sched_now < s_last_pending_sec || (sched_now - s_last_pending_sec) >= 0.25) {
+					s_last_pending = Map.PendingObject;
+					s_last_pending_sec = sched_now;
+					sched.Note_Type_Intent(StreamSched::IntentDomain::Building,
+						static_cast<int32_t>(Map.PendingObject->Fetch_Heap_ID()), Map.PendingObject->Name(),
+						StreamSched::Band::P1_Imminent, sched_now, 1.5);
+				}
+			} else {
+				s_last_pending = NULL;
+			}
+
+			static double s_last_p3_scan_sec = -1.0;
+			static ScenarioClass const * s_last_p3_scen = NULL;
+			bool const p3_due = jumped_this_frame
+				|| s_last_p3_scen != Scen
+				|| s_last_p3_scan_sec < 0.0
+				|| sched_now < s_last_p3_scan_sec
+				|| (sched_now - s_last_p3_scan_sec) >= 0.125;
+			if (p3_due) {
+				s_last_p3_scan_sec = sched_now;
+				s_last_p3_scen = Scen;
+
+				// Winter dual-residency pre-warm (snow >= 0.18 or sim_snow >= 200).
+				{
+					float wet = 0.0f, rain = 0.0f, snow = 0.0f, dust = 0.0f;
+					IonStormClass::Render_Surface_State(wet, rain, snow, dust);
+					sched.Set_Winter_Prewarm(StreamSched::Should_Prewarm_Winter(snow, IonStormClass::Sim_Snow_Cover()));
+				}
+
+				auto note_cell_focus = [&](uint64_t id, Cell const & cell, StreamSched::Band band) {
+					if (cell != CELL_NONE && Map.In_Radar(cell)) {
+						Point2D const abs_pt = TacticalMap->Coord_To_Pixel_Absolute(Map[cell].Cell_Coord());
+						sched.Note_Focus_Intent(id, abs_pt.X, abs_pt.Y, band, sched_now, 2.0);
+					}
+				};
+				// Player bookmarks (F9..F12).
+				for (int bi = 0; bi < 4; ++bi) {
+					note_cell_focus(0x100u + static_cast<uint64_t>(bi), Scen->Views[bi], StreamSched::Band::P3_Intent);
+				}
+				// Spacebar (last radar event cell).
+				note_cell_focus(0x180u, LastRadarEventCell, StreamSched::Band::P3_Intent);
+
+				if (PlayerPtr != NULL) {
+					// Home key focus (primary ConYard or spawn waypoint).
+					if (PlayerPtr->ConYards.Count() > 0 && PlayerPtr->ConYards[0] != NULL) {
+						Point2D const home_pt = TacticalMap->Coord_To_Pixel_Absolute(PlayerPtr->ConYards[0]->Center_Coord());
+						sched.Note_Focus_Intent(0x200u, home_pt.X, home_pt.Y, StreamSched::Band::P3_Intent, sched_now, 2.0);
+					} else if (PlayerPtr->SpawnWaypoint >= 0 && Scen->Is_Valid_Waypoint(PlayerPtr->SpawnWaypoint)) {
+						note_cell_focus(0x200u, Scen->Get_Waypoint_Cell(PlayerPtr->SpawnWaypoint), StreamSched::Band::P3_Intent);
+					}
+
+					auto note_techno_type = [&](TechnoTypeClass const * tt, StreamSched::Band band) {
+						if (tt == NULL) return;
+						StreamSched::IntentDomain dom = StreamSched::IntentDomain::Unit;
+						switch (tt->Fetch_RTTI()) {
+							case RTTI_BUILDINGTYPE: dom = StreamSched::IntentDomain::Building; break;
+							case RTTI_UNITTYPE:     dom = StreamSched::IntentDomain::Unit; break;
+							case RTTI_INFANTRYTYPE: dom = StreamSched::IntentDomain::Infantry; break;
+							case RTTI_AIRCRAFTTYPE: dom = StreamSched::IntentDomain::Aircraft; break;
+							default: return;
+						}
+						sched.Note_Type_Intent(dom, static_cast<int32_t>(tt->Fetch_Heap_ID()), tt->Name(), band, sched_now, 2.0);
+					};
+
+					// Active production factories & queued items (P3_Intent).
+					FactoryClass const * const factories[5] = {
+						PlayerPtr->BuildingFactory, PlayerPtr->DefenseFactory,
+						PlayerPtr->UnitFactory, PlayerPtr->InfantryFactory, PlayerPtr->AircraftFactory
+					};
+					for (FactoryClass const * fac : factories) {
+						if (fac == NULL) continue;
+						TechnoClass const * obj = fac->Get_Object();
+						if (obj != NULL && obj->TClass != NULL) {
+							note_techno_type(obj->TClass, StreamSched::Band::P3_Intent);
+						}
+						for (int qi = 0; qi < 8; ++qi) {
+							TechnoTypeClass const * wt = fac->Waiting_Type(qi);
+							if (wt == NULL) break;
+							note_techno_type(wt, StreamSched::Band::P3_Intent);
+						}
+					}
+
+					// DropshipLoadouts (P3_Intent, or P1_Imminent for current active loadout).
+					for (int slot = 0; slot < 3; ++slot) {
+						DropshipLoadoutClass const & loadout = PlayerPtr->DropshipLoadouts[slot];
+						StreamSched::Band const band = (slot == PlayerPtr->CurrentDropship)
+							? StreamSched::Band::P1_Imminent : StreamSched::Band::P3_Intent;
+						for (int ei = 0; ei < loadout.EntryCount && ei < 5; ++ei) {
+							note_techno_type(loadout.Entries[ei], band);
+						}
+					}
+
+					// Ready or armed superweapons / support powers (SUPER_*).
+					for (int si = 0; si < PlayerPtr->SuperWeapon.Count(); ++si) {
+						SuperClass const * super = PlayerPtr->SuperWeapon[si];
+						if (super == NULL || super->Class == NULL || !super->Is_Present()) continue;
+						bool const armed = (Map.IsTargettingMode == static_cast<SuperWeaponType>(si));
+						if (!armed && !super->Is_Ready()) continue;
+						StreamSched::Band const band = armed ? StreamSched::Band::P1_Imminent : StreamSched::Band::P3_Intent;
+						sched.Note_Type_Intent(StreamSched::IntentDomain::SuperWeapon,
+							static_cast<int32_t>(super->Class->Type), super->Class->Name(), band, sched_now, 2.0);
+						if (super->Class->Aircraft != NULL) {
+							note_techno_type(super->Class->Aircraft, band);
+						}
+						if (super->Class->Transport != NULL) {
+							note_techno_type(super->Class->Transport, band);
+						}
+						for (int pi = 0; pi < super->Class->Payload.Count(); ++pi) {
+							note_techno_type(super->Class->Payload[pi], band);
+						}
+					}
+				}
+			}
+		}
+	}
 
 	Surface * oldpage = LogicalSurface;
 	LogicalSurface = CompositeSurface;
@@ -943,6 +1112,8 @@ void GScreenClass::Render(void)
 		FrameProf::Scope prof_preload(FrameProf::S_Preload);
 		Vehicle3D::Preload();
 		Building3D::Preload();
+		extern void Terrain_Look_Ahead_Trees(void);
+		Terrain_Look_Ahead_Trees();
 	}
 	if (GpuSprite_Active) {
 		if (GpuTerrain_Want_Compare(Frame)) {
@@ -999,69 +1170,74 @@ void GScreenClass::Render(void)
 	/*
 	 * Interface drawn over the battlefield after the map: buttons, messages and the tooltip are
 	 * kept out of the weather grade (video.h interface scopes; the messages and the tooltip
-	 * name their own rectangles).
+	 * name their own rectangles). Suppressed while FPS perspective view is active.
 	 */
-	// The threat glow is laid out on the drawn view's edges, so it magnifies with the view: a scope of its own, not lifted.
-	Video_Ui_Scope_Open();
-	Render_Low_Power_Interference(CompositeSurface, PreviewFilm::Running ? PreviewFilm::Ms() : static_cast<unsigned long>(std::chrono::duration_cast<std::chrono::milliseconds>(split_at.time_since_epoch()).count()));
-	BattleOverlay_Draw_Threats(*CompositeSurface);	// Directional threat glow (battleoverlay.h): interface, under the buttons and readouts.
-	Video_Ui_Scope_Close();
-	Video_Ui_Screen_Layer(true);	// Kept at native size over a zoomed view (observerzoom.cpp).
-	Video_Ui_Scope_Open();
-	for (GadgetClass * gadget = Buttons; gadget != NULL; gadget = (GadgetClass *)gadget->Get_Next()) {
-		/*
-		 * The tactical input gadget (DisplayClass::TacButton) spans the whole view and draws
-		 * nothing. Naming it filled every interface slot each frame (2048 tiles of copies and
-		 * compares in video.cpp, plus the mask scan at present) for no pixel: skip any gadget
-		 * that covers the whole screen area (not the drawn view, which a zoom shrinks).
-		 */
-		Rect const & area = Tactical_Screen_Rect();
-		if (area.Width > 0 && gadget->Width >= area.Width && gadget->Height >= area.Height) {
-			continue;
+	if (!FpsCamera::Active()) {
+		// The threat glow is laid out on the drawn view's edges, so it magnifies with the view: a scope of its own, not lifted.
+		Video_Ui_Scope_Open();
+		Render_Low_Power_Interference(CompositeSurface, PreviewFilm::Running ? PreviewFilm::Ms() : static_cast<unsigned long>(std::chrono::duration_cast<std::chrono::milliseconds>(split_at.time_since_epoch()).count()));
+		BattleOverlay_Draw_Threats(*CompositeSurface);	// Directional threat glow (battleoverlay.h): interface, under the buttons and readouts.
+		Video_Ui_Scope_Close();
+		Video_Ui_Screen_Layer(true);	// Kept at native size over a zoomed view (observerzoom.cpp).
+		Video_Ui_Scope_Open();
+		for (GadgetClass * gadget = Buttons; gadget != NULL; gadget = (GadgetClass *)gadget->Get_Next()) {
+			/*
+			 * The tactical input gadget (DisplayClass::TacButton) spans the whole view and draws
+			 * nothing. Naming it filled every interface slot each frame (2048 tiles of copies and
+			 * compares in video.cpp, plus the mask scan at present) for no pixel: skip any gadget
+			 * that covers the whole screen area (not the drawn view, which a zoom shrinks).
+			 */
+			Rect const & area = Tactical_Screen_Rect();
+			if (area.Width > 0 && gadget->Width >= area.Width && gadget->Height >= area.Height) {
+				continue;
+			}
+			if (!Video_Ui_Lifts_Composite_Rect(gadget->X, gadget->Y, gadget->Width, gadget->Height)) {
+				continue;
+			}
+			Video_Ui_Scope_Rect(gadget->X - 2, gadget->Y - 2, gadget->Width + 4, gadget->Height + 4);
 		}
-		if (!Video_Ui_Lifts_Composite_Rect(gadget->X, gadget->Y, gadget->Width, gadget->Height)) {
-			continue;
-		}
-		Video_Ui_Scope_Rect(gadget->X - 2, gadget->Y - 2, gadget->Width + 4, gadget->Height + 4);
-	}
 
-	if (Buttons) Buttons->Draw_All(false);
-	Diag_Layer(*CompositeSurface, "buttons");
+		if (Buttons) Buttons->Draw_All(false);
+		Diag_Layer(*CompositeSurface, "buttons");
 
 #ifdef _DEBUG
-	/*
-	**	Draw the Editor's buttons
-	*/
-	if (Debug_Map) {
-		if (Buttons) {
-			Buttons->Draw_All();
+		/*
+		**	Draw the Editor's buttons
+		*/
+		if (Debug_Map) {
+			if (Buttons) {
+				Buttons->Draw_All();
+			}
 		}
-	}
 #endif
-	/*
-	**	Draw the multiplayer message system to the Hidpage at this point.
-	**	This way, they'll Blit along with the rest of the map.
-	*/
-	if (!PreviewFilm::Running) {
-		Session.Messages.Draw();
-		TemplatedText::Draw();
-		Caption_Classic_Draw();
-	}
-	Diag_Layer(*CompositeSurface, "msgs");
+		/*
+		**	Draw the multiplayer message system to the Hidpage at this point.
+		**	This way, they'll Blit along with the rest of the map.
+		*/
+		if (!PreviewFilm::Running) {
+			Session.Messages.Draw();
+			TemplatedText::Draw();
+			Caption_Classic_Draw();
+		}
+		Diag_Layer(*CompositeSurface, "msgs");
 
-	// A tooltip follows the real mouse, so a checksummed run leaves it out.
-	if (ToolTips != NULL && !Spawner_Frame_Checksum() && !PreviewFilm::Running) {
-		ToolTips->Draw_Current();
+		// A tooltip follows the real mouse, so a checksummed run leaves it out.
+		if (ToolTips != NULL && !Spawner_Frame_Checksum() && !PreviewFilm::Running) {
+			ToolTips->Draw_Current();
+		}
+		if (LivePlay::Active()) LivePlay::Draw(*CompositeSurface);
+		_Split.UiDraw += Split_Ms(split_at);
+		FrameProf::Add_Since(FrameProf::S_Ui_Draw, split_at);
+		split_at = SplitClock::now();
+		Video_Ui_Scope_Close();	// Before the present, which reads the interface mask.
+		_Split.UiClose += Split_Ms(split_at);
+		FrameProf::Add_Since(FrameProf::S_Ui_Close, split_at);
+		_Split.Frames++;
+		Video_Ui_Screen_Layer(false);
+	} else {
+		_Split.Frames++;
 	}
-	if (LivePlay::Active()) LivePlay::Draw(*CompositeSurface);
-	_Split.UiDraw += Split_Ms(split_at);
-	FrameProf::Add_Since(FrameProf::S_Ui_Draw, split_at);
-	split_at = SplitClock::now();
-	Video_Ui_Scope_Close();	// Before the present, which reads the interface mask.
-	_Split.UiClose += Split_Ms(split_at);
-	FrameProf::Add_Since(FrameProf::S_Ui_Close, split_at);
-	_Split.Frames++;
-	Video_Ui_Screen_Layer(false);
+	FrameProf::Note_Popin_Frame();
 
 	/*
 	 * GPU world view (gpusprite.h, record lifetime): the frame is recorded; its sprites are
@@ -1249,6 +1425,13 @@ void GScreenClass::Render(void)
 					Benches[BENCH_RADAR].Value());
 				_Split = FrameSplit();
 				DebugString("BENCH mem frame=%d %s\n", (int)Frame, MemStats::Line().c_str());
+				{
+					FrameProf::PopinStats const pop = FrameProf::Take_Popin_Window();
+					DebugString("BENCH popin frame=%d frames=%u jumped=%llu fallback2d=%llu standin=%llu miss_max_ms=%.2f reloads=%llu sign_standin=%llu terrain_coarse=%llu d3d12_creates=%llu tex_live=%llu tex_live_max=%llu invisible3d=%llu\n",
+						(int)Frame, pop.Frames, pop.ViewJumped, pop.MeshFallback2D, pop.MeshStandinStage,
+						pop.MeshMissWaitMaxMs, pop.MeshReloads, pop.SignStandin, pop.TerrainCoarse,
+						pop.D3D12TexCreates, pop.TexHandlesLive, pop.TexHandlesLiveMax, pop.Invisible3D);
+				}
 
 				// Zoomed presents only (none at 1x): screen interface tiles and texture updates per present.
 				unsigned int ui_tiles = 0;

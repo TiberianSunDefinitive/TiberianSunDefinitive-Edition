@@ -179,5 +179,6 @@ void Video_Set_Gpu_World_Rect(int x, int y, int width, int height);
 void Video_Set_Map_Clip(bool on, int x, int y, int width, int height);
 
 VideoScaleInfo const & Video_Get_Scale_Info(void);
+void Video_Refresh_Gpu_Profiler(void);
 
 int * EnumDisplayModes(int minwidth, int minheight, int maxwidth, int maxheight);

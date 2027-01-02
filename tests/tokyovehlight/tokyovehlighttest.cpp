@@ -35,6 +35,12 @@ int main()
 	for (char const * s : { "TKKOBV", "TKSHOB", "TKAMBU", "TKTAXI", "TKSHTL", "TKCLNR", "TKMAIV" }) {
 		Check(Has_Specialty_Lights(s), "specialty Tokyo vehicle recognized");
 	}
+	Check(Is_Street_Hover("TKTAXI") && Is_Street_Hover("TKSHTL")
+		&& Is_Street_Hover("tktaxi") && Is_Street_Hover("tkshtl"),
+		"Is_Street_Hover recognizes TKTAXI and TKSHTL case-insensitively");
+	Check(!Is_Street_Hover("HVR") && !Is_Street_Hover("TKKOBV") && !Is_Street_Hover("TKSEDN")
+		&& !Is_Street_Hover("TKCLNR") && !Is_Street_Hover(nullptr),
+		"Is_Street_Hover excludes military hovercraft and non-hover street cars");
 	for (char const * c : { "TKKBOX", "TKKTR", "TKKEI", "TKDELV", "TKSEDN", "TKHATC", "TKMPV", "TKCPEX", "TKCVAN", "TKCROS", "CAR", "HVR" }) {
 		Result const r = Evaluate(c, 12.5, 42u, 1.0f, 1.0f, true, false);
 		Check(!Has_Specialty_Lights(c) && r.Count == 0, "non-specialty vehicle emits zero specialty lights");
@@ -118,6 +124,46 @@ int main()
 		}
 	}
 	Check(all_valid, "all Tokyo specialty emitter channels stay within [0, 1]");
+
+	// Rear_Facing_Gain(int facing_dir256): exact isometric camera-occlusion attenuation for rear bumper flares.
+	// Dir256: 0=N, 32=NE, 64=E, 96=SE (toward camera -> rear occluded), 128=S, 160=SW, 192=W, 224=NW (away -> rear visible).
+	{
+		float const g_nw = Rear_Facing_Gain(224);
+		float const g_n  = Rear_Facing_Gain(0);
+		float const g_w  = Rear_Facing_Gain(192);
+		float const g_se = Rear_Facing_Gain(96);
+		float const g_s  = Rear_Facing_Gain(128);
+		float const g_e  = Rear_Facing_Gain(64);
+		float const g_ne = Rear_Facing_Gain(32);
+		float const g_sw = Rear_Facing_Gain(160);
+		Check(g_nw > 0.99f && g_n > 0.99f && g_w > 0.99f,
+			"Rear_Facing_Gain returns ~1.0 when vehicle faces NW/N/W (rear faces camera)");
+		Check(g_se < 0.01f && g_s < 0.01f && g_e < 0.01f,
+			"Rear_Facing_Gain fades to 0.0 when vehicle faces SE/S/E (rear occluded by hood)");
+		Check(g_ne > 0.05f && g_ne < 0.50f && std::fabs(g_ne - g_sw) < 1.0e-4f,
+			"Rear_Facing_Gain is symmetric and softly attenuated on NE/SW broadside profiles");
+		Check(std::fabs(Rear_Facing_Gain(-32) - g_nw) < 1.0e-5f
+			&& std::fabs(Rear_Facing_Gain(256 + 96) - g_se) < 1.0e-5f,
+			"Rear_Facing_Gain wraps negative and >= 256 angles cleanly mod 256");
+
+		bool range_ok = true;
+		for (int d = -256; d <= 512; ++d) {
+			float const g = Rear_Facing_Gain(d);
+			if (!std::isfinite(g) || g < 0.0f || g > 1.0f) {
+				range_ok = false;
+			}
+		}
+		Check(range_ok, "Rear_Facing_Gain stays finite and within [0, 1] across all angles");
+	}
+
+	// Blinker_Wave: crisp 1.4 Hz active/off turn-signal duty cycle and calm-mode softening.
+	{
+		float const on_v = Blinker_Wave(0.15, 1.40f, 0.0f, false);
+		float const off_v = Blinker_Wave(0.55, 1.40f, 0.0f, false);
+		float const calm_min = Blinker_Wave(0.75 / 0.70, 0.70f, 0.0f, true);
+		Check(on_v > 0.95f && off_v < 0.01f, "Blinker_Wave alternates cleanly between full-on and off");
+		Check(calm_min >= 0.19f && calm_min <= 1.0f, "Blinker_Wave softens cleanly in calm mode");
+	}
 
 	std::printf("%s\n", Failures == 0 ? "all checks passed" : "CHECKS FAILED");
 	return Failures == 0 ? 0 : 1;

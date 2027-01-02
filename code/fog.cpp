@@ -20,23 +20,29 @@
 #include "anim.h"
 #include "animtype.h"
 #include "building.h"
+#include "building3d.h"
 #include "foundryart.h"
 #include "builtype.h"
 #include "cell.h"
 #include "convert.h"
 #include "coord.h"
 #include "crc.h"
+#include "daylift.h"
 #include "draw.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpumesh.h"
 #include "gpusprite.h"
+#include "gputerrain.h"
 #include "hdpictures.h"
 #include "house.h"
 #include "inline.h"
+#include "ion.h"
 #include "lightcon.h"
 #include "objtype.h"
 #include "rect.h"
 #include "savestream.h"
+#include "scenario.h"
 #include "scheme.h"
 #include "shapeset.h"
 #include "smudtype.h"
@@ -46,6 +52,7 @@
 #include "terrtype.h"
 #include "tibflora.h"
 #include "treelift.h"
+#include "treemesh.h"
 #include "vector.h"
 
 
@@ -398,6 +405,50 @@ void Draw_Fogged_Objects(Rect const & rect)
 					}
 				}
 
+				// Render fogged 3D trees directly via TreeMesh when available (no 2D .SHP/.TC32 fallback).
+				if (type != NULL && type->Fetch_RTTI() == RTTI_TERRAINTYPE) {
+					TerrainTypeClass const * const ttype = (TerrainTypeClass const *)type;
+					TreeMesh::Model model;
+					if (!ttype->Has_Traffic_Signal() && GpuSprite_Skip_Cpu && GpuTerrain_World_View_Active()
+						&& !GpuSprite_Ghost_Open() && GpuMesh_Has_Room()
+						&& GpuMesh_Remaining_Room() > TreeMesh::ROOM_FOR_OTHERS
+						&& TreeMesh::Find(*ttype, 0, model)) {
+						GpuMeshInstance plant;
+						Point2D const place = cliprect.Top_Left() - TacticalRect.Top_Left() + xy;
+						plant.DrawX = float(place.X);
+						plant.DrawY = float(place.Y);
+						plant.ClipX0 = cliprect.X - TacticalRect.X;
+						plant.ClipY0 = cliprect.Y - TacticalRect.Y;
+						plant.ClipX1 = plant.ClipX0 + cliprect.Width;
+						plant.ClipY1 = plant.ClipY0 + cliprect.Height;
+						plant.ZAdjust = zadjust - ttype->Draw_Fudge() / 3 - 1;
+						plant.SteppedDepthKey = float(0x8000 - place.Y + plant.ZAdjust);
+						plant.CastShadow = true;
+						float light = std::clamp(float(tint) / 1000.0f, 0.0f, 2.0f);
+						if (ttype->IsTheater) {
+							float day[4];
+							TheaterDayLift.Row(1.0f - float(IonStormClass::Render_Night_Level()) / 1024.0f, day);
+							light *= day[0];
+						}
+						for (float & ch : plant.Light) ch = light;
+						if (base_drawer != NULL) {
+							bool const ion = base_drawer->UseIonLighting;
+							plant.Light[0] *= float(ion ? base_drawer->IonRedTint : base_drawer->NormalRedTint) / 1000.0f;
+							plant.Light[1] *= float(ion ? base_drawer->IonGreenTint : base_drawer->NormalGreenTint) / 1000.0f;
+							plant.Light[2] *= float(ion ? base_drawer->IonBlueTint : base_drawer->NormalBlueTint) / 1000.0f;
+						}
+						plant.FixtureScale = TreeMesh::Glow(*ttype, int(cellptr->CellID.X), int(cellptr->CellID.Y));
+						if (TreeMesh::Draw(*ttype, model, int(cellptr->CellID.X), int(cellptr->CellID.Y), plant)
+							|| TreeMesh::Is_Coming(model)) {
+							break;
+						}
+					}
+				}
+
+				if (shape == NULL) {
+					break;
+				}
+
 				Draw_Shape(*LogicalSurface, *drawer, shape, shapenum, xy, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, tint);
 
 				if (DrawShapeShadows) {
@@ -434,6 +485,10 @@ void Draw_Fogged_Objects(Rect const & rect)
 						drawpoint += Point2D(TacticalRect.X - cliprect.X, TacticalRect.Y - cliprect.Y);
 
 						if (type->IsInvisibleInGame) {
+							break;
+						}
+						// Render fogged 3D buildings directly without BUILDNGZ.SHP, bibs, or 2D attached anims.
+						if (Building3D::Draw_Fogged(*type, data->House, *position, shapenum, drawpoint, cliprect)) {
 							break;
 						}
 						if (shape == NULL) {

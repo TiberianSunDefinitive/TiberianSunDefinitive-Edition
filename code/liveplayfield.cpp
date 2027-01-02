@@ -33,10 +33,12 @@
 #include "liveplayrules.h"
 #include "mapobjects.h"
 #include "observerzoom.h"
+#include "railtraffic.h"
 #include "roadtraffic.h"
 #include "scoutorder.h"
 #include "simcache.h"
 #include "simcrowd.h"
+#include "urbandirector.h"
 #include "surface.h"
 #include "tactical.h"
 #include "tiberium.h"
@@ -183,7 +185,7 @@ void DetailSnapshot::Capture()
 	TechnoOrder = Order(Technos);
 	FootOrder = Order(Feet);
 	TrackerOrder = Order(ObjectPtrTracker);
-	Modules = {IonStormClass::Keep_Sim_Ground(), SimCrowd::Keep(), RoadTraffic::Keep(), Scout_Order_Keep(),
+	Modules = {IonStormClass::Keep_Sim_Ground(), UrbanDirector::Keep(), RailTraffic::Keep(), SimCrowd::Keep(), RoadTraffic::Keep(), Scout_Order_Keep(),
 		CliffJump::Keep(), AISearchControl::Keep_Table(), AIChatterControl::Keep()};
 }
 

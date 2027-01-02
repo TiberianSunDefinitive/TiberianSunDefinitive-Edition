@@ -159,6 +159,34 @@ bool Get_Bool(MapText::Document const & doc, std::string_view sec, std::string_v
 }
 
 
+// Matches CrowdMath::Mode_From_Name (crowdmath.h:290-303).
+CrowdsOverride Parse_Crowds_Override(std::string_view s) noexcept
+{
+	s = Trim(s);
+	if (Equals_CI(s, "None") || Equals_CI(s, "Off") || Equals_CI(s, "No")) return CrowdsOverride::NONE;
+	if (Equals_CI(s, "Sparse") || Equals_CI(s, "Low")) return CrowdsOverride::SPARSE;
+	if (Equals_CI(s, "Rich") || Equals_CI(s, "High") || Equals_CI(s, "Dense") || Equals_CI(s, "Full")) {
+		return CrowdsOverride::RICH;
+	}
+	return CrowdsOverride::AUTO;
+}
+
+
+// Matches UrbanDirectorMath::Parse_Enabled_Override (urbandirectormath.h:340-355) & INIClass::Get_Bool.
+OverrideChoice Parse_Override_Choice(std::string_view s) noexcept
+{
+	s = Trim(s);
+	if (s.empty() || Equals_CI(s, "auto")) return OverrideChoice::AUTO;
+	if (Equals_CI(s, "yes") || Equals_CI(s, "true") || Equals_CI(s, "on") || Equals_CI(s, "1")) {
+		return OverrideChoice::YES;
+	}
+	if (Equals_CI(s, "no") || Equals_CI(s, "false") || Equals_CI(s, "off") || Equals_CI(s, "0")) {
+		return OverrideChoice::NO;
+	}
+	return OverrideChoice::AUTO;
+}
+
+
 int Get_Int(MapText::Document const & doc, std::string_view sec, std::string_view key, int fallback)
 {
 	auto const raw = doc.Get(sec, key);
@@ -387,6 +415,20 @@ Settings Read(MapText::Document const & doc)
 	s.Mission.Percent = Get_Int(doc, "Basic", "Percent", s.Mission.Percent);
 	s.Mission.InitTime = Get_Int(doc, "Basic", "InitTime", s.Mission.InitTime);
 
+	// [UrbanDirector] CrowdMode= overrides [Weather] Crowds= / [Basic] Crowds= (matching UrbanDirector runtime precedence);
+	// [UrbanDirector] Enabled=, [RailTraffic] Enabled= / BrakeForHeavy=, [RoadTraffic] Enabled= / Responders=.
+	CrowdsOverride ud_crowd = CrowdsOverride::AUTO;
+	if (auto const ud = doc.Get("UrbanDirector", "CrowdMode")) ud_crowd = Parse_Crowds_Override(*ud);
+	if (ud_crowd != CrowdsOverride::AUTO) s.Urban.Crowds = ud_crowd;
+	else if (auto const v = doc.Get("Weather", "Crowds")) s.Urban.Crowds = Parse_Crowds_Override(*v);
+	else if (auto const bv = doc.Get("Basic", "Crowds")) s.Urban.Crowds = Parse_Crowds_Override(*bv);
+
+	if (auto const v = doc.Get("UrbanDirector", "Enabled")) s.Urban.UrbanDirector = Parse_Override_Choice(*v);
+	if (auto const v = doc.Get("RailTraffic", "Enabled")) s.Urban.RailTraffic = Parse_Override_Choice(*v);
+	if (auto const v = doc.Get("RailTraffic", "BrakeForHeavy")) s.Urban.BrakeForHeavy = Parse_Override_Choice(*v);
+	if (auto const v = doc.Get("RoadTraffic", "Enabled")) s.Urban.RoadTraffic = Parse_Override_Choice(*v);
+	if (auto const v = doc.Get("RoadTraffic", "Responders")) s.Urban.RoadResponders = Parse_Override_Choice(*v);
+
 	s.IsMissionMap = !s.MultiplayerOnly || (doc.Has("Houses") && !doc.Entries("Houses").empty());
 	return s;
 }
@@ -564,6 +606,49 @@ bool Write(MapText::Document & doc, Settings const & before, Settings const & af
 	put_int("Basic", "Percent", before.Mission.Percent, after.Mission.Percent);
 	put_int("Basic", "InitTime", before.Mission.InitTime, after.Mission.InitTime);
 
+	// [Weather] Crowds= (clearing shadowing [UrbanDirector] CrowdMode= on edit),
+	// [UrbanDirector] Enabled=, [RailTraffic] Enabled= / BrakeForHeavy=, [RoadTraffic] Enabled= / Responders= (diff-only).
+	if (before.Urban.Crowds != after.Urban.Crowds) {
+		changed |= doc.Remove("UrbanDirector", "CrowdMode");
+		switch (after.Urban.Crowds) {
+		case CrowdsOverride::NONE:
+			changed |= Set_Key(doc, "Weather", "Crowds", "None");
+			break;
+		case CrowdsOverride::SPARSE:
+			changed |= Set_Key(doc, "Weather", "Crowds", "Sparse");
+			break;
+		case CrowdsOverride::RICH:
+			changed |= Set_Key(doc, "Weather", "Crowds", "Rich");
+			break;
+		case CrowdsOverride::AUTO:
+		default:
+			changed |= doc.Remove("Weather", "Crowds");
+			changed |= doc.Remove("Basic", "Crowds");
+			break;
+		}
+	}
+
+	auto put_override = [&](std::string_view sec, std::string_view key, OverrideChoice b, OverrideChoice a) {
+		if (b == a) return;
+		switch (a) {
+		case OverrideChoice::YES:
+			changed |= Set_Key(doc, sec, key, "yes");
+			break;
+		case OverrideChoice::NO:
+			changed |= Set_Key(doc, sec, key, "no");
+			break;
+		case OverrideChoice::AUTO:
+		default:
+			changed |= doc.Remove(sec, key);
+			break;
+		}
+	};
+	put_override("UrbanDirector", "Enabled", before.Urban.UrbanDirector, after.Urban.UrbanDirector);
+	put_override("RailTraffic", "Enabled", before.Urban.RailTraffic, after.Urban.RailTraffic);
+	put_override("RailTraffic", "BrakeForHeavy", before.Urban.BrakeForHeavy, after.Urban.BrakeForHeavy);
+	put_override("RoadTraffic", "Enabled", before.Urban.RoadTraffic, after.Urban.RoadTraffic);
+	put_override("RoadTraffic", "Responders", before.Urban.RoadResponders, after.Urban.RoadResponders);
+
 	return changed;
 }
 
@@ -648,6 +733,16 @@ std::string Validate(Settings const & settings)
 	}
 	if (settings.Mission.InitTime < 0) {
 		return "Initial time cannot be negative.";
+	}
+	if (static_cast<int>(settings.Urban.Crowds) > static_cast<int>(CrowdsOverride::RICH)) {
+		return "Urban crowds setting is out of range.";
+	}
+	if (static_cast<int>(settings.Urban.UrbanDirector) > static_cast<int>(OverrideChoice::NO)
+		|| static_cast<int>(settings.Urban.RailTraffic) > static_cast<int>(OverrideChoice::NO)
+		|| static_cast<int>(settings.Urban.BrakeForHeavy) > static_cast<int>(OverrideChoice::NO)
+		|| static_cast<int>(settings.Urban.RoadTraffic) > static_cast<int>(OverrideChoice::NO)
+		|| static_cast<int>(settings.Urban.RoadResponders) > static_cast<int>(OverrideChoice::NO)) {
+		return "Urban, road, or rail traffic override is out of range.";
 	}
 
 	for (std::string const * field : {

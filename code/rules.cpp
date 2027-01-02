@@ -4773,7 +4773,6 @@ void RulesClass::Apply_Voxel_Light(void) const
 		Refresh_Voxel_Light_Vectors();
 	}
 	ObjectTypeClass::Clear_Voxel_Indexes();
-	VoxelTcCache.Clear();
 }
 
 

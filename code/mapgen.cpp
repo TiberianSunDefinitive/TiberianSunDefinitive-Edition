@@ -7771,6 +7771,23 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, int retry,
 	}
 	if (SeedData.Biome == BIOME_TOKYO) {
 		RMG_Generate_Tokyo_City(terrain_seed);
+		// Re-enable rail ground protection before tech structures and half-cliffs,
+		// skipping crossing road cells so Tokyo roadways stay untouched by HeldGround.
+		std::vector<Cell> crossing_roads;
+		Map.Reset_Iterator();
+		for (CellClass const * rc = Map.Iterate(); rc != NULL; rc = Map.Iterate()) {
+			Cell const cell = rc->CellID;
+			if (RMG_Is_By_Planned_Rail(cell) && rc->Land_Type() == LAND_ROAD
+				&& !rc->Is_Tile_Pavement() && !rc->Is_Tile_Misc_Pavement()
+				&& !MapRegionClass::Get_Cell_Data(cell).Inviolate) {
+				MapRegionClass::CellData::Set_Inviolate(cell);
+				crossing_roads.push_back(cell);
+			}
+		}
+		RMG_Hold_Rail_Ground(true);
+		for (Cell const & cell : crossing_roads) {
+			MapRegionClass::CellData::Clear_Inviolate(cell);
+		}
 	} else if (SeedData.Biome == BIOME_TEMPERATE || SeedData.Biome == BIOME_DESERT || SeedData.Biome == BIOME_MUTATED || SeedData.Biome == BIOME_PACIFICNW) {
 		ProtectTownSlopes = SeedData.Is_Mended();
 		if (ProtectTownSlopes) RMG_Prepare_PNW_Setback();
@@ -15507,7 +15524,8 @@ bool Is_Free_For_Narrow_High(Cell const & c, int height)
 	}
 	CellClass const & cell = Map[c];
 	return(cell.Height == height && cell.Ramp == RAMP_NONE && cell.Overlay == OVERLAY_NONE && cell.Cell_Occupier() == NULL
-		&& !cell.Is_Tile_High_Bridge() && !cell.IsUnderBridge && !RMG_Is_By_Planned_Rail(c));
+		&& !cell.Is_Tile_High_Bridge() && !cell.IsUnderBridge && !RMG_Is_By_Planned_Rail(c)
+		&& !RMG_Is_Tokyo_Park_Cell(c.X, c.Y) && !RMG_Is_Tokyo_Reserved_Cell(c.X, c.Y));
 }
 
 bool Is_Open_For_Narrow_High(Cell const & c, int height)
@@ -17089,6 +17107,9 @@ void Place_Old_WF_Compound(
 		if (!Map.In_Local_Radar(c)) {
 			return(false);
 		}
+		if (Scen != NULL && Scen->Theater == THEATER_TOKYO && RMG_Is_By_Planned_Rail(c)) {
+			return(false);
+		}
 		if (Is_Cell_In_Any_WF_Exclusion(all_wf_anchors, c)) {
 			return(false);
 		}
@@ -17622,7 +17643,7 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 		}
 	}
 
-	// A type with no art in this theater (ABAN16 is snow only, CITY19 and CAARMR temperate only)
+	// A type with no art in this theater (for example CAARMR is temperate only)
 	// would stand invisible, so it is left out; every peer has the same game archives.
 	std::vector<TechRole> roles;
 	int reserved_role = -1;

@@ -42,6 +42,12 @@ namespace DrawCull
 	// pips, power/queue readouts, turrets, and exiting factory units.
 	inline constexpr int BUILDING_MARGIN_PX = 96;
 
+	// Margin around a building anchor for off-screen dynamic light pools (lamps/windows/beacons up to ~420 leptons).
+	inline constexpr int BUILDING_LIGHT_MARGIN_PX = 384;
+
+	// Tall RTTI_ANIM upward reach (Ion beams, nuke clouds, skyscraper fire plumes, drop-pod entry streaks).
+	inline constexpr int ANIM_TOP_PAD_PX = 432;
+
 	// GpuWaterLook::REFLECT_COPY_HALF_W / REFLECT_COPY_TALL from gputerrain.h.
 	inline constexpr int MIRROR_HALF_W_PX = 96;
 	inline constexpr int MIRROR_TALL_PX = 160;
@@ -70,11 +76,27 @@ namespace DrawCull
 		return box.Right >= 0 && box.Left <= view_w && box.Bottom >= 0 && box.Top <= view_h;
 	}
 
+	inline constexpr bool Overlaps_View_X(ScreenBox const & box, int view_w)
+	{
+		return box.Right >= 0 && box.Left <= view_w;
+	}
+
 	inline ScreenBox Edge_Zone_Box(int px, int py, int extra_pad = 0)
 	{
 		int const pad_w = EDGE_ZONE_W + extra_pad;
 		int const pad_h = EDGE_ZONE_H + extra_pad;
 		return ScreenBox{ px - pad_w, py - pad_h, px + pad_w, py + pad_h };
+	}
+
+	// Conservative screen bounding box for an RTTI_ANIM anchored at (px, py) with optional art dimensions.
+	// Prevents tall beams/plumes/drop-pod trails from clipping at EDGE_ZONE_H (-144 px).
+	inline ScreenBox Anim_Box(int px, int py, int shape_w, int shape_h, int lerp_pad_px = 0)
+	{
+		int const pad = std::max(0, lerp_pad_px);
+		int const half_w = std::max(EDGE_ZONE_W, std::max(0, shape_w) / 2 + 64) + pad;
+		int const top_pad = std::max(ANIM_TOP_PAD_PX, std::max(0, shape_h) + 96) + pad;
+		int const bottom_pad = std::max(EDGE_ZONE_H, std::max(0, shape_h) / 2 + 64) + pad;
+		return ScreenBox{ px - half_w, py - top_pad, px + half_w, py + bottom_pad };
 	}
 
 	inline ScreenBox Building_Box(int rx, int ry, int rw, int rh)
@@ -85,6 +107,13 @@ namespace DrawCull
 			rx + rw + BUILDING_MARGIN_PX,
 			ry + rh + BUILDING_MARGIN_PX
 		};
+	}
+
+	// Screen box for keeping 3D building dynamic ground lights alive while illuminating visible ground.
+	inline ScreenBox Building_Light_Box(int px, int py, int reach_pad_px = BUILDING_LIGHT_MARGIN_PX)
+	{
+		int const pad = std::max(BUILDING_MARGIN_PX, reach_pad_px);
+		return ScreenBox{ px - pad, py - pad, px + pad, py + pad };
 	}
 
 	// Conservative screen bounding box for a mobile TechnoClass (infantry, unit, aircraft)

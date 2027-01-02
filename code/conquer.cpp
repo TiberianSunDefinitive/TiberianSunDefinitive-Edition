@@ -68,6 +68,7 @@
 #include "accessoptions.h"
 #include "announceduckgame.h"
 #include "audioengine.h"
+#include "updater/update_service.h"
 
 #include "_command.h"
 #include "_keyboar.h"
@@ -85,6 +86,7 @@
 #include "beacon.h"
 #include "bgfxbackend.h"
 #include "cliprecorder.h"
+#include "perfmon.h"
 #include "command.h"
 #include "cctooltip.h"
 #include "chat.h"
@@ -516,6 +518,7 @@ void Main_Game(int argc, char * argv[])
 	**		until they indicate that the user wants to exit the scenario.
 	*/
 	while (Select_Game(fade)) {
+		UpdateService::Instance().Set_Match_Active(true);
 		ModeMaps::Stop_Worker();
 		fade = false;
 		ScenarioInit = 0;		// Kludge.
@@ -632,6 +635,7 @@ void Main_Game(int argc, char * argv[])
 		Map.Set_Cursor_Shape(NULL);
 		ScenarioActive = false;
 		TacticalActive = false;
+		UpdateService::Instance().Set_Match_Active(false);
 		Clear_Destruction_Shake();
 		Ambience::End_Match();
 		GpuMesh_Log_Pictures("at the end of the match");
@@ -2040,7 +2044,9 @@ bool ScreenCapture_Try_Hotkey(int key)
 		&& strcmp(name, "ScreenCaptureClean") != 0
 		&& strcmp(name, "ScreenCaptureArea") != 0
 		&& strcmp(name, "ClipRecordToggle") != 0
-		&& strcmp(name, "ClipSaveBuffer") != 0) {
+		&& strcmp(name, "ClipSaveBuffer") != 0
+		&& strcmp(name, "PerfMonitorCycle") != 0
+		&& strcmp(name, "PerfMonitorLogToggle") != 0) {
 		return(false);
 	}
 	KeyHold_Note_Command((unsigned)lookup, cmd);
@@ -2097,6 +2103,21 @@ void ScreenCapture_Show_Message(bool ok, char const * short_name)
 	}
 	int const scheme = (PlayerPtr != NULL) ? PlayerPtr->Scheme : 0;
 	Session.Messages.Add_Message(NULL, SCREENSHOT_MESSAGE_ID, msg.c_str(), scheme,
+		TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), TICKS_PER_SECOND * 4);
+	Map.Flag_To_Redraw();
+}
+
+
+void PerfMon_Show_Toast(char const * msg)
+{
+	if (msg == nullptr || msg[0] == '\0') {
+		return;
+	}
+	if (!ScenarioActive || Rule == NULL || Shell_Screen_Is_Open() || Movie_Is_Playing()) {
+		return;
+	}
+	int const scheme = (PlayerPtr != NULL) ? PlayerPtr->Scheme : 0;
+	Session.Messages.Add_Message(NULL, SCREENSHOT_MESSAGE_ID + 1, msg, scheme,
 		TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), TICKS_PER_SECOND * 4);
 	Map.Flag_To_Redraw();
 }

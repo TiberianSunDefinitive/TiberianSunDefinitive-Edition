@@ -205,10 +205,11 @@ std::string Sample_Map_Text()
 void Catalog_Tables()
 {
 	Check(MapCatalog::Events().size() == 81, "81 events in catalog");
-	Check(MapCatalog::Actions().size() == 140, "140 actions in catalog");
+	Check(MapCatalog::Actions().size() == 141, "141 actions in catalog");
 	Check(MapCatalog::Script_Actions().size() == 53, "53 script actions in catalog");
 	Check(MapCatalog::Event(-1) == nullptr && MapCatalog::Event(81) == nullptr, "out-of-range Event returns null");
-	Check(MapCatalog::Action(-1) == nullptr && MapCatalog::Action(140) == nullptr, "out-of-range Action returns null");
+	Check(MapCatalog::Action(-1) == nullptr && MapCatalog::Action(141) == nullptr, "out-of-range Action returns null");
+	Check(MapCatalog::Action(140) != nullptr && MapCatalog::Action(140)->Id == 140, "Action 140 (Change house color) registered");
 	Check(MapCatalog::Script_Action(-1) == nullptr && MapCatalog::Script_Action(53) == nullptr, "out-of-range Script_Action returns null");
 
 	Check(MapCatalog::Event(0)->Dead && MapCatalog::Event(2)->Dead && MapCatalog::Event(3)->Dead && MapCatalog::Event(18)->Dead,

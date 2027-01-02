@@ -146,6 +146,29 @@ inline void Build(CellIn const * cells, int n, int cx0, int cy0, int cx1, int cy
 
 
 /// <summary>
+/// Halo-banded parallel build over cell rows cy0..cy1. Each band calls Build with its own REACH_CELLS halo and writes
+/// strictly disjoint output rows, producing bit-identical results to a single serial Build.
+/// </summary>
+template <typename RunBands>
+inline void Build_Parallel(CellIn const * cells, int n, int cx0, int cy0, int cx1, int cy1, uint8_t * out, size_t out_stride, uint8_t * water_out, RunBands && run_bands)
+{
+	cx0 = std::max(cx0, 0);
+	cy0 = std::max(cy0, 0);
+	cx1 = std::min(cx1, n - 1);
+	cy1 = std::min(cy1, n - 1);
+	if (cx1 < cx0 || cy1 < cy0) {
+		return;
+	}
+	int const rows = cy1 - cy0 + 1;
+	run_bands(rows, 32, [&](int r_begin, int r_end) {
+		if (r_end > r_begin) {
+			Build(cells, n, cx0, cy0 + r_begin, cx1, cy0 + r_end - 1, out, out_stride, water_out);
+		}
+	});
+}
+
+
+/// <summary>
 /// The field at a map position in cells (bilinear between texel centres, as the terrain shader reads it), in cells.
 /// field is n * SUB texels square.
 /// </summary>

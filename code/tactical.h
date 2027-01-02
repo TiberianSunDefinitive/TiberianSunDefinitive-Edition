@@ -482,3 +482,7 @@ extern bool Phase1_Optimisations;
 // A map is loaded: the first picture of it also finds the lamps of the structures that a zoom would show.
 void Tactical_Match_Begins(void);
 void Tactical_Buffers_Are_New(void);
+
+// Presentation-only FPS frustum gather bypass for Tactical::Coord_To_Pixel edge-zone clipping.
+void Tactical_Set_Fps_Gather(bool on);
+bool Tactical_Is_Fps_Gather(void);

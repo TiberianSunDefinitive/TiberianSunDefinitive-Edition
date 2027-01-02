@@ -879,9 +879,9 @@ class BuildingTypeClass : public TechnoTypeClass
 			TECHNAME_OIL_DERRICK = 0x01,	// "CAOIILD"
 			TECHNAME_HOSPITAL = 0x02,		// "CAHOSP"
 			TECHNAME_HOSP = 0x04,			// "HOSP"
-			TECHNAME_MACHINE_SHOP = 0x08,	// "CAMACH" (RA2 name; no TS data entry)
-			TECHNAME_MECH_BAY = 0x10,		// Tech Mech Bay: "ABAN16", "CITY19" gas stations, and "CAMACH"
-			TECHNAME_MUTANT_HOVEL = 0x20,	// Mutant Hovel: "CA0008", "CA0009" subterranean dwellings
+			TECHNAME_MACHINE_SHOP = 0x08,	// "CAMACH" (OLL Tech Mech Bay / Machine Shop)
+			TECHNAME_MECH_BAY = 0x10,		// Tech Mech Bay: "CAMACH" (ABAN16/CITY19 restored as civilian gas stations)
+			TECHNAME_MUTANT_HOVEL = 0x20,	// Mutant Hovel: "CA0008" (CA0009 is a plain civilian dwelling)
 			TECHNAME_CIVILIAN_ARRAY = 0x40,	// "CASENSOR", the threat-sensor Civilian Array; the original "CAARAY" is a plain civilian building
 			TECHNAME_VALID = 0x80
 		};
@@ -1044,6 +1044,13 @@ class BuildingTypeClass : public TechnoTypeClass
 		 * the first time the shape is really needed.
 		 */
 		char TheaterImageFile[19 + 1];
+
+		/*
+		 * Set on a confirmed demand-load miss for TheaterImageFile so missing art is not
+		 * re-probed on disk every draw frame. Stored per instance (never in a raw-pointer
+		 * static cache) and reset whenever theater or image state reinitializes.
+		 */
+		mutable bool ImageLookupMissed;
 
 		/*---------------------------------------------------------------------------
 		**	This is the building type explicit constructor.

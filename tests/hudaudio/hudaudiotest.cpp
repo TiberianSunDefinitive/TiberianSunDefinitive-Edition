@@ -39,7 +39,7 @@ int main()
 	Check(Is_Passive_Or_Neutral_House(false, false, false, "Special"), "Special house name detected case-insensitively");
 	Check(!Is_Passive_Or_Neutral_House(false, false, false, "Nod"), "Nod is not passive/neutral");
 
-	// TSPIKE, CAHOSP, CITY19, CA0008, CAARMR (TechBuilding=yes) keep Full_Name() when Neutral or captured.
+	// TSPIKE, CAHOSP, CAMACH, CA0008, CAARMR (TechBuilding=yes) keep Full_Name() when Neutral or captured.
 	Check(Keep_Building_Hover_Name(false, true, true, false, false), "uncaptured neutral TechBuilding keeps Full_Name");
 	Check(Keep_Building_Hover_Name(false, true, false, true, false), "captured enemy TechBuilding keeps Full_Name");
 	// Passive non-tech civilian buildings keep Full_Name when non-hostile, mask when hostile.

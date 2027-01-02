@@ -39,6 +39,7 @@
 #include "signpicture.h"
 #include "signsheet.h"
 #include "smudtype.h"
+#include "streamsched.h"
 #include "suspension3d.h"
 #include "tiberium3d.h"
 #include "tactical.h"
@@ -84,6 +85,18 @@ namespace
 	int _Theater = -1;						// The theater the rows were looked up for; -1 none yet.
 	ModelAhead::Round _SignAheadRound;
 	bool _SignAheadReset = true;
+	bool _SignPreloadStarted = false;
+
+	struct SignSpot
+	{
+		ShapeSet const * Shape = nullptr;
+		std::string Standalone;
+		int First = 0;
+		int Last = 0;
+		float Away = 0.0f;
+		bool InView = false;
+		int Index = 0;
+	};
 
 	bool Is_Building_Sign_Panel(AnimClass const & anim, BuildingClass const * owner)
 	{
@@ -296,17 +309,20 @@ void HdPictures::Read_Ahead(void)
 	std::unordered_map<int, tc32::ReadMode> terrain_modes;
 	for (int index = 0; index < Terrains.Count(); index++) {
 		TerrainClass const * const terrain = Terrains[index];
-		if (terrain == nullptr || terrain->Class == nullptr || terrain->Class->ImageData == nullptr) {
+		if (terrain == nullptr || terrain->Class == nullptr) {
 			continue;
 		}
 		TerrainTypeClass const & tt = *terrain->Class;
 		bool const is_signal = tt.Has_Traffic_Signal();
 		TreeMesh::Model model;
 		bool const has_tree = has_models && !is_signal && TreeMesh::Find(tt, 0, model);
+		if (tt.ImageData == nullptr && !has_tree) {
+			continue;
+		}
 		bool const is_mono = Tiberium3D::Is_Large_Crystal(tt);
 		tc32::TerrainReadFacts const tf{
 			has_models, has_tree, is_mono, is_signal,
-			terrain->Is_On_Fire(), terrain->Is_Crumbling(), is_mono && terrain->Strength < 2,
+			!has_tree && terrain->Is_On_Fire(), terrain->Is_Crumbling(), is_mono && terrain->Strength < 2,
 			is_editor, false, false
 		};
 		tc32::ReadMode const mode = tc32::TerrainReadMode(tf);
@@ -329,9 +345,14 @@ void HdPictures::Read_Ahead(void)
 			tc32::TcRegistry::Instance().SetShadowOnly(tt->ImageData, false);
 			add(tt);
 		} else if (kv.second == tc32::ReadMode::ShadowOnly) {
-			tc32::TcRegistry::Instance().SetShadowOnly(tt->ImageData, true);
-			Tc32_Draw_Sprite(static_cast<ShapeSet const *>(tt->ImageData), -1);
-			++shadow_only_terrains;
+			// 3D trees cast mesh shadows directly (TreeMesh); retain ShadowOnly .TC32 only when GPU meshes are unavailable.
+			if (!has_models || is_editor) {
+				tc32::TcRegistry::Instance().SetShadowOnly(tt->ImageData, true);
+				Tc32_Draw_Sprite(static_cast<ShapeSet const *>(tt->ImageData), -1);
+				++shadow_only_terrains;
+			} else {
+				++skipped_terrains;
+			}
 		} else {
 			++skipped_terrains;
 		}
@@ -401,6 +422,11 @@ void HdPictures::Read_Ahead(void)
 	for (int index = 0; index < SmudgeTypes.Count(); index++) {
 		add(SmudgeTypes[index]);
 	}
+	// Queue sign panel headers ahead of unplaced effects so early SignSheet preload finds them parsed.
+	for (ObjectTypeClass const * const panel : sign_panels) {
+		tc32::TcRegistry::Instance().SetNoSourceCache(panel->ImageData, true);
+		Tc32_Draw_Sprite(static_cast<ShapeSet const *>(panel->ImageData), -1);
+	}
 	for (size_t index = 0; index < types.size(); ++index) {
 		ObjectTypeClass const * const type = types[index];
 		// Types not placed on the map stay out of SourceCache on first load so unused effects do not evict drawn art.
@@ -408,14 +434,97 @@ void HdPictures::Read_Ahead(void)
 		tc32::TcRegistry::Instance().SetNoSourceCache(type->ImageData, index >= placed_count);
 		Tc32_Draw_Sprite(static_cast<ShapeSet const *>(type->ImageData), -1);
 	}
-	for (ObjectTypeClass const * const panel : sign_panels) {
-		tc32::TcRegistry::Instance().SetNoSourceCache(panel->ImageData, true);
-		Tc32_Draw_Sprite(static_cast<ShapeSet const *>(panel->ImageData), -1);
-	}
 	DebugString("[HDPICTURES] the art of %d types is read ahead (%d 3D plants shadow-only, %d skipped, %d sign panels)\n",
 		(int)types.size(), shadow_only_terrains, skipped_terrains, (int)sign_panels.size());
 }
 
+
+extern void Tc32_Wait_Pending(void const * shp_memory, int max_ms);
+
+static bool Building_Has_Sign_Manifest(BuildingClass const & b)
+{
+	if (!Building3D::Enabled() || b.Class == NULL || b.IsRubble || b.Class->IsInvisibleInGame
+		|| b.Visual_Character() == VISUAL_HIDDEN || b.Class->IsWall || b.Class->IsLaserFence
+		|| b.Class->IsGate || b.Class->IsFirestormWall) {
+		return(false);
+	}
+	float ox = 0.0f;
+	float oy = 0.0f;
+	return(Building3D::Origin_Offset(b, ox, oy));
+}
+
+static void Start_Sign_Preload_Pass(bool from_manifest)
+{
+	if (!Is_On() || !GpuMesh_Available() || Debug_Map || TacticalMap == nullptr || TacticalRect.Width <= 0 || TacticalRect.Height <= 0) {
+		return;
+	}
+	std::vector<SignSpot> spots;
+	for (int index = 0; index < Buildings.Count(); ++index) {
+		BuildingClass const * const b = Buildings[index];
+		if (b == nullptr || !b->IsActive || b->IsInLimbo || !b->IsDown) {
+			continue;
+		}
+		bool const stands = from_manifest ? Building_Has_Sign_Manifest(*b) : Building3D::Stands_In(*b);
+		if (!stands) {
+			continue;
+		}
+		Point2D at(0, 0);
+		TacticalMap->Coord_To_Pixel(b->PositionCoord, at);
+		float const away = ModelAhead::Screens_Away(at.X, at.Y, TacticalRect.Width, TacticalRect.Height);
+		if (away > ModelAhead::REACH) {
+			continue;
+		}
+		bool const in_view = (away <= SIGN_IN_VIEW_MARGIN);
+		for (int const slot : { BANIM_ACTIVE_ONE, BANIM_ACTIVE_TWO, BANIM_ACTIVE_THREE, BANIM_ACTIVE_FOUR }) {
+			AnimClass const * const anim = b->Anims[slot];
+			if (anim == nullptr || !Is_Building_Sign_Panel(*anim, b)) {
+				continue;
+			}
+			SignInterference::Playback play{};
+			HdPictures::Shown const shown = SignPicture::Shown_Now(*anim, b, play);
+			if (shown.Shape != nullptr) {
+				spots.push_back({ shown.Shape, std::string(), shown.First, shown.Last, away, in_view, index });
+			} else if (anim->Class != nullptr && anim->Class->Graphic_Name()[0] != '\0') {
+				spots.push_back({ nullptr, anim->Class->Graphic_Name(), shown.First, shown.Last, away, in_view, index });
+			}
+		}
+	}
+	if (spots.empty()) {
+		return;
+	}
+	std::sort(spots.begin(), spots.end(), [](SignSpot const & a, SignSpot const & b) {
+		if (a.InView != b.InView) return(a.InView);
+		if (a.Away != b.Away) return(a.Away < b.Away);
+		return(a.Index < b.Index);
+	});
+	// Queue and wait only on these sign panels via condition variable (no 1ms sleep spin-wait).
+	for (SignSpot const & s : spots) {
+		if (s.Shape != nullptr) {
+			Tc32_Draw_Sprite(s.Shape, -1);
+		}
+	}
+	for (SignSpot const & s : spots) {
+		if (s.Shape != nullptr) {
+			Tc32_Wait_Pending(s.Shape, 500);
+		}
+	}
+	tc32::TcRegistry::Instance().PollAsyncIfDone();
+	SignSheet::Begin_Match_Load();
+	for (SignSpot const & s : spots) {
+		if (s.Shape != nullptr) {
+			SignSheet::Preload(s.Shape, s.First, s.Last, s.Away, s.InView);
+		} else if (!s.Standalone.empty()) {
+			SignSheet::Preload_By_File(s.Standalone.c_str(), s.First, s.Last, s.Away, s.InView);
+		}
+	}
+	_SignPreloadStarted = true;
+}
+
+void HdPictures_Start_Sign_Preload(void)
+{
+	_SignPreloadStarted = false;
+	Start_Sign_Preload_Pass(true);
+}
 
 void HdPictures::Read_Structures(void)
 {
@@ -472,74 +581,24 @@ void HdPictures::Read_Structures(void)
 	DebugString("[HDPICTURES] the art of %d types of structures and %d building anims is read ahead\n",
 		(int)types.size(), (int)bldg_anims.size());
 
-	// Start sign sheets for buildings in the first view (then within two screens) while the load screen is still up.
+	// Wait for in-view sign sheets (already started before GpuMesh_Preload_Flush when possible).
 	if (has_models && !is_editor && TacticalMap != nullptr && TacticalRect.Width > 0 && TacticalRect.Height > 0) {
-		struct SignSpot
-		{
-			ShapeSet const * Shape = nullptr;
-			int First = 0;
-			int Last = 0;
-			float Away = 0.0f;
-			bool InView = false;
-			int Index = 0;
-		};
-		std::vector<SignSpot> spots;
-		for (int index = 0; index < Buildings.Count(); ++index) {
-			BuildingClass const * const b = Buildings[index];
-			if (b == nullptr || !b->IsActive || b->IsInLimbo || !b->IsDown || !Building3D::Stands_In(*b)) {
-				continue;
-			}
-			Point2D at(0, 0);
-			TacticalMap->Coord_To_Pixel(b->PositionCoord, at);
-			float const away = ModelAhead::Screens_Away(at.X, at.Y, TacticalRect.Width, TacticalRect.Height);
-			if (away > ModelAhead::REACH) {
-				continue;
-			}
-			bool const in_view = (away <= SIGN_IN_VIEW_MARGIN);
-			for (int const slot : { BANIM_ACTIVE_ONE, BANIM_ACTIVE_TWO, BANIM_ACTIVE_THREE, BANIM_ACTIVE_FOUR }) {
-				AnimClass const * const anim = b->Anims[slot];
-				if (anim == nullptr || !Is_Building_Sign_Panel(*anim, b)) {
-					continue;
-				}
-				SignInterference::Playback play{};
-				HdPictures::Shown const shown = SignPicture::Shown_Now(*anim, b, play);
-				if (shown.Shape == nullptr) {
-					continue;
-				}
-				spots.push_back({ shown.Shape, shown.First, shown.Last, away, in_view, index });
-			}
+		if (!_SignPreloadStarted) {
+			Start_Sign_Preload_Pass(false);
 		}
-		if (!spots.empty()) {
-			std::sort(spots.begin(), spots.end(), [](SignSpot const & a, SignSpot const & b) {
-				if (a.InView != b.InView) return(a.InView);
-				if (a.Away != b.Away) return(a.Away < b.Away);
-				return(a.Index < b.Index);
-			});
-			// On loaded saves Read_Ahead did not run yet: ensure headers of nearby sign panels are parsed before SignSheet::Preload.
-			for (SignSpot const & s : spots) {
-				Tc32_Draw_Sprite(s.Shape, -1);
-			}
-			for (int waited = 0; waited < 500 && Tc32_Is_Reading(); ++waited) {
-				tc32::TcRegistry::Instance().PollAsyncIfDone();
-				if (!Tc32_Is_Reading()) {
-					break;
-				}
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			}
-			tc32::TcRegistry::Instance().PollAsyncIfDone();
-			SignSheet::Begin_Match_Load();
-			for (SignSpot const & s : spots) {
-				SignSheet::Preload(s.Shape, s.First, s.Last, s.Away, s.InView);
-			}
+		if (_SignPreloadStarted) {
+			_SignPreloadStarted = false;
 			SignSheet::Wait_Match_Start(SIGN_MATCH_WAIT_MS);
 		}
+	} else {
+		_SignPreloadStarted = false;
 	}
 }
 
 
 void HdPictures::Read_Buildup(BuildingTypeClass const & type)
 {
-	if (!Is_On() || Scen == nullptr || !type.IsDemandLoadBuildup || type.BuildupData != nullptr || type.BuildupFilename.empty()) {
+	if (!Is_On() || Scen == nullptr || !type.IsDemandLoadBuildup || type.BuildupFilename.empty()) {
 		return;
 	}
 	char name[MAX_PATH];
@@ -684,9 +743,19 @@ void HdPictures::Look_Ahead_Signs(double clock_sec)
 	}
 	Point2D origin(0, 0);
 	TacticalMap->Coord_To_Pixel(Coord(0, 0, 0), origin);
-	if (_SignAheadReset || _SignAheadRound.Is_Due(clock_sec, -origin.X, -origin.Y, TacticalRect.Width, TacticalRect.Height, false)) {
+	StreamSched::CameraSnapshot const & cam = StreamSched::Global().Camera();
+	Rect const & screen = Tactical_Screen_Rect();
+	StreamSched::ViewRect const unzoomed = cam.Unzoomed1xView.Valid()
+		? cam.Unzoomed1xView
+		: StreamSched::Compute_Unzoomed_1x_Rect(-origin.X, -origin.Y, TacticalRect.Width, TacticalRect.Height, screen.Width, screen.Height);
+	if (_SignAheadReset || _SignAheadRound.Is_Due(clock_sec, unzoomed.X, unzoomed.Y, unzoomed.Width, unzoomed.Height, false)) {
 		_SignAheadReset = false;
-		_SignAheadRound.Begin(clock_sec, -origin.X, -origin.Y, TacticalRect.Width, TacticalRect.Height);
+		_SignAheadRound.Begin(clock_sec, unzoomed.X, unzoomed.Y, unzoomed.Width, unzoomed.Height);
+		StreamSched::CameraSnapshot eval_cam = cam;
+		if (!eval_cam.Unzoomed1xView.Valid()) {
+			eval_cam.Unzoomed1xView = unzoomed;
+			eval_cam.DrawnView = unzoomed;
+		}
 		for (int index = 0; index < Buildings.Count(); ++index) {
 			BuildingClass const * const b = Buildings[index];
 			if (b == nullptr || !b->IsActive || b->IsInLimbo || !b->IsDown) {
@@ -704,7 +773,9 @@ void HdPictures::Look_Ahead_Signs(double clock_sec)
 			}
 			Point2D at(0, 0);
 			TacticalMap->Coord_To_Pixel(b->PositionCoord, at);
-			float const away = ModelAhead::Screens_Away(at.X, at.Y, TacticalRect.Width, TacticalRect.Height);
+			int const world_x = at.X - origin.X;
+			int const world_y = at.Y - origin.Y;
+			float const away = StreamSched::Velocity_Biased_Screens_Away(world_x, world_y, eval_cam);
 			if (away <= ModelAhead::REACH) {
 				_SignAheadRound.Add(index, b->Fetch_ID(), away, false, false);
 			}
@@ -762,4 +833,5 @@ void HdPictures::Clear(void)
 {
 	_Theater = -1;
 	_SignAheadReset = true;
+	_SignPreloadStarted = false;
 }

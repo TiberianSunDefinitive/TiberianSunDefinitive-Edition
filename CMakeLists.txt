@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.23)
 # Releases are numbered by date, YY.MM.patch: 26.11.0 is the first release of November 2026, a later
 # release in that month raises the patch, and the first release of a new month is YY.MM.0. Releases up
 # to 0.2.41 used the older 0.2.x numbers. The version is not the save format stamp (code/savestamps.h).
-project(OpenTS VERSION 26.12.21 LANGUAGES C CXX)
+project(OpenTS VERSION 26.12.22 LANGUAGES C CXX)
 
 # A SemVer prerelease label, which project() cannot carry because it takes numbers only. Set it
 # to "beta1" and the version reads 0.1.0-beta1; leave it empty outside a prerelease series. The
@@ -47,6 +47,9 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Static CRT across both C and C++ targets (matches code/miniaudio_impl.c across all generators).
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 set(TS_RUN_DIR "${CMAKE_SOURCE_DIR}/Run" CACHE PATH "Tiberian Sun run directory")
 
 #
@@ -84,11 +87,13 @@ add_custom_target(OpenTSBuildStamp ALL
 )
 
 add_subdirectory(thirdparty)
+
+enable_testing()
+add_subdirectory(tools/updater)
 add_subdirectory(code)
 add_subdirectory(code/language)
 add_subdirectory(tools/p2pcheck)
 
-enable_testing()
 add_subdirectory(tests)
 
 function(opents_collect_targets dir out_var)
@@ -104,6 +109,7 @@ endfunction()
 
 if(OPENTS_TEST_ON_BUILD)
     opents_collect_targets("${CMAKE_SOURCE_DIR}/tests" _opents_test_targets)
+    opents_collect_targets("${CMAKE_SOURCE_DIR}/tools/updater" _opents_updater_targets)
     add_custom_target(OpenTSRunTests ALL
         COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C $<CONFIG> --output-on-failure -j8
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -111,5 +117,5 @@ if(OPENTS_TEST_ON_BUILD)
         USES_TERMINAL
         VERBATIM
     )
-    add_dependencies(OpenTSRunTests OpenTS Language ${_opents_test_targets})
+    add_dependencies(OpenTSRunTests OpenTS Language ${_opents_test_targets} ${_opents_updater_targets})
 endif()

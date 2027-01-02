@@ -13,6 +13,7 @@
 #include "building3d.h"
 #include "damagefx.h"
 #include "draw.h"
+#include "frameprof.h"
 #include "globals.h"
 #include "gpumesh.h"
 #include "gpusprite.h"
@@ -116,8 +117,8 @@ namespace {
 	std::unordered_set<int> _Known;				// The same, to look one up.
 	bool _HasDeck[KIND_COUNT] = {};
 	bool _Ready[KIND_COUNT];
-	char const * _Ending = "";					// Building3D::Bridge_Ending.
-	bool _Walled = false;						// The banks beside a head are built walls and part of its model, as in Tokyo.
+	char const * _ActiveEnding[KIND_COUNT] = { "", "" };
+	bool _HasActive[KIND_COUNT] = {};
 	bool _Stale = true;
 	int _ScanRow = 0;
 
@@ -233,23 +234,29 @@ namespace {
 	}
 
 
-	void Name_Piece(GpuMeshInstance & inst, KindType kind, PieceType piece)
+	void Name_Piece(GpuMeshInstance & inst, KindType kind, PieceType piece, char const * ending)
 	{
 		char const * const set = (kind == RAIL) ? "RAIL" : "ROAD";
-		std::snprintf(inst.Name, sizeof(inst.Name), "BR3D_%s_%s%s", set, _PieceNames[piece], _Ending);
-		std::snprintf(inst.Path, sizeof(inst.Path), "%s_%s%s.TSM", set, _PieceNames[piece], _Ending);
+		std::snprintf(inst.Name, sizeof(inst.Name), "BR3D_%s_%s%s", set, _PieceNames[piece], ending);
+		std::snprintf(inst.Path, sizeof(inst.Path), "%s_%s%s.TSM", set, _PieceNames[piece], ending);
+	}
+
+
+	void Name_Piece(GpuMeshInstance & inst, KindType kind, PieceType piece)
+	{
+		Name_Piece(inst, kind, piece, _ActiveEnding[kind]);
 	}
 
 
 	/*
-	 * Is every model of the set there? Asks for all of them, so that none is thrown out for having been off the view.
+	 * Is every model of the set there for this theater/snow ending? Asks for all of them, so that none is thrown out for having been off the view.
 	 */
-	bool Set_Loaded(KindType kind)
+	bool Set_Loaded(KindType kind, char const * ending)
 	{
 		bool all = true;
 		GpuMeshInstance inst;
 		for (int piece = 0; piece < PIECE_COUNT; piece++) {
-			Name_Piece(inst, kind, PieceType(piece));
+			Name_Piece(inst, kind, PieceType(piece), ending);
 			all = GpuMesh_Has_Bridge(inst.Name, inst.Path) && all;
 		}
 		return(all);
@@ -351,6 +358,8 @@ void Bridge3D::Read_Map(void)
 	_Stale = true;
 	std::fill(std::begin(_HasDeck), std::end(_HasDeck), false);
 	std::fill(std::begin(_Ready), std::end(_Ready), false);
+	std::fill(std::begin(_ActiveEnding), std::end(_ActiveEnding), "");
+	std::fill(std::begin(_HasActive), std::end(_HasActive), false);
 }
 
 
@@ -367,11 +376,13 @@ void Bridge3D::Preload_Scenario(void)
 			wanted[kind] = true;
 		}
 	}
-	_Ending = Building3D::Bridge_Ending("BRIDGE");
-	_Walled = std::strcmp(_Ending, "_TKY") == 0;
+	char const * const target = Building3D::Bridge_Ending("BRIDGE");
 	for (int kind = 0; kind < KIND_COUNT; kind++) {
 		if (wanted[kind]) {
-			Set_Loaded(KindType(kind));
+			if (Set_Loaded(KindType(kind), target)) {
+				_ActiveEnding[kind] = target;
+				_HasActive[kind] = true;
+			}
 		}
 	}
 }
@@ -391,10 +402,22 @@ void Bridge3D::Update(void)
 			wanted[kind] = true;
 		}
 	}
-	_Ending = Building3D::Bridge_Ending("BRIDGE");
-	_Walled = std::strcmp(_Ending, "_TKY") == 0;
+	char const * const target = Building3D::Bridge_Ending("BRIDGE");
+	bool const room = GpuMesh_Remaining_Room() >= ROOM_WANTED;
 	for (int kind = 0; kind < KIND_COUNT; kind++) {
-		_Ready[kind] = wanted[kind] && Set_Loaded(KindType(kind)) && GpuMesh_Remaining_Room() >= ROOM_WANTED;
+		if (!wanted[kind]) {
+			continue;
+		}
+		if (Set_Loaded(KindType(kind), target)) {
+			_ActiveEnding[kind] = target;
+			_HasActive[kind] = true;
+			_Ready[kind] = room;
+		} else if (_HasActive[kind] && std::strcmp(_ActiveEnding[kind], target) != 0
+			&& Set_Loaded(KindType(kind), _ActiveEnding[kind])) {
+			// Keep the previously resident 3D bridge variant (e.g. summer) as stand-in until all target (_W) pieces load, then swap atomically.
+			_Ready[kind] = room;
+			FrameProf::Add(FrameProf::S_V_Mesh_Standin_Stage, 1.0);
+		}
 	}
 }
 
@@ -404,7 +427,8 @@ bool Bridge3D::Covers(CellClass const & cell)
 	KindType kind = ROAD;
 	TileStruct const * const tile = Tile_Of(cell, kind);
 	int const sub = int(cell.SubTile);
-	if (tile == NULL || !_Ready[kind] || (!_Walled && (sub == int(tile->Kept[0]) || sub == int(tile->Kept[1])))) {
+	bool const walled = std::strcmp(_ActiveEnding[kind], "_TKY") == 0;
+	if (tile == NULL || !_Ready[kind] || (!walled && (sub == int(tile->Kept[0]) || sub == int(tile->Kept[1])))) {
 		return(false);
 	}
 	Cell const anchor(cell.CellID.X + tile->Anchor % tile->Wide - sub % tile->Wide, cell.CellID.Y + tile->Anchor / tile->Wide - sub / tile->Wide);

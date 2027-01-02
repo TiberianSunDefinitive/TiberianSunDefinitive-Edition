@@ -78,6 +78,7 @@
 #include "incdec.h"
 #include "inline.h"
 #include "map.h"
+#include "partsys.h"
 #include "rulegate.h"
 #include "rules.h"
 #include "savestamps.h"
@@ -498,7 +499,7 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Stop_Moving(void)
 			Coord dest = nearby_cell.As_Coord();
 			dest.Z = Map.Get_Height_GL(dest);
 			if (Map[nearby_cell].IsUnderBridge) {
-				dest.Z += BRIDGE_LEPTON_HEIGHT;
+				dest.Z += Map[nearby_cell].Bridge_Height_Leptons(dest);
 			}
 
 			if (!IsLanding) {
@@ -993,9 +994,12 @@ void FlyLocomotionClass::Movement_AI(void)
 
 	int bridge_height = 0;
 	int current_height = LinkedTo->HeightAGL;
-	if (!LinkedTo->IsOnBridge && current_height >= BRIDGE_LEPTON_HEIGHT && Map[LinkedTo->Get_Coord()].IsUnderBridge) {
-		current_height -= BRIDGE_LEPTON_HEIGHT;
-		bridge_height = BRIDGE_LEPTON_HEIGHT;
+	Coord const linked_pos = LinkedTo->Get_Coord();
+	CellClass const & linked_cell = Map[linked_pos];
+	int const linked_bh = linked_cell.IsUnderBridge ? linked_cell.Bridge_Height_Leptons(linked_pos) : 0;
+	if (!LinkedTo->IsOnBridge && linked_cell.IsUnderBridge && current_height >= linked_bh) {
+		current_height -= linked_bh;
+		bridge_height = linked_bh;
 	}
 
 	Coord dest = DestinationCoord;
@@ -1008,7 +1012,8 @@ void FlyLocomotionClass::Movement_AI(void)
 			Coord const cur_pos = LinkedTo->Get_Coord();
 			int const cur_ground_z = Map.Get_Height_GL(cur_pos);
 			bool const under_bridge = Map[cur_pos].IsUnderBridge;
-			int const deck_z = cur_ground_z + (under_bridge ? BRIDGE_LEPTON_HEIGHT : 0);
+			int const deck_bh = under_bridge ? Map[cur_pos].Bridge_Height_Leptons(cur_pos) : 0;
+			int const deck_z = cur_ground_z + deck_bh;
 			int const cur_z = cur_pos.Z;
 			int const floor_z = (under_bridge && (LinkedTo->IsOnBridge || bridge_height > 0)) ? deck_z : cur_ground_z;
 			int ahead_max_ground_z = floor_z;
@@ -1034,7 +1039,7 @@ void FlyLocomotionClass::Movement_AI(void)
 					if (Map.In_Radar(sample.As_Cell())) {
 						int sample_gz = Map.Get_Height_GL(sample);
 						if (Map[sample].IsUnderBridge) {
-							sample_gz += BRIDGE_LEPTON_HEIGHT;
+							sample_gz += Map[sample].Bridge_Height_Leptons(sample);
 						}
 						if (sample_gz > ahead_max_ground_z) {
 							ahead_max_ground_z = sample_gz;
@@ -1043,7 +1048,13 @@ void FlyLocomotionClass::Movement_AI(void)
 				}
 			}
 
-			int const desired_agl = FlightLevel;
+			int desired_agl = FlightLevel;
+			if (IsLanding) {
+				IFlyControlPtr flyctrl(LinkedTo);
+				if (flyctrl != NULL) {
+					desired_agl = std::max(desired_agl, static_cast<int>(flyctrl->Landing_Altitude()));
+				}
+			}
 			bool const retreating_dropship = is_dropship && LinkedTo->Get_Mission() == MISSION_RETREAT;
 			int new_z = cur_z;
 			FlightDynamics::Step_Vertical(
@@ -1059,13 +1070,13 @@ void FlyLocomotionClass::Movement_AI(void)
 				VelZ_Q8,
 				RemZ_Q8,
 				new_z);
-			// Settle IsOnBridge before Set_Height_AGL because Set_Height_AGL adds BRIDGE_LEPTON_HEIGHT when set.
+			// Settle IsOnBridge before Set_Height_AGL because Set_Height_AGL adds Bridge_Height_Leptons when set.
 			if (under_bridge && new_z <= deck_z && (LinkedTo->IsOnBridge || bridge_height > 0)) {
 				LinkedTo->IsOnBridge = true;
 			} else if (new_z > deck_z) {
 				LinkedTo->IsOnBridge = false;
 			}
-			LinkedTo->Set_Height_AGL(std::max(0, new_z - cur_ground_z - (LinkedTo->IsOnBridge ? BRIDGE_LEPTON_HEIGHT : 0)));
+			LinkedTo->Set_Height_AGL(std::max(0, new_z - cur_ground_z - (LinkedTo->IsOnBridge ? deck_bh : 0)));
 			if (IsLanding || new_z < cur_z) {
 				Nudge_Toward_Dest_Center(LinkedTo, DestinationCoord, is_htol);
 			}
@@ -1368,8 +1379,11 @@ bool FlyLocomotionClass::Process_Take_Off(void)
 
 	bool took_off = false;
 	int height = LinkedTo->HeightAGL;
-	if (!LinkedTo->IsOnBridge && Map[(Coord const &)LinkedTo->PositionCoord].IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
-		height -= BRIDGE_LEPTON_HEIGHT;
+	Coord const takeoff_pos = LinkedTo->PositionCoord;
+	CellClass const & takeoff_cell = Map[takeoff_pos];
+	int const takeoff_bh = takeoff_cell.IsUnderBridge ? takeoff_cell.Bridge_Height_Leptons(takeoff_pos) : 0;
+	if (!LinkedTo->IsOnBridge && takeoff_cell.IsUnderBridge && height >= takeoff_bh) {
+		height -= takeoff_bh;
 	}
 
 	IFlyControlPtr flyctrl(LinkedTo);
@@ -1389,7 +1403,7 @@ bool FlyLocomotionClass::Process_Take_Off(void)
 
 	if (relative_height > relative_flight_level - (relative_flight_level / 3)) {
 		LinkedTo->SecondaryFacing.Set_Desired(LinkedTo->PrimaryFacing.Desired());
-	} else if (relative_height > relative_flight_level / 2) {
+	} else if (relative_height > relative_flight_level / 2 && DestinationCoord.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
 		DirType dir = Direction(LinkedTo->Center_Coord(), DestinationCoord);
 		LinkedTo->PrimaryFacing.Set_Desired(dir);
 		TargetSpeed = 1;
@@ -1461,8 +1475,11 @@ bool FlyLocomotionClass::Process_Landing(void)
 	bool has_landed = false;
 
 	int height = LinkedTo->HeightAGL;
-	if (Map[(Coord const &)LinkedTo->PositionCoord].IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
-		height -= BRIDGE_LEPTON_HEIGHT;
+	Coord const land_pos = LinkedTo->PositionCoord;
+	CellClass const & land_cell = Map[land_pos];
+	int const land_bh = land_cell.IsUnderBridge ? land_cell.Bridge_Height_Leptons(land_pos) : 0;
+	if (land_cell.IsUnderBridge && height >= land_bh) {
+		height -= land_bh;
 	}
 
 	if (LinkedTo->TClass->IsDropship && height == 0) {
@@ -1540,7 +1557,7 @@ bool FlyLocomotionClass::Process_Landing(void)
 					Coord nearby_coord = nearby.As_Coord();
 					nearby_coord.Z = Map.Get_Height_GL(nearby_coord);
 					if (Map[nearby].IsUnderBridge) {
-						nearby_coord.Z += BRIDGE_LEPTON_HEIGHT;
+						nearby_coord.Z += Map[nearby].Bridge_Height_Leptons(nearby_coord);
 					}
 					LinkedTo->Assign_Destination(&Map[nearby]);
 					Move_To(nearby_coord);
@@ -1571,7 +1588,13 @@ bool FlyLocomotionClass::Process_Landing(void)
 				new AnimClass(anim, coord);
 			}
 		} else if (LinkedTo->RTTI == RTTI_AIRCRAFT && ((AircraftClass*)LinkedTo)->Class->IsCarryall) {
-			if (AnimTypeClass const * anim = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("CARYLAND"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count())) {
+			CellClass const & fx_cell = Map[coord];
+			int const fx_deck_h = fx_cell.IsUnderBridge ? fx_cell.Bridge_Height_Leptons(coord) : 0;
+			bool const fx_on_bridge = fx_deck_h > 0 && !fx_cell.Is_Overlay_Elevated_Rail() && (LinkedTo->PositionCoord.Z >= coord.Z + fx_deck_h);
+			bool const fx_over_water = !fx_on_bridge && fx_cell.Land_Type() == LAND_WATER;
+			if (fx_over_water) {
+				Spawn_Rotor_Wash(coord, true, 125);
+			} else if (AnimTypeClass const * anim = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("CARYLAND"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count())) {
 				new AnimClass(anim, coord);
 			}
 		}
@@ -1586,7 +1609,7 @@ bool FlyLocomotionClass::Process_Landing(void)
 
 			Coord coord = LinkedTo->Get_Coord();
 			if (Map[coord].IsUnderBridge) {
-				if (coord.Z >= BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(coord)) {
+				if (coord.Z >= Map[coord].Bridge_Height_Leptons(coord) + Map.Get_Height_GL(coord)) {
 					LinkedTo->IsOnBridge = true;
 				}
 			}
@@ -1773,7 +1796,7 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, Coord coord)
 			Coord scan = LinkedTo->Get_Coord();
 			int floor = Map.Get_Height_GL(scan);
 			if (Map[scan].IsUnderBridge) {
-				floor += BRIDGE_LEPTON_HEIGHT;
+				floor += Map[scan].Bridge_Height_Leptons(scan);
 			}
 			int peak = floor;
 
@@ -1787,7 +1810,7 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, Coord coord)
 
 				int height = Map.Get_Height_GL(scan);
 				if (Map[scan].IsUnderBridge) {
-					height += BRIDGE_LEPTON_HEIGHT;
+					height += Map[scan].Bridge_Height_Leptons(scan);
 				}
 				if (height > peak) {
 					peak = height;
@@ -3071,8 +3094,9 @@ bool FlyLocomotionClass::Process_HTOL_Landing(void)
 			along >= (double)HTOL::ROLLOUT_DONE_LEPTONS) {
 			Coord dock = HeadToCoord != COORD_NONE ? HeadToCoord : HTOLAnchor;
 			dock.Z = Map.Get_Height_GL(dock);
-			if (Map[dock].IsUnderBridge && HTOLAnchor.Z >= BRIDGE_LEPTON_HEIGHT + dock.Z) {
-				dock.Z += BRIDGE_LEPTON_HEIGHT;
+			int const dock_bh = Map[dock].IsUnderBridge ? Map[dock].Bridge_Height_Leptons(dock) : 0;
+			if (Map[dock].IsUnderBridge && HTOLAnchor.Z >= dock_bh + dock.Z) {
+				dock.Z += dock_bh;
 				LinkedTo->IsOnBridge = true;
 			}
 			LinkedTo->Set_Coord(dock);

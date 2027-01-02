@@ -36,6 +36,7 @@
 #include "foot.h"
 #include "gamemode.h"
 #include "globals.h"
+#include "halfcliff.h"
 #include "horde.h"
 #include "house.h"
 #include "houstype.h"
@@ -46,7 +47,9 @@
 #include "isotype.h"
 #include "map.h"
 #include "paveplan.h"
+#include "roadtraffic.h"
 #include "rules.h"
+#include "scenario.h"
 #include "session.h"
 #include "super.h"
 #include "team.h"
@@ -889,6 +892,85 @@ namespace
 		return(legal);
 	}
 
+	bool Is_Urban_Corridor_Map(void)
+	{
+		return(!Session.IsWDT && ((Scen != NULL && Scen->Theater == THEATER_TOKYO) || RoadTraffic::Is_Active()));
+	}
+
+	bool Is_Rail_Or_Rail_Tunnel_Cell(CellClass const & c)
+	{
+		if (c.Land_Type() == LAND_RAILROAD || c.Is_Overlay_Elevated_Rail() || c.Is_Tile_Rail_Tunnel()) {
+			return(true);
+		}
+		int const further = IsometricTileTypeClass::Further_Set(c.ITType);
+		return(HalfCliff::Is_ElevRail_Tunnel(further)
+			|| further == HalfCliff::FURTHER_STONE_RAIL_TUNNELS
+			|| further == HalfCliff::FURTHER_LIT_RAIL_TUNNELS);
+	}
+
+	bool Footprint_Near_Rail_Or_Tunnel(Cell const & top_left, int w, int h)
+	{
+		for (int dy = -1; dy <= h; dy++) {
+			for (int dx = -1; dx <= w; dx++) {
+				Cell const c(top_left.X + dx, top_left.Y + dy);
+				if (Map.In_Radar(c) && Is_Rail_Or_Rail_Tunnel_Cell(Map[c])) {
+					return(true);
+				}
+			}
+		}
+		return(false);
+	}
+
+	bool Footprint_Overlaps_Road(Cell const & top_left, int w, int h)
+	{
+		for (int dy = 0; dy < h; dy++) {
+			for (int dx = 0; dx < w; dx++) {
+				Cell const c(top_left.X + dx, top_left.Y + dy);
+				if (Map.In_Radar(c) && Map[c].Land_Type() == LAND_ROAD) {
+					return(true);
+				}
+			}
+		}
+		return(false);
+	}
+
+	int Count_Clear_Buildable_Around(Cell const & center, Cell const & yard_tl, int yard_w, int yard_h, int base_h, bool avoid_road)
+	{
+		int const radius = AIBase::EXPAND_BUILDABLE_RADIUS;
+		int clear_cells = 0;
+		for (int dy = -radius; dy <= radius; dy++) {
+			for (int dx = -radius; dx <= radius; dx++) {
+				Cell const c(center.X + dx, center.Y + dy);
+				if (c.X >= yard_tl.X && c.X < yard_tl.X + yard_w && c.Y >= yard_tl.Y && c.Y < yard_tl.Y + yard_h) {
+					continue;
+				}
+				if (!Map.In_Local_Radar(c)) {
+					continue;
+				}
+				CellClass const & cell = Map[c];
+				if (cell.Ramp != 0 || std::abs(cell.Height - base_h) >= 3) {
+					continue;
+				}
+				if (cell.Cell_Building() != NULL || cell.Cell_Solid_Terrain() != NULL || cell.Overlay != OVERLAY_NONE) {
+					continue;
+				}
+				if (cell.IsUnderBridge || cell.Is_Bridge_Here() || !cell.Can_Build_Here()) {
+					continue;
+				}
+				LandType const land = cell.Land_Type();
+				if (land == LAND_ROCK || land == LAND_WATER || land == LAND_ICE
+					|| land == LAND_RAILROAD || land == LAND_TUNNEL || land == LAND_TIBERIUM) {
+					continue;
+				}
+				if (avoid_road && land == LAND_ROAD) {
+					continue;
+				}
+				clear_cells++;
+			}
+		}
+		return(clear_cells);
+	}
+
 	bool Is_Deploy_Cell_Safe_And_Legal(
 		HouseClass const * house,
 		UnitClass * live_mcv,
@@ -896,7 +978,8 @@ namespace
 		Cell const & unit_cell,
 		int required_zone,
 		bool avoid_tiberium,
-		bool remote_expansion)
+		bool remote_expansion,
+		bool avoid_road_rail = false)
 	{
 		if (mcv_type == NULL || mcv_type->DeploysInto == NULL || !Map.In_Local_Radar(unit_cell)) {
 			return(false);
@@ -928,9 +1011,22 @@ namespace
 				if (!Map.In_Local_Radar(c) || Map[c].Ramp != 0 || Map[c].Height != base_h) {
 					return(false);
 				}
-				if (avoid_tiberium && Map[c].Land_Type() == LAND_TIBERIUM) {
+				LandType const land = Map[c].Land_Type();
+				if (avoid_tiberium && land == LAND_TIBERIUM) {
 					return(false);
 				}
+				if (avoid_road_rail && land == LAND_ROAD) {
+					return(false);
+				}
+			}
+		}
+		if (remote_expansion) {
+			if (avoid_road_rail && Footprint_Near_Rail_Or_Tunnel(top_left, w, h)) {
+				return(false);
+			}
+			bool const urban_road_avoid = avoid_road_rail && Is_Urban_Corridor_Map();
+			if (Count_Clear_Buildable_Around(unit_cell, top_left, w, h, base_h, urban_road_avoid) < AIBase::EXPAND_MIN_BUILDABLE_CELLS) {
+				return(false);
 			}
 		}
 		int danger = 0;
@@ -953,8 +1049,10 @@ namespace
 		if (!Map.In_Radar(near_cell)) {
 			return(CELL_NONE);
 		}
-		for (int pass = 0; pass < 2; pass++) {
-			bool const avoid_tib = (pass == 0);
+		int const passes = remote_expansion ? 3 : 2;
+		for (int pass = 0; pass < passes; pass++) {
+			bool const avoid_tib = remote_expansion ? (pass < 2) : (pass == 0);
+			bool const avoid_road_rail = (remote_expansion && pass == 0);
 			for (int r = std::max(0, min_radius); r <= max_radius; r++) {
 				for (int dy = -r; dy <= r; dy++) {
 					for (int dx = -r; dx <= r; dx++) {
@@ -962,7 +1060,7 @@ namespace
 							continue;
 						}
 						Cell const cand(near_cell.X + dx, near_cell.Y + dy);
-						if (Is_Deploy_Cell_Safe_And_Legal(house, live_mcv, mcv_type, cand, required_zone, avoid_tib, remote_expansion)) {
+						if (Is_Deploy_Cell_Safe_And_Legal(house, live_mcv, mcv_type, cand, required_zone, avoid_tib, remote_expansion, avoid_road_rail)) {
 							return(cand);
 						}
 					}
@@ -999,7 +1097,11 @@ namespace
 
 		int const dist = (dest != CELL_NONE) ? AIBase::Tile_Distance(now.X, now.Y, dest.X, dest.Y) : 0;
 		if (dist <= 2) {
-			if (Deploy_Legal_At(mcv, mcv->Class, now)) {
+			bool const reached_dest = (dest == CELL_NONE || now == dest);
+			bool const can_early_deploy = reached_dest
+				? Deploy_Legal_At(mcv, mcv->Class, now)
+				: Is_Deploy_Cell_Safe_And_Legal(house, mcv, mcv->Class, now, zone, true, remote_expansion, remote_expansion);
+			if (can_early_deploy) {
 				mcv->Assign_Destination(NULL);
 				if (mcv->Locomotion->Is_Moving()) {
 					mcv->Stop_Driver();
@@ -1010,12 +1112,22 @@ namespace
 				}
 				return;
 			}
+			// If we haven't reached the vetted destination yet and it is still legal, drive the last 1-2 cells onto it
+			// rather than deploying early onto a Tokyo road/rail edge.
+			if (!reached_dest && Deploy_Legal_At(mcv, mcv->Class, dest)) {
+				if (mcv->Get_Mission() != MISSION_MOVE || mcv->NavCom != &Map[dest]) {
+					mcv->Assign_Mission(MISSION_MOVE);
+					mcv->Assign_Destination(&Map[dest]);
+					mcv->ArchiveTarget = &Map[dest];
+				}
+				return;
+			}
 			Cell const clear = Find_Deploy_Spot(house, mcv, mcv->Class, dest != CELL_NONE ? dest : now, zone, 0, 8, remote_expansion);
 			if (clear != CELL_NONE && clear != now) {
 				target_x = clear.X;
 				target_y = clear.Y;
 				dest = clear;
-			} else {
+			} else if (Deploy_Legal_At(mcv, mcv->Class, now)) {
 				mcv->Assign_Destination(NULL);
 				if (mcv->Locomotion->Is_Moving()) {
 					mcv->Stop_Driver();
@@ -1427,7 +1539,9 @@ namespace
 						if (cptr->ITType == paver->ToTile->HeapID || !cptr->Can_Burrow_Here()) {
 							continue;
 						}
-						if (cptr->Land_Type() == LAND_ROAD || cptr->Land_Type() == LAND_TIBERIUM) {
+						LandType const land = cptr->Land_Type();
+						if (land == LAND_ROAD || land == LAND_TIBERIUM || land == LAND_RAILROAD || land == LAND_TUNNEL
+							|| cptr->Is_Bridge_Here() || cptr->IsUnderBridge) {
 							continue;
 						}
 						if (!cptr->Is_Clear_To_Build(paver->Speed, paver, house)) {
@@ -1755,6 +1869,9 @@ namespace
 		}
 		if (type->ToBuild == RTTI_INFANTRYTYPE) {
 			return(AIBase::ExitKind::GENERIC_BARRACKS);
+		}
+		if (type->IsRefinery || type->IsWeeder) {
+			return(AIBase::ExitKind::REFINERY);
 		}
 		return(AIBase::ExitKind::NONE);
 	}
@@ -2111,16 +2228,16 @@ void AIBaseControl::Adjust_Cell_Score(
 }
 
 
-bool AIBaseControl::Layout_Rejects_Placement(HouseClass const * house, BuildingTypeClass const * type, Cell const & pos)
+AIBase::LayoutReject AIBaseControl::Layout_Reject_Kind(HouseClass const * house, BuildingTypeClass const * type, Cell const & pos)
 {
 	if (!Runs(house) || !Rule->Base.BaseLayoutCare || type == NULL) {
-		return(false);
+		return(AIBase::LayoutReject::NONE);
 	}
-	int const lane_len = std::clamp(Rule->Base.ExitLaneCells, 1, AIBase::MAX_LANE_CELLS);
+	int const lane_len = std::clamp(Rule->Base.ExitLaneCells, 1, AIBase::MAX_LANE_LEN);
 	int const cand_w = type->Width();
 	int const cand_h = type->Height(false);
 
-	// 1. Reject if this footprint overlaps any friendly or allied War Factory / Barracks 3-cell exit lane.
+	// 1. Hard-reject if this footprint overlaps any friendly or allied War Factory / Barracks / Refinery exit lane.
 	for (int i = 0; i < Buildings.Count(); i++) {
 		BuildingClass const * b = Buildings[i];
 		if (b == NULL || !b->IsActive || b->IsInLimbo || b->Strength <= 0 || b->House == NULL) {
@@ -2139,35 +2256,74 @@ bool AIBaseControl::Layout_Rejects_Placement(HouseClass const * house, BuildingT
 		if (AIBase::Footprint_Blocks_Exit_Lane(
 				pos.X, pos.Y, cand_w, cand_h,
 				kind, b->PositionCell.X, b->PositionCell.Y, b->Class->Width(), b->Class->Height(false), lane_len)) {
-			return(true);
+			return(AIBase::LayoutReject::EXIT_HARD);
 		}
 	}
 
-	// 2. If the candidate structure is itself a War Factory or Barracks, reject spots whose own 3-cell exit lane is
-	// blocked by an existing building, cliff/slope, or unbuildable water/rock.
+	// 2. If the candidate structure is itself a War Factory, Barracks, or Refinery, hard-reject spots whose own exit
+	// lane is blocked by buildings, solid terrain, cliffs, rail/tunnel/viaduct cells, or a 1-cell NRD1 alley pinch.
 	AIBase::ExitKind const own_kind = Exit_Kind_Of(type);
 	if (own_kind != AIBase::ExitKind::NONE) {
 		int lx[AIBase::MAX_LANE_CELLS];
 		int ly[AIBase::MAX_LANE_CELLS];
 		int const count = AIBase::Exit_Lane_Cells(own_kind, pos.X, pos.Y, cand_w, cand_h, lane_len, lx, ly, AIBase::MAX_LANE_CELLS);
 		int const base_h = Map.In_Radar(pos) ? Map[pos].Height : 0;
-		SpeedType const exit_speed = (own_kind == AIBase::ExitKind::WEAPONS_FACTORY) ? SPEED_TRACK : SPEED_FOOT;
+		SpeedType const exit_speed = (own_kind == AIBase::ExitKind::WEAPONS_FACTORY || own_kind == AIBase::ExitKind::REFINERY)
+			? SPEED_TRACK : SPEED_FOOT;
+		auto exit_cell_clear = [&](Cell const & c, int ref_h) -> bool {
+			if (!Map.In_Local_Radar(c)) {
+				return(false);
+			}
+			CellClass const & cell = Map[c];
+			if (cell.Cell_Building() != NULL || cell.Cell_Solid_Terrain() != NULL) {
+				return(false);
+			}
+			LandType const land = cell.Land_Type();
+			if (land == LAND_RAILROAD || land == LAND_TUNNEL || cell.IsUnderBridge || cell.Is_Bridge_Here() || cell.Is_Overlay_Elevated_Rail()) {
+				return(false);
+			}
+			return(cell.Is_Clear_To_Move(exit_speed, true, true, -1, MZONE_NORMAL, ref_h));
+		};
 		for (int i = 0; i < count; i++) {
-			Cell const lc(lx[i], ly[i]);
-			if (!Map.In_Local_Radar(lc)) {
-				return(true);
+			if (!exit_cell_clear(Cell(lx[i], ly[i]), base_h)) {
+				return(AIBase::LayoutReject::EXIT_HARD);
 			}
-			CellClass const & c = Map[lc];
-			if (c.Cell_Building() != NULL || c.Cell_Solid_Terrain() != NULL) {
-				return(true);
+		}
+
+		// Reject a 1-cell NRD1 alley pinch (< 2 passable orthogonal exits from the lane tip).
+		int ex[8];
+		int ey[8];
+		int const exit_count = AIBase::Exit_Lane_Tip_Exits(own_kind, pos.X, pos.Y, cand_w, cand_h, lane_len, ex, ey, 8);
+		if (exit_count > 0) {
+			int const tip_h = (count > 0 && Map.In_Radar(Cell(lx[count - 1], ly[count - 1])))
+				? Map[Cell(lx[count - 1], ly[count - 1])].Height : base_h;
+			int passable_exits = 0;
+			for (int i = 0; i < exit_count; i++) {
+				if (exit_cell_clear(Cell(ex[i], ey[i]), tip_h)) {
+					passable_exits++;
+				}
 			}
-			if (!c.Is_Clear_To_Move(exit_speed, true, true, -1, MZONE_NORMAL, base_h)) {
-				return(true);
+			if (AIBase::Exit_Lane_Tip_Pinched(passable_exits)) {
+				return(AIBase::LayoutReject::EXIT_HARD);
 			}
 		}
 	}
 
-	return(false);
+	// 3. On Tokyo (or active urban road traffic), soft-reject footprints overlapping LAND_ROAD or within 1 cell of
+	// LAND_RAILROAD / rail tunnel mouths (two-tier fallback prefers URBAN_SOFT over EXIT_HARD if the park is full).
+	if (Is_Urban_Corridor_Map()) {
+		if (Footprint_Overlaps_Road(pos, cand_w, cand_h) || Footprint_Near_Rail_Or_Tunnel(pos, cand_w, cand_h)) {
+			return(AIBase::LayoutReject::URBAN_SOFT);
+		}
+	}
+
+	return(AIBase::LayoutReject::NONE);
+}
+
+
+bool AIBaseControl::Layout_Rejects_Placement(HouseClass const * house, BuildingTypeClass const * type, Cell const & pos)
+{
+	return(Layout_Reject_Kind(house, type, pos) != AIBase::LayoutReject::NONE);
 }
 
 

@@ -135,5 +135,19 @@ int main(void)
 	std::vector<HelpRow> const obs_credits = Build_Rows(with_credits, obs);
 	Check(Find(obs_credits, "Give Credits") != nullptr && !Find(obs_credits, "Give Credits")->Available && Find(obs_credits, "Give Credits")->UnavailableReason == "Unavailable while observing", "observer marks give credits unavailable");
 
+	// Developer FPS view hotkey stays hidden unless the Developer FpsView toggle is enabled.
+	std::vector<CommandInput> with_fps = rebound;
+	with_fps.push_back({"ToggleFpsView", "Toggle FPS View", "Interface", "Toggles FPS view.", "\\", 0xDC, false});
+	SessionContext fps_off;
+	fps_off.InScenario = true;
+	fps_off.IsSkirmish = true;
+	fps_off.FpsViewAllowed = false;
+	std::vector<HelpRow> const fps_off_rows = Build_Rows(with_fps, fps_off);
+	Check(Find(fps_off_rows, "Toggle FPS View") == nullptr, "ToggleFpsView hidden when Developer FpsView toggle is off");
+	SessionContext fps_on = fps_off;
+	fps_on.FpsViewAllowed = true;
+	std::vector<HelpRow> const fps_on_rows = Build_Rows(with_fps, fps_on);
+	Check(Find(fps_on_rows, "Toggle FPS View") != nullptr && Find(fps_on_rows, "Toggle FPS View")->Available, "ToggleFpsView available when Developer FpsView toggle is on");
+
 	return Failures == 0 ? 0 : 1;
 }

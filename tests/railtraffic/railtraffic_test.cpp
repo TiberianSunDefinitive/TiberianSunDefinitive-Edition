@@ -450,11 +450,284 @@ void Test_Tokyo_Train_Type_Selection(void)
 	Check(Infer_Consist_Style(frt.Cars) == ConsistStyle::Freight, "infers Freight consist from CargoCar roster");
 	Check(Infer_Consist_Style(mix.Cars) == ConsistStyle::MixedSupply, "infers MixedSupply consist from combined roster");
 	Check(std::strcmp(Tokyo_Train_Type_Name(CarKind::Locomotive, ConsistStyle::Passenger), "JPEMU1") == 0, "Tokyo passenger loco is JPEMU1");
+	Check(std::strcmp(Tokyo_Train_Type_Name(CarKind::CommuterLoco, ConsistStyle::Passenger), "JPLOC1") == 0, "Tokyo regional commuter loco is JPLOC1");
 	Check(std::strcmp(Tokyo_Train_Type_Name(CarKind::TrainCar, ConsistStyle::Passenger), "JPEMU2") == 0, "Tokyo passenger coach is JPEMU2");
 	Check(std::strcmp(Tokyo_Train_Type_Name(CarKind::Locomotive, ConsistStyle::MixedSupply), "JPEXP1") == 0, "Tokyo express loco is JPEXP1");
 	Check(std::strcmp(Tokyo_Train_Type_Name(CarKind::TrainCar, ConsistStyle::MixedSupply), "JPEXP2") == 0, "Tokyo express coach is JPEXP2");
-	Check(std::strcmp(Tokyo_Train_Type_Name(CarKind::Locomotive, ConsistStyle::Freight), "JPLOC1") == 0, "Tokyo freight loco is JPLOC1");
-	Check(std::strcmp(Tokyo_Train_Type_Name(CarKind::CargoCar, ConsistStyle::Freight), "JPFRTC") == 0, "Tokyo freight car is JPFRTC");
+	// R-06: JPFRTL, JPFRTC, JPFRTT properly wired for JR Freight.
+	Check(std::strcmp(Tokyo_Train_Type_Name(CarKind::Locomotive, ConsistStyle::Freight), "JPFRTL") == 0, "Tokyo freight loco is JPFRTL (R-06)");
+	Check(std::strcmp(Tokyo_Train_Type_Name(CarKind::CargoCar, ConsistStyle::Freight), "JPFRTC") == 0, "Tokyo freight container car is JPFRTC");
+	Check(std::strcmp(Tokyo_Train_Type_Name(CarKind::TankerCar, ConsistStyle::Freight), "JPFRTT") == 0, "Tokyo freight tank car is JPFRTT (R-06)");
+
+	// Tokyo JR Plan_Consist includes TankerCar (JPFRTT) in freight consists while non-Tokyo remains unchanged.
+	ConsistPlan const jr_frt = Plan_Consist(0, 1, true);
+	bool jr_has_tanker = false;
+	for (CarKind k : jr_frt.Cars) {
+		if (k == CarKind::TankerCar) jr_has_tanker = true;
+	}
+	Check(jr_frt.Style == ConsistStyle::Freight && jr_has_tanker, "Tokyo JR freight consist includes JPFRTT TankerCar (R-06)");
+
+	// R-06: TokyoFreight monorail consists have ZERO JPLOC1 twin-rail contamination (TKCOMM/TKMAINT + TKCONT/TKTANK + TKARMD).
+	bool monorail_pure = true;
+	bool saw_tkcomm = false;
+	bool saw_tkmaint = false;
+	bool saw_tkarmd = false;
+	for (int cnt = 0; cnt < 4; ++cnt) {
+		ConsistPlan const mf = Plan_Urban_Consist(2, cnt);
+		if (mf.Style != ConsistStyle::TokyoFreight) monorail_pure = false;
+		for (CarKind k : mf.Cars) {
+			char const * nm = Tokyo_Train_Type_Name(k, mf.Style);
+			if (nm[0] != 'T' || nm[1] != 'K') monorail_pure = false;
+			if (std::strcmp(nm, "TKCOMM") == 0) saw_tkcomm = true;
+			if (std::strcmp(nm, "TKMAINT") == 0) saw_tkmaint = true;
+			if (std::strcmp(nm, "TKARMD") == 0) saw_tkarmd = true;
+		}
+	}
+	Check(monorail_pure && saw_tkcomm && saw_tkmaint && saw_tkarmd,
+		"TokyoFreight monorail uses TKCOMM/TKMAINT + TKCONT/TKTANK + TKARMD with zero JPLOC1 contamination");
+
+	// Gauge-pure inspection consists (Doctor Yellow on monorail, JR railcar on twin-rail).
+	ConsistPlan const dy = Plan_Inspection_Consist(true, RailNetwork::Gauge::Monorail);
+	ConsistPlan const jr_insp = Plan_Inspection_Consist(true, RailNetwork::Gauge::TwinRail);
+	Check(dy.Style == ConsistStyle::TokyoMaint && std::strcmp(Tokyo_Train_Type_Name(dy.Cars[0], dy.Style), "TKMAINT") == 0,
+		"monorail inspection run dispatches TKMAINT Doctor Yellow");
+	Check(jr_insp.Style == ConsistStyle::Freight && std::strcmp(Tokyo_Train_Type_Name(jr_insp.Cars[0], jr_insp.Style), "JPLOC1") == 0,
+		"twin-rail inspection run stays gauge-pure JR (JPLOC1)");
+}
+
+
+void Test_3D_Graph_Crossings_Switches_And_N04_N05(void)
+{
+	// N-05: MonorailSlopes exact 2-bit masks (ramp 0/2 = EW, ramp 1/3 = NS).
+	std::uint8_t const ew_mask = static_cast<std::uint8_t>((1u << 2) | (1u << 6));
+	std::uint8_t const ns_mask = static_cast<std::uint8_t>((1u << 0) | (1u << 4));
+	Check(RailNetwork::Monorail_Slope_Allowed_Dirs(0) == ew_mask && RailNetwork::Monorail_Slope_Allowed_Dirs(2) == ew_mask,
+		"MonorailSlopes ramps 0 and 2 use exact EW 2-bit mask (N-05)");
+	Check(RailNetwork::Monorail_Slope_Allowed_Dirs(1) == ns_mask && RailNetwork::Monorail_Slope_Allowed_Dirs(3) == ns_mask,
+		"MonorailSlopes ramps 1 and 3 use exact NS 2-bit mask (N-05)");
+
+	// N-04: Monorail seeding ONLY from ERAIL* and Sets 215..220; NEVER Style D Sets 221..222 unless connected to ERAIL*.
+	Check(RailNetwork::Is_Monorail_Only_Tunnel_Further(HalfCliff::FURTHER_ERAIL_TUNA_MAX)
+		&& RailNetwork::Is_Monorail_Only_Tunnel_Further(HalfCliff::FURTHER_ERAIL_TUNC_HALF),
+		"RTUNA..C / HRTUNA..C (Sets 215..220) seed monorail trough (N-04)");
+	Check(!RailNetwork::Is_Monorail_Only_Tunnel_Further(HalfCliff::FURTHER_TOKYO_RAIL_TUN_MAX)
+		&& !RailNetwork::Is_Monorail_Only_Tunnel_Further(HalfCliff::FURTHER_TOKYO_RAIL_TUN_HALF),
+		"Style D TKTUND / HKTUND (Sets 221..222) do NOT seed monorail trough (N-04)");
+
+	// 3D (Cell, Layer) graph: ground JR line with Style D tunnel passing directly underneath a +4 ERAILM monorail viaduct!
+	RailNetwork::Graph3D g3;
+	g3.Resize(30, 30);
+	for (int y = 3; y <= 26; ++y) {
+		for (int x = 3; x <= 26; ++x) {
+			g3.Set_Playable(x, y);
+		}
+	}
+	// Ground JR twin-rail NS along x=15 (height 0, Style D tunnel jump 10->16, NO monorail seed).
+	for (int y = 0; y <= 10; ++y) {
+		std::uint8_t aux = (y == 10) ? RailNetwork::AUX_TUNNEL_MOUTH : RailNetwork::AUX_NONE;
+		g3.Set_Node(15, y, RailNetwork::Layer::Ground, CELL_RAIL | CELL_STRAIGHT, ns_mask, 0, true, aux);
+	}
+	for (int y = 16; y <= 29; ++y) {
+		std::uint8_t aux = (y == 16) ? RailNetwork::AUX_TUNNEL_MOUTH : RailNetwork::AUX_NONE;
+		g3.Set_Node(15, y, RailNetwork::Layer::Ground, CELL_RAIL | CELL_STRAIGHT, ns_mask, 0, true, aux);
+	}
+	g3.Tunnels.push_back({ { 15, 10, RailNetwork::Layer::Ground }, { 15, 16, RailNetwork::Layer::Ground } });
+
+	// Elevated +4 ERAILM monorail EW along y=8 (Layer::Max, world height +4, AUX_MONORAIL_SEED) crossing OVER x=15!
+	for (int x = 0; x <= 29; ++x) {
+		g3.Set_Node(x, 8, RailNetwork::Layer::Max, CELL_RAIL | CELL_BRIDGE_DECK | CELL_STRAIGHT, ew_mask, 4, true, RailNetwork::AUX_MONORAIL_SEED);
+	}
+
+	std::vector<CorridorDef> const stacked = Discover_Corridors(g3);
+	Check(stacked.size() == 2u, "3D graph separates ground JR track under +4 ERAILM viaduct into 2 independent corridors");
+	if (stacked.size() == 2u) {
+		bool found_jr = false, found_mono = false;
+		for (CorridorDef const & c : stacked) {
+			if (c.Gauge == RailNetwork::Gauge::TwinRail && c.NodeLayers[0] == RailNetwork::Layer::Ground) found_jr = true;
+			if (c.Gauge == RailNetwork::Gauge::Monorail && c.NodeLayers[0] == RailNetwork::Layer::Max) found_mono = true;
+		}
+		Check(found_jr && found_mono, "Style D JR line stays TwinRail while overhead ERAILM viaduct classifies as Monorail (N-04)");
+	}
+
+	// R-07: X-crossing (24 / TRACKS13) + Y-switch (27) + depot spur + buffer stop (34) do NOT abort corridors!
+	RailNetwork::Graph3D gx;
+	gx.Resize(30, 30);
+	for (int y = 3; y <= 26; ++y) {
+		for (int x = 3; x <= 26; ++x) {
+			gx.Set_Playable(x, y);
+		}
+	}
+	// EW mainline at y=15 with X-crossing at (15,15) and Y-switch at (10,15) branching to SE depot spur ending in buffer at (12,17).
+	std::uint8_t const ysw27 = ElevRail::Track_Allowed_Dirs(OVERLAY_ELEVRAIL_MAX, 27);
+	std::uint8_t const diag_se = static_cast<std::uint8_t>((1u << 3) | (1u << 7));
+	std::uint8_t const buf_e = ElevRail::Track_Allowed_Dirs(OVERLAY_ELEVRAIL_MAX, 34);
+	for (int x = 0; x <= 29; ++x) {
+		if (x == 15) {
+			gx.Set_Node(x, 15, RailNetwork::Layer::Ground, CELL_RAIL | CELL_X_CROSSING, 0x55u, 0, true);
+		} else if (x == 10) {
+			gx.Set_Node(x, 15, RailNetwork::Layer::Ground, CELL_RAIL | CELL_Y_SWITCH, ysw27, 0, true);
+		} else {
+			gx.Set_Node(x, 15, RailNetwork::Layer::Ground, CELL_RAIL | CELL_STRAIGHT, ew_mask, 0, true);
+		}
+	}
+	// Depot spur off Y-switch (10,15) -> (11,16) -> (12,17) buffer.
+	gx.Set_Node(11, 16, RailNetwork::Layer::Ground, CELL_RAIL, diag_se, 0, true);
+	gx.Set_Node(12, 17, RailNetwork::Layer::Ground, CELL_RAIL | CELL_BUFFER_STOP, static_cast<std::uint8_t>(1u << 7), 0, true);
+	(void)buf_e;
+	// Perpendicular NS mainline at x=15 crossing through (15,15).
+	for (int y = 0; y <= 29; ++y) {
+		if (y != 15) {
+			gx.Set_Node(15, y, RailNetwork::Layer::Ground, CELL_RAIL | CELL_STRAIGHT, ns_mask, 0, true);
+		}
+	}
+
+	std::vector<CorridorDef> const xcors = Discover_Corridors(gx);
+	Check(xcors.size() == 2u, "discovers both perpendicular mainlines across X-crossing without aborting on Y-switch/buffer spur (R-07)");
+	if (xcors.size() == 2u) {
+		Check(!xcors[0].XCrossings.empty() && !xcors[1].XCrossings.empty(), "records X-crossing diamond index on both crossing corridors");
+	}
+	std::vector<DiamondClaim> claims;
+	Check(Try_Claim_Diamond(Point{ 15, 15 }, 0, 101, claims), "first train claims X-crossing diamond atomically");
+	Check(!Try_Claim_Diamond(Point{ 15, 15 }, 1, 202, claims), "second train is denied contested X-crossing diamond");
+	Check(Try_Claim_Diamond(Point{ 15, 15 }, 0, 101, claims), "owning train retains X-crossing diamond claim");
+}
+
+
+void Test_ABS_Dwell_YieldTicks_S1_And_UrbanDirector_Save(void)
+{
+	// 1. 3-aspect local ABS (D5 / Rule S4: <= 8 cells/block).
+	Check(ABS_BLOCK_LEN_CELLS <= 10, "ABS block length stays <= 10 cells (Rule S4 local-only)");
+	std::vector<std::uint8_t> occ(5, 0u);
+	occ[2] = 1u;
+	Check(Compute_Local_Block_Aspect(0, 5, false, true, occ, false) == ABS_ASPECT_AMBER, "ABS shows Amber 2 blocks upstream of occupied block");
+	Check(Compute_Local_Block_Aspect(1, 5, false, true, occ, false) == ABS_ASPECT_RED, "ABS shows Red 1 block upstream of occupied block");
+	Check(Compute_Local_Block_Aspect(3, 5, false, true, occ, false) == ABS_ASPECT_GREEN, "ABS shows Green ahead of clear blocks");
+	Check(Compute_Local_Block_Aspect(2, 5, false, true, occ, true) == ABS_ASPECT_RED, "wayside JPRC05 aspect is Red on occupied block");
+	Check(Compute_Local_Block_Aspect(1, 5, false, true, occ, true) == ABS_ASPECT_AMBER, "wayside JPRC05 aspect is Amber adjacent to occupied block");
+	Check(Compute_Local_Block_Aspect(4, 5, false, true, occ, true) == ABS_ASPECT_GREEN, "wayside JPRC05 aspect is Green two blocks away (S4)");
+
+	// 2. Station dwell eligibility & grade-crossing tail validation.
+	Check(Should_Dwell_At_Station(ConsistStyle::Passenger, CarKind::Locomotive, false), "commuter JPEMU dwells at regular station");
+	Check(Should_Dwell_At_Station(ConsistStyle::TokyoCommuter, CarKind::CommuterLoco, false), "commuter TKCOMM dwells at regular station");
+	Check(!Should_Dwell_At_Station(ConsistStyle::TokyoExpress, CarKind::ExpressLoco, false), "express TKSHNK skips non-terminal station");
+	Check(Should_Dwell_At_Station(ConsistStyle::TokyoExpress, CarKind::ExpressLoco, true), "express TKSHNK dwells at TKTERM terminal");
+	Check(!Should_Dwell_At_Station(ConsistStyle::Freight, CarKind::Locomotive, true), "freight passes through terminals without dwelling");
+
+	CorridorDef dwell_cor;
+	dwell_cor.Kind = CorridorKind::Mainline;
+	for (int x = 0; x < 20; ++x) dwell_cor.Nodes.push_back({ x, 10 });
+	dwell_cor.Crossings = { 8 };
+	Check(Tail_Blocks_Crossing(dwell_cor, 10, true, 4), "rejects station dwell when 4-car consist tail straddles crossing at node 8");
+	Check(!Tail_Blocks_Crossing(dwell_cor, 15, true, 4), "allows station dwell when 4-car consist tail clears crossing at node 8");
+
+	// 3. YieldTicks anti-grief escalation (G-01) & Tokyo default BrakeForHeavy (D2).
+	Check(Resolve_Collision_Policy(false, -1, -1, true) == CollisionPolicy::BrakeForHeavy,
+		"Tokyo defaults to BrakeForHeavy when theater/map unset (D2)");
+	Check(Resolve_Collision_Policy(false, -1, 0, true) == CollisionPolicy::Crush,
+		"explicit map BrakeForHeavy=no overrides Tokyo default");
+
+	int horns = 0;
+	Check(Evaluate_Yield_Escalation(0, horns, false) == YieldAction::PoliteHoldHorn && horns == 1, "tick 0 sounds 1st polite horn");
+	Check(Evaluate_Yield_Escalation(75, horns, false) == YieldAction::PoliteHoldHorn && horns == 2, "tick 75 sounds 2nd polite horn");
+	Check(Evaluate_Yield_Escalation(140, horns, false) == YieldAction::PoliteHold && horns == 2, "polite phase caps at max 2 horns");
+	Check(Evaluate_Yield_Escalation(150, horns, false) == YieldAction::ScatterNudge, "tick 150 escalates to gentle off-track Scatter nudge");
+	Check(Evaluate_Yield_Escalation(450, horns, true) == YieldAction::RetireClean, "tick 450 retires cleanly when unseen");
+	Check(Evaluate_Yield_Escalation(450, horns, false) == YieldAction::BumperPush, "tick 450 triggers bounded Slow Bumper Push (15 dmg/15t)");
+	Check(Evaluate_Yield_Escalation(455, horns, false) == YieldAction::PoliteHold, "bumper push holds between 15-tick intervals");
+	Check(Evaluate_Yield_Escalation(465, horns, false) == YieldAction::BumperPush, "bumper push fires again at +15 ticks");
+	Check(Evaluate_Yield_Escalation(900, horns, false) == YieldAction::RetireClean, "tick 900 auto-retires so crossings never lock forever");
+
+	// 4. Rule S1 (L-4): cloaked/stealthed vehicles are strictly invisible to BrakeForHeavy and Crush.
+	ObstacleProbe cloaked_heavy{ true, false, false, false, false, 1, true };
+	ObstacleProbe cloaked_impact{ true, false, false, false, false, 0, true };
+	Check(Evaluate_Collision(CollisionPolicy::BrakeForHeavy, cloaked_heavy) == CollisionAction::None,
+		"Rule S1: BrakeForHeavy ignores cloaked/stealthed heavy unit");
+	Check(Evaluate_Collision(CollisionPolicy::Crush, cloaked_impact) == CollisionAction::None,
+		"Rule S1: Crush policy ignores cloaked/stealthed unit");
+
+	// 5. T-02 dynamic crossing tail & direct corridor path steps (-75% A*).
+	Check(Dynamic_Crossing_Tail_Cells(5) == 6, "5-car consist holds crossing warning for 6 tail cells (T-02)");
+	Check(Is_Crossing_In_Warning_Window(-5, 5), "crossing stays warned while 5th car clears road (T-02)");
+	Check(!Is_Crossing_In_Warning_Window(-7, 5), "crossing clears once 5-car tail is fully clear");
+
+	CorridorDef path_cor;
+	path_cor.Kind = CorridorKind::Mainline;
+	path_cor.Nodes = { { 0, 5 }, { 1, 5 }, { 2, 5 }, { 8, 5 }, { 9, 5 } };	// Tunnel jump 2->8
+	int steps[8] = {};
+	int const sc = Build_Corridor_Path_Steps(path_cor, 0, 4, true, steps, 8);
+	Check(sc == 4 && steps[0] == 2 && steps[1] == 2 && steps[2] == PATH_STEP_TUNNEL && steps[3] == 2,
+		"Build_Corridor_Path_Steps emits exact FacingType steps including tunnel jump");
+
+	// 6. SaveStamps::Urban_Director round-trip + legacy backward-compatible load.
+	Check(SaveStamps::Urban_Director == 0x00027Au, "SaveStamps::Urban_Director is 0x00027A");
+	DirectorState src;
+	src.Active = true;
+	src.Policy = CollisionPolicy::BrakeForHeavy;
+	src.TickCount = 777;
+	CorridorRuntime cr;
+	cr.Def.Kind = CorridorKind::Mainline;
+	cr.Def.Gauge = RailNetwork::Gauge::Monorail;
+	cr.Def.Nodes = { { 0, 5 }, { 1, 5 }, { 2, 5 } };
+	cr.Def.NodeLayers = { RailNetwork::Layer::Max, RailNetwork::Layer::Max, RailNetwork::Layer::Max };
+	cr.Def.XCrossings = { 1 };
+	cr.ServiceState = CorridorServiceState::InspectPending;
+	cr.DisruptionTicks = 120;
+	cr.InspectTrainLocoID = 55;
+	src.Corridors.push_back(cr);
+
+	ActiveTrainState tr;
+	tr.Phase = TrainPhase::Dwelling;
+	tr.CorridorIdx = 0;
+	tr.Style = ConsistStyle::TokyoCommuter;
+	tr.LocoID = 55;
+	tr.CarIDs = { 55, 56 };
+	tr.PlannedCars = { CarKind::CommuterLoco, CarKind::CommuterCoach };
+	tr.YieldTicks = 180;
+	tr.YieldHornCount = 2;
+	tr.DwellTicks = 45;
+	tr.LastStationNodeIdx = 1;
+	tr.HaltedForSignal = true;
+	tr.UnderAttackSkipStop = true;
+	tr.IsInspectionRun = true;
+	src.Trains.push_back(tr);
+
+	StabledTrain st;
+	st.CorridorIdx = 0;
+	st.DepotNodeIdx = 1;
+	st.Forward = false;
+	st.Style = ConsistStyle::TokyoExpress;
+	st.PlannedCars = { CarKind::ExpressLoco, CarKind::CommuterCoach };
+	st.ReadyTick = 1200;
+	src.Stabled.push_back(st);
+
+	unsigned int const crc_src = Compute_State_CRC(src);
+	std::vector<std::uint8_t> modern_bytes;
+	MemoryStream mw(false, modern_bytes);
+	Serialize_State(mw, src, true);
+	DirectorState modern_dst;
+	MemoryStream mr(true, modern_bytes);
+	Serialize_State(mr, modern_dst, true);
+	Check(!mr.Failed() && mr.Bytes_Read() == modern_bytes.size()
+		&& Compute_State_CRC(modern_dst) == crc_src
+		&& modern_dst.Corridors[0].ServiceState == CorridorServiceState::InspectPending
+		&& modern_dst.Corridors[0].Def.Gauge == RailNetwork::Gauge::Monorail
+		&& modern_dst.Trains[0].YieldTicks == 180
+		&& modern_dst.Trains[0].DwellTicks == 45
+		&& modern_dst.Stabled.size() == 1u && modern_dst.Stabled[0].Style == ConsistStyle::TokyoExpress,
+		"SaveStamps::Urban_Director round-trip preserves CorridorServiceState, ABS/dwell/yield, Gauge, Stabled, and CRC");
+
+	// Legacy save compatibility (<= Turns_Posts_Pads): include_urban_director = false.
+	std::vector<std::uint8_t> legacy_bytes;
+	MemoryStream lw(false, legacy_bytes);
+	Serialize_State(lw, src, false);
+	DirectorState legacy_dst;
+	MemoryStream lr(true, legacy_bytes);
+	Serialize_State(lr, legacy_dst, false);
+	Check(!lr.Failed() && lr.Bytes_Read() == legacy_bytes.size()
+		&& legacy_dst.Corridors[0].ServiceState == CorridorServiceState::Normal
+		&& legacy_dst.Trains[0].YieldTicks == 0
+		&& legacy_dst.Stabled.empty(),
+		"legacy save (< Urban_Director) loads cleanly with safe defaults");
 }
 
 
@@ -609,6 +882,246 @@ void Test_Engine_Integration_Contracts(void)
 		"drive.cpp blocks trains from stacking onto cells occupied by stationary trains");
 	Check(rail_cpp.find("Corridor_Has_Preplaced_Train(") != std::string::npos,
 		"railtraffic.cpp skips ambient corridors hosting pre-existing scripted map trains");
+	Check(rail_cpp.find("UrbanDirector::Post_Crossing_Warning(") != std::string::npos
+		&& rail_cpp.find("UrbanDirector::Post_Transit_Arrival(") != std::string::npos,
+		"railtraffic.cpp posts crossing warnings and station transit arrivals to UrbanDirector");
+
+	std::string const scen_cpp = Read_Source_File("code/scenario.cpp");
+	std::string const lp_cpp = Read_Source_File("code/liveplayfield.cpp");
+	std::string const amb_cpp = Read_Source_File("code/ambience.cpp");
+	std::string const sfx_cpp = Read_Source_File("code/shaderfx.cpp");
+	Check(scen_cpp.find("RailTraffic::Post_Load();") != std::string::npos,
+		"scenario.cpp calls RailTraffic::Post_Load() after UrbanDirector::Post_Load()");
+	Check(lp_cpp.find("RailTraffic::Keep()") != std::string::npos,
+		"liveplayfield.cpp includes RailTraffic::Keep() in DetailSnapshot::Modules");
+	Check(amb_cpp.find("#include \"shaderfx.h\"") == std::string::npos
+		&& amb_cpp.find("UrbanDirector::Set_Crossing_Event_Sink(") != std::string::npos
+		&& amb_cpp.find("Tky_FumikiriBell") != std::string::npos
+		&& amb_cpp.find("Tky_TrainHornElec") != std::string::npos
+		&& amb_cpp.find("Tky_StationChime") != std::string::npos
+		&& amb_cpp.find("Tky_MaglevStop") != std::string::npos
+		&& amb_cpp.find("Scan_Crossing_Bells(") != std::string::npos
+		&& amb_cpp.find("CROSSWALK_CHIME_INTERSECTION_TICKS = 60") != std::string::npos
+		&& amb_cpp.find("UrbanDirector::Active_Crowd_Density_Percent()") != std::string::npos
+		&& amb_cpp.find("JPFRTL") != std::string::npos && amb_cpp.find("JPFRTT") != std::string::npos,
+		"ambience.cpp wires Tky_MaglevStop, sustained fumikiri bell, 60t crosswalk throttle, and crowd urban modulation");
+	Check(sfx_cpp.find("UrbanDirector::Get_Presentation_Snapshot()") != std::string::npos
+		&& sfx_cpp.find("TKAN_XING") != std::string::npos
+		&& sfx_cpp.find("TKAN_XINGD") != std::string::npos
+		&& sfx_cpp.find("Rail_Sim_Seconds(") != std::string::npos
+		&& sfx_cpp.find("TrafficSignal::Mode::RAIL_BLOCK") != std::string::npos
+		&& sfx_cpp.find("Crossing_Pulse_From_Warn_Frame(") != std::string::npos,
+		"shaderfx.cpp uses sim time for crossings, gates TKAN_XING/TKAN_XINGD, and blooms JPRC05 RAIL_BLOCK heads");
+
+	std::string const groundrail_cpp = Read_Source_File("code/groundrail.cpp");
+	Check(groundrail_cpp.find("Is_Multi_Track_Road_Crossing(") != std::string::npos,
+		"groundrail.cpp recognizes 1..3 consecutive multi-track crossings in GroundRail::Look");
+
+	std::string const rail_h = Read_Source_File("code/railtraffic.h");
+	Check(rail_h.find("bool Should_Avoid_Crush_Damage(UnitClass const * train, TechnoClass const * victim);") != std::string::npos
+		&& rail_h.find("bool Is_Consist_Tail_Car(int unit_id);") != std::string::npos
+		&& rail_cpp.find("bool RailTraffic::Should_Avoid_Crush_Damage(UnitClass const * train, TechnoClass const * victim)") != std::string::npos
+		&& rail_cpp.find("bool RailTraffic::Is_Consist_Tail_Car(int unit_id)") != std::string::npos,
+		"railtraffic.h/.cpp declare and implement pinned contracts Should_Avoid_Crush_Damage and Is_Consist_Tail_Car");
+
+	std::string const keep_fn = Slice_Between(rail_cpp, "std::function<void()> RailTraffic::Keep(void)", "void RailTraffic::Tick(void)");
+	Check(keep_fn.find("Rebuild_Block_Occupancy_And_Diamonds()") != std::string::npos
+		&& keep_fn.find("Rebuild_Corridor_Caches()") != std::string::npos,
+		"RailTraffic::Keep() rebuilds _BlockOccupancy and _DiamondClaims on restore");
+
+	std::string const dwell_fn = Slice_Between(rail_cpp, "void Try_Station_Dwell(", "void Tick_Train_Warnings_And_Policy(");
+	Check(dwell_fn.find("EventKind::StationChime") == std::string::npos
+		&& rail_cpp.find("Should_Emit_Departure_Chime(train.DwellTicks)") != std::string::npos,
+		"railtraffic.cpp emits StationChime on departure (DwellTicks == 20) instead of arrival");
+
+	std::string const policy_fn = Slice_Between(rail_cpp, "void Tick_Train_Warnings_And_Policy(", "void Tick_Active_Trains(");
+	Check(policy_fn.find("abs_hazard_dist <= 1") != std::string::npos
+		&& policy_fn.find("Approach_Brake_Speed_Cap(") != std::string::npos,
+		"railtraffic.cpp enforces dist<=1 Red ABS hard halt and smooth 4-cell braking curve");
+}
+
+
+void Test_Wave3B_Contracts_ABS_Layers_Braking_Chime_And_Diurnal(void)
+{
+	// 1. Pinned contract policy: Should_Avoid_Crush_Damage_Policy.
+	Check(!Should_Avoid_Crush_Damage_Policy(false, CollisionPolicy::BrakeForHeavy, true, true, true),
+		"Should_Avoid_Crush_Damage stays false when director is inactive (Classic/Campaign/WDT isolation)");
+	Check(!Should_Avoid_Crush_Damage_Policy(true, CollisionPolicy::Crush, true, true, true),
+		"Should_Avoid_Crush_Damage stays false under Crush policy");
+	Check(Should_Avoid_Crush_Damage_Policy(true, CollisionPolicy::BrakeForHeavy, true, false, false),
+		"Should_Avoid_Crush_Damage protects cloaked/stealthed unit under BrakeForHeavy (Rule S1)");
+	Check(Should_Avoid_Crush_Damage_Policy(true, CollisionPolicy::BrakeForHeavy, false, true, false),
+		"Should_Avoid_Crush_Damage protects heavy non-crushable vehicle under BrakeForHeavy");
+	Check(Should_Avoid_Crush_Damage_Policy(true, CollisionPolicy::BrakeForHeavy, false, false, true),
+		"Should_Avoid_Crush_Damage protects MCV/harvester under BrakeForHeavy");
+	Check(!Should_Avoid_Crush_Damage_Policy(true, CollisionPolicy::BrakeForHeavy, false, false, false),
+		"Should_Avoid_Crush_Damage allows normal crush on uncloaked crushable units");
+
+	// 2. Pinned contract helper: Is_Consist_Tail_Car_In_State.
+	DirectorState st;
+	st.Active = false;
+	ActiveTrainState tr;
+	tr.Phase = TrainPhase::Cruising;
+	tr.CorridorIdx = 0;
+	tr.LocoID = 10;
+	tr.CarIDs = { 10, 11, 12 };
+	st.Trains.push_back(tr);
+	Check(!Is_Consist_Tail_Car_In_State(st, 12), "Is_Consist_Tail_Car returns false when director is inactive");
+	st.Active = true;
+	Check(!Is_Consist_Tail_Car_In_State(st, 10) && !Is_Consist_Tail_Car_In_State(st, 11) && Is_Consist_Tail_Car_In_State(st, 12),
+		"Is_Consist_Tail_Car identifies only the rearmost car of a multi-car consist");
+	ActiveTrainState solo;
+	solo.Phase = TrainPhase::Cruising;
+	solo.LocoID = 20;
+	solo.CarIDs = { 20 };
+	st.Trains.push_back(solo);
+	Check(Is_Consist_Tail_Car_In_State(st, 20), "Is_Consist_Tail_Car returns true for a solo railcar");
+	OrphanGroup og;
+	og.CarIDs = { 30, 31 };
+	st.Orphans.push_back(og);
+	Check(!Is_Consist_Tail_Car_In_State(st, 30) && Is_Consist_Tail_Car_In_State(st, 31),
+		"Is_Consist_Tail_Car identifies tail car of an orphaned consist segment");
+
+	// 3. Layer- & direction-aware Query_Block_Aspect_At helpers.
+	CorridorRuntime elevated_mono;
+	elevated_mono.Def.Kind = CorridorKind::Mainline;
+	elevated_mono.Def.Gauge = RailNetwork::Gauge::Monorail;
+	for (int x = 0; x < 30; ++x) {
+		elevated_mono.Def.Nodes.push_back({ x, 10 });
+		elevated_mono.Def.NodeLayers.push_back(RailNetwork::Layer::Max);
+	}
+	CorridorRuntime ground_ew;
+	ground_ew.Def.Kind = CorridorKind::Mainline;
+	ground_ew.Def.Gauge = RailNetwork::Gauge::TwinRail;
+	for (int x = 0; x < 30; ++x) {
+		ground_ew.Def.Nodes.push_back({ x, 10 });
+		ground_ew.Def.NodeLayers.push_back(RailNetwork::Layer::Ground);
+	}
+	CorridorRuntime ground_ns;
+	ground_ns.Def.Kind = CorridorKind::Mainline;
+	ground_ns.Def.Gauge = RailNetwork::Gauge::TwinRail;
+	for (int y = 0; y < 30; ++y) {
+		ground_ns.Def.Nodes.push_back({ 12, y });
+		ground_ns.Def.NodeLayers.push_back(RailNetwork::Layer::Ground);
+	}
+
+	// Signal next to elevated-only corridor binds to nothing (zero monorail bleed).
+	std::vector<CorridorRuntime> only_elev = { elevated_mono };
+	int bound_ci = -1, bound_ni = -1;
+	Check(!Find_Closest_Ground_Corridor_Node(only_elev, Point{ 12, 11 }, WaysideSignalAxis::AlongX, bound_ci, bound_ni),
+		"ground wayside signal ignores overhead Layer::Max monorail corridor");
+
+	// With stacked monorail + EW ground + NS ground, JPRC05 (AlongX) binds to EW ground and JPRC05B (AlongY) to NS ground.
+	std::vector<CorridorRuntime> stacked = { elevated_mono, ground_ew, ground_ns };
+	Check(Find_Closest_Ground_Corridor_Node(stacked, Point{ 12, 11 }, WaysideSignalAxis::AlongX, bound_ci, bound_ni)
+		&& bound_ci == 1 && bound_ni == 12,
+		"JPRC05 (AlongX) binds strictly to EW Layer::Ground corridor, ignoring overhead monorail and NS track");
+	Check(Find_Closest_Ground_Corridor_Node(stacked, Point{ 13, 10 }, WaysideSignalAxis::AlongY, bound_ci, bound_ni)
+		&& bound_ci == 2 && bound_ni == 10,
+		"JPRC05B (AlongY) binds strictly to NS Layer::Ground corridor");
+
+	// Direction-aware wayside aspect at node 10 on ground_ew (length 30):
+	std::vector<ActiveTrainState> dir_trains(1);
+	dir_trains[0].Phase = TrainPhase::Cruising;
+	dir_trains[0].CorridorIdx = 1;
+	dir_trains[0].Forward = true;
+	dir_trains[0].CarIDs = { 1, 2, 3 };	// 3-car consist (span = 2)
+	std::vector<int> no_hazards;
+
+	dir_trains[0].LocoNodeIdx = 6;		// Approaching signal at node 10 from behind (sdist = -4)
+	Check(Compute_Wayside_Directional_Aspect(ground_ew.Def, 10, dir_trains, 1, no_hazards) == ABS_ASPECT_GREEN,
+		"wayside signal stays Green while train approaches from behind into clear block");
+	dir_trains[0].LocoNodeIdx = 12;		// Just passed signal (sdist = +2, inside [0..8])
+	Check(Compute_Wayside_Directional_Aspect(ground_ew.Def, 10, dir_trains, 1, no_hazards) == ABS_ASPECT_RED,
+		"wayside signal snaps Red once train passes into protected block [0..8]");
+	dir_trains[0].LocoNodeIdx = 22;		// Head at +12, tail at +10 (in Amber block [9..16])
+	Check(Compute_Wayside_Directional_Aspect(ground_ew.Def, 10, dir_trains, 1, no_hazards) == ABS_ASPECT_AMBER,
+		"wayside signal clears to Amber when train tail enters next block [9..16]");
+	dir_trains[0].LocoNodeIdx = 29;		// Head at +19, tail at +17 (> 16 cells past)
+	Check(Compute_Wayside_Directional_Aspect(ground_ew.Def, 10, dir_trains, 1, no_hazards) == ABS_ASPECT_GREEN,
+		"wayside signal returns to Green once train clears 2 blocks ahead");
+	// Reverse direction check: train moving reverse approaches node 10 from node 14 (sdist = -4 -> Green), passes to node 8 (sdist = +2 -> Red).
+	dir_trains[0].Forward = false;
+	dir_trains[0].LocoNodeIdx = 14;
+	Check(Compute_Wayside_Directional_Aspect(ground_ew.Def, 10, dir_trains, 1, no_hazards) == ABS_ASPECT_GREEN,
+		"reverse train approaching signal from behind sees Green");
+	dir_trains[0].LocoNodeIdx = 8;
+	Check(Compute_Wayside_Directional_Aspect(ground_ew.Def, 10, dir_trains, 1, no_hazards) == ABS_ASPECT_RED,
+		"reverse train passing signal snaps aspect Red");
+
+	// 4. Departure chime timing (DwellTicks == 20) & smooth 4-cell braking curve.
+	Check(STATION_DEPARTURE_CHIME_TICKS == 20
+		&& Should_Emit_Departure_Chime(20)
+		&& !Should_Emit_Departure_Chime(45)
+		&& !Should_Emit_Departure_Chime(21)
+		&& !Should_Emit_Departure_Chime(19)
+		&& !Should_Emit_Departure_Chime(0),
+		"hassha StationChime triggers strictly at departure DwellTicks == 20");
+	Check(Approach_Brake_Speed_Cap(5) == 1.0
+		&& Approach_Brake_Speed_Cap(4) < 1.0
+		&& Approach_Brake_Speed_Cap(3) < Approach_Brake_Speed_Cap(4)
+		&& Approach_Brake_Speed_Cap(2) < Approach_Brake_Speed_Cap(3)
+		&& Approach_Brake_Speed_Cap(1) < Approach_Brake_Speed_Cap(2)
+		&& Approach_Brake_Speed_Cap(1) >= 0.25,
+		"Approach_Brake_Speed_Cap tapers smoothly over final 4 cells");
+
+	// 5. Diurnal rush-hour headway & fleet mix scaling.
+	Check(Diurnal_Headway_Percent(720) == 100, "clockless midday (720) keeps 100% unchanged headway");
+	Check(Diurnal_Headway_Percent(8 * 60) == 75 && Diurnal_Headway_Percent(18 * 60) == 75,
+		"morning and evening rush tighten headway to 75%");
+	Check(Diurnal_Headway_Percent(2 * 60) == 135 && Diurnal_Headway_Percent(23 * 60) == 135,
+		"night widens headway to 135%");
+	Check(Scale_Dispatch_Interval_Diurnal(1800, 100, 8 * 60) < Scale_Dispatch_Interval_Diurnal(1800, 100, 720)
+		&& Scale_Dispatch_Interval_Diurnal(1800, 100, 720) < Scale_Dispatch_Interval_Diurnal(1800, 100, 2 * 60),
+		"Scale_Dispatch_Interval_Diurnal orders rush < midday < night dispatch intervals");
+
+	int rush_commuter_express = 0, night_freight_maint = 0;
+	for (int r = 0; r < 10; ++r) {
+		int const us_rush = Diurnal_Urban_Style_Roll(8 * 60, r);
+		if (us_rush == 0 || us_rush == 1) rush_commuter_express++;
+		int const us_night = Diurnal_Urban_Style_Roll(2 * 60, r);
+		if (us_night == 2 || us_night == 4) night_freight_maint++;
+	}
+	Check(rush_commuter_express >= 7 && night_freight_maint >= 6,
+		"diurnal fleet mix favors commuter/express at rush hour and freight/maintenance at night");
+
+	// 6. Tick-0 double-horn prevention & Issue_Consist_Move waypoint lookahead guard.
+	int already_sounded = 1;
+	Check(Evaluate_Yield_Escalation(0, already_sounded, false) == YieldAction::PoliteHold && already_sounded == 1,
+		"Evaluate_Yield_Escalation suppresses duplicate tick-0 horn when horn_count == 1");
+	Check(Evaluate_Yield_Escalation(75, already_sounded, false) == YieldAction::PoliteHoldHorn && already_sounded == 2,
+		"Evaluate_Yield_Escalation still sounds 2nd polite horn at tick 75");
+
+	CorridorDef short_runway;
+	short_runway.Kind = CorridorKind::Mainline;
+	for (int x = 0; x < 40; ++x) short_runway.Nodes.push_back({ x, 10 });
+	short_runway.EntryInnerIdx = 3;
+	short_runway.ExitInnerIdx = 36;
+	int const advanced_t = Ensure_Consist_Move_Target(short_runway, 18, 20, true, 4);
+	Check(advanced_t > 20, "Ensure_Consist_Move_Target advances waypoint when runway <= car_count");
+
+	// 7. Complete CRC audit: newly covered synced fields mutate CRC.
+	DirectorState crc_s;
+	crc_s.Active = true;
+	CorridorRuntime crc_cr;
+	crc_cr.Def.Nodes = { { 0, 5 }, { 1, 5 }, { 2, 5 } };
+	crc_cr.Def.NodeLayers = { RailNetwork::Layer::Ground, RailNetwork::Layer::Ground, RailNetwork::Layer::Ground };
+	crc_cr.Def.XCrossings = { 1 };
+	crc_s.Corridors.push_back(crc_cr);
+	ActiveTrainState crc_tr;
+	crc_tr.Phase = TrainPhase::Cruising;
+	crc_tr.LastWarnedCrossingIdx = -1;
+	crc_tr.BrakeHornTimer = 0;
+	crc_s.Trains.push_back(crc_tr);
+	unsigned int const base_crc = Compute_State_CRC(crc_s);
+	crc_s.Corridors[0].Def.NodeLayers[1] = RailNetwork::Layer::Max;
+	Check(Compute_State_CRC(crc_s) != base_crc, "Compute_State_CRC covers CorridorDef::NodeLayers");
+	crc_s.Corridors[0].Def.NodeLayers[1] = RailNetwork::Layer::Ground;
+	crc_s.Corridors[0].Def.XCrossings.push_back(2);
+	Check(Compute_State_CRC(crc_s) != base_crc, "Compute_State_CRC covers CorridorDef::XCrossings");
+	crc_s.Corridors[0].Def.XCrossings.pop_back();
+	crc_s.Trains[0].BrakeHornTimer = 15;
+	Check(Compute_State_CRC(crc_s) != base_crc, "Compute_State_CRC covers ActiveTrainState::BrakeHornTimer");
 }
 
 } // namespace
@@ -624,8 +1137,11 @@ int main(void)
 	Test_Bridge_Recovery_Orphans_And_Crate_Quota();
 	Test_Serialize_RoundTrip_CRC_And_SaveStamp();
 	Test_Tokyo_Train_Type_Selection();
+	Test_3D_Graph_Crossings_Switches_And_N04_N05();
+	Test_ABS_Dwell_YieldTicks_S1_And_UrbanDirector_Save();
 	Test_Curved_Corridors_Feed_Clamp_And_Exit_Boundary();
 	Test_Engine_Integration_Contracts();
+	Test_Wave3B_Contracts_ABS_Layers_Braking_Chime_And_Diurnal();
 
 	std::printf("\nRailTrafficTest: %d assertions, %d failed\n", Assertions, Failures);
 	return(Failures == 0 ? 0 : 1);

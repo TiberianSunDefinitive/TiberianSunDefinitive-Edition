@@ -3622,6 +3622,24 @@ AutoCrush:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+AutoLog:
+  key: AutoLog
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Monitor
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: PerfMonOptions
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 AutoSave:
   key: AutoSave
   scopes:
@@ -7482,6 +7500,24 @@ CliffSet:
       source: code/isotype.cpp
       guard: null
     level: IsometricTileTypeClass
+Cliffs3D:
+  key: Cliffs3D
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: OptionsClass
+      member: Cliffs3D
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 Climb:
   key: Climb
   scopes:
@@ -8359,6 +8395,24 @@ CopyToClipboard:
       default_candidate: null
       declared_in: OptionsClass
       member: CaptureOptions
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+Corner:
+  key: Corner
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Monitor
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
       source: code/options.cpp
       guard: null
     level: OptionsClass
@@ -14786,6 +14840,24 @@ Foundation:
       source: code/terrtype.cpp
       guard: null
     level: TerrainTypeClass
+FpsView:
+  key: FpsView
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Developer
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: DevOptionsType
+      member: FpsView
+      source: code/devoptions.cpp
+      guard: null
+    level: DevOptionsType
 Fraidycat:
   key: Fraidycat
   scopes:
@@ -23629,6 +23701,24 @@ MissionTrace:
       source: code/missiontrace.cpp
       guard: null
     level: MissionTrace
+Mode:
+  key: Mode
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Monitor
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 Money:
   key: Money
   scopes:
@@ -25620,6 +25710,24 @@ OnlyThisVersion:
       source: code/shellcncnet.cpp
       guard: null
     level: CnCNetSettings
+Opacity:
+  key: Opacity
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Monitor
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 OpenTopped:
   key: OpenTopped
   scopes:
@@ -30083,6 +30191,24 @@ SavourDelay:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+Scale:
+  key: Scale
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Monitor
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 ScaleMode:
   key: ScaleMode
   scopes:
@@ -33726,6 +33852,24 @@ SpikeSpacing:
       source: code/gamemode.cpp
       guard: null
     level: OrbitalDrop
+SpikeThresholdMs:
+  key: SpikeThresholdMs
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Monitor
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 SpiralDeltaPerCoord:
   key: SpiralDeltaPerCoord
   scopes:

@@ -52,6 +52,7 @@
 #include "_rect.h"
 #include "_tooltip.h"
 #include "announceduckgame.h"
+#include "bgfxhooks.h"
 #include "ccfile.h"
 #include "cctooltip.h"
 #include "cliprecorder.h"
@@ -66,6 +67,7 @@
 #include "globals.h"
 #include "goptions.h"
 #include "hud.h"
+#include "fpscamera.h"
 #include "imagefallback.h"
 #include "liveplay.h"
 #include "misc.h"
@@ -143,6 +145,7 @@ extern	void VQA_ResumeAudio(void);
  *=============================================================================================*/
 
 static bool _AudioSuspendedOnFocusLoss = false;
+static HMONITOR _LastMoveMonitor = NULL;
 
 static void Suspend_Focus_Audio(void)
 {
@@ -174,6 +177,7 @@ void Focus_Loss(void)
 {
 	DebugString("Focus_Loss()\n");
 	ScreenCapture_Cancel_Area_Select();
+	FpsCamera::On_Focus_Loss();
 	ClipCapture_On_Focus_Change(false);
 	if (GameActive && MouseCursor != NULL) {
 		Map.Abort_Drag_Select();
@@ -408,6 +412,9 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 				ClipCapture_On_Minimized(true);
 			} else {
 				ClipCapture_On_Minimized(false);
+				if (hwnd == MainWindow) {
+					_LastMoveMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+				}
 				Video_On_Resize(LOWORD(lParam), HIWORD(lParam));
 				Video_Set_Refresh_Rate(Win_Window_Refresh_Rate(hwnd));
 				if (MouseCursor != NULL) {
@@ -417,7 +424,9 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 			break;
 
 		case WM_DISPLAYCHANGE:
+			_LastMoveMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
 			Video_Set_Refresh_Rate(Win_Window_Refresh_Rate(hwnd));
+			g_bgfxHooks.Note_Display_Change();
 			break;
 
 		case WM_CLOSE:
@@ -431,6 +440,14 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 			break;
 
 		case WM_MOVE:
+			if (hwnd == MainWindow) {
+				HMONITOR const monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+				if (monitor != _LastMoveMonitor) {
+					_LastMoveMonitor = monitor;
+					Video_Set_Refresh_Rate(Win_Window_Refresh_Rate(hwnd));
+					g_bgfxHooks.Note_Display_Change();
+				}
+			}
 			if (WindowedMode == true && MouseCursor != NULL) {
 				((WWMouseClass *)MouseCursor)->Calc_Confining_Rect();
 			}
@@ -477,6 +494,7 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 					Focus_Loss();
 					DebugString("Focus lost\n");
 				} else {
+					g_bgfxHooks.Note_Display_Change();
 					Focus_Restore();
 					DebugString("Focus gained\n");
 				}
@@ -486,6 +504,7 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 		case WM_CANCELMODE:
 			if (hwnd == MainWindow && !Spawner_Background()) {
 				ScreenCapture_Cancel_Area_Select();
+				FpsCamera::Handle_Capture_Lost();
 				if (GameActive && MouseCursor != NULL) {
 					Map.Abort_Drag_Select();
 				}
@@ -508,7 +527,11 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 
 		case WM_MOUSEWHEEL:
 			if (GameInFocus && !Spawner_Frame_Checksum() && !Overlay_Is_Active()) {
-				Game_Window_On_Mouse_Wheel(GET_WHEEL_DELTA_WPARAM(wParam));
+				if (FpsCamera::Active()) {
+					FpsCamera::Handle_Mouse_Message(WM_MOUSEWHEEL, 0, 0, GET_WHEEL_DELTA_WPARAM(wParam));
+				} else {
+					Game_Window_On_Mouse_Wheel(GET_WHEEL_DELTA_WPARAM(wParam));
+				}
 			}
 			break;
 

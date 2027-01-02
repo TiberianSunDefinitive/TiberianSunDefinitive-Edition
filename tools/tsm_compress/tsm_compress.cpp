@@ -844,7 +844,7 @@ bool Transcode_One(fs::path const & in_path, fs::path const & out_path, fs::path
 
 	std::vector<uint8_t> bc7_chains[4];
 	for (int k = 0; k < num_maps; ++k) {
-		Encode_Mip_Chain_Bc7(rgba_chains[k].data(), tex_w, tex_h, k == 1, threads, bc7_chains[k]);
+		Encode_Mip_Chain_Bc7(rgba_chains[k].data(), tex_w, tex_h, k >= 1, threads, bc7_chains[k]);
 	}
 	if (has_night) {
 		Encode_Mip_Chain_Bc7(rgba_chains[3].data(), tex_w, tex_h, false, threads, bc7_chains[3]);

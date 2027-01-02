@@ -19,11 +19,16 @@
 #include "always.h"
 
 #include "combatfx.h"
+#include "vfxdemo.h"
 
 #include "_map.h"
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "aircraft.h"
+#include "airctype.h"
+#include "animtype.h"
+#include "badlandsfloodruntime.h"
 #include "bgfxbackend.h"
 #include "building.h"
 #include "builtype.h"
@@ -37,6 +42,7 @@
 #include "gpucfx.h"
 #include "gpupost.h"
 #include "gpusprite.h"
+#include "gputerrain.h"
 #include "ion.h"
 #include "ionblast.h"
 #include "ovrlight.h"
@@ -410,6 +416,9 @@ void Fx_Track_Bullets(bool emit)
 		t.Curr = pos;
 		t.Seen = _BulletPass;
 
+		if (VfxDemo::Picture.Biome && !snap && Fx_On_Screen(pos) && Fx_Cell_Visible(pos) && Fx_Cell_Visible(t.Prev)) {
+			VfxDemo::Trail(t.Prev, pos, Fx_Is_Missile(b->Class) ? 2 : 1);
+		}
 		if (!trails || snap || !Fx_Is_Missile(b->Class)) continue;
 		if (!Fx_On_Screen(pos) || !Fx_Cell_Visible(pos)) continue;
 
@@ -880,17 +889,244 @@ void Fx_Draw_Projectiles(FxTarget const & tgt, float a, Rect const & tactical_re
 	}
 }
 
+bool _InBlast = false;
+
+
+bool Fx_Is_Small_Arms_Warhead(WarheadTypeClass const * wh)
+{
+	if (wh == NULL || wh->IsConventional || wh->IsFire || wh->IsEMEffect) {
+		return false;
+	}
+	if (Rule != NULL && (wh == Rule->IonCannonWarhead || wh == Rule->NukeWarhead
+		|| wh == Rule->IonStormWarhead || wh == Rule->C4Warhead)) {
+		return false;
+	}
+	if (_stricmp(wh->IniName, "SA") == 0 || _stricmp(wh->IniName, "HollowPoint") == 0) {
+		return true;
+	}
+	for (int i = 0; i < wh->ExplosionSet.Count(); ++i) {
+		AnimTypeClass const * anim = wh->ExplosionSet[i];
+		if (anim == NULL) continue;
+		char const * name = anim->Name();
+		if (name != NULL
+			&& (name[0] == 'P' || name[0] == 'p')
+			&& (name[1] == 'I' || name[1] == 'i')
+			&& (name[2] == 'F' || name[2] == 'f')
+			&& (name[3] == 'F' || name[3] == 'f')) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+bool Fx_Is_Water_Surface(Coord const & coord, int land, int & out_ground_z)
+{
+	Cell const cell = coord.As_Cell();
+	if (!Map.In_Radar(cell)) {
+		return false;
+	}
+	int const ground_z = Map.Get_Height_GL(coord);
+	out_ground_z = ground_z;
+	CellClass const & c = Map[cell];
+	if (c.IsUnderBridge && coord.Z >= ground_z + BRIDGE_LEPTON_HEIGHT / 2) {
+		return false;
+	}
+	if (land == LAND_WATER) {
+		return true;
+	}
+	if (land == LAND_NONE || coord.Z - ground_z >= 2 * LEVEL_LEPTON_H) {
+		return false;
+	}
+	if (c.Land_Type() == LAND_WATER || BadlandsFlood::Is_Closed(cell)) {
+		return true;
+	}
+	return GpuTerrain_Water_Depth_At(coord.X, coord.Y) > 0.05f;
+}
+
+
+void Fx_Record_Vfx_Water_Impact(Coord const & coord, int ground_z, int strength, WarheadTypeClass const * warhead, bool from_blast)
+{
+	if (!VfxDemo::WaterSim || strength <= 0) {
+		return;
+	}
+	if (!Fx_Cell_Visible(coord)) {
+		return;
+	}
+
+	VfxDemo::WaterImpactDesc desc{};
+	desc.WX = static_cast<float>(coord.X);
+	desc.WY = static_cast<float>(coord.Y);
+	desc.WZ = static_cast<float>(ground_z);
+	desc.AllowMerge = true;
+
+	BulletClass const * best_bullet = NULL;
+	if (!from_blast) {
+		double best_d2 = static_cast<double>(CELL_LEPTON * 3) * static_cast<double>(CELL_LEPTON * 3);
+		bool best_exact = false;
+		for (int i = 0; i < Bullets.Count(); ++i) {
+			BulletClass const * b = Bullets[i];
+			if (b == NULL || !b->IsActive || b->IsInLimbo) continue;
+			bool const exact = (b->Strength == strength && b->Warhead == warhead);
+			if (best_exact && !exact) continue;
+			double const dx = static_cast<double>(b->PositionCoord.X - coord.X);
+			double const dy = static_cast<double>(b->PositionCoord.Y - coord.Y);
+			double const d2 = dx * dx + dy * dy;
+			if ((exact && !best_exact && d2 <= best_d2) || d2 < best_d2) {
+				best_d2 = d2;
+				best_bullet = b;
+				best_exact = exact;
+			}
+		}
+	}
+
+	bool const small_arms = Fx_Is_Small_Arms_Warhead(warhead);
+	float const tps = static_cast<float>(TICKS_PER_SECOND);
+
+	if (best_bullet != NULL) {
+		double const vx = best_bullet->Velocity.X;
+		double const vy = best_bullet->Velocity.Y;
+		double const vz = best_bullet->Velocity.Z;
+		double const spd_tick = std::sqrt(vx * vx + vy * vy + vz * vz);
+		if (spd_tick > 1.0) {
+			float const fvx = static_cast<float>(vx) * tps;
+			float const fvy = static_cast<float>(vy) * tps;
+			float const vh = std::hypot(fvx, fvy);
+			float const fvz = std::min(static_cast<float>(vz) * tps, -std::max(40.0f, 0.30f * vh));
+			desc.VelX = fvx;
+			desc.VelY = fvy;
+			desc.VelZ = fvz;
+			desc.HasVelocity = true;
+		} else {
+			auto const found = _Tracked.find(best_bullet->ID);
+			if (found != _Tracked.end() && found->second.Object == best_bullet) {
+				float const fvx = static_cast<float>(found->second.Curr.X - found->second.Prev.X) * tps;
+				float const fvy = static_cast<float>(found->second.Curr.Y - found->second.Prev.Y) * tps;
+				float const fvz_raw = static_cast<float>(found->second.Curr.Z - found->second.Prev.Z) * tps;
+				float const vh = std::hypot(fvx, fvy);
+				if (vh > 15.0f || fvz_raw < -15.0f) {
+					desc.VelX = fvx;
+					desc.VelY = fvy;
+					desc.VelZ = std::min(fvz_raw, -std::max(40.0f, 0.30f * vh));
+					desc.HasVelocity = true;
+				}
+			}
+			// Instant-hit (Inviso=yes) projectiles (E1/SMECH/BGGY/MMCH 120mm/lasers) zero Velocity on Unlimbo:
+			// recover exact oblique entry vector from firer's Center_Coord to the impact point.
+			TechnoClass const * const firer = best_bullet->Get_Payback();
+			if (!desc.HasVelocity && firer != NULL
+				&& firer->IsActive && !firer->IsInLimbo) {
+				Coord const firer_c = firer->Center_Coord();
+				int const muzzle_lift = (firer->RTTI == RTTI_INFANTRY) ? 44 : 74;
+				float const dx = static_cast<float>(coord.X - firer_c.X);
+				float const dy = static_cast<float>(coord.Y - firer_c.Y);
+				float const dz = static_cast<float>(ground_z - (firer_c.Z + muzzle_lift));
+				float const dist3 = std::sqrt(dx * dx + dy * dy + dz * dz);
+				if (dist3 > 8.0f) {
+					float const speed_lep_s = small_arms ? 1800.0f : 1100.0f;
+					desc.VelX = (dx / dist3) * speed_lep_s;
+					desc.VelY = (dy / dist3) * speed_lep_s;
+					desc.VelZ = std::min((dz / dist3) * speed_lep_s, -speed_lep_s * 0.22f);
+					desc.HasVelocity = true;
+				}
+			}
+		}
+	} else if (from_blast) {
+		// Check for a crashing aircraft impacting water (fly.cpp -> Combat_Lighting -> CombatFX::Blast).
+		double best_d2 = static_cast<double>(CELL_LEPTON * 2) * static_cast<double>(CELL_LEPTON * 2);
+		AircraftClass const * crash_air = NULL;
+		for (int i = 0; i < Aircraft.Count(); ++i) {
+			AircraftClass const * a = Aircraft[i];
+			if (a == NULL || !a->IsActive || a->IsInLimbo) continue;
+			if (!a->IsRocking && a->Strength > 0) continue;
+			double const dx = static_cast<double>(a->PositionCoord.X - coord.X);
+			double const dy = static_cast<double>(a->PositionCoord.Y - coord.Y);
+			double const d2 = dx * dx + dy * dy;
+			if (d2 < best_d2) {
+				best_d2 = d2;
+				crash_air = a;
+			}
+		}
+		if (crash_air != NULL) {
+			double const heading = crash_air->PrimaryFacing.Current().As_Radian();
+			float const spd = 280.0f;
+			desc.VelX = static_cast<float>(std::cos(heading)) * spd;
+			desc.VelY = static_cast<float>(-std::sin(heading)) * spd;
+			desc.VelZ = -340.0f;
+			desc.HasVelocity = true;
+			desc.Regime = VfxDemo::WATER_IMP_HEAVY;
+			desc.Strength = 1.35f;
+			desc.FootprintLep = 68.0f;
+			VfxDemo::Record_Water_Impact_Ex(desc);
+			return;
+		}
+	}
+
+	if (!from_blast && warhead == NULL && best_bullet == NULL) {
+		// LeapFX::Landed cliff-leap vehicle plunging into water.
+		desc.Regime = VfxDemo::WATER_IMP_BLUFF;
+		desc.Strength = std::clamp(static_cast<float>(strength) / 70.0f, 0.70f, 1.45f);
+		desc.FootprintLep = 54.0f;
+		desc.VelX = 0.0f;
+		desc.VelY = 0.0f;
+		desc.VelZ = -420.0f;
+		desc.HasVelocity = true;
+		desc.AllowMerge = false;
+	} else if (small_arms) {
+		desc.Regime = VfxDemo::WATER_IMP_SMALL_ARMS;
+		desc.Strength = std::clamp(0.55f + static_cast<float>(strength) * 0.016f, 0.55f, 1.35f);
+		desc.AllowMerge = false;
+	} else if (Rule != NULL && (warhead == Rule->IonCannonWarhead || warhead == Rule->NukeWarhead)) {
+		desc.Regime = VfxDemo::WATER_IMP_HEAVY;
+		desc.Strength = 2.05f;
+		desc.FootprintLep = 95.0f;
+		desc.VelX = 0.0f;
+		desc.VelY = 0.0f;
+		desc.VelZ = -1200.0f;
+		desc.HasVelocity = true;
+		desc.AllowMerge = false;
+	} else if (strength >= 95 || (from_blast && strength >= 70)
+		|| (warhead != NULL && warhead->SpreadFactor >= 6 && strength >= 60)) {
+		// Heavy ordnance / 155mm GAARTY (Dmg=150, ARTYHE Spread=6): never throttled or merged into an earlier rocket.
+		desc.Regime = VfxDemo::WATER_IMP_HEAVY;
+		desc.Strength = std::clamp(1.15f + static_cast<float>(strength) / 220.0f, 1.55f, 2.05f);
+		float const spread = (warhead != NULL) ? static_cast<float>(warhead->SpreadFactor) : 5.0f;
+		desc.FootprintLep = std::clamp(52.0f + spread * 4.5f, 65.0f, 96.0f);
+		desc.AllowMerge = false;
+	} else if (strength < 20 && !from_blast) {
+		desc.Regime = VfxDemo::WATER_IMP_SMALL_ARMS;
+		desc.Strength = std::clamp(0.45f + static_cast<float>(strength) * 0.025f, 0.45f, 0.95f);
+		desc.AllowMerge = false;
+	} else {
+		// Rockets (HVR), tank shells (MMCH 120mm), grenades (E2): each impact gets its own un-merged splash scaled to caliber.
+		desc.Regime = VfxDemo::WATER_IMP_ORDNANCE;
+		desc.Strength = std::clamp(0.75f + static_cast<float>(strength) / 75.0f, 0.90f, 1.70f);
+		desc.AllowMerge = false;
+	}
+
+	VfxDemo::Record_Water_Impact_Ex(desc);
+}
+
 } // anonymous namespace
 
 
 void CombatFX::Impact(Coord const & coord, int strength, WarheadTypeClass const * warhead, int land, bool bright)
 {
 	if (!Fx_Enabled()) return;
-	if (!Fx_On_Screen(coord) || !Fx_Cell_Visible(coord)) return;
+	if (!Fx_Cell_Visible(coord)) return;
+
+	int water_ground_z = 0;
+	bool const vfx_water_hit = VfxDemo::WaterSim && Fx_Is_Water_Surface(coord, land, water_ground_z);
+	if (vfx_water_hit) {
+		Fx_Record_Vfx_Water_Impact(coord, water_ground_z, strength, warhead, _InBlast);
+	}
+	if (!Fx_On_Screen(coord)) return;
 
 	int const tier = Fx_Tier(strength);
 	bool const water = (land == LAND_WATER);
 	bool const air = (land == LAND_NONE);
+	if (VfxDemo::Picture.Biome && !water && !air) VfxDemo::Impact(coord, strength);
+	if (VfxDemo::RainSim && strength >= 35) VfxDemo::Record_Rain_Impulse(coord, strength, false);
 	bool const emp = (warhead != NULL && warhead->IsEMEffect);
 	bool const fire = (warhead != NULL && warhead->IsFire);
 	float const ground = static_cast<float>(Map.Get_Height_GL(coord));
@@ -905,6 +1141,9 @@ void CombatFX::Impact(Coord const & coord, int strength, WarheadTypeClass const 
 	}
 
 	if (water) {
+		if (VfxDemo::WaterSim && GpuTerrain_World_View_Active()) {
+			return;
+		}
 		for (int i = 0; i < 4 + 3 * tier; i++) {
 			float const ang = Fx_Rand_Float(0.0f, 6.2831853f);
 			float const sp = (2.0f + tier) * Fx_Rand_Float(0.3f, 1.0f);
@@ -968,7 +1207,10 @@ void CombatFX::Blast(Coord const & coord, int damage, WarheadTypeClass const * w
 	if (coord.Z - Map.Get_Height_GL(coord) >= 2 * LEVEL_LEPTON_H) {
 		land = LAND_NONE;
 	}
+	bool const prev_blast = _InBlast;
+	_InBlast = true;
 	Impact(coord, std::max(damage, 25), warhead, land, warhead != NULL && warhead->IsBright);
+	_InBlast = prev_blast;
 }
 
 
@@ -1137,6 +1379,7 @@ void CombatFX::Clear(void)
 	_Tracked.clear();
 	_Rng = 0x6D2B79F5u;
 	_LastFrame = -1;
+	_InBlast = false;
 }
 
 

@@ -12,13 +12,22 @@
 // Debug-build guard for code that only the game's main thread may run: the simulation tick, the
 // command queue and both random number generators. Lockstep play needs one fixed order of draws
 // and writes, which a second thread cannot give (docs/_triage/plan-cpu-threading.md section 4).
-// Release builds compile every use to nothing.
+// Release builds compile every use to nothing unless OPENTS_THREAD_ASSERTS is explicitly enabled.
 
+#ifndef OPENTS_THREAD_ASSERTS
 #ifdef _DEBUG
+#define OPENTS_THREAD_ASSERTS 1
+#else
+#define OPENTS_THREAD_ASSERTS 0
+#endif
+#endif
+
+#if OPENTS_THREAD_ASSERTS
 
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <cstdio>
 #include <windows.h>
 
 namespace MainThread {
@@ -39,8 +48,8 @@ inline void Check(char const * what)
 {
 	DWORD const main_id = Id();
 	if (main_id != 0 && GetCurrentThreadId() != main_id) {
-		char message[160];
-		wsprintfA(message, "MAIN THREAD ONLY: %s ran on thread %lu, main is %lu\n", what, GetCurrentThreadId(), main_id);
+		char message[256];
+		std::snprintf(message, sizeof(message), "MAIN THREAD ONLY: %s ran on thread %lu, main is %lu\n", what, GetCurrentThreadId(), main_id);
 		OutputDebugStringA(message);
 		__debugbreak();
 	}
@@ -63,8 +72,8 @@ inline void Check_Api(char const * what)
 {
 	DWORD const api_id = Api_Id();
 	if (api_id != 0 && GetCurrentThreadId() != api_id) {
-		char message[160];
-		wsprintfA(message, "BGFX API THREAD ONLY: %s ran on thread %lu, API thread is %lu\n", what, GetCurrentThreadId(), api_id);
+		char message[256];
+		std::snprintf(message, sizeof(message), "BGFX API THREAD ONLY: %s ran on thread %lu, API thread is %lu\n", what, GetCurrentThreadId(), api_id);
 		OutputDebugStringA(message);
 		__debugbreak();
 	}

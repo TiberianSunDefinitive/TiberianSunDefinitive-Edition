@@ -58,6 +58,8 @@
 #include "suprtype.h"
 #include "tactical.h"
 #include "unit.h"
+#include "vehicle3d.h"
+#include "voxmeta.h"
 #include "unittype.h"
 #include "warhead.h"
 #include "vehicledynamics.h"
@@ -2072,8 +2074,10 @@ static void Step_AirHarv_Bench(void)
 			}
 		}
 
-		int const vox_ok = (oh07_type->Voxel.VoxLib != NULL && oh07_type->Voxel.MotLib != NULL) ? 1 : 0;
-		int const hva_frames = (oh07_type->Voxel.MotLib != NULL) ? (int)oh07_type->Voxel.MotLib->Get_Frame_Count() : 0;
+		int const live_hva = (oh07_type->Voxel.MotLib != NULL && !oh07_type->Voxel.MotLib->Load_Failed()) ? (int)oh07_type->Voxel.MotLib->Get_Frame_Count() : 0;
+		int const hva_frames = VoxMeta::Resolve_Hva_Frames(live_hva, VoxMeta::Global().Find(oh07_type->Graphic_Name()));
+		int const vox_ok = ((oh07_type->Voxel.VoxLib != NULL && oh07_type->Voxel.MotLib != NULL)
+			|| (VoxMeta::Global().Find(oh07_type->Graphic_Name()) != nullptr && (Vehicle3D::Has_Candidate(*oh07_type) || !Vehicle3D::Enabled()))) ? 1 : 0;
 		int const perched_ok = (spawned != NULL && spawned->Is_Aerial_Perched()
 			&& Point2D(spawned->PositionCoord).Distance_To(Point2D(rig->Docking_Coord())) <= 16) ? 1 : 0;
 		int const pad_agl = (spawned != NULL) ? spawned->HeightAGL : -1;
@@ -2343,6 +2347,11 @@ void Benchplay_Log_Memory(char const * when)
 			(unsigned)(memory.WorkingSetSize >> 20), (unsigned)(memory.PeakWorkingSetSize >> 20),
 			(unsigned)(memory.PagefileUsage >> 20), (unsigned)(memory.PeakPagefileUsage >> 20));
 		DebugString("BENCH mem frame=%d when=%s %s\n", (int)Frame, when, MemStats::Line().c_str());
+		FrameProf::PopinStats const pop = FrameProf::Total_Popin();
+		DebugString("BENCH popin when=%s frame=%d frames=%u jumped=%llu fallback2d=%llu standin=%llu miss_max_ms=%.2f reloads=%llu sign_standin=%llu terrain_coarse=%llu d3d12_creates=%llu tex_live=%llu tex_live_max=%llu invisible3d=%llu\n",
+			when, (int)Frame, pop.Frames, pop.ViewJumped, pop.MeshFallback2D, pop.MeshStandinStage,
+			pop.MeshMissWaitMaxMs, pop.MeshReloads, pop.SignStandin, pop.TerrainCoarse,
+			pop.D3D12TexCreates, pop.TexHandlesLive, pop.TexHandlesLiveMax, pop.Invisible3D);
 	}
 }
 

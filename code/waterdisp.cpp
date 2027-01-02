@@ -17,7 +17,10 @@
 
 #include "dbgprint.h"
 #include "devoptions.h"
+#include "frameprof.h"
 #include "gpupost.h"
+#include "renderjobs.h"
+#include "renderprep.h"
 #include "transientbuf.h"
 #include "waterdispmath.h"
 
@@ -789,19 +792,38 @@ void Set_Shore(uint8_t const * depth, uint8_t const * water, uint8_t const * kin
 	auto off_map = [&](int cx, int cy) {
 		return cx < 0 || cy < 0 || cx >= cells || cy >= cells || kind[size_t(cx) + size_t(cy) * size_t(cells)] == 0;
 	};
-	for (int y = row0; y <= row1; ++y) {
-		int const cy = y / MASK_SUB;
-		for (int x = 0; x < side; ++x) {
-			size_t const i = size_t(x) + size_t(y) * size_t(side);
-			if (water[i] == 0) {
-				_Mask[i] = 0;
-				continue;
-			}
-			int const cx = x / MASK_SUB;
-			bool const rim = off_map(cx - 1, cy) || off_map(cx + 1, cy) || off_map(cx, cy - 1) || off_map(cx, cy + 1);
-			_Mask[i] = std::max(rim ? std::min(depth[i], edge) : depth[i], uint8_t(1));
+	bool const parallel = RenderPrep::Water_Field_Jobs();
+	RenderJobs::Scope scope;
+	auto run_bands = [&](int start, int count_rows, int min_rows, auto && fn) {
+		if (count_rows <= 0) {
+			return;
 		}
-	}
+		int const parts = parallel ? RenderJobs::Parts_For(count_rows, min_rows) : 1;
+		if (parts > 1) {
+			FrameProf::Scope prof_rj(FrameProf::S_Render_Jobs);
+			RenderJobs::Run(parts, [&](int part) {
+				fn(start + RenderJobs::Band_Begin(count_rows, parts, part),
+					start + RenderJobs::Band_Begin(count_rows, parts, part + 1));
+			});
+		} else {
+			fn(start, start + count_rows);
+		}
+	};
+	run_bands(row0, row1 - row0 + 1, 128, [&](int y_begin, int y_end) {
+		for (int y = y_begin; y < y_end; ++y) {
+			int const cy = y / MASK_SUB;
+			for (int x = 0; x < side; ++x) {
+				size_t const i = size_t(x) + size_t(y) * size_t(side);
+				if (water[i] == 0) {
+					_Mask[i] = 0;
+					continue;
+				}
+				int const cx = x / MASK_SUB;
+				bool const rim = off_map(cx - 1, cy) || off_map(cx + 1, cy) || off_map(cx, cy - 1) || off_map(cx, cy + 1);
+				_Mask[i] = std::max(rim ? std::min(depth[i], edge) : depth[i], uint8_t(1));
+			}
+		}
+	});
 	_MaskRow0 = (_MaskRow0 > _MaskRow1) ? row0 : std::min(_MaskRow0, row0);
 	_MaskRow1 = std::max(_MaskRow1, row1);
 	// Blocks with water in them or within a cell of them: a bank pixel drawn as water beside a block's edge reads it too.
@@ -811,20 +833,24 @@ void Set_Shore(uint8_t const * depth, uint8_t const * water, uint8_t const * kin
 		_Wet.assign(size_t(wet_side) * size_t(wet_side), 0);
 	}
 	int const texels = BLOCK_CELLS * MASK_SUB;
-	for (int by = std::max(row0 - MASK_SUB, 0) / texels; by <= std::min((row1 + MASK_SUB) / texels, wet_side - 1); ++by) {
-		int const y0 = std::max(by * texels - MASK_SUB, 0);
-		int const y1 = std::min((by + 1) * texels + MASK_SUB, side);
-		for (int bx = 0; bx < wet_side; ++bx) {
-			int const x0 = std::max(bx * texels - MASK_SUB, 0);
-			int const x1 = std::min((bx + 1) * texels + MASK_SUB, side);
-			bool wet = false;
-			for (int y = y0; y < y1 && !wet; ++y) {
-				uint8_t const * row = _Mask.data() + size_t(y) * size_t(side);
-				wet = std::any_of(row + x0, row + x1, [](uint8_t d) { return d != 0; });
+	int const by0 = std::max(row0 - MASK_SUB, 0) / texels;
+	int const by1 = std::min((row1 + MASK_SUB) / texels, wet_side - 1);
+	run_bands(by0, by1 - by0 + 1, 8, [&](int b_begin, int b_end) {
+		for (int by = b_begin; by < b_end; ++by) {
+			int const y0 = std::max(by * texels - MASK_SUB, 0);
+			int const y1 = std::min((by + 1) * texels + MASK_SUB, side);
+			for (int bx = 0; bx < wet_side; ++bx) {
+				int const x0 = std::max(bx * texels - MASK_SUB, 0);
+				int const x1 = std::min((bx + 1) * texels + MASK_SUB, side);
+				bool wet = false;
+				for (int y = y0; y < y1 && !wet; ++y) {
+					uint8_t const * row = _Mask.data() + size_t(y) * size_t(side);
+					wet = std::any_of(row + x0, row + x1, [](uint8_t d) { return d != 0; });
+				}
+				_Wet[size_t(bx) + size_t(by) * size_t(wet_side)] = wet ? 1 : 0;
 			}
-			_Wet[size_t(bx) + size_t(by) * size_t(wet_side)] = wet ? 1 : 0;
 		}
-	}
+	});
 }
 
 
