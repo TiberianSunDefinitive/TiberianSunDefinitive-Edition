@@ -370,6 +370,7 @@ struct DrawEntry
 	LoadedMesh const * Worn = nullptr;		// The model whose textures it wears, as a rule its own.
 	GpuMeshInstance Inst;
 	float Reveal[4] = {};
+	bool RevealBuried = false;
 	float Nodes[NODE_UNIFORM_VECS][4];
 	float Shadow[NODE_UNIFORM_VECS][4];		// fs_gpumesh.sc Shadow_Distance.
 	int ShadowParts = 0;
@@ -3433,7 +3434,7 @@ void Settle_Casts(void)
 		for (size_t i = starts[size_t(group)]; i < starts[size_t(group) + 1u]; ++i) {
 			DrawEntry & e = _FrameDraws[_WaitingCasts[i]];
 			Cast_Shadow(e, _WaitingFall[0], _WaitingFall[1]);
-			if (e.Inst.SensorOutline || e.Inst.Card || e.Inst.Gone > 0.0f) {
+			if (e.Inst.SensorOutline || e.Inst.RevealOnly || e.Inst.Card || e.Inst.Gone > 0.0f) {
 				continue;
 			}
 			e.HasReach = Measure_Reach(e, e.ReachLo, e.ReachHi);
@@ -4967,6 +4968,16 @@ static bool Add_Mesh_Instance(GpuMeshInstance const & inst, GpuMeshShown * shown
 	if (inst.Parts != nullptr && inst.PartCount > 0 && node_count > inst.PartCount) {
 		return false;
 	}
+	if (inst.SensorOutline) {
+		for (DrawEntry const & existing : _FrameDraws) {
+			if (HiddenOutlineLogic::Should_Skip_Sensor_Outline_Duplicate(
+				existing.Inst.UndergroundReveal, existing.Reveal[3],
+				_stricmp(existing.Inst.Name, inst.Name) == 0,
+				existing.Inst.DrawX - inst.DrawX, existing.Inst.DrawY - inst.DrawY)) {
+				return false;
+			}
+		}
+	}
 
 	DrawEntry & entry = _FrameDraws.emplace_back();
 	entry.Mesh = mesh;
@@ -4974,10 +4985,15 @@ static bool Add_Mesh_Instance(GpuMeshInstance const & inst, GpuMeshShown * shown
 	entry.Inst = inst;
 	entry.Inst.Wears = nullptr;		// Only good during this call.
 	entry.Inst.Body = nullptr;
+	if (inst.RevealOnly) {
+		entry.Inst.CastShadow = false;
+		entry.Inst.Card = false;
+		entry.Inst.CardDug = false;
+	}
 	if (inst.Body != nullptr) {
 		entry.Body = Add_Body(*mesh, *inst.Body);
 	}
-	entry.Inst.SelectPlace = inst.SensorOutline ? 0 : GpuSprite_Select_Outline(entry.Inst.SelectLine);
+	entry.Inst.SelectPlace = (inst.SensorOutline || inst.RevealOnly) ? 0 : GpuSprite_Select_Outline(entry.Inst.SelectLine);
 	std::memset(entry.Nodes, 0, sizeof(entry.Nodes));
 
 	entry.Inst.Pose.SoleToe = mesh->SoleToe;
@@ -5066,7 +5082,7 @@ static bool Add_Mesh_Instance(GpuMeshInstance const & inst, GpuMeshShown * shown
 	}
 
 	entry.Inst.Faces = nullptr;		// Only good during this call.
-	if (inst.CastShadow) {
+	if (entry.Inst.CastShadow) {
 		float fall[2] = {};
 		Shadow_Fall(fall[0], fall[1]);
 		if (inst.FaceCount > 0) {
@@ -5154,17 +5170,29 @@ static bool Add_Mesh_Instance(GpuMeshInstance const & inst, GpuMeshShown * shown
 	}
 	GpuSprite_Get_Object_Light(entry.Gain);
 
-	if (!inst.SensorOutline) {
+	if (!inst.SensorOutline && !inst.RevealOnly) {
 		Add_Flames(entry, world, node_count);
 	}
 
 	entry.Order = GpuSprite_Record_Count();
-	if (!inst.IsBuilding && !inst.Card && !inst.SensorOutline && inst.Gone <= 0.0f && GpuSprite_Hidden_Outline_Open()) {
+	if (HiddenOutlineLogic::Takes_Mesh_Reveal(entry.Inst.IsBuilding, entry.Inst.Card, entry.Inst.CardDug, entry.Inst.SensorOutline, entry.Inst.Gone, GpuSprite_Hidden_Outline_Open())) {
 		int const code = int(GpuSprite_Mesh_Outline()) - 1;
 		entry.Reveal[0] = float((code >> 11) & 31) / 31.0f;
 		entry.Reveal[1] = float((code >> 5) & 63) / 63.0f;
 		entry.Reveal[2] = float(code & 31) / 31.0f;
 		entry.Reveal[3] = float((code >> 16) & 63) / 63.0f;
+		entry.RevealBuried = entry.Inst.CardDug && GpuSprite_Hidden_Outline_Buried();
+		if (entry.Inst.UndergroundReveal && entry.Reveal[3] > 0.0f) {
+			for (size_t i = 0; i + 1 < _FrameDraws.size(); ++i) {
+				DrawEntry & existing = _FrameDraws[i];
+				if (existing.Inst.SensorOutline && HiddenOutlineLogic::Should_Skip_Sensor_Outline_Duplicate(
+					true, entry.Reveal[3],
+					_stricmp(existing.Inst.Name, entry.Inst.Name) == 0,
+					existing.Inst.DrawX - entry.Inst.DrawX, existing.Inst.DrawY - entry.Inst.DrawY)) {
+					existing.Inst.SensorColor[3] = 0.0f;
+				}
+			}
+		}
 	}
 	return true;
 }
@@ -5188,7 +5216,7 @@ void GpuMesh_Draw_Box(int index, int32_t box[4])
 {
 	Settle_Casts();
 	DrawEntry const & e = _FrameDraws[size_t(index)];
-	if (e.Inst.SensorOutline) {
+	if (e.Inst.SensorOutline || e.Inst.RevealOnly) {
 		box[0] = box[1] = box[2] = box[3] = 0;
 		return;
 	}
@@ -5311,7 +5339,7 @@ void GpuMesh_Submit_Shadow(int tactw, int tacth)
 	std::vector<DrawEntry *> casters;
 	casters.reserve(_FrameDraws.size());
 	for (DrawEntry & e : _FrameDraws) {
-		if (e.Inst.SensorOutline || e.Inst.Card || e.Inst.Gone > 0.0f || !e.Inst.CastShadow || e.Mesh == nullptr || !e.Mesh->Valid) {
+		if (e.Inst.SensorOutline || e.Inst.RevealOnly || e.Inst.Card || e.Inst.Gone > 0.0f || !e.Inst.CastShadow || e.Mesh == nullptr || !e.Mesh->Valid) {
 			continue;
 		}
 		float at[2];
@@ -5444,6 +5472,9 @@ void GpuMesh_Submit_Tiles(int tactw, int tacth, int world_ss)
 	if (_Ready && tactw > 0 && tacth > 0) {
 		for (DrawEntry & e : _FrameDraws) {
 			e.TileX = -1;
+			if (e.Inst.RevealOnly) {
+				continue;
+			}
 			if (e.Inst.Card) {
 				if (Find_Tile(e, tactw, tacth)) {
 					cards.push_back(&e);
@@ -5704,7 +5735,7 @@ void GpuMesh_Submit_World(uint16_t view_objects, int index, int tactw, int tacth
 	}
 	bgfx::ViewId const vid = bgfx::ViewId(view_objects);
 	DrawEntry const & e = _FrameDraws[size_t(index)];
-	if (e.Inst.SensorOutline) {
+	if (e.Inst.SensorOutline || e.Inst.RevealOnly) {
 		return;
 	}
 	float params[PARAM_UNIFORM_VECS][4];
@@ -5906,7 +5937,7 @@ void GpuMesh_Submit_Air(uint16_t view_air, int tactw, int tacth)
 	}
 	float params[PARAM_UNIFORM_VECS][4];
 	for (DrawEntry const & e : _FrameDraws) {
-		if (e.Inst.SensorOutline || !e.Inst.Flies || e.Inst.Gone > 0.0f || e.Inst.Card) {
+		if (e.Inst.SensorOutline || e.Inst.RevealOnly || !e.Inst.Flies || e.Inst.Gone > 0.0f || e.Inst.Card) {
 			continue;		// What the battlefield shows through covers nothing, as a cloaked voxel's image does not.
 		}
 		Fill_Base_Params(e, MESH_PASS_DEPTH, tactw, tacth, params);
@@ -5977,10 +6008,15 @@ void GpuMesh_Submit_Reveal(uint16_t view, uint16_t depth, int tactw, int tacth, 
 	// Resolve the nearest vehicle surface before blending so a hull cannot reveal its own rear faces. All of them: one behind another is in plain sight.
 	for (bool colour : { false, true }) {
 		for (DrawEntry const & e : _FrameDraws) {
-			bool const covers = !e.Inst.IsBuilding && !e.Mesh->IsTree && !e.Inst.Card && e.Inst.Gone <= 0.0f;
+			bool const covers = !e.Inst.IsBuilding && !e.Mesh->IsTree && (!e.Inst.Card || e.Inst.CardDug)
+				&& !e.Inst.SensorOutline && !e.Inst.RevealOnly && e.Inst.Gone <= 0.0f;
 			if (e.Reveal[3] <= 0.0f && (colour || !covers)) continue;
 			float params[PARAM_UNIFORM_VECS][4];
 			Fill_Base_Params(e, MESH_PASS_DEPTH, tactw, tacth, params);
+			if (e.Inst.RevealZShift != 0.0f) {
+				params[1][0] += e.Inst.RevealZShift;
+				params[1][1] += e.Inst.RevealZShift;
+			}
 			params[5][2] = bgfx::getCaps()->originBottomLeft ? 1.0f : 0.0f;
 			params[5][3] = colour ? 1.0f : 0.0f;
 			std::copy(e.Reveal, e.Reveal + 4, params[19]);
@@ -5988,6 +6024,8 @@ void GpuMesh_Submit_Reveal(uint16_t view, uint16_t depth, int tactw, int tacth, 
 			params[20][1] = GpuHiddenLook::DEPTH_RAMP;
 			params[20][2] = GpuHiddenLook::FILL;
 			params[20][3] = GpuHiddenLook::OUTLINE;
+			params[21][0] = e.Inst.RevealAlways ? 1.0f : 0.0f;
+			params[21][1] = e.RevealBuried ? 1.0f : 0.0f;
 			bgfx::setTexture(6, _SDrawn, world_depth, point);
 			uint64_t const state = colour
 				? BGFX_STATE_WRITE_RGB | (interface_alpha ? BGFX_STATE_WRITE_A : 0) | BGFX_STATE_DEPTH_TEST_EQUAL
@@ -6141,7 +6179,7 @@ void GpuMesh_Submit_Material(uint16_t view_material, int tactw, int tacth)
 	bgfx::TextureHandle const drawn_hnd = { drawn_idx };
 	float params[PARAM_UNIFORM_VECS][4];
 	for (DrawEntry const & e : _FrameDraws) {
-		if (e.Inst.SensorOutline || e.Inst.Gone > 0.0f || e.Inst.Card) {
+		if (e.Inst.SensorOutline || e.Inst.RevealOnly || e.Inst.Gone > 0.0f || e.Inst.Card) {
 			continue;		// The ground shows through it: its pixels are still the ground's. And a picture is lit already.
 		}
 		Fill_Base_Params(e, MESH_PASS_MATERIAL, tactw, tacth, params);
@@ -6199,7 +6237,7 @@ void GpuMesh_Submit_Zoom(uint16_t view_zoom, uint16_t /*zoom_color_tex*/, uint16
 	float box[4] = { right, bottom, left, top };	// Around the meshes in view, tactical px.
 	float keys[2] = { FLT_MAX, -FLT_MAX };			// Around their depth keys.
 	for (DrawEntry const & e : _FrameDraws) {
-		if (e.Inst.SensorOutline) {
+		if (e.Inst.SensorOutline || e.Inst.RevealOnly) {
 			continue;
 		}
 		float const reach = e.Reach;

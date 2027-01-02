@@ -899,10 +899,14 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				// The sheets of his side are read from the disk here, so not before it is clear that they are drawn.
 				ShapeSet const * const shapefile = (ShapeSet const *)Get_Image_Data();
 				if (shapefile == NULL) return;
+				bool const tube_outline = CurrentTube != -1 && GpuSprite_Hidden_Outline_Open();
+				if (tube_outline) {
+					GpuSprite_Set_Outline_Only(true, GPU_OUTLINE_ONLY_TUNNEL);
+				}
 				int const render_shape = Render_Shape_Number();
 				ShapeFlags_Type const sidecar_flags = Sidecar_Flags(shapefile);
 				bool const is_pictured = Class->IsDoggie && (sidecar_flags & SHAPE_NO_TC32) == 0 && Tc32_Will_Draw(Object_Converter(), shapefile, render_shape, false);
-				if (height > 0) {
+				if (height > 0 && !tube_outline) {
 					ShapeFlags_Type const shadow_flags = ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_DARKEN|sidecar_flags);
 					int const shadow_frame = render_shape + shapefile->Get_Count() / 2;
 					bool const own_shadow = is_pictured && Tc32_Will_Draw(Object_Converter(), shapefile, shadow_frame, true);
@@ -922,12 +926,15 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				}
 
 				// GPU world view: the Fiend's crystal glint, night glow and attack flare (spritefx.cpp), without a true-colour picture.
-				bool const fx = !is_pictured && ((Class->IsDoggie && SpriteFx_Tag_Fiend(*this)) || (Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this)));
+				bool const fx = !tube_outline && !is_pictured && ((Class->IsDoggie && SpriteFx_Tag_Fiend(*this)) || (Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this)));
 				// In the air his picture also covers the jet and the light of the pack on his back when he faces the viewer (gpusprite.h GpuSprite_Set_Air_Cover).
-				GpuSprite_Set_Air_Cover(Class->IsJumpJet && height > 0, draw_point.Y - IonBlastYDrawOffset, -TacticalMap->Z_Lepton_To_Pixel(PositionCoord.Z + glide_height));
+				GpuSprite_Set_Air_Cover(!tube_outline && Class->IsJumpJet && height > 0, draw_point.Y - IonBlastYDrawOffset, -TacticalMap->Z_Lepton_To_Pixel(PositionCoord.Z + glide_height));
 				Draw_Object(shapefile, render_shape, draw_point + Point2D(0, -IonBlastYDrawOffset), cliprect, DIR_N, 256, _zadj + stairs.ZAdjust, ZGRAD_90DEG, false, brightness);
 				GpuSprite_Set_Air_Cover(false);
 				SpriteFx_Clear(fx);
+				if (tube_outline) {
+					GpuSprite_Set_Outline_Only(false);
+				}
 			}
 		}
 	} else {

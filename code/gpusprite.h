@@ -468,7 +468,128 @@ struct GpuHiddenLook
 	// Both (tactical.cpp): fade in and out over this many game frames.
 	static constexpr float FADE_FRAMES = 6.0f;
 };
-void GpuSprite_Set_Hidden_Outline(float fade, float r, float g, float b);
+static constexpr int GPU_OUTLINE_ONLY_NEARER = -14;
+static constexpr int GPU_OUTLINE_ONLY_TUNNEL = 48;
+
+namespace HiddenOutlineLogic
+{
+	enum class SurfaceRevealKind : uint8_t
+	{
+		NONE = 0,
+		COVERED = 1,
+		TUNNEL = 2,
+		BURROWING = 3
+	};
+
+	struct SurfaceInput
+	{
+		bool OptionOn = false;
+		bool HasHouse = false;
+		bool Uncloaked = false;
+		bool VisualNormal = false;
+		bool NotInvisible = false;
+		bool InTube = false;
+		bool TubeVisible = false;
+		bool Shrouded = false;
+		bool Fogged = false;
+		bool CoverNear = false;
+		bool IsBurrowing = false;
+		bool BurrowEntitled = false;
+	};
+
+	struct UndergroundInput
+	{
+		bool OptionOn = false;
+		bool HasHouse = false;
+		bool VisualHidden = false;
+		bool Shrouded = false;
+		bool Fogged = false;
+		bool Friendly = false;
+		bool Sensed = false;
+		int HeightAGL = 0;
+	};
+
+	inline SurfaceRevealKind Classify_Surface(SurfaceInput const & in)
+	{
+		if (!in.OptionOn || !in.HasHouse || !in.Uncloaked || !in.VisualNormal || !in.NotInvisible) {
+			return SurfaceRevealKind::NONE;
+		}
+		if (in.InTube) {
+			return in.TubeVisible ? SurfaceRevealKind::TUNNEL : SurfaceRevealKind::NONE;
+		}
+		if (in.Shrouded || in.Fogged) {
+			return SurfaceRevealKind::NONE;
+		}
+		if (in.IsBurrowing && in.BurrowEntitled) {
+			return SurfaceRevealKind::BURROWING;
+		}
+		return in.CoverNear ? SurfaceRevealKind::COVERED : SurfaceRevealKind::NONE;
+	}
+
+	inline bool Can_Fade_Out_Surface(SurfaceInput const & in)
+	{
+		bool const tube_known = in.InTube && in.TubeVisible;
+		bool const unseen = !tube_known && (in.Shrouded || in.Fogged);
+		return in.OptionOn && in.HasHouse && in.Uncloaked && in.VisualNormal && in.NotInvisible
+			&& !unseen && (!in.InTube || tube_known);
+	}
+
+	inline bool Reveals_Buried(SurfaceRevealKind kind)
+	{
+		return kind == SurfaceRevealKind::BURROWING;
+	}
+
+	inline bool Should_Reveal_Underground(UndergroundInput const & in)
+	{
+		if (!in.OptionOn || !in.HasHouse || in.VisualHidden || in.Shrouded || in.Fogged) {
+			return false;
+		}
+		return in.Friendly || (in.HeightAGL < -20 && in.Sensed);
+	}
+
+	inline bool Takes_Mesh_Reveal(bool is_building, bool is_card, bool is_card_dug, bool is_sensor_outline, float gone, bool outline_open)
+	{
+		return !is_building && (!is_card || is_card_dug) && !is_sensor_outline && gone <= 0.0f && outline_open;
+	}
+
+	inline bool Should_Skip_Sensor_Outline_Duplicate(bool existing_underground_reveal, float existing_reveal_alpha, bool same_model, float dx, float dy)
+	{
+		return existing_underground_reveal && existing_reveal_alpha > 0.0f && same_model && (dx * dx + dy * dy <= 64.0f);
+	}
+
+	inline bool Underground_Heading(float dx, float dy, float fallback_yaw, float & out_yaw)
+	{
+		if (dx * dx + dy * dy >= 64.0f) {
+			out_yaw = std::atan2(-dy, dx);
+			return true;
+		}
+		out_yaw = fallback_yaw;
+		return false;
+	}
+
+	inline int Outline_Key_Bias(bool in_tube)
+	{
+		return in_tube ? GPU_OUTLINE_ONLY_TUNNEL : GPU_OUTLINE_ONLY_NEARER;
+	}
+
+	inline bool Should_Skip_Fallback_Record(bool baked_mesh_reveal, bool mesh_took_outline, bool outline_only)
+	{
+		return baked_mesh_reveal && mesh_took_outline && outline_only;
+	}
+
+	inline bool Should_Emit_Select_Shape(bool has_select_code, bool is_ui, bool ghost_only, bool is_darken)
+	{
+		return has_select_code && !is_ui && !ghost_only && !is_darken;
+	}
+
+	inline bool Allows_Tunnel_3D(bool in_tube, bool outline_open)
+	{
+		return !in_tube || outline_open;
+	}
+}
+
+void GpuSprite_Set_Hidden_Outline(float fade, float r, float g, float b, bool reveal_buried = false);
+bool GpuSprite_Hidden_Outline_Buried(void);
 /*
  * Move preview ghosts (moveprev.h, docs/move_preview.md). While fade > 0, every world record made
  * is not drawn in the world: it is drawn once in the interface layer, under every interface
@@ -486,7 +607,7 @@ bool GpuSprite_Ghost_Open(void);		// Are the records being made now a ghost's?
 // Is an outline set (fade > 0) for the records being made now? A unit riding a map tunnel draws its body only then.
 bool GpuSprite_Hidden_Outline_Open(void);
 // While on, the records made show nothing in the world and give only their outline: the 1999 art of a unit whose 3D model is drawn.
-void GpuSprite_Set_Outline_Only(bool on);
+void GpuSprite_Set_Outline_Only(bool on, int key_bias = GPU_OUTLINE_ONLY_NEARER);
 void GpuSprite_Add_Ground_Mark(float x, float y, float rx, float r, float g, float b, float fade, float clock);
 
 // The view the interface layer is drawn in (set by the backend, which also orders it after the

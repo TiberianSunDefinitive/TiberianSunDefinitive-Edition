@@ -22,6 +22,8 @@ The holotable groups Campaigns, World Domination Tour, Skirmish, Map Editor, Mul
 
 Select **Campaigns** to start a campaign or open its mission list. The list gives the full campaign name. The globe marks the operation and its available action. Each medal shows the hardest difficulty you have won on. Alternate routes count once in the campaign total. Choose **Easy**, **Medium** or **Hard** when you start or replay a mission. Press `Esc` to go back. Loading a save keeps its difficulty.
 
+On the Directive Map, `Enter` or `Space` skips the flight to the mission. Once the view arrives, either key selects the mission and `R` replays the approach. On the globe, `O` or `Home` centers the mission and restores the default zoom.
+
 In **Skirmish**, choose **Official** for the maps that come with the game or **Custom** for downloaded maps and saved maps you generated. Put downloaded multiplayer maps in `Maps\Custom`. Choose **Map Generator** under **Custom** to set up your own terrain. **Random Map** on either tab generates and selects a new map with random terrain and dimensions scaled to the player count. For a fixed Huge or Gigantic map, choose **Map Generator**. Hover over a rule in Skirmish or a room to see what it does.
 
 Choose Tiberian Sun or Firestorm in Skirmish or when hosting a room. Guests receive the host's choice along with the room rules. Each setup remembers its last choice. Select a house color in Skirmish, CnCNet or LAN rooms to open the swatches. Pick a color or press `Esc` to close them. A 2:1 diamond grid scrolls behind the menus and fades at the edges. Navigation sounds use `ui_select.wav`, `ui_rollover.wav`, `ui_back.wav` and `ui_toggle.wav`.

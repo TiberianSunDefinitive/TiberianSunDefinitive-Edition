@@ -173,6 +173,10 @@ The harvester asks each [`Dock`](/keys/dock/) building type in turn for a bay am
 
 ## Credits and storage
 
+A neutral Offshore Processing Platform holds Tiberium in its own tank. Capture converts that stockpile to credits at each Tiberium type’s `Value`. An Orca Harvester delivering to a player’s [aerial refinery](/keys/aerialrefinery/) adds credits directly, even when the player has no spare silo capacity. A full load uses `[General] HarvesterUnloadTime` for its unloading schedule, with 90 frames as the fallback for zero or missing values.
+
+The following rules cover conventional refineries.
+
 Each unit handed over adds five to the house's score. A computer house in a skirmish or multiplayer game then converts the unit straight to credits at its type's [`Value`](/keys/value/), with no reference to storage capacity at all.
 
 Every other house stores it. The amount is first clipped to the capacity the house's buildings still have free, and the surplus is discarded rather than credited; what remains is distributed one unit at a time into the house's standing buildings that declare [`Storage`](/keys/storage/), filling each in turn. Spending drains loose credits first and only then draws stored units, one at a time from the lowest occupied compartment and each converted at that compartment's type's `Value`. A store is therefore priced when it is spent rather than when it is filled.

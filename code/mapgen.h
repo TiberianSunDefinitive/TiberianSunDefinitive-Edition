@@ -847,7 +847,7 @@ inline bool My_In_Radar(Cell const &cell)
 bool Do_Random_Map(HWND, bool (*callback)());
 
 // Raise whenever the generator's output for a given seed changes, so cached previews of generated maps are rebuilt.
-int const RMG_OUTPUT_REVISION = 39;
+int const RMG_OUTPUT_REVISION = 40;
 
 // Generates the map RandomMapGen.SeedData describes and writes its full-colour preview with start
 // markers to path (MapPreviewClass::Write_Raw). Nothing else is written; RandMap.img and the rmcache stay as they were.

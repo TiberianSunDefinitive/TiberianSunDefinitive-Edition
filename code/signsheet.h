@@ -23,7 +23,8 @@ namespace SignSheet
 {
 	// The loop first .. last - 1 of a sign as a texture. False until it has been made in the background, which the question sets off, and for
 	// a sign without a true-colour picture. On success all is filled in but the look (GpuMeshSign: Level to Seed).
-	bool Find(ShapeSet const * shape, int first, int last, int frame, int next, float mix, GpuMeshSign & sign);
+	// When steady is true (or for Tokyo neon files), collapses the loop into a single evenly lit steady cell.
+	bool Find(ShapeSet const * shape, int first, int last, int frame, int next, float mix, GpuMeshSign & sign, bool steady = false);
 
 	// Whether SignSheet intends to take this sign loop onto a sheet (so the sprite page need not pre-scale or place it).
 	// Does not start a sheet build, insert into _Sheets, or touch Asked.

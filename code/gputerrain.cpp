@@ -119,6 +119,7 @@
 #include "terrain.h"
 #include "theatertraits.h"
 #include "tiberium.h"
+#include "tiberium3d.h"
 #include "viewdiag.h"
 #include "tunnel3d.h"
 #include "tunnelroofgpu.h"
@@ -1059,10 +1060,29 @@ static bool Is_Over_Water(CellClass const & cc)
 }
 
 
-/// Is the cell a shore piece the ground of which runs down into the water, as a quay's does not?
+/// Is the cell part of an engineered harbor dock, quay wall, pier, floating pontoon, breakwater, or concrete seawall?
+static bool Is_Sheltered_Dock_Tile(CellClass const & cc)
+{
+	int const further = IsometricTileTypeClass::Further_Set(cc.ITType);
+	if (further < 0) {
+		return false;
+	}
+	if (further == HalfCliff::FURTHER_WHARVES || further == HalfCliff::FURTHER_FLOATS
+		|| further == HalfCliff::FURTHER_BREAKWATERS
+		|| further == HalfCliff::FURTHER_SEA_WALLS || further == HalfCliff::FURTHER_SEA_PATHS) {
+		return true;
+	}
+	return HalfCliff::Is_Quay_Wall(further, int(cc.ITType) - HalfCliff::FURTHER_SETS[further].FirstTile);
+}
+
+
+/// Is the cell a shore piece the ground of which runs down into the water, as a quay or seawall does not?
 static bool Is_Sloping_Shore(CellClass const & cc)
 {
 	int const further = IsometricTileTypeClass::Further_Set(cc.ITType);
+	if (further == HalfCliff::FURTHER_SEA_WALLS || further == HalfCliff::FURTHER_SEA_PATHS) {
+		return false;
+	}
 	return Water_Shore_Tile(cc) && !(further >= 0 && HalfCliff::Is_Quay_Wall(further, int(cc.ITType) - HalfCliff::FURTHER_SETS[further].FirstTile));
 }
 
@@ -2097,6 +2117,46 @@ static void Surf_Build_Field(void)
 		}
 	}
 	WaterSurf::Build(n, _DepthWater.data(), on_map.data(), _SurfWide.data(), steep.data(), WaterSurf::Look::EDGE, WaterSurf::Look::EDGE_STEEP, _SurfField);
+	// Mark water immediately bordering engineered docks, quays, piers, pontoons, breakwaters, and seawalls in the
+	// unused alpha channel of _SurfField so water_surf.sh suppresses rhythmic breaker bursts and surging foam against
+	// dock walls while natural beaches and ocean cliffs keep full surf.
+	int const out_n = n * WaterSurf::SUB;
+	if (_SurfField.size() == size_t(out_n) * size_t(out_n) * 4u) {
+		for (int y = 0; y < n; ++y) {
+			for (int x = 0; x < n; ++x) {
+				if (_SurfKind[size_t(x) + size_t(y) * size_t(n)] == WaterShore::K_NONE) {
+					continue;
+				}
+				Cell const c(x, y);
+				if (!Map.Is_Valid(c) || !Is_Sheltered_Dock_Tile(Map[c])) {
+					continue;
+				}
+				int const tx0 = std::max(0, (x - 3) * WaterSurf::SUB);
+				int const tx1 = std::min(out_n - 1, (x + 4) * WaterSurf::SUB - 1);
+				int const ty0 = std::max(0, (y - 3) * WaterSurf::SUB);
+				int const ty1 = std::min(out_n - 1, (y + 4) * WaterSurf::SUB - 1);
+				float const cx = float(x) + 0.5f;
+				float const cy = float(y) + 0.5f;
+				for (int ty = ty0; ty <= ty1; ++ty) {
+					float const dy = (float(ty) + 0.5f) / float(WaterSurf::SUB) - cy;
+					for (int tx = tx0; tx <= tx1; ++tx) {
+						float const dx = (float(tx) + 0.5f) / float(WaterSurf::SUB) - cx;
+						float const d = std::sqrt(dx * dx + dy * dy);
+						if (d >= 2.75f) {
+							continue;
+						}
+						float w = 1.0f;
+						if (d > 1.25f) {
+							float const t = (2.75f - d) / 1.50f;
+							w = t * t * (3.0f - 2.0f * t);
+						}
+						uint8_t & dst = _SurfField[(size_t(tx) + size_t(ty) * size_t(out_n)) * 4u + 3u];
+						dst = std::max(dst, uint8_t(std::lround(w * 255.0f)));
+					}
+				}
+			}
+		}
+	}
 	_SurfBeach.assign(count, 0);
 	int beach_cells = 0;
 	for (int y = 0; y < n; ++y) {
@@ -2570,6 +2630,19 @@ static int _GroundFrame = -1;
 
 static int Ground_Class_Keyed(IsometricTileTypeClass const * tile, int subtile, bool snow, int tile_index, bool clear_grass = false);
 
+/// Apparent (height-aware) shroud and fog visibility for a cell, matching ShroudFX and Tiberium3D.
+/// Bit 0: unshrouded (explored); bit 1: unfogged (currently visible).
+static inline uint8_t Cell_Apparent_Mapped_Bits(Cell const & c, CellClass const & cc)
+{
+	if (!Debug_Map && !Session.ObiWan && cc.Height == 0 && cc.Ramp == RAMP_NONE && Map.In_Local_Radar(c, true)) {
+		return uint8_t(cc.IsMapped) | (uint8_t(cc.IsFogMapped) << 1);
+	}
+	Coord const coord = cc.Cell_Coord();
+	bool const mapped = !Map.Is_Shrouded_Apparent(coord);
+	bool const fog_mapped = !Map.Is_Fogged_Apparent(coord);
+	return uint8_t(mapped) | (uint8_t(fog_mapped) << 1);
+}
+
 /// Does this cell hold Tiberium, veins, or Firestorm green goop the player has mapped?
 static uint8_t Tib_Cell_Bit(int x, int y, uint8_t & mapped)
 {
@@ -2579,10 +2652,12 @@ static uint8_t Tib_Cell_Bit(int x, int y, uint8_t & mapped)
 		return 0;
 	}
 	CellClass const & cc = Map[c];
-	bool const has_tib_overlay = cc.IsMapped && cc.Overlay != OVERLAY_NONE && cc.Tiberium_Type_Here() != TIBERIUM_NONE;
-	// Bits 0..1: IsMapped / IsFogMapped; bit 2: actual mapped Tiberium overlay (distinct from empty GROUND_CRYSTAL/GROUND_SWAMP).
-	mapped = uint8_t(cc.IsMapped) | (uint8_t(cc.IsFogMapped) << 1) | (uint8_t(has_tib_overlay) << 2);
-	if (!cc.IsMapped) {
+	uint8_t const vis = Cell_Apparent_Mapped_Bits(c, cc);
+	bool const is_mapped = (vis & 1u) != 0u;
+	bool const has_tib_overlay = is_mapped && cc.Overlay != OVERLAY_NONE && cc.Tiberium_Type_Here() != TIBERIUM_NONE;
+	// Bits 0..1: apparent IsMapped / IsFogMapped; bit 2: actual mapped Tiberium overlay (distinct from empty GROUND_CRYSTAL/GROUND_SWAMP).
+	mapped = vis | (uint8_t(has_tib_overlay) << 2);
+	if (!is_mapped) {
 		return 0;
 	}
 	if (has_tib_overlay) {
@@ -3495,7 +3570,7 @@ static void Tib_Update_Field(int frame_number)
 					_TibDirty = true;
 					immediate = true;
 					if (size_t(y) < _GrowthDue.size()) {
-						_GrowthDue[y] = 1;
+						_GrowthDue[y] |= 1u;
 					}
 					_TibRows[0] = std::min(_TibRows[0], y);
 					_TibRows[1] = std::max(_TibRows[1], y);
@@ -3515,7 +3590,7 @@ static void Tib_Update_Field(int frame_number)
 					_TibRows[1] = std::max(_TibRows[1], y);
 				}
 				if (size_t(y) < _GrowthDue.size()) {
-					_GrowthDue[y] = 1;
+					_GrowthDue[y] |= 1u;
 				}
 				if (_LatScanFor) {
 					Lat_Scan_Row(y);
@@ -3533,7 +3608,7 @@ static void Tib_Update_Field(int frame_number)
 			if (!_TibRevealDue[y] && Tib_Scan_Row(y)) {
 				_TibDirty = true;
 				if (size_t(y) < _GrowthDue.size()) {
-					_GrowthDue[y] = 1;
+					_GrowthDue[y] |= 1u;
 				}
 				_TibRows[0] = std::min(_TibRows[0], y);
 				_TibRows[1] = std::max(_TibRows[1], y);
@@ -7455,6 +7530,26 @@ static char const * Hd_Env_Slug(TheaterType theater, int env)
 }
 
 
+// Tokyo's motion.hdp applies KIND_SEA_FOAM (0.45x..1.25x brightness & shift pulse every SURF_PERIOD) across
+// concrete dock, quay, wharf, pontoon, breakwater, seawall, and water-bridge tiles (and raised water-wall faces),
+// causing weird shoreline pulsing on docks. Skip those motion maps on THEATER_TOKYO while keeping creeks,
+// waterfalls, paddies, and foliage intact.
+static bool Is_Tokyo_Dock_Motion_Skip(char const * filename, int is_extra)
+{
+	if (filename == nullptr) {
+		return false;
+	}
+	if (_strnicmp(filename, "HFRONT", 6) == 0 || _strnicmp(filename, "HWHARF", 6) == 0
+		|| _strnicmp(filename, "HFLOAT", 6) == 0 || _strnicmp(filename, "HMOLE", 5) == 0
+		|| _strnicmp(filename, "SEAWL", 5) == 0 || _strnicmp(filename, "SEAPT", 5) == 0
+		|| _strnicmp(filename, "NHRD", 4) == 0 || _strnicmp(filename, "OVRPS", 5) == 0
+		|| _strnicmp(filename, "TOVRPS", 6) == 0 || _strnicmp(filename, "SUSPBR", 6) == 0) {
+		return true;
+	}
+	return is_extra != 0 && (_strnicmp(filename, "WCLIFF", 6) == 0 || _strnicmp(filename, "WCAVE", 5) == 0);
+}
+
+
 /// <summary>
 /// Reads the maps that lie beside the theatre's pictures (`<stem>.hdp` and any `<stem>_*.hdp` shards, plus optional
 /// `Env\<slug>\<stem>*.hdp` overrides) and tells each picture its own.
@@ -7490,6 +7585,8 @@ static void Sheets_Load_Maps(std::string const & dir, std::string const & env_di
 			HdSourceItem const & item = _HdSourceItems[size_t(index)];
 			if (&pack == &_SheetLight && item.IsExtra == 0 && (_HdTheater == THEATER_SNOW || _HdTheater == THEATER_TEMPERATE)
 				&& TerrainLight::Parking_Pool(item.Filename)) continue;
+			if (&pack == &_SheetMotion && _HdTheater == THEATER_TOKYO
+				&& Is_Tokyo_Dock_Motion_Skip(item.Filename, int(item.IsExtra))) continue;
 			int const map = (item.IsExtra <= 1) ? pack.Find(item.Filename, item.Slot, item.IsExtra, item.W1x, item.H1x) : -1;
 			if (map >= 0) {
 				of[size_t(index)] = map;
@@ -8527,10 +8624,11 @@ static bool Growth_Scan_Row(int y, bool first)
 		float strength = 0.0f;
 		if (Map.Is_Valid(at)) {
 			CellClass const & cell = Map[at];
-			if (fog && !cell.IsFogMapped) {
+			uint8_t const vis = Cell_Apparent_Mapped_Bits(at, cell);
+			if (fog && (vis & 1u) != 0u && (vis & 2u) == 0u) {
 				continue;
 			}
-			TiberiumType const type = cell.IsMapped ? cell.Tiberium_Type_Here() : TIBERIUM_NONE;
+			TiberiumType const type = (vis & 1u) != 0u ? cell.Tiberium_Type_Here() : TIBERIUM_NONE;
 			if (type != TIBERIUM_NONE && type < Tiberiums.Count()) {
 				// A tree that spreads Tiberium stands for the fullest crop.
 				bool const crop = cell.Overlay != OVERLAY_NONE && OverlayTypes[cell.Overlay]->IsTiberium;
@@ -10290,6 +10388,10 @@ static int Light_Ends(SheetPick const & pick, CellClass const & here, IsoTileSet
 static int Picture_Motion(SheetPlace const * place, Cell const & cell)
 {
 	if (place == nullptr || place->Motion == MotionMap::KIND_NONE || !(MotionMap::Is_Water(place->Motion) ? _MotionWater : _MotionLife)) {
+		return 0;
+	}
+	if (_HdTheater == THEATER_TOKYO && place->Motion == MotionMap::KIND_SEA_FOAM
+		&& (place->Raised || (Map.Is_Valid(cell) && Is_Sheltered_Dock_Tile(Map[cell])))) {
 		return 0;
 	}
 	return MotionMap::Instance_Code(place->Motion, place->Motion == MotionMap::KIND_CREEK && Motion_Runs_Against(cell));
@@ -13915,7 +14017,7 @@ static void Note_Ground_Rows(int lo, int hi)
 	_DeformOccRows[0] = std::min(_DeformOccRows[0], lo);
 	_DeformOccRows[1] = std::max(_DeformOccRows[1], hi);
 	for (int y = lo; y <= hi && size_t(y) < _GrowthDue.size(); ++y) {
-		_GrowthDue[size_t(y)] = 1;
+		_GrowthDue[size_t(y)] |= 1u;
 	}
 }
 
@@ -16029,7 +16131,9 @@ static void Terrain_Walk_Rows(TerrainWalk const & walk, int iy_begin, int iy_end
 
 						if (_SheetsOn) {
 							// Also for a cell beside the view: the light on the slopes in it asks for its height.
+							// Type 4 marks engineered harbor docks/quays/seawalls (shore_bank.sh keeps their straight edges calm).
 							int const bank_type = (view.SnowTheatre || !own_tile || record->RampType != 0 || !(diamond_seen || bank_seen)) ? 0
+								: Is_Sheltered_Dock_Tile(*cellptr) ? 4
 								: sheet_water ? 3 : ((over != nullptr && over->OnWater) || (over == nullptr && (tile_water || cellptr->Land_Type() == LAND_WATER))) ? 2 : 1;
 							Lat_Set_Rise(cell.X, cell.Y, int(cellptr->Height), int(record->RampType), lat_box,
 								bank_type, bank_type == 3 ? over->Entry.X : 0, bank_type == 3 ? over->Entry.Y + TILE_H : 0);
@@ -17509,19 +17613,37 @@ void GpuTerrain_Note_Shroud(ShroudSync::Tracker const & tracker, Rect const & vi
 		if (x < 0 || y < 0 || x >= n || y >= n || _TibRevealDue[size_t(y)]) return;
 		Cell const c(x, y);
 		if (!Map.Is_Valid(c)) return;
-		CellClass const & cell = Map[c];
-		uint8_t const mapped = uint8_t(cell.IsMapped) | (uint8_t(cell.IsFogMapped) << 1);
+		uint8_t const mapped = Cell_Apparent_Mapped_Bits(c, Map[c]);
 		if (mapped != (_TibMapped[size_t(y) * n + x] & 3u)) _TibRevealDue[size_t(y)] = 1;
 	};
-	bool const full = legacy_walk || tracker.Plan_For(tracker.Walked_View()) == ShroudSync::Plan::Full;
-	if (!full) {
-		for (uint32_t key : tracker.Dirty_Cells()) {
-			note_cell(ShroudSync::Tracker::Unpack_X(key), ShroudSync::Tracker::Unpack_Y(key));
-		}
+	auto const in_local = [](int x, int y, bool height_aware) {
+		return Map.In_Local_Radar(Cell(x, y), height_aware);
+	};
+	ShroudSync::Plan plan = ShroudSync::Plan::Full;
+	if (!legacy_walk && TacticalMap != nullptr) {
+		ShroudSync::View const view = {
+			TacticalMap->TacPixelX, TacticalMap->TacPixelY, view_rect.X, view_rect.Y, view_rect.Width, view_rect.Height,
+			Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height, Map.PlayRect.Width, TacticalRect.Y
+		};
+		plan = tracker.Plan_For(view);
+	}
+	if (plan == ShroudSync::Plan::Skip) {
 		return;
 	}
-	// On Plan::Full (TerrainWatch crater/bridge edits, Spy Satellite/Reveal Map, or legacy shroud-walk),
-	// scan only cells in the current tactical view and mark ONLY rows whose mapped/fog flags actually changed.
+	if (plan == ShroudSync::Plan::Cells || plan == ShroudSync::Plan::Moved) {
+		for (uint32_t key : tracker.Dirty_Cells()) {
+			Tiberium3D::For_Each_Shroud_Dependent(
+				ShroudSync::Tracker::Unpack_X(key),
+				ShroudSync::Tracker::Unpack_Y(key),
+				n, in_local, note_cell);
+		}
+		if (plan == ShroudSync::Plan::Cells) {
+			return;
+		}
+	}
+	// On Plan::Moved / Plan::Full (scroll, TerrainWatch crater/bridge edits, Spy Satellite/Reveal Map,
+	// or legacy shroud-walk), scan cells in the current tactical view (padded SE for elevation) and
+	// mark ONLY rows whose apparent mapped/fog flags actually changed.
 	if (TacticalMap == nullptr || view_rect.Width <= 0 || view_rect.Height <= 0) {
 		return;
 	}
@@ -17542,15 +17664,14 @@ void GpuTerrain_Note_Shroud(ShroudSync::Tracker const & tracker, Rect const & vi
 	}
 	x0 = std::clamp(x0 - 6, 0, n - 1);
 	y0 = std::clamp(y0 - 6, 0, n - 1);
-	x1 = std::clamp(x1 + 6, 0, n - 1);
-	y1 = std::clamp(y1 + 6, 0, n - 1);
+	x1 = std::clamp(x1 + ShroudProxy::MAX_STEPS, 0, n - 1);
+	y1 = std::clamp(y1 + ShroudProxy::MAX_STEPS, 0, n - 1);
 	for (int y = y0; y <= y1; ++y) {
 		if (_TibRevealDue[size_t(y)]) continue;
 		for (int x = x0; x <= x1; ++x) {
 			Cell const c(x, y);
 			if (!Map.Is_Valid(c)) continue;
-			CellClass const & cell = Map[c];
-			uint8_t const mapped = uint8_t(cell.IsMapped) | (uint8_t(cell.IsFogMapped) << 1);
+			uint8_t const mapped = Cell_Apparent_Mapped_Bits(c, Map[c]);
 			if (mapped != (_TibMapped[size_t(y) * n + x] & 3u)) {
 				_TibRevealDue[size_t(y)] = 1;
 				break;

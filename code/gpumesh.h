@@ -192,6 +192,10 @@ struct GpuMeshInstance
 	int SelectPlace = 0;				// Set as it is added (gpusprite.h GpuSprite_Set_Select_Outline): the selected unit's place in the order, 0 none,
 	float SelectLine[3] = {};			// and the colour of the line round it.
 	bool Flies = false;					// A flier or its load: it also covers the lights and the vapour of fliers (GpuMesh_Submit_Air).
+	bool RevealOnly = false;			// Tunnel or underground unit: 3D silhouette reveal only (never drawn as a solid world body).
+	bool RevealAlways = false;			// Reveal silhouette shows across the full front-facing mesh without world depth-margin clip.
+	bool UndergroundReveal = false;		// Ground-projected underground 3D silhouette (supersedes duplicate SensorOutline when active).
+	float RevealZShift = 0.0f;			// Depth-key shift restored during GpuMesh_Submit_Reveal (digging units whose Card ZAdjust was lifted to the hole).
 	bool SensorOutline = false;			// Underground sensed-enemy silhouette outline only (never drawn as a solid world body).
 	float SensorColor[4] = {};			// House outline colour rgb (0..1) and detection fade (0..1).
 	float SensorPulse = 1.0f;			// Calm ~1 Hz pulse weight (0.62..1.00).

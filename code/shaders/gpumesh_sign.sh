@@ -58,15 +58,12 @@ vec3 Mesh_Sign_Colour(vec3 color, vec2 local, vec4 p8, float t)
 	float night = u_meshSign[0].z;
 	float idle_w = smoothstep(0.05, 0.45, night) * (1.0 - clamp(strength * 1.5, 0.0, 1.0));
 	float lum = dot(color, vec3(0.299, 0.587, 0.114));
-	float ac_rad = mix(314.15927, 376.99112, fract(seed * 13.7));
-	float hum_amp = (reduce > 0.5 ? 0.010 : 0.025) * idle_w * smoothstep(0.04, 0.18, lum);
 	vec3 res = color;
 
 	if (mode < 0.5) {
-		// Mode 0: Broadcast / propaganda / weather screen calm-night refresh micro-life + CRT static snow + EMP dropout
-		float idle_hum = 1.0 + hum_amp * sin(t * ac_rad + seed * 31.4 + local.y * 0.12);
+		// Mode 0: Broadcast / propaganda / weather screen steady display with subtle static CRT lines + Ion/EMP interference
 		float idle_scan = mix(1.0, 0.96 + 0.04 * step(0.5, fract(local.y * 0.5)), 0.45 * idle_w);
-		vec3 base_c = color * (idle_hum * idle_scan);
+		vec3 base_c = color * idle_scan;
 		if (strength <= 0.005) {
 			res = clamp(base_c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 		} else {
@@ -97,27 +94,11 @@ vec3 Mesh_Sign_Colour(vec3 color, vec2 local, vec4 p8, float t)
 			res = clamp(out_c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 		}
 	} else {
-		// Mode 1: Neon signage calm-night IdleLive (50/60 Hz AC ballast hum +/-2.5% + rare single-tube micro-wink
-		// every ~9-14s when !ReduceFlashes) + crisp 16/42 Hz asymmetric gas-discharge storm/EMP sputter.
-		float zone = floor(local.y / 26.0) + floor(local.x / 34.0) * 7.0;
-		float idle_gain = 1.0 + hum_amp * sin(t * ac_rad + seed * 29.3 + zone * 1.7);
-		if (reduce < 0.5 && idle_w > 0.01 && lum > 0.06) {
-			vec2 tube_cell = floor(local / vec2(18.0, 14.0));
-			float tube_slot = mod(tube_cell.y + tube_cell.x * 7.0, 12.0);
-			float wink_period = mix(9.0, 14.0, fract(seed * 7.13));
-			float wink_clock = t / wink_period + seed * 5.37;
-			float wink_cyc = floor(wink_clock);
-			float wink_dt = fract(wink_clock) * wink_period;
-			float picked = floor(Mesh_Sign_Hash(vec2(wink_cyc, seed * 97.3)) * 12.0);
-			float fires = step(0.32, Mesh_Sign_Hash(vec2(wink_cyc + 19.0, seed * 41.1)));
-			if (fires > 0.5 && abs(tube_slot - picked) < 0.5 && wink_dt < 0.115) {
-				float wink_dip = (wink_dt < 0.038) ? 0.42 : ((wink_dt < 0.064) ? 1.06 : ((wink_dt < 0.092) ? 0.58 : 1.02));
-				idle_gain *= mix(1.0, wink_dip, idle_w);
-			}
-		}
+		// Mode 1: Neon signage glows steadily in calm weather; Ion Storm / Ion Blast / EMP triggers gas-discharge sputter.
 		if (strength <= 0.005) {
-			res = clamp(color * idle_gain, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+			res = clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 		} else {
+			float zone = floor(local.y / 26.0) + floor(local.x / 34.0) * 7.0;
 			float f_fast = (reduce > 0.5) ? 7.0 : 42.0;
 			float f_mid = (reduce > 0.5) ? 4.0 : 16.0;
 			float t_fast = t * f_fast;
@@ -140,7 +121,7 @@ vec3 Mesh_Sign_Colour(vec3 color, vec2 local, vec4 p8, float t)
 			if (reduce > 0.5) {
 				gain = mix(0.65, gain, 0.55);
 			}
-			res = clamp(color * (gain * idle_gain) + arc_add, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+			res = clamp(color * gain + arc_add, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 		}
 	}
 	return res;

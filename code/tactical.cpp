@@ -192,6 +192,7 @@
 #include "gpumesh.h"
 #include "voxtc.h"
 #include "_voxel.h"
+#include "voxel.h"
 #include "gpupost.h"
 #include "tibglow.h"
 #include "gpusprite.h"
@@ -217,6 +218,7 @@
 #include "stance.h"
 #include "zonemode.h"
 #include "treelift.h"
+#include "tunnel.h"
 #include "tunnel3d.h"
 #include "tunnelroof.h"
 #include "tunnelroofgpu.h"
@@ -12197,22 +12199,49 @@ static bool Hidden_Outline_Begin(ObjectClass * obj)
 	// A friendly unit in a tunnel is known to its player wherever the ground above it stands (no sight is cast from inside a tube), and the hill is the cover.
 	bool const in_tube = Hidden_In_Tube(obj);
 	bool const tube_known = in_tube && Hidden_Tube_Visible(tech);
-	bool const unseen = !tube_known && (Map.Is_Shrouded_Apparent(obj->PositionCoord) || Map.Is_Fogged_Apparent(obj->PositionCoord));
-	bool target = Options.ShowHiddenObjects && tech->House != NULL && tech->Cloak == UNCLOAKED
-		&& tech->Visual_Character() == VISUAL_NORMAL && !tech->TClass->IsInvisible
-		&& !unseen && (!in_tube || tube_known);
-	if (target && !in_tube) {
-		target = Hidden_Cover_Near(tech);
+	bool is_burrowing = false;
+	bool burrow_entitled = false;
+	if (rtti == RTTI_UNIT && !in_tube) {
+		UnitClass const * unit = static_cast<UnitClass const *>(obj);
+		if (TunnelLocomotionClass const * tloco = dynamic_cast<TunnelLocomotionClass const *>(unit->Locomotion.GetInterfacePtr())) {
+			is_burrowing = tloco->Dig_Stage() != DigPose::LEVEL;
+			if (is_burrowing) {
+				burrow_entitled = Hidden_Is_Friendly(tech);
+				if (!burrow_entitled && PlayerPtr != NULL) {
+					CellClass const * cell = tech->Get_Cell_Ptr();
+					burrow_entitled = tech->HeightAGL < -20 && cell != NULL && cell->Is_Sensed(PlayerPtr->HeapID);
+				}
+			}
+		}
 	}
+	HiddenOutlineLogic::SurfaceInput in;
+	in.OptionOn = Options.ShowHiddenObjects;
+	in.HasHouse = tech->House != NULL;
+	in.Uncloaked = tech->Cloak == UNCLOAKED;
+	in.VisualNormal = tech->Visual_Character() == VISUAL_NORMAL;
+	in.NotInvisible = !tech->TClass->IsInvisible;
+	in.InTube = in_tube;
+	in.TubeVisible = tube_known;
+	if (!tube_known) {
+		in.Shrouded = Map.Is_Shrouded_Apparent(obj->PositionCoord);
+		in.Fogged = Map.Is_Fogged_Apparent(obj->PositionCoord);
+	}
+	in.IsBurrowing = is_burrowing;
+	in.BurrowEntitled = burrow_entitled;
+	if (!in_tube && !(is_burrowing && burrow_entitled) && HiddenOutlineLogic::Can_Fade_Out_Surface(in)) {
+		in.CoverNear = Hidden_Cover_Near(tech);
+	}
+	HiddenOutlineLogic::SurfaceRevealKind const kind = HiddenOutlineLogic::Classify_Surface(in);
+	bool const target = kind != HiddenOutlineLogic::SurfaceRevealKind::NONE;
 	float const fade = Hidden_Fade_Step(obj, target);
-	// While fading out after the conditions ended, only a fade from cover (never from a cloak,
+	// While fading out after the conditions ended, only a fade from cover or burrowing (never from a cloak,
 	// shroud or fog: those end at once).
-	if (fade <= 0.0f || (!target && (tech->Cloak != UNCLOAKED || tech->Visual_Character() != VISUAL_NORMAL
-		|| unseen || (in_tube && !tube_known) || !Options.ShowHiddenObjects))) {
+	if (fade <= 0.0f || (!target && !HiddenOutlineLogic::Can_Fade_Out_Surface(in))) {
 		return false;
 	}
 	RGBClass const & rgb = tech->House->RemapColorRGB;
-	GpuSprite_Set_Hidden_Outline(fade, rgb.Get_Red() / 255.0f, rgb.Get_Green() / 255.0f, rgb.Get_Blue() / 255.0f);
+	GpuSprite_Set_Hidden_Outline(fade, rgb.Get_Red() / 255.0f, rgb.Get_Green() / 255.0f, rgb.Get_Blue() / 255.0f,
+		HiddenOutlineLogic::Reveals_Buried(kind));
 	return true;
 }
 
@@ -12252,8 +12281,11 @@ static bool Select_Outline_Begin(ObjectClass const * obj)
 /// <summary>
 /// The tactical-relative pixel of the ground point above a drawn coordinate; false if off the view.
 /// </summary>
-static bool Hidden_Ground_Pixel(Coord const & drawn, Point2D & pixel)
+static bool Hidden_Ground_Pixel(Coord const & drawn, Point2D & pixel, float * out_soft_rest = nullptr)
 {
+	if (out_soft_rest != nullptr) {
+		*out_soft_rest = 0.0f;
+	}
 	Coord ground = drawn;
 	ground.Z = Map.Get_Height_GL(ground);
 	Point2D const saved_offset = RenderInterp::DrawOffset;
@@ -12263,7 +12295,12 @@ static bool Hidden_Ground_Pixel(Coord const & drawn, Point2D & pixel)
 	if (visible && GpuSprite_Skip_Cpu && GpuTerrain_Soft_Mesh_Active()) {
 		float const dh = GpuTerrain_Soft_Delta_Levels(ground.X, ground.Y);
 		if (std::fabs(dh) > 0.002f) {
-			pixel.Y -= static_cast<int>(std::lround(dh * static_cast<float>(LEVEL_PIXEL_H_1)));
+			float const lift = dh * static_cast<float>(LEVEL_PIXEL_H_1);
+			int const whole = static_cast<int>(std::lround(lift));
+			pixel.Y -= whole;
+			if (out_soft_rest != nullptr) {
+				*out_soft_rest = lift - static_cast<float>(whole);
+			}
 		}
 	}
 	return visible;
@@ -12331,29 +12368,132 @@ static void Hidden_Ground_Mark(ObjectClass * obj, Coord const & drawn)
 	if (!GpuSprite_Skip_Cpu || (rtti != RTTI_UNIT && rtti != RTTI_INFANTRY && rtti != RTTI_AIRCRAFT) || PlayerPtr == NULL) {
 		return;
 	}
-	if (ShaderFX::Draws_Underground_Trail()) {
-		return;
-	}
 	TechnoClass const * tech = static_cast<TechnoClass const *>(obj);
-	bool entitled = Hidden_Is_Friendly(tech);
-	if (!entitled) {
-		CellClass const * cell = tech->Get_Cell_Ptr();
-		entitled = tech->HeightAGL < -20 && cell != NULL && cell->Is_Sensed(PlayerPtr->HeapID);
-	}
-	bool const target = Options.ShowHiddenObjects && entitled && tech->House != NULL
-		&& tech->Visual_Character() != VISUAL_HIDDEN
-		&& !Map.Is_Shrouded_Apparent(obj->PositionCoord) && !Map.Is_Fogged_Apparent(obj->PositionCoord);
+	CellClass const * cell = tech->Get_Cell_Ptr();
+	HiddenOutlineLogic::UndergroundInput in;
+	in.OptionOn = Options.ShowHiddenObjects;
+	in.HasHouse = tech->House != NULL;
+	in.VisualHidden = tech->Visual_Character() == VISUAL_HIDDEN;
+	in.Shrouded = Map.Is_Shrouded_Apparent(obj->PositionCoord);
+	in.Fogged = Map.Is_Fogged_Apparent(obj->PositionCoord);
+	in.Friendly = Hidden_Is_Friendly(tech);
+	in.Sensed = cell != NULL && cell->Is_Sensed(PlayerPtr->HeapID);
+	in.HeightAGL = tech->HeightAGL;
+	bool const target = HiddenOutlineLogic::Should_Reveal_Underground(in);
 	float const fade = Hidden_Fade_Step(obj, target);
 	if (!target || fade <= 0.0f) {
 		return;		// Detection lost, shroud, fog or option off: gone at once, no fade-out hint.
 	}
 	Point2D pixel;
-	if (!Hidden_Ground_Pixel(drawn, pixel)) {
+	float soft_rest = 0.0f;
+	if (!Hidden_Ground_Pixel(drawn, pixel, &soft_rest)) {
 		return;
 	}
 	RGBClass const & rgb = tech->House->RemapColorRGB;
+	float const hr = rgb.Get_Red() / 255.0f;
+	float const hg = rgb.Get_Green() / 255.0f;
+	float const hb = rgb.Get_Blue() / 255.0f;
+
+	// Unified 3D mesh silhouette when a 3D model is available (matching covered, burrowing, and tunnel units).
+	if (rtti == RTTI_UNIT && GpuTerrain_True_Colour_Frame() && GpuMesh_Available() && GpuMesh_Has_Room()) {
+		UnitClass const * unit = static_cast<UnitClass const *>(obj);
+		char const * const raw_name = (unit->Class != NULL) ? unit->Class->Graphic_Name() : nullptr;
+		char const * const model = (raw_name != nullptr && raw_name[0] != '\0') ? Vehicle3D::Look(*unit, raw_name) : nullptr;
+		GpuMeshPose::RigKind const rig = (model != nullptr) ? GpuMesh_Rig(model) : GpuMeshPose::RIG_NONE;
+		if (model != nullptr && rig != GpuMeshPose::RIG_NONE) {
+			Coord ground = drawn;
+			ground.Z = Map.Get_Height_GL(ground);
+			float rest_x = 0.0f;
+			float rest_y = 0.0f;
+			RenderInterp::Draw_Rest(ground, soft_rest, rest_x, rest_y);
+
+			float const fallback_yaw = static_cast<float>(VoxelFacing::Exact_Radian(unit->PrimaryFacing.Current()));
+			float yaw = fallback_yaw;
+			if (unit->Locomotion != NULL) {
+				Coord const dst = unit->Locomotion->Destination();
+				if (dst != COORD_NONE) {
+					HiddenOutlineLogic::Underground_Heading(float(dst.X - drawn.X), float(dst.Y - drawn.Y), fallback_yaw, yaw);
+				}
+			}
+			Matrix3D hull_mtx(true);
+			hull_mtx.Rotate_Z(yaw);
+			Cell const gcell = ground.As_Cell();
+			if (Map.In_Radar(gcell)) {
+				int const ramp = Map[gcell].Ramp;
+				if (ramp != 0) {
+					hull_mtx = Get_Slope_Matrix(ramp) * hull_mtx;
+				}
+			}
+			GpuMeshPose::Mat34 hull;
+			for (int r = 0; r < 3; ++r) {
+				hull.M[r * 4 + 0] = hull_mtx[r].X;
+				hull.M[r * 4 + 1] = hull_mtx[r].Y;
+				hull.M[r * 4 + 2] = hull_mtx[r].Z;
+				hull.M[r * 4 + 3] = hull_mtx[r].W;
+			}
+
+			GpuMeshInstance inst;
+			std::strncpy(inst.Name, model, sizeof(inst.Name) - 1);
+			inst.Name[sizeof(inst.Name) - 1] = '\0';
+			inst.RevealOnly = true;
+			inst.RevealAlways = true;
+			inst.UndergroundReveal = true;
+			inst.CastShadow = false;
+			if (rig == GpuMeshPose::RIG_VEHICLE) {
+				inst.Vehicle.Hull = hull;
+				if (unit->Class->IsTurretEquipped) {
+					inst.Vehicle.HasTurret = true;
+					inst.Vehicle.Turret = hull;
+					inst.Vehicle.TurretX = GpuMeshPose::Turret_Axis(model, float(unit->Class->TurretOffset / 8));
+				}
+				if (std::strncmp(model, "TTNK", 4) == 0) {
+					int const earth = GpuMesh_Node(model, "earth");
+					if (earth >= 0) {
+						inst.PartsLeftOut |= (1u << earth);
+					}
+				}
+			} else if (GpuMeshPose::Is_Walker(rig)) {
+				inst.Pose.BodyYawRad = yaw;
+			} else if (rig == GpuMeshPose::RIG_MAMMOTH) {
+				inst.Mammoth.Hull = hull;
+			} else if (rig == GpuMeshPose::RIG_REAPER) {
+				inst.Reaper.Hull = hull;
+			} else if (rig == GpuMeshPose::RIG_CORE_DEFENDER) {
+				inst.Defender.Hull = hull;
+			}
+
+			GpuMeshShown special_shown;
+			if (rig == GpuMeshPose::RIG_VEHICLE && _stricmp(model, "MNTK") == 0 && GpuMesh_Pose(inst, special_shown)) {
+				int const n_hood = GpuMesh_Node(model, "hood");
+				if (n_hood >= 0 && n_hood < special_shown.NodeCount) {
+					special_shown.Nodes[n_hood] = GpuMeshPose::Multiply(special_shown.Nodes[n_hood], GpuMeshPose::Mat34::RotY(GpuMeshPose::Montauk_Mouth_Rad(0.0f)));
+				}
+				inst.Parts = special_shown.Nodes;
+			}
+
+			inst.DrawX = float(pixel.X) + rest_x;
+			inst.DrawY = float(pixel.Y) + rest_y;
+			inst.ZAdjust = -Tactical::Z_Lepton_To_Pixel(ground.Z) + 64;
+			inst.SteppedDepthKey = float(0x8000 + inst.ZAdjust) - inst.DrawY;
+			inst.ClipX0 = 0;
+			inst.ClipY0 = 0;
+			inst.ClipX1 = TacticalRect.Width;
+			inst.ClipY1 = TacticalRect.Height;
+
+			GpuSprite_Set_Hidden_Outline(fade, hr, hg, hb);
+			bool const drawn_mesh = GpuMesh_Add_Instance(inst);
+			GpuSprite_Set_Hidden_Outline(0.0f, 0.0f, 0.0f, 0.0f);
+			if (drawn_mesh) {
+				return;
+			}
+		}
+	}
+
+	if (ShaderFX::Draws_Underground_Trail()) {
+		return;
+	}
 	GpuSprite_Add_Ground_Mark(float(pixel.X), float(pixel.Y), GpuHiddenLook::MARK_RX,
-		rgb.Get_Red() / 255.0f, rgb.Get_Green() / 255.0f, rgb.Get_Blue() / 255.0f, fade, Gpu_Water_Clock());
+		hr, hg, hb, fade, Gpu_Water_Clock());
 }
 
 

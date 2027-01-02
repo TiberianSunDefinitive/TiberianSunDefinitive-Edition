@@ -7,4 +7,4 @@ when_omitted:
   value: "no"
 ---
 
-Read on an `AnimType` in `art.ini`. Applies presentation-only LED/video billboard loop timing and Ion Storm, Ion Cannon, and EMP static interference without affecting match simulation. Ignored when `WeatherForecast=yes` is also set.
+Read on an `AnimType` in `art.ini`. Powered billboard loops of at least three frames advance at 0.55 to 0.75 frames per game second, with a short dissolve between frames. Reduce Flashes halves the rate and cuts directly between frames. Ion storms, Ion Cannon strikes and EMP can add static. Ignored when `WeatherForecast=yes` is also set.

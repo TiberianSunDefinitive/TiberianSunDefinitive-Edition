@@ -14,6 +14,7 @@
 #include "_rect.h"
 #include "animtype.h"
 #include "cell.h"
+#include "coord.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpumesh.h"
@@ -25,7 +26,10 @@
 #include "observerzoom.h"
 #include "overlay.h"
 #include "overtype.h"
+#include "ramp.hh"
 #include "scheme.h"
+#include "session.h"
+#include "shroudfx.h"
 #include "tc_engine_glue.h"
 #include "terrain.h"
 #include "terrtype.h"
@@ -55,7 +59,7 @@ bool Field_Active(void)
 bool Available(CellClass const & cell)
 {
 	return Options.HdArtwork && Tc32_Is_Shown() && GpuSprite_Skip_Cpu && GpuTerrain_World_View_Active()
-		&& GpuMesh_Available() && cell.IsMapped && GpuMesh_Remaining_Room() > 512;
+		&& GpuMesh_Available() && Is_Cell_Visible(cell) && GpuMesh_Remaining_Room() > 512;
 }
 
 int Species(TiberiumType type)
@@ -220,12 +224,28 @@ bool Is_Large_Crystal(TerrainTypeClass const & terrain)
 }
 
 
+bool Is_Cell_Visible(CellClass const & cell)
+{
+	if (Debug_Map) return true;
+	if (!Session.ObiWan && cell.Height == 0 && cell.Ramp == RAMP_NONE && cell.IsMapped && Map.In_Local_Radar(cell.CellID, true)) {
+		return true;
+	}
+	Coord const coord = cell.Cell_Coord();
+	int const level = coord.Z / LEVEL_LEPTON_H;
+	auto const is_open = [](int x, int y) {
+		if (x < 0 || y < 0 || x >= MAP_CELL_W || y >= MAP_CELL_H) return false;
+		return !Map.Is_Shrouded_Apparent(Coord(Cell(x, y)));
+	};
+	return Visible_Near_Shroud(cell.CellID.X, cell.CellID.Y, level, ShroudFX_Replaces_Edges(), is_open);
+}
+
+
 bool Draw_Cell(CellClass const & cell, TiberiumType type, Point2D point, Rect const & clip, int z)
 {
 	if (type < 0 || !Field_Active()) return false;
 	int const species = Field_Species(type);
-	// An unmapped cell whose species has a ready or loading 3D field draws nothing (neither 3D nor 2D picture).
-	if (!cell.IsMapped) return TibModels::Is_Field(species);
+	// A cell deep in opaque shroud whose species has a ready or loading 3D field draws nothing (neither 3D nor 2D picture).
+	if (!Is_Cell_Visible(cell)) return TibModels::Is_Field(species);
 	Rect const viewport(clip.X - TacticalRect.X, clip.Y - TacticalRect.Y, clip.Width, clip.Height);
 	// Undo the crystal sprite's half-tile lift to place ROOT on the ground.
 	point += Point2D(viewport.X, viewport.Y + ISO_TILE_PIXEL_H / 2);
@@ -247,7 +267,7 @@ bool Is_Field_Cell(CellClass const & cell, TiberiumType type)
 {
 	if (type < 0 || !Field_Active()) return false;
 	int const species = Field_Species(type);
-	return cell.IsMapped ? TibModels::Is_Drawn(species) : TibModels::Is_Field(species);
+	return Is_Cell_Visible(cell) ? TibModels::Is_Drawn(species) : TibModels::Is_Field(species);
 }
 
 bool Has_Field(TiberiumType type)

@@ -1,6 +1,8 @@
 #include "harvrefinery.h"
 #include "foundrylogic.h"
 #include "barracksflaglogic.h"
+#include "airharv.h"
+#include "tibstorage.h"
 
 #include <cstdio>
 
@@ -195,6 +197,16 @@ int main(void)
 	}
 	CHECK(Loader_Frame(-1, 0, 0, true) == FIRST);
 	CHECK(Loader_Frame(5, 0, -1, false) == STORED);
+
+	// Captured offshore processing platforms refine directly into spendable credits with no
+	// silage cap, never triggering "Silos needed" or stalling OH-07 when silos are full or absent.
+	CHECK(AirHarv::Bypasses_Storage_Wait(true, true));
+	CHECK(AirHarv::Refines_Directly_To_Credits(true, true, false));
+	CHECK(!AirHarv::Refines_Directly_To_Credits(true, true, true));
+	CHECK(TiberiumStorage::Add_Credits(0, 28, 25) == 700);
+	CHECK(TiberiumStorage::Add_Credits(500, 28, 50) == 1900);
+	CHECK(!TiberiumStorage::Should_Warn_Silos_Needed(true, 60, 0));
+	CHECK(TiberiumStorage::Should_Warn_Silos_Needed(true, 60, 58));
 
 	if (g_failures > 0) {
 		std::fprintf(stderr, "HarvRefineryTest FAILED (%d failures)\n", g_failures);

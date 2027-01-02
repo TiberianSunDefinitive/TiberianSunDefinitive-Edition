@@ -19,6 +19,7 @@
 #include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
+#include "barracksdoor.h"
 #include "barracksflaglogic.h"
 #include "building.h"
 #include "buildingrigs.h"
@@ -44,10 +45,13 @@ bool GpuMesh_Has_Large_Budget(void);
 #include "gpupost.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
+#include "handstairs.h"
 #include "house.h"
 #include "side.h"
 #include "houstype.h"
 #include "htol.h"
+#include "index.h"
+#include "infantry.h"
 #include "ion.h"
 #include "lamppost.h"
 #include "lightcon.h"
@@ -67,6 +71,7 @@ bool GpuMesh_Has_Large_Budget(void);
 #include "shapeset.h"
 #include "signpicture.h"
 #include "taction.h"
+#include "target.h"
 #include "taskforc.h"
 #include "teamtype.h"
 #include "signsheet.h"
@@ -612,7 +617,7 @@ void Light_Lamps(BuildingClass const & building, GpuMeshBuilding::BuildingManife
 		if (live.Node < 0) continue;
 		live.Kind = lamp.Kind;
 		std::copy(lamp.At, lamp.At + 3, live.At);
-		live.Radius = lamp.Radius;
+		live.Radius = GpuMeshBuilding::Scale_Lamp_Radius(lamp.Kind, lamp.Radius, entry.Scale);
 		std::copy(lamp.Colour, lamp.Colour + 3, live.Colour);
 		if (lamp.House) {
 			// The owner's own hue at full strength; the ramp's brightest entry can be a dark one.
@@ -650,7 +655,7 @@ void Light_Lamps(BuildingClass const & building, GpuMeshBuilding::BuildingManife
 			continue;
 		}
 		if (lamp.Kind == BuildingLamp::GLASS) {
-			live.Sag = lamp.Reach;
+			live.Sag = lamp.Reach * entry.Scale;
 			live.Colour[0] = tb.SiloBlueShare;
 		} else {
 			live.Level *= power;
@@ -949,9 +954,12 @@ void Ensure_Manifest(void)
 	// The same building under another emblem (GAPILE_CN) has the lamps of the plain one: without them its signals would be gone, as the
 	// 1999 animations that carried them stay away from every model of that building.
 	for (auto & [id, entry] : _Entries) {
-		if (!entry.Lamps.empty() || !entry.Covers.empty()) continue;
 		auto const plain = _Entries.find(GpuMeshBuilding::Base_Building_Id(id));
 		if (plain == _Entries.end() || &plain->second == &entry || plain->second.OffsetX != entry.OffsetX || plain->second.OffsetY != entry.OffsetY) continue;
+		if (entry.Scale == 1.0f && plain->second.Scale != 1.0f) {
+			entry.Scale = plain->second.Scale;
+		}
+		if (!entry.Lamps.empty() || !entry.Covers.empty()) continue;
 		entry.Lamps = plain->second.Lamps;
 		entry.Covers = plain->second.Covers;
 	}
@@ -1415,9 +1423,10 @@ void Hang_Signs(BuildingClass const & building, GpuMeshBuilding::BuildingManifes
 		}
 		SignInterference::Playback play;
 		HdPictures::Shown const shown = SignPicture::Shown_Now(*anim, &building, play);
+		bool const steady_neon = anim->Class->IsNeonFlicker && !anim->Class->IsScreenNoise;
 		GpuMeshSign & sign = inst.Signs[inst.SignCount];
 		sign = GpuMeshSign{};
-		if (!SignSheet::Find(shown.Shape, shown.First, shown.Last, shown.Frame, play.NextFrame, play.Mix, sign)) {
+		if (!SignSheet::Find(shown.Shape, shown.First, shown.Last, shown.Frame, play.NextFrame, play.Mix, sign, steady_neon)) {
 			continue;
 		}
 		// Its picture stands about its own place, and the model's draw point is the building's with the model's offset.
@@ -1517,6 +1526,17 @@ bool Fill_And_Add_Mesh(std::string const & filename, std::string const & night_f
 	if (entry.Turn != 0) {
 		auto const turn = GpuMeshPose::Mat34::Quarters_Z(entry.Turn);
 		for (int i = 0; i < node_count; ++i) world[i] = GpuMeshPose::Multiply(turn, world[i]);
+	}
+	if (entry.Scale != 1.0f) {
+		GpuMeshBuilding::Scale_World_Nodes(world, node_count, entry.Scale);
+		if (inst.Floor[0] != 0.0f || inst.Floor[1] != 0.0f || inst.Floor[2] != 0.0f) {
+			inst.Floor[3] *= entry.Scale;
+		}
+		for (int i = 0; i < 4; ++i) {
+			if (std::fabs(inst.Ends[i]) < 1.0e5f) {
+				inst.Ends[i] *= entry.Scale;
+			}
+		}
 	}
 	// Building rigs have no tracks. The sign selects the pinned edge in vs_gpumesh.
 	for (int i = 0; i < node_count; ++i) {
@@ -2007,6 +2027,73 @@ void Update_Airstrip_State(BuildingClass const & building, TrackedBuilding & tb,
 }
 
 
+struct BarracksLeaver
+{
+	int Soldier = -1;
+	int Barracks = -1;
+	double Since = 0.0;		// Game seconds.
+};
+
+constexpr float BARRACKS_MESH_PER_LEPTON = GpuMeshBuilding::GdiBarracksExit::CELL_MESH / float(CELL_LEPTON_W);
+constexpr double BARRACKS_WALKS_S = 3.2;
+constexpr double BARRACKS_LATE_S = 0.6;
+constexpr double BARRACKS_APPEARS_S = 0.24;
+
+std::vector<BarracksLeaver> _BarracksLeavers;
+
+BuildingClass const * Find_Barracks(int id)
+{
+	for (int i = 0; i < Buildings.Count(); ++i) {
+		BuildingClass const * const building = Buildings[i];
+		if (building != nullptr && building->Fetch_ID() == id) {
+			return (building->IsActive && !building->IsInLimbo && building->Class != nullptr) ? building : nullptr;
+		}
+	}
+	return nullptr;
+}
+
+void Barracks_In_Model(BuildingClass const & barracks, GpuMeshBuilding::BuildingManifestEntry const & entry, Coord const & at, float & x, float & y)
+{
+	float ox_c = 0.0f, oy_c = 0.0f;
+	GpuMeshBuilding::GdiBarracksExit::Origin_In_Cells(entry.OffsetX, entry.OffsetY, ox_c, oy_c);
+	Cell const corner = barracks.PositionCell;
+	float const origin_x = (float(corner.X) + ox_c) * float(CELL_LEPTON_W);
+	float const origin_y = (float(corner.Y) + oy_c) * float(CELL_LEPTON_W);
+	x = (float(at.X) - origin_x) * BARRACKS_MESH_PER_LEPTON;
+	y = (origin_y - float(at.Y)) * BARRACKS_MESH_PER_LEPTON;
+}
+
+bool Barracks_Still_Leaves(BarracksLeaver const & leaver, InfantryClass const * soldier)
+{
+	double const past = RenderInterp::Game_Seconds() - leaver.Since;
+	return soldier != nullptr && past >= 0.0 && past < BARRACKS_WALKS_S + BARRACKS_LATE_S
+		&& !soldier->IsInLimbo && soldier->Strength > 0 && soldier->HeightAGL <= 0;
+}
+
+bool Barracks_Exit_Passes(BuildingClass const & barracks, GpuMeshBuilding::BuildingManifestEntry const & entry)
+{
+	if (_BarracksLeavers.empty()) return false;
+	double const now = RenderInterp::Game_Seconds();
+	std::erase_if(_BarracksLeavers, [now](BarracksLeaver const & e) { return now < e.Since || now - e.Since >= BARRACKS_WALKS_S + BARRACKS_LATE_S; });
+	float appears_x = 0.0f, appears_y = 0.0f;
+	GpuMeshBuilding::GdiBarracksExit::Appears_In_Model(entry.OffsetX, entry.OffsetY, appears_x, appears_y);
+	float const through = GpuMeshBuilding::GdiBarracksExit::Through(entry.Scale);
+	for (BarracksLeaver const & leaver : _BarracksLeavers) {
+		if (leaver.Barracks != barracks.Fetch_ID()) continue;
+		AbstractClass const * const raw = TargetTracker[leaver.Soldier];
+		if (raw == nullptr || raw->Fetch_RTTI() != RTTI_INFANTRY || raw->Fetch_ID() != leaver.Soldier) continue;
+		auto const * const soldier = static_cast<InfantryClass const *>(raw);
+		if (!Barracks_Still_Leaves(leaver, soldier)) continue;
+		Coord at = soldier->Center_Coord();
+		RenderInterp::Lerp(soldier, at);
+		float x = 0.0f, y = 0.0f;
+		Barracks_In_Model(barracks, entry, at, x, y);
+		if (GpuMeshBuilding::GdiBarracksExit::Walked(y, appears_y) < through && now - leaver.Since < BARRACKS_WALKS_S) return true;
+	}
+	return false;
+}
+
+
 GpuMeshBuilding::BuildingPoseInput Build_Pose_Input(BuildingClass const & building, GpuMeshBuilding::BuildingManifestEntry const & entry,
 	TrackedBuilding & tb, unsigned pic)
 {
@@ -2077,7 +2164,11 @@ GpuMeshBuilding::BuildingPoseInput Build_Pose_Input(BuildingClass const & buildi
 			Building3D::Silo_Levels(building, tb.SiloFill, tb.SiloBlueShare);
 		}
 		tb.Anim.Step(dt_s, powered, repairing, target_door, target_lift, target_yaw, target_pitch, recoil_trig, seen_s);
-		BuildingRigs::Advance(building, base_id, dt_s, seen_s, fired, tb.Rigs);
+		if (base_id == "GAPILE") {
+			tb.Rigs.Barracks.Step(dt_s, seen_s, Barracks_Exit_Passes(building, entry) || BarracksDoor::Passes(building));
+		} else {
+			BuildingRigs::Advance(building, base_id, dt_s, seen_s, fired, tb.Rigs);
+		}
 		tb.LastArmValue = cur_arm;
 	}
 
@@ -2902,6 +2993,52 @@ bool Building3D::Has_Part(BuildingClass const & building, char const * name)
 	if (building.IsRubble || !Stands_In(building)) return false;
 	auto const it = _Tracked.find(unsigned(building.Fetch_ID()));
 	return it != _Tracked.end() && it->second.Find_Node(name) >= 0 && GpuMesh_Picture() - it->second.LastDrawSerial <= 1u;
+}
+
+void Building3D::Note_Barracks_Exit(BuildingClass const & barracks, TechnoClass const & soldier)
+{
+	if (soldier.RTTI != RTTI_INFANTRY || barracks.Class == nullptr || !barracks.Class->IsGDIBarracks) return;
+	GpuMeshBuilding::BuildingManifestEntry const * const entry = Find_Entry(barracks);
+	if (entry == nullptr || (!Building3D::Has_Part(barracks, "door_l") && !Has_Standing_Part(barracks, *entry, "door_l"))) return;
+	float x = 0.0f, y = 0.0f, appears_x = 0.0f, appears_y = 0.0f;
+	Barracks_In_Model(barracks, *entry, soldier.Center_Coord(), x, y);
+	GpuMeshBuilding::GdiBarracksExit::Appears_In_Model(entry->OffsetX, entry->OffsetY, appears_x, appears_y);
+	if (std::fabs(x - appears_x) > 4.0f || std::fabs(y - appears_y) > 4.0f) return;
+	double const now = RenderInterp::Game_Seconds();
+	std::erase_if(_BarracksLeavers, [&soldier, now](BarracksLeaver const & l) {
+		return l.Soldier == soldier.Fetch_ID() || now < l.Since || now - l.Since >= BARRACKS_WALKS_S + BARRACKS_LATE_S;
+	});
+	_BarracksLeavers.push_back({ soldier.Fetch_ID(), barracks.Fetch_ID(), now });
+}
+
+bool Building3D::Barracks_Exit_Leaves(InfantryClass const & soldier, HandStairs::Shift & shift, float & appears)
+{
+	shift = HandStairs::Shift{};
+	appears = 0.0f;
+	auto const it = std::find_if(_BarracksLeavers.begin(), _BarracksLeavers.end(), [&soldier](BarracksLeaver const & l) { return l.Soldier == soldier.Fetch_ID(); });
+	if (it == _BarracksLeavers.end()) return false;
+
+	BuildingClass const * const barracks = Find_Barracks(it->Barracks);
+	if (!Barracks_Still_Leaves(*it, &soldier) || barracks == nullptr) {
+		_BarracksLeavers.erase(it);
+		return false;
+	}
+	GpuMeshBuilding::BuildingManifestEntry const * const entry = Find_Entry(*barracks);
+	if (entry == nullptr || (!Building3D::Has_Part(*barracks, "door_l") && !Has_Standing_Part(*barracks, *entry, "door_l"))) return false;
+
+	double const past = RenderInterp::Game_Seconds() - it->Since;
+	Coord at = soldier.Center_Coord();
+	RenderInterp::Lerp(&soldier, at);
+	float x = 0.0f, y = 0.0f, appears_x = 0.0f, appears_y = 0.0f;
+	Barracks_In_Model(*barracks, *entry, at, x, y);
+	GpuMeshBuilding::GdiBarracksExit::Appears_In_Model(entry->OffsetX, entry->OffsetY, appears_x, appears_y);
+	auto const place = GpuMeshBuilding::GdiBarracksExit::Comes_Out(x, y, appears_y, entry->Scale, float((past - BARRACKS_WALKS_S) / BARRACKS_LATE_S));
+	shift.X = GpuMeshPose::INV_SQRT2 * (place.X + place.Y);
+	shift.Y = 0.5f * GpuMeshPose::INV_SQRT2 * (place.X - place.Y) - GpuMeshRigs::UPRIGHT * place.Up;
+	shift.ZAdjust = -int(std::lround(place.Up / GpuMeshRigs::UPRIGHT));
+	shift.Turn = place.Turn;
+	if (past < BARRACKS_APPEARS_S) appears = std::max(float(past / BARRACKS_APPEARS_S), 0.02f);
+	return true;
 }
 
 bool Building3D::Draw_Tech_Flag(BuildingClass const & building, Point2D const & foot, Rect const & clip, int scheme, bool on_body)
@@ -3946,6 +4083,7 @@ void Building3D::Clear(void)
 	// Keep manifest loaded across matches; clear transient per-building animation snapshots and cover cache.
 	_Tracked.clear();
 	_Poles.clear();
+	_BarracksLeavers.clear();
 	_WinterLatched = false;
 	_WinterKnown = false;
 	_WinterTurned = -1000.0;

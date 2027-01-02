@@ -222,6 +222,7 @@
 #include "scenario.h"
 #include "scheme.h"
 #include "session.h"
+#include "shotline.h"
 #include "simcache.h"
 #include "shaderfx.h"
 #include "shapeset.h"
@@ -3912,10 +3913,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		place.Model = model_name;
 	}
 	place.Model = Vehicle3D::Look(*this, place.Model);
+	bool const in_tube = CurrentTube >= 0;
 	bool const as_model = Vehicle3D::Takes_Over(*this, place.Model);
 	HullGround::Stand stand;
 	DigPose::Pose dig;
-	if (as_model) {
+	if (as_model && !in_tube) {
 		dig = RenderInterp::Dig_Pose(*this);
 		if (dig.Digs) {
 			HullGround::Dig_In(*this, place.Model, dig.Tilt, stand);
@@ -3947,20 +3949,20 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		}
 	}
 
-	int key = idle.BodyYaw != 0.0f ? -1 : 0;
-	main_matrix = Locomotion->Shadow_Matrix(&key);
-	if (idle.BodyYaw != 0.0f) {
+	int key = (in_tube || idle.BodyYaw != 0.0f) ? -1 : 0;
+	main_matrix = in_tube ? Matrix3D(true) : Locomotion->Shadow_Matrix(&key);
+	if (!in_tube && idle.BodyYaw != 0.0f) {
 		main_matrix.Rotate_Z(idle.BodyYaw);
 	}
 	place.Shadow = main_matrix;
 	HoverTilt::Slope hover_slope;
 	float hover_share = 0.0f;
-	if (as_model && Hover_Ground(*this, hover_slope, hover_share)) {
+	if (!in_tube && as_model && Hover_Ground(*this, hover_slope, hover_share)) {
 		place.Shadow = Leant(hover_slope, 1.0f);		// The same ground its hull leans on.
-	} else if (stand.Applies) {
+	} else if (!in_tube && stand.Applies) {
 		place.Shadow = stand.Ground;
 		place.Stand = stand.Level ? nullptr : &stand;
-	} else if (as_model && Vehicle3D::Is_Mammoth(place.Model)) {
+	} else if (!in_tube && as_model && Vehicle3D::Is_Mammoth(place.Model)) {
 		HullGround::Under_Legs(*this, place.Shadow);
 	}
 
@@ -4049,6 +4051,12 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 	// The hull's place and tilt, which the voxel and the 3D model share, but for a voxel that digs: it goes by its locomotor and its rows.
 	auto const hull_matrix = [&](int & hull_key, bool model) {
+		if (in_tube && model) {
+			hull_key = -1;
+			Matrix3D hull_at(true);
+			hull_at.Rotate_Z(float(VoxelFacing::Apply(this, false, PrimaryFacing.Current(), &hull_key)));
+			return(hull_at);
+		}
 		Matrix3D hull_at = Locomotion->Draw_Matrix(&hull_key);
 		Hover_Hull(*this, hull_at, hull_key);
 		if (model || !dig.Digs) {
@@ -4091,13 +4099,18 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		int model_key = -1;
 		if (on_legs) {
 			// An idle animation moves the body over the feet, so its tilt is not the whole machine's.
-			place.Hull = Locomotion->Draw_Matrix(&model_key);
-			place.Hull.Rotate_Z(idle.BodyYaw);
-			place.Pitch = idle.Pitch;
-			place.Roll = idle.Roll;
-			place.IdleWalk = idle.Walk && !Locomotion->Is_Moving();
+			if (in_tube) {
+				place.Hull = Matrix3D(true);
+				place.Hull.Rotate_Z(float(VoxelFacing::Apply(this, false, PrimaryFacing.Current(), &model_key)));
+			} else {
+				place.Hull = Locomotion->Draw_Matrix(&model_key);
+				place.Hull.Rotate_Z(idle.BodyYaw);
+			}
+			place.Pitch = in_tube ? 0.0f : idle.Pitch;
+			place.Roll = in_tube ? 0.0f : idle.Roll;
+			place.IdleWalk = !in_tube && idle.Walk && !Locomotion->Is_Moving();
 			place.IdlePhase = idle.WalkPhase;
-			place.Slide = Point2D(idle.SlideX, idle.SlideY - idle.Lift);
+			place.Slide = in_tube ? Point2D(0, 0) : Point2D(idle.SlideX, idle.SlideY - idle.Lift);
 		} else {
 			place.Hull = hull_matrix(model_key, true);
 		}
@@ -4156,8 +4169,12 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				return;
 			}
 			// Something may cover it: the voxel goes on to be recorded, only for the outline of what is covered.
-			GpuSprite_Set_Outline_Only(true);
+			GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
+		} else if (in_tube && GpuSprite_Hidden_Outline_Open()) {
+			GpuSprite_Set_Outline_Only(true, GPU_OUTLINE_ONLY_TUNNEL);
 		}
+	} else if (in_tube && GpuSprite_Hidden_Outline_Open()) {
+		GpuSprite_Set_Outline_Only(true, GPU_OUTLINE_ONLY_TUNNEL);
 	}
 	struct OutlineEnd { ~OutlineEnd(void) { GpuSprite_Set_Outline_Only(false); } } const outline_end;
 
@@ -4534,13 +4551,17 @@ namespace {
 		state.LastFrame = Frame;
 		double const ease_dt = (state.SinceTick > 250.0) ? 0.0 : std::min(dt, 100.0);
 
-		motion.IdleWalk = idle_walk && !motion.Under && !aloft;
+		bool const in_tube = unit.CurrentTube >= 0;
+		if (in_tube && ((unit.Locomotion != NULL && unit.Locomotion->Is_Moving()) || motion.March > 0.01)) {
+			motion.Under = true;
+		}
+		motion.IdleWalk = idle_walk && !motion.Under && !aloft && !in_tube;
 		motion.IdlePhase = double(idle_phase);
 		bool const on_bridge = unit.IsOnBridge;
-		double const stands = double(drawn.Z) + HullGround::Lift(unit, drawn);
+		double const stands = in_tube ? double(drawn.Z) : (double(drawn.Z) + HullGround::Lift(unit, drawn));
 		state.Feet.Advance(gear, motion, double(drawn.X) * LEPTON_TO_MESH, -double(drawn.Y) * LEPTON_TO_MESH, stands * LEPTON_TO_MESH, double(yaw),
 			state.Legs.Step(clock, RenderInterp::Game_Seconds()), aloft,
-			[on_bridge, stands](double x, double y) { return(Vehicle3D::Foot_Height(on_bridge, x, y, stands)); });
+			[on_bridge, stands, in_tube](double x, double y) { return(in_tube ? (stands * LEPTON_TO_MESH) : Vehicle3D::Foot_Height(on_bridge, x, y, stands)); });
 
 		/*
 		 * The sprite's gun stands back for the one tick after a shot. The mesh runs its barrel back and home and tips its hull
@@ -4704,13 +4725,17 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 	xdrawpoint += Point2D(idle.SlideX, idle.SlideY);
 	DirType const turret_dir(SecondaryFacing.Current().As_Int() + idle.TurretFacing);
 	struct OutlineEnd { ~OutlineEnd(void) { GpuSprite_Set_Outline_Only(false); } } const outline_end;
+	bool const in_tube = CurrentTube >= 0;
+	bool drew_model = false;
 
 	if (Class->IsSmallVisceroid || Class->IsLargeVisceroid) {
 		if (Creature3D::Draw(*this, xdrawpoint, xcliprect, brightness)) {
 			if (!GpuSprite_Hidden_Outline_Open()) {
 				return;
 			}
-			GpuSprite_Set_Outline_Only(true);
+			GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
+		} else if (in_tube && GpuSprite_Hidden_Outline_Open()) {
+			GpuSprite_Set_Outline_Only(true, GPU_OUTLINE_ONLY_TUNNEL);
 		}
 		shapefile = Creature_Shape(shapenum);
 		Draw_Object(shapefile, shapenum, xdrawpoint, xcliprect, DIR_N, 256, 0, ZGRAD_90DEG, false, brightness);
@@ -4724,7 +4749,9 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			if (!GpuSprite_Hidden_Outline_Open()) {
 				return;
 			}
-			GpuSprite_Set_Outline_Only(true);
+			GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
+		} else if (in_tube && GpuSprite_Hidden_Outline_Open()) {
+			GpuSprite_Set_Outline_Only(true, GPU_OUTLINE_ONLY_TUNNEL);
 		}
 		int zoff = 0;
 		if (Class->IsJellyfish) {
@@ -4738,7 +4765,8 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		if (!GpuSprite_Hidden_Outline_Open()) {
 			return;
 		}
-		GpuSprite_Set_Outline_Only(true);
+		GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
+		drew_model = true;
 	}
 
 	// A vehicle without a picture has nothing to draw.
@@ -4852,11 +4880,13 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		}
 
 		int shadow_key = -1;
-		place.Shadow = Locomotion->Shadow_Matrix(&shadow_key);
-		HullGround::Under_Legs(*this, place.Shadow);
-		place.CastShadow = !loaded && !IsSinking;
+		place.Shadow = in_tube ? Matrix3D(true) : Locomotion->Shadow_Matrix(&shadow_key);
+		if (!in_tube) {
+			HullGround::Under_Legs(*this, place.Shadow);
+		}
+		place.CastShadow = !in_tube && !loaded && !IsSinking;
 		place.ShadowPoint = xdrawpoint + Point2D(Locomotion->Shadow_Point());
-		place.ShadowLaid = Shadow_Below(*this, place.ShadowPoint, place.ShadowRestX, place.ShadowRestY);
+		place.ShadowLaid = !in_tube && Shadow_Below(*this, place.ShadowPoint, place.ShadowRestX, place.ShadowRestY);
 		place.ShadowZAdjust = Get_Z_Adjust();
 
 		bool drawn;
@@ -4869,7 +4899,8 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 				return;
 			}
 			// Something may cover it: the sprite goes on to be recorded, only for the outline of what is covered.
-			GpuSprite_Set_Outline_Only(true);
+			GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
+			drew_model = true;
 		}
 	}
 
@@ -4889,16 +4920,18 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			place.Hull = Matrix3D(true);
 			place.Hull.Rotate_Z(float(VoxelFacing::Apply(this, false, PrimaryFacing.Current(), &body_key)));
 			place.Carried = (IsInTransport && IsInLimbo) || IsSinking;
-			place.IdleWalk = idle.Walk && !Locomotion->Is_Moving();
+			place.IdleWalk = !in_tube && idle.Walk && !Locomotion->Is_Moving();
 			place.IdlePhase = idle.WalkPhase;
-			place.Slide = Point2D(idle.SlideX, idle.SlideY);
-			place.CastShadow = !place.Carried;
+			place.Slide = in_tube ? Point2D(0, 0) : Point2D(idle.SlideX, idle.SlideY);
+			place.CastShadow = !in_tube && !place.Carried;
 			place.ShadowPoint = xdrawpoint + Point2D(Locomotion->Shadow_Point());
-			place.ShadowLaid = Shadow_Below(*this, place.ShadowPoint, place.ShadowRestX, place.ShadowRestY);
+			place.ShadowLaid = !in_tube && Shadow_Below(*this, place.ShadowPoint, place.ShadowRestX, place.ShadowRestY);
 			place.ShadowZAdjust = Get_Z_Adjust();
 			int shadow_key = -1;
-			place.Shadow = Locomotion->Shadow_Matrix(&shadow_key);
-			HullGround::Under_Legs(*this, place.Shadow);
+			place.Shadow = in_tube ? Matrix3D(true) : Locomotion->Shadow_Matrix(&shadow_key);
+			if (!in_tube) {
+				HullGround::Under_Legs(*this, place.Shadow);
+			}
 			bool drawn;
 			{
 				SinkingLine const sinking(*this);
@@ -4908,7 +4941,8 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 				if (!GpuSprite_Hidden_Outline_Open() || IsSinking) {
 					return;
 				}
-				GpuSprite_Set_Outline_Only(true);
+				GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
+				drew_model = true;
 			}
 		}
 	}
@@ -4916,7 +4950,8 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		if (!GpuSprite_Hidden_Outline_Open()) {
 			return;
 		}
-		GpuSprite_Set_Outline_Only(true);
+		GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
+		drew_model = true;
 	}
 
 	/*
@@ -4928,7 +4963,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 	 */
 	if (GpuSprite_Skip_Cpu
 		&& Visual_Character() != VISUAL_HIDDEN
-		&& CurrentTube < 0
+		&& HiddenOutlineLogic::Allows_Tunnel_3D(in_tube, GpuSprite_Hidden_Outline_Open())
 		&& DeathCounter < 0
 		&& !GpuSprite_Ghost_Open()
 		&& GpuMeshPose::Is_Walker(GpuMesh_Rig(Vehicle3D::Look(*this, Class->Graphic_Name())))) {
@@ -4955,42 +4990,44 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			bool const unseen = PrimaryWeapon != NULL && PrimaryWeapon->Bullet != NULL && PrimaryWeapon->Bullet->IsInvisible;
 			inst.Pose.BarrelPitchRad = Shown_Barrel_Pitch(*this) / (unseen ? 3.0f : 1.0f) + idle.GunPitch;
 		}
-		inst.Pose.BodyPitchRad = idle.Pitch;
-		inst.Pose.BodyRollRad = idle.Roll;
-		inst.Pose.IdleLiftPx = float(idle.Lift);
+		inst.Pose.BodyPitchRad = in_tube ? 0.0f : idle.Pitch;
+		inst.Pose.BodyRollRad = in_tube ? 0.0f : idle.Roll;
+		inst.Pose.IdleLiftPx = in_tube ? 0.0f : float(idle.Lift);
 		VehicleAttitude::Pose vpose{};
-		if (VehicleAttitude::Compute_Pose(*this, vpose)) {
+		if (!in_tube && VehicleAttitude::Compute_Pose(*this, vpose)) {
 			inst.Pose.BodyPitchRad += vpose.PitchRad;
 			inst.Pose.BodyRollRad += vpose.RollRad;
 			inst.Pose.IdleLiftPx += vpose.HeaveVox;
 		}
 
 		// A cliff leap (leapfx.h): the body's pitch, roll and bounce, bent legs before and after, still legs.
-		bool const leaping = leap_frame != -1;
+		bool const leaping = !in_tube && leap_frame != -1;
 		IdleAnim::DrawPose leap;
-		LeapFX::Pose(*this, leap);
-		inst.Pose.BodyPitchRad += leap.Pitch;
-		inst.Pose.BodyRollRad += leap.Roll;
-		inst.Pose.IdleLiftPx += float(leap.Lift);
-		inst.Pose.Crouch = 2.0f * std::max(1.0f - LeapFX::Sprite_Height(*this), 0.0f);	// The legs are about half its height.
+		if (!in_tube) {
+			LeapFX::Pose(*this, leap);
+			inst.Pose.BodyPitchRad += leap.Pitch;
+			inst.Pose.BodyRollRad += leap.Roll;
+			inst.Pose.IdleLiftPx += float(leap.Lift);
+			inst.Pose.Crouch = 2.0f * std::max(1.0f - LeapFX::Sprite_Height(*this), 0.0f);	// The legs are about half its height.
+		}
 
 		// Under a Carryall it hangs with still legs, behind the carrier in every pixel, and the ground has the carrier's shadow alone.
 		bool const carried = IsInTransport && IsInLimbo;
 		Point2D below;
 		float below_x = 0.0f;
 		float below_y = 0.0f;
-		if (!carried && Shadow_Below(*this, below, below_x, below_y)) {
+		if (!in_tube && !carried && Shadow_Below(*this, below, below_x, below_y)) {
 			inst.ShadowDrop = float(below.Y - xdrawpoint.Y) + below_y - RenderInterp::DrawRestY;
 		}
 		bool const aloft = carried || (leaping && HeightAGL > 0);
-		MeshWalkState const & walk = Mesh_Walk(*this, model, body_yaw, gait, idle.Walk, idle.WalkPhase, aloft || IsSinking);
+		MeshWalkState const & walk = Mesh_Walk(*this, model, body_yaw, gait, !in_tube && idle.Walk, idle.WalkPhase, aloft || IsSinking);
 		walk.Feet.Pose(inst.Pose, (rig == GpuMeshPose::RIG_TITAN || rig == GpuMeshPose::RIG_WOLVERINE) ? &GpuMeshPose::Gait_Style(gait) : nullptr);
 		if (!aloft) {
 			// The feet stand on the map; an idle animation slides the body over them.
 			Coord drawn = Center_Coord();
 			RenderInterp::Lerp(this, drawn);
 			float shift_x, shift_y;
-			Vehicle3D::Foot_Shift(drawn, body_yaw, Point2D(idle.SlideX, idle.SlideY), RenderInterp::DrawRestX, RenderInterp::DrawRestY, shift_x, shift_y);
+			Vehicle3D::Foot_Shift(drawn, body_yaw, in_tube ? Point2D(0, 0) : Point2D(idle.SlideX, idle.SlideY), RenderInterp::DrawRestX, RenderInterp::DrawRestY, shift_x, shift_y);
 			for (GpuMeshPose::HeldFoot & foot : inst.Pose.Feet) {
 				foot.X += shift_x;
 				foot.Y += shift_y;
@@ -5002,41 +5039,51 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		inst.Pose.Kick = GpuMeshPose::Kick_Curve(walk.SinceShot);
 		if (rig == GpuMeshPose::RIG_WOLVERINE) {
 			inst.Pose.BarrelPitchRad = walk.AimPitch;
-			// The flames of the sprite's own firing frames (above): StartFiringFrame + FiringSyncDelay / 2.
-			int const flame = (FiringSyncDelay >= 0 && Class->FiringFrames > 0) ? GpuMeshPose::Flash_Shape(FiringSyncDelay / 2) : -1;
-			inst.Pose.Flash = (flame >= 0) ? 1.0f : 0.0f;
-			inst.Pose.FlashTurnRad = (flame == 1) ? 0.5f * GpuMeshPose::PI_F : 0.0f;
-			if (flame >= 0) {
-				// A frame of the burst lasts two ticks, counted down.
-				float const tick = std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f);
-				inst.FlameAge = 0.5f * (float(1 - (FiringSyncDelay & 1)) + tick) * 0.98f;
-				inst.FlameSeed = float((unsigned(ID) * 2654435761u ^ unsigned(Frame + FiringSyncDelay - flame) * 40503u) >> 8 & 0xFFFFu) / 65536.0f;
+			if (!in_tube) {
+				// The flames of the sprite's own firing frames (above): StartFiringFrame + FiringSyncDelay / 2.
+				int const flame = (FiringSyncDelay >= 0 && Class->FiringFrames > 0) ? GpuMeshPose::Flash_Shape(FiringSyncDelay / 2) : -1;
+				inst.Pose.Flash = (flame >= 0) ? 1.0f : 0.0f;
+				inst.Pose.FlashTurnRad = (flame == 1) ? 0.5f * GpuMeshPose::PI_F : 0.0f;
+				if (flame >= 0) {
+					// A frame of the burst lasts two ticks, counted down.
+					float const tick = std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f);
+					inst.FlameAge = 0.5f * (float(1 - (FiringSyncDelay & 1)) + tick) * 0.98f;
+					inst.FlameSeed = float((unsigned(ID) * 2654435761u ^ unsigned(Frame + FiringSyncDelay - flame) * 40503u) >> 8 & 0xFFFFu) / 65536.0f;
+				}
 			}
 			inst.Pose.SpinRad = walk.Spin;
-			inst.Pose.Shake = GpuMeshPose::Fire_Shake(walk.Firing, walk.SinceFiring);
+			inst.Pose.Shake = in_tube ? 0.0f : GpuMeshPose::Fire_Shake(walk.Firing, walk.SinceFiring);
 		}
 
 		inst.DrawX = float(xdrawpoint.X) + RenderInterp::DrawRestX;
 		inst.DrawY = float(xdrawpoint.Y) + RenderInterp::DrawRestY;
 		Set_Mesh_Clip(inst, xcliprect);
-		inst.ZAdjust = Get_Z_Adjust();
-		if (IsSinking) {
+		inst.ZAdjust = Get_Z_Adjust() + (in_tube ? GPU_OUTLINE_ONLY_TUNNEL : 0);
+		if (!in_tube && IsSinking) {
 			HullGround::Cut_At_Water(*this, inst);
 		}
-		Vehicle3D::Stack(*this, inst);
+		if (!in_tube) {
+			Vehicle3D::Stack(*this, inst);
+		}
 		inst.SteppedDepthKey = float(0x8000 - xdrawpoint.Y + inst.ZAdjust);
 
 		Vehicle3D::Set_Light(*this, Apparent_Brightness(brightness), inst);
 		StealthEngineClass::Model_Look(*this, inst);
 		// The sprite's shadow goes with the second step of the fade (Draw_Object); below, that of one with a turret stays.
-		inst.CastShadow = !carried && !IsSinking && (Class->IsTurretEquipped || inst.Share > 0.7f);
+		inst.CastShadow = !in_tube && !carried && !IsSinking && (Class->IsTurretEquipped || inst.Share > 0.7f);
 		if (inst.CastShadow) {
 			Coord walker_at = Render_Coord();
 			RenderInterp::Lerp(this, walker_at);
 			Vehicle3D::Stand_On(walker_at, IsOnBridge, inst);
 		}
+		if (in_tube) {
+			inst.RevealOnly = true;
+			inst.RevealAlways = true;
+			inst.Card = false;
+			inst.CardDug = false;
+		}
 
-		if (!aloft) {
+		if (!in_tube && !aloft) {
 			HullGround::Lay_Shadow(*this, inst);
 		}
 		GpuMeshShown shown;
@@ -5046,20 +5093,26 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			drawn = GpuMesh_Add_Instance(inst, &shown);
 		}
 		if (drawn) {
-			Vehicle3D::Note_Walker(*this, inst, shown);
-			Action_Spot_Note(*this, inst);
-			for (int leg = 0; leg < 2 && !aloft; ++leg) {
-				int const node = leg ? GpuMeshPose::TN_FOOT_R : GpuMeshPose::TN_FOOT_L;
-				if (node >= shown.NodeCount) continue;
-				auto const & ankle = shown.Nodes[node];
-				MechPrint::Observe(*this, leg, !walk.Feet.Feet[leg].Down, ankle.M[3], ankle.M[7]);
+			if (!in_tube) {
+				Vehicle3D::Note_Walker(*this, inst, shown);
+				Action_Spot_Note(*this, inst);
+				for (int leg = 0; leg < 2 && !aloft; ++leg) {
+					int const node = leg ? GpuMeshPose::TN_FOOT_R : GpuMeshPose::TN_FOOT_L;
+					if (node >= shown.NodeCount) continue;
+					auto const & ankle = shown.Nodes[node];
+					MechPrint::Observe(*this, leg, !walk.Feet.Feet[leg].Down, ankle.M[3], ankle.M[7]);
+				}
 			}
 			if (!GpuSprite_Hidden_Outline_Open() || IsSinking) {
 				return;
 			}
 			// Something may cover it: the sprite goes on to be recorded, only for the outline of what is covered.
-			GpuSprite_Set_Outline_Only(true);
+			GpuSprite_Set_Outline_Only(true, HiddenOutlineLogic::Outline_Key_Bias(in_tube));
+			drew_model = true;
 		}
+	}
+	if (!drew_model && in_tube && GpuSprite_Hidden_Outline_Open()) {
+		GpuSprite_Set_Outline_Only(true, GPU_OUTLINE_ONLY_TUNNEL);
 	}
 
 	/*
@@ -5892,8 +5945,12 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			switch (Status) {
 				case 4:
 					if (Class->IsToVeinHarvest || Class->IsAerialHarvester) {
+						bool const explicit_order = (NavCom != NULL && MissionQueue != MISSION_NONE && MissionQueue != MISSION_HARVEST);
+						if (Class->IsAerialHarvester && !explicit_order && Fetch_Stage() < AirHarv::UNLOAD_RELEASE_TICKS) {
+							return(1);
+						}
 						IsDumping = false;
-						if (NavCom != NULL && MissionQueue != MISSION_NONE && MissionQueue != MISSION_HARVEST) {
+						if (explicit_order) {
 							if (Locomotion->Is_Moving()) {
 								Stop_Driver();
 							}
@@ -5943,6 +6000,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					building = Class->IsAerialHarvester
 						? dynamic_cast<BuildingClass *>(Contact_With_Whom())
 						: Map[Adjacent_Cell(PositionCell, FACING_W)].Cell_Building();
+					if (Class->IsAerialHarvester && building == NULL && LastRefinery != NULL
+						&& LastRefinery->IsActive && !LastRefinery->IsInLimbo && LastRefinery->Class->IsAerialRefinery
+						&& Point2D(LastRefinery->Docking_Coord()).Distance_To(Point2D(PositionCoord)) <= 96) {
+						building = LastRefinery;
+					}
 
 					/*
 					**	Red Alert 2 style pacing: a full load empties in HarvesterUnloadTime
@@ -5950,8 +6012,8 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					**	credits arrive in chunks of one or more bails as the dock works.
 					*/
 					int unload_time = Rule->HarvesterUnloadTime;
-					if (Class->IsAerialHarvester && (unload_time <= 0 || unload_time > 35)) {
-						unload_time = 35;
+					if (Class->IsAerialHarvester) {
+						unload_time = AirHarv::Unload_Duration_Frames(unload_time);
 					}
 					int capacity = Class->Capacity;
 					bool step_due;
@@ -5980,25 +6042,27 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 								House->Harvested_Weed(amount, slot);
 							} else if (Class->IsAerialHarvester && building != NULL && building->Class->IsAerialRefinery && building->House != NULL) {
 								HouseClass * recipient = building->House;
-								if (recipient->Class != NULL && recipient->Class->IsMultiplayPassive) {
-									// Neutral rig: visibly stock its tank up to capacity so capturing yields a fuller rig;
-									// excess bails process cleanly so the civilian craft never stalls.
+								bool const recipient_passive = recipient->Class != NULL && recipient->Class->IsMultiplayPassive;
+								if (AirHarv::Refines_Directly_To_Credits(true, true, recipient_passive)) {
+									// Captured offshore processing platform: refine every bail directly into
+									// spendable credits with no silage cap, never filling silos or stalling.
+									if (slot >= 0 && slot < Tiberiums.Count() && Tiberiums[slot] != NULL) {
+										recipient->PointTotal += amount * 5;
+										recipient->HarvestedCredits += amount * Tiberiums[slot]->CreditValue;
+										recipient->Credits = TiberiumStorage::Add_Credits(recipient->Credits, amount, Tiberiums[slot]->CreditValue);
+									}
+								} else {
+									// Neutral rig: visibly stock its tank up to capacity so capturing yields a cash windfall;
+									// once full, excess bails refine cleanly so the civilian craft never stalls.
 									if (building->Class->Capacity > 0 && building->Storage.Get_Total_Amount() < building->Class->Capacity) {
 										building->Storage.Increase_Amount(amount, slot);
 										recipient->Tiberium.Increase_Amount(amount, slot);
 										building->Mark(MARK_CHANGE);
-									} else {
-										recipient->Harvested(amount, (TiberiumType)slot);
+									} else if (slot >= 0 && slot < Tiberiums.Count() && Tiberiums[slot] != NULL) {
+										recipient->PointTotal += amount * 5;
+										recipient->HarvestedCredits += amount * Tiberiums[slot]->CreditValue;
+										recipient->Credits = TiberiumStorage::Add_Credits(recipient->Credits, amount, Tiberiums[slot]->CreditValue);
 									}
-								} else if (!TiberiumStorage::Pays_Directly(Rule->IsTiberiumStorage, Session.Type == GAME_NORMAL, recipient->Is_Human_Player(), AIBaseControl::Bound_By_Storage(recipient))
-									&& recipient->Tiberium.Get_Total_Amount() >= recipient->Capacity
-									&& slot >= 0 && slot < Tiberiums.Count() && Tiberiums[slot] != NULL) {
-									// Captured offshore processing platform: once owner silos are full, convert overflow directly to credits.
-									recipient->PointTotal += amount * 5;
-									recipient->HarvestedCredits += amount * Tiberiums[slot]->CreditValue;
-									recipient->Credits = TiberiumStorage::Add_Credits(recipient->Credits, amount, Tiberiums[slot]->CreditValue);
-								} else {
-									recipient->Harvested(amount, (TiberiumType)slot);
 								}
 							} else {
 								House->Harvested(amount, (TiberiumType)slot);
@@ -6013,6 +6077,9 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 						if (!dumped) {
 							if (building != NULL && building->Class->IsRefinery) {
 								building->Begin_Anim(BANIM_PRODUCTION, false);
+							}
+							if (Class->IsAerialHarvester) {
+								Set_Stage(0);
 							}
 							Status = 4;
 						}
@@ -6969,10 +7036,12 @@ static void Harvester_Fly_To_Holding_Hover(UnitClass * unit, BuildingClass const
 	if (unit == NULL || dock == NULL) {
 		return;
 	}
+	Coord const pad = dock->Docking_Coord();
+	Coord const center = dock->Center_Coord();
 	int dx = 0;
 	int dy = 0;
-	AirHarv::Holding_Hover_Offset(unit->Fetch_ID(), dx, dy);
-	Coord hold = dock->Docking_Coord();
+	AirHarv::Holding_Hover_Coord_Offset(unit->Fetch_ID(), pad.X - center.X, pad.Y - center.Y, dx, dy);
+	Coord hold = pad;
 	hold.X += dx;
 	hold.Y += dy;
 	unit->Engage_Aerial_Flight(hold, false, true);
@@ -7279,12 +7348,16 @@ bool UnitClass::Unlimbo_On_Aerial_Dock(BuildingClass * dock)
 		return false;
 	}
 	Coord const pad = dock->Docking_Coord();
+	Coord const center = dock->Center_Coord();
+	Dir256 const pad_dir = static_cast<Dir256>(AirHarv::Pad_Landing_Dir256(pad.X - center.X, pad.Y - center.Y));
 	ScenarioInit++;
-	bool const ok = Unlimbo(pad, DIR_NE);
+	bool const ok = Unlimbo(pad, pad_dir);
 	ScenarioInit--;
 	if (!ok) {
 		return false;
 	}
+	// Pick up from LAYER_GROUND before piggybacking AirHarvLocomotion (LAYER_TOP), or OccupierPtr leaks this pointer.
+	Mark(MARK_UP);
 	ILocomotionPtr flyer = Create_Locomotor(CLSID_AirHarvLocomotion);
 	if (flyer != NULL) {
 		flyer->Link_To_Object(this);
@@ -7296,7 +7369,6 @@ bool UnitClass::Unlimbo_On_Aerial_Dock(BuildingClass * dock)
 			}
 		}
 	}
-	Mark(MARK_UP);
 	Set_Coord(pad);
 	Mark(MARK_DOWN);
 	Map.Submit(this);
@@ -9699,6 +9771,138 @@ void UnitClass::Approach_Target(void)
 		if (Combat_Damage() >= 0 && (Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && Distance(TarCom) < Rule->CrushDistance && target && !House->Is_Ally(target) && ((TechnoTypeClass const *)(target->Class_Of()))->IsCrushable && !Is_Uncrushable_Here(target) && (Class->IsAutoCrush || !House->Is_Human_Player())) {
 			Assign_Destination(TarCom);
 			return;
+		}
+	}
+
+	/*
+	**	When a ground unit with a minimum-range weapon (artillery, juggernaut, hover MLRS, reaper)
+	**	is too close to its target (inside MinimumRange or above the 45-degree downward cliff angle),
+	**	FootClass::Approach_Target would either chase moving targets straight into point-blank range,
+	**	clamp deployable units' search radius below MinimumRange, or retreat all the way to max range.
+	**	Search outward from just past MinimumRange instead so the unit backs up only as far as needed
+	**	to reach a legal firing (and, if DeployToFire, buildable) cell.
+	*/
+	if (TarCom != NULL && Locomotion != NULL && !Class->IsJellyfish && !Is_Cliff_Leaping() && !In_Air()) {
+		CLSID clsid;
+		IPersistPtr persist(Locomotion);
+		persist->GetClassID(&clsid);
+		bool const flyer = (clsid == CLSID_JumpjetLocomotion);
+		bool const answers_from_post = CurrentMission == MISSION_ATTACK && On_Sticky_Post();
+		bool const drops_target = (CurrentMission == MISSION_STICKY
+			|| Stance::Drops_Far_Target(Stance, Stance::Is_Ordered_Attack(AttackOrderFrame >= 0, CurrentMission == MISSION_ATTACK), answers_from_post));
+		if (!flyer && !drops_target) {
+			int const primary = What_Weapon_Should_I_Use(TarCom);
+			WeaponTypeClass * const wp = Get_Class_Weapon_Data(primary)->Weapon;
+			if (wp != NULL && wp->MinimumRange > 0 && !In_Range(TarCom, primary)) {
+				Coord const my_coord = Center_Coord();
+				Coord const tcoord = TarCom->Center_Coord();
+				Coord const delta = my_coord - tcoord;
+				int const start_range = ShotLine::Min_Range_Retreat_Start(
+					wp->MinimumRange, delta.Length(), Point2D(delta).Length(), my_coord.Z - tcoord.Z, (CELL_LEPTON * 3) / 4);
+				if (start_range > 0) {
+					bool const water_only = Uses_Water_Surface_Only();
+					if (NavCom != NULL) {
+						if (RouteQueue.Count() > 0) {
+							return;
+						}
+						bool nav_ok = false;
+						if (NavCom != TarCom) {
+							Cell const navcell = NavCom->Center_Coord().As_Cell();
+							if (Map.In_Local_Radar(navcell)) {
+								Coord navcoord(navcell, 0);
+								navcoord.Z = Map.Get_Height_GL(navcoord);
+								bool const nav_bridge = !water_only && Map[navcell].IsUnderBridge;
+								if (nav_bridge) {
+									navcoord.Z += BRIDGE_LEPTON_HEIGHT;
+								}
+								bool const deploy_ok = !Class->IsDeployToFire
+									|| (Map[navcell].Can_Build_Here() && (nav_bridge || !BadlandsFlood::Is_Channel_Cell(navcell)));
+								if (deploy_ok && TClass->In_Range(navcoord, TarCom, wp)) {
+									nav_ok = true;
+								}
+							}
+						}
+						if (nav_ok || (NavCom != TarCom && Frame >= ApproachFrame && Frame - ApproachFrame < APPROACH_REPLAN_FRAMES)) {
+							return;
+						}
+					} else if (RouteQueue.Count() > 0) {
+						Assign_Destination(RouteQueue[0], false);
+						RouteQueue.Delete_Index(0);
+						return;
+					}
+
+					int maxrange = Weapon_Range(primary);
+					if (TarCom->RTTI == RTTI_BUILDING) {
+						BuildingClass * const obj = (BuildingClass *)TarCom;
+						if (obj != NULL) {
+							maxrange += ((obj->Class->Width() + obj->Class->Height()) * (CELL_LEPTON / 4));
+						}
+					}
+
+					Cell const tcell = tcoord.As_Cell();
+					Cell const here = Destination_Coord().As_Cell();
+					MZoneType const mzone = TClass->MZone;
+					int const here_zone = Map.Get_Cell_Zone(here, mzone, IsOnBridge);
+					Dir256 const dir = DirType().Direction(tcoord, my_coord).As_Dir256();
+
+					static int const _retreat_angles[] = {
+						DIR_MIN,
+						DIR_STEP_32, -DIR_STEP_32,
+						DIR_STEP_16, -DIR_STEP_16,
+						DIR_STEP_16 + DIR_STEP_32, -(DIR_STEP_16 + DIR_STEP_32),
+						DIR_STEP_8, -DIR_STEP_8,
+						DIR_STEP_8 + DIR_STEP_16, -(DIR_STEP_8 + DIR_STEP_16),
+						DIR_STEP_4, -DIR_STEP_4,
+						DIR_STEP_4 + DIR_STEP_16, -(DIR_STEP_4 + DIR_STEP_16),
+						DIR_STEP_4 + DIR_STEP_8, -(DIR_STEP_4 + DIR_STEP_8),
+						DIR_STEP_4 + DIR_STEP_8 + DIR_STEP_16, -(DIR_STEP_4 + DIR_STEP_8 + DIR_STEP_16),
+						DIR_STEP_2
+					};
+
+					Cell trycell = tcell;
+					bool found = false;
+					for (int range = start_range; !found && range <= maxrange; range += CELL_LEPTON) {
+						for (int const angle_offset : _retreat_angles) {
+							Cell const cand = Move_Coord(tcoord, DirType((Dir256)((dir + angle_offset) & 0xFF)).Snap_To_256(), range).As_Cell();
+							if (!Map.In_Local_Radar(cand)) {
+								continue;
+							}
+							bool const cand_bridge = !water_only && Map[cand].IsUnderBridge;
+							if (Class->IsDeployToFire && (!Map[cand].Can_Build_Here() || (!cand_bridge && BadlandsFlood::Is_Channel_Cell(cand)))) {
+								continue;
+							}
+							Coord cand_coord(cand, 0);
+							cand_coord.Z = Map.Get_Height_GL(cand_coord);
+							if (cand_bridge) {
+								cand_coord.Z += BRIDGE_LEPTON_HEIGHT;
+							}
+							if (!TClass->In_Range(cand_coord, TarCom, wp)) {
+								continue;
+							}
+							int const cand_zone = Map.Get_Cell_Zone(cand, mzone, cand_bridge);
+							bool const zone_ok = (cand_zone == here_zone) || Cliff_Leap_Reaches(here, cand, !water_only && IsOnBridge, cand_bridge);
+							if (!zone_ok || !Map[cand].Is_Clear_To_Move(TClass->Speed, false, false, cand_zone, mzone, -1, !water_only)) {
+								continue;
+							}
+							int const destdist = std::max(abs(here.X - cand.X), abs(here.Y - cand.Y));
+							if (Search.Test_Cell_Walk(here, cand, this, Is_Moving_Onto_Bridge(), cand_bridge, MZONE_NONE) <= destdist + 8
+								|| Cliff_Leap_Reaches(here, cand, Is_Moving_Onto_Bridge(), cand_bridge)) {
+								trycell = cand;
+								found = true;
+								break;
+							}
+						}
+					}
+
+					if (found) {
+						ApproachTargetCell = tcell;
+						ApproachFrame = Frame;
+						ApproachUnreachableFrame = -1;
+						Assign_Destination(&Map[trycell]);
+						return;
+					}
+				}
+			}
 		}
 	}
 

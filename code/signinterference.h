@@ -170,23 +170,36 @@ namespace SignInterference
 		float Mix = 0.0f;
 	};
 
-	// Render-only Tokyo neon & LED loop playback:
-	// - Disabled when reduce_flashes is true so high-contrast signage falls back to standard frame progression.
-	// - IsNeonFlicker: crisp stepped gas-tube chase at 12.0 + 4.0 * hash_rate FPS (no frame crossfade).
-	// - IsScreenNoise: smooth 15.0 + 5.0 * hash_rate FPS with sub-frame crossfade into NextFrame.
+	// Presentation-only billboard cadence: holds each ad/slide comfortably (~5-11 s across 4-6 frame spots)
+	// with a brief dissolve at the end of each frame hold instead of racing at 15-20 FPS.
+	constexpr double SCREEN_FPS_MIN = 0.55;
+	constexpr double SCREEN_FPS_RANGE = 0.20;
+	constexpr double SCREEN_REDUCED_FPS_SCALE = 0.50;
+	constexpr double SCREEN_HOLD_SHARE = 0.82;
+
+	// Render-only Tokyo neon & billboard playback:
+	// - IsNeonFlicker (without IsScreenNoise): held steadily on first_frame (no scanning/chasing LED animation),
+	//   regardless of reduce_flashes so high INI Rate=640 never restarts scanning.
+	// - IsScreenNoise: calm advertising cadence (0.55..0.75 FPS, halved and stepped under reduce_flashes so
+	//   INI Rate=448 never races); holds each frame crisply and blends briefly across the final 18% of the hold.
 	inline Playback Evaluate_Playback(bool is_neon, bool is_screen, bool powered, int first_frame, int last_frame,
 		double game_seconds, uint32_t instance_hash, bool reduce_flashes = false)
 	{
 		Playback out{};
 		int const frames = last_frame - first_frame;
-		if (!powered || reduce_flashes || (!is_neon && !is_screen) || frames < 3 || first_frame < 0) {
+		if (!powered || (!is_neon && !is_screen) || frames < 3 || first_frame < 0) {
+			return out;
+		}
+		if (is_neon && !is_screen) {
+			out.Active = true;
+			out.Frame = first_frame;
 			return out;
 		}
 		double const phase = static_cast<double>(instance_hash & 1023u) / 1024.0;
 		double const hash_rate = static_cast<double>((instance_hash >> 10) & 1023u) / 1023.0;
 		double const sec = std::max(0.0, game_seconds);
-		bool const smooth_led = is_screen && !is_neon;
-		double const fps = smooth_led ? (15.0 + 5.0 * hash_rate) : (12.0 + 4.0 * hash_rate);
+		double const base_fps = SCREEN_FPS_MIN + SCREEN_FPS_RANGE * hash_rate;
+		double const fps = reduce_flashes ? (base_fps * SCREEN_REDUCED_FPS_SCALE) : base_fps;
 		double const span = static_cast<double>(frames);
 		double wrapped = std::fmod(sec * fps + phase * span, span);
 		if (wrapped < 0.0) {
@@ -195,9 +208,12 @@ namespace SignInterference
 		int const rel_stage = std::clamp(static_cast<int>(std::floor(wrapped)), 0, frames - 1);
 		out.Active = true;
 		out.Frame = first_frame + rel_stage;
-		if (smooth_led) {
-			out.NextFrame = first_frame + ((rel_stage + 1) % frames);
-			out.Mix = std::clamp(static_cast<float>(wrapped - std::floor(wrapped)), 0.0f, 1.0f);
+		if (!reduce_flashes) {
+			double const frac = wrapped - std::floor(wrapped);
+			if (frac > SCREEN_HOLD_SHARE) {
+				out.NextFrame = first_frame + ((rel_stage + 1) % frames);
+				out.Mix = std::clamp(static_cast<float>((frac - SCREEN_HOLD_SHARE) / (1.0 - SCREEN_HOLD_SHARE)), 0.0f, 1.0f);
+			}
 		}
 		return out;
 	}

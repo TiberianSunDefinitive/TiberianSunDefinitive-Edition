@@ -44,6 +44,22 @@ struct StageType {
 	int FitKm = 0;
 	std::vector<RingType> Rings;
 	std::vector<TargetType> Targets;
+
+	TargetType const * Target_Leading_To(std::string const & label) const
+	{
+		for (TargetType const & target : Targets) {
+			if (_stricmp(target.Leads.c_str(), label.c_str()) == 0) return(&target);
+		}
+		return(nullptr);
+	}
+
+	TargetType const * Target_Key(int key) const
+	{
+		for (TargetType const & target : Targets) {
+			if (target.Key == key) return(&target);
+		}
+		return(nullptr);
+	}
 };
 
 inline std::once_flag _LoadOnce;

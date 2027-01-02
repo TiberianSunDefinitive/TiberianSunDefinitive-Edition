@@ -158,7 +158,8 @@ void main()
 	if (pass_mode < 5.5 && Mesh_Lod_Dither_Clip(gl_FragCoord.xy, u_meshParams[16].w)) {
 		discard;
 	}
-	if (pass_mode < 5.5 && (Mesh_Sunk(v_texcoord1.z) || Mesh_Buried(tact_px - u_meshParams[0].xy, v_texcoord1.z, v_texcoord0))) {
+	bool reveal_buried = pass_mode > 0.5 && pass_mode < 1.5 && u_meshParams[21].y > 0.5;
+	if (pass_mode < 5.5 && (Mesh_Sunk(v_texcoord1.z) || (!reveal_buried && Mesh_Buried(tact_px - u_meshParams[0].xy, v_texcoord1.z, v_texcoord0)))) {
 		discard;
 	}
 
@@ -287,16 +288,26 @@ void main()
 			gl_FragDepth = 1.0;
 		}
 		if (u_meshParams[5].w > 0.5) {
-			vec2 reveal_uv = tact_px * u_meshParams[5].xy;
-			if (u_meshParams[5].z > 0.5) reveal_uv.y = 1.0 - reveal_uv.y;
-			float scene_key = texture2DLod(s_meshDrawn, reveal_uv, 0.0).r * 65535.0;
 			vec4 look = u_meshParams[20];
-			// By the key the colour was tested with: the far half shows through what only its own key lies behind.
-			float fade = smoothstep(look.x, look.x + look.y, colour_key + 0.25 - scene_key);
+			float fade = 1.0;
+			if (u_meshParams[21].x < 0.5) {
+				vec2 reveal_uv = tact_px * u_meshParams[5].xy;
+				if (u_meshParams[5].z > 0.5) reveal_uv.y = 1.0 - reveal_uv.y;
+				float scene_key = texture2DLod(s_meshDrawn, reveal_uv, 0.0).r * 65535.0;
+				// By the key the colour was tested with: the far half shows through what only its own key lies behind.
+				fade = smoothstep(look.x, look.x + look.y, colour_key + 0.25 - scene_key);
+				if (u_meshParams[21].y > 0.5) {
+					float plane_dist = dot(u_meshParams[17].xyz, vec3(tact_px - u_meshParams[0].xy, v_texcoord1.z)) + u_meshParams[17].w;
+					fade = max(fade, smoothstep(0.0, 4.0, -plane_dist));
+				}
+			}
 			vec3 normal_view = normalize(v_texcoord2.xyz);
 			float rim = 1.0 - smoothstep(0.05, 0.55, abs(normal_view.z));
 			float relief = clamp(0.48 + 0.65 * dot(normal_view, vec3(-0.42, 0.58, 0.70)), 0.28, 1.12);
 			float alpha = fade * u_meshParams[19].w * mix(look.z, look.w, rim);
+			if (alpha < 0.5 / 255.0) {
+				discard;
+			}
 			vec3 tint = u_meshParams[19].rgb * relief + vec3_splat(0.22 * rim);
 			gl_FragData[0] = vec4(min(tint, vec3_splat(1.0)) * alpha, alpha);
 		}

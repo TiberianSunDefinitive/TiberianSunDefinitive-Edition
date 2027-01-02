@@ -42,6 +42,15 @@ inline constexpr float EMBER_DRIFT_PX = 20.0f;		// ... how far a full wind carri
 inline constexpr float EMBER_SWIRL_PX = 4.0f;		// ... and how far it sways from side to side.
 inline constexpr float EMBER_FADE_IN = 0.08f;		// Share of its life it takes to brighten.
 
+// Depth-layering constants shared between CPU (terrain.cpp, shaderfx.cpp) and GPU (fs_gpusprite.sc Burn_Tree_Flames).
+inline constexpr float CELL_HALF_W = 24.0f;			// Half an isometric cell's screen width (48 px diamond).
+inline constexpr float MESH_FLAME_PULL_MIN = 2.0f;	// Minimum pull ahead of a 3D tree's upright plane, depth keys.
+inline constexpr float MESH_FLAME_PULL_MAX = 12.0f;	// Strictly below an adjacent SE/SW cell boundary (-16 keys at center).
+inline constexpr float MESH_FLAME_TOP_FADE_PX = 16.0f;	// Exterior height above the sprite over which 3D flame pull tapers.
+inline constexpr float MESH_FLAME_TOP_KEEP = 0.35f;	// Residual pull share high above a 3D crown.
+inline constexpr float SPRITE_FLAME_PULL = 0.5f;	// Sub-key offset ahead of a 2D tree's own opaque depth (D32F).
+inline constexpr float GLOW_CORE_MARGIN = 3.0f;		// Core glow pull ahead of a burning tree's upright plane.
+
 struct Shape
 {
 	float Reach = 0.0f;		// The farthest pixel of the sprite from the point the fire was lit: the front has covered the tree there.
@@ -239,6 +248,76 @@ inline float Ember_Glow(int frames_out)
 	}
 	float const u = static_cast<float>(frames_out) / static_cast<float>(EMBER_FRAMES);
 	return (1.0f - u) * (1.0f - u);
+}
+
+
+/// Linear lateral taper: 1 at the tree's foot column, falling to 0 at the cell's east/west corners (+-24 px).
+inline float Taper_X(float dx_from_foot)
+{
+	return std::clamp(1.0f - std::abs(dx_from_foot) / CELL_HALF_W, 0.0f, 1.0f);
+}
+
+
+/// Upright plane depth intercept at row 0 (matches fs_gpumesh.sc own_key and CfxDepth::Upright):
+/// key(row) = Upright_Key0(foot_y, z_off) + row / 3.
+inline float Upright_Key0(float foot_y, float z_off)
+{
+	return 32768.0f + z_off - foot_y * (4.0f / 3.0f);
+}
+
+
+/// Upright plane depth key at tactical screen row (smaller = nearer viewer).
+inline float Upright_Key(float foot_y, float z_off, float row)
+{
+	return Upright_Key0(foot_y, z_off) + row * (1.0f / 3.0f);
+}
+
+
+/// Horizontal-only depth pull (keys) needed for a 3D tree's flames to clear its nearest foliage without double-counting height.
+/// max_horiz_rows is max(0.5 * INV_SQRT2 * (wx - wy)) over the posed mesh.
+inline float Mesh_Horiz_Pull(float max_horiz_rows)
+{
+	float const horiz = std::max(0.0f, max_horiz_rows);
+	return std::clamp(horiz * (4.0f / 3.0f) + 1.0f, MESH_FLAME_PULL_MIN, MESH_FLAME_PULL_MAX);
+}
+
+
+/// Depth key for a 3D burning tree's flames-only fragment (matches fs_gpusprite.sc Burn_Tree_Flames).
+inline float Mesh_Flame_Key(float key0, float row, float dx_from_foot, float local_y, float mesh_pull)
+{
+	float const taper_x = Taper_X(dx_from_foot);
+	float const above = std::clamp(-local_y / MESH_FLAME_TOP_FADE_PX, 0.0f, 1.0f);
+	float const taper_top = 1.0f - (1.0f - MESH_FLAME_TOP_KEEP) * above;
+	return key0 + std::floor(row) * (1.0f / 3.0f) - mesh_pull * taper_x * taper_top;
+}
+
+
+/// Depth key for a 2D burning tree's flames fragment (matches fs_gpusprite.sc Burn_Tree_Flames).
+/// Covered pixels stay SPRITE_FLAME_PULL ahead of the tree's own opaque depth; exterior flames in empty air
+/// clamp back to at least the tree's upright cell plane so they never pierce buildings in front.
+inline float Sprite_Flame_Key(float sprite_key, float key0, float row, float cover)
+{
+	float z = sprite_key - SPRITE_FLAME_PULL;
+	if (cover <= 0.01f && key0 > 100.0f) {
+		z = std::max(z, key0 + std::floor(row) * (1.0f / 3.0f));
+	}
+	return z;
+}
+
+
+/// Depth offset z for an upright GpuCfx_Box (s.Upright = true) centered at screen row cy so every row r on the quad
+/// has key = Upright_Key(foot_y, z_off, r) - margin.
+inline float Upright_Cfx_Offset(float foot_y, float z_off, float cy, float margin)
+{
+	return z_off - margin - (foot_y - cy) * (4.0f / 3.0f);
+}
+
+
+/// Screen row where the upright plane Upright_Key(foot_y, ground_z - 1, r) - margin meets the ground glow plane
+/// 32768 - r + ground_z - 1: above this row the tree glow follows the upright plane; below it follows the ground plane.
+inline float Glow_Flat_Row(float foot_y, float margin)
+{
+	return foot_y + 0.75f * std::max(0.0f, margin);
 }
 
 }

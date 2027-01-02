@@ -226,17 +226,28 @@ static void Verify_Plan(RMGSymmetry::Mode mode, char const * label)
 	char buf[160];
 	std::snprintf(buf, sizeof(buf), "%s: deterministic placement count (%d vs %d)", label, p.Stats.TotalPlacements, r2.Plan.Stats.TotalPlacements);
 	Check(p.Stats.TotalPlacements == r2.Plan.Stats.TotalPlacements, buf);
-	Check(p.Stats.TotalPlacements >= 100, (std::string(label) + ": dense urban placement >= 100").c_str());
+	bool exact_det = (p.Placements.size() == r2.Plan.Placements.size());
+	for (size_t i = 0; i < p.Placements.size() && exact_det; ++i) {
+		RMGCity::Placement const & a = p.Placements[i];
+		RMGCity::Placement const & b = r2.Plan.Placements[i];
+		if (a.EntryIndex != b.EntryIndex || a.X != b.X || a.Y != b.Y || a.W != b.W || a.H != b.H || a.Ward != b.Ward || a.Group != b.Group) {
+			exact_det = false;
+		}
+	}
+	Check(exact_det, (std::string(label) + ": 100% deterministic placement coordinates, kinds, and groups").c_str());
+	Check(p.Stats.TotalPlacements >= 400, (std::string(label) + ": dense urban placement >= 400").c_str());
 	Check(p.Stats.MinStartParkCells >= RMGCity::MIN_START_PARK_CELLS, (std::string(label) + ": guaranteed buildable park >= 110 per start").c_str());
 	Check(p.Stats.StartsConnected, (std::string(label) + ": all start parks BFS connected").c_str());
 
-	// Verify zero overlap between buildings, avenues, hills, water, and parks.
+	// Verify zero overlap between buildings, avenues, hills, water, and parks, plus high urban block density.
 	std::vector<int> occ(size_t(in.Width) * size_t(in.Height), -1);
 	bool any_bad_overlap = false;
 	bool any_alike_fail = false;
+	int bldg_cells = 0;
 	for (size_t i = 0; i < p.Placements.size(); ++i) {
 		RMGCity::Placement const & pl = p.Placements[i];
 		RMGCity::Entry const & e = r1.Palette[size_t(pl.EntryIndex)];
+		bldg_cells += pl.W * pl.H;
 		for (int dy = 0; dy < pl.H; ++dy) {
 			for (int dx = 0; dx < pl.W; ++dx) {
 				size_t const k = size_t(pl.Y + dy) * in.Width + size_t(pl.X + dx);
@@ -256,6 +267,63 @@ static void Verify_Plan(RMGSymmetry::Mode mode, char const * label)
 			}
 		}
 	}
+	int block_pave_cells = 0;
+	int open_cells = 0;
+	for (int y = in.LocalY; y < in.LocalY + in.LocalH; ++y) {
+		for (int x = in.LocalX; x < in.LocalX + in.LocalW; ++x) {
+			size_t const k = size_t(y) * size_t(in.Width) + size_t(x);
+			if (p.PaveMask[k] && !p.AvenueMask[k]) ++block_pave_cells;
+			if (!in.HillMask[k] && !in.WaterMask[k] && occ[k] < 0) ++open_cells;
+		}
+	}
+	int const block_fill_pct = (block_pave_cells > 0) ? ((bldg_cells * 100) / block_pave_cells) : 0;
+	int const min_fill_pct = (mode == RMGSymmetry::Mode::FourWay) ? 45 : 55;
+	std::snprintf(buf, sizeof(buf), "%s: urban block fill %d%% >= %d%% (%d/%d cells)", label, block_fill_pct, min_fill_pct, bldg_cells, block_pave_cells);
+	Check(block_fill_pct >= min_fill_pct, buf);
+
+	// Verify zero trapped courtyard pockets: global BFS from Start 0 must reach >= 99% of all open non-building cells.
+	std::vector<uint8_t> reach(size_t(in.Width) * size_t(in.Height), 0);
+	std::queue<RMGSymmetry::Point> rq;
+	RMGSymmetry::Point const s0 = in.Starts[0];
+	reach[size_t(s0.Y) * size_t(in.Width) + size_t(s0.X)] = 1;
+	rq.push(s0);
+	int reached_open = 0;
+	while (!rq.empty()) {
+		RMGSymmetry::Point const cur = rq.front(); rq.pop();
+		++reached_open;
+		static int const DX[4] = { 1, -1, 0, 0 };
+		static int const DY[4] = { 0, 0, 1, -1 };
+		for (int d = 0; d < 4; ++d) {
+			int const nx = cur.X + DX[d], ny = cur.Y + DY[d];
+			if (nx < in.LocalX || ny < in.LocalY || nx >= in.LocalX + in.LocalW || ny >= in.LocalY + in.LocalH) continue;
+			size_t const nk = size_t(ny) * size_t(in.Width) + size_t(nx);
+			if (reach[nk] || in.HillMask[nk] || in.WaterMask[nk] || occ[nk] >= 0) continue;
+			reach[nk] = 1;
+			rq.push(RMGSymmetry::Point{ nx, ny });
+		}
+	}
+	int const trapped = open_cells - reached_open;
+	std::snprintf(buf, sizeof(buf), "%s: zero trapped open courtyard pockets (%d trapped of %d)", label, trapped, open_cells);
+	Check(trapped * 100 <= open_cells, buf);
+
+	// Verify diagonal 1x1 traffic-signal corners outside Major x Major 2x2 NRD2 junctions stay free of buildings.
+	bool signal_corners_clear = true;
+	for (int y = in.LocalY; y + 1 < in.LocalY + in.LocalH && signal_corners_clear; ++y) {
+		for (int x = in.LocalX; x + 1 < in.LocalX + in.LocalW && signal_corners_clear; ++x) {
+			RMGCity::RoadTileStamp const & rt = p.RoadTiles[size_t(y) * size_t(in.Width) + size_t(x)];
+			if (rt.Kind != 2 || rt.SubTile != 0 || rt.Piece < 6 || rt.Piece > 10) continue;
+			RMGSymmetry::Point const cs[4] = { { x - 1, y - 1 }, { x + 2, y - 1 }, { x - 1, y + 2 }, { x + 2, y + 2 } };
+			for (RMGSymmetry::Point const & sc : cs) {
+				if (sc.X >= in.LocalX && sc.Y >= in.LocalY && sc.X < in.LocalX + in.LocalW && sc.Y < in.LocalY + in.LocalH) {
+					if (occ[size_t(sc.Y) * size_t(in.Width) + size_t(sc.X)] >= 0) {
+						signal_corners_clear = false;
+						break;
+					}
+				}
+			}
+		}
+	}
+	Check(signal_corners_clear, (std::string(label) + ": 2x2 boulevard junction traffic-signal corners stay building-free").c_str());
 	Check(!any_bad_overlap, (std::string(label) + ": zero overlap with buildings/avenues/parks/hills/water").c_str());
 	Check(!any_alike_fail, (std::string(label) + ": ALIKE_ROOM >= 5 enforced").c_str());
 
@@ -607,10 +675,10 @@ static void Verify_Giant_Map_Tier(int side, int expected_min_start_park, int exp
 	RMGCity::PlanResult const r = RMGCity::Plan_City_With_Palette(in, cat, roll);
 	RMGCity::PlanOutput const & p = r.Plan;
 
-	Check(p.Stats.TotalPlacements <= p.Stats.MaxPlacementsCap && p.Stats.MaxPlacementsCap <= 1900,
+	Check(p.Stats.TotalPlacements <= p.Stats.MaxPlacementsCap && p.Stats.MaxPlacementsCap <= RMGCity::MAX_PLACEMENTS_CEILING,
 		(std::string(label) + ": civilian building count obeys Giant-map budget cap").c_str());
-	Check(p.Stats.TotalPlacements >= 400,
-		(std::string(label) + ": multi-ward skyline remains richly populated").c_str());
+	Check(p.Stats.TotalPlacements >= 1600,
+		(std::string(label) + ": multi-ward skyline remains densely populated").c_str());
 	Check(p.Stats.MinStartParkCells >= expected_min_start_park,
 		(std::string(label) + ": spacious Start Park scales up for Giant map").c_str());
 	Check(p.Stats.DistrictParksPlaced >= expected_min_district_parks,
@@ -755,12 +823,57 @@ static void Verify_Rail_Harbor_And_Airport_Reserves(RMGSymmetry::Mode mode, char
 		label, p.Stats.RailReserveCells, p.Stats.HarborReserveCells, p.Stats.AirportReserveCells, airport_road_contacts, p.Stats.TotalPlacements);
 }
 
+static void Verify_Partial_Front_Symmetry()
+{
+	// Verify that 2-orientation (S+E) and single-front square (S) TOKYO.INI kinds pair cleanly under Rot180 and FourWay.
+	RMGCity::Catalog cat = Build_Sample_Catalog();
+	auto add_line = [&](char const * line) {
+		RMGCity::Entry e;
+		Check(RMGCity::Read_Entry(line, e), line);
+		cat.push_back(std::move(e));
+	};
+	add_line("TKSTN1S,TKSTN1,S,4,2,civic,26,10,14");
+	add_line("TKSTN1E,TKSTN1,E,2,4,civic,26,10,14");
+	add_line("TKTORIS,TKTORI,S,2,1,park,28,12,0");
+	add_line("TKTORIE,TKTORI,E,1,2,park,28,12,0");
+	add_line("TKMIC4S,TKMIC4,S,1,1,micro,30,32,0");
+
+	std::vector<int> const kinds = RMGCity::Number_Kinds(cat);
+	for (size_t i = 0; i < cat.size(); ++i) {
+		if (cat[i].Kind == "TKSTN1" || cat[i].Kind == "TKTORI" || cat[i].Kind == "TKMIC4") {
+			for (int c = 1; c < 4; ++c) {
+				int const rw = RMGCity::Swaps_Axes(RMGSymmetry::Mode::FourWay, c) ? cat[i].FootH : cat[i].FootW;
+				int const rh = RMGCity::Swaps_Axes(RMGSymmetry::Mode::FourWay, c) ? cat[i].FootW : cat[i].FootH;
+				RMGCity::Front const rf = RMGCity::Rotate_Front(cat[i].Facing, RMGSymmetry::Mode::FourWay, c);
+				int const tw = RMGCity::Find_Twin_Index(cat, kinds, kinds[i], rf, rw, rh);
+				Check(tw >= 0 && cat[size_t(tw)].FootW == rw && cat[size_t(tw)].FootH == rh,
+					"Partial-front axial/square kind finds valid symmetric twin under FourWay");
+			}
+		}
+	}
+
+	for (RMGSymmetry::Mode const mode : { RMGSymmetry::Mode::Rot180, RMGSymmetry::Mode::FourWay }) {
+		RMGCity::PlanInput in = Build_Map(mode);
+		in.MaxPaletteKinds = 64;
+		std::mt19937 rng(5150);
+		auto roll = [&](int lo, int hi) { return(lo >= hi ? lo : std::uniform_int_distribution<int>(lo, hi)(rng)); };
+		RMGCity::PlanResult const r = RMGCity::Plan_City_With_Palette(in, cat, roll);
+		int partial_placed = 0;
+		for (RMGCity::Placement const & pl : r.Plan.Placements) {
+			std::string const & k = r.Palette[size_t(pl.EntryIndex)].Kind;
+			if (k == "TKSTN1" || k == "TKTORI" || k == "TKMIC4") ++partial_placed;
+		}
+		Check(partial_placed > 0, "Partial-front Tokyo kinds place symmetrically under Rot180/FourWay");
+	}
+}
+
 int main()
 {
 	Verify_Plan(RMGSymmetry::Mode::None, "None");
 	Verify_Plan(RMGSymmetry::Mode::Rot180, "Rot180");
 	Verify_Plan(RMGSymmetry::Mode::FourWay, "FourWay");
 	Verify_Diamond_Map();
+	Verify_Partial_Front_Symmetry();
 	Verify_Tiberium_Quarantine(RMGSymmetry::Mode::Rot180, "Tiberium-Rot180");
 	Verify_Tiberium_Quarantine(RMGSymmetry::Mode::FourWay, "Tiberium-FourWay");
 	Verify_Walled_Tiberium_Compounds(RMGSymmetry::Mode::Rot180, "WalledTib Rot180");

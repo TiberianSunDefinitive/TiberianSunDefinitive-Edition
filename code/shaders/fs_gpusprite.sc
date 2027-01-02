@@ -483,15 +483,12 @@ vec3 Fx_Sign_Colour(vec3 color, vec2 local, vec2 isz, vec4 p8, float t)
 	float night = u_spriteFx[1].z;
 	float idle_w = smoothstep(0.05, 0.45, night) * (1.0 - clamp(strength * 1.5, 0.0, 1.0));
 	float lum = dot(color, vec3(0.299, 0.587, 0.114));
-	float ac_rad = mix(314.15927, 376.99112, fract(seed * 13.7));
-	float hum_amp = (reduce > 0.5 ? 0.010 : 0.025) * idle_w * smoothstep(0.04, 0.18, lum);
 	vec3 res = color;
 
 	if (mode < 0.5) {
-		// Mode 0: Broadcast / propaganda / weather screen calm-night refresh micro-life + CRT static snow + EMP dropout
-		float idle_hum = 1.0 + hum_amp * sin(t * ac_rad + seed * 31.4 + local.y * 0.12);
+		// Mode 0: Broadcast / propaganda / weather screen steady display with subtle static CRT lines + Ion/EMP interference
 		float idle_scan = mix(1.0, 0.96 + 0.04 * step(0.5, fract(local.y * 0.5)), 0.45 * idle_w);
-		vec3 base_c = color * (idle_hum * idle_scan);
+		vec3 base_c = color * idle_scan;
 		if (strength <= 0.005) {
 			res = clamp(base_c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 		} else {
@@ -522,27 +519,11 @@ vec3 Fx_Sign_Colour(vec3 color, vec2 local, vec2 isz, vec4 p8, float t)
 			res = clamp(out_c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 		}
 	} else {
-		// Mode 1: Neon signage calm-night IdleLive (50/60 Hz AC ballast hum +/-2.5% + rare single-tube micro-wink
-		// every ~9-14s when !ReduceFlashes) + crisp 16/42 Hz asymmetric gas-discharge storm/EMP sputter.
-		float zone = floor(local.y / 26.0) + floor(local.x / 34.0) * 7.0;
-		float idle_gain = 1.0 + hum_amp * sin(t * ac_rad + seed * 29.3 + zone * 1.7);
-		if (reduce < 0.5 && idle_w > 0.01 && lum > 0.06) {
-			vec2 tube_cell = floor(local / vec2(18.0, 14.0));
-			float tube_slot = mod(tube_cell.y + tube_cell.x * 7.0, 12.0);
-			float wink_period = mix(9.0, 14.0, fract(seed * 7.13));
-			float wink_clock = t / wink_period + seed * 5.37;
-			float wink_cyc = floor(wink_clock);
-			float wink_dt = fract(wink_clock) * wink_period;
-			float picked = floor(Fx_Hash(vec2(wink_cyc, seed * 97.3)) * 12.0);
-			float fires = step(0.32, Fx_Hash(vec2(wink_cyc + 19.0, seed * 41.1)));
-			if (fires > 0.5 && abs(tube_slot - picked) < 0.5 && wink_dt < 0.115) {
-				float wink_dip = (wink_dt < 0.038) ? 0.42 : ((wink_dt < 0.064) ? 1.06 : ((wink_dt < 0.092) ? 0.58 : 1.02));
-				idle_gain *= mix(1.0, wink_dip, idle_w);
-			}
-		}
+		// Mode 1: Neon signage glows steadily in calm weather; Ion Storm / Ion Blast / EMP triggers gas-discharge sputter.
 		if (strength <= 0.005) {
-			res = clamp(color * idle_gain, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+			res = clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 		} else {
+			float zone = floor(local.y / 26.0) + floor(local.x / 34.0) * 7.0;
 			float f_fast = (reduce > 0.5) ? 7.0 : 42.0;
 			float f_mid = (reduce > 0.5) ? 4.0 : 16.0;
 			float t_fast = t * f_fast;
@@ -586,7 +567,7 @@ vec3 Fx_Sign_Colour(vec3 color, vec2 local, vec2 isz, vec4 p8, float t)
 			if (reduce > 0.5) {
 				gain = mix(0.65, gain, 0.55);
 			}
-			res = clamp(color * (gain * idle_gain) + arc_add, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+			res = clamp(color * gain + arc_add, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 		}
 	}
 	return res;
@@ -2070,8 +2051,9 @@ float Burn_Tree_Cover(vec2 sp, vec2 place, vec2 isz, float is_tc, float is_vtc, 
 	return Hidden_Cover(is_tc > 1.5 ? sp : floor(sp), isz, place, is_tc, is_vtc);
 }
 
-vec4 Burn_Tree_Flames(vec2 sp_local, vec2 fdpx, vec2 place, vec2 isz, float is_tc, float is_vtc, float fxk, vec4 p8, vec2 st, vec4 p9, vec4 p10, float t)
+vec4 Burn_Tree_Flames(vec2 sp_local, vec2 fdpx, vec2 place, vec2 isz, float is_tc, float is_vtc, float fxk, vec4 p8, vec2 st, vec4 p9, vec4 p10, float t, out float out_cover)
 {
+	out_cover = 0.0;
 	float fire_lv = clamp(p10.y, 0.0, 1.0);
 	if (fire_lv <= 0.01) {
 		return vec4(0.0, 0.0, 0.0, 0.0);
@@ -2084,6 +2066,7 @@ vec4 Burn_Tree_Flames(vec2 sp_local, vec2 fdpx, vec2 place, vec2 isz, float is_t
 	float neck_x = clamp((isz.x * 0.5 - sp_local.x) * 0.16, -3.0, 3.0);
 
 	float cov_here = Burn_Tree_Cover(sp_local, place, isz, is_tc, is_vtc, fxk, p8, st, t);
+	out_cover = cov_here;
 	float cov_rim = cov_here * (1.0 - Burn_Tree_Cover(sp_local + vec2(wind_x * 1.5, -3.0), place, isz, is_tc, is_vtc, fxk, p8, st, t));
 
 	float sum_f = 0.0;
@@ -2363,13 +2346,30 @@ void main()
 		}
 		vec2 f_st = (f_fxk > 0.5 && f_fxk < 1.5) ? Sprite_Data(f_first, 6.0).zw : vec2(0.0, 0.0);
 		vec2 fdpx = vec2(v_texcoord1.x, (u_spriteParams.z > 0.5) ? 1.0 - v_texcoord1.y : v_texcoord1.y) / max(u_spriteParams.xy, vec2(1.0e-6, 1.0e-6));
-		vec4 flame = Burn_Tree_Flames(v_texcoord0.xy, fdpx, fp0.xy, f_isz, f_tc, f_vtc, f_fxk, fp8, f_st, fp9, fp10, u_spriteFx[0].x / 15.0);
+		float f_cov = 0.0;
+		vec4 flame = Burn_Tree_Flames(v_texcoord0.xy, fdpx, fp0.xy, f_isz, f_tc, f_vtc, f_fxk, fp8, f_st, fp9, fp10, u_spriteFx[0].x / 15.0, f_cov);
 		if (flame.a < 1.0 / 255.0) {
 			discard;
 		}
-		vec2 z_loc = vec2(clamp(floor(v_texcoord0.x), 0.0, max(f_isz.x - 1.0, 0.0)), clamp(floor(v_texcoord0.y), 0.0, max(f_isz.y - 1.0, 0.0)));
-		float z_flame = Sprite_Depth(f_first, z_loc, fp2, fp3, fp4, vec2(0.0, 0.0)) - max(0.0, -v_texcoord0.y) / 3.0 - 2.0;
-		gl_FragDepth = clamp((floor(z_flame + 0.5) + 0.25) / 65535.0, 0.0, 1.0);
+		vec4 fp11 = Sprite_Data(f_first, 11.0);
+		float z_flame = 0.0;
+		if (fp10.w > 100.0 && fp11.y > 0.5) {
+			// 3D burning tree (terrain.cpp flames_only, treeburn.h Mesh_Flame_Key): upright tree plane with horizontal-only
+			// pull tapered toward the cell's east/west corners and high above the crown so foreground buildings occlude cleanly.
+			float taper_x = clamp(1.0 - abs(fdpx.x - fp11.x) / 24.0, 0.0, 1.0);
+			float taper_top = 1.0 - 0.65 * clamp(-v_texcoord0.y / 16.0, 0.0, 1.0);
+			z_flame = fp10.w + floor(fdpx.y) / 3.0 - fp11.y * taper_x * taper_top;
+		} else {
+			// 2D burning tree (treeburn.h Sprite_Flame_Key): stay 0.5 key ahead of the tree's own opaque depth on covered
+			// pixels; clamp exterior flames in empty air to at least the tree's upright cell plane.
+			vec2 z_loc = vec2(clamp(floor(v_texcoord0.x), 0.0, max(f_isz.x - 1.0, 0.0)), clamp(floor(v_texcoord0.y), 0.0, max(f_isz.y - 1.0, 0.0)));
+			float z_sprite = Sprite_Depth(f_first, z_loc, fp2, fp3, fp4, vec2(0.0, 0.0)) - max(0.0, -v_texcoord0.y) / 3.0;
+			z_flame = z_sprite - 0.5;
+			if (f_cov <= 0.01 && fp10.w > 100.0) {
+				z_flame = max(z_flame, fp10.w + floor(fdpx.y) / 3.0);
+			}
+		}
+		gl_FragDepth = clamp((z_flame + 0.25) / 65535.0, 0.0, 1.0);
 		gl_FragData[0] = flame;
 		gl_FragData[1] = vec4(0.0, 0.0, 0.0, flame.a);
 		return;

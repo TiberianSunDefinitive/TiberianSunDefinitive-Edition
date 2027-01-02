@@ -35,6 +35,7 @@
 #include "spritefx.h"
 #include "tactical.h"
 #include "tc_engine_glue.h"
+#include "tiberium3d.h"
 #include "tibmodelsmath.h"
 #include "tsmfile.h"
 #include "veins3d.h"
@@ -935,7 +936,7 @@ void Finish(void)
 				continue;
 			}
 			CellClass const & cell = Map[at];
-			if (!cell.IsMapped || (cell.Overlay != OVERLAY_NONE && Which_Tiberium_Type(cell.Overlay) >= 0)) {
+			if (!Tiberium3D::Is_Cell_Visible(cell) || (cell.Overlay != OVERLAY_NONE && Which_Tiberium_Type(cell.Overlay) >= 0)) {
 				continue;
 			}
 			if (!_Picture.Open) {

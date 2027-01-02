@@ -204,6 +204,10 @@ The art file is read one declared upgrade at a time — `PowerUp1Anim=` and its 
 An upgrade slot in its healthy form runs the animation named after the Image ID of the plug installed in it, whatever `PowerUp<n>Anim=` says. As the plug is placed, that name is looked up under its first 15 characters, so a plug with a longer Image ID goes in without an animation.
 :::
 
+## HD building scale
+
+In `HD\Buildings\buildings.ini`, `Scale` resizes the model, including its construction stages, lamps and shadows, around its origin. The foundation stays the same size. Positive finite values are limited to `0.25` through `4`. A missing, nonpositive or nonfinite value gives `1`. A variant with scale `1` and matching `OffsetX` and `OffsetY` inherits its base model’s scale. The GDI Barracks uses the scaled doorway to position soldiers as they emerge.
+
 ## The structure's own frames
 
 The structure's own artwork has no slots in it. A structure is in one of five frame sequences at a time, four of them declared as a first frame, a frame count and a per-frame delay: [`AnimIdle`](/keys/animidle/) whenever nothing else has taken it over, [`AnimActive`](/keys/animactive/) while it is working, and [`AnimAux1`](/keys/animaux1/) and [`AnimAux2`](/keys/animaux2/) for the two further states a missile silo uses. The fifth is the construction sequence, which is not declared at all: its frame count is half the frame count of the [`Buildup=`](/keys/buildup/) file — or [`GateStages`](/keys/gatestages/) plus one on a gate — and its rate is that count divided into [`BuildupTime`](/keys/builduptime/). A [`Theater=yes`](/keys/theater/) structure is timed again as each theater is set up, over every frame in the file at a fixed five seconds, so neither the halving nor `BuildupTime` reaches it.

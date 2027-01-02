@@ -20,11 +20,17 @@ class AircraftClass;
 class AnimClass;
 class BuildingClass;
 class Coord;
+class InfantryClass;
 class ObjectClass;
 class ShapeSet;
+class TechnoClass;
 
 namespace GpuMeshWreck {
 struct Times;
+}
+
+namespace HandStairs {
+struct Shift;
 }
 
 /*
@@ -92,6 +98,10 @@ namespace Building3D
 	bool Has_Stairs(BuildingClass const & building);
 	// Whether the model that stands there, and is in view, has a part of this name.
 	bool Has_Part(BuildingClass const & building, char const * name);
+	// Records an infantryman leaving a 3D GDI barracks through its front doorway (presentation only).
+	void Note_Barracks_Exit(BuildingClass const & barracks, TechnoClass const & soldier);
+	// Rising emergence shift for a soldier leaving a 3D GDI barracks; false when drawn at his own place.
+	bool Barracks_Exit_Leaves(InfantryClass const & soldier, HandStairs::Shift & shift, float & appears);
 	// The tech flag as a model: flown by the building's own body, or a pole of its own with its foot at `foot`. False where the picture of
 	// the flag is to be drawn. on_body: it stands on the building and not on the ground.
 	bool Draw_Tech_Flag(BuildingClass const & building, Point2D const & foot, Rect const & clip, int scheme, bool on_body);

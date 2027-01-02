@@ -99,12 +99,13 @@ bgfx::UniformHandle _IndicatorTransform = BGFX_INVALID_HANDLE;
 
 enum {
 	U_FRAME, U_TIME, U_DOME, U_CLIP, U_APEX, U_INV0, U_INV1, U_INV2, U_GROUND, U_PAGE, U_LATTICE,
-	U_GROUND_IN, U_GROUND_OUT, U_RULE, U_PULSE_COL, U_DRIFT, U_BLUR, U_STREAK, U_STUDIO, U_STUDIO2, U_COUNT
+	U_GROUND_IN, U_GROUND_OUT, U_RULE, U_PULSE_COL, U_DRIFT, U_BLUR, U_STREAK, U_STUDIO, U_STUDIO2,
+	U_CAMP_BOX, U_CAMP_PARAMS, U_COUNT
 };
 char const * const UNIFORM_NAMES[U_COUNT] = {
 	"u_hsFrame", "u_hsTime", "u_hsDome", "u_hsClip", "u_hsApex", "u_hsInv0", "u_hsInv1", "u_hsInv2", "u_hsGround",
 	"u_hsPage", "u_hsLattice", "u_hsGroundIn", "u_hsGroundOut", "u_hsRule", "u_hsPulseCol", "u_hsDrift", "u_hsBlur", "u_hsStreak",
-	"u_hsStudio", "u_hsStudio2"
+	"u_hsStudio", "u_hsStudio2", "u_hsCampBox", "u_hsCampParams"
 };
 bgfx::UniformHandle _Uniforms[U_COUNT];
 bgfx::UniformHandle _PulseUniform = BGFX_INVALID_HANDLE;
@@ -114,6 +115,8 @@ bgfx::UniformHandle _IdsSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _StateSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _CoronaSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _SatSampler = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _CampSampler = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _CampIdSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _LayerSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _UvSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _LayerInfoUniform = BGFX_INVALID_HANDLE;
@@ -149,6 +152,8 @@ bgfx::TextureHandle _IdsTex = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _StateTex = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _CoronaTex = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _SatTex = BGFX_INVALID_HANDLE;
+bgfx::TextureHandle _CampTex = BGFX_INVALID_HANDLE;
+bgfx::TextureHandle _CampIdTex = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _WhiteTex = BGFX_INVALID_HANDLE;
 
 std::vector<uint32_t> _Base;
@@ -160,6 +165,10 @@ int _IdsH = 0;
 std::vector<uint32_t> _Sat;
 int _SatW = 0;
 int _SatH = 0;
+std::vector<uint32_t> _Camp;
+std::vector<uint16_t> _CampIds;
+int _CampW = 0;
+int _CampH = 0;
 uint8_t _State[GPUSHELL_STATE_TEXELS * 4] = {};
 uint8_t _Corona[180] = {};
 
@@ -284,6 +293,8 @@ void Destroy_Textures(void)
 	Destroy(_StateTex);
 	Destroy(_CoronaTex);
 	Destroy(_SatTex);
+	Destroy(_CampTex);
+	Destroy(_CampIdTex);
 	Destroy(_WhiteTex);
 }
 
@@ -402,6 +413,18 @@ void Upload_Corona(void)
 }
 
 
+void Upload_Campaign(void)
+{
+	Destroy(_CampTex);
+	Destroy(_CampIdTex);
+	if (_Camp.empty() || _CampIds.empty() || _CampW <= 0 || _CampH <= 0) return;
+	_CampTex = bgfx::createTexture2D((uint16_t)_CampW, (uint16_t)_CampH, false, 1, bgfx::TextureFormat::BGRA8,
+		BGFX_SAMPLER_UVW_CLAMP, bgfx::copy(_Camp.data(), (uint32_t)(_Camp.size() * 4)));
+	_CampIdTex = bgfx::createTexture2D((uint16_t)_CampW, (uint16_t)_CampH, false, 1, bgfx::TextureFormat::RG8,
+		BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP, bgfx::copy(_CampIds.data(), (uint32_t)(_CampIds.size() * 2)));
+}
+
+
 void Restore_Globe(void)
 {
 	Upload_Base();
@@ -409,6 +432,7 @@ void Restore_Globe(void)
 	Upload_State();
 	Upload_Corona();
 	Upload_Sat();
+	Upload_Campaign();
 	uint32_t const white = 0xFFFFFFFFu;
 	_WhiteTex = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::BGRA8, BGFX_SAMPLER_POINT, bgfx::copy(&white, 4));
 }
@@ -492,6 +516,8 @@ bool GpuShell_Init(void)
 		_StateSampler = bgfx::createUniform("s_hsState", bgfx::UniformType::Sampler);
 		_CoronaSampler = bgfx::createUniform("s_hsCorona", bgfx::UniformType::Sampler);
 		_SatSampler = bgfx::createUniform("s_hsSat", bgfx::UniformType::Sampler);
+		_CampSampler = bgfx::createUniform("s_hsCamp", bgfx::UniformType::Sampler);
+		_CampIdSampler = bgfx::createUniform("s_hsCampId", bgfx::UniformType::Sampler);
 		_LayerSampler = bgfx::createUniform("s_slTex", bgfx::UniformType::Sampler);
 		_UvSampler = bgfx::createUniform("s_slUv", bgfx::UniformType::Sampler);
 		_LayerInfoUniform = bgfx::createUniform("u_slInfo", bgfx::UniformType::Vec4);
@@ -545,6 +571,8 @@ void GpuShell_Shutdown(void)
 	Destroy(_StateSampler);
 	Destroy(_CoronaSampler);
 	Destroy(_SatSampler);
+	Destroy(_CampSampler);
+	Destroy(_CampIdSampler);
 	Destroy(_LayerSampler);
 	Destroy(_UvSampler);
 	Destroy(_LayerInfoUniform);
@@ -805,6 +833,39 @@ bool GpuShell_Has_Sat(void)
 }
 
 
+void GpuShell_Set_Campaign(uint32_t const * rgba, uint16_t const * ids, int width, int height)
+{
+	if (rgba == nullptr || ids == nullptr || width <= 0 || height <= 0) {
+		GpuShell_Clear_Campaign();
+		return;
+	}
+	size_t const count = (size_t)width * (size_t)height;
+	_Camp.assign(rgba, rgba + count);
+	_CampIds.assign(ids, ids + count);
+	_CampW = width;
+	_CampH = height;
+	if (_Ready) Upload_Campaign();
+}
+
+
+void GpuShell_Clear_Campaign(void)
+{
+	_Camp.clear();
+	_Camp.shrink_to_fit();
+	_CampIds.clear();
+	_CampIds.shrink_to_fit();
+	_CampW = _CampH = 0;
+	Destroy(_CampTex);
+	Destroy(_CampIdTex);
+}
+
+
+bool GpuShell_Has_Campaign(void)
+{
+	return(bgfx::isValid(_CampTex) && bgfx::isValid(_CampIdTex));
+}
+
+
 void GpuShell_Release(void)
 {
 	_Frame = HoloFrameType();
@@ -814,7 +875,11 @@ void GpuShell_Release(void)
 	_Ids.shrink_to_fit();
 	_Sat.clear();
 	_Sat.shrink_to_fit();
-	_BaseW = _BaseH = _IdsW = _IdsH = _SatW = _SatH = 0;
+	_Camp.clear();
+	_Camp.shrink_to_fit();
+	_CampIds.clear();
+	_CampIds.shrink_to_fit();
+	_BaseW = _BaseH = _IdsW = _IdsH = _SatW = _SatH = _CampW = _CampH = 0;
 	Destroy(_CoverTex);
 	Destroy(_BackdropTex);
 	Destroy(_LiveTex);
@@ -1841,6 +1906,9 @@ void GpuShell_Submit(uint16_t view, uint16_t pageview, uint16_t navview, uint16_
 		Set_Vec(U_STREAK, f.Streak[0], f.Streak[1], f.Streak[2], f.Streak[3]);
 		Set_Vec(U_STUDIO, f.Neutral, f.Tiberium, f.RotorAngle, f.DimGlobe);
 		Set_Vec(U_STUDIO2, f.ScanAlpha, f.MapNod, f.MapNeutral, GpuShell_Has_Sat() ? 1.0f : 0.0f);
+		bool const camp_ok = GpuShell_Has_Campaign() && f.CampBox[2] > 0.0f && f.CampBox[3] > 0.0f;
+		Set_Vec(U_CAMP_BOX, f.CampBox[0], f.CampBox[1], camp_ok ? f.CampBox[2] : 0.0f, camp_ok ? f.CampBox[3] : 0.0f);
+		Set_Vec(U_CAMP_PARAMS, f.CampParams[0], f.CampParams[1], f.CampParams[2], f.CampParams[3]);
 		float pulses[HOLO_MAX_PULSES][4] = {};
 		float alphas[8] = {};
 		for (int i = 0; i < f.PulseCount; i++) {
@@ -1855,6 +1923,8 @@ void GpuShell_Submit(uint16_t view, uint16_t pageview, uint16_t navview, uint16_
 		bgfx::setTexture(2, _StateSampler, _StateTex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
 		bgfx::setTexture(3, _CoronaSampler, _CoronaTex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
 		bgfx::setTexture(4, _SatSampler, bgfx::isValid(_SatTex) ? _SatTex : white, BGFX_SAMPLER_V_CLAMP);
+		bgfx::setTexture(5, _CampSampler, bgfx::isValid(_CampTex) ? _CampTex : white, BGFX_SAMPLER_UVW_CLAMP);
+		bgfx::setTexture(6, _CampIdSampler, bgfx::isValid(_CampIdTex) ? _CampIdTex : white, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
 		bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
 		bgfx::submit(view, _DomeProg);
 	}

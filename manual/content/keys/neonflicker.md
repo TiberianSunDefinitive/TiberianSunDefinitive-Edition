@@ -7,4 +7,4 @@ when_omitted:
   value: "no"
 ---
 
-Read on an `AnimType` in `art.ini`. Applies presentation-only neon loop timing and Ion Storm, Ion Cannon, and EMP flicker interference without affecting match simulation. Ignored when `WeatherForecast=yes` is also set.
+Read on an `AnimType` in `art.ini`. Powered neon signs hold a steady image in calm conditions unless `ScreenNoise=yes` controls playback. Ion storms, Ion Cannon strikes and EMP can still cause flicker. Ignored when `WeatherForecast=yes` is also set.

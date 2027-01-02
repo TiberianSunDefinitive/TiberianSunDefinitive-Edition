@@ -1299,11 +1299,14 @@ bool Calculate_Projectile_Pitch(bool high_arc, int speed, int distance, int heig
 /// <returns>bool; Was a firing solution found?</returns>
 bool Calculate_Projectile_Angle(bool high_arc, int speed, int distance, int height, double gravity, double & angle)
 {
-	if ((double)distance == 0.0) {
-		distance = 0;
+	if (speed <= 0) {
+		return(false);
 	}
 
 	double dx = (double)distance;
+	if (dx == 0.0) {
+		dx = 0.001; /// Avoid division by zero
+	}
 	double dy = (double)height;
 	double v = (double)speed;
 
@@ -1336,7 +1339,7 @@ bool Calculate_Projectile_Angle(bool high_arc, int speed, int distance, int heig
 
 	if (value >= 0.0) {
 		/// Calculate the angle
-		angle = std::acos(std::sqrt(value) / v);
+		angle = std::acos(std::clamp(std::sqrt(value) / v, 0.0, 1.0));
 		return(true);
 	}
 	return(false);

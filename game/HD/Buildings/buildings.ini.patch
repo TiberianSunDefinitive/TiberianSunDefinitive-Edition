@@ -1,0 +1,29 @@
+--- a/HD/Buildings/buildings.ini
++++ b/HD/Buildings/buildings.ini
+@@ -2394,6 +2394,7 @@
+ [GAPILE]
+ OffsetX=0.0000
+-OffsetY=18.0000
++OffsetY=16.8000
++Scale=1.2000
+ Body100=GAPILE.TSM
+ Winter100=GAPILE_W100.TSM
+ Body75=GAPILE_H75.TSM
+@@ -2417,6 +2418,7 @@
+ [GAPILE_CN]
+ OffsetX=0.0000
+-OffsetY=18.0000
++OffsetY=16.8000
++Scale=1.2000
+ Body100=GAPILE_CN.TSM
+ Winter100=GAPILE_CN_W100.TSM
+ Body75=GAPILE_CN_H75.TSM
+@@ -2431,6 +2433,7 @@
+ [GAPILE_CNW]
+ OffsetX=0.0000
+-OffsetY=18.0000
++OffsetY=16.8000
++Scale=1.2000
+ Body100=GAPILE_CNW.TSM
+ Winter100=GAPILE_CNW_W100.TSM
+ Body75=GAPILE_CNW_H75.TSM

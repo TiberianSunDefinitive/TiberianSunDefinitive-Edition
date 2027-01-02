@@ -30,6 +30,7 @@
 #include "overtype.h"
 #include "quarantine.h"
 #include "random.h"
+#include "rmgcoast.h"
 #include "rmgfarm.h"
 #include "rmgplace.h"
 #include "rmgroads.h"
@@ -89,6 +90,59 @@ std::vector<uint8_t> _CityPlazaMask;
 std::vector<uint8_t> _CityReservedMask;
 std::vector<uint8_t> _CitySetback;
 std::vector<Cell> _DeferredSidewalks;
+
+// Avenue-aware WayWindow check for dense Tokyo city blocks: planned urban avenues remain
+// passable roadways even flush beside buildings (including 1-cell NRD1 streets), while
+// non-avenue ground around cliffs, shores, parks, walls, and gates retains 2-cell clearance.
+bool Is_Tokyo_City_Way_Left(std::vector<RMGHouse> const & houses, std::vector<uint8_t> const & avenue_mask, int stride)
+{
+	constexpr int WAY_MARGIN = 5;
+	for (size_t h = 0; h < houses.size(); ++h) {
+		RMGHouse const & house = houses[h];
+		int const bw = BuildingTypes[house.Type]->Width();
+		int const bh = BuildingTypes[house.Type]->Height();
+		RMGCoast::WayWindow window(bw + 2 * WAY_MARGIN, bh + 2 * WAY_MARGIN);
+		for (int y = -WAY_MARGIN; y < bh + WAY_MARGIN; ++y) {
+			for (int x = -WAY_MARGIN; x < bw + WAY_MARGIN; ++x) {
+				Cell const c = house.At + Cell(x, y);
+				if (!RMGPlace::Is_Way(c)) {
+					continue;
+				}
+				bool closed_by_peer = false;
+				for (size_t p = 0; p < h; ++p) {
+					RMGHouse const & peer = houses[p];
+					int const pw = BuildingTypes[peer.Type]->Width();
+					int const ph = BuildingTypes[peer.Type]->Height();
+					if (c.X >= peer.At.X && c.Y >= peer.At.Y && c.X < peer.At.X + pw && c.Y < peer.At.Y + ph) {
+						closed_by_peer = true;
+						break;
+					}
+				}
+				if (closed_by_peer) {
+					continue;
+				}
+				int const wx = x + WAY_MARGIN;
+				int const wy = y + WAY_MARGIN;
+				if (x >= 0 && y >= 0 && x < bw && y < bh) {
+					window.Set_Closing(wx, wy);
+				} else if (c.X >= 0 && c.Y >= 0 && c.X < stride && c.Y < stride) {
+					size_t const ak = size_t(c.Y) * size_t(stride) + size_t(c.X);
+					if (ak < avenue_mask.size() && avenue_mask[ak] != 0) {
+						window.Set_Road(wx, wy);
+					} else {
+						window.Set_Open(wx, wy);
+					}
+				} else {
+					window.Set_Open(wx, wy);
+				}
+			}
+		}
+		if (!window.Is_Way_Left()) {
+			return(false);
+		}
+	}
+	return(true);
+}
 
 } // namespace
 
@@ -216,7 +270,7 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 	in.CenterSum = RMGPlace::Symmetry_Sum();
 	in.StartParkRadius = 8;
 	in.BlockSize = 8;
-	in.MaxPaletteKinds = 56;
+	in.MaxPaletteKinds = 64;
 	in.AlikeRoom = RMGCity::ALIKE_ROOM_DEFAULT;
 
 	std::vector<Cell> const starts = RMGPlace::Start_Cells();
@@ -289,7 +343,7 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 	in.LocalW = max_x - min_x + 1;
 	in.LocalH = max_y - min_y + 1;
 	if (playable_cells > RMGSize::REFERENCE_CELLS) {
-		in.MaxPaletteKinds = 72;
+		in.MaxPaletteKinds = 80;
 	}
 
 	Random2Class stream(static_cast<unsigned>(terrain_seed ^ 0x544B5943u));
@@ -442,7 +496,7 @@ bool RMG_Generate_Tokyo_City(int terrain_seed)
 				if (!prepare(plan.Placements[start], group)) fits = false;
 				++start;
 			} while (start < plan.Placements.size() && plan.Placements[start].Group == plan.Placements[first].Group);
-			if (fits && RMG_Is_Way_Left_By(group) && RMG_Raise_Houses(group)) {
+			if (fits && Is_Tokyo_City_Way_Left(group, plan.AvenueMask, W) && RMG_Raise_Houses(group)) {
 				placed += int(group.size());
 			}
 		}

@@ -220,6 +220,7 @@
 #include "harvscatter.h"
 #include "healertriage.h"
 #include "savestamps.h"
+#include "shotline.h"
 #include "simcache.h"
 #include "objective.h"
 #include "stance.h"
@@ -5935,8 +5936,33 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				gravity = Get_Floater_Gravity();
 			}
 
+			bool const high_arc = Should_Use_High_Arc(which);
 			int planar = Point2D(displacement).Length();
-			valid_arc = Calculate_Projectile_Pitch(Should_Use_High_Arc(which), max_speed, planar, displacement.Z, gravity, pitch);
+			valid_arc = Calculate_Projectile_Pitch(high_arc, max_speed, planar, displacement.Z, gravity, pitch);
+
+			// If short-range speed clamping prevented solving an uphill ballistic arc, restore full weapon speed.
+			if (!valid_arc && weapon->Bullet->ROT == 0 && max_speed < (int)weapon->MaxSpeed) {
+				max_speed = (int)weapon->MaxSpeed;
+				velocity.Set(0.0, 0.0, 0.0);
+				velocity.Set_Yaw(dir);
+				velocity.Set_Speed((double)max_speed);
+				valid_arc = Calculate_Projectile_Pitch(high_arc, max_speed, planar, displacement.Z, gravity, pitch);
+			}
+
+			// In_Range verified the target itself is reachable, so scatter, wind drift, night aim error,
+			// target lead, or barrel offset pushing planar past max ballistic reach clamps the launch
+			// distance along the same scattered yaw instead of dropping the shot and stalling Arm.
+			if (!valid_arc) {
+				int const max_planar = ShotLine::Max_Ballistic_Planar(max_speed, displacement.Z, gravity);
+				if (max_planar > 0 && planar > max_planar) {
+					for (int step = 0; step < 4 && max_planar - step >= 1; ++step) {
+						if (Calculate_Projectile_Pitch(high_arc, max_speed, max_planar - step, displacement.Z, gravity, pitch)) {
+							valid_arc = true;
+							break;
+						}
+					}
+				}
+			}
 		} else if (bullet->Class->IsVoxel) {
 			pitch = 0;
 		} else {

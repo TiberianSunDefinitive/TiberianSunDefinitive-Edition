@@ -140,6 +140,8 @@ struct HoloFrameType {
 	float ScanAlpha = 1.0f;		// 0/1 scanline overlay toggle
 	float MapNod = 0.0f;		// Globe surface theme independent of UI chrome (campaign preview)
 	float MapNeutral = 0.0f;
+	float CampBox[4] = {};		// lonCenterDeg, latCenterDeg, invLonSpanDeg (0 = off), invLatSpanDeg
+	float CampParams[4] = {};	// selSlot, hovSlot, showAll (0/1), opacity * (campNod ? -1 : 1)
 
 	// The fade in (brief item 11): the last 16-bit frame, drawn over everything at this opacity.
 	float Entry = 0.0f;
@@ -262,6 +264,10 @@ void GpuShell_Set_Corona(float const energy[180]);
 // Satellite + Tiberium atlas (RGB = Blue Marble NG, A = Tiberium density 0..255; row 0 south).
 void GpuShell_Set_Sat(uint32_t const * rgba, int width, int height);
 bool GpuShell_Has_Sat(void);
+// Campaign stage overlay textures: BGRA8 masks/edges (linear) + RG8 target slot IDs (point).
+void GpuShell_Set_Campaign(uint32_t const * rgba, uint16_t const * ids, int width, int height);
+void GpuShell_Clear_Campaign(void);
+bool GpuShell_Has_Campaign(void);
 
 // Frees every texture and CPU copy; programs stay.
 void GpuShell_Release(void);

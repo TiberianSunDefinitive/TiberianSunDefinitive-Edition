@@ -850,8 +850,7 @@ void BulletClass::AI(void)
 				bridge_height -= 20;
 				position.Z = bridge_height;
 			} else {
-				bridge_height = height - 100;
-				if (bridge_height < position.Z) {
+				if (ShotLine::Should_Clamp_Impact_To_Ground(old_coord.Z, position.Z, height)) {
 					position.Z = height;
 				}
 			}

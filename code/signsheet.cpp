@@ -76,7 +76,7 @@ namespace
 	}
 
 	// Estimates GPU bytes for a loop from already-parsed TC32 frame headers (zero disk I/O). 0 if the loop is empty or invalid.
-	size_t Estimate_Bytes(tc32::Tc32File const & file, int first, int last, bool use_bc7)
+	size_t Estimate_Bytes(tc32::Tc32File const & file, int first, int last, bool use_bc7, bool steady)
 	{
 		int x0 = 1 << 20, y0 = 1 << 20, x1 = -(1 << 20), y1 = -(1 << 20);
 		for (int f = first; f < last; ++f) {
@@ -89,7 +89,8 @@ namespace
 			x1 = std::max(x1, int(fr.x) + int(fr.w));
 			y1 = std::max(y1, int(fr.y) + int(fr.h));
 		}
-		SignSheetMath::Layout const est = SignSheetMath::Plan_Bounds(x0, y0, x1, y1, last - first, file.scale);
+		int const cells = steady ? 1 : (last - first);
+		SignSheetMath::Layout const est = SignSheetMath::Plan_Bounds(x0, y0, x1, y1, cells, file.scale);
 		if (!est.Valid()) {
 			return(0u);
 		}
@@ -141,6 +142,7 @@ namespace
 		int First = 0;
 		int Last = 0;
 		bool UseBc7 = false;
+		bool Steady = false;
 		SignSheetMath::RequestRank Rank;
 	};
 
@@ -151,6 +153,7 @@ namespace
 		int First = 0;
 		int Last = 0;
 		bool UseBc7 = false;
+		bool Steady = false;
 	};
 
 	struct DoneJob
@@ -210,7 +213,7 @@ namespace
 	};
 
 	// On a worker thread, from the file alone.
-	std::unique_ptr<Made> Make(std::string const & path, int first, int last, bool use_bc7)
+	std::unique_ptr<Made> Make(std::string const & path, int first, int last, bool use_bc7, bool steady)
 	{
 		GiveWay const give_way;
 		std::unique_ptr<Made> made = std::make_unique<Made>();
@@ -241,12 +244,26 @@ namespace
 		int const file_scale = file.scale;
 		std::vector<tc32::Tc32Frame>().swap(file.frames);
 
-		made->Lay = SignSheetMath::Plan(loop, file_scale);
-		if (!made->Lay.Valid()) {
-			return(made);
+		std::vector<uint8_t> rgba;
+		if (steady && loop.size() > 1u) {
+			int const frame_count = int(loop.size());
+			SignSheetMath::Picture steady_pic = SignSheetMath::Collapse_Steady(loop);
+			std::vector<SignSheetMath::Picture>().swap(loop);
+			made->Lay = SignSheetMath::Plan_Steady(steady_pic, frame_count, file_scale);
+			if (!made->Lay.Valid()) {
+				return(made);
+			}
+			std::vector<SignSheetMath::Picture> one(1u);
+			one[0] = std::move(steady_pic);
+			rgba = SignSheetMath::Paint(made->Lay, one, file_scale);
+		} else {
+			made->Lay = SignSheetMath::Plan(loop, file_scale);
+			if (!made->Lay.Valid()) {
+				return(made);
+			}
+			rgba = SignSheetMath::Paint(made->Lay, loop, file_scale);
+			std::vector<SignSheetMath::Picture>().swap(loop);
 		}
-		std::vector<uint8_t> rgba = SignSheetMath::Paint(made->Lay, loop, file_scale);
-		std::vector<SignSheetMath::Picture>().swap(loop);
 
 		if (use_bc7) {
 			int const w0 = made->Lay.Width, h0 = made->Lay.Height, lt = made->Lay.LightTop;
@@ -307,7 +324,7 @@ namespace
 			DoneJob done;
 			done.Key = std::move(job.Key);
 			try {
-				done.Result = Make(job.Path, job.First, job.Last, job.UseBc7);
+				done.Result = Make(job.Path, job.First, job.Last, job.UseBc7, job.Steady);
 			} catch (std::exception const & fault) {
 				done.Fault = fault.what();
 			} catch (...) {
@@ -506,7 +523,7 @@ namespace
 			++_InFlightCount;
 			_InFlightBytes += entry.Rank.Estimate;
 
-			WorkJob job{ entry.Key, std::move(entry.Path), entry.First, entry.Last, entry.UseBc7 };
+			WorkJob job{ entry.Key, std::move(entry.Path), entry.First, entry.Last, entry.UseBc7, entry.Steady };
 			{
 				std::lock_guard<std::mutex> lock(_Pool.Mutex);
 				_Pool.Work.push_back(std::move(job));
@@ -515,7 +532,7 @@ namespace
 		}
 	}
 
-	void Enqueue_Request(std::string const & key, tc32::TcSprite const & art, int first, int last, SignSheetMath::Priority tier, float away, bool load_in_view)
+	void Enqueue_Request(std::string const & key, tc32::TcSprite const & art, int first, int last, SignSheetMath::Priority tier, float away, bool load_in_view, bool steady)
 	{
 		Sheet & sheet = _Sheets[key];
 		if (tier == SignSheetMath::Priority::InView) {
@@ -533,7 +550,7 @@ namespace
 			return;
 		}
 		bool const use_bc7 = Supports_Bc7();
-		size_t const estimate = Estimate_Bytes(art.file, first, last, use_bc7);
+		size_t const estimate = Estimate_Bytes(art.file, first, last, use_bc7, steady);
 		if (estimate == 0u) {
 			sheet.Refused = true;
 			sheet.LoadInView = false;
@@ -551,7 +568,7 @@ namespace
 			}
 		} else {
 			sheet.Queued = true;
-			_PendingQueue.push_back({ key, art.file.path, first, last, use_bc7, rank });
+			_PendingQueue.push_back({ key, art.file.path, first, last, use_bc7, steady, rank });
 		}
 		Dispatch_Workers();
 	}
@@ -572,7 +589,7 @@ namespace
 }
 
 
-bool SignSheet::Find(ShapeSet const * shape, int first, int last, int frame, int next, float mix, GpuMeshSign & sign)
+bool SignSheet::Find(ShapeSet const * shape, int first, int last, int frame, int next, float mix, GpuMeshSign & sign, bool steady)
 {
 	if (shape == NULL || !SignSheetMath::Loop_Range_Valid(first, last) || frame < first || frame >= last) {
 		return(false);
@@ -581,14 +598,19 @@ bool SignSheet::Find(ShapeSet const * shape, int first, int last, int frame, int
 	if (art == NULL || art->file.path.empty() || last > int(art->file.frames.size())) {
 		return(false);
 	}
-	std::string const key = art->file.path + '|' + std::to_string(first) + '|' + std::to_string(last);
+	bool const auto_steady = SignSheetMath::Is_Tokyo_Neon_File(art->file.path);
+	bool const use_steady = steady || auto_steady;
+	std::string key = art->file.path + '|' + std::to_string(first) + '|' + std::to_string(last);
+	if (use_steady && !auto_steady) {
+		key += "|S";
+	}
 	Sheet & sheet = _Sheets[key];
 	sheet.Asked = _Picture;
 	if (sheet.Refused) {
 		return(false);
 	}
 	if (!bgfx::isValid(sheet.Texture)) {
-		Enqueue_Request(key, *art, first, last, SignSheetMath::Priority::InView, 0.0f, false);
+		Enqueue_Request(key, *art, first, last, SignSheetMath::Priority::InView, 0.0f, false, use_steady);
 		return(false);
 	}
 	if (!sheet.Texels.empty()) {
@@ -602,7 +624,10 @@ bool SignSheet::Find(ShapeSet const * shape, int first, int last, int frame, int
 	sign.Box[1] = float(lay.Y - SignSheetMath::HALO - shape->Get_Height() / 2);
 	sign.Box[2] = float(lay.W + 2 * SignSheetMath::HALO);
 	sign.Box[3] = float(lay.H + 2 * SignSheetMath::HALO);
-	int const cells[2] = { frame - first, (next >= first && next < last) ? next - first : frame - first };
+	int const max_cell = std::max(0, lay.Count - 1);
+	int const c0 = std::clamp(frame - first, 0, max_cell);
+	int const c1 = (next >= first && next < last) ? std::clamp(next - first, 0, max_cell) : c0;
+	int const cells[2] = { c0, c1 };
 	for (int i = 0; i < 2; i++) {
 		lay.Colour_At(cells[i], sign.Colour[2 * i], sign.Colour[2 * i + 1]);
 		lay.Light_At(cells[i], sign.Light[2 * i], sign.Light[2 * i + 1]);
@@ -710,7 +735,8 @@ void SignSheet::Preload(ShapeSet const * shape, int first, int last, float away,
 		return;
 	}
 	std::string const key = art->file.path + '|' + std::to_string(first) + '|' + std::to_string(last);
-	Enqueue_Request(key, *art, first, last, in_view ? SignSheetMath::Priority::InView : SignSheetMath::Priority::Ahead, away, in_view);
+	bool const steady = SignSheetMath::Is_Tokyo_Neon_File(art->file.path);
+	Enqueue_Request(key, *art, first, last, in_view ? SignSheetMath::Priority::InView : SignSheetMath::Priority::Ahead, away, in_view, steady);
 }
 
 
@@ -783,7 +809,8 @@ void SignSheet::Request_Ahead(ShapeSet const * shape, int first, int last, float
 	if (_Bytes + _InFlightBytes >= Kept_Bytes_Now()) {
 		return;
 	}
-	Enqueue_Request(key, *art, first, last, SignSheetMath::Priority::Ahead, away, false);
+	bool const steady = SignSheetMath::Is_Tokyo_Neon_File(art->file.path);
+	Enqueue_Request(key, *art, first, last, SignSheetMath::Priority::Ahead, away, false, steady);
 }
 
 

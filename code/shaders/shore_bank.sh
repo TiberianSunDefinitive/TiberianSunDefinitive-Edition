@@ -11,7 +11,7 @@ void Sheet_Bank_Side(inout vec4 ground, vec2 base, vec2 cell, vec2 p, float leve
 	}
 	vec2 beside = cell + side;
 	vec4 info = Sheet_Cell(beside);
-	if (abs(info.r - (1.0 + level * 32.0)) > 0.5 || info.a < 0.5 || abs(info.a - 2.0) < 0.5) {
+	if (abs(info.r - (1.0 + level * 32.0)) > 0.5 || info.a < 0.5 || abs(info.a - 2.0) < 0.5 || info.a > 3.5) {
 		return;
 	}
 	float other = 0.0;
@@ -50,6 +50,12 @@ void Sheet_Bank_Side(inout vec4 ground, vec2 base, vec2 cell, vec2 p, float leve
 
 void Sheet_Bank(inout vec4 ground, vec2 base, vec2 cell, vec2 p, float level)
 {
+	if (Sheet_Cell(cell).a > 3.5) {
+		// Engineered harbor dock, quay wall, pier, pontoon, breakwater, or concrete seawall:
+		// keep its straight water edge intact and suppress rhythmic beach-lap foam pulsing (shore_bank_pre <= 0).
+		ground.g = min(ground.g, 0.58);
+		return;
+	}
 	vec2 d = min(p, 1.0 - p) * 21.46625;
 	Sheet_Bank_Side(ground, base, cell, p, level, vec2(p.x < 0.5 ? -1.0 : 1.0, 0.0), d.x);
 	Sheet_Bank_Side(ground, base, cell, p, level, vec2(0.0, p.y < 0.5 ? -1.0 : 1.0), d.y);

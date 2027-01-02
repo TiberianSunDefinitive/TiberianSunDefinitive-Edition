@@ -1431,11 +1431,17 @@ bool RulesClass::Addition(CCINIClass const & ini)
 
 	General(ini);
 	Read_Prerequisite_Groups(ini);
+	int const gravity_before = Gravity;
 	Objects(ini);
 	Difficulty(ini);
 	Crate_Rules(ini);
 	Combat_Damage(ini);
 	Audio_Visual_Rules(ini);
+	if (Gravity != gravity_before) {
+		for (int windex = 0; windex < Weapons.Count(); windex++) {
+			Weapons[windex]->Init_Max_Speed();
+		}
+	}
 	Special_Weapons(ini);
 
 	if (ini.Is_Present("Hover")) {

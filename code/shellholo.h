@@ -696,10 +696,30 @@ class HoloShellClass
 		std::vector<GlobeLabel> GlobeLabels;
 		std::vector<HoloDrawType> GlobeLabelDraws;
 		float GlobeLabelScale = 0.0f;
-		ShellCanvasClass CampaignStageCanvas;
-		std::string CampaignStageKey;
+		std::string CampaignStageName;
 		unsigned CampaignStageGen = 0;
-		HoloRectType CampaignStageRect = {};
+		float CampaignBox[4] = {};
+		std::vector<int> CampaignTargetKeys;
+		struct CampaignCardSpec {
+			std::string Tag;
+			std::string Name;
+			unsigned Ink = 0;
+			unsigned Bar = 0;
+			unsigned Bg = 0;
+			unsigned Accent = 0;
+			unsigned Hair = 0;
+			int BgAlpha = 220;
+			float Width = 0.0f;
+			float Height = 0.0f;
+			bool Expanded = false;
+			bool Hover = false;
+			bool operator==(CampaignCardSpec const &) const = default;
+		};
+		std::vector<CampaignCardSpec> CampaignCards;
+		std::vector<HoloDrawType> CampaignCardDraws;
+		float CampaignCardScale = 0.0f;
+		unsigned CampaignCardGen = 0;
+		bool Ensure_Campaign_Stage_Gpu(std::string const & stage_name);
 		// Slots 8-14 are menu tiles/cards, 15-16 emblems, 17-23 marquees.
 		static constexpr int TOUR_TIP_SLOT = 7;
 		ShellTip::MapLabels HudLabels;

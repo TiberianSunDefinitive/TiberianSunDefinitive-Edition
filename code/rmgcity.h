@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -55,11 +56,12 @@ namespace RMGCity
 	constexpr int MIN_START_PARK_CELLS = 110;
 
 	// Giant-map scaling helpers (pure integer math matching RMGSize::REFERENCE_CELLS = 175 * 175 = 30625).
-	// Keeps Classic maps crisp while preventing Huge (230), Gigantic (350), and Colossal (480) Tokyo maps
-	// from turning into unbudgeted 8,000-building grids.
-	constexpr int CLASSIC_MAX_PLACEMENTS = 640;
+	// Gives Classic maps full metropolitan density across every block while keeping Huge (230),
+	// Gigantic (350), and Colossal (480) Tokyo maps richly populated within a bounded budget.
+	constexpr int CLASSIC_MAX_PLACEMENTS = 2400;
 	constexpr int COLOSSAL_CELLS = 480 * 480;
-	constexpr int COLOSSAL_MAX_PLACEMENTS = 1800;
+	constexpr int COLOSSAL_MAX_PLACEMENTS = 5600;
+	constexpr int MAX_PLACEMENTS_CEILING = 5800;
 
 	constexpr int Target_Max_Placements(int playable_cells, int explicit_cap = 0)
 	{
@@ -73,7 +75,7 @@ namespace RMGCity
 			* (long long)(playable_cells - RMGSize::REFERENCE_CELLS)
 			/ (long long)(COLOSSAL_CELLS - RMGSize::REFERENCE_CELLS);
 		int const scaled = CLASSIC_MAX_PLACEMENTS + (int)extra;
-		return(std::clamp(scaled, CLASSIC_MAX_PLACEMENTS, 1900));
+		return(std::clamp(scaled, CLASSIC_MAX_PLACEMENTS, MAX_PLACEMENTS_CEILING));
 	}
 
 	// Minimum buildable cells guaranteed inside each player's Start Park by map area tier.
@@ -103,15 +105,17 @@ namespace RMGCity
 		return(6);									// ~110 buildable cells per district park
 	}
 
-	// Scales per-kind Most caps sub-linearly on Giant maps so larger palettes don't exhaust before hitting Target_Max_Placements.
-	constexpr int Scaled_Kind_Most(int base_most, int playable_cells)
+	// Scales per-kind Most caps with map area (and low symmetry copy count) so dense urban palettes
+	// never exhaust before filling blocks across Classic and Giant Tokyo maps.
+	constexpr int Scaled_Kind_Most(int base_most, int playable_cells, int copies = 2)
 	{
-		if (playable_cells <= RMGSize::REFERENCE_CELLS) {
-			return(base_most);
-		}
-		if (playable_cells >= 200000) return(std::min(256, base_most * 3));
-		if (playable_cells >= 100000) return(std::min(192, (base_most * 5 + 1) / 2));
-		return(std::min(160, (base_most * 3 + 1) / 2));
+		int const sym_mult = (copies <= 1) ? 2 : 1;
+		int area_mult = 2;
+		if (playable_cells >= 200000) area_mult = 8;
+		else if (playable_cells >= 100000) area_mult = 6;
+		else if (playable_cells >= 45000) area_mult = 4;
+		else if (playable_cells >= 15000) area_mult = 3;
+		return(std::min(256, base_most * area_mult * sym_mult));
 	}
 
 	// Direction a building's main facade looks on the isometric map.
@@ -505,6 +509,17 @@ namespace RMGCity
 		return(numbers);
 	}
 
+	inline Front Opposite_Front(Front f)
+	{
+		switch (f) {
+			case Front::S: return(Front::N);
+			case Front::N: return(Front::S);
+			case Front::E: return(Front::W);
+			case Front::W: return(Front::E);
+			default: return(f);
+		}
+	}
+
 	inline int Find_Twin_Index(Catalog const & cat, std::vector<int> const & kinds, int kind, Front desired, int w, int h)
 	{
 		for (size_t i = 0; i < cat.size(); ++i) {
@@ -515,11 +530,22 @@ namespace RMGCity
 				return(int(i));
 			}
 		}
-		// Fallback for ANY-facing buildings listed with a single front in symmetric cases.
+		// Fallback for 180-degree symmetric 2-orientation kinds (S+E without N/W, e.g. TKMIC1..3,
+		// TKSTN1..2, TKTORI, TKGRNH, TKSKYB, TKQBAR) when no exact desired facing exists.
+		Front const opp = Opposite_Front(desired);
 		for (size_t i = 0; i < cat.size(); ++i) {
 			Entry const & e = cat[i];
-			if (kinds[i] == kind && e.FootW == w && e.FootH == h && e.Facing == Front::ANY) {
+			if (kinds[i] == kind && e.FootW == w && e.FootH == h && e.Facing == opp) {
 				return(int(i));
+			}
+		}
+		// Fallback for single-front square symmetric kinds (e.g. TKMIC4 1x1, TKGRID 3x3, TKARMR 3x3).
+		if (w == h) {
+			for (size_t i = 0; i < cat.size(); ++i) {
+				Entry const & e = cat[i];
+				if (kinds[i] == kind && e.FootW == w && e.FootH == h) {
+					return(int(i));
+				}
 			}
 		}
 		return(-1);
@@ -1786,15 +1812,55 @@ namespace RMGCity
 			}
 		}
 
-		// 5. Select coherent per-map palette and pack dense buildings symmetrically up to max_placements.
+		// 5. Select coherent per-map palette and pack dense metropolitan blocks symmetrically up to max_placements.
+		// Reserve 1x1 diagonal sidewalk corners outside Major x Major 2x2 NRD2 intersections so roadside
+		// traffic signals and pedestrian crosswalks always have clean corner footing.
+		std::vector<uint8_t> signal_corner(N, 0);
+		for (int y0 : wide_axes) {
+			if (y0 < in.LocalY || y0 + 1 >= in.LocalY + in.LocalH) continue;
+			for (int x0 : wide_axes) {
+				if (x0 < in.LocalX || x0 + 1 >= in.LocalX + in.LocalW) continue;
+				RoadTileStamp const & rt = out.RoadTiles[idx(x0, y0)];
+				if (rt.Kind != 2 || rt.SubTile != 0 || rt.Piece < 6 || rt.Piece > 10) continue;
+				std::array<RMGSymmetry::Point, 4> const corners = {{
+					{ x0 - 1, y0 - 1 },
+					{ x0 + 2, y0 - 1 },
+					{ x0 - 1, y0 + 2 },
+					{ x0 + 2, y0 + 2 }
+				}};
+				for (RMGSymmetry::Point const & sc : corners) {
+					if (!in_grid(sc.X, sc.Y)) continue;
+					for (int c = 0; c < copies; ++c) {
+						RMGSymmetry::Point const tp = RMGSymmetry::Transform_Cell(sc, center_sum, in.Symmetry, c);
+						if (in_grid(tp.X, tp.Y) && !out.AvenueMask[idx(tp.X, tp.Y)] && !out.ParkMask[idx(tp.X, tp.Y)]) {
+							signal_corner[idx(tp.X, tp.Y)] = 1;
+						}
+					}
+				}
+			}
+		}
+
 		Catalog const cat = Select_Map_Palette(full_catalog, in.MaxPaletteKinds, roll);
 		std::vector<uint8_t> occupied(N, 0);
 		std::vector<int> kind_used(cat.size(), 0);
 		std::vector<int> kind_cap(cat.size(), 0);
 		for (size_t i = 0; i < cat.size(); ++i) {
-			kind_cap[i] = Scaled_Kind_Most(cat[i].Most, playable_cells);
+			kind_cap[i] = Scaled_Kind_Most(cat[i].Most, playable_cells, copies);
 		}
 		std::vector<int> const kinds = Number_Kinds(cat);
+		std::vector<uint8_t> twin_ok(cat.size(), 1);
+		for (size_t i = 0; i < cat.size(); ++i) {
+			Entry const & e = cat[i];
+			for (int c = 1; c < copies; ++c) {
+				int const rw = Swaps_Axes(in.Symmetry, c) ? e.FootH : e.FootW;
+				int const rh = Swaps_Axes(in.Symmetry, c) ? e.FootW : e.FootH;
+				Front const rf = Rotate_Front(e.Facing, in.Symmetry, c);
+				if (Find_Twin_Index(cat, kinds, kinds[i], rf, rw, rh) < 0) {
+					twin_ok[i] = 0;
+					break;
+				}
+			}
+		}
 		std::vector<std::vector<int>> placed_of_kind(cat.size());	// Their numbers in out.Placements, by the number of the kind.
 		int const alike_room = std::max(2, in.AlikeRoom);
 		int next_group = 1;
@@ -1810,7 +1876,7 @@ namespace RMGCity
 		auto cell_can_host = [&](int x, int y, bool allow_park_rim) -> bool {
 			if (!is_usable(x, y) || is_blocked(x, y) || is_tiberium(x, y)) return(false);
 			size_t const k = idx(x, y);
-			if (tib_mask[k] != 0 || out.AvenueMask[k] || occupied[k]) return(false);
+			if (tib_mask[k] != 0 || out.AvenueMask[k] || occupied[k] || signal_corner[k]) return(false);
 			if (out.PadTile[k] != Quarantine::PAD_NONE || out.QuarantineZone[k] == 3) return(false);
 			if (out.ParkMask[k] || out.PlazaMask[k] || out.ContainmentMask[k] || out.WallMask[k] || out.GateMask[k] || out.SiloApronMask[k]) return(false);
 			if (out.RailReserveMask[k] || out.AirportMask[k] || out.FarmMask[k] || out.HarborReserveMask[k]) return(false);
@@ -1818,24 +1884,199 @@ namespace RMGCity
 			return(true);
 		};
 
-		auto is_near_avenue = [&](int x, int y, int w, int h) -> bool {
+		auto rect_fits_local = [&](int x, int y, int w, int h, bool allow_park_rim) -> bool {
+			for (int dy = 0; dy < h; ++dy) {
+				for (int dx = 0; dx < w; ++dx) {
+					if (!cell_can_host(x + dx, y + dy, allow_park_rim)) return(false);
+				}
+			}
+			return(true);
+		};
+
+		// Bitmask of Fronts (0=S, 1=E, 2=N, 3=W) bordering an avenue immediately outside footprint (x, y, w, h).
+		auto avenue_facing_mask = [&](int x, int y, int w, int h) -> unsigned {
+			unsigned mask = 0;
 			for (int dx = 0; dx < w; ++dx) {
-				if (in_grid(x + dx, y - 1) && out.AvenueMask[idx(x + dx, y - 1)]) return(true);
-				if (in_grid(x + dx, y + h) && out.AvenueMask[idx(x + dx, y + h)]) return(true);
+				if (in_grid(x + dx, y + h) && out.AvenueMask[idx(x + dx, y + h)]) mask |= (1u << unsigned(Front::S));
+				if (in_grid(x + dx, y - 1) && out.AvenueMask[idx(x + dx, y - 1)]) mask |= (1u << unsigned(Front::N));
 			}
 			for (int dy = 0; dy < h; ++dy) {
-				if (in_grid(x - 1, y + dy) && out.AvenueMask[idx(x - 1, y + dy)]) return(true);
-				if (in_grid(x + w, y + dy) && out.AvenueMask[idx(x + w, y + dy)]) return(true);
+				if (in_grid(x + w, y + dy) && out.AvenueMask[idx(x + w, y + dy)]) mask |= (1u << unsigned(Front::E));
+				if (in_grid(x - 1, y + dy) && out.AvenueMask[idx(x - 1, y + dy)]) mask |= (1u << unsigned(Front::W));
 			}
-			return(false);
+			return(mask);
 		};
 
 		auto is_corner_lot = [&](int x, int y, int w, int h) -> bool {
-			bool const n = in_grid(x, y - 1) && out.AvenueMask[idx(x, y - 1)];
-			bool const s = in_grid(x, y + h) && out.AvenueMask[idx(x, y + h)];
-			bool const w_ = in_grid(x - 1, y) && out.AvenueMask[idx(x - 1, y)];
-			bool const e = in_grid(x + w, y) && out.AvenueMask[idx(x + w, y)];
-			return((n || s) && (w_ || e));
+			unsigned const m = avenue_facing_mask(x, y, w, h);
+			bool const ns = (m & ((1u << unsigned(Front::N)) | (1u << unsigned(Front::S)))) != 0;
+			bool const ew = (m & ((1u << unsigned(Front::E)) | (1u << unsigned(Front::W)))) != 0;
+			return(ns && ew);
+		};
+
+		// Fast stack-allocated local connectivity + zero-trapped-courtyard check matching Tokyo's avenue-aware WayWindow.
+		// Avenues remain passable roadways even flush against building walls; non-road passages keep 2-cell clearance,
+		// and no adjacent open cell may become sealed inside an unreachable courtyard pocket.
+		auto local_way_ok = [&](int ax, int ay, int bw, int bh) -> bool {
+			constexpr int MARGIN = 5;
+			constexpr int MAX_DIM = 22;
+			int const ww = bw + 2 * MARGIN;
+			int const wh = bh + 2 * MARGIN;
+			if (ww <= 0 || wh <= 0 || ww > MAX_DIM || wh > MAX_DIM) return(true);
+			int const total = ww * wh;
+
+			// 0 = CLOSED, 1 = OPEN, 2 = CLOSING (new footprint), 3 = ROAD (AvenueMask)
+			uint8_t cells[MAX_DIM * MAX_DIM];
+			for (int wy = 0; wy < wh; ++wy) {
+				int const gy = ay - MARGIN + wy;
+				for (int wx = 0; wx < ww; ++wx) {
+					int const gx = ax - MARGIN + wx;
+					uint8_t v = 0;
+					if (in_grid(gx, gy)) {
+						size_t const k = idx(gx, gy);
+						if (walkable(gx, gy) && !occupied[k] && !out.WallMask[k]) {
+							int const lx = wx - MARGIN;
+							int const ly = wy - MARGIN;
+							if (lx >= 0 && ly >= 0 && lx < bw && ly < bh) v = 2;
+							else if (out.AvenueMask[k]) v = 3;
+							else v = 1;
+						}
+					}
+					cells[wy * ww + wx] = v;
+				}
+			}
+
+			auto step_ok = [&](int x0, int y0, int x1, int y1) -> bool {
+				if (!in.GroundHeight) return(true);
+				int const gx0 = ax - MARGIN + x0, gy0 = ay - MARGIN + y0;
+				int const gx1 = ax - MARGIN + x1, gy1 = ay - MARGIN + y1;
+				return(can_step(idx(gx0, gy0), gx1, gy1));
+			};
+
+			static int const SDX[4] = { 0, 1, 0, -1 };
+			static int const SDY[4] = { -1, 0, 1, 0 };
+
+			// Check 1: Zero trapped open pockets adjacent to the new footprint.
+			auto flood_to_exits = [&](bool allow_closing, uint8_t * reach) {
+				std::fill(reach, reach + total, uint8_t(0));
+				int stack[MAX_DIM * MAX_DIM];
+				int sp = 0;
+				for (int wy = 0; wy < wh; ++wy) {
+					for (int wx = 0; wx < ww; ++wx) {
+						int const i = wy * ww + wx;
+						uint8_t const c = cells[i];
+						bool const pass = (c == 3 || c == 1 || (allow_closing && c == 2));
+						if (!pass) continue;
+						if (c == 3 || wx == 0 || wy == 0 || wx == ww - 1 || wy == wh - 1) {
+							reach[i] = 1;
+							stack[sp++] = i;
+						}
+					}
+				}
+				while (sp > 0) {
+					int const at = stack[--sp];
+					int const x = at % ww, y = at / ww;
+					for (int d = 0; d < 4; ++d) {
+						int const nx = x + SDX[d], ny = y + SDY[d];
+						if (nx < 0 || ny < 0 || nx >= ww || ny >= wh) continue;
+						int const n = ny * ww + nx;
+						uint8_t const c = cells[n];
+						if (reach[n] || !(c == 3 || c == 1 || (allow_closing && c == 2))) continue;
+						if (!step_ok(x, y, nx, ny)) continue;
+						reach[n] = 1;
+						stack[sp++] = n;
+					}
+				}
+			};
+
+			uint8_t reach_after[MAX_DIM * MAX_DIM];
+			flood_to_exits(false, reach_after);
+			bool any_trapped_candidate = false;
+			int const ry0 = std::max(0, MARGIN - 1), ry1 = std::min(wh - 1, MARGIN + bh);
+			int const rx0 = std::max(0, MARGIN - 1), rx1 = std::min(ww - 1, MARGIN + bw);
+			for (int wy = ry0; wy <= ry1 && !any_trapped_candidate; ++wy) {
+				for (int wx = rx0; wx <= rx1; ++wx) {
+					int const i = wy * ww + wx;
+					if (cells[i] == 1 && !reach_after[i]) {
+						any_trapped_candidate = true;
+						break;
+					}
+				}
+			}
+			if (any_trapped_candidate) {
+				uint8_t reach_before[MAX_DIM * MAX_DIM];
+				flood_to_exits(true, reach_before);
+				for (int wy = ry0; wy <= ry1; ++wy) {
+					for (int wx = rx0; wx <= rx1; ++wx) {
+						int const i = wy * ww + wx;
+						if (cells[i] == 1 && !reach_after[i] && reach_before[i]) {
+							return(false);
+						}
+					}
+				}
+			}
+
+			// Check 2: Avenue-aware WayWindow (1-cell halo around CLOSING on non-ROAD cells).
+			uint8_t after[MAX_DIM * MAX_DIM];
+			uint8_t before[MAX_DIM * MAX_DIM];
+			for (int i = 0; i < total; ++i) {
+				after[i] = cells[i];
+				before[i] = (cells[i] != 0) ? 1 : 0;
+			}
+			for (int wy = 0; wy < wh; ++wy) {
+				for (int wx = 0; wx < ww; ++wx) {
+					if (cells[wy * ww + wx] != 2) continue;
+					for (int dy = -1; dy <= 1; ++dy) {
+						for (int dx = -1; dx <= 1; ++dx) {
+							int const nx = wx + dx, ny = wy + dy;
+							if (nx < 0 || ny < 0 || nx >= ww || ny >= wh) continue;
+							if (after[ny * ww + nx] != 3) after[ny * ww + nx] = 0;
+						}
+					}
+				}
+			}
+			for (int i = 0; i < total; ++i) {
+				if (after[i] == 3) after[i] = 1;
+			}
+
+			auto label_comp = [&](uint8_t const * arr, int * lbl) {
+				std::fill(lbl, lbl + total, 0);
+				int stack[MAX_DIM * MAX_DIM];
+				int next_lbl = 0;
+				for (int i = 0; i < total; ++i) {
+					if (arr[i] != 1 || lbl[i] != 0) continue;
+					lbl[i] = ++next_lbl;
+					int sp = 0;
+					stack[sp++] = i;
+					while (sp > 0) {
+						int const at = stack[--sp];
+						int const x = at % ww, y = at / ww;
+						for (int d = 0; d < 4; ++d) {
+							int const nx = x + SDX[d], ny = y + SDY[d];
+							if (nx < 0 || ny < 0 || nx >= ww || ny >= wh) continue;
+							int const n = ny * ww + nx;
+							if (arr[n] == 1 && lbl[n] == 0 && step_ok(x, y, nx, ny)) {
+								lbl[n] = next_lbl;
+								stack[sp++] = n;
+							}
+						}
+					}
+				}
+			};
+
+			int was[MAX_DIM * MAX_DIM];
+			int now[MAX_DIM * MAX_DIM];
+			label_comp(before, was);
+			label_comp(after, now);
+			int mapped[MAX_DIM * MAX_DIM + 1];
+			std::fill(mapped, mapped + total + 1, 0);
+			for (int i = 0; i < total; ++i) {
+				if (now[i] == 0) continue;
+				int const w = was[i];
+				if (mapped[w] == 0) mapped[w] = now[i];
+				else if (mapped[w] != now[i]) return(false);
+			}
+			return(true);
 		};
 
 		bool has_quarantine_cat = false;
@@ -1928,10 +2169,29 @@ namespace RMGCity
 				plans[size_t(count++)] = { teidx, tp.X, tp.Y, rw, rh };
 			}
 
+			// Verify local passage & zero-trapped-courtyard invariants sequentially across every copy in the orbit.
+			int marked = 0;
+			bool ways_ok = true;
+			for (int c = 0; c < count; ++c) {
+				CopyPlan const & cp = plans[size_t(c)];
+				if (!local_way_ok(cp.x, cp.y, cp.w, cp.h)) {
+					ways_ok = false;
+					break;
+				}
+				mark_rect(cp.x, cp.y, cp.w, cp.h, 1);
+				++marked;
+			}
+			if (!ways_ok) {
+				for (int c = 0; c < marked; ++c) {
+					CopyPlan const & cp = plans[size_t(c)];
+					mark_rect(cp.x, cp.y, cp.w, cp.h, 0);
+				}
+				return(false);
+			}
+
 			int const grp = next_group++;
 			for (int c = 0; c < count; ++c) {
 				CopyPlan const & cp = plans[size_t(c)];
-				mark_rect(cp.x, cp.y, cp.w, cp.h, 1);
 				placed_of_kind[size_t(kinds[size_t(cp.eidx)])].push_back(int(out.Placements.size()));
 				out.Placements.push_back(Placement{ cp.eidx, cp.x, cp.y, cp.w, cp.h, ward, grp });
 			}
@@ -1944,10 +2204,41 @@ namespace RMGCity
 			return(true);
 		};
 
-		// Collect canonical candidate anchors and shuffle deterministically so Giant maps distribute
-		// landmarks and infill evenly across every Tokyo ward instead of top-left biasing under max_placements.
-		std::vector<RMGSymmetry::Point> corner_anchors;
-		std::vector<RMGSymmetry::Point> regular_anchors;
+		// Partition canonical hostable cells into grid-aligned city blocks so buildings pack flush
+		// along block corners, street fronts, and interiors without random-coordinate fragmentation.
+		auto floor_div = [](int a, int b) -> int {
+			int q = a / b;
+			int const r = a % b;
+			if (r != 0 && ((a < 0) != (b < 0))) --q;
+			return(q);
+		};
+
+		struct CityBlock
+		{
+			int KeyX = 0;
+			int KeyY = 0;
+			bool Priority = false;		// Touches Start/District park rim, Quarantine cordon, or Downtown/Yamanote Core
+			std::vector<RMGSymmetry::Point> Perim;
+			std::vector<RMGSymmetry::Point> Inter;
+			std::vector<RMGSymmetry::Point> All;
+		};
+
+		int const bx_min = floor_div(in.LocalX - cx0, step);
+		int const bx_max = floor_div(in.LocalX + in.LocalW - 1 - cx0, step);
+		int const by_min = floor_div(in.LocalY - cx0, step);
+		int const by_max = floor_div(in.LocalY + in.LocalH - 1 - cx0, step);
+		int const bgrid_w = std::max(1, bx_max - bx_min + 1);
+		int const bgrid_h = std::max(1, by_max - by_min + 1);
+		std::vector<int> block_index(size_t(bgrid_w) * size_t(bgrid_h), -1);
+		std::vector<CityBlock> blocks;
+
+		auto is_street_edge = [&](int x, int y) -> bool {
+			return((in_grid(x, y - 1) && out.AvenueMask[idx(x, y - 1)])
+				|| (in_grid(x, y + 1) && out.AvenueMask[idx(x, y + 1)])
+				|| (in_grid(x - 1, y) && out.AvenueMask[idx(x - 1, y)])
+				|| (in_grid(x + 1, y) && out.AvenueMask[idx(x + 1, y)]));
+		};
+
 		for (int y = in.LocalY; y < in.LocalY + in.LocalH; ++y) {
 			for (int x = in.LocalX; x < in.LocalX + in.LocalW; ++x) {
 				if (!cell_can_host(x, y, true)) continue;
@@ -1955,92 +2246,210 @@ namespace RMGCity
 					RMGSymmetry::Point const canon = RMGSymmetry::Canonical_Cell(RMGSymmetry::Point{ x, y }, center_sum, in.Symmetry);
 					if (canon.X != x || canon.Y != y) continue;
 				}
-				if (is_corner_lot(x, y, 2, 2)) {
-					corner_anchors.push_back(RMGSymmetry::Point{ x, y });
-				} else {
-					regular_anchors.push_back(RMGSymmetry::Point{ x, y });
+				int const bx = floor_div(x - cx0, step);
+				int const by = floor_div(y - cx0, step);
+				size_t const bslot = size_t(by - by_min) * size_t(bgrid_w) + size_t(bx - bx_min);
+				int bi = block_index[bslot];
+				if (bi < 0) {
+					bi = int(blocks.size());
+					block_index[bslot] = bi;
+					CityBlock nb;
+					nb.KeyX = bx;
+					nb.KeyY = by;
+					blocks.push_back(std::move(nb));
+				}
+				CityBlock & blk_ref = blocks[size_t(bi)];
+				RMGSymmetry::Point const pt{ x, y };
+				blk_ref.All.push_back(pt);
+				if (is_street_edge(x, y)) blk_ref.Perim.push_back(pt);
+				else blk_ref.Inter.push_back(pt);
+				unsigned const z = zone_at(x, y);
+				if ((z & (WARD_CORE | WARD_PARK | WARD_QUARANTINE | WARD_BREACH)) != 0) {
+					blk_ref.Priority = true;
 				}
 			}
 		}
-		auto shuffle_pts = [&](std::vector<RMGSymmetry::Point> & pts) {
-			for (int i = int(pts.size()) - 1; i > 0; --i) {
+
+		// Deterministically order blocks (priority wards first on huge maps, evenly shuffled across all 4 quadrants)
+		// and rotate per-block perimeter scan orientation so city blocks have varied streetfront alignments.
+		std::vector<int> pri_blocks;
+		std::vector<int> std_blocks;
+		for (int i = 0; i < int(blocks.size()); ++i) {
+			if (blocks[size_t(i)].Priority) pri_blocks.push_back(i);
+			else std_blocks.push_back(i);
+		}
+		auto shuffle_ints = [&](std::vector<int> & v) {
+			for (int i = int(v.size()) - 1; i > 0; --i) {
 				int const j = roll(0, i);
-				std::swap(pts[size_t(i)], pts[size_t(j)]);
+				std::swap(v[size_t(i)], v[size_t(j)]);
 			}
 		};
-		shuffle_pts(corner_anchors);
-		shuffle_pts(regular_anchors);
+		shuffle_ints(pri_blocks);
+		shuffle_ints(std_blocks);
+		std::vector<int> block_order;
+		block_order.reserve(blocks.size());
+		block_order.insert(block_order.end(), pri_blocks.begin(), pri_blocks.end());
+		block_order.insert(block_order.end(), std_blocks.begin(), std_blocks.end());
 
-		std::vector<RMGSymmetry::Point> ordered_anchors;
-		ordered_anchors.reserve(corner_anchors.size() + regular_anchors.size());
-		ordered_anchors.insert(ordered_anchors.end(), corner_anchors.begin(), corner_anchors.end());
-		ordered_anchors.insert(ordered_anchors.end(), regular_anchors.begin(), regular_anchors.end());
+		for (CityBlock & b : blocks) {
+			int const orient = roll(0, 3);
+			if (orient == 1) {
+				std::reverse(b.Perim.begin(), b.Perim.end());
+			} else if (orient == 2) {
+				std::sort(b.Perim.begin(), b.Perim.end(), [](RMGSymmetry::Point a, RMGSymmetry::Point c) {
+					return(a.X < c.X || (a.X == c.X && a.Y < c.Y));
+				});
+			} else if (orient == 3) {
+				std::sort(b.Perim.begin(), b.Perim.end(), [](RMGSymmetry::Point a, RMGSymmetry::Point c) {
+					return(a.X > c.X || (a.X == c.X && a.Y > c.Y));
+				});
+			}
+		}
 
-		// Two placement passes: pass 0 = main structures (corners first, then avenue lots), pass 1 = 1x1 micro fillers.
-		for (int pass = 0; pass < 2 && int(out.Placements.size()) + copies <= max_placements; ++pass) {
-			for (RMGSymmetry::Point const & anchor : ordered_anchors) {
-				if (int(out.Placements.size()) + copies > max_placements) break;
-				int const x = anchor.X;
-				int const y = anchor.Y;
-				if (!cell_can_host(x, y, true)) continue;
-				unsigned const ward = zone_at(x, y);
-				if (ward == WARD_RIVER && pass == 1) continue;
-				bool const want_corner = is_corner_lot(x, y, 2, 2);
-				bool const is_qzone = (ward & (WARD_QUARANTINE | WARD_BREACH)) != 0;
+		auto block_occ_cells = [&](CityBlock const & b) -> int {
+			int cnt = 0;
+			for (RMGSymmetry::Point const & pt : b.All) {
+				if (occupied[idx(pt.X, pt.Y)]) ++cnt;
+			}
+			return(cnt);
+		};
 
-				// Build weighted candidate list matching ward & pass.
-				std::vector<int> cands;
+		auto block_perim_free = [&](CityBlock const & b) -> int {
+			int cnt = 0;
+			for (RMGSymmetry::Point const & pt : b.Perim) {
+				if (!occupied[idx(pt.X, pt.Y)]) ++cnt;
+			}
+			return(cnt);
+		};
+
+		struct CandPick { int EIdx; int Weight; };
+		std::vector<CandPick> cands;
+		cands.reserve(cat.size());
+
+		auto try_fill_anchor = [&](int x, int y, int wave) -> bool {
+			if (!cell_can_host(x, y, true)) return(false);
+			unsigned const ward = zone_at(x, y);
+			if (ward == WARD_RIVER && wave == 4) return(false);
+			bool const is_qzone = (ward & (WARD_QUARANTINE | WARD_BREACH)) != 0;
+			bool const allow_river = (ward == WARD_RIVER);
+			bool const want_corner = is_corner_lot(x, y, 2, 2);
+			unsigned const fallback_ward = (ward == WARD_MID) ? (WARD_CORE | WARD_CIVIC) : (WARD_MID | WARD_CIVIC);
+			// Give thematic Park & Quarantine wards first claim on strip/medium lots before falling back to generic urban infill.
+			int const max_tier = (ward == WARD_RIVER || wave == 4 || ((ward == WARD_PARK || is_qzone) && wave < 2)) ? 0 : 1;
+
+			for (int tier = 0; tier <= max_tier; ++tier) {
+				cands.clear();
 				int total_w = 0;
+				unsigned const record_ward = (tier == 0) ? ward : fallback_ward;
 				for (size_t i = 0; i < cat.size(); ++i) {
+					if (!twin_ok[i] || kind_used[i] >= kind_cap[i]) continue;
 					Entry const & e = cat[i];
-					if (kind_used[i] >= kind_cap[i]) continue;
-					if (pass == 0) {
-						if ((e.Wards & WARD_MICRO) != 0 && e.FootW == 1 && e.FootH == 1
-							&& (e.Wards & (WARD_CORE | WARD_MID | WARD_CIVIC | WARD_PARK | WARD_QUARANTINE | WARD_BREACH)) == 0) {
+					int const area = e.FootW * e.FootH;
+					if (wave <= 2) {
+						// Waves 0-2: Major urban massing (>= 4 cells); thematic park/quarantine/river strips allowed in wave 2 tier 0.
+						int const min_area = (tier == 0 && wave == 2 && (ward == WARD_PARK || ward == WARD_RIVER || is_qzone)) ? 2 : 4;
+						if (area < min_area) continue;
+					} else if (wave == 3) {
+						// Wave 3: Medium & narrow streetfront infill (2x1, 1x2, 3x1, 2x2, etc.)
+						if (area < 2) continue;
+					} else {
+						// Wave 4: 1x1 Shibuya/Shinjuku pencil towers, koban boxes, vending kiosks, quarantine pylons
+						if (area != 1) continue;
+						if (is_qzone) {
+							if ((e.Wards & (WARD_QUARANTINE | WARD_BREACH)) == 0) continue;
+						} else if ((e.Wards & (WARD_MICRO | WARD_PARK)) == 0) {
 							continue;
 						}
-						if ((e.Wards & ward) == 0 && (ward != WARD_MID || (e.Wards & WARD_CIVIC) == 0)) {
+					}
+
+					if (tier == 0) {
+						if (wave < 4) {
+							if ((e.Wards & ward) == 0 && (ward != WARD_MID || (e.Wards & WARD_CIVIC) == 0)) {
+								continue;
+							}
+						} else if (ward == WARD_CORE && (e.Wards & (WARD_CORE | WARD_MICRO)) == 0) {
 							continue;
 						}
 					} else {
-						if (e.FootW != 1 || e.FootH != 1) continue;
-						if (is_qzone) {
-							if ((e.Wards & (WARD_QUARANTINE | WARD_BREACH)) == 0) continue;
-						} else if ((e.Wards & WARD_MICRO) == 0 && (e.Wards & WARD_PARK) == 0) {
-							continue;
-						}
+						if ((e.Wards & fallback_ward) == 0) continue;
 					}
-					if (!cell_can_host(x, y, ward == WARD_RIVER)) continue;
-					if (pass == 0 && !is_near_avenue(x, y, e.FootW, e.FootH) && (ward != WARD_PARK && ward != WARD_RIVER && !is_qzone)) {
-						continue;
-					}
+
+					if (!rect_fits_local(x, y, e.FootW, e.FootH, allow_river)) continue;
+					if (violates_alike(kinds[i], x, y, e.FootW, e.FootH)) continue;
+
 					int w = e.Weight;
 					if (want_corner && (e.Wards & WARD_CORNER) != 0) w *= 3;
 					if ((ward & WARD_BREACH) != 0 && (e.Wards & WARD_BREACH) != 0) w *= 3;
-					cands.push_back(int(i));
+					unsigned const fmask = avenue_facing_mask(x, y, e.FootW, e.FootH);
+					if (e.Facing != Front::ANY && (fmask & (1u << unsigned(e.Facing))) != 0) w *= 2;
+					if (wave <= 2 && area >= 6) w = (w * 3) / 2;
+					cands.push_back(CandPick{ int(i), w });
 					total_w += w;
 				}
 				if (cands.empty() || total_w <= 0) continue;
 
-				// Try up to 4 weighted picks at this anchor so tight lots still fill densely.
-				for (int attempt = 0; attempt < 4 && !cands.empty(); ++attempt) {
+				for (int attempt = 0; attempt < 5 && !cands.empty() && total_w > 0; ++attempt) {
 					int r = roll(0, total_w - 1);
 					size_t pick_pos = 0;
 					for (size_t j = 0; j < cands.size(); ++j) {
-						Entry const & ce = cat[size_t(cands[j])];
-						int cw = ce.Weight * ((want_corner && (ce.Wards & WARD_CORNER) != 0) ? 3 : 1)
-							* (((ward & WARD_BREACH) != 0 && (ce.Wards & WARD_BREACH) != 0) ? 3 : 1);
-						if (r < cw) { pick_pos = j; break; }
-						r -= cw;
+						if (r < cands[j].Weight) { pick_pos = j; break; }
+						r -= cands[j].Weight;
 					}
-					int const eidx = cands[pick_pos];
-					if (try_place_orbit(eidx, x, y, ward)) {
-						break;
+					int const eidx = cands[pick_pos].EIdx;
+					if (try_place_orbit(eidx, x, y, record_ward)) {
+						return(true);
 					}
-					Entry const & re = cat[size_t(eidx)];
-					total_w -= re.Weight * ((want_corner && (re.Wards & WARD_CORNER) != 0) ? 3 : 1)
-						* (((ward & WARD_BREACH) != 0 && (re.Wards & WARD_BREACH) != 0) ? 3 : 1);
-					cands.erase(cands.begin() + long(pick_pos));
+					total_w -= cands[pick_pos].Weight;
+					cands.erase(cands.begin() + static_cast<std::ptrdiff_t>(pick_pos));
+				}
+			}
+			return(false);
+		};
+
+		// Five progressive global waves so every block across Small..Colossal receives dense urban massing
+		// without leaving barren blocks or suffocating street-edge sidewalks for lamps, signals, and crowds:
+		//   Wave 0 (22%): Seed every block with major skyline/corner anchors (>= 2x2)
+		//   Wave 1 (48%): Expand every block to multi-building density (>= 2x2)
+		//   Wave 2 (70%): Pack Classic blocks to metropolitan density while keeping >= 22% street-edge sidewalks
+		//   Wave 3 (74%): Medium & narrow-lot streetfront/interior infill (2x1, 1x2, 3x1, 2x2)
+		//   Wave 4 (78%): 1x1 pencil towers & micro kiosks (interior first, keeping >= 18% street-edge sidewalks)
+		struct WaveSpec { int Wave; int MaxFillPct; int MinPerimFreePct; };
+		static constexpr WaveSpec WAVES[5] = {
+			{ 0, 22, 30 },
+			{ 1, 48, 25 },
+			{ 2, 70, 22 },
+			{ 3, 74, 20 },
+			{ 4, 78, 18 }
+		};
+		for (WaveSpec const & ws : WAVES) {
+			if (int(out.Placements.size()) + copies > max_placements) break;
+			for (int const bi : block_order) {
+				if (int(out.Placements.size()) + copies > max_placements) break;
+				CityBlock const & b = blocks[size_t(bi)];
+				int const total_blk = int(b.All.size());
+				if (total_blk <= 0) continue;
+				int const max_cells = std::max(4, (total_blk * ws.MaxFillPct) / 100);
+				int const min_pfree = (int(b.Perim.size()) * ws.MinPerimFreePct) / 100;
+				if (block_occ_cells(b) >= max_cells) continue;
+
+				auto run_list = [&](std::vector<RMGSymmetry::Point> const & pts, bool is_perim_list) {
+					for (RMGSymmetry::Point const & pt : pts) {
+						if (int(out.Placements.size()) + copies > max_placements) break;
+						int const cur_occ = block_occ_cells(b);
+						if (cur_occ >= max_cells) break;
+						if (is_perim_list && ws.Wave >= 2 && cur_occ > 0 && block_perim_free(b) <= min_pfree) {
+							break;
+						}
+						try_fill_anchor(pt.X, pt.Y, ws.Wave);
+					}
+				};
+
+				if (ws.Wave == 4) {
+					run_list(b.Inter, false);
+					run_list(b.Perim, true);
+				} else {
+					run_list(b.Perim, true);
+					run_list(b.Inter, false);
 				}
 			}
 		}

@@ -17,6 +17,8 @@ SAMPLER2D(s_hsIds, 1);       // RG8: slot + 1, low byte in r
 SAMPLER2D(s_hsState, 2);     // 512 x 1: texel slot + 1
 SAMPLER2D(s_hsCorona, 3);
 SAMPLER2D(s_hsSat, 4);       // RGB = Blue Marble NG, A = Tiberium density (row 0 south)
+SAMPLER2D(s_hsCamp, 5);      // BGRA8 LINEAR: R=GDI fill, G=Nod fill, B=held edge, A=target glow(<=0.38)+edge(>0.38)
+SAMPLER2D(s_hsCampId, 6);    // RG8 POINT: R=target fill slot (1..63), G=target edge/glow owner slot (1..63)
 
 uniform vec4 u_hsFrame;      // frame height, k, offset x, offset y
 uniform vec4 u_hsTime;       // t, mono, nod, beam azimuth
@@ -40,6 +42,8 @@ uniform vec4 u_hsBlur;       // the backdrop-filter box in css: x0, y0, x1, y1
 uniform vec4 u_hsStreak;     // where each streak's lattice line crosses x = 0 (css), streaks 0-3
 uniform vec4 u_hsStudio;     // neutral, tiberium exposure, rotor angle (rad), dim globe (0..1)
 uniform vec4 u_hsStudio2;    // scanline alpha, mapNod, mapNeutral, hasSat
+uniform vec4 u_hsCampBox;    // lonCenterDeg, latCenterDeg, invLonSpanDeg (0=off), invLatSpanDeg
+uniform vec4 u_hsCampParams; // selSlot, hovSlot, showAll (0/1), opacity * (campNod ? -1 : 1)
 
 #define PI 3.14159265
 
@@ -607,6 +611,79 @@ void main()
 			fa = max(fa, mix(fa, 0.82 + 0.14 * edge, fW));
 			if (con) fc = mix(fc, conNod ? nodConEdge : gdiConEdge, edge * 0.94 * fW);
 			else fc = mix(fc, own == 1 ? vec3(1.0, 0.68, 0.075) : vec3(1.0, 0.067, 0.052), edge * 0.84 * fW);
+		}
+		// Campaign stage territories (CAMPAIGNMAP.TXT) rendered on the GPU in the exact WDT color scheme
+		// (GDI targets: emerald/green, Nod targets: violet-purple/crimson). Zero per-frame CPU rasterization.
+		if (u_hsCampBox.z > 0.0) {
+			float campOp = abs(u_hsCampParams.w);
+			bool campNod = u_hsCampParams.w < 0.0;
+			float plonDeg = plon * 57.2957795;
+			float platDeg = plat * 57.2957795;
+			float dlon = fmodp(plonDeg - u_hsCampBox.x + 540.0, 360.0) - 180.0;
+			vec2 cuv = vec2(dlon * u_hsCampBox.z + 0.5, (u_hsCampBox.y - platDeg) * u_hsCampBox.w + 0.5);
+			if (campOp > 0.005 && cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
+				vec4 cm = texture2DLod(s_hsCamp, cuv, 0.0);
+				vec2 cid = floor(texture2DLod(s_hsCampId, cuv, 0.0).rg * 255.0 + 0.5);
+				float gMask = cm.r;
+				float nMask = cm.g;
+				float hEdge = cm.b;
+				if (gMask > 0.01) {
+					float gFill = gMask * mix(0.32, 0.80, hEdge) * campOp;
+					fc = mix(fc, gdiCol, gFill);
+					fa = max(fa, mix(fa, 0.84, gMask * campOp));
+				}
+				if (nMask > 0.01) {
+					float nFill = nMask * mix(0.30, 0.80, hEdge) * campOp;
+					fc = mix(fc, nodCol, nFill);
+					fa = max(fa, mix(fa, 0.84, nMask * campOp));
+				}
+				if (hEdge > 0.01) {
+					vec3 hCol = gMask >= nMask ? vec3(1.0, 0.68, 0.075) : vec3(1.0, 0.067, 0.052);
+					fc = mix(fc, hCol, hEdge * 0.84 * campOp);
+				}
+				float selSlot = u_hsCampParams.x;
+				float hovSlot = u_hsCampParams.y;
+				bool showAll = u_hsCampParams.z > 0.5;
+				vec3 cBase = campNod ? nodConBase : gdiConBase;
+				vec3 cStripe = campNod ? nodConStripe : gdiConStripe;
+				vec3 cEdge = campNod ? nodConEdge : gdiConEdge;
+				float tGlow = clamp(cm.a / 0.38, 0.0, 1.0);
+				float tEdge = smoothstep(0.38, 0.85, cm.a);
+				vec2 cRate = vec2(240.0, campNod ? -120.0 : 120.0);
+				float cPhase = abs(fract(dot(uv, cRate)) - 0.5);
+				float cSpan = abs(dot(uvdx, cRate)) + abs(dot(uvdy, cRate));
+				float cAa = max(0.001, 0.5 * cSpan);
+				float cStripeW = 1.0 - smoothstep(0.16 - cAa, 0.16 + cAa, cPhase);
+				cStripeW = mix(cStripeW, 0.32, smoothstep(0.35, 0.85, cSpan));
+				if (cid.x > 0.5) {
+					bool fSel = selSlot > 0.5 && abs(cid.x - selSlot) < 0.5;
+					bool fHov = !fSel && hovSlot > 0.5 && abs(cid.x - hovSlot) < 0.5;
+					if (showAll || fSel) {
+						float stripeStrength = fSel ? 1.0 : (fHov ? 0.82 : 0.45);
+						vec3 tInk = mix(cBase, cStripe, cStripeW * stripeStrength);
+						float fillA = fSel ? mix(0.76, 0.92, tEdge)
+							: (fHov ? mix(0.58, 0.82, tEdge) : mix(0.36, 0.62, tEdge));
+						fc = mix(fc, tInk, fillA * campOp);
+						fa = max(fa, mix(fa, fSel ? 0.94 : (fHov ? 0.88 : 0.82), campOp));
+					}
+				}
+				if (cid.y > 0.5 && cm.a > 0.01) {
+					bool eSel = selSlot > 0.5 && abs(cid.y - selSlot) < 0.5;
+					bool eHov = !eSel && hovSlot > 0.5 && abs(cid.y - hovSlot) < 0.5;
+					if (showAll || eSel) {
+						float glowK = eSel ? 0.52 : (eHov ? 0.34 : 0.14);
+						float edgeK = eSel ? 0.96 : (eHov ? 0.86 : 0.64);
+						fc = min(fc + cEdge * tGlow * glowK * campOp, vec3_splat(1.0));
+						fc = mix(fc, cEdge, tEdge * edgeK * campOp);
+						if (eSel) {
+							fc += vec3(1.0, 0.97, 0.92) * tEdge * 0.55 * campOp;
+						} else if (eHov) {
+							fc += vec3(1.0, 0.97, 0.92) * tEdge * 0.28 * campOp;
+						}
+						fa = max(fa, mix(fa, 0.94, tEdge * campOp));
+					}
+				}
+			}
 		}
 		float act = hl > 0.9 ? 1.0 : (hl > 0.3 ? 0.45 : 0.0);
 		fc += vec3(1.0, 0.97, 0.92) * edge * 0.86 * act;

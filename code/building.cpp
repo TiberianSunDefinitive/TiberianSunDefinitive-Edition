@@ -241,6 +241,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "techtype.h"
 #include "threatsensor.h"
 #include "tiberium.h"
+#include "tibstorage.h"
 #include "tracker.h"
 #include "tube.hh"
 #include "unit.h"
@@ -7887,7 +7888,7 @@ int BuildingClass::Exit_Object(TechnoClass * base)
 					ScenarioInit++;
 					if (base->Unlimbo(exitcoord, dir)) {
 						if (exitcell.X == x + 2 && exitcell.Y == y + 2) HandStairs::Note(*this, *base);
-						if (exitcell.X == x + 1 && exitcell.Y == y + 2) BarracksDoor::Note(*this, *base);
+						if (exitcell.X == x + 1 && exitcell.Y == y + 2) Building3D::Note_Barracks_Exit(*this, *base);
 
 						if (((FootClass *)base)->NavCom != NULL) {
 							base->ArchiveTarget = ((FootClass *)base)->NavCom;
@@ -9747,6 +9748,33 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		**	Increment the factory count for the new owner.
 		*/
 		House->Active_Add(this);
+
+		if (Class->IsAerialRefinery && !Is_Neutral_Or_Special_House(House) && Storage.Get_Total_Amount() > 0) {
+			// Captured offshore processing platforms refine directly into spendable credits with
+			// no silage cap: immediately cash out any neutral-stockpiled Tiberium on capture so
+			// it yields an instant windfall instead of filling silos or triggering "Silos needed".
+			int slot = Storage.First_Used_Slot();
+			while (slot != -1) {
+				int const amount = Storage.Decrease_Amount(0x7FFFFFFF, slot);
+				if (amount <= 0) {
+					break;
+				}
+				House->Tiberium.Decrease_Amount(amount, slot);
+				if (slot >= 0 && slot < Tiberiums.Count() && Tiberiums[slot] != NULL) {
+					House->PointTotal += amount * 5;
+					House->HarvestedCredits += amount * Tiberiums[slot]->CreditValue;
+					House->Credits = TiberiumStorage::Add_Credits(House->Credits, amount, Tiberiums[slot]->CreditValue);
+				}
+				slot = Storage.First_Used_Slot();
+			}
+			Mark(MARK_CHANGE);
+			for (int index = 0; index < Buildings.Count(); index++) {
+				BuildingClass * b = Buildings[index];
+				if (b != NULL && !b->IsInLimbo && b->House == House && b->Class->IsSiloDamage) {
+					b->Mark(MARK_CHANGE);
+				}
+			}
+		}
 
 		IsRepairing = false;
 		Grand_Opening(true);

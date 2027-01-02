@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 /*
@@ -411,6 +412,157 @@ namespace SignSheetMath
 		return(next);
 	}
 
+	// True when a .TC32 file path belongs to a Tokyo NeonFlicker overlay (TK*_AN, TK*_AD, or modular neon TKAN_*),
+	// excluding broadcast/billboard screens (_BN/_BD/_WN/_WD and TKAN_JUMB/AKIB/WTHR/W3NN/GDIP) and station/port anims.
+	inline bool Is_Tokyo_Neon_File(std::string const & path)
+	{
+		size_t const slash = path.find_last_of("\\/");
+		std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1u);
+		for (char & c : name) {
+			if (c >= 'a' && c <= 'z') {
+				c = char(c - 'a' + 'A');
+			}
+		}
+		static constexpr char kSuffix[] = ".TKY.TC32";
+		size_t const suf_len = sizeof(kSuffix) - 1u;
+		if (name.size() <= suf_len || name.compare(name.size() - suf_len, suf_len, kSuffix) != 0) {
+			return(false);
+		}
+		std::string const stem = name.substr(0u, name.size() - suf_len);
+		if (stem.size() >= 5u && stem.compare(0u, 2u, "TK") == 0) {
+			if (stem.compare(stem.size() - 3u, 3u, "_AN") == 0 || stem.compare(stem.size() - 3u, 3u, "_AD") == 0) {
+				return(true);
+			}
+		}
+		if (stem.size() <= 5u || stem.compare(0u, 5u, "TKAN_") != 0) {
+			return(false);
+		}
+		static char const * const kModularNeon[] = {
+			"TKAN_BARB", "TKAN_CHEV", "TKAN_CRWN", "TKAN_GDIB", "TKAN_GDIH", "TKAN_GOLD", "TKAN_GRID",
+			"TKAN_HOSP", "TKAN_ICAR", "TKAN_ICCF", "TKAN_ICCK", "TKAN_ICRM", "TKAN_KOBN", "TKAN_LANTR",
+			"TKAN_MARQ", "TKAN_NV1A", "TKAN_NV1B", "TKAN_NV1C", "TKAN_NV1D", "TKAN_NV1E", "TKAN_NV1F",
+			"TKAN_NV1G", "TKAN_NV1H", "TKAN_NV1I", "TKAN_NV1J", "TKAN_NV2A", "TKAN_NV2B", "TKAN_NV2C",
+			"TKAN_NV2D", "TKAN_NV2E", "TKAN_PACH", "TKAN_PRKP", "TKAN_SCRB", "TKAN_STNB", "TKAN_STRB",
+			"TKAN_TICK"
+		};
+		for (char const * base : kModularNeon) {
+			size_t const blen = std::char_traits<char>::length(base);
+			if (stem.size() == blen && stem.compare(0u, blen, base) == 0) {
+				return(true);
+			}
+			if (stem.size() == blen + 1u && stem[blen] == 'D' && stem.compare(0u, blen, base) == 0) {
+				return(true);
+			}
+		}
+		return(false);
+	}
+
+	// Collapses a multi-frame neon scanning/chasing loop into one evenly lit steady picture.
+	// Uses the k-th brightest sample per pixel (k = max(1, N/6) for N >= 3) so spatial chase troughs
+	// fill cleanly to uniform neon while single-frame sheen/spark spikes and damaged dead bands stay restrained.
+	inline Picture Collapse_Steady(std::vector<Picture> const & loop)
+	{
+		if (loop.empty()) {
+			return(Picture());
+		}
+		if (loop.size() == 1u) {
+			return(loop[0]);
+		}
+		int x0 = 1 << 20, y0 = 1 << 20, x1 = -(1 << 20), y1 = -(1 << 20);
+		bool has_emissive = false;
+		for (Picture const & p : loop) {
+			if (p.W > 0 && p.H > 0 && p.Rgba.size() >= size_t(p.W) * size_t(p.H) * 4u) {
+				x0 = std::min(x0, p.X);
+				y0 = std::min(y0, p.Y);
+				x1 = std::max(x1, p.X + p.W);
+				y1 = std::max(y1, p.Y + p.H);
+				if (p.Emissive.size() >= size_t(p.W) * size_t(p.H)) {
+					has_emissive = true;
+				}
+			}
+		}
+		if (x1 <= x0 || y1 <= y0) {
+			return(Picture());
+		}
+		Picture out;
+		out.X = x0;
+		out.Y = y0;
+		out.W = x1 - x0;
+		out.H = y1 - y0;
+		size_t const total = size_t(out.W) * size_t(out.H);
+		out.Rgba.assign(total * 4u, 0u);
+		if (has_emissive) {
+			out.Emissive.assign(total, 0u);
+		}
+		struct Sample
+		{
+			uint32_t Score = 0u;
+			uint8_t R = 0u, G = 0u, B = 0u, A = 0u, E = 0u;
+		};
+		size_t const n = loop.size();
+		size_t const pick_rank = (n >= 3u) ? std::min(n - 1u, std::max<size_t>(1u, n / 6u)) : 0u;
+		std::vector<Sample> samples(n);
+		for (int gy = y0; gy < y1; ++gy) {
+			for (int gx = x0; gx < x1; ++gx) {
+				size_t lit = 0u;
+				for (size_t f = 0u; f < n; ++f) {
+					Picture const & p = loop[f];
+					Sample s{};
+					if (p.W > 0 && p.H > 0 && gx >= p.X && gx < p.X + p.W && gy >= p.Y && gy < p.Y + p.H
+						&& p.Rgba.size() >= size_t(p.W) * size_t(p.H) * 4u) {
+						size_t const at = size_t(gy - p.Y) * size_t(p.W) + size_t(gx - p.X);
+						uint8_t const * const c = &p.Rgba[at * 4u];
+						if (c[3] > 0u) {
+							uint8_t const e = (p.Emissive.size() > at) ? p.Emissive[at] : 0u;
+							uint32_t const luma = (77u * uint32_t(c[0]) + 150u * uint32_t(c[1]) + 29u * uint32_t(c[2])) >> 8;
+							s.Score = uint32_t(e) * 512u + luma * uint32_t(c[3]) + 1u;
+							s.R = c[0];
+							s.G = c[1];
+							s.B = c[2];
+							s.A = c[3];
+							s.E = e;
+							++lit;
+						}
+					}
+					samples[f] = s;
+				}
+				if (lit == 0u) {
+					continue;
+				}
+				std::nth_element(samples.begin(), samples.begin() + std::ptrdiff_t(pick_rank), samples.end(),
+					[](Sample const & a, Sample const & b) { return(a.Score > b.Score); });
+				Sample const & chosen = samples[pick_rank];
+				if (chosen.A > 0u) {
+					size_t const dst = size_t(gy - y0) * size_t(out.W) + size_t(gx - x0);
+					out.Rgba[dst * 4u + 0u] = chosen.R;
+					out.Rgba[dst * 4u + 1u] = chosen.G;
+					out.Rgba[dst * 4u + 2u] = chosen.B;
+					out.Rgba[dst * 4u + 3u] = chosen.A;
+					if (has_emissive) {
+						out.Emissive[dst] = chosen.E;
+					}
+				}
+			}
+		}
+		return(out);
+	}
+
+	// Single-cell layout for a steady collapsed neon picture, mapping all `frame_count` frames of the original loop to cell 0.
+	inline Layout Plan_Steady(Picture const & steady, int frame_count, int file_scale)
+	{
+		if (steady.W <= 0 || steady.H <= 0 || frame_count <= 0 || file_scale < 1) {
+			return(Layout());
+		}
+		Layout out = Plan_Bounds(steady.X, steady.Y, steady.X + steady.W, steady.Y + steady.H, 1, file_scale);
+		if (!out.Valid()) {
+			return(Layout());
+		}
+		out.Count = frame_count;
+		out.Unique = 1;
+		out.Cell.assign(size_t(frame_count), 0);
+		return(out);
+	}
+
 	// The layout of a loop, at the art's own scale if there is room for it. Equal pictures share one cell.
 	// Not Valid when nothing is drawn in it or it is too large.
 	inline Layout Plan(std::vector<Picture> const & loop, int file_scale)
@@ -539,7 +691,7 @@ namespace SignSheetMath
 		std::vector<float> near_by, far_off, gives;
 		for (int f = 0; f < lay.Count; f++) {
 			int const cell = lay.Cell_Of(f);
-			if (cell < 0 || cell >= cells || painted[size_t(cell)] != 0u) {
+			if (cell < 0 || cell >= cells || painted[size_t(cell)] != 0u || f >= int(loop.size())) {
 				continue;
 			}
 			painted[size_t(cell)] = 1u;

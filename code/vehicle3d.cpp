@@ -34,6 +34,7 @@
 #include "droppod.h"
 #include "edgescenery.h"
 #include "airharv.h"
+#include "airharvloco.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpucfx.h"
@@ -1266,6 +1267,10 @@ MachineState & Advance(FootClass const & object, Vehicle3D::Placement const & at
 		double const legs_ms = state.Legs.Step(clock, game);
 		GpuMeshPose::WalkMotion motion;
 		RenderInterp::Stride_Motion(&object, motion);
+		bool const in_tube = object.CurrentTube >= 0;
+		if (in_tube && ((object.Locomotion != NULL && object.Locomotion->Is_Moving()) || motion.March > 0.01)) {
+			motion.Under = true;
+		}
 		if (Vehicle3D::Is_Reaper(at.Model)) {
 			GpuMeshPose::ReaperHold hold = (object.StunDuration > 0) ? GpuMeshPose::REAPER_LIMP : GpuMeshPose::REAPER_STANDS;
 			if (at.Carried || (at.Leaps && at.Air < 1.0f)) {
@@ -1281,16 +1286,16 @@ MachineState & Advance(FootClass const & object, Vehicle3D::Placement const & at
 			if (!state.Stride.Started()) {
 				state.Stride.Phase = double(unsigned(object.ID) * 2654435761u >> 8 & 0xFFFFu) / 65536.0;		// Where it is in its walk if it comes into view walking.
 			}
-			double const stands = double(drawn.Z) + HullGround::Lift(object, drawn);
+			double const stands = in_tube ? double(drawn.Z) : (double(drawn.Z) + HullGround::Lift(object, drawn));
 			state.Stride.Advance(GpuMeshPose::CoreDefender::Walk_Gear(), motion, x, y, stands * LEPTON_TO_MESH, double(yaw), legs_ms, at.Carried,
-				[&object, stands](double fx, double fy) { return(Vehicle3D::Foot_Height(object.IsOnBridge, fx, fy, stands)); });
+				[&object, stands, in_tube](double fx, double fy) { return(in_tube ? (stands * LEPTON_TO_MESH) : Vehicle3D::Foot_Height(object.IsOnBridge, fx, fy, stands)); });
 			state.Arms.Advance((object.RTTI == RTTI_UNIT) ? static_cast<UnitClass const &>(object).FiringSyncDelay : -1, RenderInterp::Behind(), ticks);
 		} else {
 			state.Walk.Advance(pivots, x, y, double(yaw), legs_ms, on_spot, at.Carried, motion.Hold());
 		}
 		double const share = 1.0 - std::exp(-ms / SLOPE_EASE_MS);
 		double const up[3] = { at.Shadow[0].Z, at.Shadow[1].Z, at.Shadow[2].Z };
-		bool const aloft = at.Carried || at.Leaps;
+		bool const aloft = at.Carried || at.Leaps || in_tube;
 		for (int k = 0; k < 3; ++k) {
 			state.Ground[k] += ((aloft ? ((k == 2) ? 1.0 : 0.0) : up[k]) - state.Ground[k]) * share;
 		}
@@ -1655,14 +1660,15 @@ void Set_Feet(FootClass const & object, Vehicle3D::Placement const & at, Machine
 	float shift_x = 0.0f;
 	float shift_y = 0.0f;
 	Vehicle3D::Foot_Shift(drawn, state.LastYaw, at.Slide, state.RestX, state.RestY, shift_x, shift_y);
-	double const stands = double(drawn.Z) + HullGround::Lift(object, drawn);
+	bool const in_tube = object.CurrentTube >= 0;
+	double const stands = in_tube ? double(drawn.Z) : (double(drawn.Z) + HullGround::Lift(object, drawn));
 	for (int leg = 0; leg < 4; ++leg) {
 		// The ground under this foot: right on a ramp's edge too, where the slope alone would let it float or sink.
 		double const x = c * foot_x[leg] - s * foot_y[leg];
 		double const y = s * foot_x[leg] + c * foot_y[leg];
 		Coord const foot(drawn.X + int(std::lround(x / LEPTON_TO_MESH)), drawn.Y - int(std::lround(y / LEPTON_TO_MESH)), drawn.Z);
 		foot_ground[leg] = -(slope[0] * foot_x[leg] + slope[1] * foot_y[leg]) / std::max(slope[2], 0.2f);
-		if (!object.IsOnBridge && Map.Is_Valid(foot.As_Cell())) {
+		if (!in_tube && !object.IsOnBridge && Map.Is_Valid(foot.As_Cell())) {
 			double const over = (HullGround::Height(foot) - stands) * LEPTON_TO_MESH;
 			if (std::fabs(over) < GROUND_REACH) {
 				foot_ground[leg] = float(over);
@@ -1775,7 +1781,8 @@ char const * Vehicle3D::Look(TechnoClass const & object, char const * model)
 
 bool Vehicle3D::Stands_In(FootClass const & object, char const * model)
 {
-	if (!Enabled() || object.Visual_Character() == VISUAL_HIDDEN || object.CurrentTube >= 0) {
+	if (!Enabled() || object.Visual_Character() == VISUAL_HIDDEN
+		|| !HiddenOutlineLogic::Allows_Tunnel_3D(object.CurrentTube >= 0, GpuSprite_Hidden_Outline_Open())) {
 		return(false);
 	}
 	GpuMeshPose::RigKind const rig = GpuMesh_Rig(model);
@@ -2196,11 +2203,14 @@ bool Vehicle3D::Draw(FootClass const & object, Placement const & at)
 	inst.DrawX = float(at.DrawPoint.X) + state.RestX;
 	inst.DrawY = float(at.DrawPoint.Y) + state.RestY;
 	Set_Mesh_Clip(inst, at.Clip);
-	int const rail_bias = (object.TClass != NULL && object.TClass->IsTrain && object.IsOnBridge && Map[object.Get_Cell()].Is_Overlay_Elevated_Rail()) ? -6 : 0;
-	inst.ZAdjust = object.Get_Z_Adjust() - at.SunkRows + rail_bias;
-	if (at.Digging) {
-		inst.ZAdjust -= int(std::lround(std::max(at.Stand->GroundRise, 0.0f) * GpuMeshPose::SIN_60));		// It has the depth of the hole it stands in.
-	} else if (object.IsSinking) {
+	bool const in_tube = object.CurrentTube >= 0;
+	int const rail_bias = (!in_tube && object.TClass != NULL && object.TClass->IsTrain && object.IsOnBridge && Map[object.Get_Cell()].Is_Overlay_Elevated_Rail()) ? -6 : 0;
+	inst.ZAdjust = object.Get_Z_Adjust() - at.SunkRows + rail_bias + (in_tube ? GPU_OUTLINE_ONLY_TUNNEL : 0);
+	if (!in_tube && at.Digging && at.Stand != nullptr) {
+		int const hole_shift = int(std::lround(std::max(at.Stand->GroundRise, 0.0f) * GpuMeshPose::SIN_60));
+		inst.ZAdjust -= hole_shift;		// It has the depth of the hole it stands in.
+		inst.RevealZShift = float(hole_shift);
+	} else if (!in_tube && object.IsSinking) {
 		HullGround::Cut_At_Water(object, inst);
 	}
 	// Place the hull between the back wall and the separately drawn portal.
@@ -2212,7 +2222,9 @@ bool Vehicle3D::Draw(FootClass const & object, Placement const & at)
 			inst.ZAdjust -= 44;
 		}
 	}
-	Stack(object, inst);
+	if (!in_tube) {
+		Stack(object, inst);
+	}
 	inst.SteppedDepthKey = float(0x8000 - at.DrawPoint.Y + inst.ZAdjust);
 	inst.Flies = object.RTTI == RTTI_AIRCRAFT || (object.IsInTransport && object.IsInLimbo);
 	inst.CastShadow = at.CastShadow && elevator_drop <= 0.5f;
@@ -2231,6 +2243,21 @@ bool Vehicle3D::Draw(FootClass const & object, Placement const & at)
 	bool const over_deck = object.IsOnBridge || at.OverDeck;
 	if (inst.CastShadow) {
 		Stand_On(state.Last, over_deck, inst);
+		if (!over_deck && object.RTTI == RTTI_UNIT) {
+			UnitClass const & unit = static_cast<UnitClass const &>(object);
+			if (unit.Is_Aerial_Harvester() && unit.Locomotion != NULL) {
+				if (AirHarvLocomotionClass const * const air = dynamic_cast<AirHarvLocomotionClass const *>(unit.Locomotion.GetInterfacePtr())) {
+					int const surface_z = air->Surface_Z_Below(state.Last);
+					int const ground_z = Map.Get_Height_GL(state.Last);
+					if (surface_z > ground_z) {
+						// Perched on or flying over an elevated offshore helipad deck: match
+						// the 3D deck height in the shadow map and suppress the water-level card.
+						inst.GroundLevel = (float(surface_z) / float(LEVEL_LEPTON_H)) * float(LEVEL_PIXEL_H_1);
+						inst.OnModel = true;
+					}
+				}
+			}
+		}
 	}
 	if (at.Stand != nullptr) {
 		for (int k = 0; k < 3; ++k) {
@@ -2268,17 +2295,25 @@ bool Vehicle3D::Draw(FootClass const & object, Placement const & at)
 	if (reaper && inst.Share <= 0.7f) {
 		inst.CastShadow = false;		// The sprite's shadow goes with the second step of the fade (Draw_Object).
 	}
-	inst.Card = inst.Card || at.Digging;
-	inst.CardDug = at.Digging;
+	inst.Card = !in_tube && (inst.Card || at.Digging);
+	inst.CardDug = !in_tube && at.Digging;
 	inst.CardBottom = at.PictureBottom;
-	if (at.Digging) {
+	if (!in_tube && at.Digging && at.Stand != nullptr) {
 		GpuMeshPose::Floor_Plane(inst.Ground, -at.Stand->GroundRise, 0.5f, inst.Floor);
 	}
-	if ((mammoth || reaper || defender) && !at.Leaps && object.CurrentTube < 0) {
+	if (in_tube) {
+		inst.RevealOnly = true;
+		inst.RevealAlways = true;
+		inst.CastShadow = false;
+	}
+	if (!in_tube && (mammoth || reaper || defender) && !at.Leaps) {
 		HullGround::Lay_Shadow(object, inst);
 	}
 	if (!GpuMesh_Add_Instance(inst, &state.Shown)) {
 		return(false);
+	}
+	if (in_tube) {
+		return(true);
 	}
 	Action_Spot_Note(object, inst);
 	if (object.RTTI == RTTI_UNIT) {
@@ -2384,7 +2419,9 @@ int Vehicle3D::Repair_Spark(AbstractClass const * source, Coord const & raw_pos,
 
 bool Vehicle3D::Draw_Limpet(UnitClass const & unit, Point2D const & xy, Rect const & clip, int brightness)
 {
-	if (!Enabled() || GpuSprite_Ghost_Open() || !GpuMesh_Has_Room() || unit.Visual_Character() == VISUAL_HIDDEN || !GpuMesh_Has_Model("LIMPED")) {
+	bool const in_tube = unit.CurrentTube >= 0;
+	if (!Enabled() || GpuSprite_Ghost_Open() || !GpuMesh_Has_Room() || unit.Visual_Character() == VISUAL_HIDDEN
+		|| !HiddenOutlineLogic::Allows_Tunnel_3D(in_tube, GpuSprite_Hidden_Outline_Open()) || !GpuMesh_Has_Model("LIMPED")) {
 		return(false);
 	}
 	if (_Machines.size() > 4096) {
@@ -2421,16 +2458,27 @@ bool Vehicle3D::Draw_Limpet(UnitClass const & unit, Point2D const & xy, Rect con
 	inst.DrawX = float(xy.X) + RenderInterp::DrawRestX;
 	inst.DrawY = float(xy.Y) + RenderInterp::DrawRestY;
 	Set_Mesh_Clip(inst, clip);
-	inst.ZAdjust = unit.Get_Z_Adjust();
+	inst.ZAdjust = unit.Get_Z_Adjust() + (in_tube ? GPU_OUTLINE_ONLY_TUNNEL : 0);
 	inst.SteppedDepthKey = float(0x8000 - xy.Y + inst.ZAdjust);
-	inst.CastShadow = true;
+	inst.CastShadow = !in_tube;
 	inst.GroundShadow = false;
 	inst.ShadowDrop = float(Tactical::Z_Lepton_To_Pixel(unit.HeightAGL));
-	Stand_On(drawn, unit.IsOnBridge, inst);
+	if (!in_tube) {
+		Stand_On(drawn, unit.IsOnBridge, inst);
+	}
 	Set_Light(unit, unit.Apparent_Brightness(brightness), inst);
 	StealthEngineClass::Model_Look(unit, inst);
+	if (in_tube) {
+		inst.RevealOnly = true;
+		inst.RevealAlways = true;
+		inst.Card = false;
+		inst.CardDug = false;
+	}
 	if (!GpuMesh_Add_Instance(inst, &state.Shown)) {
 		return(false);
+	}
+	if (in_tube) {
+		return(true);
 	}
 	Action_Spot_Note(unit, inst);
 	std::strncpy(state.Model, "LIMPED", sizeof(state.Model) - 1);
@@ -2447,7 +2495,9 @@ bool Vehicle3D::Draw_Limpet(UnitClass const & unit, Point2D const & xy, Rect con
 
 bool Vehicle3D::Draw_Hunter_Seeker(UnitClass const & unit, Point2D const & xy, Rect const & clip, int brightness)
 {
-	if (!Enabled() || GpuSprite_Ghost_Open() || !GpuMesh_Has_Room() || unit.Visual_Character() == VISUAL_HIDDEN || !GpuMesh_Has_Model("GGHUNT")) {
+	bool const in_tube = unit.CurrentTube >= 0;
+	if (!Enabled() || GpuSprite_Ghost_Open() || !GpuMesh_Has_Room() || unit.Visual_Character() == VISUAL_HIDDEN
+		|| !HiddenOutlineLogic::Allows_Tunnel_3D(in_tube, GpuSprite_Hidden_Outline_Open()) || !GpuMesh_Has_Model("GGHUNT")) {
 		return(false);
 	}
 	if (_Machines.size() > 4096) {
@@ -2499,22 +2549,33 @@ bool Vehicle3D::Draw_Hunter_Seeker(UnitClass const & unit, Point2D const & xy, R
 	inst.DrawX = float(xy.X) + RenderInterp::DrawRestX;
 	inst.DrawY = float(xy.Y) + RenderInterp::DrawRestY;
 	Set_Mesh_Clip(inst, clip);
-	inst.ZAdjust = unit.Get_Z_Adjust();
+	inst.ZAdjust = unit.Get_Z_Adjust() + (in_tube ? GPU_OUTLINE_ONLY_TUNNEL : 0);
 	inst.SteppedDepthKey = float(0x8000 - xy.Y + inst.ZAdjust);
-	inst.Flies = true;
-	inst.CastShadow = true;
-	inst.GroundShadow = true;
-	Coord g = RenderInterp::Drawn_Place(unit);
-	g.Z = Map.Get_Height_GL(g);
-	Point2D const sp = RenderInterp::Pixel_Under(unit, g, inst.ShadowX, inst.ShadowY);
-	inst.ShadowX += float(sp.X);
-	inst.ShadowY += float(sp.Y);
-	inst.ShadowZAdjust = -Tactical::Z_Lepton_To_Pixel(g.Z);
-	Stand_On(drawn, false, inst);
+	inst.Flies = !in_tube;
+	inst.CastShadow = !in_tube;
+	inst.GroundShadow = !in_tube;
+	if (!in_tube) {
+		Coord g = RenderInterp::Drawn_Place(unit);
+		g.Z = Map.Get_Height_GL(g);
+		Point2D const sp = RenderInterp::Pixel_Under(unit, g, inst.ShadowX, inst.ShadowY);
+		inst.ShadowX += float(sp.X);
+		inst.ShadowY += float(sp.Y);
+		inst.ShadowZAdjust = -Tactical::Z_Lepton_To_Pixel(g.Z);
+		Stand_On(drawn, false, inst);
+	}
 	Set_Light(unit, unit.Apparent_Brightness(brightness), inst);
 	StealthEngineClass::Model_Look(unit, inst);
+	if (in_tube) {
+		inst.RevealOnly = true;
+		inst.RevealAlways = true;
+		inst.Card = false;
+		inst.CardDug = false;
+	}
 	if (!GpuMesh_Add_Instance(inst, &state.Shown)) {
 		return(false);
+	}
+	if (in_tube) {
+		return(true);
 	}
 	Action_Spot_Note(unit, inst);
 	std::strncpy(state.Model, "GGHUNT", sizeof(state.Model) - 1);

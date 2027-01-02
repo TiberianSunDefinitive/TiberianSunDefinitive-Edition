@@ -383,6 +383,69 @@ int main(void)
 		Check(match_mesh, "Stand_In_Colour matches gpumesh_common.sh Mesh_Own_Light after world grade within 2/255");
 	}
 
+	// Tokyo neon detection and steady collapse: fills spatial chase troughs, rejects 1-frame spikes,
+	// preserves damaged dead bands, and maps all loop frames to cell 0.
+	{
+		Check(Is_Tokyo_Neon_File("C:\\Westwood\\SUN\\HD\\Sprites\\TKAKI1E_AN.TKY.TC32")
+			&& Is_Tokyo_Neon_File("F:/SUN/HD/Sprites/tkmediw_ad.tky.tc32")
+			&& Is_Tokyo_Neon_File("C:\\Westwood\\SUN\\HD\\Sprites\\TKAN_NV1A.TKY.TC32")
+			&& Is_Tokyo_Neon_File("C:\\Westwood\\SUN\\HD\\Sprites\\TKAN_MARQD.TKY.TC32"),
+			"Is_Tokyo_Neon_File detects Tokyo neon _AN, _AD, and modular neon TKAN_* files");
+		Check(!Is_Tokyo_Neon_File("C:\\Westwood\\SUN\\HD\\Sprites\\TKAKI1E_BN.TKY.TC32")
+			&& !Is_Tokyo_Neon_File("C:\\Westwood\\SUN\\HD\\Sprites\\TKMEDIS_WN.TKY.TC32")
+			&& !Is_Tokyo_Neon_File("C:\\Westwood\\SUN\\HD\\Sprites\\TKAN_JUMB.TKY.TC32")
+			&& !Is_Tokyo_Neon_File("C:\\Westwood\\SUN\\HD\\Sprites\\TKAN_W3NN.TKY.TC32")
+			&& !Is_Tokyo_Neon_File("C:\\Westwood\\SUN\\HD\\Sprites\\TKAN_CRAN.TKY.TC32")
+			&& !Is_Tokyo_Neon_File("C:\\Westwood\\SUN\\HD\\Sprites\\TKAN_RBRD.TKY.TC32")
+			&& !Is_Tokyo_Neon_File("C:\\Westwood\\SUN\\HD\\Sprites\\GAPOWR_A.TEM.TC32"),
+			"Is_Tokyo_Neon_File excludes Tokyo billboards, weather screens, station/port anims, and classic faction buildings");
+
+		// 8-frame scanning wave across 4 pixels:
+		//  px 0: chases across frames (lit 210 on 5 frames, dim 40 on 3 frames) -> collapses steady 210
+		//  px 1: single-frame sheen spike (255 on 1 frame, 180 on 5 frames, 40 on 2 frames) -> rejects 255 spike, picks 180
+		//  px 2: damaged dead band (dim 30 on 7 frames, 255 spark on 1 frame) -> preserves dark 30
+		//  px 3: 1-frame transient spark on transparent background -> stays transparent
+		std::vector<Picture> scan_loop(8);
+		for (int f = 0; f < 8; ++f) {
+			Picture & p = scan_loop[size_t(f)];
+			p.X = 16; p.Y = 32; p.W = 4; p.H = 1;
+			p.Rgba.assign(16u, 0u);
+			p.Emissive.assign(4u, 0u);
+			auto const set_px = [&](int x, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t e) {
+				p.Rgba[size_t(x) * 4u + 0u] = r;
+				p.Rgba[size_t(x) * 4u + 1u] = g;
+				p.Rgba[size_t(x) * 4u + 2u] = b;
+				p.Rgba[size_t(x) * 4u + 3u] = a;
+				p.Emissive[size_t(x)] = e;
+			};
+			bool const lit0 = (f < 5);
+			set_px(0, lit0 ? 210u : 40u, 20u, lit0 ? 180u : 30u, 255u, lit0 ? 220u : 40u);
+			uint8_t const v1 = (f == 3) ? 255u : ((f < 6) ? 180u : 40u);
+			set_px(1, v1, v1, 20u, 255u, (f == 3) ? 255u : ((f < 6) ? 190u : 35u));
+			bool const spk2 = (f == 3);
+			set_px(2, spk2 ? 255u : 30u, spk2 ? 230u : 25u, spk2 ? 140u : 20u, 255u, spk2 ? 255u : 10u);
+			if (f == 3) {
+				set_px(3, 255u, 255u, 200u, 255u, 255u);
+			}
+		}
+		Picture const steady = Collapse_Steady(scan_loop);
+		Check(steady.X == 16 && steady.Y == 32 && steady.W == 4 && steady.H == 1, "Collapse_Steady keeps union bounds");
+		Check(steady.Rgba[0] == 210u && steady.Emissive[0] == 220u, "Collapse_Steady fills spatial scan troughs evenly");
+		Check(steady.Rgba[4] == 180u && steady.Emissive[1] == 190u, "Collapse_Steady rejects single-frame overexposed spikes");
+		Check(steady.Rgba[8] == 30u && steady.Emissive[2] == 10u, "Collapse_Steady keeps damaged dead bands dark despite 1-frame sparks");
+		Check(steady.Rgba[15] == 0u && steady.Emissive[3] == 0u, "Collapse_Steady drops 1-frame transparent-background sparks");
+
+		Layout const slay = Plan_Steady(steady, 8, 4);
+		bool all_cell0 = slay.Valid() && slay.Count == 8 && slay.Unique == 1;
+		for (int f = 0; f < 8; ++f) {
+			all_cell0 = all_cell0 && (slay.Cell_Of(f) == 0);
+		}
+		Check(all_cell0, "Plan_Steady maps every frame of the loop onto a single unique cell");
+		std::vector<Picture> one(1u, steady);
+		std::vector<uint8_t> const stex = Paint(slay, one, 4);
+		Check(stex.size() == Rgba8_Chain_Bytes(slay.Width, slay.Height), "Paint accepts a 1-picture vector for a multi-frame steady layout");
+	}
+
 	// A loop too large for its texture is kept at half the size; nothing to draw is no sheet.
 	std::vector<Picture> large(24);
 	for (Picture & p : large) {

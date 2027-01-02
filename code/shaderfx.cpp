@@ -2590,6 +2590,48 @@ void Glow_At(Coord const & at, float rad, float r, float g, float b, float a, fl
 	}
 }
 
+
+/*
+ * Fire glow of a burning tree: follows the tree's upright depth plane above Glow_Flat_Row so foreground
+ * structures occlude it cleanly, and transitions continuously to ground depth below so bare ground in
+ * front never shows a hard horizontal clip line.
+ */
+void Tree_Glow_At(Coord const & at, float foot_y, float ground_z, float rad, float r, float g, float b, float a, float margin, float now)
+{
+	float x, y;
+	Project(at, x, y);
+	GpuCfxShape s;
+	s.List = GPU_CFX_LIGHT;
+	s.Blend = GPU_CFX_SCREEN;
+	s.Kind = GPU_CFX_GLOW;
+	s.Time = now;
+	s.R = r;
+	s.G = g;
+	s.B = b;
+	s.A = a;
+	s.P[1] = 1.4f;
+	float const cx = x + 0.5f;
+	float const cy = y + 0.5f;
+	float const rx = rad;
+	float const ry = rad * 0.8f;
+	float const top = cy - ry;
+	float const bottom = cy + ry;
+	float const flat = std::clamp(TreeBurn::Glow_Flat_Row(foot_y, margin), top, bottom);
+	float const ly = (flat - cy) / ry;
+	float const xs[4] = { cx - rx, cx + rx, cx + rx, cx - rx };
+	float const lxs[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+	float const tree_z = ground_z - 1.0f;
+	if (flat > top) {
+		float const z_top = TreeBurn::Upright_Cfx_Offset(foot_y, tree_z, top, margin);
+		float const z_mid = TreeBurn::Upright_Cfx_Offset(foot_y, tree_z, flat, margin);
+		GpuCfx_Quad(s, xs, { top, top, flat, flat }, lxs, { -1.0f, -1.0f, ly, ly }, { z_top, z_top, z_mid, z_mid });
+	}
+	if (flat < bottom) {
+		float const z_flat = ground_z - 1.0f;
+		GpuCfx_Quad(s, xs, { flat, flat, bottom, bottom }, lxs, { ly, ly, 1.0f, 1.0f }, { z_flat, z_flat, z_flat, z_flat });
+	}
+}
+
 int Structure_Cover(Coord const & at, ObjectClass const * host = nullptr, float reach_x = 36.0f)
 {
 	return std::max(Vehicle3D::Cover(at), Building3D::Cover(at, host, reach_x));
@@ -10611,6 +10653,9 @@ struct FireSpot
 	float Flicker;
 	unsigned Seed;
 	bool Own;			// A burning object's own spill light is already near.
+	bool Tree = false;	// Attached to a burning TerrainClass tree.
+	float FootY = 0.0f;	// Tree foot screen row (tactical pixels, TreeLift applied).
+	float GroundZ = 0.0f;	// Tree ground depth offset (-Height + TreeLift::Depth).
 };
 
 struct FireCluster
@@ -10620,6 +10665,10 @@ struct FireCluster
 	float Flicker = 0.0f;
 	int Count = 0;
 	int Free = 0;		// Fires in it that are not near a burning object.
+	int Trees = 0;		// Fires in it attached to burning trees.
+	float TreeFootY = 0.0f;
+	float TreeGroundZ = 0.0f;
+	float TreeWeight = 0.0f;
 	unsigned Seed = 0;
 };
 
@@ -10680,6 +10729,15 @@ int Gather_Fires(std::vector<FireSpot> & spots, std::vector<FireCluster> & clust
 		s.Flicker = Fire_Flicker(*a);
 		s.Seed = static_cast<unsigned>(a->ID);
 		s.Own = false;
+		if (TerrainClass const * const tree = Burning_Tree(*a)) {
+			float tx, ty;
+			Project(tree->Render_Coord(), tx, ty);
+			Cell const cell = tree->Get_Cell();
+			int const lift = Map.In_Radar(cell) ? TreeLift_Pixels(Map[cell]) : 0;
+			s.Tree = true;
+			s.FootY = ty - static_cast<float>(lift);
+			s.GroundZ = static_cast<float>(-TacticalMap->Z_Lepton_To_Pixel(tree->Height) + TreeLift::Depth(lift));
+		}
 		for (auto const & b : burning) {
 			float const dx = static_cast<float>(at.X - b.first.X);
 			float const dy = static_cast<float>(at.Y - b.first.Y);
@@ -10714,12 +10772,22 @@ int Gather_Fires(std::vector<FireSpot> & spots, std::vector<FireCluster> & clust
 		if (!s.Own) {
 			c.Free++;
 		}
+		if (s.Tree) {
+			c.Trees++;
+			c.TreeFootY += s.FootY * w;
+			c.TreeGroundZ += s.GroundZ * w;
+			c.TreeWeight += w;
+		}
 	}
 	for (FireCluster & c : clusters) {
 		c.X /= c.Heat;
 		c.Y /= c.Heat;
 		c.Z /= c.Heat;
 		c.Flicker /= c.Heat;
+		if (c.TreeWeight > 0.0f) {
+			c.TreeFootY /= c.TreeWeight;
+			c.TreeGroundZ /= c.TreeWeight;
+		}
 	}
 	return static_cast<int>(spots.size());
 }
@@ -10779,10 +10847,15 @@ void Draw_Ground_Fires(float now)
 		Coord at = s.At;
 		at.Z += static_cast<int>(LFR::GLOW_LIFT);
 		float const body = (0.5f + 0.5f * s.Size) * share;
-		int const fire_cover = Structure_Cover(s.At, nullptr, halo);
-		float const glow_bias = BuildingCover::Effective_Bias(8.0f, fire_cover, 4.0f);
-		Glow_At(at, halo, 1.0f, 0.55f, 0.18f, LFR::HALO_A * body * s.Flicker, glow_bias, now, fire_cover > 0);
-		Glow_At(at, halo * LFR::CORE_SHARE, 1.0f, 0.86f, 0.52f, LFR::CORE_A * body * s.Flicker, glow_bias, now, fire_cover > 0);
+		if (s.Tree) {
+			Tree_Glow_At(at, s.FootY, s.GroundZ, halo, 1.0f, 0.55f, 0.18f, LFR::HALO_A * body * s.Flicker, 0.0f, now);
+			Tree_Glow_At(at, s.FootY, s.GroundZ, halo * LFR::CORE_SHARE, 1.0f, 0.86f, 0.52f, LFR::CORE_A * body * s.Flicker, TreeBurn::GLOW_CORE_MARGIN, now);
+		} else {
+			int const fire_cover = Structure_Cover(s.At, nullptr, halo);
+			float const glow_bias = BuildingCover::Effective_Bias(8.0f, fire_cover, 4.0f);
+			Glow_At(at, halo, 1.0f, 0.55f, 0.18f, LFR::HALO_A * body * s.Flicker, glow_bias, now, fire_cover > 0);
+			Glow_At(at, halo * LFR::CORE_SHARE, 1.0f, 0.86f, 0.52f, LFR::CORE_A * body * s.Flicker, glow_bias, now, fire_cover > 0);
+		}
 		// The ground the flame stands on, lit in a flattened warm patch (shared out like the glow).
 		Coord g = s.At;
 		g.Z = Map.Get_Height_GL(s.At);
@@ -10800,7 +10873,7 @@ void Draw_Ground_Fires(float now)
 		pool.A = std::min(1.0f, LFR::POOL_A * body * s.Flicker * Dev_Look(DEVLOOK_FLAMES)) * (lift ? GpuLightLook::POOL_MULT_GAIN : 1.0f);
 		pool.P[1] = 1.0f;
 		float const prx = halo * LFR::POOL_RX_PER_HALO;
-		GpuCfx_Box(pool, gx + 0.5f, gy + 0.5f, prx, prx * 0.5f, Ground_Depth(g, 2.0f));
+		GpuCfx_Box(pool, gx + 0.5f, gy + 0.5f, prx, prx * 0.5f, Ground_Depth(g, s.Tree ? 1.0f : 2.0f));
 	}
 	int shimmers = 0;
 	int wisps = 0;
@@ -10808,10 +10881,11 @@ void Draw_Ground_Fires(float now)
 	float north = 0.0f;
 	IonStormClass::Render_Wind(east, north);
 	for (FireCluster const & c : _FireClusters) {
+		bool const all_trees = (c.Trees > 0 && c.Trees == c.Count);
 		Coord const at(static_cast<int>(c.X), static_cast<int>(c.Y), static_cast<int>(c.Z));
 		if (c.Free > 0 && c.Heat >= LFR::SHIMMER_HEAT && shimmers < LFR::MAX_SHIMMERS) {
 			float const h = std::min(c.Heat, LFR::HEAT_CAP);
-			Shimmer(at, 18.0f + 4.0f * h, 12.0f + 5.0f * h, 16.0f + 6.0f * h, LFR::SHIMMER_PX, c.Seed);
+			Shimmer(at, 18.0f + 4.0f * h, 12.0f + 5.0f * h, 16.0f + 6.0f * h, LFR::SHIMMER_PX, c.Seed, all_trees ? 4.0f : 12.0f);
 			shimmers++;
 		}
 		if (c.Heat < LFR::WISP_HEAT || wisps >= LFR::MAX_WISPS) {
@@ -10845,14 +10919,20 @@ void Draw_Ground_Fires(float now)
 			s.P[0] = rad;
 			s.P[2] = 0.7f;
 			s.P[3] = 0.8f * (1.0f - u);
-			int const wisp_cover = Structure_Cover(at, nullptr, rad + 8.0f);
-			float const wz = Depth(p, BuildingCover::Effective_Bias(6.0f, wisp_cover, 4.0f));
-			if (wisp_cover > 0) {
-				float z_top = 0.0f, z_bot = 0.0f;
-				BuildingCover::Blast_Box_Depths(y, y + 0.5f, rad * 0.8f, wz, z_top, z_bot);
-				GpuCfx_Box_Depths(s, x + 0.5f, y + 0.5f, rad, rad * 0.8f, z_top, z_bot);
-			} else {
+			if (all_trees) {
+				s.Upright = true;
+				float const wz = TreeBurn::Upright_Cfx_Offset(c.TreeFootY, c.TreeGroundZ - 1.0f, y + 0.5f, 0.0f);
 				GpuCfx_Box(s, x + 0.5f, y + 0.5f, rad, rad * 0.8f, wz);
+			} else {
+				int const wisp_cover = Structure_Cover(at, nullptr, rad + 8.0f);
+				float const wz = Depth(p, BuildingCover::Effective_Bias(6.0f, wisp_cover, 4.0f));
+				if (wisp_cover > 0) {
+					float z_top = 0.0f, z_bot = 0.0f;
+					BuildingCover::Blast_Box_Depths(y, y + 0.5f, rad * 0.8f, wz, z_top, z_bot);
+					GpuCfx_Box_Depths(s, x + 0.5f, y + 0.5f, rad, rad * 0.8f, z_top, z_bot);
+				} else {
+					GpuCfx_Box(s, x + 0.5f, y + 0.5f, rad, rad * 0.8f, wz);
+				}
 			}
 		}
 	}
@@ -10995,16 +11075,17 @@ bool Tree_Flames(AnimClass const & anim, TerrainClass const & tree, float size, 
 	float const wet = Rain_Flame_Scale();
 	float const tall = std::max(burn.Bottom - burn.Top, 1.0f);
 	/*
-	 * The tree sprite's depth (TerrainClass::Draw_It: height offset -Height + YDrawFudge / 3 - 12, ZGRAD_90DEG, stepped
-	 * as gpusprite.cpp Compute_Depth) at its last row, coming one unit nearer every three rows up. An ember or a puff
-	 * sorts at one depth, so it is placed TREE_DEPTH_MARGIN in front of the tree at its own row.
+	 * Embers and smoke follow the tree's upright depth plane (matching both 3D tree meshes and 2D upright trees) so
+	 * neither their lower halves nor downwind-drifting embers poke in front of foreground buildings.
 	 */
-	float const last = oy + static_cast<float>(r.Height) - 1.0f;
+	float px, py;
+	Project(tree.Render_Coord(), px, py);
 	Cell const cell = tree.Get_Cell();
 	int const lift = Map.In_Radar(cell) ? TreeLift_Pixels(Map[cell]) : 0;
-	float const tree_z = static_cast<float>(-TacticalMap->Z_Lepton_To_Pixel(tree.Height) + tree.Class->Draw_Fudge() / 3 - 12 + TreeLift::Depth(lift));
-	auto const z_at = [&](float base_row, float top_row) {
-		return base_row - last + tree_z - std::max(0.0f, last - top_row) / 3.0f - LFL::TREE_DEPTH_MARGIN;
+	float const foot_y = py - static_cast<float>(lift);
+	float const tree_z_off = static_cast<float>(-TacticalMap->Z_Lepton_To_Pixel(tree.Height) + TreeLift::Depth(lift) - 1);
+	auto const z_at = [&](float cy, float margin) {
+		return TreeBurn::Upright_Cfx_Offset(foot_y, tree_z_off, cy, margin);
 	};
 	float const heat = TreeBurn::Heat(burn.Reach, age, fade) * wet;
 	float const share = TreeBurn::Burning_Share(burn.Reach, age, fade) * wet;
@@ -11034,6 +11115,7 @@ bool Tree_Flames(AnimClass const & anim, TerrainClass const & tree, float size, 
 			// Its body is laid over what is behind it, so it shows on bright ground by day as well (a screen blend fades out there).
 			e.Blend = GPU_CFX_ALPHA;
 			e.Kind = GPU_CFX_MOTE;
+			e.Upright = true;
 			e.Seed = ShaderFX::Hash(seed, 4u);
 			e.Time = now;
 			// Amber cooling to a dull red; a slow, deep breathing glow rather than a twinkle.
@@ -11045,7 +11127,8 @@ bool Tree_Flames(AnimClass const & anim, TerrainClass const & tree, float size, 
 			e.P[1] = LFL::TREE_EMBER_BREATH_RATE;
 			e.P[2] = 1.0f;
 			float const rad = LFL::TREE_EMBER_PX * em.Size;
-			GpuCfx_Box(e, ex + 0.5f, ey + 0.5f, rad, rad, z_at(sy, ey));
+			float const ez = z_at(ey + 0.5f, LFL::TREE_DEPTH_MARGIN * TreeBurn::Taper_X(ex - px));
+			GpuCfx_Box(e, ex + 0.5f, ey + 0.5f, rad, rad, ez);
 			// A soft warm halo round it, which reads as glow in the dark.
 			GpuCfxShape g = e;
 			g.Blend = GPU_CFX_SCREEN;
@@ -11055,7 +11138,7 @@ bool Tree_Flames(AnimClass const & anim, TerrainClass const & tree, float size, 
 			g.P[1] = 0.5f;
 			g.P[2] = 0.0f;
 			float const halo = rad * LFL::TREE_EMBER_HALO;
-			GpuCfx_Box(g, ex + 0.5f, ey + 0.5f, halo, halo, z_at(sy, ey));
+			GpuCfx_Box(g, ex + 0.5f, ey + 0.5f, halo, halo, ez);
 		}
 	}
 	if (heat > 0.22f && _FlameSmoke < LFL::MAX_SMOKE) {
@@ -11075,6 +11158,7 @@ bool Tree_Flames(AnimClass const & anim, TerrainClass const & tree, float size, 
 			s.List = GPU_CFX_WORLD;
 			s.Blend = GPU_CFX_ALPHA;
 			s.Kind = GPU_CFX_PUFF;
+			s.Upright = true;
 			s.Seed = ShaderFX::Hash(id, 72u + static_cast<unsigned>(j));
 			s.Age = u;
 			s.Time = now;
@@ -11087,11 +11171,12 @@ bool Tree_Flames(AnimClass const & anim, TerrainClass const & tree, float size, 
 			s.P[3] = 0.72f * (1.0f - u);
 			float const sx = mid_x + east * 11.0f * u + (ShaderFX::Hash(id, 75u + static_cast<unsigned>(j)) - 0.5f) * half * 0.45f;
 			float const sy = top_row - rise;
-			GpuCfx_Box(s, sx + 0.5f, sy + 0.5f, rad, rad * 0.85f, z_at(top_row, sy));
+			GpuCfx_Box(s, sx + 0.5f, sy + 0.5f, rad, rad * 0.85f, z_at(sy + 0.5f, 0.0f));
 		}
 	}
 	if (heat > 0.30f) {
-		Shimmer(tree.Center_Coord(), 0.55f * tall, std::max(10.0f, 0.45f * width), std::max(12.0f, 0.45f * tall), ShaderFxLook::Heat::BURN_PX * 0.85f * heat, static_cast<unsigned>(tree.ID) + 901u);
+		Shimmer(tree.Center_Coord(), 0.55f * tall + static_cast<float>(lift), std::max(10.0f, 0.45f * width), std::max(12.0f, 0.45f * tall),
+			ShaderFxLook::Heat::BURN_PX * 0.85f * heat, static_cast<unsigned>(tree.ID) + 901u, 4.0f);
 	}
 	return true;
 }
@@ -19160,6 +19245,12 @@ bool ShaderFX::Tree_Burn_Look(TerrainClass const & tree, float (&params)[8])
 	}
 	// The front stops where the fire went out, so the char keeps its extent.
 	float const front = TreeBurn::Front(tree.Is_On_Fire() ? age : std::min(age, static_cast<float>(state->OutFrame - state->Lit)), state->Burn.Reach);
+	float px, py;
+	Project(tree.Render_Coord(), px, py);
+	Cell const cell = tree.Get_Cell();
+	int const lift = Map.In_Radar(cell) ? TreeLift_Pixels(Map[cell]) : 0;
+	float const foot_y = py - static_cast<float>(lift);
+	float const z_off = static_cast<float>(-TacticalMap->Z_Lepton_To_Pixel(tree.Height) + RenderInterp::DrawZAdjust + TreeLift::Depth(lift) - 1);
 	params[0] = 1.0f + embers;
 	params[1] = 7.0f + std::min(0.999f, Hash(static_cast<unsigned>(tree.ID), 77u));
 	params[2] = ox + state->LitX;
@@ -19167,7 +19258,7 @@ bool ShaderFX::Tree_Burn_Look(TerrainClass const & tree, float (&params)[8])
 	params[4] = front;
 	params[5] = level;
 	params[6] = state->Burn.Reach;
-	params[7] = 0.0f;
+	params[7] = TreeBurn::Upright_Key0(foot_y, z_off);
 	return true;
 }
 
@@ -19248,7 +19339,9 @@ bool ShaderFX::Flame_Anim(AnimClass const & anim, int zadjust)
 	float const base = y + tr.Db;
 	// The whole flame sorts at the animation's own point (Upright keeps the base row's depth up the quad), or at its foot
 	// where that is further down the screen: the ground in between would cut it off in a straight line.
-	float const z = Depth(at, LFL::DEPTH_BIAS) + static_cast<float>(zadjust) + std::min(base - y, 0.0f);
+	// A burning tree's anim carries ZAdjust = -20 from TerrainClass::Catch_Fire; clamp so fallback flames never pierce foreground buildings.
+	int const eff_zadjust = (Burning_Tree(anim) != nullptr) ? std::max(zadjust, 0) : zadjust;
+	float const z = Depth(at, LFL::DEPTH_BIAS) + static_cast<float>(eff_zadjust) + std::min(base - y, 0.0f);
 	float const seed = ShaderFX::Hash(static_cast<unsigned>(anim.ID), 23u);
 	GpuCfxShape s;
 	s.List = GPU_CFX_LIGHT;

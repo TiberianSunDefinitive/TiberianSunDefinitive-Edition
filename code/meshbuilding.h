@@ -371,6 +371,7 @@ struct BuildingManifestEntry
 	std::string Id;
 	float OffsetX = 0.0f;
 	float OffsetY = 0.0f;
+	float Scale = 1.0f;							// Uniform 3D scale about the model origin (clamped 0.25 .. 4.0).
 	int Turn = 0;								// The files show the house facing another way: quarters of a round, east towards north.
 	std::string Body[HEALTH_STAGES];			// 100, 75, 50, 25
 	std::string Winter[HEALTH_STAGES];
@@ -636,6 +637,9 @@ inline std::vector<BuildingManifestEntry> Parse_Manifest_Text(std::string_view t
 			cur->OffsetX = Detail::Parse_Float(val);
 		} else if (key == "OffsetY") {
 			cur->OffsetY = Detail::Parse_Float(val);
+		} else if (key == "Scale") {
+			float const s = Detail::Parse_Float(val);
+			cur->Scale = (std::isfinite(s) && s > 0.0f) ? std::clamp(s, 0.25f, 4.0f) : 1.0f;
 		} else if (key == "Turn") {
 			cur->Turn = int(Detail::Parse_Float(val)) & 3;
 		} else if (key == "GuardSlots") {
@@ -1449,5 +1453,115 @@ inline void Evaluate_Building_Nodes(std::string_view id_raw, int node_count, int
 		}
 	}
 }
+
+inline void Scale_World_Nodes(GpuMeshPose::Mat34 * world, int count, float scale)
+{
+	if (world == nullptr || count <= 0 || !std::isfinite(scale) || !(scale > 0.0f) || scale == 1.0f) {
+		return;
+	}
+	for (int i = 0; i < count; ++i) {
+		for (float & entry : world[i].M) {
+			entry *= scale;
+		}
+	}
+}
+
+// Scales geometric lamp radii in lockstep with a scaled building model, leaving 1-based LIGHT indices untouched.
+inline float Scale_Lamp_Radius(BuildingLamp::KindType kind, float radius, float scale)
+{
+	if (kind == BuildingLamp::LIGHT) {
+		return radius;
+	}
+	float const s = (std::isfinite(scale) && scale > 0.0f) ? std::clamp(scale, 0.25f, 4.0f) : 1.0f;
+	return std::clamp(radius * s, 0.1f, 99.0f);
+}
+
+/*
+ * Presentation-only Hand-of-Nod-style rising emergence for the GDI Barracks (GAPILE) sliding doorway.
+ * A trained soldier starts recessed below the threshold inside the parted sliding doors (behind the canopy
+ * and cheek walls in true 3D depth), rises smoothly onto the concrete ramp top, walks down the ramp on top
+ * of its surface, and blends back onto his simulation trajectory before stopping in exit cell (x+1, y+2).
+ * Adapts automatically to manifest OffsetX/OffsetY and Scale.
+ */
+namespace GdiBarracksExit {
+
+inline constexpr float CELL_MESH = 33.9411255f;
+inline constexpr float DOOR_X = 8.61f;			// Unscaled doorway & ramp centerline.
+inline constexpr float START_Y = -28.50f;		// Just inside the parted sliding doors (at -28.12).
+inline constexpr float RAMP_TOP = -35.10f;		// Top of the exposed concrete ramp between the cheek walls.
+inline constexpr float RAMP_FOOT = -44.55f;		// Foot of the concrete ramp on the apron.
+inline constexpr float SLAB = 0.84f;			// Ramp-top slab elevation above ground.
+inline constexpr float DOWN_START = 8.50f;		// Sunk depth inside the doorway at walked == 0 (scaled with model).
+inline constexpr float THROUGH_BASE = 13.50f;	// Door stays open while clearing the cheek walls (scaled with model).
+inline constexpr float BLEND_START = 11.0f;		// Mesh units walked before steering back to simulation path.
+inline constexpr float BACK = 24.5f;			// Fully back on simulation path before exit cell center (25.46).
+
+// Converts manifest tactical pixel offsets (from Render_Coord) into cell coordinates of the model origin.
+inline void Origin_In_Cells(float offset_x, float offset_y, float & out_cx, float & out_cy)
+{
+	out_cx = (0.5f * offset_x + offset_y) / 24.0f;
+	out_cy = (offset_y - 0.5f * offset_x) / 24.0f;
+}
+
+// Where a GDI barracks exit spawn at cell (x+1.25, y+1.75) lands in this model's coordinate space.
+inline void Appears_In_Model(float offset_x, float offset_y, float & out_x, float & out_y)
+{
+	float cx = 0.0f, cy = 0.0f;
+	Origin_In_Cells(offset_x, offset_y, cx, cy);
+	out_x = (1.25f - cx) * CELL_MESH;
+	out_y = -(1.75f - cy) * CELL_MESH;
+}
+
+inline float Walked(float y, float appears_y)
+{
+	return std::max(appears_y - y, 0.0f);
+}
+
+inline float Through(float scale)
+{
+	float const s = (std::isfinite(scale) && scale > 0.0f) ? std::clamp(scale, 0.25f, 4.0f) : 1.0f;
+	return THROUGH_BASE * s;
+}
+
+// px, py: soldier's real simulation position in this model's space; late: 0..1 fallback if blocked/stopped.
+inline BarracksDoorMath::Place Comes_Out(float px, float py, float appears_y, float scale, float late)
+{
+	float const s = (std::isfinite(scale) && scale > 0.0f) ? std::clamp(scale, 0.25f, 4.0f) : 1.0f;
+	float const door_x = DOOR_X * s;
+	float const start_y = START_Y * s;
+	float const ramp_top = RAMP_TOP * s;
+	float const ramp_foot = RAMP_FOOT * s;
+	float const slab = SLAB * s;
+	float const down_start = DOWN_START * s;
+	float const rise_dist = std::max(start_y - ramp_top, 1.0f);
+	float const blend_start = std::max(BLEND_START, rise_dist + 1.5f);
+	float const back = std::max(BACK, blend_start + 8.0f);
+	float const clamped_late = std::isfinite(late) ? std::clamp(late, 0.0f, 1.0f) : 1.0f;
+
+	auto const at = [&](float x, float y) {
+		float const walked = Walked(y, appears_y);
+		float const own = std::max(GpuMeshRigs::Ease((walked - blend_start) / (back - blend_start)), GpuMeshRigs::Ease(clamped_late));
+		float const ramp_y = start_y - walked;
+		BarracksDoorMath::Place place;
+		place.X = (door_x - x) * (1.0f - own);
+		place.Y = (ramp_y - y) * (1.0f - own);
+		float const climb = GpuMeshRigs::Ease(walked / rise_dist);
+		float const ramp_t = std::clamp((ramp_y - ramp_foot) / std::max(ramp_top - ramp_foot, 1.0e-3f), 0.0f, 1.0f);
+		float const z_on_path = (walked < rise_dist) ? std::lerp(-down_start, slab, climb) : (slab * ramp_t);
+		place.Up = z_on_path * (1.0f - own);
+		return place;
+	};
+
+	BarracksDoorMath::Place place = at(px, py);
+	if (Walked(py, appears_y) >= back || clamped_late >= 1.0f) {
+		return place;
+	}
+	BarracksDoorMath::Place const next = at(px + 0.167f, py - 0.5f);
+	float const own_way = std::atan2(-0.5f, 0.167f);
+	place.Turn = std::remainder(std::atan2(next.Y - 0.5f - place.Y, next.X + 0.167f - place.X) - own_way, GpuMeshRigs::TURN);
+	return place;
+}
+
+}	// namespace GdiBarracksExit
 
 }	// namespace GpuMeshBuilding

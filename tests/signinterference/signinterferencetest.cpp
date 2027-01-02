@@ -139,7 +139,7 @@ int main()
 		Check(past_end.First == 12 && past_end.Last == 12, "bounds completely past frame_count clamp to empty range");
 	}
 
-	// 10. Accelerated neon/screen playback honors nonzero Start bounds, power loss, short ranges, and ReduceFlashes.
+	// 10. Steady neon / calm screen playback honors nonzero Start bounds, power loss, short ranges, and ReduceFlashes.
 	{
 		uint32_t const h = Instance_Hash(17, 42, 1024, 2048, 0);
 		LoopBounds const b = Resolve_Loop_Bounds(6, 6, 6, 12, 12);
@@ -152,12 +152,13 @@ int main()
 			if (first_seen < 0) first_seen = p.Frame;
 			if (p.Frame != first_seen) saw_advance = true;
 		}
-		Check(saw_advance, "neon playback advances frames over time");
+		Check(!saw_advance && first_seen == 6, "neon playback holds steadily on first_frame without scanning");
 
 		Playback const led = Evaluate_Playback(false, true, true, 4, 10, 0.37, h, false);
-		Check(led.Active && led.Frame >= 4 && led.Frame < 10 && led.NextFrame >= 4 && led.NextFrame < 10
+		Check(led.Active && led.Frame >= 4 && led.Frame < 10
+			&& (led.NextFrame == -1 || (led.NextFrame >= 4 && led.NextFrame < 10))
 			&& led.Mix >= 0.0f && led.Mix <= 1.0f,
-			"screen playback crossfades smoothly within [4, 10)");
+			"screen playback stays smoothly within [4, 10)");
 
 		Playback const unpowered = Evaluate_Playback(true, false, false, 6, 12, 1.25, h, false);
 		Check(!unpowered.Active, "power loss disables accelerated sign playback");
@@ -167,10 +168,52 @@ int main()
 
 		Playback const red_neon = Evaluate_Playback(true, false, true, 6, 12, 1.25, h, true);
 		Playback const red_led = Evaluate_Playback(false, true, true, 4, 10, 1.25, h, true);
-		Check(!red_neon.Active && red_neon.NextFrame == -1 && red_neon.Mix == 0.0f,
-			"ReduceFlashes disables accelerated neon playback");
-		Check(!red_led.Active && red_led.NextFrame == -1 && red_led.Mix == 0.0f,
-			"ReduceFlashes disables accelerated screen playback");
+		Check(red_neon.Active && red_neon.Frame == 6 && red_neon.NextFrame == -1 && red_neon.Mix == 0.0f,
+			"ReduceFlashes keeps neon playback steady on first_frame");
+		Check(red_led.Active && red_led.Frame >= 4 && red_led.Frame < 10 && red_led.NextFrame == -1 && red_led.Mix == 0.0f,
+			"ReduceFlashes keeps screen playback stepped without falling back to fast INI Rate");
+	}
+
+	// 11. Tokyo billboards cycle at a calm advertising cadence with crisp holds and brief tail dissolves.
+	{
+		uint32_t const h = Instance_Hash(17, 42, 1024, 2048, 0);
+		int changes_in_1s = 0;
+		int prev_frame = -1;
+		for (int step = 0; step <= 20; ++step) {
+			Playback const led = Evaluate_Playback(false, true, true, 0, 24, step * 0.05, h, false);
+			Check(led.Active && led.Frame >= 0 && led.Frame < 24 && led.Mix >= 0.0f && led.Mix <= 1.0f,
+				"billboard playback stays within [0, 24)");
+			if (prev_frame >= 0 && led.Frame != prev_frame) {
+				++changes_in_1s;
+			}
+			prev_frame = led.Frame;
+		}
+		Check(changes_in_1s <= 1, "billboard cycles calmly (at most 1 frame transition per second)");
+
+		bool saw_advance_slow = false;
+		bool saw_crisp_hold = false;
+		bool saw_tail_blend = false;
+		int first_screen = -1;
+		for (int step = 0; step < 80; ++step) {
+			Playback const led = Evaluate_Playback(false, true, true, 4, 10, step * 0.1, h, false);
+			if (first_screen < 0) first_screen = led.Frame;
+			if (led.Frame != first_screen) saw_advance_slow = true;
+			if (led.Mix == 0.0f && led.NextFrame == -1) saw_crisp_hold = true;
+			if (led.Mix > 0.0f && led.NextFrame >= 4 && led.NextFrame < 10) saw_tail_blend = true;
+		}
+		Check(saw_advance_slow && saw_crisp_hold && saw_tail_blend,
+			"billboard advances over multi-second spans with crisp holds and brief tail dissolves");
+
+		int red_changes_in_2s = 0;
+		int red_prev = -1;
+		for (int step = 0; step <= 20; ++step) {
+			Playback const red_led = Evaluate_Playback(false, true, true, 4, 10, step * 0.1, h, true);
+			if (red_prev >= 0 && red_led.Frame != red_prev) {
+				++red_changes_in_2s;
+			}
+			red_prev = red_led.Frame;
+		}
+		Check(red_changes_in_2s <= 1, "ReduceFlashes billboard advances at most once per 2 seconds");
 	}
 
 	if (_Failures != 0) {

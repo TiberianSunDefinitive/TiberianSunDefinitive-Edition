@@ -23,6 +23,8 @@
 #include "dbgprint.h"
 #include "foot.h"
 #include "globals.h"
+#include "gpusprite.h"
+#include "gputerrain.h"
 #include "house.h"
 #include "houstype.h"
 #include "ilocos.h"
@@ -284,11 +286,16 @@ Point2D STDMETHODCALLTYPE AirHarvLocomotionClass::Shadow_Point(void)
 
 int STDMETHODCALLTYPE AirHarvLocomotionClass::Z_Adjust(void)
 {
-	if (CurrentState == AirHarv::STATE_PERCHED) {
-		return -64;
-	}
 	if (CurrentState == AirHarv::STATE_PRE_TAKEOFF) {
 		return 0;
+	}
+	if (GpuSprite_Skip_Cpu && GpuTerrain_True_Colour_Frame() && LinkedTo != NULL && TacticalMap != NULL) {
+		// In 3D mesh mode, use the physically true depth-key lift matching fs_gpumesh.sc's
+		// Mesh_Key_Lift so wheels sit cleanly on the 3D helipad without bleeding through rig towers.
+		return AirHarv::True_3D_Z_Adjust(TacticalMap->Z_Lepton_To_Pixel(std::max(0, LinkedTo->HeightAGL)));
+	}
+	if (CurrentState == AirHarv::STATE_PERCHED) {
+		return -64;
 	}
 	return -96;
 }
@@ -679,6 +686,59 @@ void AirHarvLocomotionClass::Process_Pre_Takeoff(void)
 }
 
 
+BuildingClass * AirHarvLocomotionClass::Active_Aerial_Dock(void) const
+{
+	if (LinkedTo == NULL) {
+		return NULL;
+	}
+	TechnoClass * contact = LinkedTo->Contact_With_Whom();
+	if (contact != NULL && contact->RTTI == RTTI_BUILDING) {
+		BuildingClass * b = static_cast<BuildingClass *>(contact);
+		if (b->IsActive && !b->IsInLimbo && b->Strength > 0 && b->Class != NULL && b->Class->IsAerialRefinery) {
+			return b;
+		}
+	}
+	if (LinkedTo->NavCom != NULL && LinkedTo->NavCom->RTTI == RTTI_BUILDING) {
+		BuildingClass * b = static_cast<BuildingClass *>(LinkedTo->NavCom);
+		if (b->IsActive && !b->IsInLimbo && b->Strength > 0 && b->Class != NULL && b->Class->IsAerialRefinery) {
+			return b;
+		}
+	}
+	return NULL;
+}
+
+
+BuildingClass const * AirHarvLocomotionClass::Nearest_Blocking_Aerial_Refinery(Coord const & dest, BuildingClass const * ignore_dock) const
+{
+	if (LinkedTo == NULL || dest == COORD_NONE) {
+		return NULL;
+	}
+	Coord const pos = LinkedTo->PositionCoord;
+	BuildingClass const * best = NULL;
+	int best_dist = 1024;
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass const * b = Buildings[i];
+		if (b == NULL || b == ignore_dock || !b->IsActive || b->IsInLimbo || b->Strength <= 0
+			|| b->Class == NULL || !b->Class->IsAerialRefinery) {
+			continue;
+		}
+		Coord const center = b->Center_Coord();
+		int const d = Point2D(pos).Distance_To(Point2D(center));
+		if (d >= best_dist) {
+			continue;
+		}
+		Coord const pad = b->Docking_Coord();
+		int wp_x = dest.X;
+		int wp_y = dest.Y;
+		if (AirHarv::Compute_Rig_Avoidance_Waypoint(pos.X, pos.Y, dest.X, dest.Y, center.X, center.Y, pad.X, pad.Y, wp_x, wp_y)) {
+			best_dist = d;
+			best = b;
+		}
+	}
+	return best;
+}
+
+
 void AirHarvLocomotionClass::Process_Ascent(void)
 {
 	int const target_z = std::max(TakeoffBaseZ + Effective_Cruise_Height() / 2, Desired_Terrain_Clearance() + FlightLevel);
@@ -688,10 +748,27 @@ void AirHarvLocomotionClass::Process_Ascent(void)
 		CurrentState = AirHarv::STATE_CRUISING;
 		return;
 	}
+	bool const from_elevated_dock = (TakeoffBaseZ > Map.Get_Height_GL(LinkedTo->PositionCoord) + 64);
 	int const climb_delta = target_z - TakeoffBaseZ;
-	if (climb_above_start >= climb_delta / 4 && HeadToCoord != COORD_NONE) {
+	int const vertical_gate = from_elevated_dock
+		? std::min(AirHarv::DOCK_TAKEOFF_VERTICAL_LEPTONS, std::max(1, climb_delta))
+		: (climb_delta / 4);
+	if (climb_above_start >= vertical_gate && HeadToCoord != COORD_NONE) {
+		Coord steer = HeadToCoord;
+		if (BuildingClass const * blocker = Nearest_Blocking_Aerial_Refinery(HeadToCoord, IsDockLanding ? Active_Aerial_Dock() : NULL)) {
+			Coord const center = blocker->Center_Coord();
+			Coord const pad = blocker->Docking_Coord();
+			int wp_x = HeadToCoord.X;
+			int wp_y = HeadToCoord.Y;
+			if (AirHarv::Compute_Rig_Avoidance_Waypoint(LinkedTo->PositionCoord.X, LinkedTo->PositionCoord.Y,
+				HeadToCoord.X, HeadToCoord.Y, center.X, center.Y, pad.X, pad.Y, wp_x, wp_y)) {
+				steer = Coord(wp_x, wp_y, LinkedTo->PositionCoord.Z);
+			}
+		}
 		TargetSpeed = Effective_Speed();
-		Facing.Set_Desired(DirType().Direction(LinkedTo->PositionCoord, HeadToCoord));
+		Facing.Set_Desired(DirType().Direction(LinkedTo->PositionCoord, steer));
+	} else if (from_elevated_dock) {
+		TargetSpeed = 0.0;
 	}
 }
 
@@ -699,7 +776,32 @@ void AirHarvLocomotionClass::Process_Ascent(void)
 void AirHarvLocomotionClass::Process_Cruise(void)
 {
 	Coord position = LinkedTo->PositionCoord;
-	Facing.Set_Desired(DirType().Direction(position, HeadToCoord));
+	Coord steer = HeadToCoord;
+	bool detouring = false;
+	BuildingClass * dock = IsDockLanding ? Active_Aerial_Dock() : NULL;
+	if (IsDockLanding && dock != NULL) {
+		Coord const pad = dock->Docking_Coord();
+		HeadToCoord = pad;
+		TargetLandingZ = pad.Z;
+		Coord const center = dock->Center_Coord();
+		int wp_x = pad.X;
+		int wp_y = pad.Y;
+		detouring = AirHarv::Compute_Rig_Approach_Waypoint(
+			position.X, position.Y, pad.X, pad.Y, center.X, center.Y, wp_x, wp_y);
+		steer = Coord(wp_x, wp_y, position.Z);
+	} else if (!IsDockLanding) {
+		if (BuildingClass const * blocker = Nearest_Blocking_Aerial_Refinery(HeadToCoord, NULL)) {
+			Coord const center = blocker->Center_Coord();
+			Coord const pad = blocker->Docking_Coord();
+			int wp_x = HeadToCoord.X;
+			int wp_y = HeadToCoord.Y;
+			detouring = AirHarv::Compute_Rig_Avoidance_Waypoint(
+				position.X, position.Y, HeadToCoord.X, HeadToCoord.Y, center.X, center.Y, pad.X, pad.Y, wp_x, wp_y);
+			steer = Coord(wp_x, wp_y, position.Z);
+		}
+	}
+
+	Facing.Set_Desired(DirType().Direction(position, steer));
 
 	int const distance = Point2D(position).Distance_To(Point2D(HeadToCoord));
 	if (distance < 24) {
@@ -715,11 +817,21 @@ void AirHarvLocomotionClass::Process_Cruise(void)
 		if (IsHoldingHover) {
 			CurrentState = AirHarv::STATE_HOVERING;
 		} else {
+			if (IsDockLanding && dock != NULL) {
+				Coord const center = dock->Center_Coord();
+				int const pad_dir256 = AirHarv::Pad_Landing_Dir256(HeadToCoord.X - center.X, HeadToCoord.Y - center.Y);
+				Facing.Set_Desired(DirType(static_cast<Dir256>(pad_dir256)));
+			}
 			if (LinkedTo->TClass->AuxSound2 != VOC_NONE) {
 				Sound_Effect(LinkedTo->TClass->AuxSound2, LinkedTo->PositionCoord);
 			}
 			CurrentState = AirHarv::STATE_DESCENDING;
 		}
+	} else if (detouring) {
+		int const cur_d = static_cast<int>(Facing.Current().As_Dir256());
+		int const want_d = static_cast<int>(DirType().Direction(position, steer).As_Dir256());
+		bool const sharp_turn = !AirHarv::Is_Heading_Aligned_For_Dock(cur_d, want_d, 24);
+		TargetSpeed = Effective_Speed() * (sharp_turn ? 0.45 : 0.78);
 	} else if (distance < CELL_LEPTON / 2) {
 		TargetSpeed = Effective_Speed() * 0.35;
 	} else if (distance < CELL_LEPTON) {
@@ -763,12 +875,20 @@ void AirHarvLocomotionClass::Process_Descent(void)
 		}
 
 		Coord const pad = dock->Docking_Coord();
+		Coord const center = dock->Center_Coord();
 		HeadToCoord = pad;
 		TargetLandingZ = pad.Z;
+		int const pad_dir256 = AirHarv::Pad_Landing_Dir256(pad.X - center.X, pad.Y - center.Y);
+		DirType const pad_dir(static_cast<Dir256>(pad_dir256));
+		Facing.Set_Desired(pad_dir);
+		bool const heading_aligned = AirHarv::Is_Heading_Aligned_For_Dock(
+			static_cast<int>(Facing.Current().As_Dir256()), pad_dir256);
 
-		if (LinkedTo->PositionCoord.Z <= TargetLandingZ + 4) {
+		if (heading_aligned && LinkedTo->PositionCoord.Z <= TargetLandingZ + 4) {
 			LinkedTo->Mark(MARK_UP);
 			LinkedTo->Set_Coord(pad);
+			Facing.Set(pad_dir);
+			LinkedTo->PrimaryFacing.Set(pad_dir);
 			LinkedTo->Mark(MARK_DOWN);
 			LinkedTo->Set_Speed(0.0);
 			CurrentSpeed = 0.0;
@@ -939,6 +1059,17 @@ void AirHarvLocomotionClass::Movement_AI(void)
 	int desired_z = TargetLandingZ;
 	if (CurrentState == AirHarv::STATE_DESCENDING) {
 		desired_z = TargetLandingZ;
+		if (IsDockLanding) {
+			if (BuildingClass const * dock = Active_Aerial_Dock()) {
+				Coord const pad = dock->Docking_Coord();
+				Coord const center = dock->Center_Coord();
+				int const pad_dir256 = AirHarv::Pad_Landing_Dir256(pad.X - center.X, pad.Y - center.Y);
+				Facing.Set_Desired(DirType(static_cast<Dir256>(pad_dir256)));
+				if (!AirHarv::Is_Heading_Aligned_For_Dock(static_cast<int>(Facing.Current().As_Dir256()), pad_dir256)) {
+					desired_z = std::max(LinkedTo->PositionCoord.Z, TargetLandingZ + AirHarv::DOCK_ALIGN_HOLD_LEPTONS);
+				}
+			}
+		}
 	} else {
 		int const wobble = static_cast<int>(std::sin(CurrentWobble) * Effective_Wobble_Deviation());
 		int const clearance = Desired_Terrain_Clearance();
@@ -1024,8 +1155,20 @@ int AirHarvLocomotionClass::Surface_Z_Below(Coord const & at) const
 		return 0;
 	}
 	if (IsDockLanding && HeadToCoord != COORD_NONE
-		&& Point2D(at).Distance_To(Point2D(HeadToCoord)) <= CELL_LEPTON) {
+		&& Point2D(at).Distance_To(Point2D(HeadToCoord)) <= AirHarv::PAD_SURFACE_RADIUS_LEPTONS) {
 		return TargetLandingZ;
+	}
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass const * b = Buildings[i];
+		if (b == NULL || !b->IsActive || b->IsInLimbo || b->Strength <= 0
+			|| b->Class == NULL || !b->Class->IsAerialRefinery) {
+			continue;
+		}
+		Coord const pad = b->Docking_Coord();
+		if (at.Z >= pad.Z - 32
+			&& Point2D(at).Distance_To(Point2D(pad)) <= AirHarv::PAD_SURFACE_RADIUS_LEPTONS) {
+			return pad.Z;
+		}
 	}
 	int z = Map.Get_Height_GL(at);
 	if (Map.Is_Valid(at.As_Cell()) && Map[at].IsUnderBridge && at.Z >= z + BRIDGE_LEPTON_HEIGHT) {

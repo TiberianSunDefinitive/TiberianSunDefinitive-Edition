@@ -70,7 +70,9 @@ float Surf_Lines(vec2 q, float d, float share, float steep, float w, out float l
 	float width = whole * mix(u_surf[9].z, 1.0, smoothstep(0.0, 0.5, grown * seen * share)) * (0.86 * exp(-crest * crest) + u_surf[2].z * trail);
 	float froth = Lat_Octave(q * 8.0 + web * vec2(1.5, 1.0)).x + 0.6 * Lat_Octave(q * 16.8 + vec2(3.1, 7.7)).y;
 	width += 0.2 * froth * smoothstep(0.0, 0.2, width);
+	float harbor = texture2DLod(s_waterField, SURF_FIELD_UV(q), 0.0).a;
 	float body = seen * grown * mix(1.0, 0.55, steep * smoothstep(0.4, 1.2, d));
+	body *= 1.0 - harbor * (1.0 - smoothstep(0.6, 2.4, d));
 	body *= smoothstep(-0.25, -0.10, at - n) * (1.0 - smoothstep(0.48, 0.75, at - n));
 	light = u_surf[0].z * body * (0.3 + 0.7 * whole) * (0.75 * exp(-edge * edge / 0.035) - 0.45 * exp(-(edge + 0.18) * (edge + 0.18) / 0.03));
 	return u_surf[1].z * body * mix(u_surf[9].w, 1.12, smoothstep(-0.5, 0.45, froth)) * Surf_Threads(web.x, width);
@@ -79,8 +81,9 @@ float Surf_Lines(vec2 q, float d, float share, float steep, float w, out float l
 // The foam a wave throws back from a steep bank d cells away.
 float Surf_Breaker(vec2 q, float d, float w)
 {
+	float harbor = texture2DLod(s_waterField, SURF_FIELD_UV(q), 0.0).a;
 	float t = fract(w) / u_surf[4].w;
-	if (t > 1.0) {
+	if (t > 1.0 || harbor >= 0.99) {
 		return 0.0;
 	}
 	float n = floor(w);
@@ -89,7 +92,7 @@ float Surf_Breaker(vec2 q, float d, float w)
 	float reach = u_surf[6].z * max(0.55 + 0.6 * some + 0.22 * web.y, 0.05) * (0.35 + 0.65 * smoothstep(0.0, 0.45, t));
 	float width = 1.25 * max(1.0 - d / reach, 0.0) * (1.0 - 0.55 * smoothstep(0.25, 1.0, t));
 	float burst = min(1.6 * smoothstep(0.0, 0.10, t) * (1.0 - smoothstep(0.35, 1.0, t)), 1.0);
-	return u_surf[6].w * burst * Surf_Threads(web.x, width) * min(0.85 + 0.3 * web.y, 1.0);
+	return (1.0 - harbor) * u_surf[6].w * burst * Surf_Threads(web.x, width) * min(0.85 + 0.3 * web.y, 1.0);
 }
 
 /*

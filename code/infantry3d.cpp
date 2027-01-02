@@ -26,6 +26,7 @@
 #include "gpusprite.h"
 #include "gputerrain.h"
 #include "barracksdoor.h"
+#include "building3d.h"
 #include "carrierwalk.h"
 #include "handstairs.h"
 #include "horde.h"
@@ -240,8 +241,9 @@ double Find_Place(InfantryClass const & unit, SoldierFeet::Ask & feet)
 	feet.Y = -double(drawn.Y) / LEPTONS_PER_UNIT - rest_y;
 	feet.EndX = feet.X + double(at.X - drawn.X) / LEPTONS_PER_UNIT;
 	feet.EndY = feet.Y - double(at.Y - drawn.Y) / LEPTONS_PER_UNIT;
-	feet.Level = unit.IsOnBridge || HullGround::Is_Level(drawn, FEET_REACH);
-	return double(drawn.Z) + HullGround::Lift(unit, drawn);
+	bool const in_tube = unit.CurrentTube != -1;
+	feet.Level = in_tube || unit.IsOnBridge || HullGround::Is_Level(drawn, FEET_REACH);
+	return in_tube ? double(drawn.Z) : (double(drawn.Z) + HullGround::Lift(unit, drawn));
 }
 
 // The light a sprite of these house colours would have here, the colours themselves and the hour's shadow.
@@ -289,7 +291,9 @@ bool Has_Resident_Model(InfantryClass const & unit)
 
 bool Is_Coming(InfantryClass const & unit)
 {
-	if (!Can_Draw() || GpuSprite_Ghost_Open() || unit.CurrentTube != -1 || unit.Doing == DO_STRUGGLE || !unit.Class || unit.Class->IsDoggie) return false;
+	if (!Can_Draw() || GpuSprite_Ghost_Open()
+		|| !HiddenOutlineLogic::Allows_Tunnel_3D(unit.CurrentTube != -1, GpuSprite_Hidden_Outline_Open())
+		|| unit.Doing == DO_STRUGGLE || !unit.Class || unit.Class->IsDoggie) return false;
 	auto const * type = unit.Shown_Class();
 	auto const * house = unit.Shown_House();
 	return type && house && !type->IsDoggie && GpuMesh_Is_Coming((std::string("INF_") + Model(*type, unit, house)).c_str());
@@ -518,7 +522,10 @@ bool Pack_Shown(InfantryClass const & unit, PackShown & pack)
 
 bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brightness, int height_agl, int glide_height)
 {
-	if (!Can_Draw() || GpuSprite_Ghost_Open() || unit.CurrentTube != -1 || unit.Doing == DO_STRUGGLE || unit.Class->IsDoggie) return false;
+	bool const in_tube = unit.CurrentTube != -1;
+	if (!Can_Draw() || GpuSprite_Ghost_Open()
+		|| !HiddenOutlineLogic::Allows_Tunnel_3D(in_tube, GpuSprite_Hidden_Outline_Open())
+		|| unit.Doing == DO_STRUGGLE || unit.Class->IsDoggie) return false;
 	auto const type = unit.Shown_Class();
 	auto const house = unit.Shown_House();
 	if (!type || !house || type->IsDoggie || house->Scheme < 0 || house->Scheme >= ColorSchemes.Count()) return false;
@@ -539,17 +546,26 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 	inst.ClipY0 = viewport.Y;
 	inst.ClipX1 = viewport.X + viewport.Width;
 	inst.ClipY1 = viewport.Y + viewport.Height;
-	inst.ZAdjust = unit.Get_Z_Adjust();
+	inst.ZAdjust = unit.Get_Z_Adjust() + (in_tube ? GPU_OUTLINE_ONLY_TUNNEL : 0);
 	HandStairs::Shift stairs;
 	float appears = 0.0f;
 	CarrierWalk::Step ramp;
-	bool const walks = CarrierWalk::Walks(unit, ramp);
+	bool const walks = !in_tube && CarrierWalk::Walks(unit, ramp);
 	if (walks) {
 		stairs = ramp.Shift;
 		appears = (ramp.Shows < 1.0f) ? std::max(ramp.Shows, 0.002f) : 0.0f;
 		if (ramp.Aboard) inst.ZAdjust = ramp.ZAdjust;
 	}
-	if (walks || HandStairs::Climbs(unit, stairs) || BarracksDoor::Leaves(unit, stairs, appears)) {
+	bool const barracks_exit = !in_tube && !walks && Building3D::Barracks_Exit_Leaves(unit, stairs, appears);
+	int stepped_y = point.Y;
+	if (barracks_exit) {
+		// infantry.cpp passes the unshifted draw point for Building3D::Barracks_Exit_Leaves, so apply full shift here.
+		inst.DrawX += stairs.X;
+		inst.DrawY += stairs.Y;
+		inst.ZAdjust += stairs.ZAdjust;
+		inst.LodDither = appears;
+		stepped_y += int(std::lround(stairs.Y));
+	} else if (!in_tube && (walks || HandStairs::Climbs(unit, stairs) || BarracksDoor::Leaves(unit, stairs, appears))) {
 		// The point has come in whole pixels.
 		inst.DrawX += stairs.X - std::round(stairs.X);
 		inst.DrawY += stairs.Y - std::round(stairs.Y);
@@ -557,9 +573,9 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		inst.LodDither = appears;
 		if (ramp.Over > 0.0f) inst.ClipY0 = std::max(inst.ClipY0, int(std::lround(inst.DrawY - ramp.Over)));
 	}
-	inst.SteppedDepthKey = float(0x8000 + inst.ZAdjust - point.Y);
-	inst.Flies = unit.Class->IsJumpJet && height_agl > 0;
-	if (height_agl > 0) {
+	inst.SteppedDepthKey = float(0x8000 + inst.ZAdjust - stepped_y);
+	inst.Flies = !in_tube && unit.Class->IsJumpJet && height_agl > 0;
+	if (!in_tube && height_agl > 0) {
 		// Down to the ground under the place he is drawn at, or to the bridge there.
 		Coord const at = RenderInterp::Drawn_Place(unit);
 		int const deck = unit.HeightAGL - height_agl;
@@ -567,7 +583,13 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 	}
 	Set_Colours(inst, *drawer, unit.Apparent_Brightness(brightness));
 	StealthEngineClass::Model_Look(unit, inst);
-	inst.CastShadow = !inst.Card;
+	if (in_tube) {
+		inst.RevealOnly = true;
+		inst.RevealAlways = true;
+		inst.Card = false;
+		inst.CardDug = false;
+	}
+	inst.CastShadow = !in_tube && !inst.Card;
 	if (inst.CastShadow) {
 		Coord inf_at = unit.Render_Coord();
 		RenderInterp::Lerp(&unit, inf_at);
@@ -656,7 +678,7 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 	float const age = float(Frame - state.Shot) + alpha;
 	if (age >= 0.0f && age < 4.0f) {
 		recoil = 1.0f - age / 4.0f;
-		if (!inst.Card && state.Flame) inst.FlameAge = age / 2.0f;
+		if (!in_tube && !inst.Card && state.Flame) inst.FlameAge = age / 2.0f;
 	}
 	inst.FlameSeed = float((unit.Fetch_ID() ^ state.Shot) & 255) / 256.0f;
 
@@ -716,7 +738,7 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		state.ShownPose = shown_pose;
 		state.HasPose = true;
 		recoil = float(act.Recoil);
-		inst.FlameAge = (!inst.Card && state.Flame) ? float(act.Flame) : -1.0f;
+		inst.FlameAge = (!in_tube && !inst.Card && state.Flame) ? float(act.Flame) : -1.0f;
 		float const twist = float(act.Twist);
 
 		float const breathe_phase = gait.Breath_Phase(now);
@@ -737,8 +759,8 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		}
 		double const stands = (act.Feet.How != SoldierFeet::Way::OFF) ? Find_Place(unit, act.Feet) : 0.0;
 		bool const on_bridge = unit.IsOnBridge;
-		SoldierFeet::Place(state.Look.Feet, *clips, act.Feet, [on_bridge, stands](double x, double y) {
-			return Vehicle3D::Foot_Height(on_bridge, x, y, stands) - stands / LEPTONS_PER_UNIT;
+		SoldierFeet::Place(state.Look.Feet, *clips, act.Feet, [on_bridge, stands, in_tube](double x, double y) {
+			return in_tube ? 0.0 : (Vehicle3D::Foot_Height(on_bridge, x, y, stands) - stands / LEPTONS_PER_UNIT);
 		}, clip_parts);
 		inst.Parts = clip_parts;
 		inst.PartsLeftOut = hide_mask;
@@ -773,9 +795,13 @@ bool Draw(InfantryClass const & unit, Point2D point, Rect const & clip, int brig
 		pose.FireRecoil = recoil;
 	}
 
-	bool const horde = Horde::Is_Horde(house) && SpriteFx_Tag_Horde(unit);
+	bool const horde = !in_tube && Horde::Is_Horde(house) && SpriteFx_Tag_Horde(unit);
 	GpuMeshShown shown;
 	bool const drawn = GpuMesh_Add_Instance(inst, &shown);
+	if (in_tube) {
+		SpriteFx_Clear(horde);
+		return drawn;
+	}
 	if (drawn) Action_Spot_Note(unit, inst);
 	SpriteFx_Clear(horde);
 	int const weapon = (clips != nullptr && clips->IsSkinned) ? int(INS_WEAPON) : int(IN_WEAPON);

@@ -114,6 +114,7 @@
 #include "wallsight.h"
 #include "tibflora.h"
 #include "tracker.h"
+#include "treeburn.h"
 #include "treelift.h"
 #include "warhead.h"
 
@@ -669,7 +670,12 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		**	GPU world view: an object that has a model is one in every state (treemesh.h). Its signals alone are still lit in the picture.
 		*/
 		bool mesh_drawn = false;
-		float mesh_front = 0.0f;		// How much nearer than its upright picture the model comes, depth keys.
+		float mesh_horiz_rows = 0.0f;	// Nearest horizontal forward reach of the 3D tree mesh, screen rows.
+		float mesh_foot_x = 0.0f;
+		float mesh_foot_y = 0.0f;
+		int mesh_zadjust = 0;
+		float mesh_burn[8] = {};
+		bool has_mesh_burn = false;
 		TreeMesh::Model model;
 		if (!is_signal && GpuSprite_Skip_Cpu && GpuTerrain_World_View_Active() && !GpuSprite_Ghost_Open() && GpuMesh_Has_Room()
 			&& GpuMesh_Remaining_Room() > TreeMesh::ROOM_FOR_OTHERS && TreeMesh::Find(*Class, picture_form, model)) {
@@ -711,12 +717,12 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			}
 			// What is hit loses leaves, and what burns loses them as far as the fire has come.
 			plant.TreeStress = std::clamp(plant.TreeStress + ((Strength < 2) ? 1.0f : 0.5f * float(1.0 - Get_Health_Ratio())), 0.0f, 1.0f);
-			float burn[8];
-			if (ShaderFX::Tree_Burn_Look(*this, burn)) {
-				float const burnt = std::clamp(burn[4] / std::max(burn[6], 1.0f), 0.0f, 1.0f);
+			if (ShaderFX::Tree_Burn_Look(*this, mesh_burn)) {
+				has_mesh_burn = true;
+				float const burnt = std::clamp(mesh_burn[4] / std::max(mesh_burn[6], 1.0f), 0.0f, 1.0f);
 				plant.TreeStress = std::max(plant.TreeStress, burnt);
 				plant.Burnt = 1.2f * burnt;
-				plant.BurntSeed = burn[1] - std::floor(burn[1]);
+				plant.BurntSeed = mesh_burn[1] - std::floor(mesh_burn[1]);
 			}
 
 			if (is_living) {
@@ -735,22 +741,40 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				return;
 			}
 			if (mesh_drawn && IsOnFire) {
-				mesh_front = GpuMesh_Front(plant.Name, &root, 1u);
+				float wider = 1.0f, taller = 1.0f;
+				TreeMesh::Breath(*Class, int(cell.X), int(cell.Y), wider, taller);
+				GpuMeshPose::Mat34 posed = root;
+				for (int r = 0; r < 3; ++r) {
+					posed.M[r * 4 + 0] *= wider;
+					posed.M[r * 4 + 1] *= wider;
+					posed.M[r * 4 + 2] *= taller;
+				}
+				GpuMesh_Outline(plant.Name, [&](int node, float const (&pt)[3]) {
+					if (node != 0) {
+						return;
+					}
+					float wx = 0.0f, wy = 0.0f, wz = 0.0f;
+					posed.Transform_Point(pt[0], pt[1], pt[2], wx, wy, wz);
+					mesh_horiz_rows = std::max(mesh_horiz_rows, 0.5f * GpuMeshPose::INV_SQRT2 * (wx - wy));
+				});
+				mesh_foot_x = plant.DrawX;
+				mesh_foot_y = plant.DrawY;
+				mesh_zadjust = plant.ZAdjust;
 			}
 		} else if (Tiberium3D::Is_Large_Crystal(*Class) && !IsCrumbling && !IsOnFire && Strength >= 2
 			&& Tiberium3D::Draw_Monolith(cellptr, point - Point2D(0, lift), cliprect, zadjust - Class->Draw_Fudge() / 3 - 1)) {
 			return;
 		}
 
+		bool const flames_only = mesh_drawn && IsOnFire;		// They come from the picture, whose body is not drawn.
 		ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA);
-		if (!Is_Animating() || (is_living && GpuSprite_Skip_Cpu)) {
+		if (!Is_Animating() || (is_living && GpuSprite_Skip_Cpu) || flames_only || (IsOnFire && GpuSprite_Skip_Cpu)) {
 			flags = ShapeFlags_Type(flags | SHAPE_ZWRITE);
 		}
 		/*
 		**	GPU world view: living trees sway (spritefx.cpp). The tag covers the tree sprite only; its shadow
 		**	is a separate, untagged draw. Not while crumbling, dying or animating.
 		*/
-		bool const flames_only = mesh_drawn && IsOnFire;		// They come from the picture, whose body is not drawn.
 		bool const is_picture = !mesh_drawn || flames_only;
 		bool const fx = is_picture && !is_signal && !is_living && Strength >= 2 && !IsCrumbling && !Class->IsAnimated && !Is_Animating()
 			&& SpriteFx_Tag_Foliage(*Class, int(cell.X), int(cell.Y));
@@ -804,7 +828,13 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			draw_z -= lift_over + (is_overhead_span ? 8 : 5);
 		}
 		if (flames_only) {
-			draw_z = zadjust - std::max(12, 1 + std::min(int(std::ceil(mesh_front)), 24));		// In front of the model.
+			float const mesh_pull = TreeBurn::Mesh_Horiz_Pull(mesh_horiz_rows);
+			draw_z = zadjust - std::max(12, int(std::ceil(mesh_pull)));
+			if (damage_look && has_mesh_burn) {
+				mesh_burn[7] = TreeBurn::Upright_Key0(mesh_foot_y, float(mesh_zadjust));
+				float const span[4] = { mesh_foot_x, mesh_pull, 1.0f, 0.0f };
+				GpuSprite_Set_Damage(mesh_burn, -1.0f, 0.0f, span);
+			}
 			GpuSprite_Set_Flames_Only(true);
 		}
 		if (is_picture) {

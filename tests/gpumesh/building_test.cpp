@@ -950,6 +950,143 @@ void Test_Plug_Placement(void)
 	}
 }
 
+void Test_Scale_And_Barracks_Exit(void)
+{
+	using namespace GpuMeshBuilding;
+
+	// 1. Manifest Scale= parsing, clamping, and fallback defaults.
+	{
+		char const * const ini =
+			"[GAPILE]\n"
+			"OffsetX=0.0000\n"
+			"OffsetY=16.8000\n"
+			"Scale=1.2000\n"
+			"Body100=GAPILE.TSM\n"
+			"[DEFAULT]\n"
+			"Body100=GAPOWR.TSM\n"
+			"[TINY]\n"
+			"Scale=0.05\n"
+			"[HUGE]\n"
+			"Scale=9.5\n"
+			"[ZERO]\n"
+			"Scale=0\n"
+			"[NEG]\n"
+			"Scale=-1.5\n";
+		auto const entries = Parse_Manifest_Text(ini);
+		Check(entries.size() == 6u, "parsed 6 scale manifest sections");
+		if (entries.size() == 6u) {
+			Check_Near(entries[0].Scale, 1.2f, 1.0e-5f, "GAPILE manifest Scale=1.2");
+			Check_Near(entries[0].OffsetY, 16.8f, 1.0e-5f, "GAPILE manifest OffsetY=16.8");
+			Check_Near(entries[1].Scale, 1.0f, 1.0e-5f, "omitted Scale defaults to 1.0");
+			Check_Near(entries[2].Scale, 0.25f, 1.0e-5f, "Scale below minimum clamps to 0.25");
+			Check_Near(entries[3].Scale, 4.0f, 1.0e-5f, "Scale above maximum clamps to 4.0");
+			Check_Near(entries[4].Scale, 1.0f, 1.0e-5f, "Scale=0 falls back to 1.0");
+			Check_Near(entries[5].Scale, 1.0f, 1.0e-5f, "negative Scale falls back to 1.0");
+		}
+	}
+
+	// 2. Scale_World_Nodes scales all 3x4 entries uniformly while preserving unit normals after renormalization.
+	{
+		GpuMeshPose::Mat34 nodes[2] = { GpuMeshPose::Mat34::Identity(), GpuMeshPose::Mat34::RotZ(0.75f) };
+		nodes[1].M[3] = 5.0f;
+		nodes[1].M[7] = -10.0f;
+		nodes[1].M[11] = 2.5f;
+		Scale_World_Nodes(nodes, 2, 1.2f);
+		Check_Near(nodes[0].M[0], 1.2f, 1.0e-5f, "scaled identity X");
+		Check_Near(nodes[0].M[5], 1.2f, 1.0e-5f, "scaled identity Y");
+		Check_Near(nodes[0].M[10], 1.2f, 1.0e-5f, "scaled identity Z");
+		Check_Near(nodes[1].M[3], 6.0f, 1.0e-5f, "scaled translation X");
+		Check_Near(nodes[1].M[7], -12.0f, 1.0e-5f, "scaled translation Y");
+		Check_Near(nodes[1].M[11], 3.0f, 1.0e-5f, "scaled translation Z");
+		float const rx = nodes[1].M[0] * 0.6f + nodes[1].M[1] * 0.8f;
+		float const ry = nodes[1].M[4] * 0.6f + nodes[1].M[5] * 0.8f;
+		Check_Near(std::sqrt(rx * rx + ry * ry), 1.2f, 1.0e-5f, "uniform scale preserves normal angle");
+
+		// Scale_Lamp_Radius scales geometric radii but leaves 1-based LIGHT indices untouched.
+		Check_Near(Scale_Lamp_Radius(BuildingLamp::LENS, 1.05f, 1.2f), 1.26f, 1.0e-5f, "LENS radius scales with model");
+		Check_Near(Scale_Lamp_Radius(BuildingLamp::PAINT, 1.25f, 1.2f), 1.50f, 1.0e-5f, "PAINT radius scales with model");
+		Check_Near(Scale_Lamp_Radius(BuildingLamp::LIGHT, 3.0f, 1.2f), 3.0f, 1.0e-5f, "LIGHT index stays untouched");
+	}
+
+	// 3. GdiBarracksExit origin/spawn mapping and Hand-of-Nod-style rising emergence path.
+	{
+		float ox = 0.0f, oy = 0.0f, ax = 0.0f, ay = 0.0f;
+		GdiBarracksExit::Origin_In_Cells(0.0f, 18.0f, ox, oy);
+		Check_Near(ox, 0.75f, 1.0e-5f, "Origin_In_Cells(0,18) cx");
+		Check_Near(oy, 0.75f, 1.0e-5f, "Origin_In_Cells(0,18) cy");
+		GdiBarracksExit::Appears_In_Model(0.0f, 18.0f, ax, ay);
+		Check_Near(ax, 16.9706f, 1.0e-3f, "Appears_In_Model(0,18) matches stock APPEARS_X");
+		Check_Near(ay, -33.9411f, 1.0e-3f, "Appears_In_Model(0,18) matches stock APPEARS_Y");
+
+		// OffsetY=16.8 keeps the 2x2 foundation center (1.0, 1.0) fixed when Scale=1.2.
+		GdiBarracksExit::Origin_In_Cells(0.0f, 16.8f, ox, oy);
+		Check_Near(ox, 0.70f, 1.0e-5f, "Origin_In_Cells(0,16.8) cx");
+		Check_Near(oy, 0.70f, 1.0e-5f, "Origin_In_Cells(0,16.8) cy");
+		GdiBarracksExit::Appears_In_Model(0.0f, 16.8f, ax, ay);
+		Check_Near(GdiBarracksExit::Through(1.2f), GdiBarracksExit::THROUGH_BASE * 1.2f, 1.0e-4f, "Through scales with model");
+
+		for (float const scale : { 1.0f, 1.2f }) {
+			float const off_y = (scale > 1.1f) ? 16.8f : 18.0f;
+			GdiBarracksExit::Appears_In_Model(0.0f, off_y, ax, ay);
+			float const rise_dist = (GdiBarracksExit::START_Y - GdiBarracksExit::RAMP_TOP) * scale;
+
+			// At spawn (walked = 0): centered on doorway inside parted doors, sunk below threshold.
+			auto const p0 = GdiBarracksExit::Comes_Out(ax, ay, ay, scale, 0.0f);
+			Check_Near(ax + p0.X, GdiBarracksExit::DOOR_X * scale, 1.0e-4f, "spawn sits on doorway centerline");
+			Check_Near(ay + p0.Y, GdiBarracksExit::START_Y * scale, 1.0e-4f, "spawn starts inside parted doors");
+			Check_Near(p0.Up, -GdiBarracksExit::DOWN_START * scale, 1.0e-4f, "spawn begins recessed below threshold");
+
+			// Monotonic rise across [0, rise_dist] reaching exact ramp-top slab height with C0 continuity.
+			float prev_up = p0.Up;
+			for (int step = 1; step <= 40; ++step) {
+				float const w = rise_dist * float(step) / 40.0f;
+				auto const p = GdiBarracksExit::Comes_Out(ax + w * 0.333f, ay - w, ay, scale, 0.0f);
+				Check(p.Up >= prev_up - 1.0e-5f, "rising emergence climbs monotonically");
+				prev_up = p.Up;
+			}
+			Check_Near(prev_up, GdiBarracksExit::SLAB * scale, 1.0e-4f, "reaches exact slab top at RAMP_TOP");
+			auto const just_past = GdiBarracksExit::Comes_Out(ax + (rise_dist + 0.01f) * 0.333f, ay - (rise_dist + 0.01f), ay, scale, 0.0f);
+			Check_Near(just_past.Up, GdiBarracksExit::SLAB * scale, 0.01f, "continuous across RAMP_TOP transition");
+
+			// On exposed ramp: stays on top of concrete slab (0 <= Up <= slab).
+			float const mid_ramp_w = rise_dist + 3.0f;
+			auto const pm = GdiBarracksExit::Comes_Out(ax + mid_ramp_w * 0.333f, ay - mid_ramp_w, ay, scale, 0.0f);
+			Check(pm.Up > 0.0f && pm.Up <= GdiBarracksExit::SLAB * scale + 1.0e-4f, "walks on top of exposed concrete ramp");
+
+			// Fully converged back onto simulation path before exit cell center (25.46 mesh units).
+			auto const done = GdiBarracksExit::Comes_Out(ax + 8.485f, ay - 25.456f, ay, scale, 0.0f);
+			Check_Near(done.X, 0.0f, 1.0e-5f, "converged X before exit cell center");
+			Check_Near(done.Y, 0.0f, 1.0e-5f, "converged Y before exit cell center");
+			Check_Near(done.Up, 0.0f, 1.0e-5f, "converged Up before exit cell center");
+			Check_Near(done.Turn, 0.0f, 1.0e-5f, "converged Turn before exit cell center");
+
+			// Blocked soldier smoothly returns to simulation path at late >= 1.0 even while walked == 0.
+			auto const late_done = GdiBarracksExit::Comes_Out(ax, ay, ay, scale, 1.0f);
+			Check_Near(late_done.X, 0.0f, 1.0e-5f, "late fallback zeroes X");
+			Check_Near(late_done.Y, 0.0f, 1.0e-5f, "late fallback zeroes Y");
+			Check_Near(late_done.Up, 0.0f, 1.0e-5f, "late fallback zeroes Up");
+			Check_Near(late_done.Turn, 0.0f, 1.0e-5f, "late fallback zeroes Turn");
+		}
+	}
+
+	// 4. Verify engine source wiring across building3d.cpp, building.cpp, and infantry3d.cpp.
+	{
+		auto read_src = [](char const * rel) {
+			std::ifstream f(Source_Root() + rel, std::ios::binary);
+			return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		};
+		std::string const b3d = read_src("/code/building3d.cpp");
+		std::string const bld = read_src("/code/building.cpp");
+		std::string const inf = read_src("/code/infantry3d.cpp");
+		Check(b3d.find("GpuMeshBuilding::Scale_World_Nodes(") != std::string::npos, "building3d.cpp applies Scale_World_Nodes");
+		Check(b3d.find("GpuMeshBuilding::Scale_Lamp_Radius(") != std::string::npos, "building3d.cpp scales lamp radii");
+		Check(b3d.find("Building3D::Note_Barracks_Exit(") != std::string::npos, "building3d.cpp defines Note_Barracks_Exit");
+		Check(b3d.find("Building3D::Barracks_Exit_Leaves(") != std::string::npos, "building3d.cpp defines Barracks_Exit_Leaves");
+		Check(bld.find("Building3D::Note_Barracks_Exit(") != std::string::npos, "building.cpp routes GDI barracks exit to Note_Barracks_Exit");
+		Check(inf.find("Building3D::Barracks_Exit_Leaves(") != std::string::npos, "infantry3d.cpp applies Barracks_Exit_Leaves");
+	}
+}
+
 }	// namespace
 
 int Building_Tests(void)
@@ -970,6 +1107,7 @@ int Building_Tests(void)
 	Test_Building_Tsm_Parse();
 	Test_Naairc_Overlay();
 	Test_Plug_Placement();
+	Test_Scale_And_Barracks_Exit();
 	{
 		using namespace GpuMeshBuilding;
 		float ox = 0.0f, oy = 0.0f;

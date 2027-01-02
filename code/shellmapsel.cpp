@@ -19,6 +19,7 @@
 #include "_mixfile.h"
 #include "_pk.h"
 #include "_surface.h"
+#include "accessoptions.h"
 #include "addon.h"
 #include "ccfile.h"
 #include "ccini.h"
@@ -58,6 +59,7 @@
 #include "worlddom.h"
 #include "xsurface.h"
 #include "bgfxbackend.h"
+#include "holocampaignmap.h"
 #include "holodome.h"
 #include "holotour.h"
 #include "msgloop.h"
@@ -571,136 +573,12 @@ struct ChoiceType
 
 
 /*
-**	The original map-selection screens, georeferenced: Shell\CAMPAIGNMAP.TXT, written by
-**	modernization\tools\mapsel\extract_mapsel.py. Each stage holds the GDI and Nod
-**	territory, the selectable regions by click map colour, and where each reticle stood.
+**	The original map-selection screens, georeferenced: Shell\CAMPAIGNMAP.TXT, shared through
+**	HoloCampaignMap::Load_Cached() so opening the operations map incurs zero duplicate disk I/O.
 */
-struct GeoRingType
-{
-	char Layer = 0;				// 'G', 'N' or 'T'.
-	int Key = -1;				// For a target region, its click map colour.
-	std::vector<float> Points;	// lat, lon pairs.
-};
-
-
-struct GeoTargetType
-{
-	int Key = -1;
-	double Lat = 0.0;
-	double Lon = 0.0;
-	std::string Leads;			// The stage the selection leads to.
-};
-
-
-struct GeoStageType
-{
-	std::string Label;
-	std::string Movie;
-	int FitKm = 0;
-	std::vector<GeoRingType> Rings;
-	std::vector<GeoTargetType> Targets;
-
-	GeoTargetType const * Target_Leading_To(std::string const & label) const
-	{
-		for (GeoTargetType const & target : Targets) {
-			if (_stricmp(target.Leads.c_str(), label.c_str()) == 0) return(&target);
-		}
-		return(nullptr);
-	}
-
-	GeoTargetType const * Target_Key(int key) const
-	{
-		for (GeoTargetType const & target : Targets) {
-			if (target.Key == key) return(&target);
-		}
-		return(nullptr);
-	}
-};
-
-
-std::vector<GeoStageType> Load_Campaign_Map(void)
-{
-	std::vector<GeoStageType> stages;
-
-	wchar_t path[MAX_PATH * 2];
-	GetModuleFileNameW(NULL, path, MAX_PATH);
-	wchar_t * slash = wcsrchr(path, L'\\');
-	if (slash != nullptr) slash[1] = L'\0'; else path[0] = L'\0';
-	wcscat(path, L"Shell\\CAMPAIGNMAP.TXT");
-	FILE * file = _wfopen(path, L"rb");
-	if (file == nullptr) {
-		DebugString("MapSelect: Shell\\CAMPAIGNMAP.TXT is missing; no territories\n");
-		return(stages);
-	}
-	std::string text;
-	char buffer[65536];
-	size_t got = 0;
-	while ((got = fread(buffer, 1, sizeof(buffer), file)) > 0) text.append(buffer, got);
-	fclose(file);
-
-	size_t at = 0;
-	while (at < text.size()) {
-		size_t end = text.find('\n', at);
-		if (end == std::string::npos) end = text.size();
-		std::string line = text.substr(at, end - at);
-		at = end + 1;
-		if (!line.empty() && line.back() == '\r') line.pop_back();
-		if (line.empty() || line[0] == '#') continue;
-
-		char const * cursor = line.c_str();
-		char word[64] = "";
-		int used = 0;
-		if (sscanf(cursor, "%63s%n", word, &used) != 1) continue;
-		cursor += used;
-
-		if (strcmp(word, "stage") == 0) {
-			char label[64] = "";
-			char movie[64] = "";
-			sscanf(cursor, "%63s %63s", label, movie);
-			stages.emplace_back();
-			stages.back().Label = label;
-			stages.back().Movie = movie;
-		} else if (stages.empty()) {
-			continue;
-		} else if (strcmp(word, "fit") == 0) {
-			sscanf(cursor, "%d", &stages.back().FitKm);
-		} else if (strcmp(word, "target") == 0) {
-			GeoTargetType target;
-			char leads[64] = "";
-			if (sscanf(cursor, "%d %lf %lf %63s", &target.Key, &target.Lat, &target.Lon, leads) >= 3) {
-				target.Leads = leads;
-				stages.back().Targets.push_back(target);
-			}
-		} else if (strcmp(word, "ring") == 0) {
-			char layer[16] = "";
-			if (sscanf(cursor, "%15s%n", layer, &used) != 1) continue;
-			cursor += used;
-			GeoRingType ring;
-			ring.Layer = layer[0];
-			if (ring.Layer == 'T') ring.Key = atoi(layer + 1);
-			while (*cursor != '\0') {
-				char * next = nullptr;
-				float value = strtof(cursor, &next);
-				if (next == cursor) break;
-				ring.Points.push_back(value);
-				cursor = next;
-			}
-			if (ring.Points.size() >= 6 && (ring.Points.size() & 1) == 0) {
-				stages.back().Rings.push_back(std::move(ring));
-			}
-		}
-	}
-	return(stages);
-}
-
-
-GeoStageType const * Find_Geo(std::vector<GeoStageType> const & stages, std::string const & label)
-{
-	for (GeoStageType const & stage : stages) {
-		if (_stricmp(stage.Label.c_str(), label.c_str()) == 0) return(&stage);
-	}
-	return(nullptr);
-}
+using GeoRingType = HoloCampaignMap::RingType;
+using GeoTargetType = HoloCampaignMap::TargetType;
+using GeoStageType = HoloCampaignMap::StageType;
 
 
 /*
@@ -875,16 +753,25 @@ void Locate(PlaceType & place)
 		}
 	}
 
-	// Mods and corrections: Shell\MISSIONMAP.INI [Locations] Map=lat,lon,Place
-	wchar_t path[MAX_PATH * 2];
-	GetModuleFileNameW(NULL, path, MAX_PATH);
-	wchar_t * slash = wcsrchr(path, L'\\');
-	if (slash != nullptr) slash[1] = L'\0'; else path[0] = L'\0';
-	wcscat(path, L"Shell\\MISSIONMAP.INI");
+	// Mods and corrections: Shell\MISSIONMAP.INI [Locations] Map=lat,lon,Place (probe file once).
+	struct MissionMapIniCache {
+		wchar_t Path[MAX_PATH * 2] = {};
+		bool Present = false;
+		MissionMapIniCache(void)
+		{
+			GetModuleFileNameW(NULL, Path, MAX_PATH);
+			wchar_t * slash = wcsrchr(Path, L'\\');
+			if (slash != nullptr) slash[1] = L'\0'; else Path[0] = L'\0';
+			wcscat(Path, L"Shell\\MISSIONMAP.INI");
+			Present = GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES;
+		}
+	};
+	static MissionMapIniCache const ini_cache;
+	if (!ini_cache.Present) return;
 	wchar_t key[64];
 	MultiByteToWideChar(CP_ACP, 0, place.Map.c_str(), -1, key, 64);
 	wchar_t value[256] = L"";
-	if (GetPrivateProfileStringW(L"Locations", key, L"", value, 256, path) > 0) {
+	if (GetPrivateProfileStringW(L"Locations", key, L"", value, 256, ini_cache.Path) > 0) {
 		double lat = 0.0;
 		double lon = 0.0;
 		wchar_t where[200] = L"";
@@ -1075,6 +962,14 @@ class EarthViewClass : public ShellScreenClass
 		bool HaveVec = false;
 		std::vector<EdgeType> FrameEdges;
 		std::vector<SegType> FrameSegs;
+		// Cached vector land+ink mask (low byte = land, high byte = ink) keyed on view only,
+		// so hover/selection/sweep redraws skip Build_Vector_Frame, Fill_Rows and Stroke_Rows.
+		std::vector<uint16_t> EarthMask;
+		CameraType EarthMaskCamera;
+		int EarthMaskWidth = 0;
+		int EarthMaskHeight = 0;
+		int EarthMaskEqual = -1;
+		double EarthMaskMeridian = 0.0;
 
 		// 0 plate carree; 1 Equal Earth on EqualMeridian; 2 Equal Earth on the camera's meridian (test pictures only).
 		int EqualMode = 0;
@@ -1122,13 +1017,24 @@ class MapSelectScreenClass : public EarthViewClass
 		DWORD TickNow = 0;			// the time the last Tick was given
 		DWORD LandedAt = 0;			// test only: when Poll first found the flight landed
 		double HoloZoom = 1.55;
+		double DefaultHoloZoom = 1.55;
 		bool GlobeDrag = false;
 		bool UserAimed = false;
 		bool PendingConfirm = false;
 		float DragLastX = 0.0f;
 		float DragLastY = 0.0f;
 		float DragMoved = 0.0f;
+		int GlobeHover = -1;			// immediate target index under pointer (0-cost GPU highlight)
+		int PendingGlobeHover = -1;
+		DWORD GlobeHoverSince = 0;
 		std::string BriefSpriteKey;
+		HoloRectType BriefCursorRect = {};
+		bool BriefCursorVisible = false;
+		unsigned BriefCursorRgb = 0;
+		int BriefPlacedFocus = -1;
+		bool BriefPlacedSettled = false;
+		float StatusIconX = 0.0f;
+		float StatusIconY = 0.0f;
 		// The briefing card set for the whole width of the map, for half of it and for the panel on the right.
 		struct BriefCardType {float Width = 0, Height = 0, Size = 30, Lead = 42; std::vector<std::string> Lines;};
 		enum {BRIEF_WIDE, BRIEF_HALF, BRIEF_PANEL, BRIEF_CARDS};
@@ -1198,8 +1104,7 @@ class MapSelectScreenClass : public EarthViewClass
 		DWORD VoiceAt;
 
 		// The original screens: this stage's and the last one's territory, swept from one to
-		// the other outward from the mission just won.
-		std::vector<GeoStageType> Geo;
+		// the other outward from the mission just won (borrowed from HoloCampaignMap::Load_Cached()).
 		GeoStageType const * NowGeo;
 		GeoStageType const * WasGeo;
 		double SweepMax;
@@ -1234,7 +1139,6 @@ MapSelectScreenClass::MapSelectScreenClass(ScenarioClass * scenario, MapChoice &
 	VoiceHandle(-1),
 	VoiceQueued(nullptr),
 	VoiceAt(0),
-	Geo(),
 	NowGeo(nullptr),
 	WasGeo(nullptr),
 	SweepMax(0.0),
@@ -1285,15 +1189,14 @@ MapSelectScreenClass::MapSelectScreenClass(ScenarioClass * scenario, MapChoice &
 	}
 
 	// Where the original screens put a mission, it goes there: the reticle of the stage it
-	// was chosen from, georeferenced.
-	Geo = Load_Campaign_Map();
+	// was chosen from, georeferenced (shared cached parse with HoloShellClass).
 	if (!PathLabels.empty()) {
-		NowGeo = Find_Geo(Geo, PathLabels.back());
-		WasGeo = Find_Geo(Geo, Stage_Before(PathLabels.back()));
+		NowGeo = HoloCampaignMap::Find_Stage(PathLabels.back());
+		WasGeo = HoloCampaignMap::Find_Stage(Stage_Before(PathLabels.back()));
 	}
 	for (PlaceType & place : Trail) {
 		if (place.Stage.empty()) continue;
-		GeoStageType const * from = Find_Geo(Geo, Stage_Before(place.Stage));
+		GeoStageType const * from = HoloCampaignMap::Find_Stage(Stage_Before(place.Stage));
 		GeoTargetType const * target = from != nullptr ? from->Target_Leading_To(place.Stage) : nullptr;
 		if (target != nullptr) {
 			place.Lat = target->Lat;
@@ -1512,7 +1415,7 @@ int MapSelectScreenClass::Target_At(float x, float y) const
 		HoloShellClass & holo = HoloShellClass::Get();
 		HoloDome::DomeType const & dome = holo.Dome();
 		int best = -1;
-		float best_d2 = 64.0f * 64.0f;
+		float best_d2 = 72.0f * 72.0f;
 		int const limit = std::min(Revealed, (int)Choices.size());
 		for (int index = 0; index < limit; index++) {
 			HoloDome::PointType const p = HoloDome::Project(dome, Choices[index].Where.Lat, Choices[index].Where.Lon);
@@ -1689,13 +1592,18 @@ void MapSelectScreenClass::Start_Flight(bool sound)
 	FlightTime = (DWORD)std::lround(1000.0 * OpsMapDress::Flight_Seconds(distance, From.Zoom, To.Zoom));
 	PlotTime = 520 + 200 * (DWORD)Choices.size();
 	UserAimed = false;
+	GlobeHover = -1;
+	PendingGlobeHover = -1;
 	BriefSpriteKey.clear();
+	BriefPlacedFocus = -1;
+	BriefPlacedSettled = false;
 	if (Holo_Page()) {
 		double max_span_deg = 0.0;
 		for (PlaceType const * place : targets) {
 			max_span_deg = std::max(max_span_deg, Arc_Degrees(To.Lat, To.Lon, place->Lat, place->Lon));
 		}
-		HoloZoom = std::clamp(2.15 - max_span_deg * 0.018, 1.25, 1.95);
+		DefaultHoloZoom = std::clamp(2.05 - max_span_deg * 0.020, 1.15, 1.85);
+		HoloZoom = DefaultHoloZoom;
 		HoloShellClass::Get().Aim(From.Lat, From.Lon);
 	}
 	if (sound) Play_Sound("Overlay");
@@ -1811,6 +1719,8 @@ void MapSelectScreenClass::Select(int index, bool sound)
 	if (Holo_Page() && Landed) {
 		UserAimed = false;
 		BriefSpriteKey.clear();
+		BriefPlacedFocus = -1;
+		BriefPlacedSettled = false;
 	}
 	Dirty = true;
 	if (sound) Play_Sound("EnterRegion");
@@ -1861,17 +1771,24 @@ bool MapSelectScreenClass::Tick(DWORD now)
 				DragMoved += std::fabs(dx) + std::fabs(dy);
 				DragLastX = MouseX;
 				DragLastY = MouseY;
+				if (!UserAimed) Dirty = true;
 				UserAimed = true;
+				BriefPlacedSettled = false;
 			}
 		} else {
 			GlobeDrag = false;
-			if (DragMoved < 10.0f && Landed) {
-				int const target = Target_At(MouseX, MouseY);
-				if (target >= 0) {
-					if (target == Selected) {
-						PendingConfirm = true;
-					} else {
-						Select(target, true);
+			if (DragMoved < 10.0f) {
+				if (!Landed) {
+					Finish_Flight();
+					Dirty = true;
+				} else {
+					int const target = Target_At(MouseX, MouseY);
+					if (target >= 0) {
+						if (target == Selected) {
+							PendingConfirm = true;
+						} else {
+							Select(target, true);
+						}
 					}
 				}
 			}
@@ -1882,8 +1799,23 @@ bool MapSelectScreenClass::Tick(DWORD now)
 	if (Landed && !GlobeDrag && MouseX < LIST_X && MouseY > MAP_TOP && MouseY < MAP_BOTTOM) {
 		hover = Target_At(MouseX, MouseY);
 	}
-	bool changed = hover != HoverTarget;
-	HoverTarget = hover;
+	bool changed = false;
+	if (Holo_Page()) {
+		// Immediate GPU polygon highlight via GlobeHover; debounce sidebar/brief focus to avoid redraw churn.
+		GlobeHover = hover;
+		if (PendingGlobeHover != hover) {
+			PendingGlobeHover = hover;
+			GlobeHoverSince = now;
+		}
+		DWORD const settle_ms = hover < 0 ? 40u : 60u;
+		if (hover != HoverTarget && (now - GlobeHoverSince) >= settle_ms) {
+			HoverTarget = hover;
+			changed = true;
+		}
+	} else {
+		changed = hover != HoverTarget;
+		HoverTarget = hover;
+	}
 
 	DWORD elapsed = now - Start;
 	int const prev_revealed = Revealed;
@@ -1984,8 +1916,9 @@ unsigned MapSelectScreenClass::Target_Ink(ShellCanvasClass const & canvas) const
 
 unsigned MapSelectScreenClass::Earth_Target_Ink(bool holo, HoloPaletteType const & pal) const
 {
-	if (!GDI) return(Holo_Palette(true).Amber);
-	return(holo ? pal.Green : SHELL_GREEN);
+	(void)pal;
+	if (!GDI) return(HoloTour::Front_Ink(HoloTour::NOD));
+	return(holo ? HoloTour::Front_Ink(HoloTour::GDI) : SHELL_GREEN);
 }
 
 
@@ -1993,6 +1926,9 @@ void MapSelectScreenClass::Wheel(int id, int, int steps)
 {
 	if (Holo_Page() && id == HIT_GLOBE) {
 		HoloZoom = std::clamp(HoloZoom * (steps > 0 ? 1.12 : 0.89), 1.0, 2.4);
+		if (!UserAimed) Dirty = true;
+		UserAimed = true;
+		BriefPlacedSettled = false;
 	}
 }
 
@@ -2074,6 +2010,24 @@ int MapSelectScreenClass::Key(int code, int)
 			}
 			Play_Sound("Click");
 			return(Selected + 1);
+
+		case 'R':
+			if (Landed) {
+				Stop_Voice();
+				Start_Flight();
+			}
+			return(-1);
+
+		case 'O':
+		case VK_HOME:
+			if (Holo_Page()) {
+				UserAimed = false;
+				HoloZoom = DefaultHoloZoom;
+				BriefPlacedSettled = false;
+				HoloShellClass::Get().Aim(To.Lat, To.Lon);
+				Dirty = true;
+			}
+			return(-1);
 	}
 	if (code >= '1' && code <= '9' && code - '1' < (int)Choices.size()) {
 		Select(code - '1', true);
@@ -2130,10 +2084,12 @@ struct EarthJobType
 	int Period;				// Hatching period in device pixels.
 
 	// The vector Earth for this frame, in device pixels: the land's edges to fill (even-odd)
-	// and the strokes to draw. Each worker fills and strokes its own rows.
+	// and the strokes to draw. Each worker fills and strokes its own rows, or reuses Mask when cached.
 	std::vector<EdgeType> const * Edges;
 	std::vector<SegType> const * Segs;
 	float HalfWidth;
+	uint16_t * Mask = nullptr;
+	bool WriteMask = false;
 
 	// Equal Earth: each device row's own latitude and longitudes (LatTop, DLat, DLon, U0, DU, V0 and DV are then
 	// unused), and the background outside the world's outline.
@@ -2277,11 +2233,12 @@ inline void Hold_Tint(int code, int * rgb, int column, int row, EarthJobType con
 	}
 	bool stripe = ((column + row) % job.Period) < job.Period * 2 / 5;
 	if (job.Clear) {
-		int const fill_rgb[3] = { job.IsNod ? 0x3A : 0x04, job.IsNod ? 0x08 : 0x3C, job.IsNod ? 0x10 : 0x25 };
+		// Match WDT contested territory colours: GDI emerald/mint, Nod violet/crimson (#7815CB / #FF3038 / #FF8379).
+		int const fill_rgb[3] = { job.IsNod ? 0x78 : 0x04, job.IsNod ? 0x15 : 0x3C, job.IsNod ? 0xCB : 0x25 };
 		int const bar_rgb[3] = {
 			job.IsNod ? 0xFF : ((code == job.Chosen || code == job.Hovered) ? 0x9B : 0x46),
-			job.IsNod ? ((code == job.Chosen || code == job.Hovered) ? 0xCC : 0xB2) : ((code == job.Chosen || code == job.Hovered) ? 0xFF : 0xED),
-			job.IsNod ? ((code == job.Chosen || code == job.Hovered) ? 0x5C : 0x38) : ((code == job.Chosen || code == job.Hovered) ? 0xBD : 0x81)
+			job.IsNod ? ((code == job.Chosen || code == job.Hovered) ? 0x83 : 0x30) : ((code == job.Chosen || code == job.Hovered) ? 0xFF : 0xED),
+			job.IsNod ? ((code == job.Chosen || code == job.Hovered) ? 0x79 : 0x38) : ((code == job.Chosen || code == job.Hovered) ? 0xBD : 0x81)
 		};
 		int const * pick = stripe ? bar_rgb : fill_rgb;
 		int amount = stripe
@@ -2304,16 +2261,24 @@ inline void Hold_Tint(int code, int * rgb, int column, int row, EarthJobType con
 
 void Draw_Earth_Rows(EarthJobType const & job)
 {
-	// The vector Earth is filled and stroked for these rows first.
-	bool vector = job.Edges != nullptr;
+	// The vector Earth is filled and stroked for these rows once per view; steady-camera redraws reuse Mask.
+	bool const vector_build = job.Edges != nullptr;
+	bool const has_mask = job.Mask != nullptr && !job.WriteMask;
+	bool const vector = vector_build || has_mask;
 	std::vector<uint8_t> coverage;
 	std::vector<uint8_t> strokes;
-	if (vector) {
+	if (vector_build) {
 		size_t cells = (size_t)(job.Row1 - job.Row0) * job.Width;
 		coverage.assign(cells, 0);
 		strokes.assign(cells, 0);
 		Fill_Rows(job, coverage.data());
 		Stroke_Rows(job, strokes.data());
+		if (job.Mask != nullptr && job.WriteMask) {
+			uint16_t * dst = job.Mask + (size_t)job.Row0 * job.Width;
+			for (size_t i = 0; i < cells; ++i) {
+				dst[i] = (uint16_t)((uint16_t)coverage[i] | ((uint16_t)strokes[i] << 8));
+			}
+		}
 	}
 
 	EarthLevelType const & level = *job.Level;
@@ -2331,8 +2296,9 @@ void Draw_Earth_Rows(EarthJobType const & job)
 		}
 		uint8_t const * r0 = vector ? nullptr : level.Texels.data() + y0 * stride;
 		uint8_t const * r1 = vector ? nullptr : level.Texels.data() + y1 * stride;
-		uint8_t const * cover_row = vector ? coverage.data() + (size_t)(row - job.Row0) * job.Width : nullptr;
-		uint8_t const * stroke_row = vector ? strokes.data() + (size_t)(row - job.Row0) * job.Width : nullptr;
+		uint8_t const * cover_row = vector_build ? coverage.data() + (size_t)(row - job.Row0) * job.Width : nullptr;
+		uint8_t const * stroke_row = vector_build ? strokes.data() + (size_t)(row - job.Row0) * job.Width : nullptr;
+		uint16_t const * mask_row = has_mask ? job.Mask + (size_t)row * job.Width : nullptr;
 
 		uint32_t * out = job.Pixels + (size_t)row * job.Width;
 		uint32_t u = job.U0 - 0x8000u;
@@ -2376,7 +2342,11 @@ void Draw_Earth_Rows(EarthJobType const & job)
 			}
 			int land = 0;
 			int ink = 0;
-			if (vector) {
+			if (has_mask) {
+				uint16_t const m = mask_row[column];
+				land = m & 0xFF;
+				ink = m >> 8;
+			} else if (vector_build) {
 				land = cover_row[column];
 				ink = stroke_row[column];
 			} else {
@@ -2830,13 +2800,29 @@ void EarthViewClass::Draw_Earth(ShellCanvasClass & canvas, CameraType const & ca
 		}
 
 		if (HaveVec) {
-			if (EqualMode != 0) {
-				Build_Vector_Frame_Equal(camera, width, height, scale, offx, offy);
+			bool const mask_valid = EarthMask.size() == count && EarthMaskWidth == width && EarthMaskHeight == height
+				&& EarthMaskCamera == camera && EarthMaskEqual == EqualMode
+				&& (EqualMode != 1 || EarthMaskMeridian == EqualMeridian);
+			if (mask_valid) {
+				job.Mask = EarthMask.data();
+				job.WriteMask = false;
 			} else {
-				Build_Vector_Frame(camera, width, height, scale, offx, offy);
+				if (EqualMode != 0) {
+					Build_Vector_Frame_Equal(camera, width, height, scale, offx, offy);
+				} else {
+					Build_Vector_Frame(camera, width, height, scale, offx, offy);
+				}
+				EarthMask.resize(count);
+				EarthMaskWidth = width;
+				EarthMaskHeight = height;
+				EarthMaskCamera = camera;
+				EarthMaskEqual = EqualMode;
+				EarthMaskMeridian = EqualMeridian;
+				job.Edges = &FrameEdges;
+				job.Segs = &FrameSegs;
+				job.Mask = EarthMask.data();
+				job.WriteMask = true;
 			}
-			job.Edges = &FrameEdges;
-			job.Segs = &FrameSegs;
 		}
 
 		int threads = (int)std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
@@ -3114,12 +3100,12 @@ void MapSelectScreenClass::Draw_Borders(ShellCanvasClass & canvas, CameraType co
 }
 
 
-// Where a card over the map may lie: on the holotable in the globe's frame, down to its foot.
+// Where a card over the map may lie: on the holotable inset cleanly inside the globe's frame.
 static ShellTip::Box Map_Card_Bounds(bool holo)
 {
 	if (holo) {
 		HoloDome::RectType const frame = HoloDome::Layout_Operations(1.0).Clip;
-		return{(float)frame.X, (float)frame.Y + 2, (float)frame.W, (float)frame.H - 2};
+		return{(float)frame.X + 12.0f, (float)frame.Y + 12.0f, (float)frame.W - 24.0f, (float)frame.H - 24.0f};
 	}
 	return{SHELL_MARGIN, MAP_TOP + 12, LIST_X - 24 - SHELL_MARGIN, MAP_BOTTOM - MAP_TOP - 36};
 }
@@ -3276,7 +3262,8 @@ void MapSelectScreenClass::Place_Brief(ShellTip::MapLabels const & layout)
 		if (layout.Place_Card(bounds, BriefCards[BriefCard].Width, BriefCards[BriefCard].Height, BriefBox)) break;
 	}
 	if (BriefCard == BRIEF_PANEL) {
-		BriefBox = {LIST_X, MAP_BOTTOM - BriefCards[BRIEF_PANEL].Height, LIST_W, BriefCards[BRIEF_PANEL].Height};
+		float const panel_bottom = Holo_Page() ? 1900.0f : MAP_BOTTOM;
+		BriefBox = {LIST_X, panel_bottom - BriefCards[BRIEF_PANEL].Height, LIST_W, BriefCards[BRIEF_PANEL].Height};
 	}
 	if ((before == BRIEF_PANEL) != (BriefCard == BRIEF_PANEL)) Dirty = true;
 }
@@ -3284,57 +3271,83 @@ void MapSelectScreenClass::Place_Brief(ShellTip::MapLabels const & layout)
 
 /// <summary>
 /// The briefing line of the region in focus, typed in the faction colour as EVA or CABAL reads it,
-/// in the panel along the bottom of the map.
+/// in the panel along the bottom of the map. On the holotable, uses the WDT glass/crimson chrome and
+/// exports the cursor rect for GPU rendering so sprite 14 never re-uploads once typing finishes.
 /// </summary>
 void MapSelectScreenClass::Draw_Brief(ShellCanvasClass & canvas, DWORD now)
 {
+	BriefCursorVisible = false;
 	if (!Landed || Focus < 0 || Focus >= (int)Choices.size()) return;
 	ChoiceType const & choice = Choices[Focus];
 	if (choice.Brief.empty()) return;
 
 	std::string const & text = choice.Brief;
 	Layout_Brief(canvas);
-	if (!Holo_Page()) Place_Brief(FlatLabels);
+	bool const holo = Holo_Page();
+	if (!holo) Place_Brief(FlatLabels);
 	BriefCardType const & card = BriefCards[BriefCard];
 	float const x = BriefBox.X, y = BriefBox.Y, w = BriefBox.W, h = BriefBox.H;
 	float const size = card.Size, lineh = card.Lead;
 	auto const & lines = card.Lines;
-	unsigned const accent = GDI ? Dress.Accent : Holo_Palette(true).Amber;
-	unsigned const teletext = GDI ? SHELL_GREEN : Holo_Palette(true).Green;
-	canvas.Fill(x, y, w, h, SHELL_BLACK, Holo_Page() ? 178 : 225);
-	if (Holo_Page()) {
-		canvas.Fill(x, y, w, 2.0f, accent, 180);
-	} else {
-		canvas.Frame(x, y, w, h, 2.0f, SHELL_RULE);
-	}
-	canvas.Fill(x, y, 10.0f, h, accent);
-
 	char const * voice = Dress.Voice;
-	float tagw = canvas.Measure(voice, SHELL_FONT_MONO, 22.0f, 0.16f) + 40.0f;
-	canvas.Fill(x + 34.0f, y + 22.0f, tagw, 44.0f, accent);
-	canvas.Text(x + 54.0f, y + 32.0f, voice, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.16f);
+	float const tagw = canvas.Measure(voice, SHELL_FONT_MONO, 22.0f, 0.16f) + 40.0f;
+
+	unsigned teletext = SHELL_GREEN;
+	unsigned cursor_col = SHELL_GREEN;
+	if (holo) {
+		bool const nod = !GDI;
+		HoloPaletteType const & pal = Holo_Palette(nod);
+		unsigned const bg = nod ? 0x0C0606u : 0x060A0Eu;
+		unsigned const bar = nod ? pal.Red : HoloTour::Front_Ink(HoloTour::GDI);
+		unsigned const badge_bg = nod ? 0xB8201Eu : pal.Gdi;
+		unsigned const badge_ink = nod ? pal.White : pal.Ink;
+		teletext = nod ? 0xF3E8DEu : 0x8DF5B6u;
+		cursor_col = nod ? 0xFF5652u : 0x8DF5B6u;
+		canvas.Fill(x, y, w, h, bg, 226);
+		canvas.Fill(x, y, w, 2.0f, pal.Amber, 185);
+		canvas.Fill(x, y + h - 2.0f, w, 2.0f, pal.Hair, 210);
+		canvas.Fill(x, y, 8.0f, h, bar);
+		canvas.Fill(x + 32.0f, y + 22.0f, tagw, 42.0f, badge_bg);
+		canvas.Text(x + 52.0f, y + 31.0f, voice, SHELL_FONT_MONO, 22.0f, badge_ink, SHELL_ALIGN_LEFT, 0.16f);
+	} else {
+		unsigned const accent = GDI ? Dress.Accent : Holo_Palette(true).Red;
+		teletext = GDI ? SHELL_GREEN : 0xF3E8DEu;
+		cursor_col = GDI ? SHELL_GREEN : accent;
+		canvas.Fill(x, y, w, h, SHELL_BLACK, 225);
+		canvas.Frame(x, y, w, h, 2.0f, SHELL_RULE);
+		canvas.Fill(x, y, 10.0f, h, accent);
+		canvas.Fill(x + 34.0f, y + 22.0f, tagw, 44.0f, accent);
+		canvas.Text(x + 54.0f, y + 32.0f, voice, SHELL_FONT_MONO, 22.0f, GDI ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_LEFT, 0.16f);
+	}
 	// No caption beside the voice: it repeated the focused row's code and name (menu stage 2, reading 67).
 
-	// Typed at about forty characters a second, whole UTF-8 characters at a time.
-	size_t shown = (size_t)((now - FocusSince) / 25);
+	// Typed at forty characters a second (20 Hz x 2 chars on holotable to halve sprite uploads), whole UTF-8 characters.
+	DWORD const age = now >= FocusSince ? now - FocusSince : 0;
+	size_t shown = holo ? (size_t)((age / 50) * 2) : (size_t)(age / 25);
 	if (shown > text.size()) shown = text.size();
 	while (shown < text.size() && ((unsigned char)text[shown] & 0xC0) == 0x80) shown++;
-	bool typing = shown < text.size();
-	std::string typed = text.substr(0, shown);
+	bool const typing = shown < text.size();
+	std::string const typed = text.substr(0, shown);
 
 	// Lay the whole text out first, so lines do not jump as it types, then show what has been
 	// typed of it.
 	size_t used = 0;
-	float ty = y + 88.0f;
+	float const ty = y + 88.0f;
 	int const fit = (int)lines.size();
 	for (int index = 0; index < fit; index++) {
 		std::string const & line = lines[index];
-		size_t at = typed.size() > used ? typed.size() - used : 0;
-		std::string part = line.substr(0, std::min(at, line.size()));
-		float pw = canvas.Text(x + 40.0f, ty + index * lineh, part.c_str(), SHELL_FONT_BODY, size, teletext);
-		bool cursor_here = typing ? (at <= line.size()) : (index + 1 == fit);
-		if (cursor_here && ((now / 400) % 2 == 0 || typing)) {
-			canvas.Fill(x + 44.0f + pw, ty + index * lineh + 4.0f, size * 0.55f, size, teletext, 200);
+		size_t const at = typed.size() > used ? typed.size() - used : 0;
+		std::string const part = line.substr(0, std::min(at, line.size()));
+		float const pw = canvas.Text(x + 40.0f, ty + index * lineh, part.c_str(), SHELL_FONT_BODY, size, teletext);
+		bool const cursor_here = typing ? (at <= line.size()) : (index + 1 == fit);
+		if (cursor_here) {
+			if (holo) {
+				BriefCursorRect = {x + 44.0f + pw, ty + index * lineh + 4.0f, size * 0.55f, size};
+				BriefCursorVisible = true;
+				BriefCursorRgb = cursor_col;
+			} else if ((now / 400) % 2 == 0 || typing) {
+				canvas.Fill(x + 44.0f + pw, ty + index * lineh + 4.0f, size * 0.55f, size, cursor_col, 200);
+			}
 		}
 		if (typing && at <= line.size()) break;
 		used += line.size();
@@ -3345,19 +3358,117 @@ void MapSelectScreenClass::Draw_Brief(ShellCanvasClass & canvas, DWORD now)
 
 void MapSelectScreenClass::Draw_List(ShellCanvasClass & canvas, DWORD elapsed)
 {
-	unsigned accent = GDI ? Dress.Accent : Holo_Palette(true).Amber;
-	float top = SHELL_BODY_Y;
-	float bottom = MAP_BOTTOM;
+	float const top = SHELL_BODY_Y;
+	float const bottom = Holo_Page() ? 1900.0f : MAP_BOTTOM;
+	int const count = (int)Choices.size();
+	DWORD const plot = HoldTime + FlightTime;
 
-	// The operations on offer. No head over them and no mission line in a row: the head repeated the screen's title and
-	// the line the briefing (menu stage 2, readings 58 and 67). The rows keep their place under the head's strip.
-	int count = (int)Choices.size();
+	if (Holo_Page()) {
+		bool const nod = !GDI;
+		HoloPaletteType const & pal = Holo_Palette(nod);
+		unsigned const front_ink = HoloTour::Front_Ink(nod ? HoloTour::NOD : HoloTour::GDI);
+		unsigned const side_ink = nod ? pal.Red : pal.Gdi;
+		auto holo_panel = [&](float x, float y, float w, float h, char const * title, char const * right_meta = nullptr) {
+			Motion_Panel(x, y, w, h);
+			canvas.Fill(x, y, w, h, pal.Pr, 152);
+			canvas.Fill(x, y, w, 2.0f, pal.Amber, 175);
+			canvas.Fill(x, y + h - 2.0f, w, 2.0f, pal.Hair, 210);
+			canvas.Fill(x + 2.0f, y + 66.0f, w - 4.0f, 2.0f, pal.Hair);
+			std::string const upper = Shell_Upper(title);
+			float meta_w = 0.0f;
+			if (right_meta != nullptr && right_meta[0] != '\0') {
+				meta_w = canvas.Measure(right_meta, SHELL_FONT_MONO, 18.0f, 0.12f) + 28.0f;
+				canvas.Text(x + w - 28.0f, Holo_Css_Text(y + 22.0f, 18.0f), right_meta, SHELL_FONT_MONO, 18.0f, pal.Muted, SHELL_ALIGN_RIGHT, 0.12f);
+			}
+			Fit_Line(canvas, x + 28.0f, Holo_Css_Text(y + 2.0f + (64.0f - 30.0f) / 2.0f, 24.0f),
+				w - 56.0f - meta_w, upper.c_str(), SHELL_FONT_DISPLAY, 24.0f, pal.White, SHELL_ALIGN_LEFT, 0.08f);
+			return(y + 68.0f);
+		};
+
+		// Panel 1: Available targets in the WDT glass/focus-wash style.
+		float const head_h = 68.0f;
+		float const rowh = std::min(OpsMapDress::LIST_ROW_MAX, (bottom - top - head_h - 520.0f) / std::max(count, 1));
+		float const listh = head_h + rowh * count + 8.0f;
+		char list_head[48];
+		if (count > 1) {
+			snprintf(list_head, sizeof(list_head), "AVAILABLE TARGETS (%d)", count);
+		} else {
+			snprintf(list_head, sizeof(list_head), "NEXT TARGET");
+		}
+		float y = holo_panel(LIST_X, top, LIST_W, listh, list_head);
+		for (int index = 0; index < count; index++) {
+			ChoiceType const & choice = Choices[index];
+			bool const shown = elapsed >= plot + 200 * (DWORD)index;
+			bool const chosen = index == Selected;
+			bool const hover = Is_Hover(HIT_CHOICE, index) || Is_Hover(HIT_MARKER, index) || HoverTarget == index;
+			float const rx = LIST_X + 2.0f;
+			float const rw = LIST_W - 4.0f;
+			float const rh = rowh - 2.0f;
+			unsigned code_ink = front_ink;
+			unsigned place_ink = pal.Muted;
+			if (chosen) {
+				ShellFocusInkType const mark = Shell_Focus(canvas, rx, y, rw, rh, Holo_Focus_Palette(pal));
+				code_ink = mark.Accent;
+				place_ink = pal.Soft;
+			} else {
+				if (hover) canvas.Fill(rx, y, rw, rh, pal.White, 18);
+				canvas.Fill(rx, y, 6.0f, rh, front_ink);
+			}
+			canvas.Fill(rx, y + rh, rw, 2.0f, pal.Hair);
+			Hit(rx, y, rw, rowh, HIT_CHOICE, index);
+
+			float const tx = rx + 32.0f;
+			float const tw = rw - 60.0f;
+			canvas.Text(tx, y + 18.0f, choice.Code.c_str(), SHELL_FONT_MONO, 21.0f, code_ink, SHELL_ALIGN_LEFT, 0.14f);
+			std::string const where = shown ? Shell_Upper(choice.Where.Place.c_str()) : std::string();
+			Fit_Line(canvas, tx + tw, y + 19.0f, tw - 140.0f, where.c_str(), SHELL_FONT_MONO, 19.0f, place_ink, SHELL_ALIGN_RIGHT, 0.12f);
+			Marquee(canvas, tx, y + 56.0f, tw, Shell_Upper(choice.Where.Name.c_str()).c_str(), SHELL_FONT_DISPLAY, 32.0f,
+				chosen || hover ? pal.White : pal.Soft, 0.05f);
+			y += rowh;
+		}
+
+		// Panel 2: Campaign record / The Path So Far, newest first, leaving room for BRIEF_PANEL if needed.
+		float const ly = top + listh + 24.0f;
+		float lh = bottom - ly;
+		if (Landed && BriefFocus >= 0 && BriefCard == BRIEF_PANEL && !Choices[BriefFocus].Brief.empty()) lh -= BriefBox.H + 24.0f;
+		if (lh < 200.0f) return;
+		char done_meta[32] = "";
+		if (!Trail.empty()) {
+			snprintf(done_meta, sizeof(done_meta), "%d COMPLETED", (int)Trail.size());
+		}
+		float ry = holo_panel(LIST_X, ly, LIST_W, lh, Dress.Log, done_meta) + 14.0f;
+		if (Trail.empty()) {
+			canvas.Text(LIST_X + 32.0f, ry + 16.0f, "INITIAL DEPLOYMENT", SHELL_FONT_MONO, 20.0f, pal.Muted, SHELL_ALIGN_LEFT, 0.14f);
+			return;
+		}
+		float const step = 58.0f;
+		int const fit = (int)((ly + lh - 16.0f - ry) / step);
+		for (int index = 0; index < fit && index < (int)Trail.size(); index++) {
+			if (index > 0) {
+				canvas.Fill(LIST_X + 28.0f, ry - 6.0f, LIST_W - 56.0f, 2.0f, pal.Hair, 180);
+			}
+			PlaceType const & place = Trail[Trail.size() - 1 - index];
+			float const rx = LIST_X + 32.0f;
+			std::string const code = Mission_Code(place.Map);
+			canvas.Fill(rx, ry + 14.0f, 12.0f, 12.0f, index == 0 ? side_ink : pal.Muted);
+			canvas.Text(rx + 32.0f, ry + 7.0f, code.c_str(), SHELL_FONT_MONO, 19.0f, index == 0 ? pal.Soft : pal.Muted, SHELL_ALIGN_LEFT, 0.12f);
+			float const place_room = 260.0f;
+			float const namew = LIST_W - 64.0f - 108.0f - place_room - 24.0f;
+			Fit_Line(canvas, rx + 108.0f, ry + 2.0f, namew, Shell_Upper(place.Name.c_str()).c_str(), SHELL_FONT_DISPLAY, 23.0f,
+				index == 0 ? pal.White : pal.Soft, SHELL_ALIGN_LEFT, 0.05f);
+			std::string const where = Shell_Upper(place.Place.c_str());
+			Fit_Line(canvas, LIST_X + LIST_W - 32.0f, ry + 8.0f, place_room, where.c_str(), SHELL_FONT_MONO, 18.0f, pal.Muted, SHELL_ALIGN_RIGHT, 0.10f);
+			ry += step;
+		}
+		return;
+	}
+
+	unsigned const accent = GDI ? Dress.Accent : Holo_Palette(true).Red;
+	// The operations on offer (flat mode).
 	float rowh = std::min(OpsMapDress::LIST_ROW_MAX, (bottom - top - 520.0f) / std::max(count, 1));
-	// The same margin above the first row and below the last.
 	float listh = rowh * count + 36.0f;
 	Panel(canvas, LIST_X, top, LIST_W, listh);
 	float y = top + 24.0f;
-	DWORD plot = HoldTime + FlightTime;
 	for (int index = 0; index < count; index++) {
 		ChoiceType const & choice = Choices[index];
 		bool shown = elapsed >= plot + 200 * (DWORD)index;
@@ -3379,7 +3490,7 @@ void MapSelectScreenClass::Draw_List(ShellCanvasClass & canvas, DWORD elapsed)
 		float tw = rw - 64.0f;
 		canvas.Text(tx, y + 18.0f, choice.Code.c_str(), SHELL_FONT_MONO, 22.0f, chosen ? accent : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 		std::string const where = shown ? Shell_Upper(choice.Where.Place.c_str()) : std::string();
-		Fit_Line(canvas, tx + tw, y + 18.0f, tw - 300.0f, where.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
+		Fit_Line(canvas, tx + tw, y + 18.0f, tw - 160.0f, where.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
 		Marquee(canvas, tx, y + 58.0f, tw, Shell_Upper(choice.Where.Name.c_str()).c_str(), SHELL_FONT_DISPLAY, 34.0f, chosen ? SHELL_WHITE : SHELL_SOFT, 0.06f);
 		y += rowh;
 	}
@@ -3425,6 +3536,17 @@ void MapSelectScreenClass::Holo_Frame(double dt)
 	holo.Step_Globe(dt, HoloDome::Layout_Operations(HoloZoom), true, nod, true);
 	holo.Fill_Globe(-1, 1.0f, nod, false, true, false);
 
+	// Instant GPU territory highlight on globe or sidebar hover (0 ms CPU, 0 bytes upload).
+	int hov_idx = GlobeHover;
+	if (hov_idx < 0) {
+		for (int i = 0; i < (int)Choices.size(); ++i) {
+			if (Is_Hover(HIT_CHOICE, i)) {
+				hov_idx = i;
+				break;
+			}
+		}
+	}
+
 	HoloHudType hud;
 	hud.Menu = false;
 	hud.Nod = nod;
@@ -3432,9 +3554,10 @@ void MapSelectScreenClass::Holo_Frame(double dt)
 	hud.CampaignNod = nod;
 	hud.CampaignShowAllTargets = true;
 	hud.CampaignTargetKey = (!Choices.empty() && Selected >= 0 && Selected < (int)Choices.size()) ? Choices[Selected].Key : -1;
-	hud.CampaignHoverKey = (HoverTarget >= 0 && HoverTarget < (int)Choices.size()) ? Choices[HoverTarget].Key : -1;
-	hud.HasTargetPin = Landed && !Choices.empty() && Selected >= 0 && Selected < (int)Choices.size();
-	if (hud.HasTargetPin) {
+	hud.CampaignHoverKey = (hov_idx >= 0 && hov_idx < (int)Choices.size()) ? Choices[hov_idx].Key : -1;
+	// Active target already carries the full tactical reticle; skip redundant target pin overlap.
+	hud.HasTargetPin = false;
+	if (!Choices.empty() && Selected >= 0 && Selected < (int)Choices.size()) {
 		hud.TargetLat = Choices[Selected].Where.Lat;
 		hud.TargetLon = Choices[Selected].Where.Lon;
 	}
@@ -3486,22 +3609,38 @@ void MapSelectScreenClass::Holo_Frame(double dt)
 	}
 	holo.Add_Page();
 
-	// Typing briefing card rendered in GPU sprite slot 14 so Page stays cached at 0 ms.
+	// GPU busy beacon inside the static footer status ring while plotting (replaces 20 FPS full-page SHELL_ICON_BUSY redraws).
+	if (!Landed && StatusIconX > 0.0f) {
+		HoloPaletteType const & pal = Holo_Palette(nod);
+		bool const animate = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL);
+		float const phase = animate ? (float)(0.5 + 0.5 * std::sin(holo.Now() * 6.0)) : 0.75f;
+		unsigned const dot_rgb = nod ? pal.Red : pal.Gdi;
+		int const a_mid = std::clamp((int)std::lround((0.35f + 0.55f * phase) * 255.0f), 0, 255);
+		float const r = 9.0f + 5.0f * phase;
+		holo.Add_Radial(StatusIconX, StatusIconY, r, r, dot_rgb, 240, a_mid, 0.55f, 0, 1.0f);
+	}
+
+	// Typing briefing card rendered in GPU sprite slot 14 so Page stays cached at 0 ms;
+	// blinking cursor is drawn directly on the GPU so sprite 14 never re-uploads once typing finishes.
 	if (Landed && Focus >= 0 && Focus < (int)Choices.size() && !Choices[Focus].Brief.empty()) {
-		// A cached page can skip Draw after focus changes. Measure before sizing sprite 14.
 		if (Focus != BriefFocus) {
 			ShellCanvasClass measure;
 			if (measure.Resize(1, 1, true)) Layout_Brief(measure);
 		}
-		if (Focus == BriefFocus) Place_Brief(holo.Hud_Labels());
+		bool const settled = !GlobeDrag && holo.Globe_Settled();
+		if (Focus == BriefFocus && !GlobeDrag && (Focus != BriefPlacedFocus || !BriefPlacedSettled || !settled)) {
+			Place_Brief(holo.Hud_Labels());
+			BriefPlacedFocus = Focus;
+			BriefPlacedSettled = settled;
+		}
 		std::string const & text = Choices[Focus].Brief;
-		size_t shown = (size_t)((now >= FocusSince ? now - FocusSince : 0) / 25);
+		DWORD const age = now >= FocusSince ? now - FocusSince : 0;
+		size_t shown = (size_t)((age / 50) * 2);
 		if (shown > text.size()) shown = text.size();
 		while (shown < text.size() && ((unsigned char)text[shown] & 0xC0) == 0x80) shown++;
 		bool const typing = shown < text.size();
-		bool const cursor_on = ((now / 400) % 2 == 0 || typing);
 		char bkey[96];
-		snprintf(bkey, sizeof(bkey), "%d|%zu|%d|%d|%d|%d", Focus, shown, cursor_on ? 1 : 0, BriefCard, (int)BriefBox.X, (int)BriefBox.Y);
+		snprintf(bkey, sizeof(bkey), "%d|%zu|%d|%d|%d", Focus, shown, BriefCard, (int)BriefBox.X, (int)BriefBox.Y);
 		if (Focus == BriefFocus && (BriefSpriteKey != bkey || !holo.Has_Sprite(14))) {
 			HoloRectType const brief_rect = {BriefBox.X - 2.0f, BriefBox.Y - 2.0f, BriefBox.W + 4.0f, BriefBox.H + 4.0f};
 			ShellCanvasClass & sc = holo.Begin_Sprite(14, brief_rect);
@@ -3509,7 +3648,14 @@ void MapSelectScreenClass::Holo_Frame(double dt)
 			holo.Commit_Sprite(14);
 			BriefSpriteKey = bkey;
 		}
-		if (Focus == BriefFocus) holo.Add_Sprite(14);
+		if (Focus == BriefFocus) {
+			holo.Add_Sprite(14);
+			bool const cursor_on = typing || (AccessOptions.ReduceFlashes != ACCESS_FLASHES_FULL) || ((now / 450) % 2 == 0);
+			if (BriefCursorVisible && cursor_on) {
+				holo.Add_Fill(BriefCursorRect.X, BriefCursorRect.Y, BriefCursorRect.W, BriefCursorRect.H,
+					0xCC000000u | (BriefCursorRgb & 0xFFFFFFu), 1.0f);
+			}
+		}
 	}
 
 	PageMarquees.Pass();
@@ -3522,7 +3668,6 @@ void MapSelectScreenClass::Render(ShellCanvasClass & canvas)
 	bool const holo = Holo_Page();
 	DWORD const elapsed = GetTickCount() - Start;
 	DWORD const plot = HoldTime + FlightTime;
-	unsigned accent = GDI ? Dress.Accent : Holo_Palette(true).Amber;
 
 	if (holo) {
 		Layout_Brief(canvas);
@@ -3537,21 +3682,93 @@ void MapSelectScreenClass::Render(ShellCanvasClass & canvas)
 		Draw_Markers(canvas, camera, elapsed);
 		canvas.Clear_Clip();
 		Draw_Brief(canvas, GetTickCount());
+		// The header and footer bands sit over the flat map, darkened so they read.
+		Map_Bands(canvas);
 	}
-
-	// The header and footer bands sit over the map, darkened so they read.
-	Map_Bands(canvas);
 
 	// The campaign side's emblem with the title beside it; no code line under it and no tiles.
 	Header_Emblem(canvas, Dress.Title, !GDI, nullptr, {});
 
 	Draw_List(canvas, (holo && Landed) ? (plot + PlotTime) : elapsed);
 
-	// The way out at the lower left, the status line, then replay and the go-ahead.
+	if (holo) {
+		bool const nod = !GDI;
+		HoloPaletteType const & pal = Holo_Palette(nod);
+		float const fy = SHELL_FOOT_Y + 8.0f;
+		float const fh = SHELL_FOOT_H;
+		float const gap = 24.0f;
+		auto holo_btn = [&](float x, float w, char const * label, int id, bool primary, bool enabled) {
+			bool const hover = enabled && Is_Hover_Id(id);
+			ShellFocusInkType mark = {pal.Ink, pal.InkSoft, hover ? Holo_Hi(pal, pal.Rule2) : pal.Rule};
+			if (primary && enabled) {
+				mark = Shell_Focus(canvas, x, fy, w, fh, Holo_Focus_Palette(pal), true);
+				if (hover) mark.Border = mark.Accent;
+			} else {
+				canvas.Fill(x, fy, w, fh, 0x040708u, 168);
+			}
+			Shell_Focus_Frame(canvas, x, fy, w, fh, 2.0f, mark);
+			unsigned const ink = !enabled ? pal.Muted : (primary ? mark.Ink : pal.White);
+			PageMarquees.Line(canvas, x + 20.0f, Holo_Css_Text(fy + (fh - 26.0f * 1.25f) / 2.0f, 26.0f), w - 40.0f,
+				label, SHELL_FONT_DISPLAY, 26.0f, HoloText::FLOOR_NAME, ink, 0.10f, SHELL_ALIGN_CENTER,
+				enabled ? 255 : HOLO_DISABLED_ALPHA);
+			if (enabled) Hit(x, fy, w, fh, id, 0, primary ? SHELL_HIT_BUTTON : (id == HIT_MENU ? SHELL_HIT_BACK : SHELL_HIT_BUTTON));
+		};
+
+		holo_btn(SHELL_MARGIN, SHELL_BACK_W, "MAIN MENU", HIT_MENU, false, true);
+		float const sx = SHELL_MARGIN + SHELL_BACK_W + gap;
+		float const bw = SHELL_CONTENT_W - SHELL_BACK_W - SHELL_SECOND_W - SHELL_MAIN_W - 3.0f * gap;
+		canvas.Fill(sx, fy, bw, fh, 0x040708u, 172);
+		canvas.Fill(sx, fy, bw, 2.0f, pal.Hair, 210);
+		canvas.Fill(sx, fy + fh - 2.0f, bw, 2.0f, pal.Hair, 210);
+		StatusIconX = sx + 50.0f;
+		StatusIconY = fy + fh * 0.5f;
+		// Static waiting ring while plotting (GPU pulse draws in Holo_Frame so Page stays cached at 0 ms).
+		Icon(canvas, Landed ? SHELL_ICON_ONLINE : SHELL_ICON_WAITING, StatusIconX, StatusIconY, 15.0f,
+			Landed ? pal.Green : pal.Muted);
+
+		char number[2] = {};
+		char const * key = nullptr;
+		if (Is_Hover_Id(HIT_MENU)) key = "ESC";
+		else if (Is_Hover_Id(HIT_CONFIRM)) key = "ENTER";
+		else if (Is_Hover_Id(HIT_REPLAY)) key = "R";
+		else if (UserAimed && Is_Hover_Id(HIT_GLOBE)) key = "O";
+		else if (Is_Hover_Id(HIT_CHOICE)) {
+			for (int i = 0; i < 9 && i < (int)Choices.size(); i++) {
+				if (!Is_Hover(HIT_CHOICE, i)) continue;
+				number[0] = (char)('1' + i);
+				key = number;
+				break;
+			}
+		}
+		float keyw = 0.0f;
+		float const ty = Holo_Css_Text(fy + (fh - 20.0f * 1.3f) / 2.0f, 20.0f);
+		if (key != nullptr) {
+			float const keytext = canvas.Measure(key, SHELL_FONT_MONO, 22.0f, 0.14f);
+			keyw = keytext + 120.0f;
+			canvas.Text(sx + bw - 32.0f, ty, key, SHELL_FONT_MONO, 22.0f, pal.White, SHELL_ALIGN_RIGHT, 0.14f);
+			canvas.Text(sx + bw - 32.0f - keytext - 18.0f, ty, "KEY", SHELL_FONT_MONO, 20.0f, pal.Muted, SHELL_ALIGN_RIGHT, 0.14f);
+		}
+		std::string status;
+		if (!Landed) {
+			status = Dress.Plotting;
+		} else if (!Choices.empty() && Selected >= 0 && Selected < (int)Choices.size()) {
+			status = std::string("READY TO ") + Dress.Confirm + "  " SHELL_DOT "  " + Shell_Upper(Choices[Selected].Where.Name.c_str());
+		} else {
+			status = Dress.Ready;
+		}
+		Marquee(canvas, sx + 86.0f, ty, bw - 118.0f - keyw, status.c_str(), SHELL_FONT_MONO, 20.0f, pal.Soft, 0.16f);
+
+		float const bx = sx + bw + gap;
+		holo_btn(bx, SHELL_SECOND_W, "REPLAY", HIT_REPLAY, false, Landed);
+		holo_btn(bx + SHELL_SECOND_W + gap, SHELL_MAIN_W, Landed ? Dress.Confirm : "SKIP", HIT_CONFIRM, true, !Choices.empty());
+		return;
+	}
+
+	unsigned const accent = GDI ? Dress.Accent : Holo_Palette(true).Red;
+	// The way out at the lower left, the status line, then replay and the go-ahead (flat mode).
 	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, SHELL_BACK_W, SHELL_FOOT_H, "MAIN MENU", HIT_MENU, 0, false, true);
 	float const sx = SHELL_MARGIN + SHELL_BACK_W + 24.0f;
 	float const bw = SHELL_CONTENT_W - SHELL_BACK_W - SHELL_SECOND_W - SHELL_MAIN_W - 3.0f * 24.0f;
-	// It asks for a choice only where there is one.
 	if (!Landed || Choices.size() > 1) {
 		Panel(canvas, sx, SHELL_FOOT_Y, bw, SHELL_FOOT_H);
 		Icon(canvas, Landed ? SHELL_ICON_ONLINE : SHELL_ICON_BUSY, sx + 50.0f, SHELL_FOOT_Y + SHELL_FOOT_H / 2.0f, 15.0f,

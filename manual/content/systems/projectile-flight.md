@@ -159,6 +159,8 @@ A projectile is detached from its target when that target is destroyed, enters a
 
 ## Ballistic flight
 
+The engine recalculates maximum launch speed when a rules file changes `Gravity`. A steep shot that crosses the ground from above lands at surface height even if its last step carries it more than 100 leptons below the surface.
+
 A projectile with no rate of turn is stepped along its arc. Its vertical speed loses [`[AudioVisual] Gravity`](/keys/gravity/) each frame, halved for a [`Floater=yes`](/keys/floater/) projectile, and the whole velocity is then added to its position.
 
 Where that step puts the projectile at or below the ground, or through a bridge deck, or into an obstacle, the projectile has landed. The obstacle test looks for a structure or a wall standing in the cell, and only while the projectile is within 150 leptons above the ground. Four kinds of structure are passed through untouched: the firer's own, a [slack laser fence segment](/systems/laser-fences/#what-a-live-run-stops), one that counts as a deployed vehicle, and one belonging to an ally of the firer. A wall is given none of those exemptions, so a house's own wall stops its own ballistic fire exactly as an enemy's does — but only two entries in the overlay list are recognized as walls by this test, the brick wall and the Nod wall. Every other tall overlay, a sandbag wall included, stops a shot through [the standing test](#what-ends-a-flight) later in the same turn instead, which reaches both flight models and exempts only a [`High=yes`](/keys/high/#scope-bullettype) projectile.

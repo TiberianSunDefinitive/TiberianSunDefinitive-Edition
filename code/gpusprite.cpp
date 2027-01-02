@@ -739,6 +739,7 @@ void GpuSprite_Set_Light_Casters(int count, GpuLightCaster const * casters)
  * stays an exact integer in a float.
  */
 static float _HiddenCode = 0.0f;					// Outline code for the records being made now (0: none).
+static bool _HiddenBuried = false;
 static bool _MeshTookOutline = false;
 struct GpuGroundMark
 {
@@ -762,10 +763,17 @@ static float Hidden_Overlay_Code(int kind, float fade, float r, float g, float b
 	return float(1 + c565 + (fade6 << 16) + (kind << 22));
 }
 
-void GpuSprite_Set_Hidden_Outline(float fade, float r, float g, float b)
+void GpuSprite_Set_Hidden_Outline(float fade, float r, float g, float b, bool reveal_buried)
 {
 	_HiddenCode = GpuSprite_Skip_Cpu ? Hidden_Overlay_Code(0, fade, r, g, b) : 0.0f;
+	_HiddenBuried = (_HiddenCode > 0.0f) && reveal_buried;
 	_MeshTookOutline = false;
+}
+
+
+bool GpuSprite_Hidden_Outline_Buried(void)
+{
+	return _HiddenCode > 0.0f && _HiddenBuried;
 }
 
 
@@ -828,12 +836,13 @@ int GpuSprite_Select_Outline(float rgb[3])
  * A 3D vehicle stands out from its voxel by some pixels here and there, and writes the nearer depth. The voxel's outline is
  * keyed nearer by this many z units on top of the usual margin, so that the model never counts as what covers it.
  */
-static int const OUTLINE_ONLY_NEARER = 14;
 static bool _OutlineOnly = false;
+static int _OutlineKeyBias = 0;
 
-void GpuSprite_Set_Outline_Only(bool on)
+void GpuSprite_Set_Outline_Only(bool on, int key_bias)
 {
 	_OutlineOnly = on;
+	_OutlineKeyBias = on ? key_bias : 0;
 }
 
 // Move preview ghosts (GpuSprite_Set_Ghost): the overlay code (kind 2) of the records being made now, 0 none.
@@ -1146,6 +1155,7 @@ struct SpriteRecord
 	float SelectCode = 0.0f;
 	// Move preview ghost (GpuSprite_Set_Ghost): drawn only as its overlay copy (HiddenCode kind 2), never in the world.
 	bool GhostOnly = false;
+	bool OutlineOnly = false;					// Drawn only as its covered/tunnel silhouette (GpuSprite_Set_Outline_Only), never in the world.
 	int KeyBias = 0;							// Added to its z depth (GpuSprite_Set_Outline_Only).
 	bool CopyOnly = false;						// GhostOnly, but its mirror copy is drawn (GpuSprite_Set_Copy_Only).
 
@@ -3931,7 +3941,7 @@ void Emit_Hidden_Outline(SpriteRecord const & rec, float * data, int image_w, in
 	q[3].X -= sx; q[3].Y += sy; q[3].LocalX -= slx; q[3].LocalY += sly;
 	for (size_t k = 0; k < 4; ++k) {
 		q[k].Pad = rec.HiddenCode;
-		(rec.GhostOnly && rec.KeyBias == 0 ? _HiddenVerts : _RevealVerts).push_back(q[k]);
+		((rec.GhostOnly && !rec.OutlineOnly) ? _HiddenVerts : _RevealVerts).push_back(q[k]);
 	}
 }
 
@@ -3939,7 +3949,8 @@ void Emit_Hidden_Outline(SpriteRecord const & rec, float * data, int image_w, in
 /// The quad just emitted for rec once more, for the selected units' mask: what is solid in it and part of the unit.
 void Emit_Select_Shape(SpriteRecord const & rec, float * data, int image_w, int image_h, int blend)
 {
-	if (rec.SelectCode <= 0.0f || rec.Ui || rec.GhostOnly || blend == BLEND_DARKEN || image_w <= 0 || image_h <= 0
+	if (!HiddenOutlineLogic::Should_Emit_Select_Shape(rec.SelectCode > 0.0f, rec.Ui, rec.GhostOnly, blend == BLEND_DARKEN)
+		|| image_w <= 0 || image_h <= 0
 		|| image_w >= 4096 || image_h >= 4096 || _Vertices.size() < 4 || _SelectVerts.size() >= 4u * 4096u) {
 		return;
 	}
@@ -5631,7 +5642,8 @@ SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int k
 		rec.CopyOnly = true;
 	} else if (_OutlineOnly && !rec.Ui) {
 		rec.GhostOnly = true;
-		rec.KeyBias = -OUTLINE_ONLY_NEARER;
+		rec.OutlineOnly = true;
+		rec.KeyBias = _OutlineKeyBias;
 	}
 	// Veins, standing trees and building bodies are drawn in the tile layer, so that layer takes the tag too.
 	if (_FxCurrent >= 0 && !rec.Ui && (&surface == CompositeSurface || &surface == TileSurface)) {
@@ -6415,6 +6427,7 @@ void GpuSprite_Begin_Frame(void)
 	GpuSprite_Set_Cast_Shadows(false);
 	GpuSprite_Set_Projected_Shadow(nullptr, 0);
 	_HiddenCode = 0.0f;
+	_HiddenBuried = false;
 	_MeshTookOutline = false;
 	_GhostCode = 0.0f;
 	_SelectCode = 0.0f;
@@ -6424,6 +6437,7 @@ void GpuSprite_Begin_Frame(void)
 	_FxCurrent = -1;
 	_FxFrameSet = false;
 	_OutlineOnly = false;
+	_OutlineKeyBias = 0;
 	_CopyOnly = false;
 	_Stats = FrameStats();
 	_FrameRecorded = GpuSprite_Active;
@@ -7861,7 +7875,7 @@ static void Bake_Records(int tactw, int tacth, int world_ss)
 				if (!capture && rec.Ui != (part == 1)) {
 					continue;
 				}
-				if (_BakedMeshReveal && rec.MeshTookOutline && rec.GhostOnly && rec.KeyBias != 0) {
+				if (HiddenOutlineLogic::Should_Skip_Fallback_Record(_BakedMeshReveal, rec.MeshTookOutline, rec.OutlineOnly)) {
 					continue;
 				}
 				bool drawn = false;

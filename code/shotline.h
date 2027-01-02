@@ -62,4 +62,50 @@ namespace ShotLine
 		}
 		return(false);
 	}
+
+	/// Maximum horizontal (planar) distance in leptons reachable by a ballistic projectile launched at `speed`
+	/// under `gravity` to a target `height` leptons above (negative: below) the launch point. Returns 0 when no
+	/// ballistic solution exists. Pure IEEE square root, so every machine agrees.
+	inline int Max_Ballistic_Planar(int speed, int height, double gravity)
+	{
+		if (speed <= 0 || gravity <= 0.0) {
+			return(0);
+		}
+		double const v = (double)speed;
+		double const vsq = v * v;
+		double const rad = vsq * vsq - 2.0 * vsq * (double)height * gravity;
+		if (rad <= 0.0) {
+			return(0);
+		}
+		double const reach = std::sqrt(rad) / gravity;
+		return(reach >= 1.0 ? (int)reach : 0);
+	}
+
+	/// When a ballistic projectile hits terrain at `ground_z`, should its impact Z be clamped onto `ground_z`?
+	/// Westwood's `ground_z - 100 < new_z` test kept horizontally moving shells that struck a tall cliff face from
+	/// snapping onto the plateau above, but steep lobbed artillery shells routinely descend 101..180 leptons past
+	/// the surface in a single tick and were left underground (breaking near-ground blast and terrain effects).
+	/// Any shell that was at or above `ground_z` on the previous tick crossed down through the ground from above
+	/// and belongs on `ground_z`.
+	inline constexpr bool Should_Clamp_Impact_To_Ground(int old_z, double new_z, int ground_z, int cliff_tolerance = 100)
+	{
+		return(new_z > (double)(ground_z - cliff_tolerance) || old_z >= ground_z);
+	}
+
+	/// When a ground unit with a minimum-range weapon (`min_range > 0`) cannot fire at a target at `(dist3d, dist2d)`
+	/// with height advantage `shooter_above_target = shooter_z - target_z`, determines whether it is blocked by being
+	/// too close (inside `min_range` or steeper than the 45-degree downward ground firing angle). Returns the starting
+	/// outward retreat radius in leptons (`> 0`), or 0 when the unit is not too close.
+	inline constexpr int Min_Range_Retreat_Start(int min_range, int dist3d, int dist2d, int shooter_above_target, int step_pad)
+	{
+		if (min_range <= 0) {
+			return(0);
+		}
+		bool const inside_min = (dist3d < min_range);
+		bool const cliff_steep = (shooter_above_target > 0 && shooter_above_target >= dist2d);
+		if (!inside_min && !cliff_steep) {
+			return(0);
+		}
+		return(std::max(min_range, shooter_above_target) + step_pad);
+	}
 }

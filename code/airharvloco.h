@@ -14,6 +14,7 @@
 #include "ipiggy.h"
 #include "loco.h"
 
+class BuildingClass;
 class CRCEngine;
 
 /*
@@ -93,6 +94,8 @@ class AirHarvLocomotionClass : public LocomotionClass, public IPiggyback
 		void Finish_Ground_Landing(void);
 		bool Resolve_Ground_Landing_Spot(Coord const & desired, Coord & resolved) const;
 		int Desired_Terrain_Clearance(void) const;
+		BuildingClass * Active_Aerial_Dock(void) const;
+		BuildingClass const * Nearest_Blocking_Aerial_Refinery(Coord const & dest, BuildingClass const * ignore_dock) const;
 
 		int Effective_Turn_Rate(void) const;
 		int Effective_Speed(void) const;

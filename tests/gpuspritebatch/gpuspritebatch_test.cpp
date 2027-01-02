@@ -9,6 +9,7 @@
 
 // Unit tests for Phase 3A GPU sprite batch consolidation and submit state tracking.
 
+#include "gpusprite.h"
 #include "gpuspritebatch.h"
 #include "projshadowmath.h"
 
@@ -549,8 +550,142 @@ static void Test_Living_Quad()
 }
 
 
+static void Test_Hidden_Outline_Logic(void)
+{
+	using namespace HiddenOutlineLogic;
+
+	// Surface classification: covered, tunnel, burrowing, entitlement & visibility gates.
+	SurfaceInput base;
+	base.OptionOn = true;
+	base.HasHouse = true;
+	base.Uncloaked = true;
+	base.VisualNormal = true;
+	base.NotInvisible = true;
+
+	{
+		SurfaceInput s = base;
+		Check(Classify_Surface(s) == SurfaceRevealKind::NONE,
+			"Open ground non-burrowing unit produces no reveal");
+		s.CoverNear = true;
+		Check(Classify_Surface(s) == SurfaceRevealKind::COVERED && !Reveals_Buried(Classify_Surface(s)),
+			"Covered surface unit classifies as COVERED without buried reveal");
+		s.Shrouded = true;
+		Check(Classify_Surface(s) == SurfaceRevealKind::NONE && !Can_Fade_Out_Surface(s),
+			"Shrouded surface unit ends reveal immediately without fade-out");
+	}
+	{
+		SurfaceInput s = base;
+		s.InTube = true;
+		s.TubeVisible = true;
+		s.Shrouded = true; // Friendly tunnel unit under shrouded hill remains known.
+		Check(Classify_Surface(s) == SurfaceRevealKind::TUNNEL && !Reveals_Buried(Classify_Surface(s)),
+			"Friendly/allied tunnel unit classifies as TUNNEL even under shrouded hill");
+		s.TubeVisible = false;
+		Check(Classify_Surface(s) == SurfaceRevealKind::NONE && !Can_Fade_Out_Surface(s),
+			"Enemy tunnel unit produces no reveal and no fade-out");
+	}
+	{
+		SurfaceInput s = base;
+		s.IsBurrowing = true;
+		s.BurrowEntitled = true;
+		Check(Classify_Surface(s) == SurfaceRevealKind::BURROWING && Reveals_Buried(Classify_Surface(s)),
+			"Entitled burrowing unit in open ground classifies as BURROWING with buried reveal");
+		s.BurrowEntitled = false;
+		Check(Classify_Surface(s) == SurfaceRevealKind::NONE,
+			"Unsensed enemy burrowing unit in open ground reveals nothing");
+		s.CoverNear = true;
+		Check(Classify_Surface(s) == SurfaceRevealKind::COVERED && !Reveals_Buried(Classify_Surface(s)),
+			"Unsensed enemy burrowing unit behind cover reveals above-ground cover only");
+		s.Uncloaked = false;
+		Check(Classify_Surface(s) == SurfaceRevealKind::NONE && !Can_Fade_Out_Surface(s),
+			"Cloaked unit produces no surface reveal and no fade-out");
+	}
+
+	// Underground reveal gating (friendly vs sensed enemy vs shallow/fogged/option off).
+	{
+		UndergroundInput u;
+		u.OptionOn = true;
+		u.HasHouse = true;
+		u.Friendly = true;
+		Check(Should_Reveal_Underground(u),
+			"Friendly underground unit reveals when option is on");
+		u.Fogged = true;
+		Check(!Should_Reveal_Underground(u),
+			"Fogged underground unit never reveals");
+		u.Fogged = false;
+		u.Friendly = false;
+		u.Sensed = true;
+		u.HeightAGL = -20;
+		Check(!Should_Reveal_Underground(u),
+			"Enemy underground unit requires HeightAGL < -20 when sensed");
+		u.HeightAGL = -21;
+		Check(Should_Reveal_Underground(u),
+			"Sensed enemy underground unit with HeightAGL < -20 reveals");
+		u.Sensed = false;
+		Check(!Should_Reveal_Underground(u),
+			"Unsensed enemy underground unit never reveals");
+		u.Sensed = true;
+		u.OptionOn = false;
+		Check(!Should_Reveal_Underground(u),
+			"Underground reveal respects ShowHiddenObjects=no");
+	}
+
+	// 3D mesh reveal acceptance: regular mesh, digging CardDug, cloaked Card, building, SensorOutline, dissolving.
+	Check(Takes_Mesh_Reveal(false, false, false, false, 0.0f, true),
+		"Regular 3D unit mesh takes reveal when outline is open");
+	Check(Takes_Mesh_Reveal(false, true, true, false, 0.0f, true),
+		"Digging 3D unit (Card && CardDug) takes 3D mesh reveal instead of voxel fallback");
+	Check(!Takes_Mesh_Reveal(false, true, false, false, 0.0f, true),
+		"Cloaked 3D unit (Card && !CardDug) does not take mesh reveal");
+	Check(!Takes_Mesh_Reveal(true, false, false, false, 0.0f, true),
+		"Building mesh never takes covered-unit reveal");
+	Check(!Takes_Mesh_Reveal(false, false, false, true, 0.0f, true),
+		"SensorOutline mesh does not also take covered-unit reveal");
+	Check(!Takes_Mesh_Reveal(false, false, false, false, 0.1f, true),
+		"Dissolving wreck does not take covered-unit reveal");
+
+	// SensorOutline deduplication against UndergroundReveal.
+	Check(Should_Skip_Sensor_Outline_Duplicate(true, 0.5f, true, 4.0f, -4.0f),
+		"SensorOutline is skipped when UndergroundReveal of same model exists within 8 px");
+	Check(!Should_Skip_Sensor_Outline_Duplicate(true, 0.5f, true, 9.0f, 0.0f),
+		"SensorOutline farther than 8 px is not treated as duplicate");
+	Check(!Should_Skip_Sensor_Outline_Duplicate(true, 0.0f, true, 0.0f, 0.0f),
+		"Zero-alpha UndergroundReveal does not suppress SensorOutline");
+	Check(!Should_Skip_Sensor_Outline_Duplicate(true, 0.5f, false, 0.0f, 0.0f),
+		"Different model name does not suppress SensorOutline");
+
+	// Underground travel heading (TS Y+ south -> mesh Y+ north).
+	{
+		float yaw = 0.0f;
+		Check(Underground_Heading(100.0f, 0.0f, 1.23f, yaw) && std::fabs(yaw - 0.0f) < 1e-5f,
+			"Underground heading East (+X) maps to 0 rad");
+		Check(Underground_Heading(0.0f, -100.0f, 1.23f, yaw) && std::fabs(yaw - 1.5707963f) < 1e-4f,
+			"Underground heading North (-Y) maps to +pi/2 rad");
+		Check(!Underground_Heading(3.0f, 4.0f, 1.23f, yaw) && std::fabs(yaw - 1.23f) < 1e-5f,
+			"Short underground delta falls back to PrimaryFacing yaw");
+	}
+
+	// Tunnel 3D gate, outline key bias, fallback record skipping, and selection shape gating.
+	Check(Allows_Tunnel_3D(false, false) && Allows_Tunnel_3D(true, true) && !Allows_Tunnel_3D(true, false),
+		"Tunnel 3D model path opens strictly when hidden outline is open");
+	Check(Outline_Key_Bias(false) == GPU_OUTLINE_ONLY_NEARER && Outline_Key_Bias(true) == GPU_OUTLINE_ONLY_TUNNEL,
+		"Outline key bias uses nearer bias on surface and positive tunnel bias in tubes");
+	Check(Should_Skip_Fallback_Record(true, true, true)
+		&& !Should_Skip_Fallback_Record(false, true, true)
+		&& !Should_Skip_Fallback_Record(true, false, true)
+		&& !Should_Skip_Fallback_Record(true, true, false),
+		"Sprite fallback record is skipped only when 3D mesh reveal baked for an OutlineOnly record");
+	Check(Should_Emit_Select_Shape(true, false, false, false)
+		&& !Should_Emit_Select_Shape(true, false, true, false)
+		&& !Should_Emit_Select_Shape(true, true, false, false)
+		&& !Should_Emit_Select_Shape(true, false, false, true),
+		"Select shape skips GhostOnly/OutlineOnly, UI, and darken shadow records");
+}
+
+
 int main(void)
 {
+	Test_Hidden_Outline_Logic();
 	Test_Living_Quad();
 	Test_Mesh_Batches();
 	Test_Bridge_Deck_Shadows();
