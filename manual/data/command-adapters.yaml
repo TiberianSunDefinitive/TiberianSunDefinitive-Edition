@@ -910,6 +910,7 @@ fixed_exclusions:
       - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_ESCAPE }
       - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_RETURN }
       - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_SPACE }
+      - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_HOME }
     reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
   - sites:
       - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_ESCAPE }
